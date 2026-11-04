@@ -1,6 +1,6 @@
 import { authUrl, hostedSessionActive, isHosted, probeSession } from './hosted';
 import type { ReviewLoop, Task, WorkflowRun } from './client';
-import type { WorkflowSnapshot } from '../types/chat';
+import type { SessionWorkspace, WorkflowSnapshot } from '../types/chat';
 import type { AgentSnapshot, AgentWSMessage, AutoTurnTrigger, InteractionAgentRef } from '../types/agents';
 import type { McpCallToolResult } from '../types/mcpApps';
 
@@ -27,6 +27,7 @@ export type WSMessage =
   | { type: 'session_updated'; session_id: string; title: string }
   // A session's Langfuse tracing switch changed (any tab, or a /langfuse command).
   | { type: 'session_langfuse'; session_id: string; langfuse_trace: boolean }
+  | { type: 'session_workspaces'; session_id: string; workspaces: SessionWorkspace[] }
   // `agents` is the roster snapshot, sent on every bind and switch (also when
   // the session is idle); `buffered_events` only while a turn runs.
   | { type: 'session_status'; session_id: string; is_running: boolean; status?: string; serving_model?: string | null; history_expired?: boolean; buffered_events?: WSMessage[]; agents?: AgentSnapshot }

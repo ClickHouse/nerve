@@ -38,6 +38,7 @@ vi.mock('../api/client', () => ({
     stopSession: vi.fn(),
     createSession: vi.fn(),
     getSessionTasks: vi.fn(async () => ({ tasks: [] })),
+    getSession: vi.fn(async () => ({})),
 
     updateSession: vi.fn(),
     getModels: vi.fn(),
@@ -422,6 +423,18 @@ describe('agent events in the dispatcher', () => {
     expect(useChatStore.getState().sessions.find(x => x.id === SID)!.background_count).toBeUndefined();
   });
 
+  it('keeps the latest session_workspaces of every session, listed or not (a global event)', () => {
+    useChatStore.setState({ liveWorkspaces: {} });
+    const older = [{ path: '/r/proj', branch: 'main', current_branch: 'main', exists: true }];
+    const workspaces = [{ path: '/r/proj-wt-topic', branch: 'topic', current_branch: 'topic', exists: true }, ...older];
+
+    dispatch({ type: 'session_workspaces', session_id: 's-other', workspaces: older });
+    dispatch({ type: 'session_workspaces', session_id: 's-other', workspaces });
+    dispatch({ type: 'session_workspaces', session_id: 's-not-listed', workspaces: older });
+
+    expect(useChatStore.getState().liveWorkspaces).toEqual({ 's-other': workspaces, 's-not-listed': older });
+  });
+
   it('ignores the superseded subagent and background-task events', () => {
     dispatch({ type: 'subagent_start', session_id: SID, tool_use_id: 'toolu_a', subagent_type: 'Explore', description: 'x' });
     dispatch({ type: 'subagent_complete', session_id: SID, tool_use_id: 'toolu_a', duration_ms: 1 });
@@ -554,6 +567,31 @@ describe('socket open', () => {
       useAgentStore.setState({ resubscribeAll: original });
     }
     expect(onSocketOpen).toBeTypeOf('function');
+  });
+
+  it('drops the live workspaces on a reconnect and reads the open chat again', async () => {
+    const stale = [{ path: '/r/a', branch: 'main', current_branch: 'main', exists: true }];
+    const fresh = [{ path: '/r/b', branch: 'topic', current_branch: 'topic', exists: true }, ...stale];
+    onSession();
+    onSocketOpen?.();
+    useChatStore.setState({ liveWorkspaces: { [SID]: stale, 's-other': stale } });
+    vi.mocked(api.getSession).mockResolvedValueOnce({ id: SID, workspaces: fresh });
+    onSocketOpen?.();
+    expect(useChatStore.getState().liveWorkspaces).toEqual({});
+    await vi.waitFor(() => expect(useChatStore.getState().liveWorkspaces).toEqual({ [SID]: fresh }));
+  });
+
+  it('keeps a workspaces event that arrives before the reconnect read of the open chat', async () => {
+    const event = [{ path: '/r/c', branch: 'new', current_branch: 'new', exists: true }];
+    let answer: (row: unknown) => void = () => {};
+    onSession();
+    onSocketOpen?.();
+    vi.mocked(api.getSession).mockReturnValueOnce(new Promise(resolve => { answer = resolve; }));
+    onSocketOpen?.();
+    dispatch({ type: 'session_workspaces', session_id: SID, workspaces: event });
+    answer({ id: SID, workspaces: [] });
+    await new Promise(resolve => setTimeout(resolve, 0));
+    expect(useChatStore.getState().liveWorkspaces).toEqual({ [SID]: event });
   });
 });
 

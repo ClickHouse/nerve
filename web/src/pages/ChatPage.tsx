@@ -22,6 +22,7 @@ import { StopAllDialog } from '../components/Chat/agents/StopAllDialog';
 import { StopEscalationBanner } from '../components/Chat/agents/StopEscalationBanner';
 import { ReviewLoopCard } from '../components/Chat/ReviewLoopCard';
 import { SessionCreator } from '../components/Chat/ActorLabel';
+import { WorkspaceChip } from '../components/Chat/WorkspaceChip';
 import { AlertTriangle, Loader2, Files, GitBranch, ListChecks } from '../components/ui/icons';
 import { Button, PaneToggle } from '../components/ui';
 import { api } from '../api/client';
@@ -136,6 +137,8 @@ function ChatPageView() {
     listedSessionRow || !activeSession || virtualSession?.id === activeSession ? null : activeSession,
   );
   const activeSessionRow = listedSessionRow ?? fetchedSessionRow ?? undefined;
+  const liveWorkspaces = useChatStore(s => (activeSession ? s.liveWorkspaces[activeSession] : undefined));
+  const workspaces = liveWorkspaces ?? activeSessionRow?.workspaces;
   // The cron job whose run this chat is: its bar stands above the transcript,
   // and the job's prompt, the same in every run, is folded.
   const cronJob = activeSessionRow?.origin_detail?.cron_job ?? cronJobOfSession(activeSession);
@@ -569,6 +572,9 @@ function ChatPageView() {
                   <GitBranch size={14} />
                   <span className="hidden lg:inline">Fork</span>
                 </Button>
+              )}
+              {activeSession && workspaces && workspaces.length > 0 && (
+                <WorkspaceChip key={activeSession} workspaces={workspaces} />
               )}
               {/* House convention for a tinted action: the identity hue rides
                   the icon and the label stays neutral, so nothing competes
