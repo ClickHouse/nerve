@@ -359,7 +359,7 @@ A reload is always explicit. Two things cause one:
 | `email.enabled` | ✅ read per event. The reload publishes the subscriptions to the gateway again, which then takes or refuses new mail. When no stream sends them, the reload reports `subscriptions` with a "not sent yet" note, which is not an error: the next stream that connects sends them before Nerve reads from it. The email channel must exist: usable `channels.hosted` settings at startup give it. Without usable settings the reload repeats the startup warning under `email`; with usable settings and no email channel it says that a restart is needed (see [Email](#email)) |
 | `workflows.*` and `workflows.review_loop.*` — budget caps, concurrency, the warning fraction, iteration and criteria caps, leg engines/models, the verifier sandbox | ✅ read per use, by loops and runs already in flight as well as new ones. The two `enabled` flags and the two loop cadences are the exceptions; see the restart table |
 | `provider.*` and the API keys it selects (`aws_region`, `aws_profile`, `aws_access_key_id`, and the effective Anthropic key) | ✅ for sessions started **after** the reload. Each client's environment is built from the live reference when the session is created, by the same seam as `agent.*` below |
-| **`agent.*` and `codex.*`**: backend choice and models (`agent.backend`, `agent.cron_model`, `agent.model`, `codex.model`, `codex.cron_model`, `codex.models`), `max_turns`, `agent.effort`/`cron_effort` and `codex.effort_map`, `agent.thinking`, `agent.context_1m*`, `agent.context_window`, `agent.background_agent_permissions`, `agent.agent_teams`, `agent.refusal_fallback`, `agent.subagents.*`, idle timeouts, cache TTL, `codex.sandbox`, `.approval_policy`, `.web_search`, `.extra_config`, `.tool_timeout_sec`, `.bin_path`, `.auth`/`.api_key`/`.api_key_env`, `.base_url`, `.pricing`, `.min_version`/`.max_version`, `.ultracode.*` | ✅ for sessions and turns **started after** the reload. The engine and both backends resolve these through one live reference, so a key cannot be hot in one and frozen in the other |
+| **`agent.*` and `codex.*`**: backend choice and models (`agent.backend`, `agent.cron_model`, `agent.model`, `codex.model`, `codex.cron_model`, `codex.models`), `max_turns`, `agent.effort`/`cron_effort` and `codex.effort_map`, `agent.thinking`, `agent.context_1m*`, `agent.context_window`, `agent.background_agent_permissions`, `agent.agent_teams`, `agent.refusal_fallback`, `agent.cli_launcher`, `agent.subagents.*`, idle timeouts, cache TTL, `codex.sandbox`, `.approval_policy`, `.web_search`, `.extra_config`, `.tool_timeout_sec`, `.bin_path`, `.auth`/`.api_key`/`.api_key_env`, `.base_url`, `.pricing`, `.min_version`/`.max_version`, `.ultracode.*` | ✅ for sessions and turns **started after** the reload. The engine and both backends resolve these through one live reference, so a key cannot be hot in one and frozen in the other |
 
 All of that is reloaded together, and the response says what happened to each
 piece: `POST /api/config/reload` returns `ok`, a per-subsystem `detail`, and an
@@ -1113,6 +1113,7 @@ Backups follow the same rule:
 | `agent.cli_idle_timeout_seconds` | int | `900` | Hung-runtime detection: the longest silence between two messages of a turn before Nerve treats the agent runtime as hung, ends the turn and replaces the runtime (also the default of `codex.turn_idle_timeout_seconds`). It never fires while a question or a plan decision waits for the person: the interaction timeout (one hour) governs that wait. `0` disables it |
 | `agent.time_note_minutes` | int | `10` | The message that starts a turn carries the current time (and, in the web chat, the [name of the person](accounts.md#who-wrote-a-message) who wrote it). A turn can then run for a long time without seeing the clock again, so after a tool call of a turn that has run this many minutes (since its start or since its last note), the Claude backend adds a note to the tool result: the current time, when the turn started and how many minutes ago. The main loop and each sub-agent get at most one note per interval. In a cron run, the note at the start and each later note also give the job's next scheduled run, read from the scheduler when the note is built, and say that it does not stop the current run. `0` turns the later notes off (the time at the start of a turn stays). The Codex backend has no hook after a tool call and gets the time at the start of a turn only. Read when a turn starts |
 | `agent.cli_max_message_bytes` | int | `67108864` (64 MiB) | Upper bound on one stream-json message read from the Claude CLI subprocess (the Agent SDK's `max_buffer_size`). The SDK's own default is 1 MiB, and a line over the bound aborts the whole turn — image tool results routinely exceed it: the Read tool ships the base64 image twice per line and re-encodes anything over 2000 px, so a 300 KB screenshot can become a 1.3 MB line. The Read image validator also refuses images whose encoded line cannot fit under this bound, so a too-big image fails as a tool error instead of killing the turn |
+| `agent.cli_launcher` | string | `$NERVE_AGENT_CLI_LAUNCHER`, else `""` | The absolute path of a program that starts the Claude CLI in Nerve's place, so that the agent's commands can run apart from Nerve: under a memory limit, at a lower priority, in a process group of their own. Nerve runs it with the CLI's arguments and names the CLI in `NERVE_AGENT_CLI_PATH`; the program ends by replacing itself with that CLI. Empty: Nerve starts the CLI itself. Read at every start of a CLI. See [A launcher for the agent CLI](#a-launcher-for-the-agent-cli) |
 | `agent.agent_teams` | bool | `true` | Set `CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS=1` for the CLI subprocess, which registers the `SendMessage` tool. The Agent tool advertises `SendMessage` for resuming a sub-agent whether or not the flag is set, so with it off the model reaches for a tool that does not exist. Nerve loads no settings files (`setting_sources=[]`), so the env dict is the flag's only route in. Teammates stay opt-in per turn and cost a full context window each; the CLI cannot restore in-process teammates when a session's client is recycled (idle timeout, restart, crash retry) |
 | `agent.refusal_fallback` | bool | `true` | What the Claude CLI does when the model's safeguards stop a response. It first continues once on the same model, with a note that the response was stopped. When the response is stopped again, `true` (the CLI's default) lets another model answer for the rest of the session, where the CLI has one for the session's model: the turn goes on, and the chat shows the model change. `false` sets `CLAUDE_CODE_DISABLE_REFUSAL_FALLBACK=1` for the CLI subprocess: no other model answers, and the turn fails. The chat shows the CLI's explanation, with the category of the stop, and `Turn failed: model refusal: safeguards stopped the response`; a cron run ends as `error` with that reason, as any failed run does; the session stays usable on its own model. A sub-agent whose response is stopped twice fails with the same explanation, and the turn that started it goes on. Claude backend only. Applies to CLI processes started after a change |
 | `agent.subagents.per_task_stop_affordance` | bool | `true` | Stop (the red button, Esc, channel `/stop`) ends only the orchestrator's turn and spares background agents and workflows. Sent to the Claude CLI as the `perTaskStopAffordance` flag of its first `initialize`, which the Python SDK cannot express (Nerve adds it to that frame). Off, or when the patch cannot apply after an SDK upgrade: an interrupt would end every background agent, so Stop asks first (`needs_confirmation`). Applies to runtimes started after a change. See [agents.md](agents.md#stopping) |
@@ -1130,6 +1131,78 @@ Backups follow the same rule:
 **Prompt rewrite:** when the ✨ toggle in the composer is on, the first prompt of a new chat is rewritten by a fast model to better express intent. The result is previewed (editable) and only sent after explicit approval — the user can always send the original instead. Trivial or already-clear prompts are sent unchanged without a preview.
 
 **Note:** The engine uses a `can_use_tool` callback (not `bypassPermissions`) so that interactive tools (`AskUserQuestion`, `ExitPlanMode`) can pause mid-turn for user input; `EnterPlanMode` is allowed without a pause. All other tools are auto-approved. See [sdk-sessions.md](sdk-sessions.md#permissions--interactive-tools) for details.
+
+### A launcher for the agent CLI
+
+Every command the agent runs is started by the Claude CLI, and Nerve starts
+the CLI. Left alone, the agent's work therefore runs where Nerve runs: in
+the same service, the same control group, with the same limits. On a machine
+where the agent builds or tests software that has a cost. A command that
+takes the machine's memory takes it from Nerve too, and Nerve stops
+answering. And under systemd, when the kernel kills one process of a service
+for memory, the default (`OOMPolicy=stop`) stops the whole service: Nerve
+and every session, for one command that grew too large.
+
+`agent.cli_launcher` names a program that Nerve runs where it would have run
+the CLI. The contract:
+
+- Nerve starts the program with the arguments it would have given the CLI,
+  and with `NERVE_AGENT_CLI_PATH` in its environment: the path of the CLI
+  that Nerve would have started.
+- The program does what it is there for and ends by replacing itself with
+  the CLI: `exec "$NERVE_AGENT_CLI_PATH" "$@"`. It must not start the CLI as
+  a child and wait: Nerve talks to the process it started through its pipes
+  and stops it with signals, and both must reach the CLI itself.
+- Whatever the program set up (a control group, a priority, a resource
+  limit) holds for the CLI and for every command the CLI starts.
+
+The value is an absolute path (`~` is expanded). A value that is not an
+executable file is not used: Nerve logs a warning once and starts the CLI
+itself, since an agent that works without the launcher is better than one
+that cannot start. When no settings layer names `agent.cli_launcher`, the
+environment variable `NERVE_AGENT_CLI_LAUNCHER` does, so a service unit can
+set it for the machine. The setting is read at every start of a CLI: a
+change applies to the sessions started after it.
+
+An example for a machine where Nerve runs as a systemd service. The agent's
+work gets a slice of its own with a memory limit, and a command that grows
+past the limit is killed alone, inside that slice:
+
+```ini
+# /etc/systemd/system/agent-work.slice
+[Slice]
+MemoryMax=6G
+```
+
+```sh
+#!/bin/sh
+# /usr/local/bin/agent-work-launch
+exec systemd-run --scope --quiet --collect --slice=agent-work.slice \
+  --property=OOMPolicy=continue -- "$NERVE_AGENT_CLI_PATH" "$@"
+```
+
+```yaml
+# config.yaml
+agent:
+  cli_launcher: /usr/local/bin/agent-work-launch
+```
+
+`systemd-run --scope` replaces itself with the command it is given, which is
+what the contract asks for. Three things to know about this setup:
+
+- A system-level `systemd-run --scope` needs root. A Nerve that runs as
+  another user starts its scopes in that user's manager (`systemd-run --user
+  --scope`), which must run and must be allowed the memory controller.
+- A scope is a unit of its own, so stopping Nerve's service no longer stops
+  what the agent left running. To keep that, stop the slice when the service
+  stops: `ExecStopPost=/usr/bin/systemctl stop agent-work.slice` in the
+  service unit.
+- The launcher is not a sandbox. It runs with Nerve's privileges, and the
+  agent's commands can do what they could do before.
+
+The setting applies to the Claude backend. The Codex backend starts
+`codex.bin_path`, which can name a wrapper that does the same. The
+Antigravity backend starts the program of its SDK and has no such setting.
 
 ## Agent Backends (claude / codex / antigravity)
 

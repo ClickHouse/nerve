@@ -134,6 +134,13 @@ _MODEL_ALIAS_ENV_VARS: dict[str, str] = {
 # server, the "nerve" entry of ``_build_mcp_servers``.
 _WAKEUP_TOOL = "mcp__nerve__schedule_wakeup"
 
+# The variable in which a launcher (agent.cli_launcher) finds the CLI it is to
+# start, in the CLI's own environment.
+CLI_PATH_ENV = "NERVE_AGENT_CLI_PATH"
+# The launchers that could not be used, each reported once per process: the
+# setting is read at every start of a CLI.
+_refused_launchers: set[str] = set()
+
 # The CLI keeps a session's history in ~/.claude/projects/<name>/, where
 # <name> is the cwd with every character outside [a-zA-Z0-9] replaced by
 # '-'. When that name is longer than _PROJECT_DIR_MAX_LEN, the CLI cuts it
@@ -955,7 +962,7 @@ class ClaudeBackend:
         if spec.interactive is not None:
             can_use_tool = ClaudeToolPermissions(spec.interactive).can_use_tool
 
-        return ClaudeAgentOptions(
+        options = ClaudeAgentOptions(
             model=selected_model,
             system_prompt=system_prompt,
             # 0 (or anything non-positive) = no cap: None keeps `--max-turns`
@@ -1039,6 +1046,12 @@ class ClaudeBackend:
                 "forward_subagent_text", False,
             )),
         )
+        # A launcher stands where the CLI stood on the command line and is
+        # told which CLI to become (see agent.cli_launcher).
+        launch = self._cli_launch()
+        if launch:
+            options.cli_path, options.env[CLI_PATH_ENV] = launch
+        return options
 
     def _system_prompt_dir(self) -> Path:
         """Owner-only directory holding the per-session system prompts.
@@ -1110,6 +1123,43 @@ class ClaudeBackend:
                     os.chmod(old, 0o600)
             except OSError:
                 pass
+
+    def _cli_launch(self) -> tuple[str, str] | None:
+        """``(launcher, cli)`` when a launcher starts the CLI
+        (``agent.cli_launcher``): the program to run and the CLI it is to
+        become. ``None`` when no launcher is set, or the one set cannot be
+        used: the CLI then starts as it does without one, since an agent that
+        works outside the launcher's limits is better than one that cannot
+        start. The refusal is logged once per launcher.
+        """
+        launcher = os.path.expanduser(
+            getattr(self.config.agent, "cli_launcher", "") or "",
+        )
+        if not launcher:
+            return None
+        if not os.path.isabs(launcher):
+            problem = "is not an absolute path"
+        elif not os.path.isfile(launcher):
+            problem = "is not a file"
+        elif not os.access(launcher, os.X_OK):
+            problem = "is not executable"
+        else:
+            try:
+                import importlib
+
+                claude_transport = importlib.import_module(
+                    "nerve.agent.backends.claude_transport",
+                )
+                return launcher, claude_transport.default_cli_path()
+            except Exception as e:  # noqa: BLE001 — a moved seam must not break the session
+                problem = f"cannot be told which CLI to start ({e})"
+        if launcher not in _refused_launchers:
+            _refused_launchers.add(launcher)
+            logger.warning(
+                "agent.cli_launcher %s %s; the CLI starts without it",
+                launcher, problem,
+            )
+        return None
 
     def _build_env(
         self, cache_ttl: str = "5m", inference_principal: str | None = None,
@@ -1631,11 +1681,15 @@ class ClaudeBackend:
 #  Client                                                              #
 # ------------------------------------------------------------------ #
 
-def _build_transport(options: ClaudeAgentOptions, extras: dict[str, Any]) -> Any | None:
+def _build_transport(
+    options: ClaudeAgentOptions, extras: dict[str, Any], launched_cli: str | None = None,
+) -> Any | None:
     """The CLI transport that declares ``extras`` at the first initialize,
     or ``None`` when the private SDK seam it needs is missing (the client
     then runs on the SDK's default transport, without the flags: Stop asks
-    before it would end background agents rather than killing them)."""
+    before it would end background agents rather than killing them).
+    ``launched_cli``: the CLI that the launcher in ``options.cli_path``
+    becomes, when there is one."""
     try:
         import importlib
 
@@ -1656,6 +1710,7 @@ def _build_transport(options: ClaudeAgentOptions, extras: dict[str, Any]) -> Any
             prompt=claude_transport._never_yields(),
             options=configure_can_use_tool(options),
             init_extras=extras,
+            launched_cli=launched_cli,
         )
     except Exception as e:  # noqa: BLE001 — a moved seam must not break the session
         logger.warning(
@@ -1793,7 +1848,11 @@ class ClaudeClient(AgentClient):
             extras["perTaskStopAffordance"] = True
         if getattr(sub, "progress_summaries", False):
             extras["agentProgressSummaries"] = True
-        self._transport = _build_transport(options, extras) if extras else None
+        launched_cli = (options.env or {}).get(CLI_PATH_ENV)
+        self._transport = (
+            _build_transport(options, extras, launched_cli)
+            if extras or launched_cli else None
+        )
         # The ORIGINAL options: the SDK applies configure_can_use_tool itself
         # at connect, and a pre-configured copy would set both can_use_tool and
         # permission_prompt_tool_name (a ValueError there).
