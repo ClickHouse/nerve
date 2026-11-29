@@ -68,7 +68,7 @@ how to read them. For numbers, prefer vega-lite to mermaid `pie` and
 
 ## Mermaid in the chat
 
-- The chat renders mermaid 12 and themes every diagram type from the app's
+- The chat renders mermaid and themes every diagram type from the app's
   palette, in light and dark; the person can switch the theme at any time. Set
   no theme, no colours and no `%%{init}%%` line. Use `classDef` or `style`
   only when a colour means something.
@@ -130,12 +130,11 @@ A block of more than 200,000 characters stays source.
 A file cannot follow the viewer's theme, so it carries its own colours and an
 opaque background (light by default). Render it in headless Chromium from the
 shared tools folder. Its setup (the `browser-testing` skill) installs only
-Playwright, so add the diagram packages there once, at the major versions the
-chat uses, so that a file accepts the same syntax as the chat:
+Playwright, so add the diagram packages there once:
 
 ```bash
 cd "${NERVE_BROWSER_DIR:-$HOME/.local/share/nerve-browser}"
-npm install --no-audit --no-fund mermaid@12 vega@6 vega-lite@6 vega-embed@7
+npm install --no-audit --no-fund mermaid vega vega-lite vega-embed
 ```
 
 Load their browser bundles into the page from disk, block every network
