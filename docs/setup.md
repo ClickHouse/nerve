@@ -627,6 +627,63 @@ stays pending.
 
 A re-run over an existing install keeps the configuration and only upgrades the code.
 
+## Voice transcription
+
+Voice messages and video notes sent to the Telegram bot are transcribed on
+this machine by a local Whisper model ([faster-whisper](https://github.com/SYSTRAN/faster-whisper));
+no audio leaves it, and there is no remote transcription service. Setup asks
+nothing about it. When the Telegram bot starts, Nerve installs the model
+recommended for this host in the background: a virtual environment of its
+own under `NERVE_HOME/transcription/` with faster-whisper, then the model
+from Hugging Face. That takes minutes at the first start and nothing at the
+next ones; voice messages are files until it is done. An instance without
+Telegram downloads nothing.
+
+The model runs on the CPU; a GPU is not used, as the environment has no
+CUDA libraries. The recommendation reads the CPUs and memory the process
+sees (a container's limits included), the CPU architecture and the free disk
+space:
+
+| Host | Model | Download |
+|---|---|---|
+| x86 CPU: 8 CPUs or more, 6 GiB or more | `large-v3-turbo` | 1.6 GB |
+| 4 CPUs or more, 3 GiB or more (on ARM, however many CPUs) | `small` | 0.5 GB |
+| Smaller | `base` | 0.15 GB |
+
+A model that does not fit the memory or the free space steps down to a
+smaller one, and a host where none fits is skipped: voice messages stay
+files. `medium` and `large-v3` are never recommended (slow on a CPU) but can
+be set in `transcription.model`. On a 10-core ARM
+host (Apple Silicon under OrbStack, no GPU), 8.5 seconds of Russian speech
+took about 6 s with `small` and about 19 s with `large-v3-turbo`;
+`large-v3-turbo` heard every word, `small` two of them wrong. That is why ARM
+hosts get `small`. x86 hosts were not measured.
+
+A failed installation (no network, a full disk) is written to
+`NERVE_HOME/transcription/install-failed.json` and tried again a day later,
+not at every start; `nerve doctor` shows it. The installer needs `uv` on
+`PATH` or a Python with `venv` and `pip`; it runs with only the environment
+variables it needs (proxies, certificates, locale, uv/pip/Hugging Face
+settings), not Nerve's credentials. Under Docker the environment lives in the
+bind-mounted state directory, so it survives a rebuild of the image that
+keeps the same Python; on the host, `nerve setup-transcription` runs inside
+the container (`docker compose exec`), since an environment built on the
+host would not run there. An environment whose Python is gone is built
+again.
+
+```bash
+nerve setup-transcription             # install the recommended model now, in the foreground
+nerve setup-transcription --model small
+nerve setup-transcription --disable   # transcription.enabled: false; files stay
+```
+
+To turn it off, set `transcription.enabled: false` in `config.yaml` (or run
+`--disable`) and `nerve reload`; to choose the model, `transcription.model`.
+Turning it back on with a reload tries again at once, in the background,
+even within the day's wait after a failure; a model already installed works
+from the next voice message.
+Keys: [config.md](config.md#voice-transcription).
+
 ## Docker
 
 Choose `docker` at the first question. The workspace question then reads

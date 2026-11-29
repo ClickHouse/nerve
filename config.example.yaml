@@ -140,6 +140,16 @@ gateway:
   # 0 (the default) means no wait. See "Shutdown Sequence" in docs/architecture.md.
   # drain_timeout_seconds: 0
 
+# Voice transcription — local Whisper for Telegram voice messages and video
+# notes; nothing leaves the machine. On by default: when the bot starts, the
+# model recommended for this host is installed in the background (skipped when
+# none fits). `enabled: false` installs nothing.
+# transcription:
+#   enabled: true
+#   model: ""              # "" = recommended; or tiny | base | small | medium | large-v3-turbo | large-v3
+#   language: ""           # e.g. "ru" to skip detection
+#   timeout_seconds: 300
+
 # Channels
 telegram:
   enabled: true

@@ -493,3 +493,199 @@ def test_safe_file_name():
     cut = _safe_file_name(long_name, "file")
     assert cut.endswith(".xlsx")
     assert len(cut.encode("utf-8")) <= 180
+
+
+# --------------------------------------------------------------------------- #
+#  Voice transcription (nerve.transcription)                                  #
+# --------------------------------------------------------------------------- #
+
+@pytest.fixture
+def heard(monkeypatch):
+    """A local model that "hears" a fixed sentence; returns the mock."""
+    from nerve import transcription
+
+    fake = AsyncMock(return_value=transcription.Transcript("buy some milk", "en", 2.0))
+    monkeypatch.setattr(transcription, "transcribe", fake)
+    monkeypatch.setattr(transcription, "is_installed", lambda model: True)
+    return fake
+
+
+def _with_transcription(ch: TelegramChannel, enabled: bool = True) -> TelegramChannel:
+    from nerve.config import TranscriptionConfig
+
+    ch.config.transcription = TranscriptionConfig(enabled=enabled, model="small")
+    return ch
+
+
+@pytest.mark.asyncio
+async def test_a_voice_message_alone_is_echoed_and_becomes_the_request(db, tmp_path, heard):
+    ch = _with_transcription(_channel(db, tmp_path))
+    voice = _media(b"OggS", "voice-1", duration=2, mime_type="audio/ogg")
+    message = _message(voice=voice)
+    message.reply_text = AsyncMock(return_value=SimpleNamespace(message_id=950))
+
+    await ch._deliver_message(_update(message), "")
+
+    message.reply_text.assert_awaited_once_with("🎙 buy some milk")
+    (saved,) = (p for p in _session_dir(tmp_path).iterdir() if p.suffix == ".ogg")
+    assert heard.await_args.args[1] == saved
+    assert heard.await_args.kwargs["cache"] == saved.with_name(saved.name + ".transcript.json")
+    text = _delivered(ch).text
+    assert text.endswith("do not repeat it]\nbuy some milk")
+    assert text.startswith("[Voice message: 0:02")
+    # A reply to the echo goes to the same session.
+    assert await ch._lookup_reply_route(950, _CHAT) == _SESSION
+
+
+@pytest.mark.asyncio
+async def test_a_voice_message_with_a_caption_is_context_not_echoed(db, tmp_path, heard):
+    ch = _with_transcription(_channel(db, tmp_path))
+    voice = _media(b"OggS", "voice-1", duration=2, mime_type="audio/ogg")
+    message = _message(voice=voice)
+
+    await ch._deliver_message(_update(message), "what does he want?")
+
+    message.reply_text.assert_not_awaited()
+    text = _delivered(ch).text
+    assert "[Transcript: buy some milk]" in text
+    assert text.endswith("what does he want?")
+
+
+@pytest.mark.asyncio
+async def test_a_reply_to_a_voice_message_carries_its_transcript(db, tmp_path, heard):
+    ch = _with_transcription(_channel(db, tmp_path))
+    voice = _media(b"OggS", "voice-1", duration=2, mime_type="audio/ogg")
+    original = _message(900, voice=voice)
+    reply = _message(901, text="answer him", reply_to_message=original)
+
+    await ch._deliver_message(_update(reply), "answer him")
+
+    reply.reply_text.assert_not_awaited()
+    text = _delivered(ch).text
+    assert "[Voice message: 0:02" in text and "[Transcript: buy some milk]" in text
+
+
+@pytest.mark.asyncio
+async def test_without_transcription_a_voice_message_is_a_file_as_before(db, tmp_path, heard):
+    ch = _with_transcription(_channel(db, tmp_path), enabled=False)
+    voice = _media(b"OggS", "voice-1", duration=2, mime_type="audio/ogg")
+    message = _message(voice=voice)
+
+    await ch._deliver_message(_update(message), "")
+
+    heard.assert_not_awaited()
+    message.reply_text.assert_not_awaited()
+    assert "Transcript" not in _delivered(ch).text
+
+
+@pytest.mark.asyncio
+async def test_a_model_that_is_not_installed_transcribes_nothing(db, tmp_path, heard, monkeypatch):
+    from nerve import transcription
+
+    monkeypatch.setattr(transcription, "is_installed", lambda model: False)
+    ch = _with_transcription(_channel(db, tmp_path))
+    voice = _media(b"OggS", "voice-1", duration=2, mime_type="audio/ogg")
+
+    await ch._deliver_message(_update(_message(voice=voice)), "")
+
+    heard.assert_not_awaited()
+    assert "Transcript" not in _delivered(ch).text
+
+
+@pytest.mark.asyncio
+async def test_with_saving_off_a_temporary_copy_is_transcribed_and_removed(db, tmp_path, heard):
+    ch = _with_transcription(_channel(db, tmp_path, save=False))
+    note = _media(b"\x00\x00mp4", "note-1", duration=5, length=240, mime_type="video/mp4")
+    message = _message(video_note=note)
+    message.reply_text = AsyncMock(return_value=SimpleNamespace(message_id=950))
+
+    await ch._deliver_message(_update(message), "")
+
+    temporary = heard.await_args.args[1]
+    assert "tmp" in temporary.parts and not temporary.exists()
+    assert "cache" not in heard.await_args.kwargs and heard.await_args.kwargs["duration"] == 5
+    assert not (tmp_path / ".uploads").exists()
+    message.reply_text.assert_awaited_once_with("🎙 buy some milk")
+
+
+@pytest.mark.asyncio
+async def test_audio_files_are_not_transcribed(db, tmp_path, heard):
+    ch = _with_transcription(_channel(db, tmp_path))
+    audio = _media(b"ID3", "audio-1", duration=200, mime_type="audio/mpeg", title="Song",
+                   performer="Band", file_name="song.mp3")
+
+    await ch._deliver_message(_update(_message(audio=audio)), "")
+
+    heard.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_a_forwarded_voice_message_is_context_not_the_request(db, tmp_path, heard):
+    ch = _with_transcription(_channel(db, tmp_path))
+    voice = _media(b"OggS", "voice-1", duration=2, mime_type="audio/ogg")
+    message = _message(voice=voice, forward_origin=SimpleNamespace(
+        type="user", sender_user=SimpleNamespace(first_name="Bob", last_name=None, username=None),
+    ))
+
+    await ch._deliver_message(_update(message), "")
+
+    message.reply_text.assert_not_awaited()
+    text = _delivered(ch).text
+    assert "[Transcript: buy some milk]" in text and "do not repeat it" not in text
+
+
+@pytest.mark.asyncio
+async def test_a_failing_transcription_still_delivers_the_file(db, tmp_path, monkeypatch):
+    from nerve import transcription
+
+    monkeypatch.setattr(transcription, "is_installed", lambda model: True)
+    monkeypatch.setattr(transcription, "transcribe", AsyncMock(side_effect=RuntimeError("boom")))
+    ch = _with_transcription(_channel(db, tmp_path))
+    voice = _media(b"OggS", "voice-1", duration=2, mime_type="audio/ogg")
+
+    await ch._deliver_message(_update(_message(voice=voice)), "")
+
+    text = _delivered(ch).text
+    assert text.startswith("[Voice message: 0:02") and "[Saved to " in text
+
+
+@pytest.mark.asyncio
+async def test_a_text_sent_after_a_voice_message_waits_for_it(db, tmp_path, monkeypatch):
+    import asyncio
+
+    from nerve import transcription
+
+    release = asyncio.Event()
+
+    async def slow(settings, audio, **kwargs):
+        await release.wait()
+        return transcription.Transcript("first")
+
+    monkeypatch.setattr(transcription, "is_installed", lambda model: True)
+    monkeypatch.setattr(transcription, "transcribe", slow)
+    ch = _with_transcription(_channel(db, tmp_path))
+    voice = _media(b"OggS", "voice-1", duration=2, mime_type="audio/ogg")
+    first = _message(900, voice=voice)
+    first.reply_text = AsyncMock(return_value=SimpleNamespace(message_id=950))
+    second = _message(901, text="second")
+
+    voice_turn = asyncio.create_task(ch._handle_message(_update(first), None))
+    await asyncio.sleep(0.05)
+    text_turn = asyncio.create_task(ch._handle_message(_update(second), None))
+    await asyncio.sleep(0.05)
+    ch.router.handle_message.assert_not_awaited()  # the text waits for the voice message
+
+    release.set()
+    await asyncio.gather(voice_turn, text_turn)
+    order = [call.args[0].text for call in ch.router.handle_message.await_args_list]
+    assert order[0].endswith("first") and order[1] == "second"
+
+
+def test_the_echo_is_cut_in_utf16_units():
+    from nerve.channels.telegram import _utf16_chunks
+
+    text = "😀" * 3000  # 6000 UTF-16 units
+    chunks = _utf16_chunks(text, 4096)
+    assert "".join(chunks) == text
+    assert all(len(c.encode("utf-16-le")) // 2 <= 4096 for c in chunks)
+    assert len(chunks) == 2

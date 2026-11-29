@@ -19,6 +19,7 @@ import re
 import socket
 import subprocess
 import sys
+import threading
 import time
 import uuid
 from datetime import datetime, timedelta, timezone
@@ -281,6 +282,13 @@ def _describe_telegram_attachment(message: Any) -> str:
     return ""
 
 
+# Put before the transcript of a voice message sent alone, which the channel
+# has already shown the person (see TelegramChannel._echo_transcript).
+_TRANSCRIPT_NOTE = (
+    "[Voice message transcript, made on this machine. The person already sees "
+    "it above your reply, so do not repeat it]"
+)
+
 # Room for a saved file's name in bytes: with the 17-byte id prefix and the
 # 14-byte suffix of its temporary file it fits the common 255-byte limit.
 _MAX_SAVED_NAME_BYTES = 180
@@ -316,6 +324,32 @@ def _media_duration(media: Any) -> str:
     if hours:
         return f"{hours}:{minutes:02d}:{seconds:02d}"
     return f"{minutes}:{seconds:02d}"
+
+
+def _media_seconds(media: Any) -> float | None:
+    """The length of a voice message or video note in seconds, or None."""
+    to_dict = getattr(media, "to_dict", None)
+    value = to_dict().get("duration") if callable(to_dict) else getattr(media, "duration", None)
+    if isinstance(value, timedelta):
+        value = value.total_seconds()
+    return float(value) if isinstance(value, (int, float)) and value >= 0 else None
+
+
+def _utf16_chunks(text: str, limit: int) -> list[str]:
+    """*text* in pieces of at most *limit* UTF-16 code units, which Telegram counts."""
+    chunks: list[str] = []
+    current: list[str] = []
+    units = 0
+    for char in text:
+        size = len(char.encode("utf-16-le")) // 2
+        if current and units + size > limit:
+            chunks.append("".join(current))
+            current, units = [], 0
+        current.append(char)
+        units += size
+    if current:
+        chunks.append("".join(current))
+    return chunks
 
 
 def _safe_file_name(name: str | None, default: str) -> str:
@@ -388,6 +422,51 @@ def _write_saved_file(path: Path, data: bytes) -> None:
     except BaseException:
         partial.unlink(missing_ok=True)
         raise
+
+
+class _ChatOrder:
+    """Hands each chat's messages to the router in the order they arrived.
+
+    Updates are handled concurrently, and a voice message waits for its
+    transcription (seconds, on a CPU), so a text sent right after it would
+    otherwise reach the agent first. Each message takes a turn as it
+    arrives and, before it reaches the router, waits until the message
+    before it has (or gave up its turn), for at most :data:`WAIT` seconds,
+    so nothing can stall a chat for good.
+    """
+
+    WAIT = 30 * 60
+
+    def __init__(self) -> None:
+        self._last: dict[int, asyncio.Future] = {}
+
+    def take(self, chat_id: int) -> _Turn:
+        previous = self._last.get(chat_id)
+        mine = asyncio.get_running_loop().create_future()
+        self._last[chat_id] = mine
+        return _Turn(self, chat_id, previous, mine)
+
+
+class _Turn:
+    def __init__(self, order: _ChatOrder, chat_id: int, previous: asyncio.Future | None,
+                 mine: asyncio.Future) -> None:
+        self._order, self._chat_id = order, chat_id
+        self._previous, self._mine = previous, mine
+
+    async def wait(self) -> None:
+        """Until the message before this one reached the router or gave up."""
+        if self._previous is None or self._previous.done():
+            return
+        try:
+            await asyncio.wait_for(asyncio.shield(self._previous), timeout=_ChatOrder.WAIT)
+        except (TimeoutError, asyncio.TimeoutError):
+            logger.warning("Chat %s: the message before waited too long; going on", self._chat_id)
+
+    def release(self) -> None:
+        if not self._mine.done():
+            self._mine.set_result(None)
+        if self._order._last.get(self._chat_id) is self._mine:
+            del self._order._last[self._chat_id]
 
 
 # Inline-keyboard /sessions rendering ------------------------------------- #
@@ -866,6 +945,12 @@ class TelegramChannel(BaseChannel):
         self._allowed_users: set[int] = set(self.config.telegram.allowed_users)
         self._notification_service = None  # Set after service is created
         self._watchdog_task: asyncio.Task | None = None
+        self._transcription_task: asyncio.Task | None = None
+        # Stops an install in progress when the bot stops (see stop()).
+        self._transcription_stop = threading.Event()
+        # Arrival order per chat: a message reaches the router only after
+        # the ones before it did (see _ChatOrder).
+        self._order = _ChatOrder()
         self._stopping = False
         self._last_update_time: float = 0.0  # monotonic, set on any incoming update
         # Media group (album) collection: group_id -> list of updates
@@ -1065,6 +1150,65 @@ class TelegramChannel(BaseChannel):
         self._watchdog_task = asyncio.create_task(
             self._run_watchdog(), name="telegram-polling-watchdog",
         )
+        self._transcription_stop = threading.Event()
+        self._transcription_task = asyncio.create_task(
+            self._prepare_transcription(), name="telegram-transcription-setup",
+        )
+
+    def reconsider_transcription(self) -> str | None:
+        """Try the voice model again now: transcription was turned on, or its model changed.
+
+        Called by the config reload. Starts :meth:`_prepare_transcription`
+        in the background, past the day's wait after a failure, unless one
+        is running already. Returns a line for the reload summary, or None
+        when the bot is not running or transcription is off.
+        """
+        settings = getattr(self.config, "transcription", None)
+        if self._app is None or settings is None or not settings.enabled:
+            return None
+        if self._transcription_task is not None and not self._transcription_task.done():
+            return "the voice model is being installed already"
+        self._transcription_task = asyncio.create_task(
+            self._prepare_transcription(force=True), name="telegram-transcription-setup",
+        )
+        return "checking the voice model in the background"
+
+    async def _prepare_transcription(self, *, force: bool = False) -> None:
+        """Install the local Whisper model for voice messages, if this host runs one.
+
+        Voice messages come only from Telegram, so the bot's start is when
+        it happens, in the background: the first start downloads the model
+        recommended for the host (minutes), later starts find it ready. A
+        host where no model fits is skipped, and so is
+        ``transcription.enabled: false``. A failed attempt waits a day,
+        unless *force* (turning transcription on again, see
+        :meth:`reconsider_transcription`).
+        """
+        settings = getattr(self.config, "transcription", None)
+        if settings is None or not settings.enabled:
+            return
+        from nerve.transcription import InstallError, ensure_installed
+
+        try:
+            model = await asyncio.to_thread(
+                ensure_installed, settings,
+                progress=lambda line: logger.info("Voice transcription: %s", line),
+                stop=self._transcription_stop,
+                force=force,
+            )
+        except InstallError as e:
+            if e.cancelled:
+                return
+            logger.warning(
+                "Voice transcription: installing the model failed; voice messages "
+                "stay files, next attempt in a day (or: nerve setup-transcription): %s", e,
+            )
+            return
+        except Exception:  # noqa: BLE001 - never the bot's problem
+            logger.exception("Voice transcription: preparing the model failed")
+            return
+        if model:
+            logger.info("Voice transcription: voice messages are transcribed locally with %s", model)
 
     def _announce_auth_state(self) -> None:
         """Log how DM authorization is configured — loudly when it matters.
@@ -1095,6 +1239,13 @@ class TelegramChannel(BaseChannel):
 
     async def stop(self) -> None:
         self._stopping = True
+        # An install of the voice model runs in a worker thread; without this
+        # the shutdown would wait for a download of up to an hour.
+        from nerve.transcription import cancel as cancel_transcription_install
+
+        cancel_transcription_install(self._transcription_stop)
+        if self._transcription_task and not self._transcription_task.done():
+            self._transcription_task.cancel()
         if self._watchdog_task and not self._watchdog_task.done():
             self._watchdog_task.cancel()
             try:
@@ -2321,6 +2472,93 @@ class TelegramChannel(BaseChannel):
             return line
         return ""
 
+    async def _transcribe(self, message: Any, session_id: str | None) -> str:
+        """The transcript of the voice message or video note on *message*, or "".
+
+        Only with ``transcription.enabled`` and its model installed (see
+        :mod:`nerve.transcription` and ``_prepare_transcription``); audio
+        files are not transcribed. The saved copy is transcribed, and its
+        transcript kept beside it, so a later reply to the same voice
+        message does not run the model again. With
+        ``telegram.save_attachments`` off, a temporary copy is used and
+        removed. Never raises: without a transcript the message goes on as
+        a file.
+        """
+        settings = getattr(self.config, "transcription", None)
+        if settings is None or not settings.enabled:
+            return ""
+        try:
+            media = getattr(message, "voice", None) or getattr(message, "video_note", None)
+            if not media or (getattr(media, "file_size", None) or 0) > self._MAX_DOWNLOAD_SIZE:
+                return ""
+            from nerve.transcription import chosen_model, is_installed
+
+            # Not installed (yet: _prepare_transcription may still be at it,
+            # or no model fits this host): the voice message stays a file.
+            if not is_installed(chosen_model(settings)):
+                return ""
+            typing = asyncio.create_task(self._keep_typing(message))
+            try:
+                return await self._run_transcription(message, media, session_id, settings)
+            finally:
+                typing.cancel()
+        except Exception as e:  # noqa: BLE001 - the message goes on without it
+            logger.warning("Could not transcribe a voice message: %s", e)
+            return ""
+
+    async def _run_transcription(
+        self, message: Any, media: Any, session_id: str | None, settings: Any,
+    ) -> str:
+        from nerve.transcription import transcribe, transcript_cache_path, transcription_home
+
+        length = _media_seconds(media)
+        saved = await self._save_attachment(message, session_id)
+        if saved is not None:
+            result = await transcribe(
+                settings, saved, cache=transcript_cache_path(saved), duration=length,
+            )
+            return result.text if result else ""
+        temporary = transcription_home() / "tmp" / f"{uuid.uuid4().hex}.audio"
+        try:
+            data = await self._file_bytes(media)
+            await asyncio.to_thread(_write_saved_file, temporary, data)
+            result = await transcribe(settings, temporary, duration=length)
+        finally:
+            temporary.unlink(missing_ok=True)
+        return result.text if result else ""
+
+    @staticmethod
+    async def _keep_typing(message: Any) -> None:
+        """Show "typing…" while a voice message is transcribed (Telegram drops it after ~5 s)."""
+        reply_chat_action = getattr(message, "reply_chat_action", None)
+        if not callable(reply_chat_action):
+            return
+        while True:
+            try:
+                await reply_chat_action(ChatAction.TYPING)
+            except Exception:  # noqa: BLE001 - only an indicator
+                return
+            await asyncio.sleep(4)
+
+    async def _echo_transcript(
+        self, message: Any, transcript: str, chat_id: int, session_id: str | None,
+    ) -> None:
+        """Answer a voice message with its transcript, before the agent's reply.
+
+        Sent by the channel rather than asked of the agent, so the person
+        always sees what was heard. A reply to the echo routes to the same
+        session as a reply to the voice message. Never raises.
+        """
+        for chunk in _utf16_chunks(f"🎙 {transcript}", MAX_MSG_LEN):
+            try:
+                sent = await message.reply_text(chunk)
+                sent_id = getattr(sent, "message_id", None)
+                if session_id and isinstance(sent_id, int):
+                    await self._record_reply_route(sent_id, chat_id, session_id)
+            except Exception as e:  # noqa: BLE001 - the turn goes on regardless
+                logger.warning("Could not send the transcript to chat %s: %s", chat_id, e)
+                return
+
     async def _message_attachments(
         self, message: Any, session_id: str | None, *,
         sticker: bool = True, inline_documents: bool = True,
@@ -2720,7 +2958,21 @@ class TelegramChannel(BaseChannel):
         )
 
     async def _handle_message(self, update: Update, context: Any) -> None:
-        """Handle an incoming message — text, a photo, a file or other media — via the router."""
+        """Handle an incoming message — text, a photo, a file or other media — via the router.
+
+        Takes the message's turn in its chat as it arrives (see _ChatOrder),
+        before anything is awaited, and gives it up however handling ends.
+        """
+        chat = getattr(update, "effective_chat", None)
+        order: _ChatOrder | None = getattr(self, "_order", None)
+        turn = order.take(chat.id) if order is not None and chat is not None else None
+        try:
+            await self._handle_message_in_turn(update, turn)
+        finally:
+            if turn is not None:
+                turn.release()
+
+    async def _handle_message_in_turn(self, update: Update, turn: _Turn | None) -> None:
         self._touch()
         chat = update.effective_chat
         user = update.effective_user
@@ -2765,11 +3017,12 @@ class TelegramChannel(BaseChannel):
             return
 
         await self._deliver_message(
-            update, update.message.text or update.message.caption or "",
+            update, update.message.text or update.message.caption or "", turn=turn,
         )
 
     async def _deliver_message(
         self, update: Update, text: str, *, session_id: str | None = None,
+        turn: _Turn | None = None,
     ) -> None:
         """Turn one inbound message into an agent turn.
 
@@ -2782,6 +3035,10 @@ class TelegramChannel(BaseChannel):
         and anything else lands in the chat's active session.
         """
         chat_id = update.effective_chat.id
+        # A voice message with nothing typed is spoken: its transcript is the
+        # message (see the transcription below). A forwarded one is someone
+        # else's speech, so it stays context.
+        spoken = not text.strip() and not getattr(update.message, "forward_origin", None)
 
         # Cache for reaction lookups (raw text, before reply-context prefix)
         self._cache_message(update.message.message_id, chat_id, text)
@@ -2836,12 +3093,29 @@ class TelegramChannel(BaseChannel):
         images, attachment_context = await self._message_attachments(
             update.message, landing_session,
         )
+        # A voice message or video note, transcribed when a local model is
+        # installed. Sent alone, its transcript is the request: the person
+        # sees it first, then the agent's answer. With text, it is context.
+        transcript = await self._transcribe(update.message, landing_session)
+        if transcript and spoken:
+            self._cache_message(update.message.message_id, chat_id, transcript)
+            await self._echo_transcript(update.message, transcript, chat_id, landing_session)
+            heard = f"{_TRANSCRIPT_NOTE}\n{transcript}"
+            text = f"{text}\n\n{heard}" if text else heard
+        elif transcript:
+            attachment_context += f"\n[Transcript: {_label_text(transcript)}]"
         if attachment_context:
             text = f"{attachment_context}\n\n{text}" if text else attachment_context
         if reply_msg:
             reply_blocks, reply_attachment_context = await self._message_attachments(
                 reply_msg, landing_session, sticker=False,
             )
+            reply_transcript = await self._transcribe(reply_msg, landing_session)
+            if reply_transcript:
+                line = f"[Transcript: {_label_text(reply_transcript)}]"
+                reply_attachment_context = (
+                    f"{reply_attachment_context}\n{line}" if reply_attachment_context else line
+                )
             if reply_attachment_context:
                 text = (
                     f"{reply_attachment_context}\n\n{text}" if text
@@ -2879,6 +3153,12 @@ class TelegramChannel(BaseChannel):
             session_id=target_session,
             metadata=metadata,
         )
+
+        # In arrival order: a text sent right after a voice message must not
+        # reach the agent while the voice message is still being transcribed.
+        if turn is not None:
+            await turn.wait()
+            turn.release()
 
         try:
             await self.router.handle_message(msg)

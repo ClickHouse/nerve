@@ -23,7 +23,7 @@ and migration splits a legacy `config.yaml` on the same table:
 
 | Layer | Gets |
 |-------|------|
-| `config.yaml` | `workspace`, `deployment`, `provider.aws_profile`, `gateway.ssl.*`, `gateway.public_url`, `proxy`, `docker`, `telegram.enabled`, `slack.enabled`, `sync.gmail.accounts`, `external_agents`, `mcp_endpoint`, `mcp_apps`, `artifacts`, `workflows.runs_dir` |
+| `config.yaml` | `workspace`, `deployment`, `provider.aws_profile`, `gateway.ssl.*`, `gateway.public_url`, `proxy`, `docker`, `telegram.enabled`, `slack.enabled`, `transcription`, `sync.gmail.accounts`, `external_agents`, `mcp_endpoint`, `mcp_apps`, `artifacts`, `workflows.runs_dir` |
 | `settings.yaml` | `timezone`, `gateway.host`/`port`/`loop`, `provider.type`/`aws_region` (incl. the region-scoped Bedrock model IDs), `agent.*`, `memory.*`, `sessions.*`, `sync.*`, the rest of `workflows.*` (the budget caps and cadence), `houseofagents.*`, quiet hours, `telegram.dm_policy`/`stream_mode` |
 
 The test is whether the value would be wrong on another machine: filesystem
@@ -256,7 +256,7 @@ A reload is always explicit. Two things cause one:
 | `retention.*`, `backup.*`, and the `sessions.*` the background loops read | ✅ from the next cycle of that loop |
 | `external_agents.targets` (including each target's `enabled`), `.sync_interval_minutes`, `.conflict_policy` | ✅ from the next sweep, provided at least one target existed at startup (see the restart table) |
 | `sessions.sticky_period_minutes` | ✅ |
-| `telegram.dm_policy`, `.stream_mode`, `.reply_routes_to_origin_session`, `.save_attachments` | ✅ read per update. Tightening `open` to `pairing` takes effect on the next message; toggling `reply_routes_to_origin_session` takes effect on the next message, and applies to replies to earlier messages too (routes are recorded while it is off); toggling `save_attachments` takes effect on the next message and leaves files already saved in place; `allowed_users` does not follow it (see the restart table) |
+| `telegram.dm_policy`, `.stream_mode`, `.reply_routes_to_origin_session`, `.save_attachments`, and `transcription.*` | ✅ read per update. Tightening `open` to `pairing` takes effect on the next message; toggling `reply_routes_to_origin_session` takes effect on the next message, and applies to replies to earlier messages too (routes are recorded while it is off); toggling `save_attachments` takes effect on the next message and leaves files already saved in place; `transcription.enabled: false` takes effect on the next message; turning it back on, or naming another `transcription.model`, starts an install of a missing model in the background right away, also within the day's wait after a failure, and an installed model works from the next message; `allowed_users` does not follow it (see the restart table) |
 | `slack.*` | ✅ `enabled` starts or stops the channel; same-workspace token changes reconnect and roll back on failure; other changes apply to the next event. In hosted mode `enabled: false` makes Nerve reject the Slack events that arrive and stops notifications until it is `true` again, while the records of a hosted GitHub source and the events of the other hosted providers continue to arrive; `source.*` applies to the next event, and `mode` needs a restart (see the restart table) |
 | `email.enabled` | ✅ read per event. The reload publishes the subscriptions to the gateway again, which then takes or refuses new mail. When no stream sends them, the reload reports `subscriptions` with a "not sent yet" note, which is not an error: the next stream that connects sends them before Nerve reads from it. The email channel must exist: usable `channels.hosted` settings at startup give it. Without usable settings the reload repeats the startup warning under `email`; with usable settings and no email channel it says that a restart is needed (see [Email](#email)) |
 | `workflows.*` and `workflows.review_loop.*` — budget caps, concurrency, the warning fraction, iteration and criteria caps, leg engines/models, the verifier sandbox | ✅ read per use, by loops and runs already in flight as well as new ones. The two `enabled` flags and the two loop cadences are the exceptions; see the restart table |
@@ -1450,6 +1450,47 @@ deny-eligible, where a spoofable name can only subtract access.
 
 **Never collected:** private chats, the bot's own messages, other bots, and
 `/pair` commands.
+
+### Voice transcription
+
+Voice messages and video notes sent to the Telegram bot are transcribed on
+this machine by a local [faster-whisper](https://github.com/SYSTRAN/faster-whisper)
+model; no audio leaves it. Nobody is asked: when the bot starts, Nerve
+installs the model recommended for this host in the background (see
+[setup.md](setup.md#voice-transcription)), or skips it when none fits the
+memory or the free disk space. Until a model is ready, and whenever
+transcription is off, voice messages reach the agent as files.
+
+| Key | Type | Default | Description |
+|-----|------|---------|-------------|
+| `transcription.enabled` | bool | `true` | Transcribe voice messages and video notes; `false` installs nothing and leaves them files. Audio files are never transcribed |
+| `transcription.model` | string | `""` | `""` is the model recommended for this host; or one of `tiny`, `base`, `small`, `medium`, `large-v3-turbo`, `large-v3` |
+| `transcription.language` | string | `""` | An ISO 639-1 code such as `ru` to skip language detection; empty detects it |
+| `transcription.timeout_seconds` | int | `300` | A transcription that runs longer is stopped, and the message goes on without it |
+
+These keys are machine-local (`config.yaml`), as the model is installed on
+this box: the environment and the model files live under
+`NERVE_HOME/transcription/` (`venv/`, `models/`), apart from Nerve's own
+environment. Each voice message runs the model in a child process, one at a
+time, so its memory goes back when it is done.
+
+What the agent gets:
+
+- A voice message or video note sent alone: the bot first answers it with
+  the transcript (`🎙 …`), sent by the channel rather than the agent, and the
+  transcript is the message the agent acts on.
+- One with a caption, a forwarded one (someone else's speech), or the one a
+  message replies to: a `[Transcript: …]` line beside the file, and no echo.
+- Audio over 20 minutes is not transcribed. The timeout grows with the
+  audio, to three times its length.
+
+Messages of one chat reach the agent in the order they were sent: a text
+sent right after a voice message waits until the voice message is
+transcribed.
+- Transcription off, the model not ready, or a failure: the file alone. A
+  transcript is kept beside the saved file (`<file>.transcript.json`), so a
+  later reply to the same voice message does not run the model again;
+  deleting the session deletes both.
 
 ## Slack
 

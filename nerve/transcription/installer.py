@@ -1,0 +1,314 @@
+"""Install faster-whisper and a model in an environment of its own.
+
+Everything lives under ``<NERVE_HOME>/transcription/``:
+
+    venv/              a virtual environment with faster-whisper (pinned)
+    models/            the Hugging Face cache the models download into
+    models/<name>.ready  written once a model downloaded completely
+    model              the model installed for this host on its own
+    install-failed.json  the last failed attempt, so it is not retried at once
+
+Nobody is asked: :func:`ensure_installed` installs the model recommended for
+the host when the Telegram bot starts, or skips when none fits.
+
+Nerve's own environment is not touched: faster-whisper brings CTranslate2,
+ONNX Runtime and PyAV, which Nerve does not otherwise need. The environment
+is built with ``uv`` when it is on PATH, else with ``venv`` and ``pip``.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import os
+import shutil
+import subprocess
+import sys
+import threading
+import time
+from pathlib import Path
+from typing import TYPE_CHECKING, Callable
+
+from nerve import paths
+from nerve.transcription.host import MODELS, detect_host, model_named, recommend
+
+if TYPE_CHECKING:
+    from nerve.config import TranscriptionConfig
+
+logger = logging.getLogger(__name__)
+
+FASTER_WHISPER_VERSION = "1.2.1"
+# faster-whisper 1.2.1 opens audio with ``av.open(..., metadata_errors=...)``,
+# which PyAV 19 no longer accepts; with av 19 every transcription fails.
+_PACKAGES = (f"faster-whisper=={FASTER_WHISPER_VERSION}", "av<19")
+
+# Installing the package resolves and downloads a few hundred megabytes; a
+# large model is over 3 GB.
+_INSTALL_TIMEOUT = 30 * 60
+_DOWNLOAD_TIMEOUT = 90 * 60
+# A failed automatic install is tried again after this long, not at every start.
+RETRY_AFTER_SECONDS = 24 * 60 * 60
+
+
+class InstallError(Exception):
+    """The environment or the model could not be installed.
+
+    ``cancelled`` is set when Nerve stopped it (see :func:`cancel_running`):
+    not a failure, so it is tried again at the next start.
+    """
+
+    def __init__(self, message: str, *, cancelled: bool = False):
+        super().__init__(message)
+        self.cancelled = cancelled
+
+
+def transcription_home() -> Path:
+    return paths.nerve_path("transcription")
+
+
+def venv_dir() -> Path:
+    return transcription_home() / "venv"
+
+
+def models_dir() -> Path:
+    return transcription_home() / "models"
+
+
+def venv_python() -> Path:
+    venv = venv_dir()
+    if os.name == "nt":
+        return venv / "Scripts" / "python.exe"
+    return venv / "bin" / "python"
+
+
+def worker_path() -> Path:
+    return Path(__file__).with_name("worker.py")
+
+
+def _ready_marker(model: str) -> Path:
+    return models_dir() / f"{model}.ready"
+
+
+def _auto_model_file() -> Path:
+    return transcription_home() / "model"
+
+
+def _failure_file() -> Path:
+    return transcription_home() / "install-failed.json"
+
+
+def chosen_model(settings: TranscriptionConfig) -> str:
+    """The model in use: ``transcription.model``, else the one installed automatically."""
+    if settings.model:
+        return settings.model
+    try:
+        name = _auto_model_file().read_text(encoding="utf-8").strip()
+    except OSError:
+        return ""
+    return name if model_named(name) else ""
+
+
+def last_failure() -> dict | None:
+    """The last failed install: ``{"model", "error", "at"}`` (epoch seconds), or None."""
+    try:
+        data = json.loads(_failure_file().read_text(encoding="utf-8"))
+        return {"model": str(data["model"]), "error": str(data["error"]), "at": float(data["at"])}
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
+
+def ensure_installed(
+    settings: TranscriptionConfig,
+    *,
+    progress: Callable[[str], None] = lambda _line: None,
+    force: bool = False,
+    stop: threading.Event | None = None,
+) -> str | None:
+    """Make the model for voice messages ready; returns it, or None to skip.
+
+    Off (``transcription.enabled: false``): nothing. With
+    ``transcription.model`` set, that model; else the one installed before,
+    or the one recommended for this host, or None when none fits the memory
+    or the disk. A failure is recorded and raised; until
+    :data:`RETRY_AFTER_SECONDS` have passed the same model is not tried
+    again, unless *force* (the CLI) asks.
+    """
+    if not settings.enabled:
+        return None
+    if settings.model:
+        model = settings.model
+    else:
+        current = chosen_model(settings)
+        if current and is_installed(current):
+            return current
+        recommended = recommend(detect_host(transcription_home()))
+        if recommended is None:
+            logger.info(
+                "Voice transcription skipped: no Whisper model fits the memory "
+                "or the free disk space of this host"
+            )
+            return None
+        model = recommended
+    if is_installed(model):
+        return model
+    failure = last_failure()
+    if (
+        not force and failure is not None and failure["model"] == model
+        and time.time() - failure["at"] < RETRY_AFTER_SECONDS
+    ):
+        return None
+    try:
+        install(model, progress=progress, stop=stop)
+    except InstallError as e:
+        if e.cancelled:
+            raise
+        transcription_home().mkdir(parents=True, exist_ok=True)
+        _failure_file().write_text(
+            json.dumps({"model": model, "error": str(e), "at": time.time()}), encoding="utf-8",
+        )
+        raise
+    _failure_file().unlink(missing_ok=True)
+    if not settings.model:
+        _auto_model_file().write_text(model + "\n", encoding="utf-8")
+    return model
+
+
+def is_installed(model: str) -> bool:
+    """True when the environment exists and *model* downloaded completely."""
+    return bool(model) and venv_python().is_file() and _ready_marker(model).is_file()
+
+
+def installed_models() -> list[str]:
+    """The offered models that are ready here, smallest first."""
+    return [m.name for m in MODELS if is_installed(m.name)]
+
+
+# What the installer and the worker may see of Nerve's environment. They run
+# third-party code (pip may build a package), so credentials stay out: the
+# Docker entrypoint exports ANTHROPIC_API_KEY, CLAUDE_CODE_OAUTH_TOKEN and
+# GH_TOKEN. UV_PROJECT_ENVIRONMENT would make uv act on Nerve's own venv, and
+# VIRTUAL_ENV, PYTHONPATH and PYTHONHOME would change what python imports.
+_ENV_NAMES = frozenset({
+    "PATH", "HOME", "USER", "LOGNAME", "LANG", "TZ", "TMPDIR", "TMP", "TEMP",
+    "SYSTEMROOT", "XDG_CACHE_HOME", "XDG_DATA_HOME",
+    "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "ALL_PROXY",
+    "http_proxy", "https_proxy", "no_proxy", "all_proxy",
+    "SSL_CERT_FILE", "SSL_CERT_DIR", "REQUESTS_CA_BUNDLE", "CURL_CA_BUNDLE",
+})
+_ENV_PREFIXES = ("LC_", "HF_", "HUGGINGFACE_", "PIP_", "UV_")
+_ENV_DENIED = frozenset({"UV_PROJECT_ENVIRONMENT", "HF_TOKEN", "HUGGING_FACE_HUB_TOKEN"})
+
+
+def subprocess_env() -> dict[str, str]:
+    """The environment for the installer and the worker: an allowlist (above)."""
+    env = {
+        k: v for k, v in os.environ.items()
+        if k not in _ENV_DENIED and (k in _ENV_NAMES or k.startswith(_ENV_PREFIXES))
+    }
+    env["HF_HUB_DISABLE_TELEMETRY"] = "1"
+    env["PYTHONIOENCODING"] = "utf-8"
+    return env
+
+
+# Children of installs in progress, each with the event that stops its
+# install, so stopping the bot can end them rather than wait up to an hour
+# for a download inside a worker thread.
+_running: dict[subprocess.Popen, threading.Event] = {}
+_running_lock = threading.Lock()
+
+
+def cancel(stop: threading.Event) -> None:
+    """Stop the install that *stop* was given to; it is not a failure."""
+    stop.set()
+    with _running_lock:
+        procs = [proc for proc, event in _running.items() if event is stop]
+    for proc in procs:
+        proc.kill()
+
+
+def _run(
+    cmd: list[str], *, timeout: int, what: str, stop: threading.Event | None = None,
+) -> str:
+    stop = stop or threading.Event()
+    if stop.is_set():
+        raise InstallError(f"{what} was stopped", cancelled=True)
+    try:
+        proc = subprocess.Popen(
+            cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+            env=subprocess_env(),
+        )
+    except OSError as e:
+        raise InstallError(f"{what} could not start: {e}") from None
+    with _running_lock:
+        _running[proc] = stop
+    try:
+        stdout, stderr = proc.communicate(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        proc.communicate()
+        raise InstallError(f"{what} took longer than {timeout // 60} minutes") from None
+    finally:
+        with _running_lock:
+            _running.pop(proc, None)
+    if stop.is_set():
+        raise InstallError(f"{what} was stopped", cancelled=True)
+    if proc.returncode != 0:
+        tail = "\n".join((stderr or stdout).strip().splitlines()[-15:])
+        raise InstallError(f"{what} failed (exit {proc.returncode}):\n{tail}")
+    return stdout
+
+
+def install(
+    model: str,
+    *,
+    progress: Callable[[str], None] = lambda _line: None,
+    python: str | None = None,
+    stop: threading.Event | None = None,
+) -> None:
+    """Make *model* ready: the environment, the model files, then a check.
+
+    Safe to run again: an existing environment is reused and brought to the
+    pinned version, one whose python is gone (a new base image, a broken
+    earlier attempt) is built again, and a model already downloaded is only
+    checked. The check transcribes a second of silence, so a model is ready
+    only once it loads and audio decodes.
+    """
+    if model_named(model) is None:
+        names = ", ".join(m.name for m in MODELS)
+        raise InstallError(f"Unknown model {model!r}; choose one of: {names}")
+    base_python = python or sys.executable
+    home = transcription_home()
+    home.mkdir(parents=True, exist_ok=True)
+    uv = shutil.which("uv")
+
+    if not venv_python().is_file():
+        if venv_dir().exists() or venv_dir().is_symlink():
+            shutil.rmtree(venv_dir(), ignore_errors=True)
+        progress("Creating the environment")
+        if uv:
+            _run([uv, "venv", "--python", base_python, str(venv_dir())],
+                 timeout=_INSTALL_TIMEOUT, what="Creating the environment", stop=stop)
+        else:
+            _run([base_python, "-m", "venv", str(venv_dir())],
+                 timeout=_INSTALL_TIMEOUT, what="Creating the environment", stop=stop)
+
+    package = _PACKAGES[0]
+    progress(f"Installing {package}")
+    if uv:
+        _run([uv, "pip", "install", "--python", str(venv_python()), *_PACKAGES],
+             timeout=_INSTALL_TIMEOUT, what=f"Installing {package}", stop=stop)
+    else:
+        _run([str(venv_python()), "-m", "pip", "install", "--disable-pip-version-check", *_PACKAGES],
+             timeout=_INSTALL_TIMEOUT, what=f"Installing {package}", stop=stop)
+
+    size = model_named(model).download_mb
+    progress(f"Downloading the {model} model (about {size} MB)")
+    models_dir().mkdir(parents=True, exist_ok=True)
+    worker = [str(venv_python()), "-I", str(worker_path())]
+    target = ["--model", model, "--models-dir", str(models_dir())]
+    stdout = _run([*worker, "download", *target],
+                  timeout=_DOWNLOAD_TIMEOUT, what=f"Downloading the {model} model", stop=stop)
+    progress(f"Checking the {model} model")
+    _run([*worker, "check", *target], timeout=_INSTALL_TIMEOUT, what=f"Checking the {model} model", stop=stop)
+    _ready_marker(model).write_text(stdout.strip() + "\n", encoding="utf-8")
+    progress(f"The {model} model is ready")
