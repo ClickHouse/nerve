@@ -1666,6 +1666,14 @@ class TelegramConfig:
     # restores the old behaviour: a reply is context-only — it quotes the
     # replied-to message and lands in the active session, like a plain message.
     reply_routes_to_origin_session: bool = True
+    # On (the default), a file the user sends — a photo, a document of any
+    # type, a voice message, audio, a video, a video note or a GIF, on the
+    # message itself or on the message it replies to — is saved in the
+    # session's upload directory (<workspace>/.uploads/<session id>/), and
+    # the turn names the saved path, so the agent can open the file with its
+    # tools. False writes nothing to disk: the turn names the attachment and
+    # carries only what is read inline (photos, images, PDFs, text, ZIPs).
+    save_attachments: bool = True
     # Chats whose traffic feeds the inbox — see ChannelSourceConfig.
     source: ChannelSourceConfig = field(default_factory=ChannelSourceConfig)
 
@@ -1714,6 +1722,7 @@ class TelegramConfig:
             reply_routes_to_origin_session=d.get(
                 "reply_routes_to_origin_session", True,
             ),
+            save_attachments=d.get("save_attachments", True),
             source=ChannelSourceConfig.from_dict(
                 d.get("source", {}), subject="chats",
             ).outside_hosted_mode("chats"),

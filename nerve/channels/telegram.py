@@ -10,14 +10,18 @@ from __future__ import annotations
 import asyncio
 import base64
 import collections
+import hashlib
 import html as _html
 import logging
+import mimetypes
+import os
 import re
 import socket
 import subprocess
 import sys
 import time
-from datetime import datetime, timezone
+import uuid
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Awaitable, Callable, TYPE_CHECKING
 from zoneinfo import ZoneInfo
@@ -239,6 +243,24 @@ def _format_reply_context(message: Any) -> str:
     return "\n".join(parts)
 
 
+# Media that is not a photo, a sticker or a document, as (message attribute,
+# label in the turn), and the file name each is saved under when Telegram
+# gives none. A GIF is left out: Telegram sets ``document`` on it as well,
+# so it is read as a document.
+_MEDIA_LABELS: tuple[tuple[str, str], ...] = (
+    ("voice", "Voice message"),
+    ("audio", "Audio"),
+    ("video", "Video"),
+    ("video_note", "Video note"),
+)
+_MEDIA_DEFAULT_NAMES: dict[str, str] = {
+    "voice": "voice.ogg",
+    "audio": "audio",
+    "video": "video.mp4",
+    "video_note": "video_note.mp4",
+}
+
+
 def _describe_telegram_attachment(message: Any) -> str:
     """Name a message's attachment without downloading it.
 
@@ -253,7 +275,119 @@ def _describe_telegram_attachment(message: Any) -> str:
         return f"[File: {document.file_name or 'unnamed'}]"
     if getattr(message, "photo", None):
         return "[Photo]"
+    for attribute, label in _MEDIA_LABELS:
+        if getattr(message, attribute, None):
+            return f"[{label}]"
     return ""
+
+
+# Room for a saved file's name in bytes: with the 17-byte id prefix and the
+# 14-byte suffix of its temporary file it fits the common 255-byte limit.
+_MAX_SAVED_NAME_BYTES = 180
+_UNSAFE_NAME_CHARS = re.compile(r"[\x00-\x1f\x7f/\\]")
+# Invisible characters that make a name read as something else: zero-width
+# and direction marks, bidi embeddings, overrides and isolates, the BOM.
+_INVISIBLE_CHARS = re.compile("[\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]")
+
+
+def _format_size(size: int) -> str:
+    """A file size as the attachment lines show it: KB below 1 MB, MB above."""
+    return f"{size / 1024:.0f} KB" if size < 1_000_000 else f"{size / 1_000_000:.1f} MB"
+
+
+def _media_duration(media: Any) -> str:
+    """``m:ss`` (``h:mm:ss`` from an hour) for a voice message, audio or video.
+
+    Returns "" when the length is unknown. python-telegram-bot 22 warns on
+    each read of the ``duration`` attribute while it moves it from seconds
+    to a ``timedelta``; the API form from ``to_dict()`` is always seconds.
+    """
+    to_dict = getattr(media, "to_dict", None)
+    if callable(to_dict):
+        value = to_dict().get("duration")
+    else:
+        value = getattr(media, "duration", None)
+    if isinstance(value, timedelta):
+        value = value.total_seconds()
+    if not isinstance(value, (int, float)) or value < 0:
+        return ""
+    hours, rest = divmod(int(value), 3600)
+    minutes, seconds = divmod(rest, 60)
+    if hours:
+        return f"{hours}:{minutes:02d}:{seconds:02d}"
+    return f"{minutes}:{seconds:02d}"
+
+
+def _safe_file_name(name: str | None, default: str) -> str:
+    """*name* as one file name: no separators or control characters, bounded.
+
+    The name comes from the sender (a forwarded document keeps its original
+    name), so it must not climb out of the upload directory or overrun the
+    file name limit. The extension survives the cut.
+    """
+    name = _UNSAFE_NAME_CHARS.sub("_", _INVISIBLE_CHARS.sub("", (name or "").strip()))
+    if name.strip("._ ") == "":
+        name = default
+    if len(name.encode("utf-8")) <= _MAX_SAVED_NAME_BYTES:
+        return name
+    stem, ext = os.path.splitext(name)
+    if len(ext.encode("utf-8")) > 16:
+        stem, ext = name, ""
+    budget = _MAX_SAVED_NAME_BYTES - len(ext.encode("utf-8"))
+    stem = stem.encode("utf-8")[:budget].decode("utf-8", errors="ignore")
+    return stem + ext
+
+
+def _label_text(value: Any) -> str:
+    """Sender-given text (a file name, a title) fit for one line of the turn.
+
+    Line breaks and control characters become spaces and invisible
+    characters go, so the text cannot start a line of its own, such as a
+    forged ``[Saved to …]``.
+    """
+    if not isinstance(value, str):
+        return ""
+    value = _INVISIBLE_CHARS.sub("", value)
+    return " ".join(re.sub(r"[\x00-\x1f\x7f]", " ", value).split())
+
+
+def _saved_file(message: Any) -> tuple[Any, str, str] | None:
+    """The file on *message* that the bot saves, as (file, name, media type).
+
+    A photo (its largest size), a document — a GIF included — or the media in
+    ``_MEDIA_LABELS``. None for a message without one: text, or a sticker,
+    which is read as an image and never saved.
+    """
+    photos = getattr(message, "photo", None)
+    if photos:
+        return photos[-1], "photo.jpg", "image/jpeg"
+    for attribute in ("document", *_MEDIA_DEFAULT_NAMES):
+        media = getattr(message, attribute, None)
+        if not media:
+            continue
+        media_type = getattr(media, "mime_type", None) or ""
+        default = _MEDIA_DEFAULT_NAMES.get(attribute, "file")
+        if attribute == "audio":
+            default += mimetypes.guess_extension(media_type) or ""
+        name = _safe_file_name(getattr(media, "file_name", None), default)
+        if not media_type:
+            # ``report.csv.gz`` guesses as CSV with gzip encoding: not CSV.
+            guessed, encoding = mimetypes.guess_type(name)
+            media_type = guessed if guessed and not encoding else "application/octet-stream"
+        return media, name, media_type
+    return None
+
+
+def _write_saved_file(path: Path, data: bytes) -> None:
+    """Write *data* to *path* whole: through a temporary file, then renamed."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    partial = path.with_name(f"{path.name}.{uuid.uuid4().hex[:8]}.part")
+    try:
+        partial.write_bytes(data)
+        os.replace(partial, path)
+    except BaseException:
+        partial.unlink(missing_ok=True)
+        raise
 
 
 # Inline-keyboard /sessions rendering ------------------------------------- #
@@ -882,7 +1016,10 @@ class TelegramChannel(BaseChannel):
         ))
         app.add_handler(CallbackQueryHandler(self._handle_callback_query))
         app.add_handler(MessageHandler(
-            filters.TEXT | filters.PHOTO | filters.COMMAND | filters.Sticker.ALL | filters.Document.ALL,
+            filters.TEXT | filters.PHOTO | filters.COMMAND | filters.Sticker.ALL
+            # A GIF sets ``document`` too, so Document.ALL takes it.
+            | filters.Document.ALL | filters.VOICE | filters.AUDIO
+            | filters.VIDEO | filters.VIDEO_NOTE,
             self._handle_message,
         ))
         app.add_handler(MessageReactionHandler(self._handle_reaction))
@@ -2074,17 +2211,176 @@ class TelegramChannel(BaseChannel):
     #  Message handler — construct InboundMessage and delegate             #
     # ------------------------------------------------------------------ #
 
-    async def _extract_image(self, message: Any) -> dict[str, str] | None:
-        """Download and base64-encode an image from a Telegram message."""
+    async def _file_bytes(self, media: Any, saved: Path | None = None) -> bytes:
+        """The bytes of a Telegram file: from *saved* when the bot saved it, else fetched."""
+        if saved is not None:
+            try:
+                return await asyncio.to_thread(saved.read_bytes)
+            except OSError as e:
+                logger.warning("Saved attachment %s is unreadable, fetching it: %s", saved, e)
+        tg_file = await media.get_file()
+        return bytes(await tg_file.download_as_bytearray())
+
+    async def _save_attachment(self, message: Any, session_id: str | None) -> Path | None:
+        """Save the file on *message* in the upload directory of *session_id*.
+
+        With ``telegram.save_attachments`` on, the file goes to
+        ``<workspace>/.uploads/<session id>/`` and into ``uploaded_files``,
+        like a file uploaded in the web UI, so deleting the session deletes
+        it. Returns the path, or None: saving is off, the message has no file
+        (see ``_saved_file``), the file is over the Bot API download limit,
+        or the save failed. A file this session already has — the same
+        Telegram ``file_unique_id``, as when a message replies to it — is not
+        fetched again.
+        """
+        if not session_id or not getattr(self.config.telegram, "save_attachments", True):
+            return None
+        found = _saved_file(message)
+        if found is None:
+            return None
+        media, name, media_type = found
+        if (getattr(media, "file_size", None) or 0) > self._MAX_DOWNLOAD_SIZE:
+            return None
+
+        from nerve.gateway.routes.files import session_upload_dir
+
+        directory = session_upload_dir(session_id, self.config.workspace)
+        if directory is None:
+            logger.warning("Session id %r names no upload directory; not saving", session_id)
+            return None
+        unique = getattr(media, "file_unique_id", None) or uuid.uuid4().hex
+        file_id = hashlib.sha256(
+            f"telegram:{session_id}:{unique}".encode("utf-8"),
+        ).hexdigest()[:16]
+        db = self.router.engine.db
+        try:
+            record = await db.get_uploaded_file(file_id)
+            # The recorded name, in this workspace: it may have moved since.
+            path = directory / (Path(record["disk_path"]).name if record else f"{file_id}_{name}")
+            if record and path.is_file():
+                return path
+            data = await self._file_bytes(media)
+            await asyncio.to_thread(_write_saved_file, path, data)
+            if record is None:
+                try:
+                    await db.save_uploaded_file(
+                        file_id=file_id,
+                        session_id=session_id,
+                        filename=name,
+                        media_type=media_type,
+                        file_type=(
+                            "image" if media_type in self._IMAGE_MIMES
+                            else "pdf" if media_type == "application/pdf"
+                            else "file"
+                        ),
+                        file_size=len(data),
+                        disk_path=str(path),
+                    )
+                except Exception:
+                    # Two deliveries of one file at once (a message and a
+                    # quick reply to it): the other one recorded it first.
+                    if await db.get_uploaded_file(file_id) is None:
+                        # Unrecorded, nothing would ever delete it.
+                        path.unlink(missing_ok=True)
+                        raise
+        except Exception as e:
+            logger.warning("Failed to save Telegram attachment %s: %s", name, e)
+            return None
+        return path
+
+    def _describe_media(self, message: Any) -> str:
+        """The line naming a voice message, audio, video or video note, else "".
+
+        Read without a download, so it is the same whether or not the file
+        was saved.
+        """
+        for attribute, label in _MEDIA_LABELS:
+            media = getattr(message, attribute, None)
+            if not media:
+                continue
+            parts: list[str] = []
+            if attribute == "audio":
+                title = " – ".join(
+                    p for p in (
+                        _label_text(getattr(media, "performer", None)),
+                        _label_text(getattr(media, "title", None)),
+                    ) if p
+                )
+                parts.append(title or _label_text(getattr(media, "file_name", None)))
+            elif attribute == "video":
+                parts.append(_label_text(getattr(media, "file_name", None)))
+            parts.append(_media_duration(media))
+            size = getattr(media, "file_size", None) or 0
+            if size:
+                parts.append(_format_size(size))
+            parts.append(getattr(media, "mime_type", None) or "")
+            details = ", ".join(p for p in parts if p)
+            line = f"[{label}: {details}]" if details else f"[{label}]"
+            if size > self._MAX_DOWNLOAD_SIZE:
+                line += "\n(File too large to download)"
+            return line
+        return ""
+
+    async def _message_attachments(
+        self, message: Any, session_id: str | None, *,
+        sticker: bool = True, inline_documents: bool = True,
+    ) -> tuple[list[dict[str, str]], str]:
+        """Content blocks and context text for the attachment on one message.
+
+        What is read inline stays as it was: a photo or an image as an image
+        block, a PDF as a document block, text and ZIP contents in the text,
+        a sticker as its image. Voice messages, audio and video are named.
+        With ``telegram.save_attachments`` on, the file is also saved for
+        *session_id* (see ``_save_attachment``) and the text gives its path,
+        so the agent can open what cannot be read inline. *sticker* is off
+        for a replied-to message, whose sticker was never read.
+        *inline_documents* off names a document without reading it inline:
+        an album holds up to ten, which inline could overrun the request.
+        """
+        blocks: list[dict[str, str]] = []
+        lines: list[str] = []
+        saved = await self._save_attachment(message, session_id)
+
+        image = await self._extract_image(message, saved)
+        if image:
+            blocks.append(image)
+        if sticker:
+            sticker_image, sticker_context = await self._extract_sticker(message)
+            if sticker_context:
+                lines.append(sticker_context)
+            if sticker_image:
+                blocks.append(sticker_image)
+        doc_blocks, doc_context = await self._extract_document(
+            message, saved, inline=inline_documents,
+        )
+        if doc_context:
+            lines.append(doc_context)
+        blocks.extend(doc_blocks)
+        media_line = self._describe_media(message)
+        if media_line:
+            lines.append(media_line)
+
+        if saved is not None:
+            if getattr(message, "photo", None):
+                lines.append("[Photo]")
+            lines.append(f"[Saved to {saved}]")
+        return blocks, "\n".join(lines)
+
+    async def _extract_image(
+        self, message: Any, saved: Path | None = None,
+    ) -> dict[str, str] | None:
+        """Download and base64-encode an image from a Telegram message.
+
+        *saved* is the photo's saved copy, read instead of a second download.
+        """
         if message.photo:
             # Telegram provides multiple resolutions; pick the largest
             photo = message.photo[-1]
-            tg_file = await photo.get_file()
-            data = await tg_file.download_as_bytearray()
+            data = await self._file_bytes(photo, saved)
             return {
                 "type": "base64",
                 "media_type": "image/jpeg",
-                "data": base64.b64encode(bytes(data)).decode("utf-8"),
+                "data": base64.b64encode(data).decode("utf-8"),
             }
         return None
 
@@ -2170,7 +2466,7 @@ class TelegramChannel(BaseChannel):
     _MAX_DOWNLOAD_SIZE: int = 20_000_000   # ~20 MB — Telegram Bot API limit
 
     async def _extract_document(
-        self, message: Any,
+        self, message: Any, saved: Path | None = None, *, inline: bool = True,
     ) -> tuple[list[dict[str, str]], str]:
         """Extract document content and context from a Telegram message.
 
@@ -2180,27 +2476,30 @@ class TelegramChannel(BaseChannel):
         - PDFs: blocks=[pdf_dict], context has metadata.
         - ZIP archives: blocks=[images/pdfs inside], context has metadata + text.
         - Other: blocks=[], context has metadata only.
+
+        *saved* is the document's saved copy, read instead of a second download.
+        *inline* off returns the metadata line alone, without a download.
         """
         doc = getattr(message, "document", None)
         if not doc:
             return [], ""
 
-        file_name = doc.file_name or "unnamed"
+        file_name = _label_text(doc.file_name) or "unnamed"
         mime = doc.mime_type or ""
         size = doc.file_size or 0
         ext = ""
         if "." in file_name:
             ext = "." + file_name.rsplit(".", 1)[-1].lower()
 
-        size_str = (
-            f"{size / 1024:.0f} KB" if size < 1_000_000
-            else f"{size / 1_000_000:.1f} MB"
-        )
+        size_str = _format_size(size)
         meta_line = f"[Document: {file_name} ({size_str}, {mime or 'unknown type'})]"
 
         # -- Too large to download via Bot API --
         if size > self._MAX_DOWNLOAD_SIZE:
             return [], f"{meta_line}\n(File too large to download)"
+
+        if not inline:
+            return [], meta_line
 
         # -- Text-like files --
         is_text = (
@@ -2212,9 +2511,8 @@ class TelegramChannel(BaseChannel):
             if size > self._MAX_TEXT_SIZE:
                 return [], f"{meta_line}\n(Text file too large to display — {size_str})"
             try:
-                tg_file = await doc.get_file()
-                data = await tg_file.download_as_bytearray()
-                content = bytes(data).decode("utf-8", errors="replace")
+                data = await self._file_bytes(doc, saved)
+                content = data.decode("utf-8", errors="replace")
                 return [], f"{meta_line}\n```\n{content}\n```"
             except Exception as e:
                 logger.warning("Failed to download text document %s: %s", file_name, e)
@@ -2223,12 +2521,11 @@ class TelegramChannel(BaseChannel):
         # -- Image files sent as documents --
         if mime in self._IMAGE_MIMES:
             try:
-                tg_file = await doc.get_file()
-                data = await tg_file.download_as_bytearray()
+                data = await self._file_bytes(doc, saved)
                 image = {
                     "type": "base64",
                     "media_type": mime,
-                    "data": base64.b64encode(bytes(data)).decode("utf-8"),
+                    "data": base64.b64encode(data).decode("utf-8"),
                 }
                 return [image], meta_line
             except Exception as e:
@@ -2238,12 +2535,11 @@ class TelegramChannel(BaseChannel):
         # -- PDF --
         if mime == "application/pdf" or ext == ".pdf":
             try:
-                tg_file = await doc.get_file()
-                data = await tg_file.download_as_bytearray()
+                data = await self._file_bytes(doc, saved)
                 pdf_block = {
                     "type": "base64",
                     "media_type": "application/pdf",
-                    "data": base64.b64encode(bytes(data)).decode("utf-8"),
+                    "data": base64.b64encode(data).decode("utf-8"),
                 }
                 return [pdf_block], meta_line
             except Exception as e:
@@ -2252,13 +2548,13 @@ class TelegramChannel(BaseChannel):
 
         # -- ZIP archives --
         if mime in self._ARCHIVE_MIMES or ext == ".zip":
-            return await self._extract_zip(doc, file_name, meta_line)
+            return await self._extract_zip(doc, file_name, meta_line, saved)
 
         # -- Other binary files — metadata only --
         return [], meta_line
 
     async def _extract_zip(
-        self, doc: Any, file_name: str, meta_line: str,
+        self, doc: Any, file_name: str, meta_line: str, saved: Path | None = None,
     ) -> tuple[list[dict[str, str]], str]:
         """Extract ZIP archive contents — text inline, images/PDFs as blocks.
 
@@ -2267,13 +2563,12 @@ class TelegramChannel(BaseChannel):
         the Slack channel.
         """
         try:
-            tg_file = await doc.get_file()
-            data = await tg_file.download_as_bytearray()
+            data = await self._file_bytes(doc, saved)
         except Exception as e:
             logger.warning("Failed to download ZIP %s: %s", file_name, e)
             return [], meta_line
 
-        return extract_zip(bytes(data), meta_line)
+        return extract_zip(data, meta_line)
 
     def _is_delivery_only_sink(self, chat: Any) -> bool:
         """True when ``chat`` is an opted-in group/supergroup notification sink.
@@ -2425,7 +2720,7 @@ class TelegramChannel(BaseChannel):
         )
 
     async def _handle_message(self, update: Update, context: Any) -> None:
-        """Handle incoming text and photo messages — delegate to router."""
+        """Handle an incoming message — text, a photo, a file or other media — via the router."""
         self._touch()
         chat = update.effective_chat
         user = update.effective_user
@@ -2500,52 +2795,7 @@ class TelegramChannel(BaseChannel):
         reply_context = _format_reply_context(update.message)
         if reply_context:
             text = f"{reply_context}\n\n{text}" if text else reply_context
-
-        # Extract image if present
-        images: list[dict[str, str]] = []
-        image = await self._extract_image(update.message)
-        if image:
-            images.append(image)
-
-        # Extract sticker if present
-        sticker_image, sticker_context = await self._extract_sticker(update.message)
-        if sticker_context:
-            text = f"{sticker_context}\n\n{text}" if text else sticker_context
-        if sticker_image:
-            images.append(sticker_image)
-
-        # Extract document/file if present
-        doc_contents, doc_context = await self._extract_document(update.message)
-        if doc_context:
-            text = f"{doc_context}\n\n{text}" if text else doc_context
-        if doc_contents:
-            images.extend(doc_contents)
-
-        # Extract attachments from replied-to message (images, documents, PDFs)
         reply_msg = getattr(update.message, "reply_to_message", None)
-        if reply_msg:
-            reply_image = await self._extract_image(reply_msg)
-            if reply_image:
-                images.append(reply_image)
-            reply_doc_contents, reply_doc_ctx = await self._extract_document(reply_msg)
-            if reply_doc_ctx:
-                text = f"{reply_doc_ctx}\n\n{text}" if text else reply_doc_ctx
-            if reply_doc_contents:
-                images.extend(reply_doc_contents)
-
-        if not text and not images:
-            return
-
-        logger.info(
-            "Telegram message from %s: %s%s",
-            chat_id,
-            (text[:80] + ("..." if len(text) > 80 else "")) if text else "(no text)",
-            f" [{len(images)} image(s)]" if images else "",
-        )
-
-        metadata: dict[str, Any] = {"message_id": update.message.message_id}
-        if images:
-            metadata["images"] = images
 
         # Reply routing (telegram.reply_routes_to_origin_session, on by default).
         # When off, a reply is context-only and lands in the active session
@@ -2575,14 +2825,51 @@ class TelegramChannel(BaseChannel):
             if routed_session:
                 logger.info("Telegram reply routed to session %s", routed_session)
             target_session = await self._delivery_session(routed_session, channel_key)
+        # With routing off the router resolves the active session again after
+        # the downloads and may, rarely, pick another one (a /new meanwhile).
+        # The saved path stays valid; the target is not forced, so the
+        # router's archived-session retry still applies.
+        landing_session = target_session or await self._delivery_session(None, channel_key)
+
+        # Attachments on this message and on the one it replies to. They come
+        # after routing because a saved file goes to the landing session.
+        images, attachment_context = await self._message_attachments(
+            update.message, landing_session,
+        )
+        if attachment_context:
+            text = f"{attachment_context}\n\n{text}" if text else attachment_context
+        if reply_msg:
+            reply_blocks, reply_attachment_context = await self._message_attachments(
+                reply_msg, landing_session, sticker=False,
+            )
+            if reply_attachment_context:
+                text = (
+                    f"{reply_attachment_context}\n\n{text}" if text
+                    else reply_attachment_context
+                )
+            images.extend(reply_blocks)
+
+        if not text and not images:
+            return
+
+        logger.info(
+            "Telegram message from %s: %s%s",
+            chat_id,
+            (text[:80] + ("..." if len(text) > 80 else "")) if text else "(no text)",
+            f" [{len(images)} image(s)]" if images else "",
+        )
+
         # Record this inbound message against the session it lands in, so a
         # later reply to it — including the user replying to their own
         # message — routes back to the same session. Recorded with routing
         # off too, so the map is already complete when the flag is turned on.
         await self._record_reply_route(
-            update.message.message_id, chat_id,
-            target_session or await self._delivery_session(None, channel_key),
+            update.message.message_id, chat_id, landing_session,
         )
+
+        metadata: dict[str, Any] = {"message_id": update.message.message_id}
+        if images:
+            metadata["images"] = images
 
         msg = InboundMessage(
             channel_name="telegram",
@@ -2733,38 +3020,7 @@ class TelegramChannel(BaseChannel):
         reply_context = _format_reply_context(updates[0].message)
         if reply_context:
             text = f"{reply_context}\n\n{text}" if text else reply_context
-
-        # Download all images
-        images: list[dict[str, str]] = []
-        for u in updates:
-            image = await self._extract_image(u.message)
-            if image:
-                images.append(image)
-
-        # Extract attachments from replied-to message (images, documents, PDFs)
         reply_msg = getattr(updates[0].message, "reply_to_message", None)
-        if reply_msg:
-            reply_image = await self._extract_image(reply_msg)
-            if reply_image:
-                images.append(reply_image)
-            reply_doc_contents, reply_doc_ctx = await self._extract_document(reply_msg)
-            if reply_doc_ctx:
-                text = f"{reply_doc_ctx}\n\n{text}" if text else reply_doc_ctx
-            if reply_doc_contents:
-                images.extend(reply_doc_contents)
-
-        if not text and not images:
-            return
-
-        logger.info(
-            "Telegram media group from %s: %d image(s), caption: %s",
-            chat_id, len(images),
-            (text[:80] + "..." if len(text) > 80 else text) if text else "(none)",
-        )
-
-        metadata: dict[str, Any] = {"message_id": updates[0].message.message_id}
-        if images:
-            metadata["images"] = images
 
         # Reply routing (telegram.reply_routes_to_origin_session, on by default).
         # When off, a reply is context-only and lands in the active session
@@ -2791,14 +3047,55 @@ class TelegramChannel(BaseChannel):
             if routed_session:
                 logger.info("Telegram reply routed to session %s", routed_session)
             target_session = await self._delivery_session(routed_session, channel_key)
+        landing_session = target_session or await self._delivery_session(None, channel_key)
+
+        # Every part of the album — photos, videos, documents or audio — then
+        # the message it replies to. After routing, because a saved file goes
+        # to the landing session. Photos are read inline as before; the
+        # documents of an album are named and saved, not read inline.
+        images: list[dict[str, str]] = []
+        contexts: list[str] = []
+        for u in updates:
+            blocks, context = await self._message_attachments(
+                u.message, landing_session, sticker=False, inline_documents=False,
+            )
+            images.extend(blocks)
+            if context:
+                contexts.append(context)
+        if contexts:
+            attachment_context = "\n\n".join(contexts)
+            text = f"{attachment_context}\n\n{text}" if text else attachment_context
+        if reply_msg:
+            reply_blocks, reply_attachment_context = await self._message_attachments(
+                reply_msg, landing_session, sticker=False,
+            )
+            if reply_attachment_context:
+                text = (
+                    f"{reply_attachment_context}\n\n{text}" if text
+                    else reply_attachment_context
+                )
+            images.extend(reply_blocks)
+
+        if not text and not images:
+            return
+
+        logger.info(
+            "Telegram media group from %s: %d part(s), %d image(s), caption: %s",
+            chat_id, len(updates), len(images),
+            (text[:80] + "..." if len(text) > 80 else text) if text else "(none)",
+        )
+
         # Record this inbound message against the session it lands in, so a
         # later reply to it — including the user replying to their own
         # message — routes back to the same session. Recorded with routing
         # off too, so the map is already complete when the flag is turned on.
         await self._record_reply_route(
-            updates[0].message.message_id, chat_id,
-            target_session or await self._delivery_session(None, channel_key),
+            updates[0].message.message_id, chat_id, landing_session,
         )
+
+        metadata: dict[str, Any] = {"message_id": updates[0].message.message_id}
+        if images:
+            metadata["images"] = images
 
         msg = InboundMessage(
             channel_name="telegram",
