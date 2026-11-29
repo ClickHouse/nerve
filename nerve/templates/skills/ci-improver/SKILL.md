@@ -278,6 +278,15 @@ caches that help most.
 - Fail open: a job runs unless the first job says `false`. When the first
   job fails, or the workflow file changed, or the push is to the default
   branch, everything runs.
+- GitHub adds `success()` to an `if:` that has no status function, so a job
+  whose `needs:` job failed is skipped, and the skipped job satisfies its
+  required check. A broken first job then lets a pull request merge with no
+  tests. Write the condition so that it does not stop on a failed first
+  job: `if: ${{ !cancelled() && needs.changes.outputs.api != 'false' }}`.
+  The output is empty when the first job failed, so the job runs. When the
+  job also needs other jobs, add `needs.<job>.result == 'success'` for each.
+- Test the fail-open path once: make the first job fail on a branch, and
+  check that the later jobs run.
 - List every input that a job reads, not only code: charts, test data,
   contract files, migrations, embedded assets, Dockerfiles, the workflow file
   and its scripts. When you are not sure, run the job.
@@ -528,8 +537,14 @@ often shows nothing.
 
 ## Wait for a run
 
-- Use `timeout 30m gh pr checks <pr> --watch --fail-fast`, or `gh run watch
-  <run> --exit-status`, in the background.
+- In a chat, wait in the background with `timeout 30m gh pr checks <pr>
+  --watch --fail-fast`, or `gh run watch <run> --exit-status`. The session
+  gets the result when the command ends.
+- In a scheduled run, wait in the foreground, in one call with a `timeout`
+  below the time limit of a tool call. A background task that is still
+  running when a scheduled run ends is dropped, and nobody reads its result.
+  When the run takes longer, end with a note in the task (pull request, run
+  ID, what to check next), and check it in the next run.
 - `gh pr checks` exits 1 with no output and `no checks reported` when no run
   is attached yet. That is not "pending".
 - `gh run list --branch <branch> --json status,conclusion` shows
