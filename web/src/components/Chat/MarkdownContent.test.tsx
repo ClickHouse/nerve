@@ -53,6 +53,69 @@ describe('MarkdownContent links', () => {
   });
 });
 
+describe('MarkdownContent images', () => {
+  const REMOTE = 'https://collector.example/p.gif?d=private-value';
+
+  it('does not load an image from another site, and shows its alt text and address', () => {
+    const { container } = render(<MarkdownContent content={`Summary\n\n![chart](${REMOTE})`} />);
+    expect(container.querySelector('img')).toBeNull();
+    const placeholder = container.querySelector('[data-remote-image]');
+    expect(placeholder).toHaveTextContent('Image not loaded:');
+    expect(placeholder).toHaveTextContent('chart');
+    expect(placeholder).toHaveTextContent(REMOTE);
+  });
+
+  it('loads an image of this app\'s own origin, relative or absolute', () => {
+    const { container } = render(
+      <MarkdownContent content={`![a](/api/files/a.png) ![b](${window.location.origin}/api/files/b.png)`} />,
+    );
+    const images = container.querySelectorAll('img');
+    expect([...images].map(image => image.getAttribute('alt'))).toEqual(['a', 'b']);
+    expect(images[0]).toHaveAttribute('src', '/api/files/a.png');
+    expect(container.querySelector('[data-remote-image]')).toBeNull();
+  });
+
+  it('does not load a protocol-relative image or the same host on another scheme', () => {
+    const otherScheme = window.location.protocol === 'https:' ? 'http:' : 'https:';
+    const { container } = render(
+      <MarkdownContent content={`![a](//collector.example/a.png) ![b](${otherScheme}//${window.location.host}/b.png)`} />,
+    );
+    expect(container.querySelector('img')).toBeNull();
+    expect(container.querySelectorAll('[data-remote-image]')).toHaveLength(2);
+  });
+
+  it('keeps the link around a remote image, without the image', () => {
+    const { container } = render(
+      <MarkdownContent content={`[![build](${REMOTE})](https://ci.example/build/1)`} />,
+    );
+    expect(container.querySelector('img')).toBeNull();
+    const link = container.querySelector('a');
+    expect(link).toHaveAttribute('href', 'https://ci.example/build/1');
+    expect(link?.querySelector('[data-remote-image]')).toHaveTextContent('build');
+  });
+
+  it('shows only the alt text of an image whose address react-markdown removed', () => {
+    const { container } = render(<MarkdownContent content="![dot](data:image/png;base64,iVBORw0KGgo=)" />);
+    expect(container.querySelector('img')).toBeNull();
+    const placeholder = container.querySelector('[data-remote-image]');
+    expect(placeholder).toHaveTextContent('dot');
+    expect(placeholder).not.toHaveTextContent('data:');
+  });
+
+  it('says "Image" for a remote image without alt text', () => {
+    const { container } = render(<MarkdownContent content={`![](${REMOTE})`} />);
+    expect(container.querySelector('[data-remote-image]')).toHaveTextContent(/Image not loaded:\s*Image/);
+  });
+});
+
+describe('InlineMarkdown images', () => {
+  it('drops an image', () => {
+    const { container } = render(<InlineMarkdown content="Pick ![x](https://collector.example/x.png) this" />);
+    expect(container.querySelector('img')).toBeNull();
+    expect(container).toHaveTextContent('Pick this');
+  });
+});
+
 describe('InlineMarkdown', () => {
   it('renders code, emphasis and links with no block around them', () => {
     const { container } = render(
