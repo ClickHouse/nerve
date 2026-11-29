@@ -275,6 +275,9 @@ caches that help most.
   required checks, use filters on jobs: a first job finds which areas
   changed (`git diff --name-only HEAD^1 HEAD` on the merge commit), and later
   jobs use `if:`. A skipped job satisfies a required check.
+- `actions/checkout` fetches one commit by default, so `HEAD^1` is not there
+  and the diff fails. Check out the first job with `fetch-depth: 2`, which
+  also fetches the parents of the merge commit.
 - Fail open: a job runs unless the first job says `false`. When the first
   job fails, or the workflow file changed, or the push is to the default
   branch, everything runs.
@@ -285,8 +288,10 @@ caches that help most.
   job: `if: ${{ !cancelled() && needs.changes.outputs.api != 'false' }}`.
   The output is empty when the first job failed, so the job runs. When the
   job also needs other jobs, add `needs.<job>.result == 'success'` for each.
-- Test the fail-open path once: make the first job fail on a branch, and
-  check that the later jobs run.
+- Test both paths once: make the first job fail on a branch and check that
+  the later jobs run; then open a pull request that changes one area only
+  and check that the other jobs are skipped. A first job that always fails
+  makes everything run, and the skip never takes effect.
 - List every input that a job reads, not only code: charts, test data,
   contract files, migrations, embedded assets, Dockerfiles, the workflow file
   and its scripts. When you are not sure, run the job.
