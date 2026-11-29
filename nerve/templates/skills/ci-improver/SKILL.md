@@ -59,6 +59,10 @@ These keep what is tested, so they are allowed:
 
 - A cheaper setup with the same assertions: a copied template database
   instead of migrations, a document built once instead of in each test.
+- Less test data with the limit lowered with it, so that the test still
+  crosses the same limit: for example 50 items against a limit of 20, in
+  place of 1,000 items against a limit of 100. This is allowed when the
+  limit is a setting and the test does not check its default value.
 - A wait for a condition instead of a fixed sleep.
 - The same tests in other shards, jobs or runners.
 - A result reused when none of its inputs changed, with the default branch
@@ -108,6 +112,14 @@ Compute these:
 
 For test time, use the times for each package or test that the tool gives:
 `go test -json`, `pytest --durations=50`, a JUnit report.
+
+When the team wants this for the long term, store each test result of each
+run in a database table: test, status, duration, commit, branch, pull
+request, log link (load the JUnit or `go test -json` output of each run).
+Then "failures by test over 4 weeks", "the first failing commit", flaky
+rates and the test times for shards are one query each, not a pass over
+logs. With the coverage of each test in the same store, a pull request can
+also select the tests that cover its changed lines and repeat them.
 
 For a large repo, split the audit. Start one background agent for each area
 (workflow structure and caches, image builds, slowest test packages,
@@ -394,6 +406,11 @@ person's word. They cost compile time, and they find real bugs.
   `timeout-minutes`. Tests that run inside an image build share the CPU with
   the compile, so a default per-test timeout (5 s in Vitest) can fail a
   healthy test there.
+- Set the test runner's own timeout below the job's `timeout-minutes`. The
+  job timeout only cancels the step, and the log shows no cause. `go test
+  -timeout` panics with the stack of every goroutine, and pytest's
+  `faulthandler_timeout` dumps the stacks of all threads, so a hang has a
+  cause in the log.
 
 ## Concurrency
 
@@ -430,9 +447,12 @@ publishes nothing.
 | Kind | Sign | Action |
 |---|---|---|
 | Real failure | Fails on every attempt with the same message | Fix the code or the test. A test that always fails is not flaky |
+| Crash | Segmentation fault, sanitizer report, abort | A real failure until its cause is known, never infrastructure |
+| New failure on the default branch | Fails at a merge commit and passes at its first parent | Find the merge that brought it. Propose a revert next to any fix, so that the default branch is green while the fix is in review |
 | Change in the base | Starts after a rebase or a restack: the new base has a change that the test meets | Fix it in the lowest pull request that has the new base |
 | Flaky test | Passes on a re-run, also fails on the default branch, at a low rate | The steps below |
-| Infrastructure | Lost runner, queue timeout, package mirror, rate limit, an external API in a live test | Re-run, and count it by cause. Do not change the test |
+| Lost runner, exit code 137 | The runner stopped answering, or the process was killed | Often the job itself: GitHub's lost-runner message says that a workflow that starves the runner for CPU or memory can cause it. Check the job's memory before you count it as infrastructure |
+| Infrastructure | Queue timeout, package mirror, rate limit, an external API in a live test | Re-run, and count it by cause. Do not change the test |
 | Gate | The run waits for a person's approval (`action_required`), or a ruleset requires a check that does not run | A person must act |
 | No checks at all | A merge of the PR below retargeted a stacked PR, and GitHub sent no push event | Push an empty commit to the branch |
 
@@ -443,6 +463,9 @@ prints nothing while other jobs of the run still run: wait for the run to
 end, then read the failed job with `gh run view --job <job id> --log`. A
 test runner that retries on CI (Playwright `retries`) shows a flaky test as
 "flaky" in a green run. Count those too.
+
+Reproduce at the commit that CI tested. On a pull request, that is the merge
+commit (`GITHUB_SHA` of the run), not the head of the branch.
 
 ### Reproduce
 
@@ -460,6 +483,10 @@ often shows nothing.
   Or use fewer CPUs: `taskset -c 0 <test command>`.
 - Use the flags of CI (race detector, coverage) and vary the CPU count
   (`-cpu=1,2,8`).
+- Match the runner's memory, not only its CPUs: `docker run --memory 7g ...`
+  or `systemd-run --user --scope -p MemoryMax=7G <command>`. A test that
+  passes on a large machine can be killed on the runner, and the limit
+  keeps a runaway reproduction from freezing a shared machine.
 - Repeat: Go `-count=200`, Vitest `--repeats 100`, Playwright
   `--repeat-each 10 --retries=0`, pytest in a loop.
 - Force the window. When you know where the race is, add a temporary delay
@@ -505,6 +532,11 @@ often shows nothing.
   failure, a form that loses early input, a lost update.
 - Break the product on purpose and check that the fixed test fails. Then
   restore it.
+- For a bug fix, CI can do this check: a pull request job runs the new or
+  changed tests on the base commit, and passes only when they fail there. A
+  base run that crashed or did not end shows nothing about the test: report
+  it as inconclusive, not as a pass. A check that is inverted in this way
+  fails open easily.
 - The same cause comes back in other packages weeks later. Search the other
   tests for the same shape and fix them in the same pull request, or list
   them. A temporary harness mode can find all of them in one run (for
@@ -514,6 +546,20 @@ often shows nothing.
 - Do not add retries to hide a flaky test. When the fix must wait, ask the
   person to move the test to a job that does not block, with an owner and an
   end date (`task_create` with a deadline).
+
+### Stop new flaky tests before the merge
+
+- A pull request job that runs each new or changed test many times (for
+  example 50), in parallel, with new random settings each time, under a
+  time limit. A failure there comes from the pull request. It is not noise:
+  fix it before the merge.
+- Random test order (`go test -shuffle=on`, `pytest-randomly`) and random
+  settings find tests that depend on other tests or on a default value.
+  Print the seed and the values in the failure message, so that the failure
+  can run again with the same values. When one test cannot take a value,
+  limit that one value for that test, not all randomness. A limit that the
+  runner does not read is only a comment: check in the log the value that
+  the test ran with.
 
 ## Check a CI change
 
