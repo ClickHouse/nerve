@@ -17,9 +17,6 @@ A slow or red CI costs time on every push, for every person. Measure first,
 change one thing in each pull request, and prove each change with numbers
 from real runs. Do not buy speed with less testing.
 
-The numbers in this skill come from real work on one large Go and TypeScript
-repo. Use them for scale, not as targets.
-
 ## Rules
 
 - Do not delete, skip or weaken a test, and do not turn off a check (race
@@ -42,8 +39,8 @@ not in the repo or the workspace.
 ## Step 1: measure
 
 Take the last 20 to 30 successful runs of each workflow, on the default
-branch and on pull requests. One run is not a measurement: the same job took
-5.9 minutes in one run and 8.9 in the next.
+branch and on pull requests. One run is not a measurement: the load on the
+runner changes the time of the same job a lot.
 
 ```bash
 R=<owner>/<repo>; W=<workflow file, e.g. ci.yml>
@@ -66,16 +63,15 @@ Compute these:
 | Wall time of each workflow, median and p90 | What people wait for |
 | Runner minutes for each push (sum of the job times) | What it costs |
 | The job that ends last, and its slowest steps | The critical path. Only this path sets the wall time |
-| Queue time of each job, by runner label and by weekday | Too few runners, or a pool that sleeps at weekends |
+| Queue time of each job, by runner label | Too few runners |
 | Warm and cold runs apart (`Cache restored from key` or `Cache not found` in the log) | Whether the caches work |
 | Re-run rate (`attempt` > 1) and failure rate of each job | Flaky tests |
+| Failed runs of the last weeks, counted by cause | Which failures are tests and which are infrastructure |
 | Share of pushes that change no file that a job reads | What path filters can save |
 | CPUs of the runner (`nproc`), and the workers a step uses (`Running 108 tests using 1 worker`) | Whether more CPUs or more jobs help |
 
 For test time, use the times for each package or test that the tool gives:
-`go test -json`, `pytest --durations=50`, a JUnit report. Count the failed
-runs of the last two weeks by cause too: in one repo, the Go module proxy
-alone caused five failures in two weeks.
+`go test -json`, `pytest --durations=50`, a JUnit report.
 
 For a large repo, split the audit. Start one background agent for each area
 (workflow structure and caches, image builds, slowest test packages,
@@ -86,10 +82,10 @@ path. Each report gives numbers and a ranked list.
 
 For each option, give the wall time saved, the runner minutes saved, the
 risk, the effort, and whether it changes what is tested. Rank by measured
-gain. Real audits gave this order, the largest usual gain first:
+gain. A usual order, the largest common gain first:
 
-1. Repair caches that miss or that GitHub evicts, and remove caches that
-   cost more than they save.
+1. Repair caches that miss or get evicted, and remove caches that cost more
+   than they save.
 2. Make slow tests fast: a database for each test, an expensive fixture that
    each test builds again, fixed sleeps, subprocess builds.
 3. Remove duplicate work: one compile in several jobs, checks that a
@@ -97,11 +93,8 @@ gain. Real audits gave this order, the largest usual gain first:
 4. Run the critical path in parallel: split serial jobs, shard by time.
 5. On pull requests only: skip jobs that a change cannot affect, and reuse
    the results of the default branch.
-6. Larger or more runners, after 1 to 5.
-
-In that repo, items 1 to 5 took the main coverage workflow from 15.3 to 8.6
-minutes and from 80 to 34 runner minutes. A later move to runners with four
-times the CPUs did not lower the median again.
+6. Larger or more runners, after 1 to 5. When the critical path is serial
+   work or setup, more CPUs do not shorten it.
 
 When the person wants to review first, propose the plan with `plan_propose`
 and wait. Then make one pull request for each option. Stack them when they
@@ -121,10 +114,7 @@ How GitHub Actions caches work (GitHub docs):
 
 Thus a cache that a pull request saves helps that pull request only. It
 fills the budget, and it can push out the entries of the default branch that
-every pull request needs. In one repo, saves from pull requests took the
-cache to 14.5 GB. GitHub then evicted the entries of the default branch, and
-coverage runs started cold: 24.2 minutes instead of 15.9, and 112 runner
-minutes instead of 81.
+every pull request needs. Then every run starts cold.
 
 Rules:
 
@@ -160,75 +150,68 @@ Rules:
   build from the commit alone. For example, the go command does not check a
   restored module cache against `go.sum` again.
 - Write the budget: the size of each family, the sum, and the peak during a
-  save. Keep the peak under the limit with a margin. The repo above settled
-  at about 6 GB in 14 entries, with no limit increase.
+  save. Keep the peak under the limit with a margin.
 
 A cache can cost more than it saves. Compare the save and restore time with
 the time that a hit saves. A BuildKit layer cache (`cache-to: type=gha`) for
-images whose build stage changes on each commit took 88 to 227 s per job to
-export and saved about 15 s on a hit. It wrote 10.5 GB per push and evicted
-the small Go and npm caches. Without it, the image jobs were 1.4 to 4.3
-minutes faster.
+images whose build stage changes on each commit is a usual example: the
+export is slow, a hit saves little, and its large entries evict the small
+caches that help most.
 
 ## Image builds
 
 - When several jobs build the same stage (a matrix of image targets), each
-  job compiles the same code. Build all targets in one job on one builder:
-  seven image jobs took about 43 runner minutes for each push, one job took
-  2.5 to 6.5 minutes. Use `docker buildx bake` instead of one `docker buildx
-  build` after the other, so that BuildKit runs independent stages at the
-  same time.
+  job compiles the same code. Build all targets in one job on one builder,
+  so that the shared stages build once. Use `docker buildx bake` instead of
+  one `docker buildx build` after the other, so that BuildKit runs
+  independent stages at the same time.
 - Never compile under QEMU. Cross-compile on the build platform
   (`FROM --platform=$BUILDPLATFORM` with `GOOS`/`GOARCH`, or the compiler's
-  own target flags): about 20 s per target instead of about 1,100 s. An
-  `npm ci` under QEMU once hung for 64 minutes with no output.
+  own target flags). An emulated build can be many times slower, and an
+  emulated `npm ci` can hang.
 - Copy the dependency files (`go.mod`, `go.sum`, `package-lock.json`,
   `uv.lock`) and download the dependencies before `COPY . .`. When the whole
   tree comes first, every change builds the dependencies again.
 - Use `RUN --mount=type=cache,id=<name>,target=<compiler or package cache>`.
   A layer cache does not keep cache mounts. To keep a mount between runs,
   copy it out through a build stage to a directory, save that directory with
-  `actions/cache`, and copy it back in through a stage in the next run. Seed
-  an npm cache mount from the job's npm cache the same way: `npm ci` went
-  from 121 s to 24 s.
+  `actions/cache`, and copy it back in through a stage in the next run. You
+  can seed a package cache mount from the job's own package cache the same
+  way.
 - Cache an output that seldom changes (a binary that you build from a pinned
   source) as a file, keyed on its pinned inputs, and give it to the build as
   a named context (`--build-context` or bake `contexts`) that replaces the
-  stage. With the npm seed above, the build step went from 248 s to 90 s.
+  stage.
 - When the Dockerfile runs checks that another job already runs (lint, unit
   tests, a code generator), add a build argument whose default is the full
   build, and set it off in CI. A release build stays the same.
-- Stages that run at the same time share the CPUs. On 2 CPUs, running lint
-  and unit tests beside the compile gave the same 9.9 minutes. A new stage
-  beside the web tests made one test go from 6.6 s to over 20 s and fail.
-  Take an artifact that an earlier job made instead of building it again.
+- Stages that run at the same time share the CPUs. On a small runner,
+  parallel stages do not finish sooner when the build is CPU-bound, and a
+  new stage can slow the tests beside it until they time out. Take an
+  artifact that an earlier job made instead of building it again.
 
 ## Shards and parallel jobs
 
-- More jobs lower the wall time and raise the runner minutes. Seven coverage
-  shards took the wall time from 24.9 to 13.6 minutes and about doubled the
-  runner minutes. Removing duplicate work lowers both. Report both numbers
-  for each change.
-- Make the slow package fast before you shard it. A package that got its own
-  two shards took 110 s after its tests were fixed, and the two shards spent
-  more time on setup than on tests.
+- More jobs lower the wall time and raise the runner minutes. Removing
+  duplicate work lowers both. Report both numbers for each change.
+- Make the slow package fast before you shard it. A shard of its own for a
+  package that later gets fast only adds setup cost.
 - Run cheap checks (lint, types, format) as their own jobs, so that they
   report first. Do not make the long jobs wait for them with `needs:`: that
   adds their time to the wall time of every green run.
-- Split a job whose steps do not need each other. Vet, static analysis and
-  generated-code checks one after the other took 11.3 minutes (median); as
-  two jobs, 5.9 to 8.9. Independent web checks run in parallel in one job:
-  239 s to 143 s.
+- Split a job whose steps do not need each other (vet, static analysis and
+  generated-code checks one after the other) into parallel jobs, or run the
+  checks in parallel inside one job.
 - Shard by measured time, not by count. Take the longest packages first and
   give each one to the shard with the least time. Start the longest packages
   first inside a shard too.
 - Each shard pays a fixed cost: checkout, setup, cache restore, compile,
-  service containers. In one suite that was about 3 minutes. When one package
-  alone sets the floor, split it by test name inside the same job: list the
-  tests, put the sorted names round-robin into N parts, and run each part
-  with an anchored filter (`-run '^(A|B)$'`, `-k`, `--shard`). One job went
-  from 405 s to 198 s. Shell test suites can be split the same way: 373 s to
-  164 s.
+  service containers. Measure it. After some number of shards, more shards
+  add runner minutes and no speed. When one package alone sets the floor,
+  split it by test name inside the same job: list the tests, put the sorted
+  names round-robin into N parts, and run each part with an anchored filter
+  (`-run '^(A|B)$'`, `-k`, `--shard`). Shell test suites can be split the
+  same way.
 - Add a guard. The selection fails when a package is in two shards or in
   none, and when a shard selects nothing. Define the last shard as "all the
   rest", so a new package is never left out. The passed counts of all parts
@@ -236,17 +219,16 @@ minutes faster.
 - Start service containers (databases) only in the shards whose tests need
   them. Set the connection variable in every shard, so that a test in the
   wrong shard fails and does not skip.
-- More parallel work moves the bottleneck to shared services. With eight
-  packages at a time on one PostgreSQL, a database drop timed out in 2 of 4
-  runs until `fsync`, `full_page_writes` and `synchronous_commit` were off.
-  A database-wide lock (a migration tool's advisory lock) made parallel parts
-  wait for each other until each test got its own database.
-- Keep test workers at or below the physical cores. On an 8-vCPU runner, the
-  default Vitest workers made one test take 17.7 s; with `--maxWorkers=50%`,
-  10.2 s.
-- Run slow setup that the first steps do not need in the background, and
-  wait for it before the step that needs it. A disk cleanup took 1.5 minutes
-  in every shard before this change.
+- More parallel work moves the bottleneck to shared services. A test
+  database with durability on, or a database-wide lock (for example the
+  advisory lock of a migration tool), makes parallel tests wait or time out.
+  Turn off `fsync`, `full_page_writes` and `synchronous_commit` on a test
+  PostgreSQL, and give each test its own database.
+- Keep test workers at or below the physical cores. On runners with
+  hyperthreads, the default worker count of a test runner can be slower than
+  half of it (`--maxWorkers=50%`).
+- Run slow setup that the first steps do not need (for example a disk
+  cleanup) in the background, and wait for it before the step that needs it.
 - Print the output of each part whole, in a collapsible group, so that one
   failure is easy to find.
 
@@ -263,10 +245,8 @@ minutes faster.
 - List every input that a job reads, not only code: charts, test data,
   contract files, migrations, embedded assets, Dockerfiles, the workflow file
   and its scripts. When you are not sure, run the job.
-- Prove the filter: replay it over the last few hundred commits. Over 444
-  commits, 8% needed no job and 47% needed the web jobs. A job that only
-  repeated tests of another workflow was deleted after that workflow's
-  filter listed every file its tests read.
+- Prove the filter: replay it over the last few hundred commits and compare
+  with the files that each job reads.
 - Test impact analysis (run only the tests that a change can reach) gives
   the largest gain on large suites. Tools: Bazel, `nx affected`, Jest
   `--changedSince`, pytest-testmon, and the test cache of the go command.
@@ -275,11 +255,8 @@ minutes faster.
 ## Reuse results on pull requests
 
 The default branch runs every test and saves the results. A pull request
-reuses a result when nothing that the test reads has changed. In one Go repo,
-162 of 167 packages came from the cache on a pull request, and the coverage
-workflow took 4.3 to 5.2 minutes instead of about 8.
-
-For Go:
+reuses a result when nothing that the test reads has changed. Build tools
+with a remote or local cache (Bazel, Gradle, Nx) do this for you. For Go:
 
 - The go command reuses a passed test when the binary, its flags, and the
   files and environment variables that it read are the same. Do not give
@@ -294,58 +271,50 @@ For Go:
   workflow file, configuration that a container reads) in a stamp file in the
   cache. When the stamp differs, expire all results.
 - With `-coverpkg`, the cache key includes the covered packages of the whole
-  `go test` command. In a replay of 38 pull requests, one command for each
-  shard ran 100% of the test time again for the median pull request; one
-  `go test` for each package ran 79%, and 20% or less for 15 of the 38.
-  Compile the shared dependencies once first (`go list -export`).
+  `go test` command, so one command for a whole shard runs the whole shard
+  again on any change. Run one `go test` for each package. Compile the shared
+  dependencies once first (`go list -export`).
 - `GODEBUG=gocachetest=1` prints why a result was not reused.
 
 ## Test setup cost
 
-Look for these patterns in the slowest packages. Each one was found in a real
-suite:
+Look for these patterns in the slowest packages:
 
-| Pattern | Fix | Measured |
-|---|---|---|
-| Each test runs all database migrations | Migrate once into a template database whose name has the hash of the migrations, then `CREATE DATABASE <test> TEMPLATE <template>` for each test and `DROP DATABASE ... WITH (FORCE)` after it | About 60 ms per copy instead of about 1 s; one package 182 s to 42 s |
-| An expensive document or fixture is built in every constructor | Build it once, when it is first used | One package 160 s to 20 s |
-| A test builds and runs another program as a subprocess | Call the code in the test process, or read the committed output that another job checks | 65.5 s to 0.7 s |
-| Fixed sleeps (`time.Sleep`, `setTimeout`) | Wait for the condition, with a deadline | 225 sleeps, about 85 s in each run |
-| A production timeout in a test (a 10 s failure window) | Make the timeout a parameter | About 14 s |
-| A test file of 1 GiB written with a plain copy | Keep sparse files sparse (`SEEK_DATA`, `SEEK_HOLE`) | 7 s to 0 s |
-| Test database with full durability | `fsync=off`, `synchronous_commit=off`, `full_page_writes=off`, data on tmpfs | Fewer timeouts under parallel load |
+| Pattern | Fix |
+|---|---|
+| Each test runs all database migrations | Migrate once into a template database whose name has the hash of the migrations, then `CREATE DATABASE <test> TEMPLATE <template>` for each test and `DROP DATABASE ... WITH (FORCE)` after it |
+| An expensive document or fixture is built in every constructor | Build it once, when it is first used |
+| A test builds and runs another program as a subprocess | Call the code in the test process, or read the committed output that another job checks |
+| Fixed sleeps (`time.Sleep`, `setTimeout`) | Wait for the condition, with a deadline |
+| A production timeout in a test (a long failure window) | Make the timeout a parameter |
+| A large test file written with a plain copy | Keep sparse files sparse (`SEEK_DATA`, `SEEK_HOLE`) |
+| Test database with full durability | `fsync=off`, `synchronous_commit=off`, `full_page_writes=off`, data on tmpfs |
 
 Do not turn off the race detector or coverage to save time without the
-person's word. In one audit, `-race` added 18% to a cold compile, and it
-finds real bugs.
+person's word. They cost compile time, and they find real bugs.
 
 ## Runners
 
 - Check the CPU count with `nproc` in a step. GitHub's standard Linux runner
-  has given 2 CPUs to private repos and 4 to public repos. On 2 CPUs, more
-  jobs in parallel help a CPU-bound job more than a new structure inside one
-  job.
-- Larger runners help only steps that use all cores. On 8-vCPU server
-  runners, a two-platform build took 546 s instead of 1,064 s, but
-  single-thread steps took about twice as long (shellcheck 88 s against
-  34 s), a serial image build stayed at 400 s, and the median of the main
-  workflows did not change. Find the critical path first.
+  has given 2 CPUs to private repos and 4 to public repos. On a small runner,
+  more jobs in parallel help a CPU-bound job more than a new structure inside
+  one job.
+- Larger runners help only steps that use all cores. Single-thread steps can
+  get slower on server CPUs, and serial work or setup does not get shorter.
+  Find the critical path first.
 - The price for each minute grows about with the cores. A CPU-bound job on
   twice the cores costs about the same. A job that waits (network, sleeps,
   one test worker) costs more and is not faster.
 - Put the runner label in a repository variable:
   `runs-on: ${{ vars.CI_RUNNER || 'ubuntu-latest' }}`. An admin can then
-  switch to a larger runner, and back, with no pull request. It is also the
+  switch to another runner, and back, with no pull request. It is also the
   fallback when a pool fails.
-- Self-hosted runners: measure the queue time by weekday. One pool kept warm
-  runners on weekdays only: after the move, more than 90% of weekend runs
-  took over an hour, with jobs queued up to 15 hours, and no weekday run did.
-  A median over all days hides this.
-  Release jobs in a busy pool waited 20 to 93 minutes. A burst of pull
-  requests (a dependency bot, a restack of a stack) fills the pool, so
+- Self-hosted runners: measure the queue time for each runner label. A busy
+  or scaled-down pool can cost more time than any change saves. A burst of
+  pull requests (a dependency bot, a restack of a stack) fills a pool, so
   cancel superseded pull request runs.
-- A fresh self-hosted runner downloads the actions for each job (5 to 15 s
-  more). Keep small jobs that build nothing on hosted runners.
+- An ephemeral runner downloads the actions again for each job. Keep small
+  jobs that build nothing on the runner with the shortest startup.
 - After a runner change, cache entries can stop matching (another home
   directory or architecture): clear them, or put the runner type in the key.
   Expect new flaky tests: a new runner is a new load.
@@ -353,11 +322,11 @@ finds real bugs.
   about 20,000 minutes a month), with scaling to zero when nobody pushes, and
   when a team owns them.
 - Read what each install step downloads. `npx playwright install --with-deps`
-  runs `apt-get`. On a slow mirror it took 6 to 11 minutes in 4 of 30 runs,
-  and the runner image already had the libraries. `npx playwright install
-  --only-shell chromium` without `--with-deps` took about 9 s.
-- The hosted runner has little free disk. Race and coverage builds can fill
-  it. Removing unused preinstalled tools frees about 20 GB.
+  runs `apt-get`, which is slow on a slow mirror. When the runner image
+  already has the libraries, `npx playwright install --only-shell chromium`
+  without `--with-deps` is enough.
+- A hosted runner has little free disk, and race and coverage builds can
+  fill it. Removing unused preinstalled tools frees space.
 
 ## Downloads, tools and timeouts
 
@@ -373,7 +342,8 @@ finds real bugs.
 - Set explicit timeouts. `go test` stops at 10 minutes by default, and race
   plus coverage runs are several times slower. Give each job
   `timeout-minutes`. Tests that run inside an image build share the CPU with
-  the compile: a 60 ms test hit the default 5 s Vitest timeout there.
+  the compile, so a default per-test timeout (5 s in Vitest) can fail a
+  healthy test there.
 
 ## Concurrency
 
@@ -399,10 +369,11 @@ concurrency:
 
 ## Flaky tests
 
-Of 72 flaky tests fixed in one repo: 32 were async ordering, 16 time, 9
-shared state (ports, databases, disk), 8 UI render timing, 7 other. Four
-were real product bugs. A failed shard also hid its coverage upload, and the
-coverage check of the pull request fell to 20%.
+Most flaky tests come from async ordering and time. Shared state (ports,
+databases, disk) and UI render timing come next. Some are real product bugs.
+A flaky shard also costs more than its own re-run: it uploads no coverage,
+so a coverage check can report a low number, and a failed release build
+publishes nothing.
 
 ### Triage a red run
 
@@ -412,23 +383,22 @@ coverage check of the pull request fell to 20%.
 | Change in the base | Starts after a rebase or a restack: the new base has a change that the test meets | Fix it in the lowest pull request that has the new base |
 | Flaky test | Passes on a re-run, also fails on the default branch, at a low rate | The steps below |
 | Infrastructure | Lost runner, queue timeout, package mirror, rate limit, an external API in a live test | Re-run, and count it by cause. Do not change the test |
-| Gate | The run waits for approval (`action_required`): for example a bot opened the pull request with `GITHUB_TOKEN` | A person approves it, or the bot uses an app token. Do not close and reopen: that can test an old merge commit |
+| Gate | The run waits for a person's approval (`action_required`), or a ruleset requires a check that does not run | A person must act |
 | No checks at all | A merge of the PR below retargeted a stacked PR, and GitHub sent no push event | Push an empty commit to the branch |
 
 Find every occurrence before you fix one. List the failed runs of the last 2
-to 4 weeks, read the failed job logs, and count by test ("12 of 77 runs; 2 of
-13 on main"). `gh run view <run> --log-failed` prints nothing while other
-jobs of the run still run: wait for the run to end, then read the failed job
-with `gh run view --job <job id> --log`. A test runner that retries on CI
-(Playwright `retries`) shows a flaky test as "flaky" in a green run. Count
-those too.
+to 4 weeks, read the failed job logs, and count by test (for example "12 of
+77 runs, 2 of them on the default branch"). `gh run view <run> --log-failed`
+prints nothing while other jobs of the run still run: wait for the run to
+end, then read the failed job with `gh run view --job <job id> --log`. A
+test runner that retries on CI (Playwright `retries`) shows a flaky test as
+"flaky" in a green run. Count those too.
 
 ### Reproduce
 
 A flake that you cannot reproduce is a guess. The CI runner is slow and
-busy, so make your machine slow and busy. Repetition alone often shows
-nothing: one test passed 300 of 300 runs on an idle machine and failed 248 of
-391 with three busy CPUs.
+busy, so make your machine slow and busy. Repetition alone on an idle machine
+often shows nothing.
 
 - CPU load: one busy loop for each core, started in the same shell call as
   the test, and killed by PID at the end. A loop that stays slows every later
@@ -443,12 +413,12 @@ nothing: one test passed 300 of 300 runs on an idle machine and failed 248 of
 - Repeat: Go `-count=200`, Vitest `--repeats 100`, Playwright
   `--repeat-each 10 --retries=0`, pytest in a loop.
 - Force the window. When you know where the race is, add a temporary delay
-  there: a sleep at the suspected point, a transport that delays one watch
-  stream, a busy wait after zero-delay timers. The test must then fail every
-  time with the CI message, and pass every time after the fix. This proves
-  the cause, not only a lower rate. Do not commit the delay.
-- Write down each command and the counts: "171 of 200 fail before, 0 of 200
-  after".
+  there: a sleep at the suspected point, a transport that delays one stream,
+  a busy wait after zero-delay timers. The test must then fail every time
+  with the CI message, and pass every time after the fix. This proves the
+  cause, not only a lower rate. Do not commit the delay.
+- Write down each command and the counts (for example "171 of 200 fail
+  before, 0 of 200 after").
 - The cause in a bug report can be wrong, and its command can fail to
   reproduce. Check both.
 
@@ -463,7 +433,7 @@ nothing: one test passed 300 of 300 runs on an idle machine and failed 248 of
 | A fixed sleep or a timer in a fake | Fails on a loaded runner ("after 3 dials") | Change the fake on the Nth event, not after a time |
 | Real clock, or a stopwatch started after the action | Fails under load; a measured time is shorter than the real one | Inject a clock, or `testing/synctest`; in browser tests, the page clock. Start the stopwatch before the action |
 | A timeout under test that also limits setup | "deadline exceeded" on a slow runner | Make the timeout longer than all the work it limits |
-| Background work runs during shutdown (a 10 ms export interval) | `unexpected EOF`, a request body that is cut | A long interval, so that only the explicit flush runs |
+| Background work runs during shutdown (a short export interval) | `unexpected EOF`, a request body that is cut | A long interval, so that only the explicit flush runs |
 | Work still runs after stop | A count is one higher after stop | Stop waits until the work in flight ends |
 | The test writes the fake's state without the fake's lock | `race detected during execution of test` | Change the fake's state only through its locked methods |
 | A pause flag in a fake | Work that passed the check before the pause still runs | The pause takes the lock that the work holds |
@@ -480,10 +450,9 @@ nothing: one test passed 300 of 300 runs on an idle machine and failed 248 of
 
 ### After the fix
 
-- Fix the test, unless the product breaks its own contract. About one flaky
-  test in 18 was a real product bug: a cleanup in the wrong order, a
-  shutdown reported as a failure, a form that lost early input, a lost
-  update.
+- Fix the test, unless the product breaks its own contract. Some flaky tests
+  find real bugs: a cleanup in the wrong order, a shutdown reported as a
+  failure, a form that loses early input, a lost update.
 - Break the product on purpose and check that the fixed test fails. Then
   restore it.
 - The same cause comes back in other packages weeks later. Search the other
@@ -535,5 +504,5 @@ nothing: one test passed 300 of 300 runs on an idle machine and failed 248 of
   workflow, runner minutes for each push, queue time, cold and warm. In the
   web chat, add a chart (see diagrams-and-charts).
 - Say what you did not measure, and which numbers are estimates.
-- A weekly check (median times, queue times by weekday, failure and re-run
-  rates, flaky tests, cache size) is a good scheduled job. Offer it.
+- A weekly check (median times, queue times, failure and re-run rates, flaky
+  tests, cache size) is a good scheduled job. Offer it.
