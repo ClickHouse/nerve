@@ -1,13 +1,9 @@
 ---
 name: CI Improver
 description: >
-  This skill should be used when the person asks to make CI faster, cheaper
-  or more stable: "CI is slow", "speed up the pipeline", "cut runner
-  minutes", "the cache does not work", "split the tests", "do we need bigger
-  runners", "this test is flaky", "CI is red on main", "why did this job
-  fail". It covers measurement, caches, image builds, shards, path filters,
-  runners, slow test setup, flaky test triage and fixes, and how to check a
-  CI change. Examples use GitHub Actions; the method suits any CI.
+  Make CI faster, cheaper or more stable: measure first, then caches,
+  shards, skips, runners; triage and fix flaky tests and failed jobs;
+  never weaken tests. Examples use GitHub Actions.
 version: 1.0.0
 ---
 
