@@ -31,11 +31,11 @@ lines split on ``\\n`` or ``\\r\\n``, name and value split on the first ``:``
 and trimmed. The environment of a CLI process is fixed when it starts. That is
 enough, because the session's cause, trigger and origin never change.
 
-Codex sends the principal header only to ``codex.base_url``, and sends no
-trigger or origin header: the provider that Nerve gives Codex for it reads
-the value from an environment variable of the Codex process
-(``env_http_headers``). See ``nerve.agent.backends.codex.backend``. One
-Codex process serves one session, so the same rule applies.
+Codex sends the three headers only to ``codex.base_url``: the provider that
+Nerve gives Codex for it reads each value from an environment variable of the
+Codex process (``env_http_headers``). See
+``nerve.agent.backends.codex.backend``. One Codex process serves one session,
+so the same rule applies.
 """
 
 from __future__ import annotations
@@ -134,6 +134,28 @@ def inference_origin(origin: Origin) -> str | None:
     if not _is_external_mode():
         return None
     return origin_tag(origin)
+
+
+def session_inference_headers(
+    principal: str | None, *, trigger: str | None = None, origin: str | None = None,
+) -> dict[str, str]:
+    """The headers that a model client of a session names, by header name.
+
+    ``principal``, ``trigger`` and ``origin`` come from
+    :func:`inference_principal`, :func:`inference_trigger` and
+    :func:`inference_origin`. Empty in local mode. Each value is checked
+    again and left out when it is not valid, because it goes into a header.
+    """
+    if not _is_external_mode():
+        return {}
+    headers: dict[str, str] = {}
+    if principal and _canonical_uuid(principal):
+        headers[INFERENCE_PRINCIPAL_HEADER] = principal
+    if trigger in TRIGGERS:
+        headers[INFERENCE_TRIGGER_HEADER] = trigger
+    if is_origin_tag(origin):
+        headers[INFERENCE_ORIGIN_HEADER] = origin
+    return headers
 
 
 def _system_trigger_headers() -> dict[str, str]:

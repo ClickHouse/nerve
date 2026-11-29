@@ -1134,8 +1134,9 @@ codex:
   read `codex.api_key_env` or the top-level `openai_api_key`, because they
   can hold an OpenAI key.
 - In external mode, each request names the principal that caused the work
-  in the `X-Nerve-Inference-Principal` header. See
-  [Inference principal header](#inference-principal-header).
+  in the `X-Nerve-Inference-Principal` header, and the session's trigger and
+  origin in the `X-Nerve-Inference-Trigger` and `X-Nerve-Inference-Origin`
+  headers. See [Inference principal header](#inference-principal-header).
 - Codex needs no login, and `codex.auth` has no effect. Preflight does not
   require an account and uses the same provider. `nerve codex doctor` and
   `GET /api/codex/status` show the endpoint in `preflight.base_url`.
@@ -2882,8 +2883,9 @@ trigger field sends the value that Nerve derives from its source and its
 id. The header has the same rules as the principal header: local mode sends
 none, Nerve removes an inherited line for it from `ANTHROPIC_CUSTOM_HEADERS`,
 and a CLI process keeps it for its whole life. Nerve does not prove the
-value. The same requests as above have no header, and Codex requests to
-`codex.base_url` have no trigger header.
+value. The same requests as above have no header. Codex gets the value in the
+environment variable `NERVE_CODEX_INFERENCE_TRIGGER`, with the same rules as
+`NERVE_CODEX_INFERENCE_PRINCIPAL`, and the Codex preflight sends `system`.
 
 #### Inference origin header
 
@@ -2919,7 +2921,9 @@ value from the origin that Nerve derives, when that has the detail. The
 header has the same rules as the principal header: local mode sends none,
 Nerve removes an inherited line for it from `ANTHROPIC_CUSTOM_HEADERS`, and a
 CLI process keeps it for its whole life. Nerve does not prove the value.
-Codex sends no origin header.
+Codex gets the value in the environment variable
+`NERVE_CODEX_INFERENCE_ORIGIN`, with the same rules as
+`NERVE_CODEX_INFERENCE_PRINCIPAL`.
 
 ### System principal ID
 
