@@ -1,12 +1,9 @@
 ---
 name: Diagrams and Charts
 description: >
-  This skill should be used when the person asks to "draw a diagram", "make
-  a chart", "plot this data", "show the flow", "sketch the architecture", or
-  needs a picture for Telegram, Slack, a deck or a report. It covers
-  choosing the form, what the Nerve web chat does with mermaid, vega-lite,
-  svg and widget blocks, text-only channels, and picture files. Not for a
-  whole deck, report or page (slide-deck, research-report, shareable-html).
+  Diagrams and charts: flows, architecture, data plots; mermaid,
+  vega-lite, svg and widgets in the web chat, picture files, text-only
+  channels. Not for a whole deck, report or page.
 version: 1.0.0
 ---
 

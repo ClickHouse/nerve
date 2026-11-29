@@ -12,6 +12,7 @@ from pathlib import Path
 
 import pytest
 
+from nerve.agent.prompts import _format_skills_list
 from nerve.skills.manager import _parse_skill_md
 
 SKILLS = Path(__file__).resolve().parents[1] / "nerve" / "templates" / "skills"
@@ -50,9 +51,15 @@ def test_the_frontmatter_names_and_describes_the_skill(skill: str) -> None:
 
 
 @pytest.mark.parametrize("skill", GENERAL)
-def test_a_general_skill_says_when_to_use_it(skill: str) -> None:
+def test_the_skill_index_shows_a_general_skill_description_whole(skill: str) -> None:
+    """The model sees only the skill index until it loads a skill, and the
+    index shows the start of each description. The end of a general skill's
+    description says what the skill is not for, so the index must show it."""
     fm, _ = _parse_skill_md((SKILLS / skill / "SKILL.md").read_text(encoding="utf-8"))
-    assert fm["description"].startswith("This skill should be used when")
+    index = _format_skills_list(
+        [{"id": skill, "name": fm["name"], "description": fm["description"]}],
+    )
+    assert fm["description"].strip().rstrip(".") in index
 
 
 @pytest.mark.parametrize("skill", GENERAL)

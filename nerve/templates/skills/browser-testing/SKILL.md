@@ -1,13 +1,9 @@
 ---
 name: Browser Testing
 description: >
-  This skill should be used when the person asks to check a web app in a
-  real browser: "test the UI", "screenshot the page", "check it on mobile",
-  "run an accessibility check", "does the sign-up flow work", "verify the
-  frontend change before the PR". It covers serving the app, sign-in, the
-  checks, triage and evidence, and the headless Chromium setup that the
-  other bundled skills use. Not for building a page (shareable-html) or
-  slides (slide-deck).
+  Check a web app in a real browser: screenshots, mobile, accessibility,
+  sign-in, flows, evidence for a PR, and the headless Chromium setup of
+  the other skills. Not for building a page or slides.
 version: 1.0.0
 ---
 

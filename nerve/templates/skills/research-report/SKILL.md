@@ -1,13 +1,9 @@
 ---
 name: Research Report
 description: >
-  This skill should be used when the person asks for research that needs
-  sources: "research X", "compare A and B", "which tool should we pick for
-  Y", "how do others solve X", "survey these products", "track X every
-  month". It covers a short sourced answer or a full report, parallel
-  research agents, source and citation checks, and one self-contained HTML
-  page. Not for slides (slide-deck), a dashboard (shareable-html) or one
-  chart (diagrams-and-charts).
+  Research with sources: compare products, how others solve X, a sourced
+  answer or a full HTML report. Not for slides (slide-deck), a dashboard
+  (shareable-html) or one chart (diagrams-and-charts).
 version: 1.0.0
 ---
 
