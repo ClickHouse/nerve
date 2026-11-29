@@ -100,6 +100,39 @@ async def test_the_limit_is_for_all_text_files_of_a_message(tmp_path):
     assert images[2]["content"] == "small"
 
 
+async def _save(db, rec: dict) -> None:
+    await db.save_uploaded_file(
+        rec["id"], "s1", rec["filename"], rec["media_type"], rec["file_type"],
+        Path(rec["disk_path"]).stat().st_size, rec["disk_path"],
+    )
+
+
+@pytest.mark.asyncio
+async def test_the_database_gives_the_files_in_the_order_of_the_ids(db, tmp_path):
+    for fid in ("aa", "mm", "zz"):
+        await _save(db, _upload(tmp_path, fid, f"{fid}.txt", b"x"))
+
+    records = await db.get_uploaded_files_by_ids(["zz", "missing", "aa", "zz", "mm"])
+
+    assert [r["id"] for r in records] == ["zz", "aa", "mm"]
+
+
+@pytest.mark.asyncio
+async def test_the_first_attached_file_gets_the_budget_first(db, tmp_path):
+    # The first file's id sorts after the second's, as random ids can.
+    half = MAX_TEXT_SIZE // 2 + 1
+    first = _upload(tmp_path, "zz", "first.json", b"1" * half)
+    second = _upload(tmp_path, "aa", "second.json", b"2" * half)
+    for rec in (first, second):
+        await _save(db, rec)
+
+    images, refs = await _load_uploaded_files(db, ["zz", "aa"])
+
+    assert [r["filename"] for r in refs] == ["first.json", "second.json"]
+    assert images[0]["content"] == "1" * half
+    assert str(Path(second["disk_path"]).resolve()) in images[1]["content"]
+
+
 @pytest.mark.asyncio
 async def test_a_binary_file_is_named_by_its_path(tmp_path):
     rec = _upload(tmp_path, "f1", "blob.bin", b"\xff\xfe\x00\x01")
