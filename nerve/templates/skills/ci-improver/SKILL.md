@@ -21,7 +21,7 @@ from real runs. Do not buy speed with less testing.
 
 - Do not delete, skip or weaken a test, and do not turn off a check (race
   detector, coverage, a linter), unless the person decides it. Give the cost
-  in numbers when you ask.
+  in numbers when you ask. See "Speed without less testing".
 - The default branch always runs everything. Pull requests may skip work or
   reuse results, because the next push to the default branch catches what
   they missed.
@@ -35,6 +35,46 @@ from real runs. Do not buy speed with less testing.
 
 Keep run data, logs and notes in `~/.local/share/ci-improver/<repo>-<YYYY-MM-DD>/`,
 not in the repo or the workspace.
+
+## Speed without less testing
+
+A faster CI that tests less is not an improvement: the bugs that it does not
+find cost more later. Weakening is often hard to see in a diff, so look for
+it in your own change.
+
+These count as weakening. Each one needs the person's decision:
+
+- A test deleted or skipped, or two tests merged into one with fewer checks.
+- A looser assertion: a wider tolerance, a check removed, "is true" or "is
+  not empty" for an exact value, an error matched by type only when the
+  message was part of the test.
+- A fake in place of the real dependency that the test exists to check (a
+  real database, a real browser, a real subprocess).
+- A check turned off: race detector, coverage, a linter, a type check, a
+  platform or a version in the matrix.
+- Fewer repetitions or less test data, when the amount is part of what the
+  test checks (a limit, a page size, a concurrency bound).
+- A retry that turns a failure into a pass, or a quarantine with no owner
+  and no end date.
+- A test that runs on no branch at all after the change: a skip on pull
+  requests is allowed only when the default branch still runs it.
+
+These keep what is tested, so they are allowed:
+
+- A cheaper setup with the same assertions: a copied template database
+  instead of migrations, a document built once instead of in each test.
+- A wait for a condition instead of a fixed sleep.
+- The same tests in other shards, jobs or runners.
+- A result reused when none of its inputs changed, with the default branch
+  running everything.
+- A longer timeout, when the work under test is the same.
+
+Prove it in each pull request. List the tests of the full suite before and
+after the change (`go test -list '.*' ./...`, `pytest --collect-only -q`,
+`npx vitest list`, `npx playwright test --list`), and compare the coverage of
+the default branch. The counts must be equal, or the pull request body must
+say which test was added or removed and why. When you change a test's setup,
+break the product on purpose once and check that the test still fails.
 
 ## Step 1: measure
 
@@ -484,6 +524,8 @@ often shows nothing.
 - Compare the median of several runs with the baseline of Step 1, not one
   run. A gain on the pull request's own runs can disappear on the default
   branch.
+- Compare the test count and the coverage with the baseline (see "Speed
+  without less testing").
 - After the merge, check the first runs on the default branch, `gh cache
   list` (entries only on the default branch, sizes in the budget) and the
   times. Write the result in the task.
