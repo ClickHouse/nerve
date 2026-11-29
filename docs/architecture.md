@@ -180,6 +180,7 @@ skills that a later release adds.
 | `diagrams-and-charts` | What the web chat does with mermaid, Vega-Lite, SVG and widget blocks, channels that show text only, and picture files |
 | `shareable-html` | One offline HTML page or dashboard with its data inside, and its delivery and scheduled rebuilds |
 | `browser-testing` | A web app tested in headless Chromium, and the browser setup that the other skills use |
+| `ci-improver` | A faster, cheaper or more stable CI: measurement, caches, image builds, shards, path filters, runners, and flaky test fixes |
 
 Each general skill is one `SKILL.md` with no scripts. It recommends how to do
 the work, and states how Nerve delivers files and renders diagrams and the

@@ -21,6 +21,7 @@ BUNDLED = sorted(p.name for p in SKILLS.iterdir() if (p / "SKILL.md").is_file())
 # nerve-workspace.
 GENERAL = (
     "browser-testing",
+    "ci-improver",
     "diagrams-and-charts",
     "research-report",
     "shareable-html",
