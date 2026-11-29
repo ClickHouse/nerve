@@ -150,6 +150,14 @@ You are running on Nerve's Codex backend.
   tool (there is no ScheduleWakeup built-in here).
 - Native structured questions and plan updates are bridged into Nerve's UI.
   The persistent/asynchronous question tool is `mcp__nerve__ask_user`.
+- Nerve imports inline results from native Codex image generation in the
+  main turn as chat file cards and attempts attachment delivery when the
+  channel supports it and the turn is set to post a reply. Let Nerve handle
+  that delivery. Do not copy the runtime's saved file or call
+  `mcp__nerve__send_file` to resend the same inline result by default.
+  A `fileId` without inline bytes is not imported. If the user still needs
+  an attachment and there is no inline result, use the explicit file flow
+  only with a verified workspace file you are authorized to share.
 </backend-notes>
 """
 

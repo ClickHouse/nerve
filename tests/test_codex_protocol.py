@@ -426,6 +426,10 @@ def test_backend_notes_appended_to_developer_instructions(tmp_path):
     assert "independent child must load its own copy once" in flat_instructions
     assert "context compaction" in flat_instructions
     assert "Native Codex skills keep their normal" in flat_instructions
+    assert "attempts attachment delivery when the channel supports it" in flat_instructions
+    assert "`mcp__nerve__send_file` to resend the same inline result by default" in flat_instructions
+    assert "A `fileId` without inline bytes is not imported" in flat_instructions
+    assert "only with a verified workspace file you are authorized to share" in flat_instructions
     assert params["approvalPolicy"] == "never"
     assert params["sandbox"] == "danger-full-access"
 

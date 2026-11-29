@@ -5077,7 +5077,10 @@ class AgentEngine:
             )
 
         except Exception as e:
-            await self._settle_image_uploads(session_id, st, cancel=True)
+            try:
+                await self._settle_image_uploads(session_id, st, cancel=True)
+            except Exception:
+                logger.warning("Could not finalize image uploads for %s", session_id, exc_info=True)
             error_msg = f"Agent error: {e}"
             logger.error(error_msg, exc_info=True)
 

@@ -2,14 +2,17 @@
 
 An inline Codex `imageGeneration` result appears as an image/download card in
 the web conversation. When the originating turn posts its answer to an
-attachment-capable channel, it also sends the image to that conversation.
-Telegram receives a document. Turns configured to reply through an explicit
+attachment-capable channel, Nerve also attempts to send the image there.
+Telegram receives a document in the originating chat or forum topic. Turns configured to reply through an explicit
 answer tool keep the card in the session unless the agent explicitly shares
 the file.
 
 Only bounded inline PNG, JPEG and WebP data is imported. Image inspection
 outputs and subagent work never trigger automatic delivery. Native file
-paths and file IDs are left to the explicit file flow.
+paths and file IDs are left to the explicit file flow. Codex receives a
+backend instruction to let Nerve handle inline images. For a result without
+inline bytes, it can share a verified workspace file through the explicit
+file flow when the user still needs an attachment.
 
 The validated image is saved under `<workspace>/output/generated-images/`
 using session and content hashes. The attachment upload uses the validated

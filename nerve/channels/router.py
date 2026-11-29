@@ -76,11 +76,13 @@ def _group_inbound_turns(
     """
     def turn_key(
         item: tuple[InboundMessage, asyncio.Future[str]],
-    ) -> tuple[str | None, str, str, str, str | None]:
+    ) -> tuple[str | None, str, str, str, str | None, int | None, bool]:
         msg = item[0]
+        metadata = msg.metadata or {}
         return (
             actor_id_of(msg.actor), msg.channel_name, msg.channel_key, msg.sender_id,
-            (msg.metadata or {}).get("connection_id"),
+            metadata.get("connection_id"), metadata.get("message_thread_id"),
+            "message_thread_id" in metadata,
         )
 
     runs = itertools.groupby(pending, key=turn_key)
