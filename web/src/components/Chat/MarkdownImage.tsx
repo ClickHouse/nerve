@@ -1,5 +1,6 @@
 import type { ComponentProps } from 'react';
 import type { ExtraProps } from 'react-markdown';
+import { authUrl } from '../../api/hosted';
 import { ImageOff } from '../ui/icons';
 
 /**
@@ -24,11 +25,15 @@ function isOwnOrigin(src: string | undefined): src is string {
  * Any other image shows its alt text and its address as text: the person can
  * read and copy the address, and the browser never asks for it.
  *
+ * The browser sends no request headers for an image, so an image of this
+ * origin gets the local session token in its address (`authUrl`), as the
+ * other images of the chat do. Only this origin gets the token.
+ *
  * react-markdown removes an address with an unsafe protocol (`data:`,
  * `javascript:`) before this runs: such an image shows its alt text only.
  */
 export function MarkdownImage({ src, alt, title }: ComponentProps<'img'> & ExtraProps) {
-  if (isOwnOrigin(src)) return <img src={src} alt={alt ?? ''} title={title} />;
+  if (isOwnOrigin(src)) return <img src={authUrl(src)} alt={alt ?? ''} title={title} />;
   return (
     <span
       className="inline-flex items-baseline gap-1 max-w-full rounded border border-border-subtle px-1.5 py-0.5 text-[0.9em] text-text-muted"

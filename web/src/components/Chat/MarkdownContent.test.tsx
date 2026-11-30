@@ -1,8 +1,9 @@
 import { render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router-dom';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { setTokenReader } from '../../api/hosted';
 import { InlineMarkdown, MarkdownContent } from './MarkdownContent';
 
 // The real diagram renderer measures text in a browser and is a few
@@ -73,6 +74,22 @@ describe('MarkdownContent images', () => {
     expect([...images].map(image => image.getAttribute('alt'))).toEqual(['a', 'b']);
     expect(images[0]).toHaveAttribute('src', '/api/files/a.png');
     expect(container.querySelector('[data-remote-image]')).toBeNull();
+  });
+
+  describe('with a local session token', () => {
+    beforeEach(() => setTokenReader(() => 'session-token-1'));
+    afterEach(() => setTokenReader(() => null));
+
+    it('adds the token to an image of this app\'s own origin, and to no other address', () => {
+      const { container } = render(<MarkdownContent content={`![a](/api/files/a.png) ![b](${REMOTE})`} />);
+      const images = container.querySelectorAll('img');
+      expect(images).toHaveLength(1);
+      expect(images[0]).toHaveAttribute('src', '/api/files/a.png?token=session-token-1');
+      const placeholder = container.querySelector('[data-remote-image]');
+      expect(placeholder).toHaveTextContent(REMOTE);
+      expect(container.innerHTML.split('session-token-1')).toHaveLength(2);
+      expect(placeholder?.innerHTML).not.toContain('session-token-1');
+    });
   });
 
   it('does not load a protocol-relative image or the same host on another scheme', () => {
