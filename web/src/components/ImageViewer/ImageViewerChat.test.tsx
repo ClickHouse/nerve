@@ -157,6 +157,10 @@ describe('the image viewer in a chat', () => {
   it('keeps focus on the arrow button that was used, or on the other one at an end', async () => {
     renderChat();
     await open('one.png');
+    // Click after the picture takes focus, as a person does. If the focus
+    // frame of this picture runs after the click, it uses the click's arrow,
+    // and the next picture takes focus itself.
+    await waitFor(() => expect(viewport()).toHaveFocus());
     await userEvent.click(button('Next picture')!);
     await screen.findByRole('dialog', { name: 'two.png' });
     await waitFor(() => expect(button('Next picture')).toHaveFocus());
