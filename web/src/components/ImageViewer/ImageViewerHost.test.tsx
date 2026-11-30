@@ -93,8 +93,11 @@ describe('ImageViewerHost', () => {
       </>,
     );
     await clickImage('2.png');
-    await screen.findByRole('dialog', { name: '2.png' });
+    const first = await screen.findByRole('dialog', { name: '2.png' });
     expect(screen.getByText('2 / 3')).toBeInTheDocument();
+    // Click after the picture takes focus, as a person does: a focus frame
+    // that runs after the click uses the click's arrow.
+    await waitFor(() => expect(within(first).getByRole('img', { name: '2.png' })).toHaveFocus());
     await userEvent.click(screen.getByRole('button', { name: 'Next picture' }));
     const dialog = await screen.findByRole('dialog', { name: '3.png' });
     expect(within(dialog).queryByRole('button', { name: 'Next picture' })).not.toBeInTheDocument();
