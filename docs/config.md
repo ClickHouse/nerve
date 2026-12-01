@@ -2596,10 +2596,11 @@ a server or a tool that the organization removed.
 ## MCP Apps
 
 Shows the interactive view of an MCP tool inside the chat message (the MCP
-extension `io.modelcontextprotocol/ui`). Off by default, Claude backend only,
-and only in local mode: in [external mode](#authentication-mode) it stays off.
-[mcp-apps.md](mcp-apps.md) describes what it does, its security model and its
-limits.
+extension `io.modelcontextprotocol/ui`), and draws the
+[widgets](widgets.md) of an answer. Off by default. Views are for the Claude
+backend and for local mode: in [external mode](#authentication-mode) the
+setting draws widgets and shows no view. [mcp-apps.md](mcp-apps.md)
+describes what it does, its security model and its limits.
 
 ```yaml
 # config.yaml
@@ -2609,7 +2610,7 @@ mcp_apps:
 
 | Key | Type | Default | Description |
 |-----|------|---------|-------------|
-| `mcp_apps.enabled` | bool | `false` | Host MCP Apps: tell the Claude CLI to act as a host, mark the tool calls that open a view, and serve the routes and the sandbox document the web UI needs. The sandbox document is a page of the gateway's own address (`/mcp-app-sandbox.html`), sent with a header that takes its origin away: no other port is opened, and nothing else is to configure. |
+| `mcp_apps.enabled` | bool | `false` | Host MCP Apps: tell the Claude CLI to act as a host, mark the tool calls that open a view, and serve the routes and the sandbox document the web UI needs. The sandbox document is a page of the gateway's own address (`/mcp-app-sandbox.html`), sent with a header that takes its origin away: no other port is opened, and nothing else is to configure. In external mode: the sandbox document and the routes of widgets only. |
 
 The key needs a restart (see
 [What still needs a restart](#what-still-needs-a-restart)). When the web UI

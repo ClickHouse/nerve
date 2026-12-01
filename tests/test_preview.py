@@ -111,19 +111,25 @@ class TestServing:
         assert serves_sandbox(config, document.parent) is False
 
     def test_on_in_external_mode_and_views_stay_off(self, document, caplog):
+        from nerve.gateway.mcp_apps_sandbox import shows_views
+
         _external()
         config = _config(mcp_apps=True)
         with caplog.at_level(logging.INFO, logger="nerve.gateway.mcp_apps_sandbox"):
             assert serves_preview(config, document.parent) is True
-            assert serves_sandbox(config, document.parent) is False
-        assert "local mode only" in caplog.text
+            # MCP Apps is its own switch, and in external mode it is for widgets.
+            assert serves_sandbox(config, document.parent) is True
+        assert shows_views() is False
+        assert "no view" in caplog.text
 
-    def test_the_widget_tool_stays_out_in_external_mode(self):
+    def test_the_preview_alone_draws_no_widget_in_external_mode(self, document):
         from nerve.agent.backends.base import config_excluded_tools
         from nerve.widget_state import WIDGET_STATE_TOOL, widgets_drawn
 
         _external()
-        config = _config(mcp_apps=True)
+        config = _config()
+        assert serves_preview(config, document.parent) is True
+        assert serves_sandbox(config, document.parent) is False
         assert widgets_drawn(config) is False
         assert WIDGET_STATE_TOOL in config_excluded_tools(config)
 

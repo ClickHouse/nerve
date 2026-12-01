@@ -78,6 +78,7 @@ class FakeHost {
 vi.mock('./host', () => ({ WidgetHost: FakeHost }));
 
 const { api } = await import('../../../api/client');
+const { setAuthMode } = await import('../../../api/hosted');
 const { resetMcpAppsConfig, useMcpAppsStore } = await import('../../../stores/mcpAppsStore');
 const { useThemeStore } = await import('../../../stores/themeStore');
 const { MarkdownContent } = await import('../MarkdownContent');
@@ -152,6 +153,7 @@ const keptFor = (session: string, source = SOURCE) => server.kept.get(session)?.
 
 beforeEach(() => {
   config.answer = { enabled: true };
+  setAuthMode('local');
   server.kept.clear();
   server.read = null;
   server.write = null;
@@ -192,6 +194,19 @@ describe('a ```widget block', () => {
     expect(document.getElementById('b')).toBeNull();
     expect(document.querySelector('pre')).toBeNull();
     expect(block().textContent).toBe('widget');
+  });
+
+  it('is drawn behind the sign-in gateway too, where the feature shows no view', async () => {
+    setAuthMode('external');
+    renderBlock(SOURCE);
+    await settled();
+    expect(useMcpAppsStore.getState()).toMatchObject({ enabled: true, views: false });
+    expect(state()).toBe('loading');
+    expect(lastHost().options).toMatchObject({ source: SOURCE });
+
+    lastHost().say({ status: 'shown' });
+    expect(state()).toBe('shown');
+    expect(document.querySelector('pre')).toBeNull();
   });
 
   it('has its tools on a row of its own: reload, source, copy', async () => {

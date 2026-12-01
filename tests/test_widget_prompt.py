@@ -281,10 +281,15 @@ async def test_engine_says_nothing_of_widgets_when_the_sandbox_is_not_active(tmp
 
 
 @pytest.mark.asyncio
-async def test_engine_says_nothing_of_widgets_in_external_mode(tmp_path, db):
-    """The sandbox does not run behind the sign-in gateway, whatever the flag says."""
-    engine, backend = _engine(tmp_path, db, SANDBOX_ON)
-    engine._managed_mcp = True
+@pytest.mark.parametrize("mcp_apps, widgets", [(SANDBOX_ON, True), (None, False)])
+async def test_engine_follows_the_same_switch_in_external_mode(tmp_path, db, monkeypatch, mcp_apps, widgets):
+    """Behind the sign-in gateway the sandbox draws widgets too, with the flag."""
+    from nerve.gateway.auth import AUTH_MODE_ENV
+
+    monkeypatch.setenv(AUTH_MODE_ENV, "external")
+    engine, backend = _engine(tmp_path, db, mcp_apps)
+    assert engine.managed_mcp is True
     web = await _prompt(engine, backend, "s-web", "web")
-    assert _rendering_line(web) == RENDERING_LINE_WITHOUT_WIDGETS
-    assert "```widget" not in web
+    expected = RENDERING_LINE_WITHOUT_WIDGETS + (WIDGET_RENDERING_NOTE if widgets else "")
+    assert _rendering_line(web) == expected
+    assert ("```widget" in web) is widgets

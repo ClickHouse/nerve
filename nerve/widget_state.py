@@ -58,11 +58,9 @@ class WidgetStateError(Exception):
 
 def widgets_drawn(config: Any) -> bool:
     """True on an instance whose web chat draws widgets: MCP Apps is on, in
-    local mode. The switch the system prompt's widget sentences follow
-    (``AgentEngine``)."""
-    from nerve.gateway.auth import is_external_mode  # local import: no cycle
-
-    return bool(getattr(config, "mcp_apps_active", False)) and not is_external_mode()
+    local mode and in external mode. The switch the system prompt's widget
+    sentences follow (``AgentEngine``)."""
+    return bool(getattr(config, "mcp_apps_active", False))
 
 
 def is_widget_id(value: Any) -> bool:

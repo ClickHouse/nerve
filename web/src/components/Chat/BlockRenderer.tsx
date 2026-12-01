@@ -35,8 +35,8 @@ export function BlockRenderer({
   rollUpTools = false,
 }: BlockRendererProps) {
   const repeatRunCalls = useMemo(() => findRepeatWorkflowRunCalls(blocks), [blocks]);
-  // On a Nerve that hosts MCP Apps, a call with a view stays out of the bursts.
-  const mcpApps = useMcpAppsStore(s => s.enabled);
+  // On a Nerve that shows the views of MCP Apps, a call with a view stays out of the bursts.
+  const mcpApps = useMcpAppsStore(s => s.views);
   const renderItems = useMemo<RenderItem[]>(
     () => (rollUpTools ? groupToolBursts(blocks, repeatRunCalls, mcpApps) : groupToolCalls(blocks)),
     [blocks, rollUpTools, repeatRunCalls, mcpApps],

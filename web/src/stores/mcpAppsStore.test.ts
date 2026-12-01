@@ -4,7 +4,7 @@ vi.mock('../api/client', () => ({ api: { getMcpAppsConfig: vi.fn() } }));
 
 import { api } from '../api/client';
 import { setAuthMode } from '../api/hosted';
-import { featureEnabled, resetMcpAppsConfig, useMcpAppsStore } from './mcpAppsStore';
+import { featureEnabled, resetMcpAppsConfig, useMcpAppsStore, viewsShown } from './mcpAppsStore';
 
 const getConfig = vi.mocked(api.getMcpAppsConfig);
 
@@ -16,7 +16,7 @@ beforeEach(() => {
 
 describe('featureEnabled', () => {
   it('is true for a config that turns the feature on', () => {
-    expect(featureEnabled({ enabled: true }, false)).toBe(true);
+    expect(featureEnabled({ enabled: true })).toBe(true);
   });
 
   it.each([
@@ -26,17 +26,29 @@ describe('featureEnabled', () => {
     ['no config', null],
     ['nothing', undefined],
   ])('is false for %s', (_, config) => {
-    expect(featureEnabled(config, false)).toBe(false);
+    expect(featureEnabled(config)).toBe(false);
+  });
+});
+
+describe('viewsShown', () => {
+  it('is true with the feature on, where no gateway signs in', () => {
+    expect(viewsShown(true, false)).toBe(true);
   });
 
-  it('is false behind the sign-in gateway, whatever the config says', () => {
-    expect(featureEnabled({ enabled: true }, true)).toBe(false);
+  it('is false behind the sign-in gateway, where the feature draws widgets only', () => {
+    expect(viewsShown(true, true)).toBe(false);
+  });
+
+  it('is false with the feature off', () => {
+    expect(viewsShown(false, false)).toBe(false);
+    expect(viewsShown(false, true)).toBe(false);
   });
 });
 
 describe('the feature config', () => {
   it('is off until it is read', () => {
     expect(useMcpAppsStore.getState().enabled).toBe(false);
+    expect(useMcpAppsStore.getState().views).toBe(false);
   });
 
   it('turns the feature on from the config', async () => {
@@ -45,6 +57,7 @@ describe('the feature config', () => {
     await useMcpAppsStore.getState().load();
 
     expect(useMcpAppsStore.getState().enabled).toBe(true);
+    expect(useMcpAppsStore.getState().views).toBe(true);
     // The read has a deadline.
     expect(getConfig.mock.calls[0][0]).toBeInstanceOf(AbortSignal);
   });
@@ -70,13 +83,24 @@ describe('the feature config', () => {
     expect(useMcpAppsStore.getState().enabled).toBe(true);
   });
 
-  it('asks nothing behind the sign-in gateway, and stays off', async () => {
+  it('draws widgets behind the sign-in gateway, and shows no view', async () => {
     setAuthMode('external');
     getConfig.mockResolvedValue({ enabled: true });
 
     await useMcpAppsStore.getState().load();
 
-    expect(getConfig).not.toHaveBeenCalled();
+    expect(getConfig).toHaveBeenCalledTimes(1);
+    expect(useMcpAppsStore.getState().enabled).toBe(true);
+    expect(useMcpAppsStore.getState().views).toBe(false);
+  });
+
+  it('stays off behind the sign-in gateway with the feature off', async () => {
+    setAuthMode('external');
+    getConfig.mockResolvedValue({ enabled: false });
+
+    await useMcpAppsStore.getState().load();
+
     expect(useMcpAppsStore.getState().enabled).toBe(false);
+    expect(useMcpAppsStore.getState().views).toBe(false);
   });
 });
