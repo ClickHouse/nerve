@@ -507,6 +507,28 @@ class SessionStore:
             if built is not None:
                 await self.db.execute(*built)
 
+    async def session_ids_with_metadata_flag(self, key: str) -> list[str]:
+        """Ids of the sessions whose metadata holds ``key`` set to ``true``.
+
+        ``LIKE`` narrows the rows and the JSON decides, so a row with
+        metadata that is not valid JSON is skipped rather than failing the
+        query.
+        """
+        async with self.db.execute(
+            "SELECT id, metadata FROM sessions WHERE metadata LIKE ?",
+            (f'%"{key}"%',),
+        ) as cursor:
+            rows = await cursor.fetchall()
+        ids: list[str] = []
+        for session_id, raw in rows:
+            try:
+                metadata = json.loads(raw or "{}")
+            except (TypeError, ValueError):
+                continue
+            if isinstance(metadata, dict) and metadata.get(key) is True:
+                ids.append(session_id)
+        return ids
+
     @staticmethod
     def _build_session_fields_update(
         session_id: str, fields: dict,

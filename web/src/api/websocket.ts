@@ -23,6 +23,8 @@ export type WSMessage =
   // link that outlived its session, or a session deleted in another tab.
   | { type: 'session_not_found'; session_id: string }
   | { type: 'session_updated'; session_id: string; title: string }
+  // A session's Langfuse tracing switch changed (any tab, or a /langfuse command).
+  | { type: 'session_langfuse'; session_id: string; langfuse_trace: boolean }
   // `agents` is the roster snapshot, sent on every bind and switch (also when
   // the session is idle); `buffered_events` only while a turn runs.
   | { type: 'session_status'; session_id: string; is_running: boolean; status?: string; buffered_events?: WSMessage[]; agents?: AgentSnapshot }

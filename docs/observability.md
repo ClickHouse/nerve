@@ -9,6 +9,10 @@ turns are tagged with `session_id`, `source` (`web` / `cron` /
 When the keys aren't set, the integration is a complete no-op — Nerve
 runs identically with zero observability overhead.
 
+By default every session is traced. With `sessions: opt_in` nothing is
+sent until you turn tracing on for a session, and you can turn it on and
+off while the session works: see [Tracing chosen sessions](#tracing-chosen-sessions-sessions-opt_in).
+
 ## What gets captured
 
 | Surface                                  | Source                                       | Tags                                              |
@@ -84,8 +88,9 @@ shell tools and Codex do not inherit them. An agent that can read
 | `secret_key`      | `""`                             | `sk-lf-...` — required to activate.                             |
 | `host`            | `https://cloud.langfuse.com`     | Region endpoint or self-hosted URL.                             |
 | `redact_patterns` | (built-in secret regexes)        | List of regexes — matched substrings are replaced with `[REDACTED]`. |
+| `sessions`        | `all`                            | `all`: every session is traced. `opt_in`: only the sessions whose tracing switch is on. Any other value counts as `opt_in`. See [Tracing chosen sessions](#tracing-chosen-sessions-sessions-opt_in). |
 
-All four fields are read once at startup; change them and restart.
+All five fields are read once at startup; change them and restart.
 
 The default `redact_patterns` strip common secret formats: Anthropic API
 keys, Langfuse keys, and bcrypt hashes. Add more for any project-specific
@@ -167,15 +172,87 @@ strict data residency, self-host Langfuse on infrastructure you control.
 endpoints in case a secret leaks into a prompt accidentally. It only
 removes text that matches a pattern; everything else is sent as is.
 
+## Tracing chosen sessions (`sessions: opt_in`)
+
+```yaml
+langfuse:
+  public_key: pk-lf-...
+  secret_key: sk-lf-...
+  sessions: opt_in
+```
+
+With `sessions: opt_in`, Nerve sends nothing to Langfuse until you turn
+tracing on for a session. Every session starts with it off: new chats,
+cron runs, forks, plan implementations and workflow runs. Spans that
+belong to no session are never sent, for example those of session titles
+and memU calls.
+
+Turn tracing on or off for a session:
+
+- with the **Langfuse** switch in the chat header (shown with
+  `sessions: opt_in` only), or
+- with `PATCH /api/sessions/{id}` and `{"langfuse_trace": true}` or
+  `{"langfuse_trace": false}`. A Codex chat has no switch: the request
+  gets 400.
+
+The switch is saved with the session (session metadata
+`langfuse_trace`) and survives restarts. Every open web client sees a
+change at once.
+
+**On applies from the next turn, off at once.**
+
+- A turn that starts with the switch off builds no spans at all: its
+  client reads the SDK's message stream without the LangSmith
+  instrumentation. So an untraced session costs nothing, and turning the
+  switch on during a turn starts tracing with the session's next turn.
+- Turning it off takes effect at once, span by span: a span is sent only
+  when the switch is on at the moment the span ends. A tool call's span
+  ends when the tool finishes. A turn's model calls and its root span (the
+  prompt and the final answer) end together when the turn ends: LangSmith
+  finishes them then. So turning tracing off during a traced turn drops
+  the tool calls that finish from then on, every model call of the turn,
+  and its root. Tool calls that finished before it was turned off have
+  been sent.
+
+Why a turn that starts untraced builds nothing, rather than building its
+spans and dropping them: LangSmith keeps every model call's span, with
+the conversation it read, until the turn ends, so a long turn holds
+hundreds of MB of span data (measured: a turn of 834 messages and 294
+tool calls peaked at 736 MB of process memory, against 80 MB without
+Langfuse).
+
+How it works: the Langfuse client's span filter (`should_export_span`)
+decides for each span when it ends, before redaction, media upload and
+export, so a dropped span never reaches any of them. A span belongs to
+the session in its `session.id` attribute. LangSmith starts the child
+spans of a turn (model calls, tools, sub-agents) on its background thread,
+outside the context that carries the session id, so Nerve copies the id
+from the parent span to each child span when it starts. In `all` mode
+nothing of this runs, and spans are as before.
+
+`/api/observability/status` shows what the filter did since start:
+
+| Field             | Meaning                                                    |
+|-------------------|------------------------------------------------------------|
+| `mode`            | `all` or `opt_in`                                          |
+| `traced_sessions` | sessions whose switch is on                                |
+| `spans_sent`      | spans the filter passed on for export                      |
+| `spans_dropped`   | spans the filter dropped: of a turn whose switch was turned off, or with no session |
+
+To check that nothing is sent, run a turn in a session with the switch
+off: `spans_sent` does not grow, and Langfuse has no trace of the session.
+
 ## Disabling
 
 Remove or empty the `public_key` / `secret_key` fields and restart. No
-feature gates — the lack of keys is the off switch.
+feature gates — the lack of keys is the off switch. To keep the keys and
+send only what you choose, use `sessions: opt_in` (see above).
 
 ## Session links
 
 When the startup key check succeeds, the chat header shows a **Langfuse**
-link to `<host>/project/<projectId>/sessions/<sessionId>`. Nerve gets the
+link to `<host>/project/<projectId>/sessions/<sessionId>`. With
+`sessions: opt_in` the link shows while the session's switch is on. Nerve gets the
 project id from the key check. If the host did not answer at startup,
 there is no link until the next successful check, which happens at the
 next restart.
@@ -226,6 +303,8 @@ key).
   - `enabled: true` with `auth_ok: true` on a self-hosted server: check
     that the server is v4.59.0 or later, and that no proxy rejects
     gzip-compressed requests (see [Compression](#compression)).
+  - `mode: opt_in`: only sessions whose switch is on are traced. Turn it
+    on in the chat header; `traced_sessions` counts them.
 - **No Langfuse link in the chat header.** The link needs `project_id`
   from a successful startup check. Restart Nerve once the host answers.
 - **The host runs out of memory under heavy load.** The Langfuse SDK

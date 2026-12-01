@@ -504,5 +504,7 @@ memory:
 #   public_key: pk-lf-...        # from your Langfuse project (set in config.local.yaml)
 #   secret_key: sk-lf-...        # from your Langfuse project (set in config.local.yaml)
 #   host: https://cloud.langfuse.com   # self-hosted: Langfuse v4.59.0 or later
+#   # sessions: opt_in           # optional — trace only sessions whose switch is on
+#   #                            # (default all: every session)
 #   # redact_patterns:           # optional — strip these regexes from spans
 #   #   - "sk-ant-[A-Za-z0-9_\\-]{20,}"

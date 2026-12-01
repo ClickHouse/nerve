@@ -114,6 +114,7 @@ from nerve.memory.backend import (
     create_memory_bridge,
     recall_for_startup,
 )
+from nerve.observability import langfuse as lf_observability
 from nerve.observability.langfuse import attributes as lf_attrs
 from nerve.platform.activity import LEASE_MEMORIZE, keep_awake
 from nerve.session_origin import cron_origin, session_origin
@@ -3071,6 +3072,42 @@ class AgentEngine:
         logger.info(
             "Session %s: Daybreak %s", session_id, "on" if enabled else "off",
         )
+
+    async def set_langfuse_trace(self, session_id: str, enabled: bool) -> bool:
+        """Turn Langfuse tracing on or off for one session.
+
+        The switch is session metadata (``langfuse_trace``; absent = off),
+        read with ``langfuse.sessions: opt_in``. Off takes effect at once:
+        the span filter drops every span that ends after it, also in a turn
+        that is running. On takes effect from the session's next turn: a
+        turn that starts with the switch off builds no spans
+        (:func:`nerve.observability.langfuse.read_untraced`). So this takes
+        only the metadata lock, never the session's lock, which a running
+        turn holds. Every client of the web UI gets a ``session_langfuse``
+        event.
+
+        Returns ``False`` when there is no such session.
+        """
+        async with self._metadata_lock(session_id):
+            session = await self.db.get_session(session_id)
+            if not session:
+                return False
+            meta = self._row_metadata(session)
+            if enabled:
+                meta[lf_observability.TRACE_METADATA_KEY] = True
+            else:
+                meta.pop(lf_observability.TRACE_METADATA_KEY, None)
+            await self.db.update_session_metadata(session_id, meta)
+            lf_observability.set_session_traced(session_id, enabled)
+        await broadcaster.broadcast("__global__", {
+            "type": "session_langfuse",
+            "session_id": session_id,
+            "langfuse_trace": enabled,
+        })
+        logger.info(
+            "Session %s: Langfuse tracing %s", session_id, "on" if enabled else "off",
+        )
+        return True
 
     def _metadata_lock(self, session_id: str) -> asyncio.Lock:
         """The lock for a read-modify-write of one session's metadata.
