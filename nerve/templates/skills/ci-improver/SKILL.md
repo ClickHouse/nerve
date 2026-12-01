@@ -105,8 +105,9 @@ Compute these:
 | The job that ends last, and its slowest steps | The critical path. Only this path sets the wall time |
 | Queue time of each job, by runner label | Too few runners |
 | Warm and cold runs apart (`Cache restored from key` or `Cache not found` in the log) | Whether the caches work |
-| Re-run rate (`attempt` > 1) and failure rate of each job | Flaky tests |
+| Failed runs of each job, sorted by what passed next (see "Failed runs by what passed next") | Flaky tests and infrastructure failures |
 | Failed runs of the last weeks, counted by cause | Which failures are tests and which are infrastructure |
+| Red time of the default branch, and the mean time to green (see "Red time of the default branch") | How long a red default branch blocks merges and releases |
 | Share of pushes that change no file that a job reads | What path filters can save |
 | CPUs of the runner (`nproc`), and the workers a step uses (`Running 108 tests using 1 worker`) | Whether more CPUs or more jobs help |
 
@@ -125,6 +126,71 @@ For a large repo, split the audit. Start one background agent for each area
 (workflow structure and caches, image builds, slowest test packages,
 failures of the last weeks), each with the same brief and its own report
 path. Each report gives numbers and a ranked list.
+
+### Failed runs by what passed next
+
+`gh run list` and `/actions/runs` show only the latest attempt of a run, so
+a run that failed and then passed on a re-run looks green. A later attempt
+is also no sign of a failure: people re-run cancelled runs, and a run that
+waited for an approval (`action_required`) gets a new attempt too. Do not
+count `attempt` > 1 as flaky. Read every attempt:
+
+```bash
+# Jobs of all attempts of one run, with the attempt of each job
+gh api "repos/$R/actions/runs/<run id>/jobs?filter=all&per_page=100" \
+  --jq '.jobs[] | [.run_attempt, .name, .conclusion] | @tsv'
+# The result and the log of one earlier attempt
+gh api "repos/$R/actions/runs/<run id>/attempts/<n>" --jq '{run_attempt, conclusion, updated_at}'
+gh run view <run id> -R "$R" --attempt <n> --log-failed
+```
+
+A run failed when any attempt has `failure`, `timed_out` or
+`startup_failure`. Sort each failed run by what passed next in the same
+workflow:
+
+| What passed next | Kind |
+|---|---|
+| A later attempt of the same run | Flaky test or infrastructure. A re-run tests the same commit and ref, so the code did not change |
+| A later run at the same head commit | Flaky test or infrastructure, a weaker sign. On a pull request, a new run tests a new merge commit when the base moved |
+| A run at a different commit | Most likely a real failure that a change fixed. This does not prove it |
+| Nothing yet | Open. It counts as failed, but not yet as flaky or as real. Give the count apart |
+
+Count `cancelled`, `skipped` and `action_required` apart: they are not a
+pass and not a failure. Give each rate with its count and total (for
+example "9 of 412 pull request runs"). When there are no runs, the rate is
+"n/a", not 0 %.
+
+### Red time of the default branch
+
+A red default branch blocks merges and releases for everyone. Measure how
+long it stays red, not only how often it fails.
+
+```bash
+gh run list -R "$R" --branch <default branch> --event push --created '>=<start date>' \
+  --limit 1000 --json databaseId,headSha,workflowName,conclusion,attempt,createdAt,updatedAt
+```
+
+- Put the commits in push order. The `createdAt` of the first run of a
+  commit is close to its push time. Also read some runs from before the
+  period, so that you know the state at its start.
+- Only the newest commit sets the state. A result that arrives for an older
+  commit changes nothing.
+- The branch turns red when a failed attempt on the newest commit ends. It
+  turns green when that commit, or a later one, passes all the workflows
+  that ran on it. A pending, cancelled or skipped run does not make it
+  green.
+- A run that failed and then passed on a re-run made the branch red from
+  the end of the failed attempt to the end of the passing attempt.
+- When two workflows are red at the same time, count that time once: join
+  the red intervals before you add them.
+- Report the red time in hours and as a share of the period, the number of
+  times the branch turned red, and the mean time to green: the mean length
+  of the red intervals that started and ended in the period. Give the count
+  of intervals that are still open, and leave them out of the mean.
+
+When the time to green is long but the fixes are small, the fixes usually
+waited for review. Propose a revert next to each fix (see "Triage a red
+run").
 
 ## Step 2: rank and propose
 
@@ -458,7 +524,8 @@ publishes nothing.
 
 Find every occurrence before you fix one. List the failed runs of the last 2
 to 4 weeks, read the failed job logs, and count by test (for example "12 of
-77 runs, 2 of them on the default branch"). `gh run view <run> --log-failed`
+77 runs, 2 of them on the default branch"). Include the failed attempts of
+runs that passed on a re-run (see "Failed runs by what passed next"). `gh run view <run> --log-failed`
 prints nothing while other jobs of the run still run: wait for the run to
 end, then read the failed job with `gh run view --job <job id> --log`. A
 test runner that retries on CI (Playwright `retries`) shows a flaky test as
@@ -607,6 +674,9 @@ often shows nothing.
 - Give a table of before and after: wall time (median and p90) of each
   workflow, runner minutes for each push, queue time, cold and warm. In the
   web chat, add a chart (see diagrams-and-charts).
+- For a change that makes CI more stable, compare the failed runs by what
+  passed next, the red time and the mean time to green with Step 1.
 - Say what you did not measure, and which numbers are estimates.
-- A weekly check (median times, queue times, failure and re-run rates, flaky
-  tests, cache size) is a good scheduled job. Offer it.
+- A weekly check (median times, queue times, failed runs by what passed
+  next, red time of the default branch, flaky tests, cache size) is a good
+  scheduled job. Offer it.
