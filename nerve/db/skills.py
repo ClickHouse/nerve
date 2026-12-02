@@ -118,12 +118,22 @@ class SkillStore:
         duration_ms: int | None = None,
         success: bool = True,
         error: str | None = None,
+        source: str | None = None,
+        version: str | None = None,
+        digest: str | None = None,
+        action: str = "get",
     ) -> None:
-        """Log a skill invocation."""
+        """Log a skill invocation (``action="get"``), a create or an update.
+
+        ``source``, ``version`` and ``digest`` name what the call used;
+        ``digest`` is ``None`` when the source gives none (migration v075).
+        """
         await self._write(
-            """INSERT INTO skill_usage (skill_id, session_id, invoked_by, duration_ms, success, error)
-               VALUES (?, ?, ?, ?, ?, ?)""",
-            (skill_id, session_id, invoked_by, duration_ms, success, error),
+            """INSERT INTO skill_usage (skill_id, session_id, invoked_by, duration_ms,
+                                        success, error, source, version, digest, action)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+            (skill_id, session_id, invoked_by, duration_ms, success, error,
+             source, version, digest, action),
         )
 
     async def get_skill_usage(self, skill_id: str, limit: int = 50) -> list[dict]:
@@ -135,8 +145,9 @@ class SkillStore:
             return [dict(row) async for row in cursor]
 
     async def get_skill_stats(self, skill_id: str | None = None) -> list[dict]:
-        """Get aggregate usage stats per skill."""
-        where = "WHERE skill_id = ?" if skill_id else ""
+        """Get aggregate usage stats per skill. Only ``skill_get`` calls
+        (``action = 'get'``) count."""
+        where = "WHERE action = 'get'" + (" AND skill_id = ?" if skill_id else "")
         params: list = [skill_id] if skill_id else []
         query = f"""
             SELECT
@@ -153,7 +164,8 @@ class SkillStore:
             return [dict(row) async for row in cursor]
 
     async def get_all_skills_with_stats(self) -> list[dict]:
-        """List all skills with aggregated usage stats."""
+        """List all skills with aggregated usage stats. Only ``skill_get``
+        calls (``action = 'get'``) count."""
         async with self.db.execute("""
             SELECT s.*,
                    COALESCE(u.total_invocations, 0) as total_invocations,
@@ -168,6 +180,7 @@ class SkillStore:
                        ROUND(AVG(duration_ms), 0) as avg_duration_ms,
                        MAX(created_at) as last_used
                 FROM skill_usage
+                WHERE action = 'get'
                 GROUP BY skill_id
             ) u ON s.id = u.skill_id
             ORDER BY s.name

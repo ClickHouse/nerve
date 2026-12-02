@@ -117,7 +117,7 @@ from nerve.memory.backend import (
 from nerve.observability.langfuse import attributes as lf_attrs
 from nerve.platform.activity import LEASE_MEMORIZE, keep_awake
 from nerve.session_origin import cron_origin, session_origin
-from nerve.skills.manager import SkillManager
+from nerve.skills.manager import SessionSkillSet, SkillManager
 from nerve.utils.llm import response_text
 
 logger = logging.getLogger(__name__)
@@ -572,6 +572,9 @@ class AgentEngine:
         self._mcp_catalog_task: asyncio.Task | None = None
         # The catalog revision that each session's client was built with.
         self._client_mcp_revisions: dict[str, str | None] = {}
+        # The read-only skills of each session with a client, taken when its
+        # system prompt is built (see session_skill_set).
+        self._session_skill_sets: dict[str, SessionSkillSet] = {}
         # The fork source of each session whose last client build found one
         # on the row (a fork before its first completed turn).
         self._fork_sources: dict[str, str] = {}
@@ -716,11 +719,20 @@ class AgentEngine:
             xmemory_bridge=self._xmemory_bridge,
             config=self.config,
             skill_manager=self._skill_manager,
+            skill_set=self.session_skill_set(session_id),
             engine=self,
             notification_service=self.notification_service,
             actor=self.db.system_actor,
             cause=self.session_cause(session_id),
         )
+
+    def session_skill_set(self, session_id: str) -> SessionSkillSet | None:
+        """The read-only skills of a session: the ones that the skill index
+        of its system prompt was built from. ``None`` when no prompt was
+        built for the session in this process. Kept in memory only: after a
+        restart, a resumed session gets a new set when its prompt is built
+        again."""
+        return self._session_skill_sets.get(session_id)
 
     def _gateway_port(self) -> int | None:
         """Port for the loopback MCP listener (Codex tool access)."""
@@ -1847,6 +1859,14 @@ class AgentEngine:
             self._wire_interaction_hooks(session_id, handler)
             register_handler(session_id, handler)
 
+            # The session's read-only skills, from the same scan as the
+            # skill index of the prompt below. The skill tools of this
+            # session use them (ToolContext.skill_set).
+            if self._skill_manager is not None:
+                self._session_skill_sets[session_id] = (
+                    self._skill_manager.session_skill_set()
+                )
+
             # Render the system prompt (engine-owned: identity files,
             # skills; the tool list respects the backend's exclusions so
             # the prompt never advertises a tool this session's MCP server
@@ -2260,6 +2280,7 @@ class AgentEngine:
         self._session_backends.pop(session_id, None)
         self._session_models.pop(session_id, None)
         self._client_mcp_revisions.pop(session_id, None)
+        self._session_skill_sets.pop(session_id, None)
         unregister_handler(session_id)
 
         if clear_resume:

@@ -1837,7 +1837,14 @@ Response: {
 
 `source` is `workspace` for a skill in `workspace/skills/` and `platform` for a
 read-only skill in `skills/` in the config directory
-([platform skills](architecture.md#platform-skills)).
+([platform skills](architecture.md#platform-skills)). Another read-only source
+has its own name ([sources and ids](architecture.md#sources-and-ids)).
+
+A skill id in a path is bare (`code-review`) or qualified
+(`@acme/code-review`). The routes take an id with a `/`, as is or encoded
+(`/api/skills/%40acme%2Fcode-review`). A string that is not a skill id gets
+HTTP 400. `GET /api/skills/@<scope>/usage` gives the skill `@<scope>/usage`;
+the usage of that skill is at `/api/skills/@<scope>/usage/usage`.
 
 #### `GET /api/skills/{id}`
 Get full skill content, metadata (including `source`), references, and usage stats.
@@ -1881,7 +1888,9 @@ Response: { "id": "code-review", "enabled": false }
 ```
 
 #### `GET /api/skills/{id}/usage?limit=50`
-Get usage history and aggregate stats for a skill.
+Get usage history and aggregate stats for a skill. Each row has `session_id`,
+`source`, `version`, `digest` and `action` (`get`, `create` or `update`). The
+stats count only `get` rows.
 
 #### `GET /api/skills/stats`
 Aggregate usage stats across all skills.
