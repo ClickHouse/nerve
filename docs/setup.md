@@ -671,6 +671,18 @@ the container (`docker compose exec`), since an environment built on the
 host would not run there. An environment whose Python is gone is built
 again.
 
+The environment is installed from `nerve/transcription/requirements.txt`:
+every package of faster-whisper's tree at an exact version with its hashes,
+installed with `--require-hashes` and wheels only, so each host gets the
+versions reviewed in this repository and runs no build code, whatever a
+package index serves that day. To change a version, edit
+`nerve/transcription/requirements.in` and compile again with the command in
+the header of `requirements.txt`, moving `--exclude-newer` to a week back:
+the same seven days that Dependabot waits before it proposes a release. The
+environment records which lock it was built from; after an update that ships
+another one, the next start of the bot installs the locked versions again,
+without downloading the model.
+
 ```bash
 nerve setup-transcription             # install the recommended model now, in the foreground
 nerve setup-transcription --model small

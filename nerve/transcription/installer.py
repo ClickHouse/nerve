@@ -2,7 +2,8 @@
 
 Everything lives under ``<NERVE_HOME>/transcription/``:
 
-    venv/              a virtual environment with faster-whisper (pinned)
+    venv/              a virtual environment with faster-whisper (pinned); its
+                       .nerve-requirements.sha256 names the lock it was built from
     models/            the Hugging Face cache the models download into
     models/<name>.ready  written once a model downloaded completely
     model              the model installed for this host on its own
@@ -13,11 +14,17 @@ the host when the Telegram bot starts, or skips when none fits.
 
 Nerve's own environment is not touched: faster-whisper brings CTranslate2,
 ONNX Runtime and PyAV, which Nerve does not otherwise need. The environment
-is built with ``uv`` when it is on PATH, else with ``venv`` and ``pip``.
+is built with ``uv`` when it is on PATH, else with ``venv`` and ``pip``, from
+``requirements.txt`` beside this file: every package of the tree at an exact
+version with its hashes, installed with ``--require-hashes`` and wheels only,
+so a host installs what was reviewed and nothing a package index serves that
+day. ``requirements.in`` holds the direct pins; the header of
+``requirements.txt`` has the command that compiles it.
 """
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import os
@@ -38,9 +45,9 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 FASTER_WHISPER_VERSION = "1.2.1"
-# faster-whisper 1.2.1 opens audio with ``av.open(..., metadata_errors=...)``,
-# which PyAV 19 no longer accepts; with av 19 every transcription fails.
-_PACKAGES = (f"faster-whisper=={FASTER_WHISPER_VERSION}", "av<19")
+# The locked tree (see the module docstring); a test checks that it pins
+# FASTER_WHISPER_VERSION and that every requirement carries hashes.
+REQUIREMENTS = Path(__file__).with_name("requirements.txt")
 
 # Installing the package resolves and downloads a few hundred megabytes; a
 # large model is over 3 GB.
@@ -140,7 +147,7 @@ def ensure_installed(
     else:
         current = chosen_model(settings)
         if current and is_installed(current):
-            return current
+            return _refreshed(current, progress, stop)
         recommended = recommend(detect_host(transcription_home()))
         if recommended is None:
             logger.info(
@@ -150,7 +157,7 @@ def ensure_installed(
             return None
         model = recommended
     if is_installed(model):
-        return model
+        return _refreshed(model, progress, stop)
     failure = last_failure()
     if (
         not force and failure is not None and failure["model"] == model
@@ -170,6 +177,44 @@ def ensure_installed(
     _failure_file().unlink(missing_ok=True)
     if not settings.model:
         _auto_model_file().write_text(model + "\n", encoding="utf-8")
+    return model
+
+
+def _lock_digest() -> str:
+    return hashlib.sha256(REQUIREMENTS.read_bytes()).hexdigest()
+
+
+def _environment_stamp() -> Path:
+    return venv_dir() / ".nerve-requirements.sha256"
+
+
+def environment_current() -> bool:
+    """True when the environment was built from the requirements.txt shipped now."""
+    try:
+        return _environment_stamp().read_text(encoding="utf-8").strip() == _lock_digest()
+    except OSError:
+        return False
+
+
+def _refreshed(model: str, progress: Callable[[str], None], stop: threading.Event | None) -> str:
+    """*model*, after an environment built from an older lock got the locked versions.
+
+    A Nerve update can change requirements.txt (a security fix in the tree);
+    the model stays, only the packages are installed again. If that fails
+    the environment in place keeps working, and the next start tries again.
+    """
+    if environment_current():
+        return model
+    progress("Updating the environment to the locked versions")
+    try:
+        _install_environment(progress=progress, stop=stop)
+    except InstallError as e:
+        if e.cancelled:
+            raise
+        logger.warning(
+            "Voice transcription: updating the environment to the locked versions "
+            "failed; the installed one stays in use: %s", e,
+        )
     return model
 
 
@@ -276,6 +321,28 @@ def install(
     if model_named(model) is None:
         names = ", ".join(m.name for m in MODELS)
         raise InstallError(f"Unknown model {model!r}; choose one of: {names}")
+    _install_environment(progress=progress, python=python, stop=stop)
+
+    size = model_named(model).download_mb
+    progress(f"Downloading the {model} model (about {size} MB)")
+    models_dir().mkdir(parents=True, exist_ok=True)
+    worker = [str(venv_python()), "-I", str(worker_path())]
+    target = ["--model", model, "--models-dir", str(models_dir())]
+    stdout = _run([*worker, "download", *target],
+                  timeout=_DOWNLOAD_TIMEOUT, what=f"Downloading the {model} model", stop=stop)
+    progress(f"Checking the {model} model")
+    _run([*worker, "check", *target], timeout=_INSTALL_TIMEOUT, what=f"Checking the {model} model", stop=stop)
+    _ready_marker(model).write_text(stdout.strip() + "\n", encoding="utf-8")
+    progress(f"The {model} model is ready")
+
+
+def _install_environment(
+    *,
+    progress: Callable[[str], None] = lambda _line: None,
+    python: str | None = None,
+    stop: threading.Event | None = None,
+) -> None:
+    """The environment with the locked tree, then the stamp naming that lock."""
     base_python = python or sys.executable
     home = transcription_home()
     home.mkdir(parents=True, exist_ok=True)
@@ -292,23 +359,14 @@ def install(
             _run([base_python, "-m", "venv", str(venv_dir())],
                  timeout=_INSTALL_TIMEOUT, what="Creating the environment", stop=stop)
 
-    package = _PACKAGES[0]
+    package = f"faster-whisper=={FASTER_WHISPER_VERSION}"
     progress(f"Installing {package}")
+    # Exactly the locked tree: hashes checked, no source builds.
+    locked = ["--require-hashes", "--only-binary", ":all:", "-r", str(REQUIREMENTS)]
     if uv:
-        _run([uv, "pip", "install", "--python", str(venv_python()), *_PACKAGES],
+        _run([uv, "pip", "install", "--python", str(venv_python()), *locked],
              timeout=_INSTALL_TIMEOUT, what=f"Installing {package}", stop=stop)
     else:
-        _run([str(venv_python()), "-m", "pip", "install", "--disable-pip-version-check", *_PACKAGES],
+        _run([str(venv_python()), "-m", "pip", "install", "--disable-pip-version-check", *locked],
              timeout=_INSTALL_TIMEOUT, what=f"Installing {package}", stop=stop)
-
-    size = model_named(model).download_mb
-    progress(f"Downloading the {model} model (about {size} MB)")
-    models_dir().mkdir(parents=True, exist_ok=True)
-    worker = [str(venv_python()), "-I", str(worker_path())]
-    target = ["--model", model, "--models-dir", str(models_dir())]
-    stdout = _run([*worker, "download", *target],
-                  timeout=_DOWNLOAD_TIMEOUT, what=f"Downloading the {model} model", stop=stop)
-    progress(f"Checking the {model} model")
-    _run([*worker, "check", *target], timeout=_INSTALL_TIMEOUT, what=f"Checking the {model} model", stop=stop)
-    _ready_marker(model).write_text(stdout.strip() + "\n", encoding="utf-8")
-    progress(f"The {model} model is ready")
+    _environment_stamp().write_text(_lock_digest() + "\n", encoding="utf-8")

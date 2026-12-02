@@ -135,7 +135,10 @@ def test_install_builds_the_environment_with_uv(monkeypatch):
 
     assert run.calls[0][:3] == ["/usr/bin/uv", "venv", "--python"]
     assert run.calls[1][:3] == ["/usr/bin/uv", "pip", "install"]
-    assert run.calls[1][-2:] == [f"faster-whisper=={transcription.FASTER_WHISPER_VERSION}", "av<19"]
+    # The locked tree only: hashes checked, wheels only.
+    assert run.calls[1][-5:] == [
+        "--require-hashes", "--only-binary", ":all:", "-r", str(installer.REQUIREMENTS),
+    ]
     assert run.calls[2][1:4] == ["-I", str(installer.worker_path()), "download"]
     assert run.calls[3][1:4] == ["-I", str(installer.worker_path()), "check"]
     # Credentials in Nerve's environment do not reach third-party code.
@@ -157,6 +160,9 @@ def test_install_without_uv_uses_venv_and_pip(monkeypatch):
 
     assert run.calls[0] == ["/usr/bin/python3", "-m", "venv", str(installer.venv_dir())]
     assert run.calls[1][1:4] == ["-m", "pip", "install"]
+    assert run.calls[1][-5:] == [
+        "--require-hashes", "--only-binary", ":all:", "-r", str(installer.REQUIREMENTS),
+    ]
     assert transcription.is_installed("base")
 
 
@@ -313,6 +319,7 @@ def fake_install(monkeypatch):
         progress(f"Downloading the {model} model")
         installer.venv_python().parent.mkdir(parents=True, exist_ok=True)
         installer.venv_python().write_text("")
+        installer._environment_stamp().write_text(installer._lock_digest())
         installer.models_dir().mkdir(parents=True, exist_ok=True)
         (installer.models_dir() / f"{model}.ready").write_text("{}")
 
@@ -662,3 +669,75 @@ def test_reconsider_does_nothing_without_a_running_bot_or_when_off():
     channel = _bot_channel(TranscriptionConfig(enabled=False))
     channel._app = SimpleNamespace()
     assert channel.reconsider_transcription() is None
+
+
+def test_the_lock_pins_every_package_with_hashes():
+    """requirements.txt is what hosts install: exact, hashed, from requirements.in."""
+    import re
+
+    text = installer.REQUIREMENTS.read_text()
+    assert "uv pip compile requirements.in" in text.splitlines()[1]
+    pins: dict[str, str] = {}
+    hashed: set[str] = set()
+    roots: set[str] = set()
+    current = None
+    for line in text.splitlines():
+        if not line or line.startswith("#"):
+            continue
+        if not line.startswith(" "):
+            # A requirement, nothing else: no options, no editable or URL lines.
+            match = re.fullmatch(r"([a-z0-9][a-z0-9._-]*)==([^=\s;]+)( ; .+)? \\", line)
+            assert match, f"not an exact, hashed requirement: {line}"
+            current = match.group(1)
+            pins[current] = match.group(2)
+            continue
+        assert current is not None
+        stripped = line.strip()
+        if stripped.startswith("--hash=sha256:"):
+            hashed.add(current)
+        elif stripped in ("# via -r requirements.in", "#   -r requirements.in"):
+            roots.add(current)
+    assert hashed == set(pins), f"no hash: {set(pins) - hashed}"
+    assert pins["faster-whisper"] == transcription.FASTER_WHISPER_VERSION
+    assert int(pins["av"].split(".")[0]) < 19
+    # The roots of the lock are exactly the direct pins of requirements.in.
+    direct = {
+        re.split(r"[=<>!~ ]", line, maxsplit=1)[0]
+        for line in installer.REQUIREMENTS.with_name("requirements.in").read_text().splitlines()
+        if line and not line.startswith("#")
+    }
+    assert roots == direct == {"faster-whisper", "av"}
+
+
+def test_install_stamps_the_environment_with_the_lock(monkeypatch):
+    monkeypatch.setattr(installer.shutil, "which", lambda name: "/usr/bin/uv" if name == "uv" else None)
+    monkeypatch.setattr(installer.subprocess, "Popen", _Recorder())
+    transcription.install("tiny", python="/usr/bin/python3")
+    assert installer.environment_current()
+
+
+def test_a_changed_lock_reinstalls_the_packages_but_not_the_model(fake_install, monkeypatch):
+    settings = TranscriptionConfig()
+    assert transcription.ensure_installed(settings) == "small"
+    refreshed = []
+    monkeypatch.setattr(
+        installer, "_install_environment",
+        lambda progress=None, python=None, stop=None: refreshed.append(True),
+    )
+    # A Nerve update shipped another requirements.txt.
+    installer._environment_stamp().write_text("an older lock")
+    assert transcription.ensure_installed(settings) == "small"
+    assert refreshed == [True] and fake_install == ["small"]
+
+
+def test_a_failed_update_keeps_the_installed_environment(fake_install, monkeypatch, caplog):
+    settings = TranscriptionConfig()
+    transcription.ensure_installed(settings)
+
+    def broken(progress=None, python=None, stop=None):
+        raise transcription.InstallError("no network")
+
+    monkeypatch.setattr(installer, "_install_environment", broken)
+    installer._environment_stamp().write_text("an older lock")
+    assert transcription.ensure_installed(settings) == "small"
+    assert "stays in use" in caplog.text
