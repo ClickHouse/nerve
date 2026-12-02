@@ -1837,7 +1837,14 @@ Response: {
 
 `source` is `workspace` for a skill in `workspace/skills/` and `platform` for a
 read-only skill in `skills/` in the config directory
-([platform skills](architecture.md#platform-skills)).
+([platform skills](architecture.md#platform-skills)). Another read-only source
+has its own name ([sources and ids](architecture.md#sources-and-ids)).
+
+A skill id in a path is bare (`code-review`) or qualified
+(`@acme/code-review`). The routes take an id with a `/`, as is or encoded
+(`/api/skills/%40acme%2Fcode-review`). A string that is not a skill id gets
+HTTP 400. `GET /api/skills/@<scope>/usage` gives the skill `@<scope>/usage`;
+the usage of that skill is at `/api/skills/@<scope>/usage/usage`.
 
 #### `GET /api/skills/{id}`
 Get full skill content, metadata (including `source`), references, and usage stats.
@@ -1851,6 +1858,9 @@ Response: { "id": "code-review", "name": "code-review", "created": true }
 ```
 
 When a platform skill has the id that the name gives, the request gets HTTP 403.
+When `workspace/skills/` already has a folder for the id, the request gets HTTP
+409 with `{"detail": "A skill with the id 'code-review' exists. Choose another name."}`,
+and the existing skill does not change.
 
 #### `PUT /api/skills/{id}`
 Update a skill's SKILL.md content (full raw file including frontmatter).
@@ -1864,11 +1874,13 @@ A platform skill gets HTTP 403 with
 `{"detail": "This skill is provided by the platform and cannot be changed here."}`.
 
 #### `DELETE /api/skills/{id}`
-Delete a skill (removes directory and DB record). A platform skill gets HTTP 403,
-as for `PUT`.
+Delete a skill (removes the directory, the index row, the on or off choice and
+the usage records). A platform skill gets HTTP 403, as for `PUT`.
 
 #### `PATCH /api/skills/{id}/toggle`
-Enable or disable a skill.
+Turn a skill on or off. The choice holds across a restart, a reload and a sync,
+also when the skill is missing for one scan
+([on and off](architecture.md#on-and-off)).
 
 ```json
 Request:  { "enabled": false }
@@ -1876,13 +1888,15 @@ Response: { "id": "code-review", "enabled": false }
 ```
 
 #### `GET /api/skills/{id}/usage?limit=50`
-Get usage history and aggregate stats for a skill.
+Get usage history and aggregate stats for a skill. Each row has `session_id`,
+`source`, `version`, `digest` and `action` (`get`, `create` or `update`). The
+stats count only `get` rows.
 
 #### `GET /api/skills/stats`
 Aggregate usage stats across all skills.
 
 #### `POST /api/skills/sync`
-Re-scan the `workspace/skills/` directory and the platform skills directory, and sync to DB. Discovers new skills, removes deleted ones, preserves enabled state.
+Re-scan the `workspace/skills/` directory and the platform skills directory, and sync to DB. Discovers new skills and removes the index rows of deleted ones. The on or off choice and the usage records of a removed skill stay, so they apply again when it comes back.
 
 ### MCP Servers
 

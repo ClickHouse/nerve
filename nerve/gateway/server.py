@@ -1254,6 +1254,13 @@ def create_app() -> FastAPI:
     async def _platform_skill_handler(request, exc: PlatformSkillError):  # noqa: ANN001
         return JSONResponse(status_code=403, content={"detail": str(exc)})
 
+    # A create never replaces a skill: the id's folder already exists.
+    from nerve.skills.manager import SkillExistsError
+
+    @app.exception_handler(SkillExistsError)
+    async def _skill_exists_handler(request, exc: SkillExistsError):  # noqa: ANN001
+        return JSONResponse(status_code=409, content={"detail": str(exc)})
+
     # Setup field errors render as ``{"detail", "field"}`` so the wizard can
     # attach the message to the input it is about.
     from nerve.gateway.routes.setup import install_handlers as _install_setup_handlers

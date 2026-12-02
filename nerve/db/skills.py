@@ -15,25 +15,31 @@ class SkillStore:
         name: str,
         description: str,
         version: str = "1.0.0",
-        enabled: bool = True,
         user_invocable: bool = True,
         model_invocable: bool = True,
         allowed_tools: list[str] | None = None,
         metadata: dict | None = None,
     ) -> None:
-        """Insert or update a skill in the registry."""
+        """Insert or update a skill in the registry.
+
+        ``enabled`` is a copy of the skill's preference: on when there is
+        none (``skill_preferences``, migration v074).
+        """
         now = datetime.now(timezone.utc).isoformat()
         await self._write(
             """INSERT INTO skills (id, name, description, version, enabled,
                user_invocable, model_invocable, allowed_tools, metadata, created_at, updated_at)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+               VALUES (?, ?, ?, ?,
+                       COALESCE((SELECT enabled FROM skill_preferences WHERE skill_id = ?), 1),
+                       ?, ?, ?, ?, ?, ?)
                ON CONFLICT(id) DO UPDATE SET
                  name=excluded.name, description=excluded.description,
-                 version=excluded.version, user_invocable=excluded.user_invocable,
+                 version=excluded.version, enabled=excluded.enabled,
+                 user_invocable=excluded.user_invocable,
                  model_invocable=excluded.model_invocable,
                  allowed_tools=excluded.allowed_tools, metadata=excluded.metadata,
                  updated_at=excluded.updated_at""",
-            (skill_id, name, description, version, enabled,
+            (skill_id, name, description, version, skill_id,
              user_invocable, model_invocable,
              json.dumps(allowed_tools) if allowed_tools else None,
              json.dumps(metadata or {}), now, now),
@@ -55,18 +61,54 @@ class SkillStore:
             return [dict(row) async for row in cursor]
 
     async def delete_skill_row(self, skill_id: str) -> None:
-        """Remove a skill and its usage records."""
+        """Remove a skill's index row. Its preference and its usage records stay."""
+        await self._write("DELETE FROM skills WHERE id = ?", (skill_id,))
+
+    async def delete_skill_records(self, skill_id: str) -> None:
+        """Remove a skill's index row, its preference and its usage records."""
         async with self._atomic():
             await self.db.execute("DELETE FROM skill_usage WHERE skill_id = ?", (skill_id,))
+            await self.db.execute(
+                "DELETE FROM skill_preferences WHERE skill_id = ?", (skill_id,),
+            )
             await self.db.execute("DELETE FROM skills WHERE id = ?", (skill_id,))
 
     async def update_skill_enabled(self, skill_id: str, enabled: bool) -> None:
-        """Toggle a skill's enabled state."""
+        """Turn a skill on or off: its preference and its index row."""
         now = datetime.now(timezone.utc).isoformat()
+        async with self._atomic():
+            await self.db.execute(
+                """INSERT INTO skill_preferences (skill_id, enabled, updated_at)
+                   VALUES (?, ?, ?)
+                   ON CONFLICT(skill_id) DO UPDATE SET
+                     enabled=excluded.enabled, updated_at=excluded.updated_at""",
+                (skill_id, enabled, now),
+            )
+            await self.db.execute(
+                "UPDATE skills SET enabled = ?, updated_at = ? WHERE id = ?",
+                (enabled, now, skill_id),
+            )
+
+    async def delete_skill_preference(self, skill_id: str) -> None:
+        """Remove a skill's preference, so that the skill is on."""
         await self._write(
-            "UPDATE skills SET enabled = ?, updated_at = ? WHERE id = ?",
-            (enabled, now, skill_id),
+            "DELETE FROM skill_preferences WHERE skill_id = ?", (skill_id,),
         )
+
+    async def get_skill_preferences(self) -> dict[str, bool]:
+        """The on or off choice of each skill that has one."""
+        async with self.db.execute(
+            "SELECT skill_id, enabled FROM skill_preferences"
+        ) as cursor:
+            return {row["skill_id"]: bool(row["enabled"]) async for row in cursor}
+
+    async def skill_enabled(self, skill_id: str) -> bool:
+        """Whether a skill is on now. A skill with no preference is on."""
+        async with self.db.execute(
+            "SELECT enabled FROM skill_preferences WHERE skill_id = ?", (skill_id,),
+        ) as cursor:
+            row = await cursor.fetchone()
+        return True if row is None else bool(row["enabled"])
 
     async def record_skill_usage(
         self,
@@ -76,12 +118,22 @@ class SkillStore:
         duration_ms: int | None = None,
         success: bool = True,
         error: str | None = None,
+        source: str | None = None,
+        version: str | None = None,
+        digest: str | None = None,
+        action: str = "get",
     ) -> None:
-        """Log a skill invocation."""
+        """Log a skill invocation (``action="get"``), a create or an update.
+
+        ``source``, ``version`` and ``digest`` name what the call used;
+        ``digest`` is ``None`` when the source gives none (migration v075).
+        """
         await self._write(
-            """INSERT INTO skill_usage (skill_id, session_id, invoked_by, duration_ms, success, error)
-               VALUES (?, ?, ?, ?, ?, ?)""",
-            (skill_id, session_id, invoked_by, duration_ms, success, error),
+            """INSERT INTO skill_usage (skill_id, session_id, invoked_by, duration_ms,
+                                        success, error, source, version, digest, action)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+            (skill_id, session_id, invoked_by, duration_ms, success, error,
+             source, version, digest, action),
         )
 
     async def get_skill_usage(self, skill_id: str, limit: int = 50) -> list[dict]:
@@ -93,8 +145,9 @@ class SkillStore:
             return [dict(row) async for row in cursor]
 
     async def get_skill_stats(self, skill_id: str | None = None) -> list[dict]:
-        """Get aggregate usage stats per skill."""
-        where = "WHERE skill_id = ?" if skill_id else ""
+        """Get aggregate usage stats per skill. Only ``skill_get`` calls
+        (``action = 'get'``) count."""
+        where = "WHERE action = 'get'" + (" AND skill_id = ?" if skill_id else "")
         params: list = [skill_id] if skill_id else []
         query = f"""
             SELECT
@@ -111,7 +164,8 @@ class SkillStore:
             return [dict(row) async for row in cursor]
 
     async def get_all_skills_with_stats(self) -> list[dict]:
-        """List all skills with aggregated usage stats."""
+        """List all skills with aggregated usage stats. Only ``skill_get``
+        calls (``action = 'get'``) count."""
         async with self.db.execute("""
             SELECT s.*,
                    COALESCE(u.total_invocations, 0) as total_invocations,
@@ -126,6 +180,7 @@ class SkillStore:
                        ROUND(AVG(duration_ms), 0) as avg_duration_ms,
                        MAX(created_at) as last_used
                 FROM skill_usage
+                WHERE action = 'get'
                 GROUP BY skill_id
             ) u ON s.id = u.skill_id
             ORDER BY s.name

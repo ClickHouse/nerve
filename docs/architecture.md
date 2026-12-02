@@ -160,6 +160,93 @@ Filesystem-based skill system (Claude SDK compatible):
 - Automated extraction: `skill-extractor` cron identifies repeated workflows and proposes at most one new skill per run via task+plan system; the plan states the evidence and the direction, and the session that implements the approved plan writes the skill. The job does not run while three or more of its proposals wait for review
 - Automated revision: `skill-reviser` cron reviews existing skills for accuracy, completeness, and quality
 - An approved skill plan (`skill-create` / `skill-update`) is implemented by an `impl-<id>` session, like any plan, which creates or updates the skill with `skill_create`/`skill_update`
+- `skill_create` and `POST /api/skills` refuse an id that already has a folder in
+  `workspace/skills/`, also a folder with no `SKILL.md`. They never write into
+  an existing folder. The tool answers "A skill with the id <id> exists. Use
+  skill_update to change it, or choose another name", and the API answers
+  HTTP 409.
+
+#### Sources and ids
+
+The skills come from sources (`nerve/skills/sources.py`). A source has a name,
+a read-only flag, a list of its skills, and a way to find the folder of one id.
+
+| Source | Folder | Ids | Changes |
+|---|---|---|---|
+| `workspace` | `workspace/skills/<id>/` | bare | `skill_create`, `skill_update`, the Skills page |
+| `platform` | `skills/<id>/` in the config directory ([platform skills](#platform-skills)) | bare | none: read only |
+
+- A skill id is bare (`deploy`: letters, digits, `.`, `_`, `+` and `-`, not
+  starting with a dot) or qualified (`@<scope>/<slug>`: a scope of lowercase
+  letters, digits and `-`, and a bare slug). Every tool, API route and manager
+  method checks the shape and refuses another string (HTTP 400 in the API).
+- Only a source that is not `workspace` can give a qualified id. No source of
+  this version gives one. The `workspace` source refuses a qualified id, and
+  `skill_create` refuses a name in the shape of one.
+- A read-only source's skill is in effect for an id that is also in the
+  workspace. A change to an id of a read-only source is refused with "This
+  skill is provided by <source> and cannot be changed here." (HTTP 403).
+- The API marks each skill with `source`, the name of its source. `skill_list`
+  marks a skill of a read-only source `[<source>, read only]`, and `skill_get`
+  shows `Source: <source> (read only)`.
+
+#### The skill set of a session
+
+When the engine builds a session's system prompt, it also takes the session's
+skill set: for each skill of a read-only source, the id, the source, the
+folder, the version, and the digest when the source gives one. The set comes
+from the same scan as the prompt's skill index. The engine keeps it in memory
+and gives it to the session's tools (`ToolContext.skill_set`), also to the
+tools that a backend-managed agent calls through the MCP endpoint.
+
+- `skill_get`, `skill_read_reference` and `skill_run_script` resolve a
+  read-only skill through the set: they use the folder that the set names. A
+  read-only skill that is not in the set is refused with "Skill <id> is not
+  available in this session. It is available in a new session."
+- Workspace skills are not in the set. The tools read them live, so a skill
+  that the session creates or changes works at once.
+- `skill_list` and the skills part of `session_context` list the session's
+  skills: the read-only skills of the set and the live workspace skills, the
+  ones that are on.
+- The on or off check stays live (see [on and off](#on-and-off)).
+- A skill of the set whose source is not read now is left out, as a live
+  lookup leaves it out. A reload that turns lockdown on thus removes the
+  platform skills from running sessions too.
+- A tool context that no session prompt made (an HTTP route, an external MCP
+  client) has no set: the tools read every skill live.
+- The set is not stored. After a restart, a resumed session gets a new set
+  when its prompt is built again. A new client for a session (for example
+  after a model change) also builds the prompt and the set again.
+
+#### Usage records
+
+Each row of `skill_usage` records the skill id, the session, the source, the
+version and the digest (NULL when the source gives none), and an `action`:
+`get` for `skill_get`, `create` for `skill_create`, `update` for
+`skill_update`. The statistics in the API (`total_invocations`,
+`success_count`, `avg_duration_ms`, `last_used`) count only `get`.
+
+#### On and off
+
+A person turns a skill on or off on the Skills page
+(`PATCH /api/skills/{id}/toggle`). A skill is on until a person turns it off.
+
+- The choice is kept in the `skill_preferences` table, apart from the `skills`
+  index. A scan (startup, reload, `POST /api/skills/sync`) removes the index row
+  of a skill that it does not find, but not the preference and not the
+  `skill_usage` rows. Thus a skill that is missing for one scan (for example a
+  platform skill while the instance is locked, or a folder that Nerve cannot
+  read) is still off when it comes back, and keeps its usage history.
+  `skills.enabled` is a copy of the preference.
+- `DELETE /api/skills/{id}` removes the index row, the preference and the usage
+  rows. A new skill that `skill_create` makes is on.
+- A skill that is off is not in the system prompt's skill index and not in
+  `skill_list`. `skill_get`, `skill_read_reference` and `skill_run_script`
+  refuse it with "Skill <id> is turned off. A person can turn it on in the
+  Skills page." They read the choice from the database at each call, so a
+  change applies at once, also to a running session.
+- The API routes do not refuse a skill that is off: the Skills page shows it
+  and can change it.
 
 #### Platform skills
 
@@ -172,10 +259,11 @@ an error and leaves those skills out. The workspace skills still load.
 
 - Nerve reads them at startup, on a reload and on `POST /api/skills/sync`,
   together with `workspace/skills/`.
-- They are marked `source: "platform"` in the API, and workspace skills are
-  marked `source: "workspace"`. `skill_list` marks them
-  `[platform, read only]`, and `skill_get` shows `Source: platform (read only)`.
-  The Skills page shows a **Platform** badge and no edit or delete controls.
+- The `platform` source gives them, with bare ids. They are marked
+  `source: "platform"` in the API, and workspace skills are marked
+  `source: "workspace"`. `skill_list` marks them `[platform, read only]`, and
+  `skill_get` shows `Source: platform (read only)`. The Skills page shows a
+  **Platform** badge and no edit or delete controls.
 - They are read only. `skill_update`, `PUT /api/skills/{id}` and
   `DELETE /api/skills/{id}` refuse them with "This skill is provided by the
   platform and cannot be changed here." (HTTP 403). `skill_create` and
@@ -345,7 +433,8 @@ SQLite with WAL mode (schema version 16):
 - `memu_audit_log` — memU operation audit trail
 - `plans` — Plans proposed by planner agent for async human review
 - `skills` — Skill registry (id, name, description, version, enabled, metadata)
-- `skill_usage` — Skill invocation tracking (skill_id, session_id, invoked_by, duration, success/error)
+- `skill_preferences`: a person's on or off choice for each skill (skill_id, enabled, updated_at). It is not removed when a skill is missing from a scan
+- `skill_usage`: skill invocation tracking (skill_id, session_id, invoked_by, duration, success/error, source, version, digest, action)
 - `notifications` — Async notifications and questions (id, session_id, type, title, body, priority, status, options, answer, delivery tracking, expiry)
 - `mcp_servers` — MCP server registry (config is source of truth, DB tracks metadata)
 - `mcp_tool_usage` — MCP tool invocation tracking

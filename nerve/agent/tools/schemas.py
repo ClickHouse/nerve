@@ -614,7 +614,7 @@ SKILL_LIST_SCHEMA = {
 SKILL_GET_SCHEMA = {
     "type": "object",
     "properties": {
-        "name": {"type": "string", "description": "Skill ID (directory name)"},
+        "name": {"type": "string", "description": "Skill ID, as in the skill list: a name such as `deploy`, or `@scope/name`"},
     },
     "required": ["name"],
 }
@@ -622,7 +622,7 @@ SKILL_GET_SCHEMA = {
 SKILL_READ_REFERENCE_SCHEMA = {
     "type": "object",
     "properties": {
-        "name": {"type": "string", "description": "Skill ID (directory name)"},
+        "name": {"type": "string", "description": "Skill ID, as in the skill list: a name such as `deploy`, or `@scope/name`"},
         "path": {
             "type": "string",
             "description": "Relative path within the skill's references/ directory",
@@ -634,7 +634,7 @@ SKILL_READ_REFERENCE_SCHEMA = {
 SKILL_RUN_SCRIPT_SCHEMA = {
     "type": "object",
     "properties": {
-        "name": {"type": "string", "description": "Skill ID (directory name)"},
+        "name": {"type": "string", "description": "Skill ID, as in the skill list: a name such as `deploy`, or `@scope/name`"},
         "path": {
             "type": "string",
             "description": "Relative path within the skill's scripts/ directory",
