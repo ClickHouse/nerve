@@ -316,6 +316,14 @@ class SkillManager:
                 return source, entry
         return None
 
+    def source_available(self, name: str) -> bool:
+        """Whether the read-only source ``name`` is read now. False for a
+        name that no source of this manager has."""
+        return any(
+            source.name == name and source.available()
+            for source in self._read_only_sources
+        )
+
     def resolve(
         self, skill_id: str, skill_set: SessionSkillSet | None = None,
     ) -> SkillEntry | None:
@@ -323,15 +331,17 @@ class SkillManager:
 
         A read-only source's skill comes first. With ``skill_set``, a
         read-only skill comes from the set, and one that is not in it raises
-        :class:`SkillNotInSessionError`. A bare id that no read-only source
-        has gives the workspace folder, also when it has no ``SKILL.md``.
+        :class:`SkillNotInSessionError`. A skill of the set whose source is
+        not read now (the platform source after lockdown) is left out, as a
+        live lookup leaves it out. A bare id that no read-only source has
+        gives the workspace folder, also when it has no ``SKILL.md``.
         ``None`` for a qualified id that no source has.
         """
         skill_id = validate_skill_id(skill_id)
         live = self._read_only_entry(skill_id)
         if skill_set is not None:
             held = skill_set.get(skill_id)
-            if held is not None:
+            if held is not None and self.source_available(held.source):
                 return SkillEntry(held.id, held.source, held.path, held.digest)
             if live is not None:
                 raise SkillNotInSessionError(skill_id)
@@ -851,11 +861,17 @@ class SkillManager:
                 "source": skill.source,
             }
             for skill in skill_set.skills.values()
-            if skill.model_invocable and preferences.get(skill.id, True)
+            if skill.model_invocable
+            and preferences.get(skill.id, True)
+            and self.source_available(skill.source)
         ]
+        held = {
+            skill.id for skill in skill_set.skills.values()
+            if self.source_available(skill.source)
+        }
         summaries.extend(
             s for s in await self.get_enabled_summaries()
-            if s["source"] == SOURCE_WORKSPACE and skill_set.get(s["id"]) is None
+            if s["source"] == SOURCE_WORKSPACE and s["id"] not in held
         )
         return sorted(summaries, key=lambda s: (s["name"], s["id"]))
 

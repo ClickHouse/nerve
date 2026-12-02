@@ -209,6 +209,9 @@ tools that a backend-managed agent calls through the MCP endpoint.
   skills: the read-only skills of the set and the live workspace skills, the
   ones that are on.
 - The on or off check stays live (see [on and off](#on-and-off)).
+- A skill of the set whose source is not read now is left out, as a live
+  lookup leaves it out. A reload that turns lockdown on thus removes the
+  platform skills from running sessions too.
 - A tool context that no session prompt made (an HTTP route, an external MCP
   client) has no set: the tools read every skill live.
 - The set is not stored. After a restart, a resumed session gets a new set

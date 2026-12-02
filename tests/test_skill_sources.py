@@ -422,6 +422,50 @@ class TestSessionSkillSet:
         assert "platform body" in _text(await skill_get_handler(ctx, {"name": "beta"}))
 
 
+class TestLockdownAfterTheSetWasTaken:
+    """A reload can turn lockdown on while sessions run. A locked instance does
+    not read platform skills, so the held set no longer gives them."""
+
+    @pytest.mark.asyncio
+    async def test_a_held_platform_skill_is_left_out_after_lockdown(
+        self, env, mgr, monkeypatch,
+    ):
+        beta = _write(env.platform_skills / "beta", name="beta", ref="guide", script="echo hi\n")
+        _write(env.ws_skills / "shared", name="shared", body="workspace body")
+        _write(env.platform_skills / "shared", name="shared", body="platform body")
+        await mgr.discover()
+        ctx = _ctx(mgr, mgr.session_skill_set())
+        assert "Do the thing." in _text(await skill_get_handler(ctx, {"name": "beta"}))
+
+        # A reload that turns lockdown on, and its skill scan.
+        monkeypatch.setattr(cfg, "_config", NerveConfig(lockdown=True))
+        await mgr.discover()
+
+        assert _text(await skill_get_handler(ctx, {"name": "beta"})) == "Skill not found: beta"
+        assert _text(await skill_read_reference_handler(
+            ctx, {"name": "beta", "path": "guide.md"},
+        )) == "Reference not found: beta/guide.md"
+        assert "script not found" in _text(await skill_run_script_handler(
+            ctx, {"name": "beta", "path": "run.sh"},
+        ))
+        listed = _text(await skill_list_handler(ctx, {}))
+        assert "`beta`" not in listed
+        # The workspace skill with the id of a platform skill is in effect,
+        # as for a live lookup on a locked instance.
+        assert "workspace body" in _text(await skill_get_handler(ctx, {"name": "shared"}))
+        assert "- **shared** (`shared`)" in listed
+        assert beta.is_dir()
+
+    @pytest.mark.asyncio
+    async def test_a_source_name_that_the_manager_does_not_have_is_not_available(
+        self, mgr,
+    ):
+        assert mgr.source_available("test")
+        assert mgr.source_available("platform")
+        assert not mgr.source_available("workspace")
+        assert not mgr.source_available("nobody")
+
+
 class TestUsage:
     @pytest.mark.asyncio
     async def test_skill_get_records_session_source_version_and_digest(self, env, mgr, db):
