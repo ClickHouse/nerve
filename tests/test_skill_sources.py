@@ -353,6 +353,26 @@ class TestSessionSkillSet:
         assert "`@test/alpha`" in listed
 
     @pytest.mark.asyncio
+    async def test_session_context_lists_the_sessions_skills(self, env, mgr):
+        from nerve.agent.tools.handlers.memory import session_context_handler
+
+        _add(env, "alpha")
+        _write(env.ws_skills / "own", name="own")
+        await mgr.discover()
+        held = mgr.session_skill_set()
+        _add(env, "beta")
+        await mgr.discover()
+
+        in_session = _text(await session_context_handler(
+            _ctx(mgr, held), {"topic": "a test"},
+        ))
+        live = _text(await session_context_handler(_ctx(mgr), {"topic": "a test"}))
+
+        assert "`@test/alpha`" in in_session and "`own`" in in_session
+        assert "`@test/beta`" not in in_session
+        assert "`@test/beta`" in live
+
+    @pytest.mark.asyncio
     async def test_workspace_skills_stay_live_in_skill_list(self, env, mgr):
         _write(env.ws_skills / "own", name="own")
         _write(env.ws_skills / "gone", name="gone")

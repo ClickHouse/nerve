@@ -205,8 +205,9 @@ tools that a backend-managed agent calls through the MCP endpoint.
   available in this session. It is available in a new session."
 - Workspace skills are not in the set. The tools read them live, so a skill
   that the session creates or changes works at once.
-- `skill_list` lists the session's skills: the read-only skills of the set and
-  the live workspace skills, the ones that are on.
+- `skill_list` and the skills part of `session_context` list the session's
+  skills: the read-only skills of the set and the live workspace skills, the
+  ones that are on.
 - The on or off check stays live (see [on and off](#on-and-off)).
 - A tool context that no session prompt made (an HTTP route, an external MCP
   client) has no set: the tools read every skill live.

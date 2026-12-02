@@ -40,15 +40,20 @@ def _read_only_mark(source: str | None) -> str:
     return f"[{source}, read only] "
 
 
+async def skill_summaries(ctx: ToolContext) -> list[dict]:
+    """The skills that are on, for a tool that lists them: the session's
+    skills when the context has a skill set, else every skill, read live."""
+    if ctx.skill_set is not None:
+        return await ctx.skill_manager.session_summaries(ctx.skill_set)
+    return await ctx.skill_manager.get_enabled_summaries()
+
+
 async def skill_list_handler(ctx: ToolContext, args: dict) -> ToolResult:
     if not ctx.skill_manager:
         return ToolResult.text("Skills system not available.")
 
     try:
-        if ctx.skill_set is not None:
-            summaries = await ctx.skill_manager.session_summaries(ctx.skill_set)
-        else:
-            summaries = await ctx.skill_manager.get_enabled_summaries()
+        summaries = await skill_summaries(ctx)
         if not summaries:
             return ToolResult.text("No skills available.")
 
