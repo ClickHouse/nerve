@@ -101,9 +101,12 @@ class _Recorder:
         self.envs.append(kwargs.get("env") or {})
         joined = " ".join(cmd)
         if "venv" in cmd and ("-m" in cmd or cmd[1:2] == ["venv"]):
-            python = installer.venv_python()
+            python = installer._python_in(Path(cmd[-1]))
             python.parent.mkdir(parents=True, exist_ok=True)
             python.write_text("")
+        if "pip" in cmd:
+            # Which environment voice messages use while packages install.
+            recorder.in_use_during_pip = installer.venv_python()
 
         class _Proc:
             returncode = 0
@@ -562,7 +565,50 @@ def test_a_venv_without_its_python_is_built_again(monkeypatch):
 
     assert not stale.exists()
     assert run.calls[0][:2] == ["/usr/bin/uv", "venv"]
+    assert installer.venv_python().is_file() and installer.environment_current()
 
+
+def test_a_new_lock_is_built_beside_the_environment_in_use(monkeypatch):
+    monkeypatch.setattr(installer.shutil, "which", lambda name: "/usr/bin/uv" if name == "uv" else None)
+    run = _Recorder()
+    monkeypatch.setattr(installer.subprocess, "Popen", run)
+    # An environment from before this lock, in use (the older layout).
+    old_python = installer.venv_python()
+    old_python.parent.mkdir(parents=True)
+    old_python.write_text("")
+    installer._environment_stamp().write_text("an older lock")
+
+    installer._install_environment(python="/usr/bin/python3")
+
+    # While packages installed, voice messages kept the old, whole environment.
+    assert run.in_use_during_pip == old_python
+    new_python = installer.venv_python()
+    assert new_python != old_python and new_python.is_file()
+    assert installer.environment_current()
+    assert old_python.is_file()  # a worker may still run from it
+
+    # The next switch removes it.
+    installer._environment_stamp().write_text("yet another lock")
+    (installer._envs_dir() / "0123456789abcdef").mkdir()
+    monkeypatch.setattr(installer, "_lock_digest", lambda: "f" * 64)
+    installer._install_environment(python="/usr/bin/python3")
+    assert not old_python.exists()
+    assert not (installer._envs_dir() / "0123456789abcdef").exists()
+    assert new_python.is_file() and installer.venv_python() == installer._envs_dir() / ("f" * 16) / "bin" / "python"
+
+
+def test_an_environment_built_from_this_lock_is_not_built_again(monkeypatch):
+    monkeypatch.setattr(installer.shutil, "which", lambda name: "/usr/bin/uv" if name == "uv" else None)
+    run = _Recorder()
+    monkeypatch.setattr(installer.subprocess, "Popen", run)
+    transcription.install("tiny", python="/usr/bin/python3")
+    calls = len(run.calls)
+
+    transcription.install("base", python="/usr/bin/python3")
+
+    second = run.calls[calls:]
+    assert not any("venv" in c or "pip" in c for c in second)  # only the model
+    assert [c[3] for c in second] == ["download", "check"]
 
 def test_cancel_stops_the_install_and_is_not_a_failure(monkeypatch):
     import threading

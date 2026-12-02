@@ -680,8 +680,10 @@ package index serves that day. To change a version, edit
 the header of `requirements.txt`, moving `--exclude-newer` to a week back:
 the same seven days that Dependabot waits before it proposes a release. The
 environment records which lock it was built from; after an update that ships
-another one, the next start of the bot installs the locked versions again,
-without downloading the model.
+another one, the next start of the bot builds a new environment with the
+locked versions beside the one in use (`NERVE_HOME/transcription/envs/`),
+without downloading the model, and switches to it once it is complete, so a
+voice message that arrives meanwhile is transcribed by the old one.
 
 ```bash
 nerve setup-transcription             # install the recommended model now, in the foreground

@@ -2,8 +2,10 @@
 
 Everything lives under ``<NERVE_HOME>/transcription/``:
 
-    venv/              a virtual environment with faster-whisper (pinned); its
-                       .nerve-requirements.sha256 names the lock it was built from
+    envs/<lock>/       virtual environments with faster-whisper, one for each
+                       lock they were built from (.nerve-requirements.sha256)
+    env                names the one in use; switched atomically
+    venv/              where an environment lived before; used until replaced
     models/            the Hugging Face cache the models download into
     models/<name>.ready  written once a model downloaded completely
     model              the model installed for this host on its own
@@ -73,19 +75,41 @@ def transcription_home() -> Path:
     return paths.nerve_path("transcription")
 
 
-def venv_dir() -> Path:
+def _envs_dir() -> Path:
+    return transcription_home() / "envs"
+
+
+def _pointer() -> Path:
+    return transcription_home() / "env"
+
+
+def _legacy_venv() -> Path:
     return transcription_home() / "venv"
+
+
+def venv_dir() -> Path:
+    """The environment in use: the one ``env`` names, else the older ``venv``."""
+    try:
+        name = _pointer().read_text(encoding="utf-8").strip()
+    except OSError:
+        name = ""
+    if name and name not in {".", ".."} and "/" not in name and "\\" not in name:
+        return _envs_dir() / name
+    return _legacy_venv()
 
 
 def models_dir() -> Path:
     return transcription_home() / "models"
 
 
-def venv_python() -> Path:
-    venv = venv_dir()
+def _python_in(env: Path) -> Path:
     if os.name == "nt":
-        return venv / "Scripts" / "python.exe"
-    return venv / "bin" / "python"
+        return env / "Scripts" / "python.exe"
+    return env / "bin" / "python"
+
+
+def venv_python() -> Path:
+    return _python_in(venv_dir())
 
 
 def worker_path() -> Path:
@@ -184,24 +208,27 @@ def _lock_digest() -> str:
     return hashlib.sha256(REQUIREMENTS.read_bytes()).hexdigest()
 
 
-def _environment_stamp() -> Path:
-    return venv_dir() / ".nerve-requirements.sha256"
+def _environment_stamp(env: Path | None = None) -> Path:
+    return (env or venv_dir()) / ".nerve-requirements.sha256"
 
 
 def environment_current() -> bool:
-    """True when the environment was built from the requirements.txt shipped now."""
+    """True when the environment in use was built from the requirements.txt shipped now."""
     try:
-        return _environment_stamp().read_text(encoding="utf-8").strip() == _lock_digest()
+        stamp = _environment_stamp().read_text(encoding="utf-8").strip()
     except OSError:
         return False
+    return stamp == _lock_digest() and venv_python().is_file()
 
 
 def _refreshed(model: str, progress: Callable[[str], None], stop: threading.Event | None) -> str:
     """*model*, after an environment built from an older lock got the locked versions.
 
     A Nerve update can change requirements.txt (a security fix in the tree);
-    the model stays, only the packages are installed again. If that fails
-    the environment in place keeps working, and the next start tries again.
+    the model stays, and a new environment with the locked versions is built
+    beside the one in use, which voice messages keep using until the switch
+    (see _install_environment). If that fails the environment in place keeps
+    working, and the next start tries again.
     """
     if environment_current():
         return model
@@ -342,31 +369,60 @@ def _install_environment(
     python: str | None = None,
     stop: threading.Event | None = None,
 ) -> None:
-    """The environment with the locked tree, then the stamp naming that lock."""
+    """The environment with the locked tree: built beside the one in use, then switched.
+
+    Never installed into the environment in use, where a worker started
+    meanwhile would import a half-written package: the new one is built in
+    ``envs/<lock>``, stamped, and ``env`` is rewritten atomically to name
+    it, so a worker uses either the whole old tree or the whole new one.
+    The one replaced stays until the next switch (a worker may still run
+    from it); older ones are removed. One already built from this lock is
+    kept as it is.
+    """
+    if environment_current():
+        return
     base_python = python or sys.executable
-    home = transcription_home()
-    home.mkdir(parents=True, exist_ok=True)
+    digest = _lock_digest()
+    target = _envs_dir() / digest[:16]
+    previous = venv_dir()
+    _envs_dir().mkdir(parents=True, exist_ok=True)
     uv = shutil.which("uv")
 
-    if not venv_python().is_file():
-        if venv_dir().exists() or venv_dir().is_symlink():
-            shutil.rmtree(venv_dir(), ignore_errors=True)
-        progress("Creating the environment")
-        if uv:
-            _run([uv, "venv", "--python", base_python, str(venv_dir())],
-                 timeout=_INSTALL_TIMEOUT, what="Creating the environment", stop=stop)
-        else:
-            _run([base_python, "-m", "venv", str(venv_dir())],
-                 timeout=_INSTALL_TIMEOUT, what="Creating the environment", stop=stop)
+    # Not in use (env does not name it yet, or it is broken): build it afresh.
+    if target.exists() or target.is_symlink():
+        shutil.rmtree(target, ignore_errors=True)
+    progress("Creating the environment")
+    if uv:
+        _run([uv, "venv", "--python", base_python, str(target)],
+             timeout=_INSTALL_TIMEOUT, what="Creating the environment", stop=stop)
+    else:
+        _run([base_python, "-m", "venv", str(target)],
+             timeout=_INSTALL_TIMEOUT, what="Creating the environment", stop=stop)
 
     package = f"faster-whisper=={FASTER_WHISPER_VERSION}"
     progress(f"Installing {package}")
     # Exactly the locked tree: hashes checked, no source builds.
     locked = ["--require-hashes", "--only-binary", ":all:", "-r", str(REQUIREMENTS)]
+    python_path = str(_python_in(target))
     if uv:
-        _run([uv, "pip", "install", "--python", str(venv_python()), *locked],
+        _run([uv, "pip", "install", "--python", python_path, *locked],
              timeout=_INSTALL_TIMEOUT, what=f"Installing {package}", stop=stop)
     else:
-        _run([str(venv_python()), "-m", "pip", "install", "--disable-pip-version-check", *locked],
+        _run([python_path, "-m", "pip", "install", "--disable-pip-version-check", *locked],
              timeout=_INSTALL_TIMEOUT, what=f"Installing {package}", stop=stop)
-    _environment_stamp().write_text(_lock_digest() + "\n", encoding="utf-8")
+    _environment_stamp(target).write_text(digest + "\n", encoding="utf-8")
+
+    partial = _pointer().with_name("env.part")
+    partial.write_text(target.name + "\n", encoding="utf-8")
+    os.replace(partial, _pointer())
+    _remove_old_environments(keep={target, previous if _python_in(previous).is_file() else target})
+
+
+def _remove_old_environments(keep: set[Path]) -> None:
+    """Every environment but *keep*: the one in use and the one it replaced."""
+    candidates = [_legacy_venv()]
+    if _envs_dir().is_dir():
+        candidates += [d for d in _envs_dir().iterdir() if d.is_dir()]
+    for env in candidates:
+        if env not in keep and (env.exists() or env.is_symlink()):
+            shutil.rmtree(env, ignore_errors=True)
