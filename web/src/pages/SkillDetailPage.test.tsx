@@ -52,9 +52,9 @@ function detail(overrides: Partial<SkillDetail>): SkillDetail {
   };
 }
 
-function renderPage() {
+function renderPage(path = '/skills/beta') {
   return render(
-    <MemoryRouter initialEntries={['/skills/beta']}>
+    <MemoryRouter initialEntries={[path]}>
       <Routes>
         <Route path="/skills/:skillId" element={<SkillDetailPage />} />
       </Routes>
@@ -87,6 +87,18 @@ describe('SkillDetailPage', () => {
     // Enable and disable still work.
     await userEvent.click(screen.getByRole('button', { name: 'Enabled' }));
     expect(toggleSkill).toHaveBeenCalledWith('beta', false);
+  });
+
+  it('shows a skill of any source but the workspace read only', async () => {
+    getSkill.mockResolvedValue(detail({ id: '@acme/gamma', name: 'gamma', source: 'acme' }));
+    renderPage('/skills/%40acme%2Fgamma');
+
+    expect(await screen.findByText('acme')).toBeInTheDocument();
+    expect(getSkill).toHaveBeenCalledWith('@acme/gamma');
+    expect(screen.getByText('The source "acme" provides this skill. You cannot change it here.'))
+      .toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Delete skill' })).not.toBeInTheDocument();
+    expect(screen.getByRole('textbox')).toHaveAttribute('readonly');
   });
 
   it('keeps the edit and delete controls for a workspace skill', async () => {

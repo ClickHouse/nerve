@@ -3,6 +3,7 @@ import { useParams, useNavigate } from 'react-router-dom';
 import { ArrowLeft, Save, Trash2, Zap, CheckCircle, XCircle, Clock, FileText } from '../components/ui/icons';
 import { useSkillsStore } from '../stores/skillsStore';
 import { Badge, Button, IconButton, Modal, TextArea } from '../components/ui';
+import { isProvided, providedSource } from './skillSources';
 
 function UsageBar({ total, success }: { total: number; success: number }) {
   if (total === 0) return null;
@@ -65,8 +66,10 @@ export function SkillDetailPage() {
     );
   }
 
-  // A platform skill is read only: the server refuses to change or delete it.
-  const readOnly = selectedSkill.source === 'platform';
+  // A skill of any source but the workspace is read only: the server refuses
+  // to change or delete it.
+  const readOnly = isProvided(selectedSkill.source);
+  const provider = readOnly ? providedSource(selectedSkill.source) : null;
   const stats = selectedSkill.stats;
   const successRate = stats.total_invocations > 0
     ? Math.round((stats.success_count / stats.total_invocations) * 100)
@@ -84,7 +87,7 @@ export function SkillDetailPage() {
             <div className="flex items-center gap-2">
               <h1 className="text-sm font-medium text-text">{selectedSkill.name}</h1>
               <Badge>v{selectedSkill.version}</Badge>
-              {readOnly && <Badge tone="accent">Platform</Badge>}
+              {provider && <Badge tone="accent">{provider.badge}</Badge>}
             </div>
             <p className="text-2xs text-text-dim mt-0.5">{selectedSkill.id}</p>
           </div>
@@ -127,10 +130,8 @@ export function SkillDetailPage() {
             <FileText size={12} className="text-text-dim" />
             <span className="text-xs text-text-muted">SKILL.md</span>
             {hasChanges && <span className="text-2xs text-hue-amber">unsaved</span>}
-            {readOnly && (
-              <span className="text-2xs text-text-dim">
-                The platform provides this skill. You cannot change it here.
-              </span>
+            {provider && (
+              <span className="text-2xs text-text-dim">{provider.readOnlyNote}</span>
             )}
           </div>
           {/* `bare`: a full-bleed editor pane, so no surface, border or radius

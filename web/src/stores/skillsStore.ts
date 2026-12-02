@@ -2,10 +2,12 @@ import { create } from 'zustand';
 import { api } from '../api/client';
 
 /**
- * Where a skill comes from. `platform`: the operator or the hosting platform
- * wrote it in the config directory, and it is read only here.
+ * Where a skill comes from. `workspace`: this agent's own skills, which can be
+ * changed. `platform`: the operator or the hosting platform wrote it in the
+ * config directory, and it is read only here. Any other value is another
+ * source of read-only skills.
  */
-export type SkillSource = 'workspace' | 'platform';
+export type SkillSource = 'workspace' | 'platform' | (string & {});
 
 export interface Skill {
   id: string;
