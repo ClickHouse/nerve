@@ -851,3 +851,75 @@ def test_waiting_for_another_install_stops_with_the_bot(monkeypatch):
             transcription.install("tiny", python="/usr/bin/python3", stop=stop)
     # Stopped while waiting for the lock, before running anything.
     assert raised.value.cancelled and str(raised.value) == "Installing was stopped"
+
+
+def _built_environments():
+    envs = installer._envs_dir()
+    return sorted(d.name for d in envs.iterdir()) if envs.is_dir() else []
+
+
+def test_a_failed_build_leaves_no_directory(monkeypatch):
+    monkeypatch.setattr(installer.shutil, "which", lambda name: "/usr/bin/uv" if name == "uv" else None)
+    monkeypatch.setattr(installer.subprocess, "Popen", _Recorder(fail_on=" pip "))
+    with pytest.raises(transcription.InstallError):
+        installer._install_environment(python="/usr/bin/python3")
+    assert _built_environments() == []
+
+
+def test_a_stopped_build_leaves_no_directory(monkeypatch):
+    import threading
+
+    monkeypatch.setattr(installer.shutil, "which", lambda name: "/usr/bin/uv" if name == "uv" else None)
+    stop = threading.Event()
+    run = _Recorder()
+    real_call = run.__call__
+
+    def stop_during_pip(cmd, **kwargs):
+        if "pip" in cmd:
+            stop.set()  # the bot stops while packages install
+        return real_call(cmd, **kwargs)
+
+    monkeypatch.setattr(installer.subprocess, "Popen", stop_during_pip)
+    with pytest.raises(transcription.InstallError) as raised:
+        installer._install_environment(python="/usr/bin/python3", stop=stop)
+    assert raised.value.cancelled
+    assert _built_environments() == []
+
+
+def test_an_unfinished_build_from_a_crash_is_removed_and_the_old_one_kept(monkeypatch):
+    monkeypatch.setattr(installer.shutil, "which", lambda name: "/usr/bin/uv" if name == "uv" else None)
+    monkeypatch.setattr(installer.subprocess, "Popen", _Recorder())
+    transcription.install("tiny", python="/usr/bin/python3")
+    in_use = installer.venv_dir()
+    installer._environment_stamp().write_text("an older lock")  # an update shipped another
+    crashed = installer._envs_dir() / "0123456789abcdef-deadbeef"
+    installer._python_in(crashed).parent.mkdir(parents=True)
+    installer._python_in(crashed).write_text("")  # no stamp: never finished
+    # This attempt fails too (a full disk, say), so nothing is switched.
+    monkeypatch.setattr(installer.subprocess, "Popen", _Recorder(fail_on=" pip "))
+
+    with pytest.raises(transcription.InstallError):
+        installer._install_environment(python="/usr/bin/python3")
+
+    assert not crashed.exists()
+    assert in_use.exists() and installer.venv_dir() == in_use  # still in use
+    assert _built_environments() == [in_use.name]
+
+
+def test_a_failed_update_waits_a_day_unless_forced(fake_install, monkeypatch):
+    settings = TranscriptionConfig()
+    transcription.ensure_installed(settings)
+    tries = []
+
+    def broken(progress=None, python=None, stop=None):
+        tries.append(True)
+        raise transcription.InstallError("no network")
+
+    monkeypatch.setattr(installer, "_install_environment", broken)
+    installer._environment_stamp().write_text("an older lock")
+
+    assert transcription.ensure_installed(settings) == "small"
+    assert transcription.ensure_installed(settings) == "small"  # within the day: no try
+    assert len(tries) == 1
+    assert transcription.ensure_installed(settings, force=True) == "small"
+    assert len(tries) == 2

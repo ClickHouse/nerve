@@ -7,6 +7,7 @@ Everything lives under ``<NERVE_HOME>/transcription/``:
                        (.nerve-requirements.sha256)
     env                names the one in use; switched atomically
     install.lock       held by one installation at a time (the bot, the CLI)
+    update-failed.json the last failed update to a new lock, retried a day later
     venv/              where an environment lived before; used until replaced
     models/            the Hugging Face cache the models download into
     models/<name>.ready  written once a model downloaded completely
@@ -175,7 +176,7 @@ def ensure_installed(
     else:
         current = chosen_model(settings)
         if current and is_installed(current):
-            return _refreshed(current, progress, stop)
+            return _refreshed(current, progress, stop, force)
         recommended = recommend(detect_host(transcription_home()))
         if recommended is None:
             logger.info(
@@ -185,7 +186,7 @@ def ensure_installed(
             return None
         model = recommended
     if is_installed(model):
-        return _refreshed(model, progress, stop)
+        return _refreshed(model, progress, stop, force)
     failure = last_failure()
     if (
         not force and failure is not None and failure["model"] == model
@@ -261,16 +262,32 @@ def _install_lock(progress: Callable[[str], None], stop: threading.Event | None)
             fcntl.flock(handle, fcntl.LOCK_UN)
 
 
-def _refreshed(model: str, progress: Callable[[str], None], stop: threading.Event | None) -> str:
+def _update_failure_file() -> Path:
+    return transcription_home() / "update-failed.json"
+
+
+def _refreshed(
+    model: str, progress: Callable[[str], None], stop: threading.Event | None,
+    force: bool = False,
+) -> str:
     """*model*, after an environment built from an older lock got the locked versions.
 
     A Nerve update can change requirements.txt (a security fix in the tree);
     the model stays, and a new environment with the locked versions is built
     beside the one in use, which voice messages keep using until the switch
     (see _install_environment). If that fails the environment in place keeps
-    working, and the next start tries again.
+    working; like an install, the same lock is tried again a day later, or
+    at once when *force* asks.
     """
     if environment_current():
+        return model
+    digest = _lock_digest()
+    try:
+        failed = json.loads(_update_failure_file().read_text(encoding="utf-8"))
+        recent = failed.get("lock") == digest and time.time() - float(failed["at"]) < RETRY_AFTER_SECONDS
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        recent = False
+    if recent and not force:
         return model
     progress("Updating the environment to the locked versions")
     try:
@@ -281,8 +298,13 @@ def _refreshed(model: str, progress: Callable[[str], None], stop: threading.Even
             raise
         logger.warning(
             "Voice transcription: updating the environment to the locked versions "
-            "failed; the installed one stays in use: %s", e,
+            "failed; the installed one stays in use, next attempt in a day: %s", e,
         )
+        _update_failure_file().write_text(
+            json.dumps({"lock": digest, "error": str(e), "at": time.time()}), encoding="utf-8",
+        )
+        return model
+    _update_failure_file().unlink(missing_ok=True)
     return model
 
 
@@ -438,8 +460,34 @@ def _install_environment(
     target = _envs_dir() / f"{digest[:16]}-{uuid.uuid4().hex[:8]}"
     previous = venv_dir()
     _envs_dir().mkdir(parents=True, exist_ok=True)
-    uv = shutil.which("uv")
+    _remove_unfinished_builds(keep=previous)
+    try:
+        _build_environment(target, digest, base_python, progress, stop)
+    except BaseException:
+        # A failed or stopped build leaves nothing behind.
+        shutil.rmtree(target, ignore_errors=True)
+        raise
 
+    partial = _pointer().with_name("env.part")
+    partial.write_text(target.name + "\n", encoding="utf-8")
+    os.replace(partial, _pointer())
+    _remove_old_environments(keep={target, previous if _python_in(previous).is_file() else target})
+
+
+def _remove_unfinished_builds(keep: Path) -> None:
+    """Builds without their stamp: left by a crash or a kill. *keep* is the one in use."""
+    if not _envs_dir().is_dir():
+        return
+    for env in _envs_dir().iterdir():
+        if env.is_dir() and env != keep and not _environment_stamp(env).is_file():
+            shutil.rmtree(env, ignore_errors=True)
+
+
+def _build_environment(
+    target: Path, digest: str, base_python: str,
+    progress: Callable[[str], None], stop: threading.Event | None,
+) -> None:
+    uv = shutil.which("uv")
     progress("Creating the environment")
     if uv:
         _run([uv, "venv", "--python", base_python, str(target)],
@@ -459,12 +507,8 @@ def _install_environment(
     else:
         _run([python_path, "-m", "pip", "install", "--disable-pip-version-check", *locked],
              timeout=_INSTALL_TIMEOUT, what=f"Installing {package}", stop=stop)
+    # Written last: a directory without it is an unfinished build.
     _environment_stamp(target).write_text(digest + "\n", encoding="utf-8")
-
-    partial = _pointer().with_name("env.part")
-    partial.write_text(target.name + "\n", encoding="utf-8")
-    os.replace(partial, _pointer())
-    _remove_old_environments(keep={target, previous if _python_in(previous).is_file() else target})
 
 
 def _remove_old_environments(keep: set[Path]) -> None:
