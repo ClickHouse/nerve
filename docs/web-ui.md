@@ -887,4 +887,14 @@ Uses Zustand for lightweight state management:
 - `agentStore` — The active session's agent roster (records keyed by id, newest `rev` wins), summary and capabilities, the turn queue and pending sends, open agent transcripts (live items by `seq`, gaps refetched), the stop escalation and dialogs, and the seen set. Hydrated from `session_status` and `GET /api/sessions/{id}/agents`, kept current by `agent_update`, `agent_event` and `queue_update`.
 - `taskStore` — Task list, search, filters, detail view with content editing
 - `skillsStore` — Skills list with usage stats, detail view with SKILL.md editor, create/update/delete/toggle, filesystem sync
-  - A platform skill has a **Platform** badge. Its detail view is read only, without Save or Delete.
+  - The Skills page has two sections. **This agent's skills** holds the
+    workspace skills: a person can create, change, delete and turn them on or
+    off. **Provided** holds the read-only skills, in one group for each
+    source: first **From the platform**, then the other sources by name. A
+    provided skill has a switch to turn it on or off, and no edit or delete
+    control. The page hides **Provided** when no source provides a skill.
+  - The groups come from the `source` field of `GET /api/skills`, with the
+    headings in `PROVIDED_SOURCES` (`web/src/pages/skillSources.ts`). A source
+    that is not in it gets the heading "From <source>".
+  - A provided skill has a badge with its source (**Platform** for a platform
+    skill). Its detail view is read only, without Save or Delete.
