@@ -689,3 +689,142 @@ def test_the_echo_is_cut_in_utf16_units():
     assert "".join(chunks) == text
     assert all(len(c.encode("utf-16-le")) // 2 <= 4096 for c in chunks)
     assert len(chunks) == 2
+
+
+# --------------------------------------------------------------------------- #
+#  Arrival order across dropped messages and albums                           #
+# --------------------------------------------------------------------------- #
+
+def _slow_transcription(monkeypatch):
+    """A model that "hears" each file only once *release* is set."""
+    import asyncio
+
+    from nerve import transcription
+
+    release = asyncio.Event()
+
+    async def slow(settings, audio, **kwargs):
+        await release.wait()
+        return transcription.Transcript("first")
+
+    monkeypatch.setattr(transcription, "is_installed", lambda model: True)
+    monkeypatch.setattr(transcription, "transcribe", slow)
+    return release
+
+
+def _voice_update(message_id=900):
+    voice = _media(b"OggS", f"voice-{message_id}", duration=2, mime_type="audio/ogg")
+    message = _message(message_id, voice=voice)
+    message.reply_text = AsyncMock(return_value=SimpleNamespace(message_id=message_id + 50))
+    return _update(message)
+
+
+def _album_updates(group="album-1", first_id=910):
+    updates = []
+    for i in range(2):
+        photo = _media(b"\xff\xd8jpeg", f"photo-{group}-{i}")
+        message = _message(first_id + i, photo=[photo], media_group_id=group)
+        updates.append(_update(message))
+    updates[0].message.caption = "the album"
+    return updates
+
+
+def _texts(ch):
+    return [call.args[0].text for call in ch.router.handle_message.await_args_list]
+
+
+@pytest.mark.asyncio
+async def test_a_dropped_message_keeps_the_order_behind_a_voice_message(db, tmp_path, monkeypatch):
+    import asyncio
+
+    release = _slow_transcription(monkeypatch)
+    ch = _with_transcription(_channel(db, tmp_path))
+    stranger = _update(_message(901, text="hi bot"))
+    stranger.effective_user = SimpleNamespace(id=12345)  # not allowed: dropped
+
+    voice = asyncio.create_task(ch._handle_message(_voice_update(), None))
+    await asyncio.sleep(0.05)
+    await ch._handle_message(stranger, None)  # gives up its turn without waiting
+    text = asyncio.create_task(ch._handle_message(_update(_message(902, text="second")), None))
+    await asyncio.sleep(0.05)
+    ch.router.handle_message.assert_not_awaited()
+
+    release.set()
+    await asyncio.gather(voice, text)
+    order = _texts(ch)
+    assert order[0].endswith("first") and order[1] == "second"
+
+
+@pytest.mark.asyncio
+async def test_an_album_waits_for_the_voice_message_before_it(db, tmp_path, monkeypatch):
+    import asyncio
+
+    release = _slow_transcription(monkeypatch)
+    ch = _with_transcription(_channel(db, tmp_path))
+
+    voice = asyncio.create_task(ch._handle_message(_voice_update(), None))
+    await asyncio.sleep(0.05)
+    for part in _album_updates():
+        await ch._handle_message(part, None)
+    await asyncio.sleep(0.8)  # the album's collection delay has passed
+    ch.router.handle_message.assert_not_awaited()
+
+    release.set()
+    await voice
+    for _ in range(50):
+        if ch.router.handle_message.await_count == 2:
+            break
+        await asyncio.sleep(0.05)
+    order = _texts(ch)
+    assert order[0].endswith("first") and order[1].endswith("the album")
+
+
+@pytest.mark.asyncio
+async def test_a_text_waits_for_the_album_before_it(db, tmp_path):
+    import asyncio
+
+    ch = _channel(db, tmp_path)
+    for part in _album_updates():
+        await ch._handle_message(part, None)
+    text = asyncio.create_task(ch._handle_message(_update(_message(920, text="after")), None))
+    await asyncio.sleep(0.2)
+    ch.router.handle_message.assert_not_awaited()  # the album is still being collected
+
+    await asyncio.wait_for(text, 5)
+    order = _texts(ch)
+    assert order[0].endswith("the album") and order[1] == "after"
+    assert ch._order._last == {}
+
+
+@pytest.mark.asyncio
+async def test_an_album_replying_to_a_voice_message_carries_its_transcript(db, tmp_path, heard):
+    ch = _with_transcription(_channel(db, tmp_path))
+    voice = _media(b"OggS", "voice-1", duration=2, mime_type="audio/ogg")
+    original = _message(900, voice=voice)
+    parts = _album_updates()
+    parts[0].message.reply_to_message = original
+    ch._media_groups["album-1"] = parts
+
+    await ch._process_media_group("album-1")
+
+    text = _delivered(ch).text
+    assert "[Voice message: 0:02" in text and "[Transcript: buy some milk]" in text
+
+
+@pytest.mark.asyncio
+async def test_a_text_after_a_refused_album_goes_on_at_once(db, tmp_path):
+    import asyncio
+
+    ch = _channel(db, tmp_path, routing=True)  # an unknown reply is refused
+    parts = _album_updates()
+    parts[0].message.reply_to_message = SimpleNamespace(
+        message_id=777, text="old", caption=None, from_user=None,
+    )
+    for part in parts:
+        await ch._handle_message(part, None)
+    text = asyncio.create_task(ch._handle_message(_update(_message(920, text="after")), None))
+
+    await asyncio.wait_for(text, 5)  # well under the 30-minute bound
+    parts[0].message.reply_text.assert_awaited_once()  # the album got the nudge
+    assert _texts(ch) == ["after"]
+    assert ch._order._last == {} and ch._media_group_turns == {}

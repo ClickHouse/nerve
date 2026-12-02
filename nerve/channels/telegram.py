@@ -431,8 +431,11 @@ class _ChatOrder:
     transcription (seconds, on a CPU), so a text sent right after it would
     otherwise reach the agent first. Each message takes a turn as it
     arrives and, before it reaches the router, waits until the message
-    before it has (or gave up its turn), for at most :data:`WAIT` seconds,
-    so nothing can stall a chat for good.
+    before it has, for at most :data:`WAIT` seconds, so nothing can stall a
+    chat for good. A message that never reaches the router (dropped,
+    answering a question, a later part of an album) passes its turn on only
+    once the one before it did, so the chain holds across it; an album's
+    first part keeps its turn until the album is delivered.
     """
 
     WAIT = 30 * 60
@@ -452,17 +455,45 @@ class _Turn:
                  mine: asyncio.Future) -> None:
         self._order, self._chat_id = order, chat_id
         self._previous, self._mine = previous, mine
+        self._waited = False
+        self._held = False
+        self._deadline: asyncio.TimerHandle | None = None
 
     async def wait(self) -> None:
-        """Until the message before this one reached the router or gave up."""
-        if self._previous is None or self._previous.done():
-            return
+        """Until the message before this one reached the router, or WAIT passed."""
         try:
-            await asyncio.wait_for(asyncio.shield(self._previous), timeout=_ChatOrder.WAIT)
+            if self._previous is not None and not self._previous.done():
+                await asyncio.wait_for(asyncio.shield(self._previous), timeout=_ChatOrder.WAIT)
         except (TimeoutError, asyncio.TimeoutError):
             logger.warning("Chat %s: the message before waited too long; going on", self._chat_id)
+        self._waited = True
 
-    def release(self) -> None:
+    def hold(self) -> None:
+        """Keep the turn past the handler: the album's delivery gives it up."""
+        self._held = True
+
+    def release(self, *, owner: bool = False) -> None:
+        """Give up the turn: at once after :meth:`wait`, else after the one before.
+
+        A held turn is given up only by its *owner*, the album delivery.
+        """
+        if (self._held and not owner) or self._mine.done():
+            return
+        previous = self._previous
+        if self._waited or previous is None or previous.done():
+            self._finish()
+        else:
+            previous.add_done_callback(lambda _done: self._finish())
+            # The same bound as wait(): a turn ahead that never ends must not
+            # hold the chain, nor keep every later turn in memory, for good.
+            self._deadline = asyncio.get_running_loop().call_later(
+                _ChatOrder.WAIT, self._finish,
+            )
+
+    def _finish(self) -> None:
+        if self._deadline is not None:
+            self._deadline.cancel()
+            self._deadline = None
         if not self._mine.done():
             self._mine.set_result(None)
         if self._order._last.get(self._chat_id) is self._mine:
@@ -951,6 +982,8 @@ class TelegramChannel(BaseChannel):
         # Arrival order per chat: a message reaches the router only after
         # the ones before it did (see _ChatOrder).
         self._order = _ChatOrder()
+        # An album's first part keeps its turn until the album is delivered.
+        self._media_group_turns: dict[str, _Turn] = {}
         self._stopping = False
         self._last_update_time: float = 0.0  # monotonic, set on any incoming update
         # Media group (album) collection: group_id -> list of updates
@@ -3013,7 +3046,7 @@ class TelegramChannel(BaseChannel):
 
         # Media group (album) — collect all parts before processing
         if update.message.media_group_id:
-            await self._collect_media_group(update)
+            await self._collect_media_group(update, turn)
             return
 
         await self._deliver_message(
@@ -3257,11 +3290,19 @@ class TelegramChannel(BaseChannel):
     #  Media group (album) collection                                     #
     # ------------------------------------------------------------------ #
 
-    async def _collect_media_group(self, update: Update) -> None:
-        """Buffer a media-group message; schedule processing after a short delay."""
+    async def _collect_media_group(self, update: Update, turn: _Turn | None = None) -> None:
+        """Buffer a media-group message; schedule processing after a short delay.
+
+        The first part's *turn* is held for the album's delivery, so the
+        album keeps its place in the chat's order (see _ChatOrder).
+        """
         group_id = update.message.media_group_id
         if group_id not in self._media_groups:
             self._media_groups[group_id] = []
+            turns: dict[str, _Turn] | None = getattr(self, "_media_group_turns", None)
+            if turn is not None and turns is not None:
+                turn.hold()
+                turns[group_id] = turn
         self._media_groups[group_id].append(update)
 
         # Reset the timer — wait for remaining album parts
@@ -3278,6 +3319,15 @@ class TelegramChannel(BaseChannel):
 
         updates = self._media_groups.pop(group_id, [])
         self._media_group_tasks.pop(group_id, None)
+        turns: dict[str, _Turn] | None = getattr(self, "_media_group_turns", None)
+        turn = turns.pop(group_id, None) if turns is not None else None
+        try:
+            await self._deliver_media_group(updates, turn)
+        finally:
+            if turn is not None:
+                turn.release(owner=True)
+
+    async def _deliver_media_group(self, updates: list[Update], turn: _Turn | None) -> None:
         if not updates:
             return
 
@@ -3349,6 +3399,12 @@ class TelegramChannel(BaseChannel):
             reply_blocks, reply_attachment_context = await self._message_attachments(
                 reply_msg, landing_session, sticker=False,
             )
+            reply_transcript = await self._transcribe(reply_msg, landing_session)
+            if reply_transcript:
+                line = f"[Transcript: {_label_text(reply_transcript)}]"
+                reply_attachment_context = (
+                    f"{reply_attachment_context}\n{line}" if reply_attachment_context else line
+                )
             if reply_attachment_context:
                 text = (
                     f"{reply_attachment_context}\n\n{text}" if text
@@ -3385,6 +3441,11 @@ class TelegramChannel(BaseChannel):
             session_id=target_session,
             metadata=metadata,
         )
+
+        # In arrival order (see _ChatOrder): after what was sent before it.
+        if turn is not None:
+            await turn.wait()
+            turn.release(owner=True)
 
         try:
             await self.router.handle_message(msg)
