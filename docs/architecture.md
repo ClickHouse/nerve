@@ -160,6 +160,33 @@ Filesystem-based skill system (Claude SDK compatible):
 - Automated extraction: `skill-extractor` cron identifies repeated workflows and proposes at most one new skill per run via task+plan system; the plan states the evidence and the direction, and the session that implements the approved plan writes the skill. The job does not run while three or more of its proposals wait for review
 - Automated revision: `skill-reviser` cron reviews existing skills for accuracy, completeness, and quality
 - An approved skill plan (`skill-create` / `skill-update`) is implemented by an `impl-<id>` session, like any plan, which creates or updates the skill with `skill_create`/`skill_update`
+- `skill_create` and `POST /api/skills` refuse an id that already has a folder in
+  `workspace/skills/`, also a folder with no `SKILL.md`. They never write into
+  an existing folder. The tool answers "A skill with the id <id> exists. Use
+  skill_update to change it, or choose another name", and the API answers
+  HTTP 409.
+
+#### On and off
+
+A person turns a skill on or off on the Skills page
+(`PATCH /api/skills/{id}/toggle`). A skill is on until a person turns it off.
+
+- The choice is kept in the `skill_preferences` table, apart from the `skills`
+  index. A scan (startup, reload, `POST /api/skills/sync`) removes the index row
+  of a skill that it does not find, but not the preference and not the
+  `skill_usage` rows. Thus a skill that is missing for one scan (for example a
+  platform skill while the instance is locked, or a folder that Nerve cannot
+  read) is still off when it comes back, and keeps its usage history.
+  `skills.enabled` is a copy of the preference.
+- `DELETE /api/skills/{id}` removes the index row, the preference and the usage
+  rows. A new skill that `skill_create` makes is on.
+- A skill that is off is not in the system prompt's skill index and not in
+  `skill_list`. `skill_get`, `skill_read_reference` and `skill_run_script`
+  refuse it with "Skill <id> is turned off. A person can turn it on in the
+  Skills page." They read the choice from the database at each call, so a
+  change applies at once, also to a running session.
+- The API routes do not refuse a skill that is off: the Skills page shows it
+  and can change it.
 
 #### Platform skills
 
@@ -345,6 +372,7 @@ SQLite with WAL mode (schema version 16):
 - `memu_audit_log` — memU operation audit trail
 - `plans` — Plans proposed by planner agent for async human review
 - `skills` — Skill registry (id, name, description, version, enabled, metadata)
+- `skill_preferences`: a person's on or off choice for each skill (skill_id, enabled, updated_at). It is not removed when a skill is missing from a scan
 - `skill_usage` — Skill invocation tracking (skill_id, session_id, invoked_by, duration, success/error)
 - `notifications` — Async notifications and questions (id, session_id, type, title, body, priority, status, options, answer, delivery tracking, expiry)
 - `mcp_servers` — MCP server registry (config is source of truth, DB tracks metadata)

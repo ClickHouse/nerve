@@ -96,6 +96,16 @@ class PlatformSkillError(RuntimeError):
     """Raised for a change to a skill that the platform provides."""
 
 
+class SkillExistsError(RuntimeError):
+    """Raised for a create whose id already has a folder under ``skills/``."""
+
+    def __init__(self, skill_id: str):
+        self.skill_id = skill_id
+        super().__init__(
+            f"A skill with the id {skill_id!r} exists. Choose another name."
+        )
+
+
 def _skill_id(skill_id: str) -> str:
     """Validate a caller-supplied skill id before it is joined to a path.
 
@@ -215,13 +225,15 @@ class SkillManager:
         """Scan the skill directories for SKILL.md files, parse frontmatter,
         sync to DB.
 
-        Returns all discovered skills. Also removes DB entries for skills
-        that no longer exist on the filesystem. A missing platform directory
-        is not an error.
+        Returns all discovered skills. Also removes the index rows of skills
+        that no longer exist on the filesystem. Their preferences and usage
+        records stay, so a skill that is missing for one scan is still off
+        when it comes back. A missing platform directory is not an error.
         """
         await asyncio.to_thread(self.skills_dir.mkdir, parents=True, exist_ok=True)
         discovered: list[SkillMeta] = []
         found_ids: set[str] = set()
+        preferences = await self.db.get_skill_preferences()
         platform_root = self._platform_root()
         if (
             platform_root is None
@@ -337,6 +349,7 @@ class SkillManager:
                     name=name,
                     description=description,
                     version=str(version),
+                    enabled=preferences.get(skill_id, True),
                     user_invocable=user_invocable,
                     model_invocable=model_invocable,
                     allowed_tools=allowed_tools,
@@ -349,17 +362,12 @@ class SkillManager:
                 discovered.append(meta)
                 self._cache[skill_id] = meta
 
-                # Check if DB has the skill and preserve its enabled state
-                existing = await self.db.get_skill_row(skill_id)
-                enabled = existing["enabled"] if existing else True
-
                 # Sync to DB
                 await self.db.upsert_skill(
                     skill_id=skill_id,
                     name=name,
                     description=description,
                     version=str(version),
-                    enabled=enabled,
                     user_invocable=user_invocable,
                     model_invocable=model_invocable,
                     allowed_tools=allowed_tools,
@@ -369,7 +377,8 @@ class SkillManager:
             except Exception as e:
                 logger.error("Failed to load skill %s: %s", skill_id, e)
 
-        # Clean up DB entries for skills that no longer exist on filesystem
+        # Remove the index rows of skills that no longer exist on the
+        # filesystem. The preference and the usage records stay.
         db_skills = await self.db.list_skills()
         for db_skill in db_skills:
             if db_skill["id"] not in found_ids:
@@ -433,7 +442,12 @@ class SkillManager:
         content: str = "",
         version: str = "1.0.0",
     ) -> SkillMeta:
-        """Create a new skill directory + SKILL.md and index in DB."""
+        """Create a new skill directory + SKILL.md and index in DB.
+
+        Raises :class:`SkillExistsError` when ``skills/`` already has a
+        folder for the id, also one with no ``SKILL.md``: a create never
+        writes into a folder that it did not make.
+        """
         ensure_not_locked("create a skill")
         skill_id = _slugify(name)
         skill_dir = self.skills_dir / _skill_id(skill_id)
@@ -447,11 +461,24 @@ class SkillManager:
         raw = _build_skill_md(name, description, content, version)
 
         def _write_skill() -> None:
-            skill_dir.mkdir(parents=True, exist_ok=True)
-            (skill_dir / "SKILL.md").write_text(raw, encoding="utf-8")
+            self.skills_dir.mkdir(parents=True, exist_ok=True)
+            # One step that fails when the folder exists, so two creates
+            # with one id cannot both write.
+            try:
+                skill_dir.mkdir()
+            except FileExistsError:
+                raise SkillExistsError(skill_id) from None
+            try:
+                (skill_dir / "SKILL.md").write_text(raw, encoding="utf-8")
+            except BaseException:
+                shutil.rmtree(skill_dir, ignore_errors=True)
+                raise
 
         await asyncio.to_thread(_write_skill)
 
+        # A new skill is on. A preference that a removed folder left behind
+        # does not apply to it.
+        await self.db.delete_skill_preference(skill_id)
         # Sync to DB
         await self.db.upsert_skill(
             skill_id=skill_id, name=name, description=description,
@@ -492,6 +519,7 @@ class SkillManager:
         meta = SkillMeta(
             id=skill_id, name=name, description=description,
             version=str(version),
+            enabled=await self.db.skill_enabled(skill_id),
             has_references=(skill_dir / "references").is_dir(),
             has_scripts=(skill_dir / "scripts").is_dir(),
             has_assets=(skill_dir / "assets").is_dir(),
@@ -500,18 +528,20 @@ class SkillManager:
         return meta
 
     async def delete_skill(self, skill_id: str) -> bool:
-        """Remove skill directory and DB record."""
+        """Remove the skill directory, the index row, the preference and the
+        usage records."""
         ensure_not_locked("delete a skill")
         skill_dir = self.skills_dir / _skill_id(skill_id)
         self._refuse_platform_skill(skill_id)
         if skill_dir.exists():
             await asyncio.to_thread(shutil.rmtree, skill_dir)
-        await self.db.delete_skill_row(skill_id)
+        await self.db.delete_skill_records(skill_id)
         self._cache.pop(skill_id, None)
         return True
 
     async def toggle_skill(self, skill_id: str, enabled: bool) -> bool:
-        """Enable or disable a skill."""
+        """Turn a skill on or off. The choice is kept apart from the index,
+        so it holds across a restart, a reload and a sync."""
         ensure_not_locked("toggle a skill")
         existing = await self.db.get_skill_row(skill_id)
         if not existing:
@@ -520,6 +550,11 @@ class SkillManager:
         if skill_id in self._cache:
             self._cache[skill_id].enabled = enabled
         return True
+
+    async def is_enabled(self, skill_id: str) -> bool:
+        """Whether the skill is on now. It reads the database at each call,
+        so a change on the Skills page applies to a running session."""
+        return await self.db.skill_enabled(skill_id)
 
     async def list_references(self, skill_id: str) -> list[str]:
         """List reference files in a skill's references/ directory."""

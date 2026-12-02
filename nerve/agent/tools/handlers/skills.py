@@ -17,9 +17,15 @@ from nerve.agent.tools.schemas import (
     SKILL_RUN_SCRIPT_SCHEMA,
     SKILL_UPDATE_SCHEMA,
 )
-from nerve.skills.manager import SOURCE_PLATFORM
+from nerve.skills.manager import SOURCE_PLATFORM, SkillExistsError
 
 logger = logging.getLogger(__name__)
+
+
+def _skill_off(skill_id: str) -> ToolResult:
+    return ToolResult.text(
+        f"Skill {skill_id} is turned off. A person can turn it on in the Skills page."
+    )
 
 
 async def skill_list_handler(ctx: ToolContext, args: dict) -> ToolResult:
@@ -49,6 +55,8 @@ async def skill_get_handler(ctx: ToolContext, args: dict) -> ToolResult:
         return ToolResult.text("Skills system not available.")
 
     try:
+        if not await ctx.skill_manager.is_enabled(skill_id):
+            return _skill_off(skill_id)
         start = time.monotonic()
         skill = await ctx.skill_manager.get_skill(skill_id)
         duration_ms = int((time.monotonic() - start) * 1000)
@@ -109,6 +117,8 @@ async def skill_read_reference_handler(ctx: ToolContext, args: dict) -> ToolResu
         return ToolResult.text("Skills system not available.")
 
     try:
+        if not await ctx.skill_manager.is_enabled(skill_id):
+            return _skill_off(skill_id)
         content = await ctx.skill_manager.read_reference(skill_id, rel_path)
         if content is None:
             return ToolResult.text(f"Reference not found: {skill_id}/{rel_path}")
@@ -126,6 +136,8 @@ async def skill_run_script_handler(ctx: ToolContext, args: dict) -> ToolResult:
         return ToolResult.text("Skills system not available.")
 
     try:
+        if not await ctx.skill_manager.is_enabled(skill_id):
+            return _skill_off(skill_id)
         output = await ctx.skill_manager.run_script(skill_id, rel_path, script_args)
         return ToolResult.text(output)
     except Exception as e:
@@ -153,6 +165,11 @@ async def skill_create_handler(ctx: ToolContext, args: dict) -> ToolResult:
         return ToolResult.text(
             f"Skill created: **{meta.name}** (`{meta.id}`)\n"
             f"Path: {ctx.skill_manager.skills_dir / meta.id}/SKILL.md"
+        )
+    except SkillExistsError as e:
+        return ToolResult.text(
+            f"A skill with the id {e.skill_id} exists. Use skill_update to "
+            f"change it, or choose another name."
         )
     except Exception as e:
         logger.error("skill_create failed: %s", e)
