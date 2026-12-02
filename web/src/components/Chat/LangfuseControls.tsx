@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 import { Switch } from '../ui';
 import { ExternalLink } from '../ui/icons';
 import { langfuseSessionUrl, type LangfuseLinkStatus } from '../../utils/langfuseLinks';
@@ -29,9 +29,11 @@ export function LangfuseControls({ status, sessionId, traced, onToggle }: {
   onToggle: (sessionId: string, enabled: boolean) => Promise<boolean>;
 }) {
   // The state shown while a change is in flight, or after one that only this
-  // view has seen. A new row value (another tab, a reload) replaces it.
-  const [shown, setShown] = useState<boolean | null>(null);
-  useEffect(() => { setShown(null); }, [sessionId, traced]);
+  // view has seen, for the row it was made on. The component stays mounted when
+  // the chat changes: another chat, or a new row value (another tab, a reload),
+  // does not match, so a late answer for an earlier chat moves nothing.
+  const rowKey = `${sessionId}:${traced}`;
+  const [shown, setShown] = useState<{ rowKey: string; on: boolean } | null>(null);
 
   if (!status?.enabled) return null;
   const url = langfuseSessionUrl(status, sessionId);
@@ -51,11 +53,12 @@ export function LangfuseControls({ status, sessionId, traced, onToggle }: {
   }
   if (traced === undefined) return null;
 
-  const on = shown ?? traced;
+  const on = shown?.rowKey === rowKey ? shown.on : traced;
   const toggle = (next: boolean) => {
-    setShown(next);
+    const requested = rowKey;
+    setShown({ rowKey: requested, on: next });
     void onToggle(sessionId, next).then((stored) => {
-      if (!stored) setShown(!next);
+      if (!stored) setShown({ rowKey: requested, on: !next });
     });
   };
   return (

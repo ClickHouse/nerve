@@ -45,7 +45,8 @@ describe('LangfuseControls', () => {
   });
 
   it('keeps the link of a server without the mode', () => {
-    const { mode: _mode, ...legacy } = ALL;
+    const legacy: LangfuseLinkStatus = { ...ALL };
+    delete legacy.mode;
     render(<LangfuseControls status={legacy} sessionId="s1" traced={undefined} onToggle={vi.fn()} />);
     expect(screen.getByRole('link')).toHaveAttribute('href', LINK);
   });
@@ -107,6 +108,19 @@ describe('LangfuseControls', () => {
     expect(screen.getByRole('switch', { name: 'Langfuse' })).toHaveAttribute('aria-checked', 'false');
 
     await act(async () => { answer.resolve(false); await answer.promise; });
+    expect(screen.getByRole('switch', { name: 'Langfuse' })).toHaveAttribute('aria-checked', 'true');
+  });
+
+  it("leaves the next chat's switch alone when the previous chat's change fails late", async () => {
+    const answer = deferred<boolean>();
+    const { rerender } = render(
+      <LangfuseControls status={OPT_IN} sessionId="s1" traced={false} onToggle={() => answer.promise} />,
+    );
+    await userEvent.click(screen.getByRole('switch', { name: 'Langfuse' }));
+
+    rerender(<LangfuseControls status={OPT_IN} sessionId="s2" traced onToggle={vi.fn()} />);
+    await act(async () => { answer.resolve(false); await answer.promise; });
+
     expect(screen.getByRole('switch', { name: 'Langfuse' })).toHaveAttribute('aria-checked', 'true');
   });
 
