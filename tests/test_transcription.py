@@ -89,10 +89,11 @@ def test_describe_names_the_resources():
 class _Recorder:
     """Stands in for subprocess.Popen; creates the venv python when asked."""
 
-    def __init__(self, fail_on: str | None = None):
+    def __init__(self, fail_on: str | None = None, pip_seconds: float = 0):
         self.calls: list[list[str]] = []
         self.envs: list[dict] = []
         self.fail_on = fail_on
+        self.pip_seconds = pip_seconds
 
     def __call__(self, cmd, **kwargs):
         recorder = self
@@ -107,6 +108,10 @@ class _Recorder:
         if "pip" in cmd:
             # Which environment voice messages use while packages install.
             recorder.in_use_during_pip = installer.venv_python()
+            if recorder.pip_seconds:
+                import time
+
+                time.sleep(recorder.pip_seconds)
 
         class _Proc:
             returncode = 0
@@ -594,7 +599,7 @@ def test_a_new_lock_is_built_beside_the_environment_in_use(monkeypatch):
     installer._install_environment(python="/usr/bin/python3")
     assert not old_python.exists()
     assert not (installer._envs_dir() / "0123456789abcdef").exists()
-    assert new_python.is_file() and installer.venv_python() == installer._envs_dir() / ("f" * 16) / "bin" / "python"
+    assert new_python.is_file() and installer.venv_dir().name.startswith("f" * 16)
 
 
 def test_an_environment_built_from_this_lock_is_not_built_again(monkeypatch):
@@ -787,3 +792,62 @@ def test_a_failed_update_keeps_the_installed_environment(fake_install, monkeypat
     installer._environment_stamp().write_text("an older lock")
     assert transcription.ensure_installed(settings) == "small"
     assert "stays in use" in caplog.text
+
+
+
+def test_a_broken_environment_in_use_is_replaced_not_rebuilt_in_place(monkeypatch):
+    monkeypatch.setattr(installer.shutil, "which", lambda name: "/usr/bin/uv" if name == "uv" else None)
+    run = _Recorder()
+    monkeypatch.setattr(installer.subprocess, "Popen", run)
+    transcription.install("tiny", python="/usr/bin/python3")
+    broken = installer.venv_dir()
+    installer.venv_python().unlink()  # say, a new base image without that Python
+    calls = len(run.calls)
+
+    installer._install_environment(python="/usr/bin/python3")
+
+    built_in = Path(run.calls[calls][-1])
+    assert built_in != broken  # never rebuilt where env points
+    assert installer.venv_dir() == built_in and installer.environment_current()
+    assert not broken.exists()
+
+
+def test_two_installs_at_once_build_and_download_once(monkeypatch):
+    import threading
+
+    monkeypatch.setattr(installer.shutil, "which", lambda name: "/usr/bin/uv" if name == "uv" else None)
+    run = _Recorder(pip_seconds=0.5)
+    monkeypatch.setattr(installer.subprocess, "Popen", run)
+    errors = []
+
+    def install():
+        try:
+            transcription.install("tiny", python="/usr/bin/python3")
+        except Exception as e:  # noqa: BLE001
+            errors.append(e)
+
+    first, second = threading.Thread(target=install), threading.Thread(target=install)
+    first.start()
+    second.start()
+    first.join(10)
+    second.join(10)
+
+    assert errors == []
+    assert sum(1 for c in run.calls if c[1:2] == ["venv"]) == 1
+    assert sum(1 for c in run.calls if "download" in c) == 1
+    assert transcription.is_installed("tiny")
+
+
+def test_waiting_for_another_install_stops_with_the_bot(monkeypatch):
+    import fcntl
+    import threading
+
+    installer.transcription_home().mkdir(parents=True, exist_ok=True)
+    with open(installer.transcription_home() / "install.lock", "a+") as held:
+        fcntl.flock(held, fcntl.LOCK_EX)  # another installation runs
+        stop = threading.Event()
+        stop.set()
+        with pytest.raises(transcription.InstallError) as raised:
+            transcription.install("tiny", python="/usr/bin/python3", stop=stop)
+    # Stopped while waiting for the lock, before running anything.
+    assert raised.value.cancelled and str(raised.value) == "Installing was stopped"

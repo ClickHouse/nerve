@@ -2,9 +2,11 @@
 
 Everything lives under ``<NERVE_HOME>/transcription/``:
 
-    envs/<lock>/       virtual environments with faster-whisper, one for each
-                       lock they were built from (.nerve-requirements.sha256)
+    envs/<lock>-<id>/  virtual environments with faster-whisper, each built in
+                       a directory of its own and stamped with its lock
+                       (.nerve-requirements.sha256)
     env                names the one in use; switched atomically
+    install.lock       held by one installation at a time (the bot, the CLI)
     venv/              where an environment lived before; used until replaced
     models/            the Hugging Face cache the models download into
     models/<name>.ready  written once a model downloaded completely
@@ -26,6 +28,7 @@ day. ``requirements.in`` holds the direct pins; the header of
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import logging
@@ -35,6 +38,7 @@ import subprocess
 import sys
 import threading
 import time
+import uuid
 from pathlib import Path
 from typing import TYPE_CHECKING, Callable
 
@@ -221,6 +225,42 @@ def environment_current() -> bool:
     return stamp == _lock_digest() and venv_python().is_file()
 
 
+@contextlib.contextmanager
+def _install_lock(progress: Callable[[str], None], stop: threading.Event | None):
+    """One installation at a time, across processes: the bot's and the CLI's.
+
+    Waits while another one runs (stopped by *stop*, given up after the
+    download timeout). Without fcntl (Windows) there is no lock.
+    """
+    try:
+        import fcntl
+    except ImportError:
+        yield
+        return
+    home = transcription_home()
+    home.mkdir(parents=True, exist_ok=True)
+    with open(home / "install.lock", "a+") as handle:
+        deadline = time.monotonic() + _DOWNLOAD_TIMEOUT
+        waiting = False
+        while True:
+            try:
+                fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if stop is not None and stop.is_set():
+                    raise InstallError("Installing was stopped", cancelled=True) from None
+                if time.monotonic() > deadline:
+                    raise InstallError("Another installation did not finish in time") from None
+                if not waiting:
+                    progress("Waiting for another installation to finish")
+                    waiting = True
+                time.sleep(1)
+        try:
+            yield
+        finally:
+            fcntl.flock(handle, fcntl.LOCK_UN)
+
+
 def _refreshed(model: str, progress: Callable[[str], None], stop: threading.Event | None) -> str:
     """*model*, after an environment built from an older lock got the locked versions.
 
@@ -234,7 +274,8 @@ def _refreshed(model: str, progress: Callable[[str], None], stop: threading.Even
         return model
     progress("Updating the environment to the locked versions")
     try:
-        _install_environment(progress=progress, stop=stop)
+        with _install_lock(progress, stop):
+            _install_environment(progress=progress, stop=stop)
     except InstallError as e:
         if e.cancelled:
             raise
@@ -348,8 +389,18 @@ def install(
     if model_named(model) is None:
         names = ", ".join(m.name for m in MODELS)
         raise InstallError(f"Unknown model {model!r}; choose one of: {names}")
-    _install_environment(progress=progress, python=python, stop=stop)
+    with _install_lock(progress, stop):
+        _install_environment(progress=progress, python=python, stop=stop)
+        if is_installed(model):
+            # Another installation made it ready while this one waited.
+            progress(f"The {model} model is ready")
+            return
+        _download_model(model, progress=progress, stop=stop)
 
+
+def _download_model(
+    model: str, *, progress: Callable[[str], None], stop: threading.Event | None,
+) -> None:
     size = model_named(model).download_mb
     progress(f"Downloading the {model} model (about {size} MB)")
     models_dir().mkdir(parents=True, exist_ok=True)
@@ -371,26 +422,24 @@ def _install_environment(
 ) -> None:
     """The environment with the locked tree: built beside the one in use, then switched.
 
-    Never installed into the environment in use, where a worker started
-    meanwhile would import a half-written package: the new one is built in
-    ``envs/<lock>``, stamped, and ``env`` is rewritten atomically to name
-    it, so a worker uses either the whole old tree or the whole new one.
-    The one replaced stays until the next switch (a worker may still run
-    from it); older ones are removed. One already built from this lock is
-    kept as it is.
+    Called with :func:`_install_lock` held. Never installed into the
+    environment in use, where a worker started meanwhile would import a
+    half-written package, nor into the one ``env`` names even when it is
+    broken: each build has a directory of its own, ``envs/<lock>-<id>``,
+    is stamped, and ``env`` is rewritten atomically to name it, so a worker
+    uses either a whole old tree or the whole new one. The one replaced
+    stays until the next switch (a worker may still run from it); older ones
+    are removed. One already built from this lock is kept as it is.
     """
     if environment_current():
         return
     base_python = python or sys.executable
     digest = _lock_digest()
-    target = _envs_dir() / digest[:16]
+    target = _envs_dir() / f"{digest[:16]}-{uuid.uuid4().hex[:8]}"
     previous = venv_dir()
     _envs_dir().mkdir(parents=True, exist_ok=True)
     uv = shutil.which("uv")
 
-    # Not in use (env does not name it yet, or it is broken): build it afresh.
-    if target.exists() or target.is_symlink():
-        shutil.rmtree(target, ignore_errors=True)
     progress("Creating the environment")
     if uv:
         _run([uv, "venv", "--python", base_python, str(target)],

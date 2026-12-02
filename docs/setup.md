@@ -683,7 +683,9 @@ environment records which lock it was built from; after an update that ships
 another one, the next start of the bot builds a new environment with the
 locked versions beside the one in use (`NERVE_HOME/transcription/envs/`),
 without downloading the model, and switches to it once it is complete, so a
-voice message that arrives meanwhile is transcribed by the old one.
+voice message that arrives meanwhile is transcribed by the old one. Each
+build gets a directory of its own, and one installation runs at a time: the
+bot's and `nerve setup-transcription` wait for each other.
 
 ```bash
 nerve setup-transcription             # install the recommended model now, in the foreground
