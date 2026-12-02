@@ -7,9 +7,10 @@
 # It does nothing until the repository has the variable
 # MIRROR_TRIGGER_CLIENT_ID and the secrets MIRROR_TRIGGER_PRIVATE_KEY and
 # MIRROR_TRIGGER_REPO (the name of the job repository). The App behind them
-# can only start workflows in the job repository (Actions write, nothing
-# else), so a stolen key can start or stop runs and can do nothing more.
-# No code is checked out, so no code of a pull request runs here.
+# has Actions write on the job repository and nothing else. With a stolen
+# key one can start, cancel or re-run runs there and read their logs, but
+# not get the job's keys or change its code: the job checks that. No code
+# is checked out here, so no code of a pull request runs with the secrets.
 name: Mirror trigger
 
 on:
@@ -64,4 +65,4 @@ jobs:
           GH_TOKEN: ${{ steps.token.outputs.token }}
           OWNER: ${{ github.repository_owner }}
           REPO: ${{ secrets.MIRROR_TRIGGER_REPO }}
-        run: gh workflow run mirror.yml --repo "$OWNER/$REPO" --ref main -f reason=event
+        run: gh workflow run mirror.yml --repo "$OWNER/$REPO" --ref main
