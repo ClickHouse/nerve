@@ -984,7 +984,7 @@ class WorkflowRunService:
         session_id = self._session_id(run_id)
         try:
             await self.engine._discard_client(  # noqa: SLF001 — engine-internal by design
-                session_id, background_memorize=True,
+                session_id, background_memorize=True, end_session=True,
             )
         except Exception:  # noqa: BLE001
             logger.exception("client teardown failed for %s", session_id)
@@ -1022,7 +1022,7 @@ class WorkflowRunService:
             # Force-discard even when not "running": kills a parked client
             # kept alive for background tasks.
             await self.engine._discard_client(  # noqa: SLF001 — engine-internal by design
-                session_id, background_memorize=True,
+                session_id, background_memorize=True, end_session=True,
             )
         except Exception:  # noqa: BLE001
             logger.exception("force discard failed for %s", session_id)

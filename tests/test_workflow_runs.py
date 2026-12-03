@@ -603,7 +603,7 @@ class TestKillRun:
             attribution=attribution_for(db.system_actor, _RUN_STARTER.actor_id),
         )
         engine._discard_client.assert_awaited_once_with(
-            session_id, background_memorize=True,
+            session_id, background_memorize=True, end_session=True,
         )
 
     async def test_kill_terminal_is_idempotent(self, service, db, engine):
@@ -651,7 +651,7 @@ class TestBudgetEnforcement:
             attribution=attribution_for(db.system_actor, _RUN_STARTER.actor_id),
         )
         engine._discard_client.assert_awaited_once_with(
-            session_id, background_memorize=True,
+            session_id, background_memorize=True, end_session=True,
         )
 
     async def test_tick_warns_once_at_warn_fraction(self, service, db, engine):
@@ -1051,7 +1051,7 @@ class TestReviewRegressions:
         final = await db.get_workflow_run(run["id"])
         assert final["status"] == "done"
         engine._discard_client.assert_called_with(
-            f"workflow:{run['id']}", background_memorize=True,
+            f"workflow:{run['id']}", background_memorize=True, end_session=True,
         )
 
     async def test_stopping_gate_blocks_dispatch(self, db, engine, tmp_path):

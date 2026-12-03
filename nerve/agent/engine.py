@@ -25,6 +25,7 @@ from collections import OrderedDict
 from collections.abc import Iterator
 from dataclasses import dataclass, field, replace as dc_replace
 from datetime import datetime, timedelta, timezone
+from types import MappingProxyType
 from typing import Any
 
 from nerve.agent.agents import AgentRegistry
@@ -115,8 +116,10 @@ from nerve.memory.backend import (
     recall_for_startup,
 )
 from nerve.observability.langfuse import attributes as lf_attrs
+from nerve.paths import library_dir
 from nerve.platform.activity import LEASE_MEMORIZE, keep_awake
 from nerve.session_origin import cron_origin, session_origin
+from nerve.skills.library import SOURCE_LIBRARY, GatewayLibrary, LibrarySource
 from nerve.skills.manager import SessionSkillSet, SkillManager
 from nerve.utils.llm import response_text
 
@@ -566,6 +569,15 @@ class AgentEngine:
         self._mcp_gateway: McpGatewayCatalog | None = None
         if self._managed_mcp and config.mcp_gateway_url:
             self._mcp_gateway = McpGatewayCatalog(config.mcp_gateway_url)
+        # External mode: skills from the gateway's library (read-only source
+        # ``library``). Read with the catalog, before each new session's
+        # skill set is taken.
+        self._library: GatewayLibrary | None = None
+        if self._managed_mcp and config.mcp_gateway_url:
+            self._library = GatewayLibrary(
+                config.mcp_gateway_url, library_dir(),
+                on_change=self._library_changed, held=self._held_library_digests,
+            )
         # The revision of the catalog in _mcp_servers_cache (external mode).
         self._mcp_catalog_revision: str | None = None
         # The periodic catalog read, started by initialize().
@@ -575,6 +587,10 @@ class AgentEngine:
         # The read-only skills of each session with a client, taken when its
         # system prompt is built (see session_skill_set).
         self._session_skill_sets: dict[str, SessionSkillSet] = {}
+        # One-shot sessions whose run ended while their client stays for a
+        # background task: the discard of that client, by any path, ends the
+        # logical session (see _teardown_oneshot_client).
+        self._ended_runs: set[str] = set()
         # The fork source of each session whose last client build found one
         # on the row (a fork before its first completed turn).
         self._fork_sources: dict[str, str] = {}
@@ -792,13 +808,39 @@ class AgentEngine:
         )
         await self._sync_mcp_servers_to_db()
 
+    async def _refresh_library(self) -> None:
+        """External mode: read the gateway's library and fetch the content
+        that the cache does not have. A change of the items runs a skill
+        scan (:meth:`_library_changed`). A failed read keeps the last good
+        catalog."""
+        if self._library is not None:
+            await self._library.refresh()
+
+    async def _library_changed(self) -> None:
+        if self._skill_manager is not None:
+            await self._skill_manager.discover()
+
+    def _held_library_digests(self) -> set[str]:
+        """The library digests that the session skill sets and the last
+        skill scan use. Their cache folders stay."""
+        sets = list(self._session_skill_sets.values())
+        if self._skill_manager is not None:
+            sets.append(self._skill_manager.session_skill_set())
+        return {
+            skill.digest
+            for skill_set in sets
+            for skill in skill_set.skills.values()
+            if skill.source == SOURCE_LIBRARY and skill.digest
+        }
+
     # The interval of the periodic catalog read in external mode (seconds).
     _MCP_CATALOG_REFRESH_SECONDS = 30.0
 
     async def _refresh_mcp_catalog_periodically(self) -> None:
-        """Read the catalog at a fixed interval, until shutdown cancels it.
+        """Read the catalog and the library at a fixed interval, until
+        shutdown cancels it.
 
-        This also reads the catalog again after a failed read at startup.
+        This also reads them again after a failed read at startup.
         """
         while True:
             await asyncio.sleep(self._MCP_CATALOG_REFRESH_SECONDS)
@@ -806,6 +848,7 @@ class AgentEngine:
                 await self._refresh_mcp_catalog()
             except Exception:  # noqa: BLE001 - the next read tries again
                 logger.exception("Periodic MCP gateway catalog read failed")
+            await self._refresh_library()
 
     def _mcp_catalog_rebuild_due(
         self, session_id: str, client: AgentClient, backend: AgentBackend,
@@ -905,12 +948,13 @@ class AgentEngine:
         except Exception:  # noqa: BLE001 — no backend known: read as before
             return False
 
-    def _collect_skill_summaries(self) -> list[dict] | None:
+    def _collect_skill_summaries(self, *, without_source: str | None = None) -> list[dict] | None:
         """Skill summaries for the system prompt (moved from _build_options).
 
         Sorted for deterministic system-prompt bytes — scan order varies
         across restarts, and a reordered skill list would silently
         invalidate every session's prompt cache after a restart.
+        ``without_source`` leaves out the skills of that source.
         """
         if not self._skill_manager:
             return None
@@ -919,6 +963,8 @@ class AgentEngine:
             if loop.is_running():
                 summaries = []
                 for sid, meta in sorted(self._skill_manager._cache.items()):
+                    if meta.source == without_source:
+                        continue
                     if meta.enabled and meta.model_invocable:
                         summaries.append({
                             "id": meta.id,
@@ -932,6 +978,51 @@ class AgentEngine:
         except Exception as e:
             logger.warning("Failed to get skill summaries: %s", e)
             return None
+
+    def _pinned_skill_set(self, held: SessionSkillSet) -> SessionSkillSet:
+        """The set for a new client of a session that has a set: the library
+        skills of ``held`` and the other read-only skills of the current
+        scan."""
+        skills = {
+            skill_id: skill
+            for skill_id, skill in self._skill_manager.session_skill_set().skills.items()
+            if skill.source != SOURCE_LIBRARY
+        }
+        skills.update(
+            (skill_id, skill) for skill_id, skill in held.skills.items()
+            if skill.source == SOURCE_LIBRARY
+        )
+        return SessionSkillSet(MappingProxyType(skills))
+
+    async def _pinned_skill_summaries(self, skill_set: SessionSkillSet) -> list[dict] | None:
+        """The skill index for :meth:`_pinned_skill_set`: the index of the
+        current scan without its library skills, and the library skills of
+        the set that are on, in id order."""
+        try:
+            library = [
+                {"id": s["id"], "name": s["name"], "description": s["description"]}
+                for s in await self._skill_manager.session_summaries(skill_set)
+                if s["source"] == SOURCE_LIBRARY
+            ]
+        except Exception as e:  # noqa: BLE001 - as _collect_skill_summaries
+            logger.warning("Failed to get skill summaries: %s", e)
+            return None
+        others = self._collect_skill_summaries(without_source=SOURCE_LIBRARY) or []
+        return sorted([*others, *library], key=lambda s: s["id"])
+
+    def _forget_skill_set(self, session_id: str, *, end_session: bool) -> None:
+        """A discarded client. With the library, the session keeps the
+        library skills of its set (its versions at the next build) until the
+        logical session ends; the next build takes the other skills from the
+        current scan. Without the library, or at the end of the session, the
+        set goes."""
+        held = self._session_skill_sets.pop(session_id, None)
+        if held is None or end_session or self._library is None:
+            return
+        self._session_skill_sets[session_id] = SessionSkillSet(MappingProxyType({
+            skill_id: skill for skill_id, skill in held.skills.items()
+            if skill.source == SOURCE_LIBRARY
+        }))
 
     async def initialize(self, *, reconcile_agents: bool = True) -> None:
         """Initialize the agent engine — set up tools and main session.
@@ -960,14 +1051,22 @@ class AgentEngine:
         await self._xmemory_bridge.initialize()
 
         # Initialize skill manager and discover skills from filesystem
+        library_sources: list[LibrarySource] = []
+        if self._library is not None:
+            # The last good catalog, so that the library skills are there
+            # while the gateway does not answer.
+            await asyncio.to_thread(self._library.load)
+            library_sources.append(LibrarySource(self._library))
         self._skill_manager = SkillManager(
             self.config.workspace, self.db, config_dir=self.config.config_dir,
+            sources=library_sources,
         )
         try:
             skills = await self._skill_manager.discover()
             logger.info("Skills system initialized: %d skills discovered", len(skills))
         except Exception as e:
             logger.error("Skills discovery failed: %s", e)
+        await self._refresh_library()
 
         # Make skill manager available to prompts and tools
         set_skill_manager(self._skill_manager)
@@ -1108,6 +1207,8 @@ class AgentEngine:
             self._mcp_catalog_task = None
         if self._mcp_gateway is not None:
             await self._mcp_gateway.close()
+        if self._library is not None:
+            await self._library.close()
 
         # The disconnects below bypass remove_client: settle every live agent
         # first, so it reads "interrupted by a gateway restart" (the CLI dies
@@ -1264,7 +1365,10 @@ class AgentEngine:
     async def expire_session_questions(self, session_id: str) -> None:
         """Expire the pending questions of a session that was archived or
         deleted, with the same reports as an expiry (web, Telegram, Slack).
-        Without a notification service (CLI, tests), only the rows change."""
+        Without a notification service (CLI, tests), only the rows change.
+        The session's skill set goes too: the logical session ended."""
+        self._session_skill_sets.pop(session_id, None)
+        self._ended_runs.discard(session_id)
         service = self.notification_service
         if service is not None:
             await service.expire_session_questions(session_id)
@@ -1861,11 +1965,24 @@ class AgentEngine:
 
             # The session's read-only skills, from the same scan as the
             # skill index of the prompt below. The skill tools of this
-            # session use them (ToolContext.skill_set).
+            # session use them (ToolContext.skill_set). With the library, a
+            # session that has a set keeps its library skills (the versions
+            # that it started with) and takes the other skills from the
+            # current scan. Else external mode reads the library first; a
+            # failure keeps the last good catalog.
+            skill_summaries = None
             if self._skill_manager is not None:
-                self._session_skill_sets[session_id] = (
-                    self._skill_manager.session_skill_set()
-                )
+                held_set = self._session_skill_sets.get(session_id)
+                if held_set is None or self._library is None:
+                    await self._refresh_library()
+                    self._session_skill_sets[session_id] = (
+                        self._skill_manager.session_skill_set()
+                    )
+                    skill_summaries = self._collect_skill_summaries()
+                else:
+                    pinned = self._pinned_skill_set(held_set)
+                    self._session_skill_sets[session_id] = pinned
+                    skill_summaries = await self._pinned_skill_summaries(pinned)
 
             # Render the system prompt (engine-owned: identity files,
             # skills; the tool list respects the backend's exclusions so
@@ -1878,7 +1995,7 @@ class AgentEngine:
                 source=source,
                 timezone_name=self.config.timezone,
                 recalled_memories=recalled_memories or None,
-                skill_summaries=self._collect_skill_summaries(),
+                skill_summaries=skill_summaries,
                 excluded_tools=backend.excluded_tools(),
                 static=static_prompt,
                 memory_note=memory_note,
@@ -2255,7 +2372,7 @@ class AgentEngine:
     async def _discard_client(
         self, session_id: str, clear_resume: bool = False,
         background_memorize: bool = False,
-        *, reason: str = "process_ended",
+        *, reason: str = "process_ended", end_session: bool = False,
     ) -> None:
         """Disconnect and remove a client.
 
@@ -2270,6 +2387,10 @@ class AgentEngine:
                 subsequent fires) long after the agent turn had finished.
             reason: Why the runtime goes away (``remove_client`` reason):
                 agents still running on it end as interrupted with it.
+            end_session: The logical session ends with the client (a cron or
+                hook run of its own session, a workflow run), so it keeps
+                none of its skill set (:meth:`_forget_skill_set`). Also true
+                for a one-shot session whose client stays for a background task.
         """
         self._stop_idle_watcher(session_id)
         if background_memorize:
@@ -2280,7 +2401,10 @@ class AgentEngine:
         self._session_backends.pop(session_id, None)
         self._session_models.pop(session_id, None)
         self._client_mcp_revisions.pop(session_id, None)
-        self._session_skill_sets.pop(session_id, None)
+        if session_id in self._ended_runs:
+            self._ended_runs.discard(session_id)
+            end_session = True
+        self._forget_skill_set(session_id, end_session=end_session)
         unregister_handler(session_id)
 
         if clear_resume:
@@ -5522,6 +5646,7 @@ class AgentEngine:
 
     async def _teardown_oneshot_client(
         self, session_id: str, *, keepalive_if_bg: bool = True,
+        end_session: bool = True,
     ) -> None:
         """Tear down a one-shot (cron / hook) run's SDK client.
 
@@ -5542,6 +5667,10 @@ class AgentEngine:
         prior run's background task is still in flight, interleaving the
         two. Keep-alive is only safe for the unique-per-run isolated paths
         (``run_cron`` / ``run_hook``).
+
+        ``end_session`` is False for the same reused session: its next run
+        continues the logical session. A parked session ends its logical
+        session when any path discards its client later (``_ended_runs``).
         """
         # Optimistic check: a task that settles between the watcher's last drain
         # and here still reads as live, parking a client whose work is actually
@@ -5553,11 +5682,15 @@ class AgentEngine:
                 "idle sweep reaps it once the task settles.",
                 session_id,
             )
+            # Only an isolated run parks, so its logical session ends.
+            self._ended_runs.add(session_id)
             return
         # background_memorize: returning promptly closes the run log and frees
         # APScheduler to fire the next run — memorization queues on a global
         # lock and must not gate the run lifecycle.
-        await self._discard_client(session_id, background_memorize=True)
+        await self._discard_client(
+            session_id, background_memorize=True, end_session=end_session,
+        )
 
     async def _stamp_cron_session_meta(
         self, session_id: str, mode: str, cache_ttl: str = "",
@@ -5682,7 +5815,9 @@ class AgentEngine:
             # The session is reused by the next run (until rotation), which
             # would collide with a parked background task — so persistent
             # crons always discard (no keep-alive). See _teardown_oneshot_client.
-            await self._teardown_oneshot_client(session_id, keepalive_if_bg=False)
+            await self._teardown_oneshot_client(
+                session_id, keepalive_if_bg=False, end_session=False,
+            )
 
     async def run_hook(
         self,
