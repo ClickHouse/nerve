@@ -1334,7 +1334,8 @@ is copied into the web bundle — the file is read per request, so one that arri
 by sync appears without a restart, and removing it goes back to the browser
 default. The panel draws a coloured dot on the icon while something waits for
 the person (see [Browser alerts](web-ui.md#browser-alerts)). The top of the nav
-rail shows the same icon, and the letter N when there is none.
+rail and the avatar of assistant messages show the same icon, and the letter N
+when there is none.
 
 Use one. If several are present the first of `.svg`, `.png`, `.ico` wins.
 
