@@ -339,6 +339,30 @@ class TestBody:
         assert [item["id"] for item in report["items"]] == [DECK]
 
     @pytest.mark.asyncio
+    async def test_refresh_during_report_keeps_items_and_revision_together(self, env, monkeypatch):
+        env.gateway.publish("deck")
+        await env.library.refresh()
+        first_revision = env.library.read_revision
+        preferences = env.db.get_skill_preferences
+
+        async def refresh_before_preferences():
+            monkeypatch.setattr(env.db, "get_skill_preferences", preferences)
+            env.gateway.publish("notes")
+            await env.library.refresh()
+            return await preferences()
+
+        monkeypatch.setattr(env.db, "get_skill_preferences", refresh_before_preferences)
+        await _due(env)
+        await _due(env, MIN_REPORT_INTERVAL_SECONDS)
+
+        first, second = env.gateway.reports
+        assert (first["revision"], [item["id"] for item in first["items"]]) == (first_revision, [DECK])
+        assert (second["revision"], [item["id"] for item in second["items"]]) == (
+            env.library.read_revision, [DECK, NOTES],
+        )
+        assert first_revision != second["revision"]
+
+    @pytest.mark.asyncio
     async def test_a_refused_document_before_any_good_one(self, env):
         env.gateway.body = b'{"schemaVersion": 2, "revision": "x"}'
         await env.library.refresh()
@@ -650,6 +674,28 @@ class TestWhen:
 
         first, second = env.gateway.reports
         assert first["items"] == second["items"] and first["revision"] != second["revision"]
+
+    @pytest.mark.asyncio
+    async def test_404_for_previous_revision_does_not_halt_new_revision(self, env, monkeypatch):
+        env.gateway.publish("deck")
+        await env.library.refresh()
+        env.gateway.answers = [404]
+        post = env.reporter._post
+
+        async def refresh_before_answer(body):
+            answer = await post(body)
+            env.gateway.publish("notes")
+            await env.library.refresh()
+            return answer
+
+        with monkeypatch.context() as patch:
+            patch.setattr(env.reporter, "_post", refresh_before_answer)
+            await _due(env)
+        await _due(env, MIN_REPORT_INTERVAL_SECONDS)
+
+        first, second = env.gateway.reports
+        assert first["revision"] != second["revision"] == env.library.read_revision
+        assert [item["id"] for item in second["items"]] == [DECK, NOTES]
 
     @pytest.mark.asyncio
     async def test_after_a_404_the_library_comes_back(self, env):

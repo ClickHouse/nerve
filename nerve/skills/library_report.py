@@ -126,6 +126,7 @@ class _Applied:
 
     report: dict[str, Any]
     applied_set: tuple
+    read_revision: str
 
 
 class LibraryReporter:
@@ -206,7 +207,7 @@ class LibraryReporter:
             self._answered = None
             return REPORT_INTERVAL_SECONDS
         if self._halted is not None:
-            if self._halted == self.library.read_revision:
+            if self._halted == applied.read_revision:
                 return REPORT_INTERVAL_SECONDS
             self._halted = None
             self._answered = None
@@ -222,8 +223,10 @@ class LibraryReporter:
     async def _applied(self) -> _Applied | None:
         """What Nerve applies now. ``None`` when it read no library."""
         library = self.library
-        catalog = library.catalog
-        if catalog is None and not library.refusal:
+        # A refresh can finish during cache or preference I/O. Attribute this
+        # report to the catalog and read outcome observed before the first await.
+        catalog, revision, refusal = library.catalog, library.read_revision, library.refusal
+        if catalog is None and not refusal:
             return None
         # The items that Nerve serves: an item with a kind, an availability
         # or an installedBy that Nerve does not serve is not in the report.
@@ -248,9 +251,8 @@ class LibraryReporter:
                 "version": item.version, "digest": item.digest,
             })
         in_use = sorted({pair for pair in self._in_use() if reportable(*pair)})[:MAX_IN_USE]
-        status = STATUS_REFUSED if library.refusal else STATUS_ACCEPTED
-        reason = _cut(library.refusal, MAX_REASON_BYTES)
-        revision = library.read_revision
+        status = STATUS_REFUSED if refusal else STATUS_ACCEPTED
+        reason = _cut(refusal, MAX_REASON_BYTES)
         report = {
             "schemaVersion": REPORT_SCHEMA_VERSION,
             "revision": revision if DIGEST_RE.fullmatch(revision) else "",
@@ -261,7 +263,7 @@ class LibraryReporter:
             "inUse": [{"id": item_id, "digest": digest, "version": version} for item_id, digest, version in in_use],
         }
         applied_set = (status, reason, tuple(tuple(item.values()) for item in items))
-        return _Applied(report, applied_set)
+        return _Applied(report, applied_set, revision)
 
     async def _send(self, applied: _Applied, now: float) -> bool:
         """Send the report. True when reporting must retry after
@@ -302,7 +304,7 @@ class LibraryReporter:
             )
         elif status == NOT_FOUND:
             # No library: no report until another document.
-            self._halted = self.library.read_revision
+            self._halted = applied.read_revision
             logger.debug("MCP gateway offers no library for the report (HTTP 404)")
         else:
             self._failed(f"MCP gateway answered HTTP {status}")
