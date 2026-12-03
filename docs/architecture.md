@@ -312,7 +312,7 @@ folder `<NERVE_HOME>/library/cache/<digest>/`.
   process only. It sends `POST <mcp_gateway_url>/library/applied` when the
   applied set changes (the engine wakes it after each read and each on or off
   choice, through `SkillManager(on_toggle=...)`), and every 15 minutes. The
-  versions in use come from the session skill sets. The usage batch and its
+  versions in use come from live clients; a discarded client holds none. The usage batch and its
   cursor are in the table `library_report_state` (migration v076); the cursor
   moves only after a 2xx answer.
 

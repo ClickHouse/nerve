@@ -1046,7 +1046,7 @@ class TestEngine:
             await engine.shutdown()
 
     @pytest.mark.asyncio
-    async def test_in_use_comes_from_the_session_sets(self, tmp_path, db, gateway, external, unlocked):
+    async def test_in_use_drops_releases_when_their_client_closes(self, tmp_path, db, gateway, external, unlocked):
         old = gateway.publish("deck")
         engine, _ = _engine(tmp_path, db, gateway)
         await _initialize(engine)
@@ -1056,18 +1056,17 @@ class TestEngine:
             new = gateway.publish("deck", version="1.0.1")
             await _session(engine, db, "s2")
             assert engine._library_in_use() == {(DECK, old, "1.0.0"), (DECK, new, "1.0.1")}
-            # A discarded client whose session goes on keeps its version.
+            # Closing a client releases its snapshot without ending the chat.
             await engine._discard_client("s1")
-            assert engine._library_in_use() == {(DECK, old, "1.0.0"), (DECK, new, "1.0.1")}
-            # The end of the session frees it.
-            await engine._discard_client("s1", end_session=True)
-            assert engine._library_in_use() == {(DECK, new, "1.0.1")}
+            applied = await engine._library_reporter._applied()
+            assert applied.report["inUse"] == [{"id": DECK, "version": "1.0.1", "digest": new}]
             # Another source's skill with a digest is not a library version.
             other = SessionSkill(
                 id="@acme/other", source="acme", path=tmp_path, version="1.0.0",
                 digest=DIGEST_A, name="other", description="", model_invocable=True,
             )
-            engine._session_skill_sets["s3"] = SessionSkillSet({"@acme/other": other})
+            current = engine.session_skill_set("s2").skills
+            engine._session_skill_sets["s2"] = SessionSkillSet({**current, other.id: other})
             assert engine._library_in_use() == {(DECK, new, "1.0.1")}
         finally:
             await engine.shutdown()

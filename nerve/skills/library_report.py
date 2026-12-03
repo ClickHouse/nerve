@@ -138,8 +138,8 @@ class _Applied:
 class LibraryReporter:
     """Send the report of the library skills to the MCP gateway.
 
-    ``in_use`` gives the (id, digest, version) of each library skill that a live
-    session's skill set holds. :meth:`start` runs the reports in a task;
+    ``in_use`` gives the (id, digest, version) of each release loaded by a live
+    client at report time. :meth:`start` runs the reports in a task;
     :meth:`poke` wakes it after a change.
     """
 

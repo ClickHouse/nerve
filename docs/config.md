@@ -2847,7 +2847,7 @@ reports. A command such as `nerve sync` or `nerve cron` sends none.
 | `reason` | Why Nerve refused the document, at most 512 bytes (cut at a character). Empty when `status` is `accepted`. |
 | `nerveVersion` | The version of Nerve, 1 to 64 bytes. |
 | `items` | Each item of the last good document that Nerve serves, at most 200, with `id`, `installedBy`, `version` and `digest` of the document. An item that Nerve leaves out (another kind, availability or `installedBy`, or a yanked current `digest`) is not in the report. `state`: `on`; `off` when a person turned the skill off; `failed` when the content is not in the cache. |
-| `inUse` | Each (`id`, `digest`, `version`) that the skill set of a session holds, at most 400 (the first 400 in order of `id`, `digest`, and `version`). A session whose client Nerve discarded keeps its versions until the session ends. A yanked version stays in it until no session holds it. |
+| `inUse` | Releases loaded by live clients at report time, at most 400 distinct (`id`, `digest`, `version`) references in that order. A previous release can appear until the client rebuilds on a safe turn or closes. An idle conversation without a client holds none. |
 | `usageId` | The id of the usage batch (a UUID). Empty exactly when `usage` is empty. |
 | `usage` | The `skill_get` calls of each release (`id`, `version`, and archive `digest`) in the batch, at most 400 entries, `calls` 1 to 1000000. |
 
