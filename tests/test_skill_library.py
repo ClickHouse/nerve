@@ -148,7 +148,7 @@ class FakeLibraryGateway:
     def publish(
         self, slug: str, files: dict[str, str | bytes] | None = None, *,
         version: str = "1.0.0", installed_by: str = "default", kind: str = "skill",
-        yanked: tuple[str, ...] = (), archive: bytes | None = None,
+        archive: bytes | None = None,
     ) -> str:
         data = archive if archive is not None else _archive(
             files if files is not None else {"SKILL.md": _skill_md(slug, version)}
@@ -166,7 +166,6 @@ class FakeLibraryGateway:
             "version": version,
             "digest": digest,
             "size": len(data),
-            "yanked": sorted(yanked),
             "supersedes": [],
         }
         return digest
@@ -269,7 +268,7 @@ class TestParse:
         byte as the control plane commits them."""
         catalog = parse_library(json.loads(EXAMPLE.read_bytes()))
         assert catalog.revision == (
-            "sha256:aa6e423c2992cd7cd54ed0a4af360d6ba01d55f4a666924886ba4ef25478f078"
+            "sha256:7373f8b28865aef77292479423f0903334d39290d5568049a77e3707a0375cfd"
         )
         assert (catalog.managed_by.name, catalog.managed_by.url) == (
             "Example Corp",
@@ -283,15 +282,12 @@ class TestParse:
             "required", "required", True,
         )
         assert notes.description == "Write the notes of a release from its merged changes."
-        assert (notes.tags, notes.yanked, notes.usable) == ((), (), True)
+        assert (notes.tags, notes.usable) == ((), True)
         assert (deck.id, deck.name, deck.version, deck.size) == (
             "@nerve/slide-deck", "Slide deck", "1.0.0", 3072,
         )
         assert (deck.availability, deck.installed_by, deck.required) == ("default", "default", False)
         assert deck.digest == _digest(EXAMPLE_ARCHIVE.read_bytes())
-        assert deck.yanked == (
-            "sha256:39278437117f84180ad381c3d7edf997e977c8fbff2049916e58a120a8e9db5a",
-        )
         assert catalog.item("@nerve/slide-deck") is deck
         assert catalog.item("@nerve/other") is None
 
@@ -317,7 +313,6 @@ class TestParse:
             id="@nerve/" + "a" * 64, name="é" * 128, description="x" * 1024,
             tags=["a", "b-c", "d1", "e", "f"], size=1024 * 1024,
             version="999999999.0.0",
-            yanked=[f"sha256:{i:064x}" for i in range(64)],
         )
         document["managedBy"]["name"] = "n" * 256
         document["managedBy"]["url"] = "https://console.example.com/" + "p" * (2048 - 28)
@@ -413,12 +408,6 @@ class TestParse:
         lambda d: d["items"][0].update(size=True),
         lambda d: d["items"][0].update(size=1.5),
         lambda d: d["items"][0].update(size="10"),
-        lambda d: d["items"][0].pop("yanked"),
-        lambda d: d["items"][0].update(yanked=None),
-        lambda d: d["items"][0].update(yanked=["sha256:x"]),
-        lambda d: d["items"][0].update(yanked=[f"sha256:{i:064x}" for i in range(65)]),
-        lambda d: d["items"][0].update(yanked=[f"sha256:{1:064x}", f"sha256:{0:064x}"]),
-        lambda d: d["items"][0].update(yanked=[f"sha256:{0:064x}"] * 2),
     ])
     def test_a_document_that_is_not_valid_is_refused(self, change):
         document = _example()
@@ -1199,20 +1188,17 @@ class TestContent:
         assert gateway.paths() == ["/library", "/library/blobs/" + first.removeprefix("sha256:")]
 
     @pytest.mark.asyncio
-    async def test_other_kinds_and_yanked_digests_are_not_fetched(self, gateway, state):
+    async def test_other_kinds_are_not_fetched(self, gateway, state):
         job = gateway.publish("job", kind="job-template")
-        yanked = gateway.publish("old", version="2.0.0")
-        gateway.items["@nerve/old"]["yanked"] = [yanked]
         library = gateway.library(state)
         try:
             await library.refresh()
         finally:
             await library.close()
-        assert [item.id for item in library.catalog.items] == ["@nerve/job", "@nerve/old"]
+        assert [item.id for item in library.catalog.items] == ["@nerve/job"]
         assert gateway.paths() == ["/library"]
         assert LibrarySource(library).list_skills() == []
-        for digest in (job, yanked):
-            assert library.folder(digest).name not in {p.name for p in state.rglob("*")}
+        assert not library.folder(job).exists()
 
     @pytest.mark.asyncio
     async def test_a_digest_that_is_in_place_already(self, gateway, state):

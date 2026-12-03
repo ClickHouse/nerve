@@ -2623,7 +2623,7 @@ The gateway answers 200 with `Content-Type: application/json`:
 ```json
 {
   "schemaVersion": 1,
-  "revision": "sha256:aa6e423c2992cd7cd54ed0a4af360d6ba01d55f4a666924886ba4ef25478f078",
+  "revision": "sha256:7373f8b28865aef77292479423f0903334d39290d5568049a77e3707a0375cfd",
   "managedBy": {
     "name": "Example Corp",
     "url": "https://console.example.com/tenants/6b0c1d2e-3f40-4a51-8b62-7c83d94ea5f1/library"
@@ -2640,7 +2640,6 @@ The gateway answers 200 with `Content-Type: application/json`:
       "version": "2.1.0",
       "digest": "sha256:45b4723b3cb0d4bc3f29cc86e8504e4fca41891cc4a642610067e8f9c6a3397d",
       "size": 2048,
-      "yanked": [],
       "supersedes": []
     },
     {
@@ -2654,9 +2653,6 @@ The gateway answers 200 with `Content-Type: application/json`:
       "version": "1.0.0",
       "digest": "sha256:97d54c3d2ea96e68ab2cc526e8ad860bad6b1eb2d148cff210e60a8202da3942",
       "size": 3072,
-      "yanked": [
-        "sha256:39278437117f84180ad381c3d7edf997e977c8fbff2049916e58a120a8e9db5a"
-      ],
       "supersedes": []
     }
   ]
@@ -2679,7 +2675,6 @@ The gateway answers 200 with `Content-Type: application/json`:
 | `items[].version` | `MAJOR.MINOR.PATCH`: digits, no leading zero except `0`, at most 9 digits each. |
 | `items[].digest` | The current version: `sha256:` and the 64 lowercase hex digits of the SHA-256 of its archive. |
 | `items[].size` | The size of the archive in bytes, 1 to 1048576. |
-| `items[].yanked` | The digests of yanked versions: at most 64, in ascending order, no repeat. |
 | `items[].supersedes` | Nerve ignores it. |
 
 - An agent whose organization gives it no item gets a document with
@@ -2711,8 +2706,7 @@ The gateway answers 200 with `Content-Type: application/json`:
 `GET <mcp_gateway_url>/library/blobs/<64 hex>` (the digest without `sha256:`)
 gives the content of one version: an uncompressed POSIX tar archive.
 
-- Nerve fetches the archive of each item of kind `skill` whose `digest` is not
-  in its `yanked` list, when the cache does not have it.
+- Nerve fetches the current archive of each supported item when the cache does not have it. When a release is withdrawn, the gateway supplies its replacement or removes the item.
 - Nerve refuses a response that is larger than 1 MiB or that has a content
   coding, and an archive whose size or SHA-256 is not the `size` or the
   `digest` of the item. It checks this before it opens the archive.
@@ -2737,7 +2731,7 @@ gives the content of one version: an uncompressed POSIX tar archive.
 #### The skills
 
 - The `library` source gives each item of kind `skill` whose current
-  `digest` is not yanked and whose content is in the cache. Its folder is the
+  content is in the cache. Its folder is the
   cache folder of the digest.
 - The name, the description and the version come from the document: the
   values that the organization approved. They are used in the system prompt's

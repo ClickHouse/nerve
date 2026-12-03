@@ -87,7 +87,6 @@ MAX_SLUG_BYTES = 64
 MAX_NAME_BYTES = 256
 MAX_DESCRIPTION_BYTES = 1024
 MAX_TAGS = 5
-MAX_YANKED = 64
 MAX_MANAGED_BY_NAME_BYTES = 256
 MAX_MANAGED_BY_URL_BYTES = 2048
 
@@ -147,7 +146,6 @@ class LibraryItem:
     version: str
     digest: str
     size: int
-    yanked: tuple[str, ...]
 
     @property
     def required(self) -> bool:
@@ -163,15 +161,13 @@ class LibraryItem:
     def left_out(self) -> str | None:
         """Why Nerve does not serve the item, ``None`` when it does: a kind,
         an availability or an ``installedBy`` that Nerve does not serve (a
-        value of a later schema, for example), or a yanked current digest."""
+        value of a later schema, for example)."""
         if self.kind != KIND_SKILL:
             return "its kind is not skill"
         if self.availability not in DELIVERED_AVAILABILITY:
             return "Nerve does not serve its availability"
         if self.installed_by not in INSTALLED_BY_VALUES:
             return "Nerve does not know its installedBy"
-        if self.digest in self.yanked:
-            return "its current version is yanked"
         return None
 
 
@@ -270,12 +266,11 @@ def _managed_by(value: Any) -> ManagedBy | None:
     )
 
 
-def _ascending(values: list[str], field: str) -> tuple[str, ...]:
+def _ascending(values: list[str], field: str) -> None:
     """The values in strict ascending order, which also refuses a repeat."""
     for earlier, later in zip(values, values[1:]):
         if earlier >= later:
             raise LibraryError(f"library {field} is not in ascending order")
-    return tuple(values)
 
 
 def _item(value: Any, field: str) -> LibraryItem:
@@ -304,7 +299,6 @@ def _item(value: Any, field: str) -> LibraryItem:
     size = _member(data, "size", field)
     if type(size) is not int or not 1 <= size <= MAX_ARCHIVE_BYTES:
         raise LibraryError(f"library {field}.size is not 1 to {MAX_ARCHIVE_BYTES}")
-    yanked = _list(_member(data, "yanked", field), f"{field}.yanked", MAX_YANKED)
     return LibraryItem(
         id=item_id,
         kind=kind,
@@ -322,10 +316,6 @@ def _item(value: Any, field: str) -> LibraryItem:
         version=version,
         digest=_digest(_member(data, "digest", field), f"{field}.digest"),
         size=size,
-        yanked=_ascending(
-            [_digest(d, f"{field}.yanked[{i}]") for i, d in enumerate(yanked)],
-            f"{field}.yanked",
-        ),
     )
 
 
@@ -819,7 +809,7 @@ class GatewayLibrary:
 
 class LibrarySource(SkillSource):
     """The items of the library as read-only skills: qualified ids, of kind
-    ``skill``, current digest not yanked, content in the cache. A locked
+    ``skill`` with content in the cache. A locked
     instance reads them too: each version passed the review of the
     organization."""
 
