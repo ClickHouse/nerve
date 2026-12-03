@@ -140,6 +140,16 @@ gateway:
   # 0 (the default) means no wait. See "Shutdown Sequence" in docs/architecture.md.
   # drain_timeout_seconds: 0
 
+# Voice transcription — local Whisper for Telegram voice messages and video
+# notes; nothing leaves the machine. On by default: when the bot starts, the
+# model recommended for this host is installed in the background (skipped when
+# none fits). `enabled: false` installs nothing.
+# transcription:
+#   enabled: true
+#   model: ""              # "" = recommended; or tiny | base | small | medium | large-v3-turbo | large-v3
+#   language: ""           # e.g. "ru" to skip detection
+#   timeout_seconds: 300
+
 # Channels
 telegram:
   enabled: true
@@ -152,6 +162,10 @@ telegram:
   dm_policy: pairing
   # allowed_users: [123456789]   # users allowed to use the bot (or pair instead)
   stream_mode: partial           # "partial" (edit messages) or "full" (wait for complete)
+  # Files and media users send (documents, voice, audio, video, ...) are saved
+  # under <workspace>/.uploads/<session id>/ and the agent gets the path.
+  # false writes nothing to disk; photos, PDFs and text are still read inline.
+  # save_attachments: true
   #
   # Feed the source inbox from watched group chats, reaching it as the source
   # "telegram:observed". This grant is independent of allowed_users: a sender
@@ -324,6 +338,10 @@ sync:
                                    # open PRs changes (state, commit, review, CI,
                                    # comment). Its reason is always "author", and
                                    # only allow_repos/deny_repos apply to it.
+    # thread_items: true           # hosted only: take one record for each
+                                   # comment, review and description of a thread
+                                   # where the gateway offers them; false keeps
+                                   # the one record per thread.
     # inbox: participating         # participating = threads you are directly
                                    # involved in; all = the whole inbox as your
                                    # GitHub watch settings produce it, incl. new
@@ -352,7 +370,9 @@ sync:
                                    # failures on your own PR branches, drop
                                    # default-branch syncs and scheduled runs.
   # Repositories you follow without taking part in them: new PRs, issues and
-  # releases there. Nothing is set on the GitHub account. With
+  # releases there, and with the commit type the new commits on a branch (one
+  # record per branch; useful to gate a job on new commits, see docs/cron.md
+  # "messages"). Nothing is set on the GitHub account. With
   # sync.github.mode: hosted the channel gateway polls them too (it must know
   # the repository watch). Nothing older than a day is backfilled: a check
   # more than a day after the last (a daily schedule, an outage) reports the
@@ -362,13 +382,20 @@ sync:
     enabled: false
     schedule: "*/15 * * * *"       # poll mode; hosted: the fallback drain
     repos: []                      # Required: ["acme/widgets"], each once, at most 50
-    # types: [pull_request, issue] # pull_request | issue | release
+    # types: [pull_request, issue] # pull_request | issue | release | commit
+                                   # (hosted: commit only once the gateway
+                                   # knows the type, see docs/sources.md)
+    # branches:                    # commit type: the branches to follow, by
+    #   acme/widgets: [main]       # repository; no entry = its default branch.
+                                   # A branch's name, not a ref (main, not
+                                   # refs/heads/main); quote a name that YAML
+                                   # reads as something else: "1.10"
     # include_bots: false          # also PRs and issues a GitHub App or a [bot]
                                    # opened; releases arrive whoever published them
     # include_drafts: true         # false: a draft PR is reported when it is
                                    # ready for review (event "ready")
-    # updates: false               # true: also new commits, ready, merge and
-                                   # close of the PRs it reported
+    # updates: false               # true: also new commits, ready, merge,
+                                   # close and reopening of the PRs it reported
     # deny_authors: []             # case-insensitive globs on the author login
     batch_size: 50
 

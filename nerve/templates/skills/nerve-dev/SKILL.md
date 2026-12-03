@@ -58,7 +58,7 @@ Run the commands below from the repository root (wherever you cloned it).
 <repo>/
 ├── nerve/                  # Python backend (FastAPI + agent backends)
 │   ├── cli.py              # Click CLI: init/start/stop/restart/status/logs/doctor/upgrade/reload/backup/
-│   │                       #   restore/pair/sync/cron/migrate/migrate-openclaw/backfill-timestamps/setup-telegram
+│   │                       #   restore/pair/sync/cron/migrate/migrate-openclaw/backfill-timestamps/setup-telegram/setup-transcription
 │   │                       #   + groups `config`, `codex`, `db`, `workflow`
 │   ├── config.py           # Config dataclasses + three-layer loader, ${VAR} interpolation
 │   ├── config_validate.py  # `nerve config validate` (also used by sync and config PRs)
@@ -95,6 +95,7 @@ Run the commands below from the repository root (wherever you cloned it).
 │   ├── memory/             # files.py, memu_bridge.py (memU), loom.py (Loom), xmemory_bridge.py
 │   ├── skills/             # SkillManager — filesystem skills + DB index
 │   ├── tasks/              # task markdown files + manager
+│   ├── transcription/      # local Whisper for voice messages: host, installer, worker (own venv), service
 │   ├── notifications/      # NotificationService, silences, approval dispatch
 │   ├── workflows/          # workflow runs (service.py) and review loops (review_loop.py)
 │   ├── mcp_server/         # external MCP endpoint (/mcp/v1) + Codex loopback listener

@@ -33,7 +33,7 @@ export {
   Moon, MoreHorizontal, OctagonX, PanelLeftClose, PanelLeftOpen, Paperclip,
   Pause, Pencil, Play, Plug, Plus, Radio, RefreshCw, Repeat, Reply, Rocket,
   RotateCcw, RotateCw, Save, Search, SearchCheck, Send, Server, Settings,
-  ShieldCheck, ShieldQuestion, SlidersHorizontal, Sparkle, Sparkles,
+  Share, ShieldCheck, ShieldQuestion, SlidersHorizontal, Sparkle, Sparkles,
   Square, SquareTerminal, Star, StickyNote, Sun, Tag, Terminal, Timer,
   User, Users,
   Trash2, TrendingDown, TrendingUp, Unlink, Workflow, WrapText, Wrench, X,
@@ -43,7 +43,8 @@ export {
 // The rendered code blocks' figure toolbar and full-size view (Chat/rich).
 export { CodeXml, ZoomIn, ZoomOut } from 'lucide-react';
 
-// The send_image card's failure and missing-file states.
+// An image of rendered markdown that is not loaded (Chat/MarkdownImage), and
+// the send_image card's failure and missing-file states.
 export { ImageOff } from 'lucide-react';
 
 /*
