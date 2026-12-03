@@ -835,12 +835,12 @@ class AgentEngine:
         if self._library_reporter is not None:
             self._library_reporter.poke()
 
-    def _library_in_use(self) -> set[tuple[str, str]]:
-        """The (id, digest) of each library skill that the skill set of a
+    def _library_in_use(self) -> set[tuple[str, str, str]]:
+        """The (id, digest, version) of each library skill that the skill set of a
         session holds: a session with a client, or a session whose client
         was discarded and that goes on (its next build uses that version)."""
         return {
-            (skill.id, skill.digest)
+            (skill.id, skill.digest, skill.version)
             for skill_set in self._session_skill_sets.values()
             for skill in skill_set.skills.values()
             if skill.source == SOURCE_LIBRARY and skill.digest

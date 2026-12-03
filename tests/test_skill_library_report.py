@@ -79,14 +79,15 @@ def _check_contract(report: dict) -> None:
         assert VERSION_RE.fullmatch(item["version"])
         assert DIGEST_RE.fullmatch(item["digest"])
     for key, bound in (("inUse", 400), ("usage", 400)):
-        pairs = [(entry["id"], entry["digest"]) for entry in report[key]]
+        pairs = [(entry["id"], entry["digest"], entry["version"]) for entry in report[key]]
         assert len(pairs) <= bound and len(set(pairs)) == len(pairs)
-        for item_id, digest in pairs:
+        for item_id, digest, version in pairs:
+            assert VERSION_RE.fullmatch(version)
             assert ITEM_ID_RE.fullmatch(item_id) and DIGEST_RE.fullmatch(digest)
     for entry in report["inUse"]:
-        assert list(entry) == ["id", "digest"]
+        assert list(entry) == ["id", "digest", "version"]
     for entry in report["usage"]:
-        assert list(entry) == ["id", "digest", "calls"]
+        assert list(entry) == ["id", "digest", "version", "calls"]
         assert type(entry["calls"]) is int and 1 <= entry["calls"] <= 1_000_000
     if report["usage"]:
         assert USAGE_ID_RE.fullmatch(report["usageId"])
@@ -153,7 +154,7 @@ async def env(gateway, tmp_path, db, unlocked):
     (tmp_path / "ws" / "skills").mkdir(parents=True)
     mgr = SkillManager(tmp_path / "ws", db, sources=[LibrarySource(library)])
     library._on_change = mgr.discover
-    in_use: set[tuple[str, str]] = set()
+    in_use: set[tuple[str, str, str]] = set()
     clock = Clock()
     reporter = LibraryReporter(
         library, db, in_use=lambda: in_use, nerve_version="0.42.0", clock=clock,
@@ -179,7 +180,7 @@ async def _use(db, skill_id: str, digest: str, times: int = 1, **fields) -> None
     for _ in range(times):
         await db.record_skill_usage(
             skill_id=skill_id, source=fields.get("source", SOURCE_LIBRARY),
-            version="1.0.0", digest=digest, action=fields.get("action", "get"),
+            version=fields.get("version", "1.0.0"), digest=digest, action=fields.get("action", "get"),
         )
 
 
@@ -208,9 +209,9 @@ class TestBody:
         for item in env.library.catalog.items:
             env.library.folder(item.digest).mkdir(parents=True)
             (env.library.folder(item.digest) / "SKILL.md").write_text("Use it.\n")
-        env.in_use.update((ref["id"], ref["digest"]) for ref in example["inUse"])
+        env.in_use.update((ref["id"], ref["digest"], ref["version"]) for ref in example["inUse"])
         for entry in example["usage"]:
-            await _use(env.db, entry["id"], entry["digest"], entry["calls"])
+            await _use(env.db, entry["id"], entry["digest"], entry["calls"], version=entry["version"])
         monkeypatch.setattr(uuid, "uuid4", lambda: uuid.UUID(example["usageId"]))
 
         await _due(env)
@@ -285,7 +286,7 @@ class TestBody:
         item = env.gateway.items.pop("@nerve/other")
         env.gateway.items["@acme/other"] = {**item, "id": "@acme/other"}
         await env.library.refresh()
-        env.in_use.update({("@acme/other", other), (DECK, "sha256:short")})
+        env.in_use.update({("@acme/other", other, "1.0.0"), (DECK, "sha256:short", "1.0.0")})
 
         await _due(env)
 
@@ -297,13 +298,13 @@ class TestBody:
     async def test_in_use(self, env, monkeypatch):
         env.gateway.publish("deck")
         await env.library.refresh()
-        env.in_use.update({(NOTES, DIGEST_B), (DECK, DIGEST_B), (DECK, DIGEST_A)})
+        env.in_use.update({(NOTES, DIGEST_B, "1.0.0"), (DECK, DIGEST_B, "1.0.0"), (DECK, DIGEST_A, "1.0.0")})
 
         await _due(env)
 
         assert env.gateway.reports[0]["inUse"] == [
-            {"id": DECK, "digest": DIGEST_A}, {"id": DECK, "digest": DIGEST_B},
-            {"id": NOTES, "digest": DIGEST_B},
+            {"id": DECK, "version": "1.0.0", "digest": DIGEST_A}, {"id": DECK, "version": "1.0.0", "digest": DIGEST_B},
+            {"id": NOTES, "version": "1.0.0", "digest": DIGEST_B},
         ]
 
     @pytest.mark.asyncio
@@ -311,7 +312,7 @@ class TestBody:
         monkeypatch.setattr(report_module, "MAX_IN_USE", 2)
         env.gateway.publish("deck")
         await env.library.refresh()
-        env.in_use.update({(NOTES, DIGEST_B), (DECK, DIGEST_B), (DECK, DIGEST_A)})
+        env.in_use.update({(NOTES, DIGEST_B, "1.0.0"), (DECK, DIGEST_B, "1.0.0"), (DECK, DIGEST_A, "1.0.0")})
 
         await _due(env)
 
@@ -405,7 +406,7 @@ class TestBody:
         (DECK, DIGEST_A + "0", False),
     ])
     def test_reportable(self, item_id, digest, ok):
-        assert reportable(item_id, digest) is ok
+        assert reportable(item_id, digest, "1.0.0") is ok
 
     def test_the_nerve_version_is_bounded(self, env):
         reporter = LibraryReporter(
@@ -472,7 +473,7 @@ class TestWhen:
         env.gateway.publish("deck")
         await env.library.refresh()
         await _due(env)
-        env.in_use.add((DECK, DIGEST_A))
+        env.in_use.add((DECK, DIGEST_A, "1.0.0"))
         await env.library.refresh()
         await env.mgr.toggle_skill(DECK, True)
 
@@ -713,6 +714,18 @@ class TestWhen:
 
 class TestUsage:
     @pytest.mark.asyncio
+    async def test_reads_and_held_sessions_distinguish_releases_of_one_archive(self, env):
+        digest = env.gateway.publish("deck")
+        await env.library.refresh()
+        for version, count in [("1.0.0", 3), ("1.0.1", 2)]:
+            env.in_use.add((DECK, digest, version))
+            await _use(env.db, DECK, digest, count, version=version)
+        await _due(env)
+        [report] = env.gateway.reports
+        assert [ref["version"] for ref in report["inUse"]] == ["1.0.0", "1.0.1"]
+        assert [(u["version"], u["calls"]) for u in report["usage"]] == [("1.0.0", 3), ("1.0.1", 2)]
+
+    @pytest.mark.asyncio
     async def test_counts_since_the_last_2xx(self, env):
         env.gateway.publish("deck")
         await env.library.refresh()
@@ -727,11 +740,11 @@ class TestUsage:
 
         first, second, third = env.gateway.reports
         assert first["usage"] == [
-            {"id": DECK, "digest": DIGEST_A, "calls": 3},
-            {"id": DECK, "digest": DIGEST_B, "calls": 1},
-            {"id": NOTES, "digest": DIGEST_A, "calls": 2},
+            {"id": DECK, "version": "1.0.0", "digest": DIGEST_A, "calls": 3},
+            {"id": DECK, "version": "1.0.0", "digest": DIGEST_B, "calls": 1},
+            {"id": NOTES, "version": "1.0.0", "digest": DIGEST_A, "calls": 2},
         ]
-        assert second["usage"] == [{"id": DECK, "digest": DIGEST_A, "calls": 1}]
+        assert second["usage"] == [{"id": DECK, "version": "1.0.0", "digest": DIGEST_A, "calls": 1}]
         assert first["usageId"] != second["usageId"]
         assert (third["usageId"], third["usage"]) == ("", [])
 
@@ -754,14 +767,14 @@ class TestUsage:
 
         reports = env.gateway.reports
         batch = reports[-1]
-        assert batch["usage"] == [{"id": DECK, "digest": DIGEST_A, "calls": 2}]
+        assert batch["usage"] == [{"id": DECK, "version": "1.0.0", "digest": DIGEST_A, "calls": 2}]
         assert batch["usageId"] == sent["batch_id"]
         if failure != "error":
             assert reports[0]["usageId"] == batch["usageId"]
             assert reports[0]["usage"] == batch["usage"]
         # The calls after the batch go in the next one.
         await _due(env, REPORT_INTERVAL_SECONDS)
-        assert env.gateway.reports[-1]["usage"] == [{"id": DECK, "digest": DIGEST_A, "calls": 5}]
+        assert env.gateway.reports[-1]["usage"] == [{"id": DECK, "version": "1.0.0", "digest": DIGEST_A, "calls": 5}]
 
     @pytest.mark.asyncio
     async def test_a_batch_refused_three_times_is_dropped(self, env, caplog):
@@ -776,7 +789,7 @@ class TestUsage:
         refused = list(env.gateway.reports)
         assert len(refused) == MAX_BATCH_REFUSALS
         assert len({r["usageId"] for r in refused}) == 1
-        assert refused[0]["usage"] == [{"id": DECK, "digest": DIGEST_A, "calls": 2}]
+        assert refused[0]["usage"] == [{"id": DECK, "version": "1.0.0", "digest": DIGEST_A, "calls": 2}]
         state = await _state(env.db)
         assert (state["usage_cursor"], state["batch_id"], state["batch_end"]) == (2, None, None)
         assert "the batch is dropped, with 1 usage entries" in caplog.text
@@ -785,7 +798,7 @@ class TestUsage:
         await _use(env.db, DECK, DIGEST_A, 5)
         await _due(env, REPORT_INTERVAL_SECONDS)
         last = env.gateway.reports[-1]
-        assert last["usage"] == [{"id": DECK, "digest": DIGEST_A, "calls": 5}]
+        assert last["usage"] == [{"id": DECK, "version": "1.0.0", "digest": DIGEST_A, "calls": 5}]
         assert last["usageId"] != refused[0]["usageId"]
 
     @pytest.mark.asyncio
@@ -803,7 +816,7 @@ class TestUsage:
         reports = env.gateway.reports
         assert len(reports) == MAX_BATCH_REFUSALS + 1
         assert len({r["usageId"] for r in reports}) == 1
-        assert reports[-1]["usage"] == [{"id": DECK, "digest": DIGEST_A, "calls": 2}]
+        assert reports[-1]["usage"] == [{"id": DECK, "version": "1.0.0", "digest": DIGEST_A, "calls": 2}]
         state = await _state(env.db)
         assert (state["usage_cursor"], state["batch_id"], state["batch_end"]) == (2, None, None)
 
@@ -817,7 +830,7 @@ class TestUsage:
         await _due(env)
         state = await _state(env.db)
         assert (state["usage_cursor"], state["batch_end"]) == (0, 2)
-        assert json.loads(state["batch_usage"]) == [{"id": DECK, "digest": DIGEST_A, "calls": 2}]
+        assert json.loads(state["batch_usage"]) == [{"id": DECK, "version": "1.0.0", "digest": DIGEST_A, "calls": 2}]
 
         await _due(env, MIN_REPORT_INTERVAL_SECONDS)
         state = await _state(env.db)
@@ -850,7 +863,7 @@ class TestUsage:
 
         await _due(env)
 
-        assert env.gateway.reports[0]["usage"] == [{"id": DECK, "digest": DIGEST_B, "calls": 1}]
+        assert env.gateway.reports[0]["usage"] == [{"id": DECK, "version": "1.0.0", "digest": DIGEST_B, "calls": 1}]
 
     @pytest.mark.asyncio
     async def test_versions_that_the_report_cannot_name_are_left_out(self, env):
@@ -865,7 +878,7 @@ class TestUsage:
 
         first, second = env.gateway.reports
         assert (first["usageId"], first["usage"]) == ("", [])
-        assert second["usage"] == [{"id": DECK, "digest": DIGEST_A, "calls": 1}]
+        assert second["usage"] == [{"id": DECK, "version": "1.0.0", "digest": DIGEST_A, "calls": 1}]
         assert (await _state(env.db))["usage_cursor"] == 3
 
     @pytest.mark.asyncio
@@ -885,12 +898,12 @@ class TestUsage:
         first, second = env.gateway.reports
         # The batch ends before the first call of the third version.
         assert first["usage"] == [
-            {"id": DECK, "digest": DIGEST_A, "calls": 2},
-            {"id": DECK, "digest": DIGEST_B, "calls": 1},
+            {"id": DECK, "version": "1.0.0", "digest": DIGEST_A, "calls": 2},
+            {"id": DECK, "version": "1.0.0", "digest": DIGEST_B, "calls": 1},
         ]
         assert second["usage"] == [
-            {"id": DECK, "digest": DIGEST_B, "calls": 1},
-            {"id": NOTES, "digest": DIGEST_A, "calls": 1},
+            {"id": DECK, "version": "1.0.0", "digest": DIGEST_B, "calls": 1},
+            {"id": NOTES, "version": "1.0.0", "digest": DIGEST_A, "calls": 1},
         ]
 
     @pytest.mark.asyncio
@@ -1042,20 +1055,20 @@ class TestEngine:
             await _session(engine, db, "s1")
             new = gateway.publish("deck", version="1.0.1")
             await _session(engine, db, "s2")
-            assert engine._library_in_use() == {(DECK, old), (DECK, new)}
+            assert engine._library_in_use() == {(DECK, old, "1.0.0"), (DECK, new, "1.0.1")}
             # A discarded client whose session goes on keeps its version.
             await engine._discard_client("s1")
-            assert engine._library_in_use() == {(DECK, old), (DECK, new)}
+            assert engine._library_in_use() == {(DECK, old, "1.0.0"), (DECK, new, "1.0.1")}
             # The end of the session frees it.
             await engine._discard_client("s1", end_session=True)
-            assert engine._library_in_use() == {(DECK, new)}
+            assert engine._library_in_use() == {(DECK, new, "1.0.1")}
             # Another source's skill with a digest is not a library version.
             other = SessionSkill(
                 id="@acme/other", source="acme", path=tmp_path, version="1.0.0",
                 digest=DIGEST_A, name="other", description="", model_invocable=True,
             )
             engine._session_skill_sets["s3"] = SessionSkillSet({"@acme/other": other})
-            assert engine._library_in_use() == {(DECK, new)}
+            assert engine._library_in_use() == {(DECK, new, "1.0.1")}
         finally:
             await engine.shutdown()
 

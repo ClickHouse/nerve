@@ -45,6 +45,7 @@ from nerve.skills.library import (
     FETCH_TIMEOUT_SECONDS,
     MAX_ITEMS,
     MAX_SLUG_BYTES,
+    VERSION_RE,
     SCHEMA_VERSION,
     SOURCE_LIBRARY,
     GatewayLibrary,
@@ -94,13 +95,14 @@ MAX_BATCH_REFUSALS = 3
 REPORT_ID_RE = re.compile(r"@nerve/(?P<slug>[a-z0-9]+(-[a-z0-9]+)*)")
 
 
-def reportable(item_id: str, digest: str) -> bool:
+def reportable(item_id: str, digest: str, version: str | None) -> bool:
     """Whether a report of schema version 1 can name this version."""
     match = REPORT_ID_RE.fullmatch(item_id)
     return (
         match is not None
         and len(match["slug"]) <= MAX_SLUG_BYTES
         and DIGEST_RE.fullmatch(digest) is not None
+        and version is not None and VERSION_RE.fullmatch(version) is not None
     )
 
 
@@ -136,7 +138,7 @@ class _Applied:
 class LibraryReporter:
     """Send the report of the library skills to the MCP gateway.
 
-    ``in_use`` gives the (id, digest) of each library skill that a live
+    ``in_use`` gives the (id, digest, version) of each library skill that a live
     session's skill set holds. :meth:`start` runs the reports in a task;
     :meth:`poke` wakes it after a change.
     """
@@ -146,7 +148,7 @@ class LibraryReporter:
         library: GatewayLibrary,
         db: Database,
         *,
-        in_use: Callable[[], Iterable[tuple[str, str]]],
+        in_use: Callable[[], Iterable[tuple[str, str, str]]],
         nerve_version: str,
         clock: Callable[[], float] = time.monotonic,
     ):
@@ -240,7 +242,7 @@ class LibraryReporter:
         # digest, is not in the report.
         listed = [
             item for item in (catalog.items if catalog is not None else ())
-            if item.usable and reportable(item.id, item.digest)
+            if item.usable and reportable(item.id, item.digest, item.version)
         ][:MAX_REPORT_ITEMS]
         cached = await asyncio.to_thread(
             lambda: {item.digest for item in listed if library.cached(item.digest)},
@@ -269,7 +271,7 @@ class LibraryReporter:
             "reason": reason,
             "nerveVersion": self._nerve_version,
             "items": items,
-            "inUse": [{"id": item_id, "digest": digest} for item_id, digest in in_use],
+            "inUse": [{"id": item_id, "digest": digest, "version": version} for item_id, digest, version in in_use],
         }
         applied_set = (status, reason, tuple(tuple(item.values()) for item in items))
         return _Applied(report, applied_set)

@@ -13,7 +13,7 @@ class LibraryUsageBatch:
     """The ``skill_get`` calls of library versions that one report counts:
     the ``skill_usage`` rows after the cursor, up to ``end``.
 
-    ``usage`` holds ``{"id", "digest", "calls"}`` for each version, sorted by
+    ``usage`` holds ``{"id", "digest", "version", "calls"}`` for each version, sorted by
     id and digest. ``id`` names the batch; it is empty when ``usage`` is.
     """
 
@@ -162,7 +162,7 @@ class SkillStore:
         source: str,
         max_versions: int,
         max_rows: int,
-        keep: Callable[[str, str], bool],
+        keep: Callable[[str, str, str | None], bool],
     ) -> LibraryUsageBatch | None:
         """The usage batch of the library report (migration v076).
 
@@ -172,7 +172,7 @@ class SkillStore:
         returns it. ``None`` when there is no such row.
 
         A new batch counts at most ``max_rows`` rows, so a count is at most
-        ``max_rows``, and at most ``max_versions`` (id, digest) pairs: it
+        ``max_rows``, and at most ``max_versions`` (id, digest, version) tuples: it
         ends before the first row of the next pair. The rows after the
         batch wait for the next batch. A pair that ``keep`` refuses is not
         in ``usage``; its rows count as sent.
@@ -190,7 +190,7 @@ class SkillStore:
                 )
             start = state["usage_cursor"] if state is not None else 0
             rows = (
-                f"SELECT id, skill_id, digest FROM skill_usage "
+                f"SELECT id, skill_id, digest, version FROM skill_usage "
                 f"WHERE id > ? AND {filters} ORDER BY id LIMIT ?"
             )
             async with self.db.execute(
@@ -201,7 +201,7 @@ class SkillStore:
                 return None
             # The first row of the pair after the last pair of the batch.
             async with self.db.execute(
-                f"SELECT MIN(id) AS first FROM ({rows}) GROUP BY skill_id, digest "
+                f"SELECT MIN(id) AS first FROM ({rows}) GROUP BY skill_id, digest, version "
                 f"ORDER BY first LIMIT 1 OFFSET ?",
                 (start, source, max_rows, max_versions),
             ) as cursor:
@@ -209,15 +209,15 @@ class SkillStore:
             if after is not None:
                 end = after["first"] - 1
             async with self.db.execute(
-                f"SELECT skill_id, digest, COUNT(*) AS calls FROM skill_usage "
+                f"SELECT skill_id, digest, version, COUNT(*) AS calls FROM skill_usage "
                 f"WHERE id > ? AND id <= ? AND {filters} "
-                f"GROUP BY skill_id, digest ORDER BY skill_id, digest",
+                f"GROUP BY skill_id, digest, version ORDER BY skill_id, digest, version",
                 (start, end, source),
             ) as cursor:
                 usage = [
-                    {"id": row["skill_id"], "digest": row["digest"], "calls": row["calls"]}
+                    {"id": row["skill_id"], "digest": row["digest"], "version": row["version"], "calls": row["calls"]}
                     async for row in cursor
-                    if keep(row["skill_id"], row["digest"])
+                    if keep(row["skill_id"], row["digest"], row["version"])
                 ]
             batch = LibraryUsageBatch(new_id if usage else "", end, usage)
             await self.db.execute(

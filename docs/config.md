@@ -2807,15 +2807,18 @@ reports. A command such as `nerve sync` or `nerve cron` sends none.
   "inUse": [
     {
       "id": "@nerve/release-notes",
-      "digest": "sha256:45b4723b3cb0d4bc3f29cc86e8504e4fca41891cc4a642610067e8f9c6a3397d"
+      "digest": "sha256:45b4723b3cb0d4bc3f29cc86e8504e4fca41891cc4a642610067e8f9c6a3397d",
+      "version": "2.1.0"
     },
     {
       "id": "@nerve/slide-deck",
-      "digest": "sha256:97d54c3d2ea96e68ab2cc526e8ad860bad6b1eb2d148cff210e60a8202da3942"
+      "digest": "sha256:97d54c3d2ea96e68ab2cc526e8ad860bad6b1eb2d148cff210e60a8202da3942",
+      "version": "1.0.0"
     },
     {
       "id": "@nerve/slide-deck",
-      "digest": "sha256:39278437117f84180ad381c3d7edf997e977c8fbff2049916e58a120a8e9db5a"
+      "digest": "sha256:39278437117f84180ad381c3d7edf997e977c8fbff2049916e58a120a8e9db5a",
+      "version": "0.9.0"
     }
   ],
   "usageId": "6f1c2d9e-4b7a-4c1e-9d2f-0a1b2c3d4e5f",
@@ -2823,11 +2826,13 @@ reports. A command such as `nerve sync` or `nerve cron` sends none.
     {
       "id": "@nerve/slide-deck",
       "digest": "sha256:97d54c3d2ea96e68ab2cc526e8ad860bad6b1eb2d148cff210e60a8202da3942",
+      "version": "1.0.0",
       "calls": 3
     },
     {
       "id": "@nerve/slide-deck",
       "digest": "sha256:39278437117f84180ad381c3d7edf997e977c8fbff2049916e58a120a8e9db5a",
+      "version": "0.9.0",
       "calls": 1
     }
   ]
@@ -2842,9 +2847,9 @@ reports. A command such as `nerve sync` or `nerve cron` sends none.
 | `reason` | Why Nerve refused the document, at most 512 bytes (cut at a character). Empty when `status` is `accepted`. |
 | `nerveVersion` | The version of Nerve, 1 to 64 bytes. |
 | `items` | Each item of the last good document that Nerve serves, at most 200, with `id`, `installedBy`, `version` and `digest` of the document. An item that Nerve leaves out (another kind, availability or `installedBy`, or a yanked current `digest`) is not in the report. `state`: `on`; `off` when a person turned the skill off; `failed` when the content is not in the cache. |
-| `inUse` | Each (`id`, `digest`) that the skill set of a session holds, at most 400 (the first 400 in order of `id` and `digest`). A session whose client Nerve discarded keeps its versions until the session ends. A yanked version stays in it until no session holds it. |
+| `inUse` | Each (`id`, `digest`, `version`) that the skill set of a session holds, at most 400 (the first 400 in order of `id`, `digest`, and `version`). A session whose client Nerve discarded keeps its versions until the session ends. A yanked version stays in it until no session holds it. |
 | `usageId` | The id of the usage batch (a UUID). Empty exactly when `usage` is empty. |
-| `usage` | The `skill_get` calls of each version in the batch, at most 400 entries, `calls` 1 to 1000000. |
+| `usage` | The `skill_get` calls of each release (`id`, `version`, and archive `digest`) in the batch, at most 400 entries, `calls` 1 to 1000000. |
 
 - The report names only items of the scope `nerve` (`@nerve/<slug>`).
   Nerve leaves an item, a version in use or a usage entry with another id
