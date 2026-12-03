@@ -1427,6 +1427,20 @@ class TestServingModelTracking:
         bc.broadcast_model_changed.assert_not_awaited()
 
     @pytest.mark.asyncio
+    async def test_a_message_that_the_cli_wrote_itself_is_no_observation(self):
+        """The CLI puts ``<synthetic>`` as the model on its own messages
+        (the text of an API error). No model answered."""
+        engine = _make_model_engine()
+        st = _TurnState()
+        with patch("nerve.agent.engine.broadcaster") as bc:
+            bc.broadcast_model_changed = AsyncMock()
+            await _process_sdk_message(engine, "s1", _assistant("<synthetic>"), st)
+        assert st.last_model is None
+        assert st.ordered_blocks == []
+        assert "s1" not in engine._observed_models
+        bc.broadcast_model_changed.assert_not_awaited()
+
+    @pytest.mark.asyncio
     async def test_no_configured_model_first_message_is_quiet(self):
         engine = _make_model_engine(configured=None)
         st = _TurnState()

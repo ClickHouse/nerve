@@ -2769,8 +2769,10 @@ those for another session. Events marked *global* go to every socket.
 { type: "user_message", session_id: "main", content: "Hello", blocks: null, actor_id: "…", client_msg_id: "4b6f…" | null }
 
 // Sent on every bind (connect and switch_session): running state, lifecycle
-// status, the agent snapshot, and the turn's buffered events when a turn runs
-{ type: "session_status", session_id: "abc123", is_running: true, status: "active", buffered_events?: [...], agents: AgentSnapshot }
+// status, the model that answers in place of the session's own (null while
+// its own does; the web UI names it in the chat header), the agent snapshot,
+// and the turn's buffered events when a turn runs
+{ type: "session_status", session_id: "abc123", is_running: true, status: "active", serving_model: null, buffered_events?: [...], agents: AgentSnapshot }
 { type: "session_switched", session_id: "abc123" }
 // The answer to a switch_session that names a session that does not exist: a
 // link that outlived its session, or a session deleted in another tab. The
@@ -2817,7 +2819,9 @@ those for another session. Events marked *global* go to every socket.
 // or $CLAUDE_CONFIG_DIR/plans/ — also by a sub-agent)
 { type: "plan_update", session_id: "main", content: "# Plan\n..." }
 
-// The serving model changed (a capacity fallback and back)
+// The serving model changed (a capacity fallback and back). downgrade: true
+// = another model answers in place of the session's own (to_model, what a
+// later session_status carries as serving_model), false = its own again
 { type: "model_changed", session_id: "main", from_model: "…", to_model: "…", downgrade: true }
 
 // Backend status (Codex rate limits, retryable errors)

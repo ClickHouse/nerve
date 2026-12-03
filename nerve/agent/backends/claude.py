@@ -235,7 +235,7 @@ def translate_message(message: Any) -> list[ev.AgentEvent]:
         # built-in agent defaults), which must not pollute turn cost
         # attribution or fire serving-model change events.
         msg_model = getattr(message, "model", None)
-        if msg_model and parent_id is None:
+        if msg_model and msg_model != ev.SYNTHETIC_MODEL and parent_id is None:
             out.append(ev.ModelObserved(model=msg_model))
 
         for block in message.content:
