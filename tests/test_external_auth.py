@@ -474,6 +474,21 @@ class TestHttpAuthentication:
         }
         assert check.json() == {"authenticated": True}
 
+    @pytest.mark.parametrize(
+        "value,want", [("  Ada  ", "Ada"), ("Ada\nLovelace", None), ("", None)],
+        ids=["named", "control-character", "empty"],
+    )
+    async def test_who_am_i_names_the_agent_from_the_platform(
+        self, install, monkeypatch, value, want,
+    ):
+        monkeypatch.setenv("NERVE_DISPLAY_NAME", value)
+        async with _client(server.create_app()) as client:
+            res = await client.get("/api/auth/me", headers=_as(ALICE, "Alice"))
+        assert res.status_code == 200
+        body = res.json()
+        assert ("agent_name" in body) == (want is not None)
+        assert body.get("agent_name") == want
+
     async def test_the_header_means_nothing_in_local_mode(
         self, tmp_path, open_identity_db, wire_identity_store,
     ):
@@ -759,6 +774,16 @@ class TestRoutes:
         paths_in_use = _route_paths(server.create_app())
         assert "/api/accounts" in paths_in_use
         assert "/api/setup/claim" in paths_in_use
+
+    def test_the_platform_delivers_push_so_only_the_manifest_route_is_registered(self, external):
+        paths_in_use = _route_paths(server.create_app())
+        assert not any(path.startswith("/api/push") for path in paths_in_use)
+        assert "/api/manifest.webmanifest" in paths_in_use
+
+    def test_local_mode_registers_the_push_routes(self):
+        paths_in_use = _route_paths(server.create_app())
+        assert {"/api/push/subscriptions", "/api/push/subscriptions/{subscription_id}"} <= paths_in_use
+        assert "/api/manifest.webmanifest" in paths_in_use
 
     @pytest.mark.asyncio
     async def test_login_answers_404(self, install):

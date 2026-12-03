@@ -4,6 +4,7 @@ import { Link, useInRouterContext } from 'react-router-dom';
 import remarkGfm from 'remark-gfm';
 import rehypeHighlight from 'rehype-highlight';
 import { CodeBlock } from './CodeBlock';
+import { MarkdownImage } from './MarkdownImage';
 import { RICH_LANGUAGES, richKindFor } from './rich/kinds';
 import { RichCodeBlock } from './rich/RichCodeBlock';
 import { MarkdownStreamingContext } from './streamingContext';
@@ -105,7 +106,7 @@ function Anchor({ href, children }: { href?: string; children?: ReactNode }) {
 // One components object for every render: react-markdown treats a new function
 // as a new element type, which would remount every code block — and a
 // rendering one would start over — on each streamed token batch.
-const COMPONENTS: Options['components'] = { pre: Pre, code: Code, a: Anchor };
+const COMPONENTS: Options['components'] = { pre: Pre, code: Code, a: Anchor, img: MarkdownImage };
 
 // Memoized: react-markdown parses and highlights the full string on each
 // render, and the chat renders again for each streamed token batch.

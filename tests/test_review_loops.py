@@ -180,6 +180,19 @@ async def _wait_awaited(mock, timeout: float = 8.0) -> None:
     raise AssertionError("mock was never awaited")
 
 
+async def _wait_message(db, session_id: str, text: str, timeout: float = 8.0) -> None:
+    """Wait for a message that contains ``text`` in a session. The loop
+    writes its milestone message after the status transition, so a test
+    that saw the new status must poll for the message."""
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        messages = await db.get_messages(session_id, limit=50)
+        if any(text in (m.get("content") or "") for m in messages):
+            return
+        await asyncio.sleep(0.02)
+    raise AssertionError(f"no message with {text!r} in session {session_id}")
+
+
 @pytest_asyncio.fixture
 async def engine(db):
     return _make_engine(db)
@@ -388,8 +401,7 @@ class TestReviewLoopService:
         verdict = [a for a in attempts if a["role"] == "verifier"][0]["verdict"]
         assert verdict["verdict"] == "pass"
         # milestones landed in the observer session
-        messages = await db.get_messages(obs, limit=50)
-        assert any("PASSED" in (m.get("content") or "") for m in messages)
+        await _wait_message(db, obs, "PASSED")
 
     async def test_iterate_then_pass_with_feedback(self, db, engine, services):
         runs, rls = services

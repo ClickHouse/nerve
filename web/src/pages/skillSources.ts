@@ -1,0 +1,100 @@
+/**
+ * Where a skill comes from, as the Skills pages show it.
+ *
+ * `workspace` holds this agent's own skills: a person or the agent can change
+ * them. Every other source provides read-only skills, which the Skills page
+ * groups under "Provided". A source that is not in `PROVIDED_SOURCES` gets a
+ * group with its own name, after the known ones.
+ */
+import type { ManagedBy, Skill, SkillSource } from '../stores/skillsStore';
+
+export const WORKSPACE_SOURCE = 'workspace';
+
+export interface ProvidedSource {
+  /** The heading of the group on the Skills page. */
+  heading: string;
+  /** The badge on a card and on the detail page. */
+  badge: string;
+  /** The sentence on the detail page of a read-only skill. */
+  readOnlyNote: string;
+}
+
+/** The known sources of read-only skills, in the order of their groups. */
+export const PROVIDED_SOURCES: Record<string, ProvidedSource> = {
+  platform: {
+    heading: 'From the platform',
+    badge: 'Platform',
+    readOnlyNote: 'The platform provides this skill. You cannot change it here.',
+  },
+  library: {
+    heading: 'From the Nerve skills library',
+    badge: 'Published by Nerve',
+    readOnlyNote: 'This published version is read-only.',
+  },
+};
+
+export function isProvided(source: SkillSource | undefined): boolean {
+  return !!source && source !== WORKSPACE_SOURCE;
+}
+
+export function providedSource(source: SkillSource): ProvidedSource {
+  return PROVIDED_SOURCES[source] ?? {
+    heading: `From ${source}`,
+    badge: source,
+    readOnlyNote: `The source "${source}" provides this skill. You cannot change it here.`,
+  };
+}
+
+/** The console link of a library skill: its `managed_by` URL when it is an
+ * `http` or `https` URL, else `null`. */
+export function managedByLink(managedBy: ManagedBy | null | undefined): string | null {
+  if (!managedBy) return null;
+  try {
+    const url = new URL(managedBy.url);
+    return url.protocol === 'https:' || url.protocol === 'http:' ? url.href : null;
+  } catch {
+    return null;
+  }
+}
+
+export interface ProvidedGroup {
+  source: SkillSource;
+  heading: string;
+  skills: Skill[];
+}
+
+/** The read-only skills grouped by source: the known sources first, in
+ * `PROVIDED_SOURCES` order, then the others by name. Empty groups are left
+ * out. */
+export function groupProvided(skills: Skill[]): ProvidedGroup[] {
+  const bySource = new Map<SkillSource, Skill[]>();
+  for (const skill of skills) {
+    if (!isProvided(skill.source)) continue;
+    const list = bySource.get(skill.source) ?? [];
+    list.push(skill);
+    bySource.set(skill.source, list);
+  }
+  const known = Object.keys(PROVIDED_SOURCES);
+  const order = [...bySource.keys()].sort((a, b) => {
+    const ia = known.indexOf(a);
+    const ib = known.indexOf(b);
+    if (ia !== -1 || ib !== -1) {
+      return (ia === -1 ? known.length : ia) - (ib === -1 ? known.length : ib);
+    }
+    return a.localeCompare(b);
+  });
+  return order.map((source) => ({
+    source,
+    heading: providedSource(source).heading,
+    skills: bySource.get(source)!,
+  }));
+}
+
+/** What the switch changes for this agent, or who requires it to stay on. */
+export function skillSwitchNote(skill: Skill): string | undefined {
+  if (skill.source === 'library') {
+    if (skill.locked) return `Required by ${skill.managed_by?.name || 'your organization'}`;
+    return 'Turning this skill on or off affects everyone who uses this agent.';
+  }
+  return skill.locked ? 'Required' : undefined;
+}
