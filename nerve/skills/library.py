@@ -825,6 +825,7 @@ class LibrarySource(SkillSource):
 
     name = SOURCE_LIBRARY
     label = "your organization"
+    unavailable_hint = "Try again on the next turn after the library updates."
     read_only = True
     # The catalog gives the name, the description and the version; Nerve
     # does not parse the frontmatter of a library SKILL.md.

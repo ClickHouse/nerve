@@ -83,6 +83,7 @@ class SkillSource(ABC):
     name: str = ""
     # Used in messages: "This skill is provided by <label> ...".
     label: str = ""
+    unavailable_hint = "It is available in a new session."
     read_only: bool = True
     # Whether Nerve reads the YAML frontmatter of the source's SKILL.md
     # files. A source that does not gives the name, the description and the

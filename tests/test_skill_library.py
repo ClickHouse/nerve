@@ -1695,7 +1695,7 @@ class TestRequired:
 
 class TestSessionSet:
     @pytest.mark.asyncio
-    async def test_metadata_release_uses_one_archive_but_pins_two_releases(self, env):
+    async def test_overlapping_turns_distinguish_releases_with_the_same_files(self, env):
         files = {"SKILL.md": "Shared body."}
         digest = env.gateway.publish("deck", files)
         await env.library.refresh()
@@ -1832,14 +1832,8 @@ class TestEngine:
             assert "Use deck 1.0.0." in _text(await skill_get_handler(first, {"name": DECK}))
             assert "New body." in _text(await skill_get_handler(second, {"name": DECK}))
 
-            # A discarded client: the session keeps its version.
+            # An idle conversation no longer retains a released client's files.
             await engine._discard_client("s1")
-            assert engine.session_skill_set("s1").get(DECK).digest == old
-            _age(engine._library.folder(old))
-            await engine._refresh_library()
-            assert engine._library.cached(old)
-            # The session ends (archive or delete): nothing holds it.
-            await engine.expire_session_questions("s1")
             assert engine.session_skill_set("s1") is None
             _age(engine._library.folder(old))
             await engine._refresh_library()
@@ -1849,164 +1843,93 @@ class TestEngine:
         assert engine._library._client is None
 
     @pytest.mark.asyncio
-    async def test_a_new_client_of_a_running_session_keeps_its_set(
+    async def test_the_next_turn_adopts_synced_releases_in_the_same_chat(
         self, tmp_path, db, gateway, external, unlocked,
     ):
-        old = gateway.publish("deck")
-        guide = _platform_skill(tmp_path, "guide", "Guide one")
+        digest = gateway.publish("deck")
         engine, _ = _engine(tmp_path, db, gateway)
         backend = engine._backends["codex"] = _RebuildBackend(engine)
         await _initialize(engine)
         try:
-            await _session(engine, db, "s1")
-            new = gateway.publish("deck", {"SKILL.md": "New body.\n"}, version="2.0.0")
-            gateway.items[DECK]["name"] = "Catalog deck two"
-            gateway.catalog_revision = "sha256:catalog-two"
-            _platform_skill(tmp_path, "guide", "Guide two")
-            gateway.publish("notes")
-            await engine._refresh_mcp_catalog()
+            await _session(engine, db, "chat")
+            first = backend.tool_contexts[0]
+            client = engine.sessions.get_client("chat")
+            gateway.items[DECK].update(version="1.0.1", name="Corrected deck")
             await engine._refresh_library()
+            assert engine.sessions.get_client("chat") is client
+            assert "Catalog deck (v1.0.0)" in _text(await skill_get_handler(first, {"name": DECK}))
 
-            # The MCP catalog changed: the next turn of s1 builds its client again.
-            await engine._get_or_create_client("s1", "web", None)
+            await engine._get_or_create_client("chat", "web", None)
+            current = backend.tool_contexts[1]
+            assert current.skill_set.get(DECK).digest == digest
+            assert "**Corrected deck**" in backend.specs[1].system_prompt
+            assert "Corrected deck (v1.0.1)" in _text(await skill_get_handler(current, {"name": DECK}))
+            # Identical polls and a failed poll keep the current client.
+            await engine._refresh_library()
+            gateway.status = 503
+            await engine._refresh_library()
+            await engine._get_or_create_client("chat", "web", None)
             assert len(backend.specs) == 2
-            first, rebuilt = backend.tool_contexts
-            assert rebuilt.skill_set.get(DECK) == first.skill_set.get(DECK)
-            assert rebuilt.skill_set.get(DECK).digest == old
-            # Other sources come from the current scan, as without the library.
-            assert first.skill_set.get("guide").name == "Guide one"
-            assert rebuilt.skill_set.get("guide").name == "Guide two"
-            assert rebuilt.skill_set.get("guide").path == guide
-            assert "**Guide two** (`guide`)" in backend.specs[1].system_prompt
-            assert backend.specs[1].system_prompt.count("(`guide`)") == 1
-            # A library item that came after the start of s1 is not in it.
-            assert "@nerve/notes" not in rebuilt.skill_set.skills
-            assert "`@nerve/notes`" not in backend.specs[1].system_prompt
-            assert "**Catalog deck** (`@nerve/deck`)" in backend.specs[1].system_prompt
-            assert "Catalog deck two" not in backend.specs[1].system_prompt
-            assert "Use deck 1.0.0." in _text(await skill_get_handler(rebuilt, {"name": DECK}))
 
-            await _session(engine, db, "s2")
-            assert backend.tool_contexts[2].skill_set.get(DECK).digest == new
-            assert "**Catalog deck two** (`@nerve/deck`)" in backend.specs[2].system_prompt
+            gateway.status = 200
+            del gateway.items[DECK]
+            gateway.publish("notes")
+            await engine._refresh_library()
+            assert "Corrected deck (v1.0.1)" in _text(await skill_get_handler(current, {"name": DECK}))
+            assert "next turn" in _text(await skill_get_handler(current, {"name": "@nerve/notes"}))
+            await engine._get_or_create_client("chat", "web", None)
+            assert DECK not in backend.specs[-1].system_prompt
+            assert "@nerve/notes" in backend.specs[-1].system_prompt
+            assert "Skill not found" in _text(await skill_get_handler(backend.tool_contexts[-1], {"name": DECK}))
         finally:
             await engine.shutdown()
 
     @pytest.mark.asyncio
-    async def test_a_runtime_that_ended_between_turns_keeps_the_version(
+    async def test_an_archive_arriving_later_refreshes_the_client_after_background_work(
         self, tmp_path, db, gateway, external, unlocked,
     ):
-        old = gateway.publish("deck")
+        digest = gateway.publish("deck")
+        gateway.blob_status[digest.removeprefix("sha256:")] = 503
         engine, _ = _engine(tmp_path, db, gateway)
         backend = engine._backends["codex"] = _RebuildBackend(engine)
         await _initialize(engine)
         try:
-            await _session(engine, db, "s1")
-            gateway.publish("deck", {"SKILL.md": "New body.\n"}, version="2.0.0")
-            gateway.items[DECK]["name"] = "Catalog deck two"
-            # The idle watcher finds the runtime dead and discards its client.
-            await engine._reap_dead_client("s1", engine.sessions.get_client("s1"))
-            assert engine.sessions.get_client("s1") is None
-            await engine._get_or_create_client("s1", "web", None)
-            rebuilt = backend.tool_contexts[1]
-            assert rebuilt.skill_set.get(DECK).digest == old
-            assert "**Catalog deck** (`@nerve/deck`)" in backend.specs[1].system_prompt
-            assert "Use deck 1.0.0." in _text(await skill_get_handler(rebuilt, {"name": DECK}))
+            await _session(engine, db, "chat")
+            assert DECK not in backend.specs[0].system_prompt
+            revision = engine._library.catalog.revision
+            gateway.blob_status.clear()
+            await engine._refresh_library()
+            assert engine._library.catalog.revision == revision
+            await engine.agents.on_system_event("chat", SystemEvent("task_started", {
+                "task_id": "bg", "task_type": "local_bash", "description": "build",
+            }))
+            await engine._get_or_create_client("chat", "web", None)
+            assert len(backend.specs) == 1
+            await engine.agents.on_system_event("chat", SystemEvent("task_notification", {
+                "task_id": "bg", "status": "completed",
+            }))
+            await engine._get_or_create_client("chat", "web", None)
+            assert DECK in backend.specs[1].system_prompt
+            await engine._discard_client("chat", reason="idle_reap")
+            assert engine.session_skill_set("chat") is None
+            gateway.status = 404
+            await engine._get_or_create_client("chat", "web", None)
+            assert DECK not in backend.specs[2].system_prompt
         finally:
             await engine.shutdown()
 
     @pytest.mark.asyncio
-    async def test_the_end_of_a_logical_session_drops_its_set(
+    async def test_failed_client_build_does_not_keep_a_release(
         self, tmp_path, db, gateway, external, unlocked,
     ):
         gateway.publish("deck")
-        _platform_skill(tmp_path, "guide", "Guide")
-        engine, _ = _engine(tmp_path, db, gateway)
+        engine, backend = _engine(tmp_path, db, gateway)
         await _initialize(engine)
         try:
-            for sid in ("idle", "cron-run", "cron-persistent", "workflow", "archived"):
-                await _session(engine, db, sid)
-            # The client goes; the logical session goes on.
-            await engine._discard_client("idle", reason="idle_reap")
-            await engine._teardown_oneshot_client(
-                "cron-persistent", keepalive_if_bg=False, end_session=False,
-            )
-            # The logical session ends.
-            await engine._teardown_oneshot_client("cron-run")
-            await engine._discard_client("workflow", end_session=True)
-            await engine.expire_session_questions("archived")
-            for sid in ("idle", "cron-persistent"):
-                assert set(engine.session_skill_set(sid).skills) == {DECK}
-            for sid in ("cron-run", "workflow", "archived"):
-                assert engine.session_skill_set(sid) is None
-        finally:
-            await engine.shutdown()
-
-    @pytest.mark.asyncio
-    async def test_a_persistent_cron_keeps_its_set_and_an_isolated_run_does_not(
-        self, tmp_path, db, gateway, external, unlocked,
-    ):
-        gateway.publish("deck")
-        engine, _ = _engine(tmp_path, db, gateway)
-        engine._backends["claude"] = _RebuildBackend(engine)
-        await _initialize(engine)
-        runs: list[str] = []
-
-        async def run_turn(*, session_id, **kwargs):
-            runs.append(session_id)
-            await engine._get_or_create_client(session_id, "cron", None)
-
-        engine._run_turn = run_turn
-        try:
-            await engine.run_persistent_cron("digest", "Write it.", session_id="cron-gen-1")
-            await engine.run_cron("check", "Check it.")
-            persistent, isolated = runs
-            assert set(engine.session_skill_set(persistent).skills) == {DECK}
-            assert engine.session_skill_set(isolated) is None
-        finally:
-            await engine.shutdown()
-
-    @pytest.mark.asyncio
-    @pytest.mark.parametrize("reaper", ["idle sweep", "dead runtime", "archive"])
-    async def test_a_parked_one_shot_run_ends_its_session_at_the_reap(
-        self, tmp_path, db, gateway, external, unlocked, reaper,
-    ):
-        gateway.publish("deck")
-        engine, _ = _engine(tmp_path, db, gateway)
-        engine._backends["claude"] = _RebuildBackend(engine)
-        await _initialize(engine)
-        runs: list[str] = []
-
-        async def run_turn(*, session_id, **kwargs):
-            runs.append(session_id)
-            await engine._get_or_create_client(session_id, "cron", None)
-            await engine.agents.on_system_event(session_id, SystemEvent("task_started", {
-                "task_id": "bg1", "task_type": "local_bash", "description": "build",
-            }))
-
-        engine._run_turn = run_turn
-        try:
-            await engine.run_cron("check", "Check it.")
-            [sid] = runs
-            # Parked: the client stays for the background task.
-            client = engine.sessions.get_client(sid)
-            assert client is not None
-            assert set(engine.session_skill_set(sid).skills) == {DECK}
-            await engine.agents.on_system_event(sid, SystemEvent("task_notification", {
-                "task_id": "bg1", "status": "completed",
-            }))
-            assert not engine._has_live_background_tasks(sid)
-            if reaper == "idle sweep":
-                engine.sessions._last_activity.pop(sid, None)
-                assert await engine.run_idle_client_sweep() == 1
-                assert engine.sessions.get_client(sid) is None
-            elif reaper == "dead runtime":
-                await engine._reap_dead_client(sid, client)
-                assert engine.sessions.get_client(sid) is None
-            else:
-                await engine.expire_session_questions(sid)
-            assert engine.session_skill_set(sid) is None
-            assert sid not in engine._ended_runs
+            with patch.object(backend, "create_client", side_effect=RuntimeError("unavailable")):
+                with pytest.raises(RuntimeError, match="unavailable"):
+                    await _session(engine, db, "chat")
+            assert engine.session_skill_set("chat") is None
         finally:
             await engine.shutdown()
 

@@ -188,12 +188,9 @@ class SkillExistsError(RuntimeError):
 class SkillNotInSessionError(LookupError):
     """Raised for a read-only skill that is not in the session's skill set."""
 
-    def __init__(self, skill_id: str):
+    def __init__(self, skill_id: str, hint: str):
         self.skill_id = skill_id
-        super().__init__(
-            f"Skill {skill_id} is not available in this session. "
-            f"It is available in a new session."
-        )
+        super().__init__(f"Skill {skill_id} is not available in this session. {hint}")
 
 
 def validate_skill_id(skill_id: object) -> str:
@@ -375,7 +372,7 @@ class SkillManager:
             if held is not None and self.source_available(held.source):
                 return SkillEntry(held.id, held.source, held.path, held.digest)
             if live is not None:
-                raise SkillNotInSessionError(skill_id)
+                raise SkillNotInSessionError(skill_id, live[0].unavailable_hint)
         elif live is not None:
             return live[1]
         if self.workspace_source.accepts(skill_id):

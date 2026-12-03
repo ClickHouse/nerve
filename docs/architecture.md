@@ -203,7 +203,8 @@ tools that a backend-managed agent calls through the MCP endpoint.
 - `skill_get`, `skill_read_reference` and `skill_run_script` resolve a
   read-only skill through the set: they use the folder that the set names. A
   read-only skill that is not in the set is refused with "Skill <id> is not
-  available in this session. It is available in a new session."
+  available in this session." For library skills the reply suggests trying the
+  next turn; for other sources it suggests a new session.
 - Workspace skills are not in the set. The tools read them live, so a skill
   that the session creates or changes works at once.
 - `skill_list` and the skills part of `session_context` list the session's
@@ -217,19 +218,10 @@ tools that a backend-managed agent calls through the MCP endpoint.
   client) has no set: the tools read every skill live.
 - The set is not stored. After a restart, a resumed session gets a new set
   when its prompt is built again.
-- Without the [library](#library-skills), each build of a session's client
-  (for example after a model change) takes a new set, and a discarded client
-  drops it.
-- With the library, a session keeps the library skills of its set (the
-  versions that it started with) for the whole logical session: a new client
-  (a model change, a change of the MCP gateway catalog, a runtime that ended
-  between turns, a stop, an idle close) keeps them, and takes the other
-  read-only skills from the current scan. The set goes when the logical
-  session ends: an archive or a delete, or the end of a cron run, a hook run
-  or a workflow run that has its own session. A cron or hook run whose client
-  stays for a background task ends its session when Nerve closes that client
-  later. A persistent cron job keeps its session, and its set, from one run
-  to the next.
+- Each client build takes a new set. A library change does not interrupt the
+  current turn; the next turn rebuilds the client with the updated prompt and
+  tools as soon as the conversation can safely resume. Discarding the client
+  releases the set, even if the conversation continues later.
 
 #### Usage records
 
@@ -299,7 +291,7 @@ an error and leaves those skills out. The workspace skills still load.
 In external mode with `mcp_gateway_url` set, the `library` source
 (`nerve/skills/library.py`) gives the skills of the organization's library.
 `GatewayLibrary` reads `GET <mcp_gateway_url>/library` at startup, before each
-new session's skill set is taken, and in the 30-second loop of the MCP
+client build, and in the 30-second loop of the MCP
 catalog. It keeps the last good document in `<NERVE_HOME>/library/catalog.json`,
 and the content of each version, checked against its SHA-256, in a read-only
 folder `<NERVE_HOME>/library/cache/<digest>/`.
@@ -309,9 +301,8 @@ folder `<NERVE_HOME>/library/cache/<digest>/`.
   source does not read frontmatter (`SkillSource.reads_frontmatter`): Nerve
   does not parse the frontmatter of a library `SKILL.md`, uses none of its
   keys, and takes the text after the frontmatter block as the content.
-- A change of the items runs `discover()`. A new session's skill set names the
-  folder of the current digest; a running session keeps the folder of its
-  set.
+- A change of the items or newly available files runs `discover()`. The
+  next safe turn uses the applied release, even when it reuses the same files.
 - Each read marks (sets the modification time of) the cache folders that the
   document, the session skill sets and the last scan of its process name,
   and removes each cache entry that no process marked for 24 hours. Thus a

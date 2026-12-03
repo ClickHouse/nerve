@@ -2607,8 +2607,8 @@ serves them as read-only skills of the source `library`, with qualified ids
 such as `@nerve/slide-deck`. Local mode does not change, and no setting turns
 this on or off: a gateway that offers no library answers 404.
 
-Nerve reads `GET <mcp_gateway_url>/library` when it starts, before each new
-session (before the session's skill set is taken), and every 30 seconds,
+Nerve reads `GET <mcp_gateway_url>/library` when it starts, before each
+client build, and every 30 seconds,
 after the catalog. The request rules are those of the catalog: no credential,
 no proxy, at most 5 seconds, one read at a time. A new session that waits
 while another read runs uses the result of that read. A read also fetches
@@ -2702,7 +2702,7 @@ The gateway answers 200 with `Content-Type: application/json`:
 - Nerve keeps the last good document in `<NERVE_HOME>/library/catalog.json`
   (written in one step, readable by the owner only) and reads it when it
   starts. A restart while the gateway does not answer thus keeps the skills.
-  After a 404, Nerve removes the file; the items leave new sessions at once.
+  After a 404, Nerve removes the file; the next safe turn drops those items.
   When the write or the removal fails, Nerve logs it and tries again at each
   later read until it succeeds.
 
@@ -2760,14 +2760,12 @@ gives the content of one version: an uncompressed POSIX tar archive.
   which applies again when the item is `default` again.
 - A [locked instance](#when-locked) reads the library skills: each version
   passed the review of the organization.
-- When a read changes the items (a new `revision`, or an archive that came
-  in), Nerve scans the skills again. A new session gets the new versions. A
-  running session keeps the versions that its skill index was built with
-  ([the skill set of a session](architecture.md#the-skill-set-of-a-session)),
-  also when the version is yanked, when Nerve builds its client again, and
-  when its runtime ended between turns, until the logical session ends (an
-  archive, a delete, the end of a cron, hook or workflow run of its own
-  session). Its other skills come from the current scan at each build.
+- When the library changes, the current turn keeps the releases its prompt and
+  tools started with. On the next turn, the same conversation picks up the
+  change, including a yank or a release with the same archive and new text.
+  The usual [client rebuild safeguards](#catalog-changes-in-running-sessions)
+  defer the switch while a background task runs, output is buffered, or the
+  saved conversation cannot be resumed. A discarded client keeps no releases.
 - After each read, also when the skill scan fails, Nerve marks the cache
   folder of each digest that the document, a session's skill set or the last
   skill scan of its process names

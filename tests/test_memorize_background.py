@@ -348,7 +348,7 @@ class TestCronRunDiscard:
 
         assert result.text == "done"
         engine._discard_client.assert_awaited_once_with(
-            "cron:job:1", background_memorize=True, end_session=True,
+            "cron:job:1", background_memorize=True,
         )
 
     @pytest.mark.asyncio
@@ -362,7 +362,7 @@ class TestCronRunDiscard:
 
         assert result.text == "done"
         engine._discard_client.assert_awaited_once_with(
-            "cron:job", background_memorize=True, end_session=False,
+            "cron:job", background_memorize=True,
         )
 
     @pytest.mark.asyncio
@@ -378,7 +378,7 @@ class TestCronRunDiscard:
             await engine.run_cron("job", "prompt")
 
         engine._discard_client.assert_awaited_once_with(
-            "cron:job:1", background_memorize=True, end_session=True,
+            "cron:job:1", background_memorize=True,
         )
 
 
@@ -473,7 +473,7 @@ class TestOneShotRunKeepsClientForLiveBackgroundTasks:
         assert result.text == "done"
         # Discarded despite the live bg task (stable session reuse hazard).
         engine._discard_client.assert_awaited_once_with(
-            "cron:job", background_memorize=True, end_session=False,
+            "cron:job", background_memorize=True,
         )
 
     @pytest.mark.asyncio
@@ -505,5 +505,5 @@ class TestOneShotRunKeepsClientForLiveBackgroundTasks:
 
         assert result == "done"
         engine._discard_client.assert_awaited_once_with(
-            "hook:deploy:2", background_memorize=True, end_session=True,
+            "hook:deploy:2", background_memorize=True,
         )
