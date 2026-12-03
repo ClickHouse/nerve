@@ -3,7 +3,23 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Callable
+from dataclasses import dataclass
 from datetime import datetime, timezone
+
+
+@dataclass(frozen=True)
+class LibraryUsageBatch:
+    """The ``skill_get`` calls of library versions that one report counts:
+    the ``skill_usage`` rows after the cursor, up to ``end``.
+
+    ``usage`` holds ``{"id", "digest", "calls"}`` for each version, sorted by
+    id and digest. ``id`` names the batch; it is empty when ``usage`` is.
+    """
+
+    id: str
+    end: int
+    usage: list[dict]
 
 
 class SkillStore:
@@ -137,6 +153,94 @@ class SkillStore:
                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
             (skill_id, session_id, invoked_by, duration_ms, success, error,
              source, version, digest, action),
+        )
+
+    async def library_usage_batch(
+        self,
+        new_id: str,
+        *,
+        source: str,
+        max_versions: int,
+        max_rows: int,
+        keep: Callable[[str, str], bool],
+    ) -> LibraryUsageBatch | None:
+        """The usage batch of the library report (migration v076).
+
+        It returns the batch that is in the table, without a change. When
+        there is none, it makes one from the ``skill_get`` rows of
+        ``source`` after the cursor, stores it with the id ``new_id``, and
+        returns it. ``None`` when there is no such row.
+
+        A new batch counts at most ``max_rows`` rows, so a count is at most
+        ``max_rows``, and at most ``max_versions`` (id, digest) pairs: it
+        ends before the first row of the next pair. The rows after the
+        batch wait for the next batch. A pair that ``keep`` refuses is not
+        in ``usage``; its rows count as sent.
+        """
+        filters = "action = 'get' AND source = ? AND digest IS NOT NULL"
+        async with self._atomic():
+            async with self.db.execute(
+                "SELECT usage_cursor, batch_id, batch_end, batch_usage "
+                "FROM library_report_state WHERE id = 1",
+            ) as cursor:
+                state = await cursor.fetchone()
+            if state is not None and state["batch_end"] is not None:
+                return LibraryUsageBatch(
+                    state["batch_id"], state["batch_end"], json.loads(state["batch_usage"]),
+                )
+            start = state["usage_cursor"] if state is not None else 0
+            rows = (
+                f"SELECT id, skill_id, digest FROM skill_usage "
+                f"WHERE id > ? AND {filters} ORDER BY id LIMIT ?"
+            )
+            async with self.db.execute(
+                f"SELECT MAX(id) FROM ({rows})", (start, source, max_rows),
+            ) as cursor:
+                end = (await cursor.fetchone())[0]
+            if end is None:
+                return None
+            # The first row of the pair after the last pair of the batch.
+            async with self.db.execute(
+                f"SELECT MIN(id) AS first FROM ({rows}) GROUP BY skill_id, digest "
+                f"ORDER BY first LIMIT 1 OFFSET ?",
+                (start, source, max_rows, max_versions),
+            ) as cursor:
+                after = await cursor.fetchone()
+            if after is not None:
+                end = after["first"] - 1
+            async with self.db.execute(
+                f"SELECT skill_id, digest, COUNT(*) AS calls FROM skill_usage "
+                f"WHERE id > ? AND id <= ? AND {filters} "
+                f"GROUP BY skill_id, digest ORDER BY skill_id, digest",
+                (start, end, source),
+            ) as cursor:
+                usage = [
+                    {"id": row["skill_id"], "digest": row["digest"], "calls": row["calls"]}
+                    async for row in cursor
+                    if keep(row["skill_id"], row["digest"])
+                ]
+            batch = LibraryUsageBatch(new_id if usage else "", end, usage)
+            await self.db.execute(
+                """INSERT INTO library_report_state
+                     (id, usage_cursor, batch_id, batch_end, batch_usage, updated_at)
+                   VALUES (1, ?, ?, ?, ?, ?)
+                   ON CONFLICT(id) DO UPDATE SET
+                     batch_id=excluded.batch_id, batch_end=excluded.batch_end,
+                     batch_usage=excluded.batch_usage, updated_at=excluded.updated_at""",
+                (start, batch.id, batch.end, json.dumps(batch.usage),
+                 datetime.now(timezone.utc).isoformat()),
+            )
+        return batch
+
+    async def library_usage_sent(self, end: int) -> None:
+        """A report with the batch that ends at ``end`` got a 2xx answer:
+        move the cursor to ``end`` and remove the batch."""
+        await self._write(
+            """UPDATE library_report_state
+               SET usage_cursor = batch_end, batch_id = NULL, batch_end = NULL,
+                   batch_usage = NULL, updated_at = ?
+               WHERE id = 1 AND batch_end = ?""",
+            (datetime.now(timezone.utc).isoformat(), end),
         )
 
     async def get_skill_usage(self, skill_id: str, limit: int = 50) -> list[dict]:

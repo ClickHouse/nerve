@@ -27,6 +27,7 @@ from dataclasses import dataclass, field, replace as dc_replace
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
+from nerve import __version__ as nerve_version
 from nerve.agent.agents import AgentRegistry
 from nerve.agent.agents.errors import (
     AgentNotFound,
@@ -119,6 +120,7 @@ from nerve.paths import library_dir
 from nerve.platform.activity import LEASE_MEMORIZE, keep_awake
 from nerve.session_origin import cron_origin, session_origin
 from nerve.skills.library import SOURCE_LIBRARY, GatewayLibrary, LibrarySource
+from nerve.skills.library_report import LibraryReporter
 from nerve.skills.manager import SessionSkillSet, SkillManager
 from nerve.utils.llm import response_text
 
@@ -577,6 +579,9 @@ class AgentEngine:
                 config.mcp_gateway_url, library_dir(),
                 on_change=self._library_changed, held=self._held_library_digests,
             )
+        # The report of the applied library skills; only the gateway process
+        # sends it (initialize).
+        self._library_reporter: LibraryReporter | None = None
         # The revision of the catalog in _mcp_servers_cache (external mode).
         self._mcp_catalog_revision: str | None = None
         # The periodic catalog read, started by initialize().
@@ -817,11 +822,29 @@ class AgentEngine:
         catalog."""
         if self._library is not None:
             await self._library.refresh()
+            self._library_report_due()
 
     async def _library_changed(self) -> None:
         if self._skill_manager is not None:
             await self._skill_manager.discover()
             self._library_generation += 1
+
+    def _library_report_due(self, *_: object) -> None:
+        """Wake the library report after a read or a person's on or off
+        choice. It sends a report when the applied set changed."""
+        if self._library_reporter is not None:
+            self._library_reporter.poke()
+
+    def _library_in_use(self) -> set[tuple[str, str]]:
+        """The (id, digest) of each library skill that the skill set of a
+        session holds: a session with a client, or a session whose client
+        was discarded and that goes on (its next build uses that version)."""
+        return {
+            (skill.id, skill.digest)
+            for skill_set in self._session_skill_sets.values()
+            for skill in skill_set.skills.values()
+            if skill.source == SOURCE_LIBRARY and skill.digest
+        }
 
     def _held_library_digests(self) -> set[str]:
         """The library digests that the session skill sets and the last
@@ -1006,7 +1029,7 @@ class AgentEngine:
             library_sources.append(LibrarySource(self._library))
         self._skill_manager = SkillManager(
             self.config.workspace, self.db, config_dir=self.config.config_dir,
-            sources=library_sources,
+            sources=library_sources, on_toggle=self._library_report_due,
         )
         try:
             skills = await self._skill_manager.discover()
@@ -1014,6 +1037,14 @@ class AgentEngine:
         except Exception as e:
             logger.error("Skills discovery failed: %s", e)
         await self._refresh_library()
+        if self._library is not None and reconcile_agents:
+            # A one-shot command does not report: its sessions are not the
+            # agent's sessions.
+            self._library_reporter = LibraryReporter(
+                self._library, self.db,
+                in_use=self._library_in_use, nerve_version=nerve_version,
+            )
+            self._library_reporter.start()
 
         # Make skill manager available to prompts and tools
         set_skill_manager(self._skill_manager)
@@ -1154,6 +1185,9 @@ class AgentEngine:
             self._mcp_catalog_task = None
         if self._mcp_gateway is not None:
             await self._mcp_gateway.close()
+        if self._library_reporter is not None:
+            await self._library_reporter.stop()
+            self._library_reporter = None
         if self._library is not None:
             await self._library.close()
 

@@ -1,0 +1,50 @@
+{
+  "schemaVersion": 1,
+  "revision": "sha256:aa6e423c2992cd7cd54ed0a4af360d6ba01d55f4a666924886ba4ef25478f078",
+  "status": "accepted",
+  "reason": "",
+  "nerveVersion": "0.42.0",
+  "items": [
+    {
+      "id": "@nerve/release-notes",
+      "installedBy": "required",
+      "state": "on",
+      "version": "2.1.0",
+      "digest": "sha256:45b4723b3cb0d4bc3f29cc86e8504e4fca41891cc4a642610067e8f9c6a3397d"
+    },
+    {
+      "id": "@nerve/slide-deck",
+      "installedBy": "default",
+      "state": "on",
+      "version": "1.0.0",
+      "digest": "sha256:97d54c3d2ea96e68ab2cc526e8ad860bad6b1eb2d148cff210e60a8202da3942"
+    }
+  ],
+  "inUse": [
+    {
+      "id": "@nerve/release-notes",
+      "digest": "sha256:45b4723b3cb0d4bc3f29cc86e8504e4fca41891cc4a642610067e8f9c6a3397d"
+    },
+    {
+      "id": "@nerve/slide-deck",
+      "digest": "sha256:97d54c3d2ea96e68ab2cc526e8ad860bad6b1eb2d148cff210e60a8202da3942"
+    },
+    {
+      "id": "@nerve/slide-deck",
+      "digest": "sha256:39278437117f84180ad381c3d7edf997e977c8fbff2049916e58a120a8e9db5a"
+    }
+  ],
+  "usageId": "6f1c2d9e-4b7a-4c1e-9d2f-0a1b2c3d4e5f",
+  "usage": [
+    {
+      "id": "@nerve/slide-deck",
+      "digest": "sha256:97d54c3d2ea96e68ab2cc526e8ad860bad6b1eb2d148cff210e60a8202da3942",
+      "calls": 3
+    },
+    {
+      "id": "@nerve/slide-deck",
+      "digest": "sha256:39278437117f84180ad381c3d7edf997e977c8fbff2049916e58a120a8e9db5a",
+      "calls": 1
+    }
+  ]
+}

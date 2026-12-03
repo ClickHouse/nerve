@@ -2770,6 +2770,128 @@ gives the content of one version: an uncompressed POSIX tar archive.
   holds a version and reads no library for more than 24 hours after the
   version left the document can lose that version.
 
+#### The report
+
+Nerve tells the gateway what it applied:
+`POST <mcp_gateway_url>/library/applied` with
+`Content-Type: application/json`. The request rules are those of the read: no
+credential, no proxy, at most 5 seconds. Only the gateway process sends
+reports. A command such as `nerve sync` or `nerve cron` sends none.
+
+```json
+{
+  "schemaVersion": 1,
+  "revision": "sha256:aa6e423c2992cd7cd54ed0a4af360d6ba01d55f4a666924886ba4ef25478f078",
+  "status": "accepted",
+  "reason": "",
+  "nerveVersion": "0.42.0",
+  "items": [
+    {
+      "id": "@nerve/release-notes",
+      "installedBy": "required",
+      "state": "on",
+      "version": "2.1.0",
+      "digest": "sha256:45b4723b3cb0d4bc3f29cc86e8504e4fca41891cc4a642610067e8f9c6a3397d"
+    },
+    {
+      "id": "@nerve/slide-deck",
+      "installedBy": "default",
+      "state": "on",
+      "version": "1.0.0",
+      "digest": "sha256:97d54c3d2ea96e68ab2cc526e8ad860bad6b1eb2d148cff210e60a8202da3942"
+    }
+  ],
+  "inUse": [
+    {
+      "id": "@nerve/release-notes",
+      "digest": "sha256:45b4723b3cb0d4bc3f29cc86e8504e4fca41891cc4a642610067e8f9c6a3397d"
+    },
+    {
+      "id": "@nerve/slide-deck",
+      "digest": "sha256:97d54c3d2ea96e68ab2cc526e8ad860bad6b1eb2d148cff210e60a8202da3942"
+    },
+    {
+      "id": "@nerve/slide-deck",
+      "digest": "sha256:39278437117f84180ad381c3d7edf997e977c8fbff2049916e58a120a8e9db5a"
+    }
+  ],
+  "usageId": "6f1c2d9e-4b7a-4c1e-9d2f-0a1b2c3d4e5f",
+  "usage": [
+    {
+      "id": "@nerve/slide-deck",
+      "digest": "sha256:97d54c3d2ea96e68ab2cc526e8ad860bad6b1eb2d148cff210e60a8202da3942",
+      "calls": 3
+    },
+    {
+      "id": "@nerve/slide-deck",
+      "digest": "sha256:39278437117f84180ad381c3d7edf997e977c8fbff2049916e58a120a8e9db5a",
+      "calls": 1
+    }
+  ]
+}
+```
+
+| Member | Value |
+|---|---|
+| `schemaVersion` | `1`. |
+| `revision` | The revision of the last document that Nerve read, accepted or refused. Empty when Nerve read none, or when the revision is not a digest: the receiver accepts only an empty revision or a `sha256:` digest, and the MCP gateway gives digests. |
+| `status` | `accepted`, or `refused` when Nerve refused the last document that it read. |
+| `reason` | Why Nerve refused the document, at most 512 bytes (cut at a character). Empty when `status` is `accepted`. |
+| `nerveVersion` | The version of Nerve, 1 to 64 bytes. |
+| `items` | Each item of the last good document that Nerve serves, at most 200, with `id`, `installedBy`, `version` and `digest` of the document. An item that Nerve leaves out (another kind, availability or `installedBy`, or a yanked current `digest`) is not in the report. `state`: `on`; `off` when a person turned the skill off; `failed` when the content is not in the cache. |
+| `inUse` | Each (`id`, `digest`) that the skill set of a session holds, at most 400 (the first 400 in order of `id` and `digest`). A session whose client Nerve discarded keeps its versions until the session ends. A yanked version stays in it until no session holds it. |
+| `usageId` | The id of the usage batch (a UUID). Empty exactly when `usage` is empty. |
+| `usage` | The `skill_get` calls of each version in the batch, at most 400 entries, `calls` 1 to 1000000. |
+
+- The report names only items of the scope `nerve` (`@nerve/<slug>`).
+  Nerve leaves an item, a version in use or a usage entry with another id
+  out of the report. Each report is at most 256 KiB (262144 bytes).
+- Nerve sends a report when the applied set changes: the items of the
+  report, their states, or the `status` and `reason`. A read of the library
+  and an on or off choice on the Skills page start this check. Nerve also
+  sends a report every 15 minutes. It sends at most one report in 10
+  seconds, and none while it has read no library (no document yet, or HTTP
+  404 on `/library`). The first report after a library comes back goes at
+  once.
+- The request has `Content-Type: application/json`. The gateway refuses
+  another media type (400), so that a web page inside the machine cannot
+  send a report without a CORS preflight.
+- 202, with no body: the report is sent.
+- 429 `report_rate_limited` or 503 `library_unavailable`, with `Retry-After`
+  of 1 to 10 seconds (the rest of the agent's 10-second window), or 429
+  `agent_request_limit` with `Retry-After: 1`: Nerve sends the report again
+  `Retry-After` seconds after the answer, and not before 10 seconds after
+  the last report. A `Retry-After` that is missing or not a number of
+  seconds counts as 10 seconds; more than 15 minutes counts as 15 minutes.
+  Nerve keeps the 10-second window in memory: a restart within 10 seconds of
+  a report can get one 429, and then Nerve waits for `Retry-After`.
+- 400 `invalid_report`: the gateway refused the body (not valid, over
+  256 KiB, sent too slowly, or another media type). It counts as the agent's
+  report for the 10-second window. Nerve logs one warning for each new
+  problem, and sends again at the next change or after 15 minutes.
+- 404: the gateway offers no library. Nerve logs at debug level only, and
+  sends no report until it reads a document with another revision, or until
+  the gateway offers no library document and then offers one again. Then
+  the report goes at once.
+- Any other answer, no answer, or an answer after 5 seconds: Nerve logs one
+  warning for each new problem. It sends again at the next change or after
+  15 minutes.
+- Nerve does not read the body of the answer.
+
+The usage counts the `skill_get` calls of library skills: the usage records
+with `source` `library` and `action` `get`, for each `id` and `digest`.
+
+- When Nerve sends a report and has no batch, it puts the calls after its
+  usage cursor in a new batch with a new `usageId`, and stores the batch in
+  its database (`library_report_state`, migration v076). A batch holds at most
+  400 versions and 1000000 calls; the calls after it wait for the next batch.
+- Nerve sends the same batch, with the same `usageId` and the same counts, in
+  each report until one gets a 2xx answer, also after a restart. Then it moves
+  the cursor to the end of the batch. The calls that came after the batch go
+  in the next batch.
+- The receiver adds the counts of one `usageId` once, so a report that it
+  receives again adds nothing.
+
 ## MCP Apps
 
 Shows the interactive view of an MCP tool inside the chat message (the MCP

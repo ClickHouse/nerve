@@ -37,7 +37,7 @@ import os
 import re
 import shutil
 import subprocess
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from types import MappingProxyType
@@ -301,10 +301,12 @@ class SkillManager:
         config_dir: Path | None = None,
         *,
         sources: Sequence[SkillSource] = (),
+        on_toggle: Callable[[str], None] | None = None,
     ):
         """``sources`` are more read-only sources, after the platform's.
         Each must refuse bare ids that the platform or the workspace can
-        hold, or come after them in precedence."""
+        hold, or come after them in precedence. ``on_toggle`` gets the id of
+        each skill that a person turned on or off."""
         self.skills_dir = workspace / "skills"
         self.workspace_source = WorkspaceSource(self.skills_dir)
         # Platform skills: ``<config_dir>/skills``, next to ``platform.md``.
@@ -323,6 +325,7 @@ class SkillManager:
                 raise ValueError(f"skill source {source.name!r} must be read only")
             read_only.append(source)
         self._read_only_sources = read_only
+        self._on_toggle = on_toggle
         self.db = db
         self._cache: dict[str, SkillMeta] = {}
         # The entry of each skill of the last scan: its source and folder.
@@ -813,6 +816,8 @@ class SkillManager:
         await self.db.update_skill_enabled(skill_id, enabled)
         if skill_id in self._cache:
             self._cache[skill_id].enabled = enabled
+        if self._on_toggle is not None:
+            self._on_toggle(skill_id)
         return True
 
     async def is_enabled(self, skill_id: str) -> bool:

@@ -308,6 +308,13 @@ folder `<NERVE_HOME>/library/cache/<digest>/`.
   and removes each cache entry that no process marked for 24 hours. Thus a
   one-shot command beside the gateway keeps the folders of its sessions.
 - A locked instance reads the library skills.
+- `LibraryReporter` (`nerve/skills/library_report.py`) runs in the gateway
+  process only. It sends `POST <mcp_gateway_url>/library/applied` when the
+  applied set changes (the engine wakes it after each read and each on or off
+  choice, through `SkillManager(on_toggle=...)`), and every 15 minutes. The
+  versions in use come from the session skill sets. The usage batch and its
+  cursor are in the table `library_report_state` (migration v076); the cursor
+  moves only after a 2xx answer.
 
 The protocol, the limits and the behaviour are in
 [config.md](config.md#skills-from-the-mcp-gateway).
