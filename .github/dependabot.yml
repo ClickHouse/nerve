@@ -71,18 +71,61 @@ updates:
         versions: [">=7.0.0"]
     # A dependency goes into the first group that it matches. A group with no
     # update-types also takes major updates.
+    #
+    # Each group before npm-minor-patch holds packages that a version
+    # constraint ties together: a package pins another to an exact version,
+    # or its peer range stops at the current major of another. In separate
+    # PRs, `npm ci --strict-peer-deps` fails, or the lock gets two copies of
+    # one package. One PR updates each group.
     groups:
-      # @eslint/js needs the eslint of the same major (peer dependency), so
-      # the two update in one PR.
+      # Lint and TypeScript. @eslint/js, typescript-eslint and the eslint
+      # plugins name the eslint majors that they accept. typescript-eslint
+      # also names the TypeScript versions that it accepts (below 6.1 in
+      # 8.74).
       eslint:
         patterns:
           - "eslint"
           - "@eslint/js"
-      # @vitest/coverage-v8 needs the same vitest version (peer dependency).
-      vitest:
+          - "eslint-plugin-*"
+          - "typescript-eslint"
+          - "typescript"
+      # Build and test. @vitejs/plugin-react, @tailwindcss/vite and vitest
+      # name the vite majors that they accept. @tailwindcss/vite needs the
+      # same tailwindcss version, and @vitest/coverage-v8 the same vitest
+      # version. @testing-library/jest-dom names the vitest majors that it
+      # accepts.
+      vite:
         patterns:
+          - "vite"
+          - "@vitejs/*"
+          - "tailwindcss"
+          - "@tailwindcss/*"
           - "vitest"
           - "@vitest/*"
+          - "@testing-library/*"
+      # react-dom needs a react of its own minor version or later, and
+      # @types/react-dom the same of @types/react.
+      react:
+        patterns:
+          - "react"
+          - "react-dom"
+          - "@types/react"
+          - "@types/react-dom"
+      # @modelcontextprotocol/client pins core to its own version, and
+      # ext-apps names the client and core majors that it accepts.
+      mcp:
+        patterns:
+          - "@modelcontextprotocol/*"
+      # vega-lite names the vega versions that it accepts.
+      vega:
+        patterns:
+          - "vega"
+          - "vega-lite"
+          - "vega-embed"
+      # @dnd-kit/sortable names the @dnd-kit/core major that it accepts.
+      dnd-kit:
+        patterns:
+          - "@dnd-kit/*"
       # One PR for all other minor and patch updates. Each other major update
       # gets its own PR. @clickhouse/click-ui also gets its own PR: its 0.x
       # minors can change the UI, and only the UI snapshots check styles

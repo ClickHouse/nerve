@@ -27,6 +27,7 @@ from dataclasses import dataclass, field, replace as dc_replace
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
+from nerve import __version__ as nerve_version
 from nerve.agent.agents import AgentRegistry
 from nerve.agent.agents.errors import (
     AgentNotFound,
@@ -115,9 +116,12 @@ from nerve.memory.backend import (
     recall_for_startup,
 )
 from nerve.observability.langfuse import attributes as lf_attrs
+from nerve.paths import library_dir
 from nerve.platform.activity import LEASE_MEMORIZE, keep_awake
 from nerve.session_origin import cron_origin, session_origin
-from nerve.skills.manager import SkillManager
+from nerve.skills.library import SOURCE_LIBRARY, GatewayLibrary, LibrarySource
+from nerve.skills.library_report import LibraryReporter
+from nerve.skills.manager import SessionSkillSet, SkillManager
 from nerve.utils.llm import response_text
 
 logger = logging.getLogger(__name__)
@@ -536,7 +540,7 @@ class AgentEngine:
         # switch, force stop, archive, idle reap, ...) goes through
         # SessionManager.remove_client, which reports it here. The archive
         # guard asks whether agents still run.
-        self.sessions.on_client_removed = self.agents.on_client_gone
+        self.sessions.on_client_removed = self._on_client_removed
         self.sessions.has_live_agents = self.agents.has_live
         # An archive expires the session's pending questions, and is refused
         # while anything holds the session's run lock.
@@ -600,12 +604,29 @@ class AgentEngine:
         self._mcp_gateway: McpGatewayCatalog | None = None
         if self._managed_mcp and config.mcp_gateway_url:
             self._mcp_gateway = McpGatewayCatalog(config.mcp_gateway_url)
+        # External mode: skills from the gateway's library (read-only source
+        # ``library``). Read with the catalog, before each client's
+        # skill set is taken.
+        self._library: GatewayLibrary | None = None
+        if self._managed_mcp and config.mcp_gateway_url:
+            self._library = GatewayLibrary(
+                config.mcp_gateway_url, library_dir(),
+                on_change=self._library_changed, held=self._held_library_digests,
+            )
+        # The report of the applied library skills; only the gateway process
+        # sends it (initialize).
+        self._library_reporter: LibraryReporter | None = None
         # The revision of the catalog in _mcp_servers_cache (external mode).
         self._mcp_catalog_revision: str | None = None
         # The periodic catalog read, started by initialize().
         self._mcp_catalog_task: asyncio.Task | None = None
-        # The catalog revision that each session's client was built with.
-        self._client_mcp_revisions: dict[str, str | None] = {}
+        # A library scan can make a previously missing archive available even
+        # when the document revision is unchanged.
+        self._library_generation = 0
+        self._client_catalogs: dict[str, tuple[str | None, int]] = {}
+        # The read-only skills of each session with a client, taken when its
+        # system prompt is built (see session_skill_set).
+        self._session_skill_sets: dict[str, SessionSkillSet] = {}
         # The fork source of each session whose last client build found one
         # on the row (a fork before its first completed turn).
         self._fork_sources: dict[str, str] = {}
@@ -750,11 +771,25 @@ class AgentEngine:
             xmemory_bridge=self._xmemory_bridge,
             config=self.config,
             skill_manager=self._skill_manager,
+            skill_set=self.session_skill_set(session_id),
             engine=self,
             notification_service=self.notification_service,
             actor=self.db.system_actor,
             cause=self.session_cause(session_id),
         )
+
+    def _on_client_removed(self, session_id: str, reason: str) -> None:
+        self._session_skill_sets.pop(session_id, None)
+        self._client_catalogs.pop(session_id, None)
+        self.agents.on_client_gone(session_id, reason)
+
+    def session_skill_set(self, session_id: str) -> SessionSkillSet | None:
+        """The read-only skills of a session: the ones that the skill index
+        of its system prompt was built from. ``None`` when no prompt was
+        built for the session in this process. Kept in memory only: after a
+        restart, a resumed session gets a new set when its prompt is built
+        again."""
+        return self._session_skill_sets.get(session_id)
 
     def _gateway_port(self) -> int | None:
         """Port for the loopback MCP listener (Codex tool access)."""
@@ -787,7 +822,7 @@ class AgentEngine:
         """External mode: read the catalog and give its servers to new clients.
 
         Running sessions get a new client at their next turn
-        (:meth:`_mcp_catalog_rebuild_due`). A failed read keeps the servers of
+        (:meth:`_catalog_rebuild_due`). A failed read keeps the servers of
         the last catalog read. A catalog server with the name of Nerve's own
         server is not used.
         """
@@ -814,13 +849,57 @@ class AgentEngine:
         )
         await self._sync_mcp_servers_to_db()
 
+    async def _refresh_library(self) -> None:
+        """External mode: read the gateway's library and fetch the content
+        that the cache does not have. A change of the items runs a skill
+        scan (:meth:`_library_changed`). A failed read keeps the last good
+        catalog."""
+        if self._library is not None:
+            await self._library.refresh()
+            self._library_report_due()
+
+    async def _library_changed(self) -> None:
+        if self._skill_manager is not None:
+            await self._skill_manager.discover()
+            self._library_generation += 1
+
+    def _library_report_due(self, *_: object) -> None:
+        """Wake the library report after a read or a person's on or off
+        choice. It sends a report when the applied set changed."""
+        if self._library_reporter is not None:
+            self._library_reporter.poke()
+
+    def _library_in_use(self) -> set[tuple[str, str, str]]:
+        """The releases loaded by clients that are still connected."""
+        return {
+            (skill.id, skill.digest, skill.version)
+            for sid, skill_set in self._session_skill_sets.items()
+            if self.sessions.get_client(sid) is not None
+            for skill in skill_set.skills.values()
+            if skill.source == SOURCE_LIBRARY and skill.digest
+        }
+
+    def _held_library_digests(self) -> set[str]:
+        """The library digests that the session skill sets and the last
+        skill scan use. Their cache folders stay."""
+        sets = list(self._session_skill_sets.values())
+        if self._skill_manager is not None:
+            sets.append(self._skill_manager.session_skill_set())
+        return {
+            skill.digest
+            for skill_set in sets
+            for skill in skill_set.skills.values()
+            if skill.source == SOURCE_LIBRARY and skill.digest
+        }
+
     # The interval of the periodic catalog read in external mode (seconds).
     _MCP_CATALOG_REFRESH_SECONDS = 30.0
 
     async def _refresh_mcp_catalog_periodically(self) -> None:
-        """Read the catalog at a fixed interval, until shutdown cancels it.
+        """Read the catalog and the library at a fixed interval, until
+        shutdown cancels it.
 
-        This also reads the catalog again after a failed read at startup.
+        This also reads them again after a failed read at startup.
         """
         while True:
             await asyncio.sleep(self._MCP_CATALOG_REFRESH_SECONDS)
@@ -828,20 +907,20 @@ class AgentEngine:
                 await self._refresh_mcp_catalog()
             except Exception:  # noqa: BLE001 - the next read tries again
                 logger.exception("Periodic MCP gateway catalog read failed")
+            await self._refresh_library()
 
-    def _mcp_catalog_rebuild_due(
+    def _catalog_rebuild_due(
         self, session_id: str, client: AgentClient, backend: AgentBackend,
         native_id: str | None, cwd: str,
     ) -> bool:
-        """External mode: build the client again when the catalog revision
-        differs from the one of its build, except while the session runs a
+        """External mode: build the client again when the MCP catalog or library
+        changed after its build, except while the session runs a
         background task, the client has buffered output, or the backend does
         not find the stored conversation. See docs/config.md, "Catalog
         changes in running sessions".
         """
-        # Without a gateway (local mode) both revisions are None.
-        built = self._client_mcp_revisions.get(session_id)
-        if built == self._mcp_catalog_revision:
+        built = self._client_catalogs.get(session_id, (None, 0))
+        if built == (self._mcp_catalog_revision, self._library_generation):
             return False
         if self._has_live_background_tasks(session_id):
             wait = "a background task runs"
@@ -850,16 +929,9 @@ class AgentEngine:
         elif native_id and not backend.validate_resume_target(native_id, cwd):
             wait = "the conversation to resume is missing on this host"
         else:
-            logger.info(
-                "Session %s: MCP gateway catalog %s replaces %s; recreating "
-                "the client, which resumes the conversation",
-                session_id, self._mcp_catalog_revision, built,
-            )
+            logger.info("Session %s: gateway catalog or skills changed; rebuilding the client", session_id)
             return True
-        logger.info(
-            "Session %s keeps MCP gateway catalog %s for this turn: %s",
-            session_id, built, wait,
-        )
+        logger.info("Session %s defers the gateway or skill update: %s", session_id, wait)
         return False
 
     def _mint_mcp_session_token(self, session_id: str) -> str:
@@ -955,13 +1027,19 @@ class AgentEngine:
             logger.warning("Failed to get skill summaries: %s", e)
             return None
 
-    async def initialize(self, *, reconcile_agents: bool = True) -> None:
+    async def initialize(
+        self, *, reconcile_agents: bool = True, report_library: bool = True,
+    ) -> None:
         """Initialize the agent engine — set up tools and main session.
 
         ``reconcile_agents=False`` leaves agent records a previous process
         left live alone: a one-shot CLI engine (``nerve sync``, ``nerve
         cron``) started while the gateway runs must not mark the gateway's
         live agents interrupted.
+
+        ``report_library=False`` sends no library report: a one-shot CLI
+        engine passes it, also while the gateway does not run, because its
+        sessions are not the agent's sessions.
         """
         self._memory_bridge = create_memory_bridge(self.config, audit_db=self.db)
         await self._memory_bridge.initialize()
@@ -982,14 +1060,28 @@ class AgentEngine:
         await self._xmemory_bridge.initialize()
 
         # Initialize skill manager and discover skills from filesystem
+        library_sources: list[LibrarySource] = []
+        if self._library is not None:
+            # The last good catalog, so that the library skills are there
+            # while the gateway does not answer.
+            await asyncio.to_thread(self._library.load)
+            library_sources.append(LibrarySource(self._library))
         self._skill_manager = SkillManager(
             self.config.workspace, self.db, config_dir=self.config.config_dir,
+            sources=library_sources, on_toggle=self._library_report_due,
         )
         try:
             skills = await self._skill_manager.discover()
             logger.info("Skills system initialized: %d skills discovered", len(skills))
         except Exception as e:
             logger.error("Skills discovery failed: %s", e)
+        await self._refresh_library()
+        if self._library is not None and report_library:
+            self._library_reporter = LibraryReporter(
+                self._library, self.db,
+                in_use=self._library_in_use, nerve_version=nerve_version,
+            )
+            self._library_reporter.start()
 
         # Make skill manager available to prompts and tools
         set_skill_manager(self._skill_manager)
@@ -1130,6 +1222,11 @@ class AgentEngine:
             self._mcp_catalog_task = None
         if self._mcp_gateway is not None:
             await self._mcp_gateway.close()
+        if self._library_reporter is not None:
+            await self._library_reporter.stop()
+            self._library_reporter = None
+        if self._library is not None:
+            await self._library.close()
 
         # The disconnects below bypass remove_client: settle every live agent
         # first, so it reads "interrupted by a gateway restart" (the CLI dies
@@ -1208,7 +1305,14 @@ class AgentEngine:
         """Get the channel router (lazy-initialized)."""
         if self._router is None:
             from nerve.channels.router import ChannelRouter
+            from nerve.channels.web import WebChannel
+
             self._router = ChannelRouter(self)
+            # The web chat, the channel of every web turn: a tool that such a
+            # turn calls finds it, and send_file succeeds there, because the
+            # chat draws the stored tool call as the file's card. It sends
+            # nothing unasked (authorize_outbound stays refused).
+            self._router.register(WebChannel())
         return self._router
 
     def register_channel(self, channel: Any) -> None:
@@ -1621,8 +1725,8 @@ class AgentEngine:
         runtime-specific (options, hooks, subprocess).
 
         A live client is built again when its process is dead, its model
-        changed, or the MCP gateway catalog changed after its build
-        (:meth:`_mcp_catalog_rebuild_due`).
+        changed, or the MCP gateway catalog or skills library changed after its build
+        (:meth:`_catalog_rebuild_due`).
 
         A new client resumes the session's own native conversation. A fork
         that has none yet branches from the fork source on its row
@@ -1699,7 +1803,7 @@ class AgentEngine:
                     # the first message on the new model doesn't fire a
                     # model_change event for a change the user asked for.
                     self._observed_models.pop(session_id, None)
-                elif self._mcp_catalog_rebuild_due(
+                elif self._catalog_rebuild_due(
                     session_id, client, backend, sdk_resume_id, session_cwd,
                 ):
                     reason = "process_ended"
@@ -1874,6 +1978,12 @@ class AgentEngine:
             self._wire_interaction_hooks(session_id, handler)
             register_handler(session_id, handler)
 
+            # Capture the applied generation together with the prompt and tool
+            # view. A sync during the rest of this build is for a later turn.
+            await self._refresh_library()
+            library_generation = self._library_generation
+            skill_set = self._skill_manager.session_skill_set() if self._skill_manager else None
+
             # Render the system prompt (engine-owned: identity files,
             # skills; the tool list respects the backend's exclusions so
             # the prompt never advertises a tool this session's MCP server
@@ -1898,6 +2008,9 @@ class AgentEngine:
                 # The web chat draws ```widget blocks in the MCP Apps
                 # sandbox, which runs in local mode only.
                 widgets=bool(self.config.mcp_apps_active) and not self._managed_mcp,
+                # The web chat shows a sent .html, .md or .csv file as a page
+                # under its card while artifacts.preview is on.
+                previews=bool(self.config.artifacts_preview_active),
             )
 
             # Observer sessions of a review loop get a context block so the
@@ -1943,8 +2056,8 @@ class AgentEngine:
             # gets the current servers. A failure keeps the last catalog.
             await self._refresh_mcp_catalog()
             # The cache only moves forward, so the client gets this catalog
-            # or a newer one (see _mcp_catalog_rebuild_due).
-            self._client_mcp_revisions[session_id] = self._mcp_catalog_revision
+            # or a newer one (see _catalog_rebuild_due).
+            catalogs = (self._mcp_catalog_revision, library_generation)
 
             spec = SessionSpec(
                 session_id=session_id,
@@ -2008,35 +2121,43 @@ class AgentEngine:
                         raise
                     raise await self._fork_source_missing(session_id, fork_from) from None
 
-            client = await _create(spec)
-            if getattr(client, "resume_dropped", False):
-                # The backend had to discard the stale native id (codex
-                # resume-miss recovery) — clear the persisted column AND
-                # the local variable (mark_active below would otherwise
-                # re-persist the stale id); the fresh id lands at turn end.
-                await self.db.update_session_fields(
-                    session_id, {"sdk_session_id": None},
-                )
-                sdk_resume_id = None
-                # The transcript is fresh after all — it needs the preamble.
-                deliver_preamble = static_prompt
-                if fork_from:
-                    # A fork whose own conversation is gone branches from
-                    # its source again, not from nothing.
-                    await self._safe_disconnect(client)
-                    is_fork = True
-                    fork_last_turn_id = (session or {}).get("fork_source_turn_id") or None
-                    spec = dc_replace(
-                        spec, resume_native_id=fork_from, fork=True,
-                        fork_last_turn_id=fork_last_turn_id,
+            # Backends can ask for the tool context during create_client.
+            if skill_set is not None:
+                self._session_skill_sets[session_id] = skill_set
+            try:
+                client = await _create(spec)
+                if getattr(client, "resume_dropped", False):
+                    # The backend had to discard the stale native id (codex
+                    # resume-miss recovery) — clear the persisted column AND
+                    # the local variable (mark_active below would otherwise
+                    # re-persist the stale id); the fresh id lands at turn end.
+                    await self.db.update_session_fields(
+                        session_id, {"sdk_session_id": None},
                     )
-                    client = await _create(spec)
-            if deliver_preamble:
-                self._pending_preambles[session_id] = build_session_preamble(
-                    session_id, source, recalled_memories or None,
-                    memory_note=memory_note,
-                )
-            self.sessions.set_client(session_id, client)
+                    sdk_resume_id = None
+                    # The transcript is fresh after all — it needs the preamble.
+                    deliver_preamble = static_prompt
+                    if fork_from:
+                        # A fork whose own conversation is gone branches from
+                        # its source again, not from nothing.
+                        await self._safe_disconnect(client)
+                        is_fork = True
+                        fork_last_turn_id = (session or {}).get("fork_source_turn_id") or None
+                        spec = dc_replace(
+                            spec, resume_native_id=fork_from, fork=True,
+                            fork_last_turn_id=fork_last_turn_id,
+                        )
+                        client = await _create(spec)
+                if deliver_preamble:
+                    self._pending_preambles[session_id] = build_session_preamble(
+                        session_id, source, recalled_memories or None,
+                        memory_note=memory_note,
+                    )
+                self.sessions.set_client(session_id, client)
+            finally:
+                if self.sessions.get_client(session_id) is None:
+                    self._session_skill_sets.pop(session_id, None)
+            self._client_catalogs[session_id] = catalogs
             self._session_backends[session_id] = backend.name
             # A new runtime: agents it starts take its backend, and only
             # agents it ran can be resumed (SendMessage) on it.
@@ -2079,11 +2200,21 @@ class AgentEngine:
             )
             await self.db.update_session_fields(session_id, {"model": resolved_model})
 
-            # A brand-new runtime process starts its cumulative cost counter
-            # at zero — zero the persisted baseline so the first turn's
-            # delta is exact (claude-only; codex reports per-turn cost).
+            # The cost counter of a new runtime process starts at zero for a
+            # new conversation. For a conversation that the process resumes
+            # or forks from, it starts at the cost that the runtime saved
+            # for that conversation. Store the baseline for that start, so
+            # that the first turn's delta does not hold the cost of earlier
+            # turns again (claude-only; codex reports per-turn cost).
             if backend.capabilities.cost_is_cumulative:
-                await self._reset_cost_baseline(session_id)
+                await self._set_cost_baseline(
+                    session_id,
+                    await self._cost_counter_start(
+                        backend, fork_from if is_fork else sdk_resume_id,
+                        session_cwd,
+                    ),
+                    same_conversation=bool(sdk_resume_id) and not is_fork,
+                )
 
             logger.info(
                 "Created persistent %s client for session %s%s",
@@ -2180,13 +2311,49 @@ class AgentEngine:
             "status": "ok" if bullets else "unavailable",
         })
 
-    async def _reset_cost_baseline(self, session_id: str) -> None:
-        """Zero the persisted SDK cumulative-cost baseline for a session.
+    async def _cost_counter_start(
+        self, backend: AgentBackend, native_id: str | None, cwd: str,
+    ) -> float:
+        """Return the value at which the cost counter of a new client
+        starts: zero for a new conversation, and what the backend reports
+        for the conversation *native_id* that the client resumes or forks
+        from (``AgentBackend.cost_counter_start``).
 
-        Called right after a new CLI client is created: the fresh process
-        reports ``total_cost_usd`` cumulatively from zero, so the stored
-        high-water mark from the previous client must not be diffed
-        against it (see compute_turn_cost in nerve.db.usage).
+        Accounting must never break a turn, so a failure is logged and the
+        counter is taken to start at zero.
+        """
+        read = getattr(backend, "cost_counter_start", None)
+        if not native_id or read is None:
+            return 0.0
+        try:
+            start = await asyncio.to_thread(read, native_id, cwd)
+        except Exception as e:
+            logger.warning(
+                "Failed to read the cost counter start of %s: %s",
+                native_id[:12], e,
+            )
+            return 0.0
+        if isinstance(start, bool) or not isinstance(start, (int, float)):
+            return 0.0
+        return float(start) if start > 0 and start != float("inf") else 0.0
+
+    async def _set_cost_baseline(
+        self, session_id: str, start: float, *, same_conversation: bool = False,
+    ) -> None:
+        """Store the SDK cumulative-cost baseline for a session.
+
+        Called right after a new CLI client is created, with the value
+        *start* at which the new process starts ``total_cost_usd``. The
+        first turn's cost is the difference to the baseline (see
+        compute_turn_cost in nerve.db.usage).
+
+        The baseline is *start*. A client that resumes the session's own
+        conversation (*same_conversation*) keeps a stored value that is
+        lower: the previous process then spent after the last result that
+        the engine recorded (a turn that was stopped, for example), and
+        that spend goes to the next turn, as it does within one process.
+        A stored value that is higher is not kept: the previous process
+        was killed and did not save its total.
 
         Re-reads the session row so concurrent metadata writers are not
         clobbered; accounting must never break a turn, so failures are
@@ -2197,12 +2364,17 @@ class AgentEngine:
             if not session:
                 return
             meta = json.loads(session.get("metadata") or "{}")
-            if meta.get("_sdk_cumulative_cost"):
-                meta["_sdk_cumulative_cost"] = 0
+            stored = meta.get("_sdk_cumulative_cost") or 0
+            baseline = (
+                min(stored, start) if same_conversation and stored > 0
+                else start
+            )
+            if stored != baseline:
+                meta["_sdk_cumulative_cost"] = baseline
                 await self.db.update_session_metadata(session_id, meta)
         except Exception as e:
             logger.warning(
-                "Failed to reset cost baseline for %s: %s", session_id, e,
+                "Failed to set cost baseline for %s: %s", session_id, e,
             )
 
     async def _discard_client(
@@ -2232,7 +2404,6 @@ class AgentEngine:
         client = self.sessions.remove_client(session_id, reason=reason)
         self._session_backends.pop(session_id, None)
         self._session_models.pop(session_id, None)
-        self._client_mcp_revisions.pop(session_id, None)
         unregister_handler(session_id)
 
         if clear_resume:
@@ -4165,12 +4336,13 @@ class AgentEngine:
             # Calculate per-turn cost. Semantics depend on the backend
             # (cost_is_cumulative capability):
             #
-            # * Claude: the SDK's total_cost_usd is *cumulative* per CLI
-            #   client process, NOT per-invocation.  We track the last
-            #   known cumulative value in session metadata and compute the
-            #   delta for this turn.  The counter resets whenever the
-            #   client is recycled — compute_turn_cost detects the reset
-            #   and attributes the new cumulative to this turn.
+            # * Claude: the SDK's total_cost_usd is *cumulative*, NOT
+            #   per-invocation.  We track the last known cumulative value
+            #   in session metadata and compute the delta for this turn.
+            #   A new client sets that value to where its counter starts
+            #   (_get_or_create_client).  If the counter is below it all
+            #   the same, compute_turn_cost attributes the new cumulative
+            #   to this turn.
             # * Codex: the backend returns THIS turn's nullable billed cost,
             #   explicit cost basis, and (for ChatGPT auth) a separate
             #   API-equivalent estimate. Cumulative bookkeeping stays untouched.
@@ -4190,8 +4362,8 @@ class AgentEngine:
                 )
                 if cost_source == "sdk_reset":
                     logger.info(
-                        "SDK cost counter reset for %s (%.4f < %.4f) — client "
-                        "recycle; attributing new cumulative to this turn",
+                        "SDK cost counter of %s is below its baseline "
+                        "(%.4f < %.4f); attributing new cumulative to this turn",
                         session_id, sdk_cost, prev_cumulative,
                     )
                 elif cost_source == "estimate_backstop":

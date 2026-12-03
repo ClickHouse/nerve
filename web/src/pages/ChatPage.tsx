@@ -3,6 +3,7 @@ import { Link, useLocation, useNavigate, useParams } from 'react-router-dom';
 import { useShallow } from 'zustand/react/shallow';
 import { TASKS_PANEL_ID, useChatStore } from '../stores/chatStore';
 import { useAgentStore } from '../stores/agentStore';
+import { setSessionTitle } from '../stores/titleStore';
 import { SessionSidebar } from '../components/Chat/SessionSidebar';
 import { MessageList } from '../components/Chat/MessageList';
 import { ChatInput } from '../components/Chat/ChatInput';
@@ -279,19 +280,19 @@ function ChatPageView() {
     else navigate('/chat', { replace: true });
   }, [deleteSession, navigate]);
 
-  // Mirror the active session's title into the browser tab. Same cleaning
-  // rules as the sidebar (strip leading '#' and 'Implement:' prefix).
-  // Restored to plain "Nerve" when leaving the chat page or when there's
-  // no active session yet.
+  // Give the active session's title to the browser tab title (titleStore).
+  // Same cleaning rules as the sidebar (strip leading '#' and 'Implement:'
+  // prefix). No session title when leaving the chat page or when there's no
+  // active session yet.
   useEffect(() => {
     if (!activeSessionRow) {
-      document.title = 'Nerve';
+      setSessionTitle(null);
       return;
     }
     const raw = activeSessionRow.title || activeSessionRow.id;
     const clean = raw.replace(/^#+\s*/, '').replace(/^Implement:\s*/i, '');
-    document.title = clean;
-    return () => { document.title = 'Nerve'; };
+    setSessionTitle(clean);
+    return () => { setSessionTitle(null); };
   }, [activeSession, activeSessionRow]);
 
   // Langfuse deep-link status — fetched once. Shows a small "external link"

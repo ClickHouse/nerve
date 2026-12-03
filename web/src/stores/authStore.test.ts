@@ -218,6 +218,34 @@ describe('who the session belongs to', () => {
     expect(selfActorId()).toBe('actor-1');
   });
 
+  it('turns the Preview tab on only when the viewer says so', async () => {
+    const { usePreviewStore, resetPreviewConfig } = await import('./previewStore');
+    getToken.mockReturnValue('a-token');
+    api.authStatus.mockResolvedValue(status());
+    api.getViewer.mockResolvedValue(me());
+    await useAuthStore.getState().checkAuth();
+    expect(usePreviewStore.getState().enabled).toBe(false);
+
+    api.getViewer.mockResolvedValue({ ...me(), preview: { max_bytes: 4096 } });
+    await useAuthStore.getState().checkAuth();
+    expect(usePreviewStore.getState()).toMatchObject({ enabled: true, maxBytes: 4096 });
+    resetPreviewConfig();
+  });
+
+  it('takes the agent name for the tab title from the viewer', async () => {
+    const { useTitleStore, resetTitle } = await import('./titleStore');
+    getToken.mockReturnValue('a-token');
+    api.authStatus.mockResolvedValue(status());
+    api.getViewer.mockResolvedValue({ ...me(), agent_name: 'Ada' });
+    await useAuthStore.getState().checkAuth();
+    expect(useTitleStore.getState().agentName).toBe('Ada');
+
+    api.getViewer.mockResolvedValue(me());
+    await useAuthStore.getState().checkAuth();
+    expect(useTitleStore.getState().agentName).toBeNull();
+    resetTitle();
+  });
+
   it('keeps the viewer when the session has no account', async () => {
     getToken.mockReturnValue('a-token');
     api.authStatus.mockResolvedValue(status());
@@ -398,6 +426,17 @@ describe('hosted mode', () => {
       authenticated: true, ready: true, sessionExpired: false, account: null,
     });
     expect(selfActorId()).toBe('principal-1');
+  });
+
+  it('takes the agent name for the tab title from the viewer', async () => {
+    const { useTitleStore, resetTitle } = await import('./titleStore');
+    api.authStatus.mockResolvedValue(status({ mode: 'external', login: 'none' }));
+    api.getViewer.mockResolvedValue({ ...hostedMe(), agent_name: 'Ada' });
+
+    await useAuthStore.getState().checkAuth();
+
+    expect(useTitleStore.getState().agentName).toBe('Ada');
+    resetTitle();
   });
 
   it('shows the unavailable screen when the actor cannot be read', async () => {

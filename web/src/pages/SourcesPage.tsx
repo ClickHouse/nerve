@@ -10,7 +10,9 @@ import {
 import { Badge, Button, Checkbox, IconButton, type BadgeTone } from '../components/ui';
 import { useSourcesStore, type SourceOverviewEntry } from '../stores/sourcesStore';
 import { MessageContent } from '../components/Sources/MessageContent';
+import { SOURCE_MARKDOWN_COMPONENTS } from '../components/Sources/renderers/MarkdownRenderer';
 import { sourceLabel } from '../utils/sourceLabel';
+import { metadataValueText } from '../utils/sourceMetadata';
 
 // --- Helpers ---
 
@@ -570,7 +572,7 @@ function MessageDetail() {
             {Object.entries(msg.metadata).map(([k, v]) => (
               <span key={k} className="text-xs px-1.5 py-0.5 bg-surface border border-border-subtle rounded">
                 <span className="text-text-dim">{k}:</span>{' '}
-                <span className="text-text-muted">{typeof v === 'object' ? JSON.stringify(v) : String(v)}</span>
+                <span className="text-text-muted">{metadataValueText(k, v)}</span>
               </span>
             ))}
           </div>
@@ -610,7 +612,7 @@ function MessageDetail() {
                   generate nothing. `.markdown-content` is this app's own rule
                   set and covers the same ground. */}
               <div className="markdown-content text-sm text-text-muted">
-                <ReactMarkdown remarkPlugins={[remarkGfm]}>
+                <ReactMarkdown remarkPlugins={[remarkGfm]} components={SOURCE_MARKDOWN_COMPONENTS}>
                   {msg.processed_content || ''}
                 </ReactMarkdown>
               </div>
