@@ -4429,6 +4429,11 @@ class LangfuseConfig:
     With ``public_key`` and ``secret_key`` configured Nerve traces the agent
     loop and direct Anthropic SDK calls into the Langfuse project pointed at
     by ``host``. Empty keys = no-op, zero overhead, no SDK calls.
+
+    ``sessions`` picks what is sent: ``all`` (the default) traces every
+    session; ``opt_in`` only the sessions whose tracing switch is on, and
+    nothing else. Any other value counts as ``opt_in``
+    (``nerve.observability.langfuse.resolve_session_mode``).
     """
 
     public_key: str = ""
@@ -4437,6 +4442,7 @@ class LangfuseConfig:
     redact_patterns: list[str] = field(
         default_factory=lambda: list(_DEFAULT_LANGFUSE_REDACT_PATTERNS),
     )
+    sessions: str = "all"
 
     @classmethod
     @_coerced
@@ -4452,11 +4458,16 @@ class LangfuseConfig:
         patterns = d.get("redact_patterns")
         if patterns is None:
             patterns = list(_DEFAULT_LANGFUSE_REDACT_PATTERNS)
+        # A key that is present but blank stays blank, which the
+        # observability module reads as ``opt_in``: a half-written line must
+        # not trace every session.
+        sessions = d.get("sessions", "all")
         return cls(
             public_key=d.get("public_key", ""),
             secret_key=d.get("secret_key", ""),
             host=d.get("host", "https://cloud.langfuse.com"),
             redact_patterns=_str_list(patterns),
+            sessions="" if sessions is None else str(sessions),
         )
 
 

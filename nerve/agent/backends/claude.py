@@ -74,6 +74,7 @@ from nerve.agent.interactive import (
     defer_idle_timeout,
 )
 from nerve.inference_principal import custom_headers_env
+from nerve.observability import langfuse as lf_observability
 from nerve.utils.fs import atomic_write_text
 
 logger = logging.getLogger(__name__)
@@ -1590,8 +1591,14 @@ class ClaudeClient(AgentClient):
         runs as a task that outlives a timeout: cancelling ``__anext__()``
         would finalize the SDK's iterator. It runs in this task's context,
         as the inline await it replaces did.
+
+        With ``langfuse.sessions: opt_in``, a turn of a session whose tracing
+        switch is off as the turn starts reads the stream without LangSmith,
+        so the turn builds no spans
+        (:func:`nerve.observability.langfuse.read_untraced`).
         """
         idle_timeout = self._spec.idle_timeout
+        untraced = lf_observability.read_untraced(self._sdk, self._spec.session_id)
         response_iter = self._sdk.receive_response()
         read: asyncio.Task | None = None    # the __anext__() in flight
         deferred = False                    # a deferral was logged
@@ -1649,6 +1656,8 @@ class ClaudeClient(AgentClient):
                     await read
             with contextlib.suppress(Exception):
                 await response_iter.aclose()
+            if untraced:
+                lf_observability.end_untraced(self._sdk)
 
     def _translate_and_capture(self, message: Any) -> list[ev.AgentEvent]:
         # Early-capture the SDK session id from any message that carries

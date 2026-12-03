@@ -57,6 +57,7 @@ _RESTART_ONLY_PATHS = (
     "langfuse.public_key",
     "langfuse.redact_patterns",
     "langfuse.secret_key",
+    "langfuse.sessions",
     "mcp_apps",
     "mcp_endpoint.enabled",
     "mcp_endpoint.include_hoa",

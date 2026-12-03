@@ -78,6 +78,7 @@ from nerve.mcp_server.loopback import McpLoopbackServer
 from nerve.observability.langfuse import (
     flush as langfuse_flush,
     init_langfuse,
+    load_traced_sessions,
 )
 from nerve.platform.activity import LEASE_BACKUP, keep_awake
 from nerve.setup_checks import scrub_secrets as _scrub
@@ -544,6 +545,9 @@ async def lifespan(app: FastAPI):
         # in place when the SDK initializes its OTEL tracer provider. Failures
         # are logged inside init_langfuse() and never propagate.
         init_langfuse(config)
+        # The sessions whose tracing switch is on (langfuse.sessions: opt_in),
+        # before the first turn can end a span.
+        await load_traced_sessions(db)
 
         # Initialize agent engine. Register the shutdown before the await:
         # initialize() starts memU's non-daemon thread before database writes
