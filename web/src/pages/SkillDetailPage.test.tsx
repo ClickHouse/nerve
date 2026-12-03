@@ -108,12 +108,12 @@ describe('SkillDetailPage', () => {
     }));
     renderPage('/skills/%40nerve%2Fdeck');
 
-    expect(await screen.findByText('Organization')).toBeInTheDocument();
-    expect(screen.getByText('Your organization provides this skill. You cannot change it here.'))
+    expect(await screen.findByText('Published by Nerve')).toBeInTheDocument();
+    expect(screen.getByText('This published version is read-only.'))
       .toBeInTheDocument();
     const enabled = screen.getByRole('button', { name: 'Enabled' });
     expect(enabled).toBeDisabled();
-    expect(enabled).toHaveAccessibleDescription('Required by your organization');
+    expect(enabled).toHaveAccessibleDescription('Required by Example Corp');
     await userEvent.click(enabled);
     expect(toggleSkill).not.toHaveBeenCalled();
     expect(screen.getByRole('link', { name: /Managed by Example Corp/ }))
@@ -128,9 +128,11 @@ describe('SkillDetailPage', () => {
     toggleSkill.mockResolvedValue({ id: '@nerve/deck', enabled: false });
     renderPage('/skills/%40nerve%2Fdeck');
 
-    await userEvent.click(await screen.findByRole('button', { name: 'Enabled' }));
+    const toggle = await screen.findByRole('button', { name: 'Enabled' });
+    expect(toggle).toHaveAccessibleDescription('Turning this skill on or off affects everyone who uses this agent.');
+    await userEvent.click(toggle);
     expect(toggleSkill).toHaveBeenCalledWith('@nerve/deck', false);
-    expect(screen.queryByText('Required by your organization')).not.toBeInTheDocument();
+    expect(screen.queryByText('Required by Example Corp')).not.toBeInTheDocument();
   });
 
   it('keeps the edit and delete controls for a workspace skill', async () => {

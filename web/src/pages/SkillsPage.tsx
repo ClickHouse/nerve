@@ -3,8 +3,8 @@ import { useNavigate } from 'react-router-dom';
 import { Plus, RefreshCw, Zap, CheckCircle, XCircle, Clock } from '../components/ui/icons';
 import { useSkillsStore, type Skill } from '../stores/skillsStore';
 import { Badge, Button, Modal, TextArea, TextField } from '../components/ui';
-import { groupProvided, isProvided, providedSource } from './skillSources';
-import { SkillRequiredNote } from './SkillRequiredNote';
+import { groupProvided, isProvided, providedSource, skillSwitchNote } from './skillSources';
+import { SkillSwitchNote } from './SkillSwitchNote';
 
 function SkillCard({ skill, headingLevel }: { skill: Skill; headingLevel: 3 | 4 }) {
   const navigate = useNavigate();
@@ -13,7 +13,8 @@ function SkillCard({ skill, headingLevel }: { skill: Skill; headingLevel: 3 | 4 
   const provided = isProvided(skill.source);
   // A skill that its source made required: on, and the switch is locked.
   const locked = !!skill.locked;
-  const requiredId = useId();
+  const switchNote = skillSwitchNote(skill);
+  const switchNoteId = useId();
   const successRate = skill.total_invocations > 0
     ? Math.round((skill.success_count / skill.total_invocations) * 100)
     : null;
@@ -31,7 +32,7 @@ function SkillCard({ skill, headingLevel }: { skill: Skill; headingLevel: 3 | 4 
             {provided && <Badge tone="accent">{providedSource(skill.source).badge}</Badge>}
           </div>
           <p className="text-xs text-text-muted mt-1 line-clamp-2">{skill.description}</p>
-          {locked && <SkillRequiredNote skill={skill} id={requiredId} className="mt-2" />}
+          {switchNote && <SkillSwitchNote note={switchNote} skill={skill} id={switchNoteId} className="mt-2" />}
         </div>
         {/* A switch, not an icon button: the track *is* the control, so there
             is no glyph for `IconButton` to take as children.
@@ -49,10 +50,10 @@ function SkillCard({ skill, headingLevel }: { skill: Skill; headingLevel: 3 | 4 
           className={`ml-3 w-8 h-4 rounded-full transition-colors flex items-center shrink-0 cursor-pointer disabled:cursor-not-allowed disabled:opacity-60 ${
             skill.enabled ? 'bg-success-solid justify-end' : 'bg-border-subtle justify-start'
           }`}
-          title={locked ? providedSource(skill.source).requiredNote : skill.enabled ? 'Enabled' : 'Disabled'}
+          title={locked ? switchNote : skill.enabled ? 'Enabled' : 'Disabled'}
           aria-label={`Enable ${skill.name}`}
           aria-pressed={skill.enabled}
-          aria-describedby={locked ? requiredId : undefined}
+          aria-describedby={switchNote ? switchNoteId : undefined}
         >
           <div className="w-3 h-3 rounded-full bg-white mx-0.5" />
         </button>

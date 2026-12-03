@@ -17,9 +17,6 @@ export interface ProvidedSource {
   badge: string;
   /** The sentence on the detail page of a read-only skill. */
   readOnlyNote: string;
-  /** The text next to the locked switch of a skill that the source made
-   * required. Only a source that can make a skill required has it. */
-  requiredNote?: string;
 }
 
 /** The known sources of read-only skills, in the order of their groups. */
@@ -30,10 +27,9 @@ export const PROVIDED_SOURCES: Record<string, ProvidedSource> = {
     readOnlyNote: 'The platform provides this skill. You cannot change it here.',
   },
   library: {
-    heading: 'From your organization',
-    badge: 'Organization',
-    readOnlyNote: 'Your organization provides this skill. You cannot change it here.',
-    requiredNote: 'Required by your organization',
+    heading: 'From the Nerve skills library',
+    badge: 'Published by Nerve',
+    readOnlyNote: 'This published version is read-only.',
   },
 };
 
@@ -92,4 +88,13 @@ export function groupProvided(skills: Skill[]): ProvidedGroup[] {
     heading: providedSource(source).heading,
     skills: bySource.get(source)!,
   }));
+}
+
+/** What the switch changes for this agent, or who requires it to stay on. */
+export function skillSwitchNote(skill: Skill): string | undefined {
+  if (skill.source === 'library') {
+    if (skill.locked) return `Required by ${skill.managed_by?.name || 'your organization'}`;
+    return 'Turning this skill on or off affects everyone who uses this agent.';
+  }
+  return skill.locked ? 'Required' : undefined;
 }

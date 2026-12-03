@@ -2769,9 +2769,9 @@ gives the content of one version: an uncompressed POSIX tar archive.
   sessions at each of its reads, so the gateway keeps them. A process that
   holds a version and reads no library for more than 24 hours after the
   version left the document can lose that version.
-- The Skills page shows the library skills under **From your organization**,
+- The Skills page shows the library skills under **From the Nerve skills library**,
   with the version of the document. A `required` skill has a locked switch,
-  the text "Required by your organization" and a link to `managedBy.url`.
+  the text "Required by ‹tenant name›" and a link to `managedBy.url`. Turning a default library skill on or off changes it for everyone using that agent.
 
 #### The report
 

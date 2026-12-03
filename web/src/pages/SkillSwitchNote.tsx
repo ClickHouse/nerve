@@ -1,27 +1,20 @@
 import { ExternalLink, Lock } from '../components/ui/icons';
 import { cx } from '../components/ui/styles';
 import type { Skill } from '../stores/skillsStore';
-import { managedByLink, providedSource } from './skillSources';
+import { managedByLink } from './skillSources';
 
-/**
- * Why a person cannot turn a locked skill off ("Required by your
- * organization"), and a link to the console page where the organization
- * manages it. Plain text: the name of the organization is never markup.
- *
- * `id` is on the text, so that the locked switch can point at it with
- * `aria-describedby`.
- */
-export function SkillRequiredNote({ skill, id, className }: {
+/** Text referenced by the switch, with the tenant console link for a required skill. */
+export function SkillSwitchNote({ skill, note, id, className }: {
   skill: Skill;
   id: string;
+  note: string;
   className?: string;
 }) {
-  const note = providedSource(skill.source).requiredNote ?? 'Required';
-  const link = managedByLink(skill.managed_by);
+  const link = skill.locked && managedByLink(skill.managed_by);
   return (
     <p className={cx('flex flex-wrap items-center gap-x-3 gap-y-1 text-2xs text-text-muted', className)}>
       <span id={id} className="inline-flex items-center gap-1">
-        <Lock size={10} aria-hidden="true" />
+        {skill.locked && <Lock size={10} aria-hidden="true" />}
         {note}
       </span>
       {link && skill.managed_by && (

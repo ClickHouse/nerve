@@ -146,7 +146,7 @@ describe('SkillsPage', () => {
     expect(within(provided).queryByRole('button', { name: /edit|delete/i })).not.toBeInTheDocument();
   });
 
-  it('puts library skills under From your organization, after the platform', async () => {
+  it('puts library skills under From the Nerve skills library, after the platform', async () => {
     listSkills.mockResolvedValue({
       skills: [
         skill({ id: '@acme/gamma', name: 'gamma', source: 'acme' }),
@@ -159,10 +159,10 @@ describe('SkillsPage', () => {
 
     const provided = await screen.findByRole('region', { name: 'Provided' });
     const groups = within(provided).getAllByRole('region').map(r => within(r).getByRole('heading', { level: 3 }).textContent);
-    expect(groups).toEqual(['From the platform', 'From your organization', 'From acme']);
-    const organization = within(provided).getByRole('region', { name: 'From your organization' });
+    expect(groups).toEqual(['From the platform', 'From the Nerve skills library', 'From acme']);
+    const organization = within(provided).getByRole('region', { name: 'From the Nerve skills library' });
     const card = within(organization).getByRole('heading', { name: 'Slide deck', level: 4 }).parentElement!;
-    expect(within(card).getByText('Organization')).toBeInTheDocument();
+    expect(within(card).getByText('Published by Nerve')).toBeInTheDocument();
     expect(within(card).getByText('v2.1.0')).toBeInTheDocument();
   });
 
@@ -188,10 +188,10 @@ describe('SkillsPage', () => {
     const locked = await screen.findByRole('button', { name: 'Enable deck' });
     expect(locked).toBeDisabled();
     expect(locked).toHaveAttribute('aria-pressed', 'true');
-    expect(locked).toHaveAccessibleDescription('Required by your organization');
+    expect(locked).toHaveAccessibleDescription('Required by Example Corp');
     // The visible text describes the switch, not only its tooltip.
     expect(document.getElementById(locked.getAttribute('aria-describedby')!))
-      .toHaveTextContent('Required by your organization');
+      .toHaveTextContent('Required by Example Corp');
     await userEvent.click(locked);
     expect(toggleSkill).not.toHaveBeenCalled();
 
@@ -208,8 +208,8 @@ describe('SkillsPage', () => {
     // Installed by default: a switch that works, and no note.
     const open = screen.getByRole('button', { name: 'Enable notes' });
     expect(open).toBeEnabled();
-    expect(open).not.toHaveAttribute('aria-describedby');
-    expect(screen.getAllByText('Required by your organization')).toHaveLength(1);
+    expect(open).toHaveAccessibleDescription('Turning this skill on or off affects everyone who uses this agent.');
+    expect(screen.getAllByText('Required by Example Corp')).toHaveLength(1);
     expect(screen.getAllByRole('link')).toHaveLength(1);
   });
 
@@ -243,7 +243,7 @@ describe('SkillsPage', () => {
 
     render(<MemoryRouter><SkillsPage /></MemoryRouter>);
 
-    expect(await screen.findByText('Required by your organization')).toBeInTheDocument();
+    expect(await screen.findByText('Required by <b>Example Corp</b>')).toBeInTheDocument();
     expect(screen.queryByRole('link')).not.toBeInTheDocument();
   });
 
