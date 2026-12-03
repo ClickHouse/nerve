@@ -1695,6 +1695,28 @@ class TestRequired:
 
 class TestSessionSet:
     @pytest.mark.asyncio
+    async def test_metadata_release_uses_one_archive_but_pins_two_releases(self, env):
+        files = {"SKILL.md": "Shared body."}
+        digest = env.gateway.publish("deck", files)
+        await env.library.refresh()
+        first = env.mgr.session_skill_set()
+        assert env.gateway.publish("deck", files, version="2.0.0") == digest
+        env.gateway.items[DECK].update(name="Renamed", description="New prompt text.")
+        await env.library.refresh()
+        second = env.mgr.session_skill_set()
+        assert sum("/blobs/" in req.url.path for req in env.gateway.requests) == 1
+        for held, version, name, description in [
+            (first, "1.0.0", "Catalog deck", "Catalog text of deck."),
+            (second, "2.0.0", "Renamed", "New prompt text."),
+        ]:
+            [prompt] = await env.mgr.session_summaries(held)
+            assert (prompt["name"], prompt["description"]) == (name, description)
+            result = _text(await skill_get_handler(_ctx(env.mgr, held), {"name": DECK}))
+            assert result.startswith(f"# Skill: {name} (v{version})")
+        usage = await env.db.get_skill_usage(DECK)
+        assert {(u["version"], u["digest"]) for u in usage} == {("1.0.0", digest), ("2.0.0", digest)}
+
+    @pytest.mark.asyncio
     async def test_an_old_session_keeps_its_version(self, env):
         old = env.gateway.publish("deck", {
             "SKILL.md": "---\nname: x\n---\nOld body.\n", "references/r.md": "Old ref.",

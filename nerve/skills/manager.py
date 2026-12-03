@@ -624,13 +624,19 @@ class SkillManager:
         raw = await asyncio.to_thread(skill_md.read_text, encoding="utf-8")
         fm, body = self._skill_md(entry.source, raw)
 
-        # Get metadata from the cache when it is of the same folder
+        held = skill_set.get(skill_id) if skill_set is not None else None
+        if held is not None and (held.source != entry.source or held.path != skill_dir):
+            held = None
         cached = self._cache.get(skill_id)
         scanned = self._entries.get(skill_id)
         if cached and (scanned is None or scanned.path == skill_dir):
+            # Releases can share a content-addressed folder. Keep the pinned
+            # release label; unversioned folders still use their live metadata.
+            label = held if held is not None and held.digest is not None else cached
             return SkillContent(
-                id=cached.id, name=cached.name, description=cached.description,
-                version=cached.version, enabled=cached.enabled,
+                id=cached.id, name=label.name, description=label.description,
+                version=label.version,
+                enabled=cached.enabled,
                 user_invocable=cached.user_invocable,
                 model_invocable=cached.model_invocable,
                 allowed_tools=cached.allowed_tools,
@@ -648,8 +654,7 @@ class SkillManager:
 
         # Fallback: the session's values for its folder, else the source's,
         # else the file's
-        held = skill_set.get(skill_id) if skill_set is not None else None
-        if held is not None and held.path == skill_dir:
+        if held is not None:
             name, description, version = held.name, held.description, held.version
         else:
             name = entry.name if entry.name is not None else fm.get("name", skill_id)
