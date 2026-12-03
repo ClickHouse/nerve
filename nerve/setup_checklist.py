@@ -480,15 +480,25 @@ AGENT_NAME_MAX_CHARS = 40
 CONTROL_CHARS_RE = re.compile(r"[\x00-\x1f\x7f-\x9f]")
 
 
+def platform_agent_name() -> str | None:
+    """The agent's name from ``NERVE_DISPLAY_NAME``: stripped, and only when
+    it is one line without control characters (:data:`CONTROL_CHARS_RE`).
+    ``None`` otherwise. A hosted deployment sets the variable from its own
+    record of the agent; a local install has none. The web UI shows it in the
+    browser tab title."""
+    value = (os.environ.get("NERVE_DISPLAY_NAME") or "").strip()
+    if not value or CONTROL_CHARS_RE.search(value):
+        return None
+    return value
+
+
 def agent_display_name_from_environment() -> str | None:
     """The agent's display name from ``NERVE_DISPLAY_NAME``, as the profile
-    step may offer it: stripped, and only when it meets the bounds of a typed
-    name — one line without control characters (:data:`CONTROL_CHARS_RE`), at
-    most :data:`AGENT_NAME_MAX_CHARS` characters. ``None`` otherwise: a name
-    nobody chose is not cut to fit. A hosted deployment sets the variable from
-    its own record of the agent; a local install has none."""
-    value = (os.environ.get("NERVE_DISPLAY_NAME") or "").strip()
-    if not value or len(value) > AGENT_NAME_MAX_CHARS or CONTROL_CHARS_RE.search(value):
+    step may offer it: :func:`platform_agent_name`, and only when it meets the
+    bounds of a typed name, at most :data:`AGENT_NAME_MAX_CHARS` characters.
+    ``None`` otherwise: a name nobody chose is not cut to fit."""
+    value = platform_agent_name()
+    if value is None or len(value) > AGENT_NAME_MAX_CHARS:
         return None
     return value
 

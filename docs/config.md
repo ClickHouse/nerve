@@ -1333,7 +1333,9 @@ instance that syncs, and a fleet can be told apart by its browser tabs. Nothing
 is copied into the web bundle — the file is read per request, so one that arrives
 by sync appears without a restart, and removing it goes back to the browser
 default. The panel draws a coloured dot on the icon while something waits for
-the person (see [Browser alerts](web-ui.md#browser-alerts)).
+the person (see [Browser alerts](web-ui.md#browser-alerts)). The top of the nav
+rail and the avatar of assistant messages show the same icon, and the letter N
+when there is none.
 
 Use one. If several are present the first of `.svg`, `.png`, `.ico` wins.
 

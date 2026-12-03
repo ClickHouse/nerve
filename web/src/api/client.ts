@@ -633,6 +633,8 @@ export interface Viewer {
   preview?: ViewerPreview;
   /** Only in hosted mode. */
   artifacts?: ViewerArtifacts;
+  /** Only when the hosting platform names the agent (`NERVE_DISPLAY_NAME`). */
+  agent_name?: string;
 }
 
 /** One page of a lazily-loaded sidebar group (Archived / System). */

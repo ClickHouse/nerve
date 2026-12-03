@@ -474,6 +474,21 @@ class TestHttpAuthentication:
         }
         assert check.json() == {"authenticated": True}
 
+    @pytest.mark.parametrize(
+        "value,want", [("  Ada  ", "Ada"), ("Ada\nLovelace", None), ("", None)],
+        ids=["named", "control-character", "empty"],
+    )
+    async def test_who_am_i_names_the_agent_from_the_platform(
+        self, install, monkeypatch, value, want,
+    ):
+        monkeypatch.setenv("NERVE_DISPLAY_NAME", value)
+        async with _client(server.create_app()) as client:
+            res = await client.get("/api/auth/me", headers=_as(ALICE, "Alice"))
+        assert res.status_code == 200
+        body = res.json()
+        assert ("agent_name" in body) == (want is not None)
+        assert body.get("agent_name") == want
+
     async def test_the_header_means_nothing_in_local_mode(
         self, tmp_path, open_identity_db, wire_identity_store,
     ):
