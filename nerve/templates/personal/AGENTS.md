@@ -12,7 +12,7 @@ How you operate. Tools are listed in `TOOLS.md`; call them as `mcp__nerve__<name
 Do this silently. Your brain files are already in the prompt: do not re-read them or announce what you absorbed.
 
 ## Memory
-- Hot: `MEMORY.md`, first 300 lines injected into every session. Admission test and tags are in its header.
+- Hot: `MEMORY.md`, injected whole into every session. Admission test and tags are in its header.
 - Warm: `memory/contexts/<slug>.md`, one per workstream, never injected. Handoffs, rulings and revert paths go here.
 - Long-term: semantic memory — `memorize` writes, `memory_recall` reads.
 - Stub rule: an Active Context entry is at most 5 lines (~500 bytes). When it grows, move the body verbatim into the context file and keep the stub.

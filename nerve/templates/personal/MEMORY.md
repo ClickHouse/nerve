@@ -1,7 +1,7 @@
 # MEMORY.md — HOT Memory
 
 ## How to Use This File
-1. Injected into every session (first 300 lines), shared chats included. Every byte is paid on every turn.
+1. Injected whole into every session, shared chats included. Every byte is paid on every turn.
 2. Admit an entry only if it is needed in most conversations, currently relevant, or hard to recall. Stable history goes to `memorize`; delete resolved items.
 3. Tag every entry: `[added YYYY-MM-DD]`, `[updated YYYY-MM-DD]`, `[stable]` (never evicted) or `[dormant YYYY-MM-DD]`. Untouched for about two weeks: `memorize` it, then delete it.
 4. Active Context entries are stubs of at most 5 lines (~500 bytes): what it is, a one-line status, `OPEN for <human>:` items, and `→ Read memory/contexts/<slug>.md BEFORE any <X> work.`

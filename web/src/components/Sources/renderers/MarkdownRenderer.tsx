@@ -1,5 +1,9 @@
-import ReactMarkdown from 'react-markdown';
+import ReactMarkdown, { type Options } from 'react-markdown';
 import remarkGfm from 'remark-gfm';
+import { MarkdownImage } from '../../Chat/MarkdownImage';
+
+/** An image loads only from this app's own origin (see MarkdownImage). */
+export const SOURCE_MARKDOWN_COMPONENTS: Options['components'] = { img: MarkdownImage };
 
 interface Props {
   content: string;
@@ -20,7 +24,7 @@ interface Props {
 export function MarkdownRenderer({ content, muted = false }: Props) {
   return (
     <div className={`markdown-content ${muted ? 'text-text-muted' : 'text-text-secondary'}`}>
-      <ReactMarkdown remarkPlugins={[remarkGfm]}>
+      <ReactMarkdown remarkPlugins={[remarkGfm]} components={SOURCE_MARKDOWN_COMPONENTS}>
         {content || '*(empty)*'}
       </ReactMarkdown>
     </div>

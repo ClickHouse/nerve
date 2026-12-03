@@ -183,6 +183,19 @@ def test_platform_md_over_16_kib_is_cut_with_a_marker(tmp_path: Path):
 
 
 # ---------------------------------------------------------------------------
+# MEMORY.md is loaded whole, however long it is.
+# ---------------------------------------------------------------------------
+
+
+def test_a_long_memory_md_is_loaded_whole(tmp_path: Path):
+    ws, _ = _workspace_and_config_dir(tmp_path)
+    body = "\n".join(f"- entry {n}" for n in range(1, 501))
+    (ws / "MEMORY.md").write_text(f"# MEMORY\n{body}\n", encoding="utf-8")
+    prompt = build_system_prompt(workspace=ws)
+    assert f"\n\n---\n\n# MEMORY\n{body}\n\n---\n\n# Session Context" in prompt
+
+
+# ---------------------------------------------------------------------------
 # The "Rendering" line: what the surface a session is read on draws.
 # ---------------------------------------------------------------------------
 

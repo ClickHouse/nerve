@@ -6,7 +6,7 @@ Tool names below are the short MCP names; call them as `mcp__nerve__<name>` (`mc
 
 ## Why These Files Exist
 
-Every session starts from zero. The only continuity is what is written down: the brain files are injected into the system prompt of every session (`SOUL.md`, `IDENTITY.md`, `USER.md`, `AGENTS.md`, `TOOLS.md` and the first 300 lines of `MEMORY.md`), and everything else is one tool call away. Two consequences shape the rest of this guide:
+Every session starts from zero. The only continuity is what is written down: the brain files are injected into the system prompt of every session (`SOUL.md`, `IDENTITY.md`, `USER.md`, `AGENTS.md`, `TOOLS.md` and `MEMORY.md`, each in full), and everything else is one tool call away. Two consequences shape the rest of this guide:
 
 - Injected bytes are paid on every turn of every session, so what is injected should be small and currently useful.
 - Only injected files are read every time. A rule that must hold belongs in a file, not in a memory the agent may or may not recall.
@@ -38,7 +38,7 @@ Memory works best as three tiers with different costs. Nerve injects the first; 
 
 | Tier | Where | Injected | Holds | Read how |
 |---|---|---|---|---|
-| Hot | `MEMORY.md` | Every session, first 300 lines | Facts most conversations need, Active Context stubs, operational lessons | Already in the prompt |
+| Hot | `MEMORY.md` | Every session, in full | Facts most conversations need, Active Context stubs, operational lessons | Already in the prompt |
 | Warm | `memory/contexts/<slug>.md` | Never | The full state of one workstream: history, rulings, revert paths, handoffs | `Read`, when a stub points there |
 | Long-term | Semantic memory | A few generic recalls at session start | Everything else: history, decisions, preferences, measurements | `memory_recall`, `conversation_history`, `memory_records_by_date` |
 

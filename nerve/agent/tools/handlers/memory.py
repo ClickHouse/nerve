@@ -15,6 +15,7 @@ import time
 from pathlib import Path
 
 from nerve import paths
+from nerve.agent.tools.handlers.skills import skill_summaries
 from nerve.agent.tools.registry import ToolContext, ToolResult, ToolSpec
 from nerve.agent.tools.schemas import (
     CATEGORY_UPDATE_SCHEMA,
@@ -258,10 +259,10 @@ async def session_context_handler(ctx: ToolContext, args: dict) -> ToolResult:
     else:
         parts.append("# Recalled Memories\n\n_memory bridge not available_")
 
-    # Active skills summary
+    # Active skills summary: the session's skills when it has a skill set
     if include_skills and ctx.skill_manager is not None:
         try:
-            summaries = await ctx.skill_manager.get_enabled_summaries()
+            summaries = await skill_summaries(ctx)
             if summaries:
                 lines = [
                     f"- **{s['name']}** (`{s['id']}`): {s['description']}"

@@ -37,11 +37,13 @@ import { SetupPage } from './pages/SetupPage';
 import { SettingsPage } from './pages/SettingsPage';
 import { BrowserAlerts } from './components/Notifications/BrowserAlerts';
 import { NotificationToast } from './components/Notifications/NotificationToast';
+import { ImageViewerHost } from './components/ImageViewer/ImageViewerHost';
 import { SetupBanner } from './components/Setup/SetupBanner';
 import { SetupLanding } from './components/Setup/SetupLanding';
 import { ShortcutsModal } from './components/ShortcutsModal';
 import { useSetupStore } from './stores/setupStore';
 import { useMcpAppsStore } from './stores/mcpAppsStore';
+import { useDocumentTitle } from './stores/titleStore';
 
 function App() {
   const {
@@ -59,6 +61,8 @@ function App() {
   const reentering = useHostedStore((s) => s.reentering);
   const stopped = stopsApp(problem);
   const live = ready && authenticated && !stopped && !reentering;
+  // The browser tab title: the agent's name and the open session's title.
+  useDocumentTitle();
 
   useEffect(() => { checkAuth(); }, []);
 
@@ -159,6 +163,7 @@ function App() {
 
       <NotificationToast />
       <BrowserAlerts />
+      <ImageViewerHost />
       <SetupLanding />
       <SetupBanner />
       <ShortcutsModal />

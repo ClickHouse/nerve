@@ -23,6 +23,7 @@ from nerve.config import get_config
 from nerve.gateway.auth import require_auth
 from nerve.gateway.routes._deps import get_deps
 from nerve.gateway.routes.files import session_upload_dir
+from nerve.transcription import transcript_cache_path
 from nerve.identity import Actor, attribution_for
 from nerve.platform.activity import LEASE_MEMORIZE, keep_awake
 from nerve.session_origin import (
@@ -46,6 +47,8 @@ async def _cleanup_uploaded_files(db: object, session_id: str) -> None:
         for p in disk_paths:
             try:
                 Path(p).unlink(missing_ok=True)
+                # A voice message's transcript, kept beside it.
+                transcript_cache_path(Path(p)).unlink(missing_ok=True)
             except Exception:
                 pass
         # Try to remove session upload dir if empty
