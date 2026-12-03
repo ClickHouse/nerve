@@ -19,18 +19,21 @@ class SkillStore:
         model_invocable: bool = True,
         allowed_tools: list[str] | None = None,
         metadata: dict | None = None,
+        required: bool = False,
     ) -> None:
         """Insert or update a skill in the registry.
 
         ``enabled`` is a copy of the skill's preference: on when there is
-        none (``skill_preferences``, migration v074).
+        none (``skill_preferences``, migration v074). A ``required`` skill is
+        on, and its preference stays as it is.
         """
         now = datetime.now(timezone.utc).isoformat()
         await self._write(
             """INSERT INTO skills (id, name, description, version, enabled,
                user_invocable, model_invocable, allowed_tools, metadata, created_at, updated_at)
                VALUES (?, ?, ?, ?,
-                       COALESCE((SELECT enabled FROM skill_preferences WHERE skill_id = ?), 1),
+                       CASE WHEN ? THEN 1 ELSE COALESCE(
+                         (SELECT enabled FROM skill_preferences WHERE skill_id = ?), 1) END,
                        ?, ?, ?, ?, ?, ?)
                ON CONFLICT(id) DO UPDATE SET
                  name=excluded.name, description=excluded.description,
@@ -39,7 +42,7 @@ class SkillStore:
                  model_invocable=excluded.model_invocable,
                  allowed_tools=excluded.allowed_tools, metadata=excluded.metadata,
                  updated_at=excluded.updated_at""",
-            (skill_id, name, description, version, skill_id,
+            (skill_id, name, description, version, bool(required), skill_id,
              user_invocable, model_invocable,
              json.dumps(allowed_tools) if allowed_tools else None,
              json.dumps(metadata or {}), now, now),

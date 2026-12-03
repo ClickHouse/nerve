@@ -175,14 +175,15 @@ a read-only flag, a list of its skills, and a way to find the folder of one id.
 |---|---|---|---|
 | `workspace` | `workspace/skills/<id>/` | bare | `skill_create`, `skill_update`, the Skills page |
 | `platform` | `skills/<id>/` in the config directory ([platform skills](#platform-skills)) | bare | none: read only |
+| `library` | `<NERVE_HOME>/library/cache/<digest>/` ([library skills](#library-skills)) | qualified | none: read only |
 
 - A skill id is bare (`deploy`: letters, digits, `.`, `_`, `+` and `-`, not
   starting with a dot) or qualified (`@<scope>/<slug>`: a scope of lowercase
   letters, digits and `-`, and a bare slug). Every tool, API route and manager
   method checks the shape and refuses another string (HTTP 400 in the API).
-- Only a source that is not `workspace` can give a qualified id. No source of
-  this version gives one. The `workspace` source refuses a qualified id, and
-  `skill_create` refuses a name in the shape of one.
+- Only a source that is not `workspace` can give a qualified id. The
+  `library` source gives qualified ids. The `workspace` source refuses a
+  qualified id, and `skill_create` refuses a name in the shape of one.
 - A read-only source's skill is in effect for an id that is also in the
   workspace. A change to an id of a read-only source is refused with "This
   skill is provided by <source> and cannot be changed here." (HTTP 403).
@@ -215,8 +216,20 @@ tools that a backend-managed agent calls through the MCP endpoint.
 - A tool context that no session prompt made (an HTTP route, an external MCP
   client) has no set: the tools read every skill live.
 - The set is not stored. After a restart, a resumed session gets a new set
-  when its prompt is built again. A new client for a session (for example
-  after a model change) also builds the prompt and the set again.
+  when its prompt is built again.
+- Without the [library](#library-skills), each build of a session's client
+  (for example after a model change) takes a new set, and a discarded client
+  drops it.
+- With the library, a session keeps the library skills of its set (the
+  versions that it started with) for the whole logical session: a new client
+  (a model change, a change of the MCP gateway catalog, a runtime that ended
+  between turns, a stop, an idle close) keeps them, and takes the other
+  read-only skills from the current scan. The set goes when the logical
+  session ends: an archive or a delete, or the end of a cron run, a hook run
+  or a workflow run that has its own session. A cron or hook run whose client
+  stays for a background task ends its session when Nerve closes that client
+  later. A persistent cron job keeps its session, and its set, from one run
+  to the next.
 
 #### Usage records
 
@@ -247,6 +260,11 @@ A person turns a skill on or off on the Skills page
   change applies at once, also to a running session.
 - The API routes do not refuse a skill that is off: the Skills page shows it
   and can change it.
+- A source can mark a skill required (the `library` source, for an item with
+  `installedBy: required`, also while its current content is not in the
+  cache). A required skill is on, and its `skills.enabled` is 1. `PATCH /api/skills/{id}/toggle` refuses it with HTTP 409 "Required by
+  your organization" and does not change the preference, which applies again
+  when the source does not mark the skill required.
 
 #### Platform skills
 
@@ -275,6 +293,33 @@ an error and leaves those skills out. The workspace skills still load.
   the one in effect, and Nerve logs a warning.
 - A locked instance does not read them (see
   [lockdown](config.md#when-locked)).
+
+#### Library skills
+
+In external mode with `mcp_gateway_url` set, the `library` source
+(`nerve/skills/library.py`) gives the skills of the organization's library.
+`GatewayLibrary` reads `GET <mcp_gateway_url>/library` at startup, before each
+new session's skill set is taken, and in the 30-second loop of the MCP
+catalog. It keeps the last good document in `<NERVE_HOME>/library/catalog.json`,
+and the content of each version, checked against its SHA-256, in a read-only
+folder `<NERVE_HOME>/library/cache/<digest>/`.
+
+- The name, the description and the version of a library skill come from the
+  document. `SkillEntry` carries them from the source to the scan. The
+  source does not read frontmatter (`SkillSource.reads_frontmatter`): Nerve
+  does not parse the frontmatter of a library `SKILL.md`, uses none of its
+  keys, and takes the text after the frontmatter block as the content.
+- A change of the items runs `discover()`. A new session's skill set names the
+  folder of the current digest; a running session keeps the folder of its
+  set.
+- Each read marks (sets the modification time of) the cache folders that the
+  document, the session skill sets and the last scan of its process name,
+  and removes each cache entry that no process marked for 24 hours. Thus a
+  one-shot command beside the gateway keeps the folders of its sessions.
+- A locked instance reads the library skills.
+
+The protocol, the limits and the behaviour are in
+[config.md](config.md#skills-from-the-mcp-gateway).
 
 ### House of Agents (retired)
 The houseofagents multi-agent runtime was retired in favor of **workflow runs** (`nerve/workflows/`, the `workflow_run_*` tools) — budget-capped multi-agent runs with journals, live spend tracking, and run-scoped kill. See [workflow-runs.md](workflow-runs.md). The `hoa_*` tool names remain registered as deprecation stubs (gated by `houseofagents.enabled`) that point callers at `workflow_run_start`.

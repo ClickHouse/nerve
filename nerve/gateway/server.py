@@ -1254,6 +1254,13 @@ def create_app() -> FastAPI:
     async def _platform_skill_handler(request, exc: PlatformSkillError):  # noqa: ANN001
         return JSONResponse(status_code=403, content={"detail": str(exc)})
 
+    # A required skill stays on: the organization that provides it decides.
+    from nerve.skills.manager import RequiredSkillError
+
+    @app.exception_handler(RequiredSkillError)
+    async def _required_skill_handler(request, exc: RequiredSkillError):  # noqa: ANN001
+        return JSONResponse(status_code=409, content={"detail": str(exc)})
+
     # A create never replaces a skill: the id's folder already exists.
     from nerve.skills.manager import SkillExistsError
 

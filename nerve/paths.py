@@ -153,6 +153,12 @@ def cache_dir() -> Path:
     return nerve_path("cache")
 
 
+def library_dir() -> Path:
+    """The skills library of the MCP gateway: the last good catalog and the
+    content cache (``~/.nerve/library``)."""
+    return nerve_path("library")
+
+
 def memu_sqlite() -> Path:
     """The memU memory index database (``~/.nerve/memu.sqlite``)."""
     return nerve_path("memu.sqlite")
