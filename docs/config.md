@@ -2784,7 +2784,7 @@ reports. A command such as `nerve sync` or `nerve cron` sends none.
 ```json
 {
   "schemaVersion": 1,
-  "revision": "sha256:aa6e423c2992cd7cd54ed0a4af360d6ba01d55f4a666924886ba4ef25478f078",
+  "revision": "sha256:7373f8b28865aef77292479423f0903334d39290d5568049a77e3707a0375cfd",
   "status": "accepted",
   "reason": "",
   "nerveVersion": "0.42.0",
@@ -2821,19 +2821,20 @@ reports. A command such as `nerve sync` or `nerve cron` sends none.
       "version": "0.9.0"
     }
   ],
-  "usageId": "6f1c2d9e-4b7a-4c1e-9d2f-0a1b2c3d4e5f",
+  "usageSince": "2026-11-27",
+  "usageTruncated": false,
   "usage": [
-    {
-      "id": "@nerve/slide-deck",
-      "digest": "sha256:97d54c3d2ea96e68ab2cc526e8ad860bad6b1eb2d148cff210e60a8202da3942",
-      "version": "1.0.0",
-      "calls": 3
-    },
     {
       "id": "@nerve/slide-deck",
       "digest": "sha256:39278437117f84180ad381c3d7edf997e977c8fbff2049916e58a120a8e9db5a",
       "version": "0.9.0",
       "calls": 1
+    },
+    {
+      "id": "@nerve/slide-deck",
+      "digest": "sha256:97d54c3d2ea96e68ab2cc526e8ad860bad6b1eb2d148cff210e60a8202da3942",
+      "version": "1.0.0",
+      "calls": 3
     }
   ]
 }
@@ -2846,10 +2847,11 @@ reports. A command such as `nerve sync` or `nerve cron` sends none.
 | `status` | `accepted`, or `refused` when Nerve refused the last document that it read. |
 | `reason` | Why Nerve refused the document, at most 512 bytes (cut at a character). Empty when `status` is `accepted`. |
 | `nerveVersion` | The version of Nerve, 1 to 64 bytes. |
-| `items` | Each item of the last good document that Nerve serves, at most 200, with `id`, `installedBy`, `version` and `digest` of the document. An item that Nerve leaves out (another kind, availability or `installedBy`, or a yanked current `digest`) is not in the report. `state`: `on`; `off` when a person turned the skill off; `failed` when the content is not in the cache. |
+| `items` | Each item of the last good document that Nerve serves, at most 200, with `id`, `installedBy`, `version` and `digest` of the document. An item that Nerve leaves out (another kind, availability or `installedBy`) is not in the report. `state`: `on`; `off` when a person turned the skill off; `failed` when the content is not in the cache. |
 | `inUse` | Releases loaded by live clients at report time, at most 400 distinct (`id`, `digest`, `version`) references in that order. A previous release can appear until the client rebuilds on a safe turn or closes. An idle conversation without a client holds none. |
-| `usageId` | The id of the usage batch (a UUID). Empty exactly when `usage` is empty. |
-| `usage` | The `skill_get` calls of each release (`id`, `version`, and archive `digest`) in the batch, at most 400 entries, `calls` 1 to 1000000. |
+| `usageSince` | First UTC date of the seven-day window (`YYYY-MM-DD`), even for an empty report. |
+| `usageTruncated` | True when more than 400 reportable releases have reads in the window. |
+| `usage` | The `skill_get` count per release (`id`, `digest`, `version`), at most the first 400 distinct releases sorted by those fields. |
 
 - The report names only items of the scope `nerve` (`@nerve/<slug>`).
   Nerve leaves an item, a version in use or a usage entry with another id
@@ -2886,24 +2888,12 @@ reports. A command such as `nerve sync` or `nerve cron` sends none.
   15 minutes.
 - Nerve does not read the body of the answer.
 
-The usage counts the `skill_get` calls of library skills: the usage records
-with `source` `library` and `action` `get`, for each `id` and `digest`.
-
-- When Nerve sends a report and has no batch, it puts the calls after its
-  usage cursor in a new batch with a new `usageId`, and stores the batch in
-  its database (`library_report_state`, migration v076). A batch holds at most
-  400 versions and 1000000 calls; the calls after it wait for the next batch.
-- Nerve sends the same batch, with the same `usageId` and the same counts, in
-  each report until one gets a 2xx answer, also after a restart. Then it moves
-  the cursor to the end of the batch. The calls that came after the batch go
-  in the next batch.
-- When the gateway answers HTTP 400 to three reports with the same batch in
-  one process, Nerve drops the batch: it moves the cursor to the end of the
-  batch, and the calls of the batch are not counted. A batch that the gateway
-  always refuses then does not stop the later reports. A restart starts the
-  count again.
-- The receiver adds the counts of one `usageId` once, so a report that it
-  receives again adds nothing.
+Every send counts reads by event time from the local skill usage records, for
+this UTC day and the preceding six. Reads from an older release still count;
+creates, updates and reads of skills outside the library do not. The receiver
+replaces the previous window rather than adding counts. Retrying a report
+therefore cannot double-count a read. An agent that stops reporting leaves
+its last reported window in the console, with its original dates.
 
 ## MCP Apps
 

@@ -12,9 +12,8 @@ import dataclasses
 import json
 import logging
 import re
-import uuid
 from contextlib import asynccontextmanager
-from pathlib import Path
+from datetime import date, timedelta
 from types import SimpleNamespace
 
 import httpx
@@ -24,7 +23,6 @@ import pytest_asyncio
 from nerve.skills import library_report as report_module
 from nerve.skills.library import SOURCE_LIBRARY, LibrarySource
 from nerve.skills.library_report import (
-    MAX_BATCH_REFUSALS,
     MAX_REASON_BYTES,
     MIN_REPORT_INTERVAL_SECONDS,
     REPORT_INTERVAL_SECONDS,
@@ -53,7 +51,6 @@ DIGEST_B = "sha256:" + "b" * 64
 DIGEST_RE = re.compile(r"sha256:[0-9a-f]{64}")
 VERSION_RE = re.compile(r"(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})")
 ITEM_ID_RE = re.compile(r"@nerve/[a-z0-9]+(-[a-z0-9]+)*")
-USAGE_ID_RE = re.compile(r"[A-Za-z0-9-]{1,64}")
 
 
 def _check_contract(report: dict) -> None:
@@ -61,7 +58,7 @@ def _check_contract(report: dict) -> None:
     types and their bounds."""
     assert list(report) == [
         "schemaVersion", "revision", "status", "reason", "nerveVersion", "items",
-        "inUse", "usageId", "usage",
+        "inUse", "usageSince", "usageTruncated", "usage",
     ]
     assert report["schemaVersion"] == 1
     assert report["revision"] == "" or DIGEST_RE.fullmatch(report["revision"])
@@ -88,11 +85,9 @@ def _check_contract(report: dict) -> None:
         assert list(entry) == ["id", "digest", "version"]
     for entry in report["usage"]:
         assert list(entry) == ["id", "digest", "version", "calls"]
-        assert type(entry["calls"]) is int and 1 <= entry["calls"] <= 1_000_000
-    if report["usage"]:
-        assert USAGE_ID_RE.fullmatch(report["usageId"])
-    else:
-        assert report["usageId"] == ""
+        assert type(entry["calls"]) is int and 1 <= entry["calls"] <= 2**63 - 1
+    assert date.fromisoformat(report["usageSince"]).isoformat() == report["usageSince"]
+    assert isinstance(report["usageTruncated"], bool)
     assert len(json.dumps(report).encode()) <= 256 * 1024
 
 
@@ -184,12 +179,6 @@ async def _use(db, skill_id: str, digest: str, times: int = 1, **fields) -> None
         )
 
 
-async def _state(db) -> dict | None:
-    async with db.db.execute("SELECT * FROM library_report_state") as cursor:
-        row = await cursor.fetchone()
-    return dict(row) if row else None
-
-
 async def _due(env, seconds: float = 0.0) -> float:
     env.clock.now += seconds
     return await env.reporter.report_if_due()
@@ -212,20 +201,19 @@ class TestBody:
         env.in_use.update((ref["id"], ref["digest"], ref["version"]) for ref in example["inUse"])
         for entry in example["usage"]:
             await _use(env.db, entry["id"], entry["digest"], entry["calls"], version=entry["version"])
-        monkeypatch.setattr(uuid, "uuid4", lambda: uuid.UUID(example["usageId"]))
+        since = date.fromisoformat(example["usageSince"])
+        await env.db._write("UPDATE skill_usage SET created_at = ?", (since.isoformat(),))
+        monkeypatch.setattr(report_module, "_utc_today", lambda: since + timedelta(days=6))
 
         await _due(env)
 
         [report] = env.gateway.reports
 
-        def order(document: dict) -> dict:
-            return {
-                **document,
-                "inUse": sorted(document["inUse"], key=lambda e: (e["id"], e["digest"])),
-                "usage": sorted(document["usage"], key=lambda e: (e["id"], e["digest"])),
-            }
-
-        assert order(report) == order(example)
+        # inUse is a set; usage has a canonical sort order.
+        assert report == {
+            **example,
+            "inUse": sorted(example["inUse"], key=lambda e: (e["id"], e["digest"], e["version"])),
+        }
 
     @pytest.mark.asyncio
     async def test_the_request(self, env):
@@ -248,8 +236,8 @@ class TestBody:
         required = env.gateway.publish("required", installed_by="required")
         yanked = env.gateway.publish("yanked")
         await env.library.refresh()
-        # The current digest is yanked, and its content is in the cache.
-        env.gateway.items["@nerve/yanked"]["yanked"] = [yanked]
+        # A withdrawn skill can still have cached files.
+        del env.gateway.items["@nerve/yanked"]
         missing = env.gateway.publish("missing")
         env.gateway.blob_status[missing.removeprefix("sha256:")] = 404
         # Items that Nerve does not serve: not in the report.
@@ -726,130 +714,38 @@ class TestUsage:
         assert [(u["version"], u["calls"]) for u in report["usage"]] == [("1.0.0", 3), ("1.0.1", 2)]
 
     @pytest.mark.asyncio
-    async def test_counts_since_the_last_2xx(self, env):
+    async def test_retries_replace_the_window_and_include_new_reads(self, env):
         env.gateway.publish("deck")
         await env.library.refresh()
         await _use(env.db, DECK, DIGEST_A, 3)
-        await _use(env.db, DECK, DIGEST_B)
-        await _use(env.db, NOTES, DIGEST_A, 2)
-
+        env.gateway.answers = [503, 202, 202]
         await _due(env)
         await _use(env.db, DECK, DIGEST_A)
-        await _due(env, REPORT_INTERVAL_SECONDS)
-        await _due(env, REPORT_INTERVAL_SECONDS)
-
-        first, second, third = env.gateway.reports
-        assert first["usage"] == [
-            {"id": DECK, "version": "1.0.0", "digest": DIGEST_A, "calls": 3},
-            {"id": DECK, "version": "1.0.0", "digest": DIGEST_B, "calls": 1},
-            {"id": NOTES, "version": "1.0.0", "digest": DIGEST_A, "calls": 2},
-        ]
-        assert second["usage"] == [{"id": DECK, "version": "1.0.0", "digest": DIGEST_A, "calls": 1}]
-        assert first["usageId"] != second["usageId"]
-        assert (third["usageId"], third["usage"]) == ("", [])
-
-    @pytest.mark.asyncio
-    @pytest.mark.parametrize("failure", [429, 503, 400, 500, "error"])
-    async def test_the_batch_stays_until_a_2xx(self, env, failure):
-        env.gateway.publish("deck")
-        await env.library.refresh()
-        await _use(env.db, DECK, DIGEST_A, 2)
-        if failure == "error":
-            env.gateway.report_error = httpx.ConnectError("refused")
-        else:
-            env.gateway.answers = [failure]
-
-        await _due(env)
-        sent = await _state(env.db)
-        await _use(env.db, DECK, DIGEST_A, 5)
-        env.gateway.report_error = None
-        await _due(env, REPORT_INTERVAL_SECONDS)
-
-        reports = env.gateway.reports
-        batch = reports[-1]
-        assert batch["usage"] == [{"id": DECK, "version": "1.0.0", "digest": DIGEST_A, "calls": 2}]
-        assert batch["usageId"] == sent["batch_id"]
-        if failure != "error":
-            assert reports[0]["usageId"] == batch["usageId"]
-            assert reports[0]["usage"] == batch["usage"]
-        # The calls after the batch go in the next one.
-        await _due(env, REPORT_INTERVAL_SECONDS)
-        assert env.gateway.reports[-1]["usage"] == [{"id": DECK, "version": "1.0.0", "digest": DIGEST_A, "calls": 5}]
-
-    @pytest.mark.asyncio
-    async def test_a_batch_refused_three_times_is_dropped(self, env, caplog):
-        env.gateway.publish("deck")
-        await env.library.refresh()
-        await _use(env.db, DECK, DIGEST_A, 2)
-        env.gateway.answers = [400] * MAX_BATCH_REFUSALS
-
-        with caplog.at_level(logging.WARNING, logger=report_module.__name__):
-            for _ in range(MAX_BATCH_REFUSALS):
-                await _due(env, REPORT_INTERVAL_SECONDS)
-        refused = list(env.gateway.reports)
-        assert len(refused) == MAX_BATCH_REFUSALS
-        assert len({r["usageId"] for r in refused}) == 1
-        assert refused[0]["usage"] == [{"id": DECK, "version": "1.0.0", "digest": DIGEST_A, "calls": 2}]
-        state = await _state(env.db)
-        assert (state["usage_cursor"], state["batch_id"], state["batch_end"]) == (2, None, None)
-        assert "the batch is dropped, with 1 usage entries" in caplog.text
-
-        # The calls after the dropped batch go in a new batch.
-        await _use(env.db, DECK, DIGEST_A, 5)
-        await _due(env, REPORT_INTERVAL_SECONDS)
-        last = env.gateway.reports[-1]
-        assert last["usage"] == [{"id": DECK, "version": "1.0.0", "digest": DIGEST_A, "calls": 5}]
-        assert last["usageId"] != refused[0]["usageId"]
-
-    @pytest.mark.asyncio
-    async def test_fewer_refusals_keep_the_batch(self, env):
-        env.gateway.publish("deck")
-        await env.library.refresh()
-        await _use(env.db, DECK, DIGEST_A, 2)
-        env.gateway.answers = [400] * (MAX_BATCH_REFUSALS - 1) + [503, 202]
-
-        for _ in range(MAX_BATCH_REFUSALS - 1):
-            await _due(env, REPORT_INTERVAL_SECONDS)
-        await _due(env, REPORT_INTERVAL_SECONDS)
-        await _due(env, REPORT_INTERVAL_SECONDS)
-
-        reports = env.gateway.reports
-        assert len(reports) == MAX_BATCH_REFUSALS + 1
-        assert len({r["usageId"] for r in reports}) == 1
-        assert reports[-1]["usage"] == [{"id": DECK, "version": "1.0.0", "digest": DIGEST_A, "calls": 2}]
-        state = await _state(env.db)
-        assert (state["usage_cursor"], state["batch_id"], state["batch_end"]) == (2, None, None)
-
-    @pytest.mark.asyncio
-    async def test_the_cursor_moves_only_after_a_2xx(self, env):
-        env.gateway.publish("deck")
-        await env.library.refresh()
-        await _use(env.db, DECK, DIGEST_A, 2)
-        env.gateway.answers = [503]
-
-        await _due(env)
-        state = await _state(env.db)
-        assert (state["usage_cursor"], state["batch_end"]) == (0, 2)
-        assert json.loads(state["batch_usage"]) == [{"id": DECK, "version": "1.0.0", "digest": DIGEST_A, "calls": 2}]
-
         await _due(env, MIN_REPORT_INTERVAL_SECONDS)
-        state = await _state(env.db)
-        assert (state["usage_cursor"], state["batch_id"], state["batch_end"]) == (2, None, None)
+        await _due(env, REPORT_INTERVAL_SECONDS)
+        assert [r["usage"][0]["calls"] for r in env.gateway.reports] == [3, 4, 4]
 
     @pytest.mark.asyncio
-    async def test_the_batch_stays_across_a_restart(self, env):
+    async def test_window_follows_read_dates_across_utc_midnight(self, env, monkeypatch):
         env.gateway.publish("deck")
         await env.library.refresh()
-        await _use(env.db, DECK, DIGEST_A, 2)
-        env.gateway.answers = [503]
+        for timestamp, count in [("2026-11-26 23:59:59", 4), ("2026-11-27 00:00:00", 2),
+                                 ("2026-12-03 23:59:59", 1), ("2026-12-04 00:00:00", 3)]:
+            for _ in range(count):
+                await env.db._write("""INSERT INTO skill_usage
+                    (skill_id, source, version, digest, invoked_by, created_at)
+                    VALUES (?, 'library', '1.0.0', ?, 'model', ?)""", (DECK, DIGEST_A, timestamp))
+        today = date(2026, 12, 3)
+        monkeypatch.setattr(report_module, "_utc_today", lambda: today)
         await _due(env)
-        await _use(env.db, DECK, DIGEST_A)
-
-        again = LibraryReporter(env.library, env.db, in_use=set, nerve_version="0.42.0")
-        await again.report_if_due()
-
-        first, second = env.gateway.reports
-        assert (second["usageId"], second["usage"]) == (first["usageId"], first["usage"])
+        today += timedelta(days=1)
+        await _due(env, REPORT_INTERVAL_SECONDS)
+        today += timedelta(days=7)
+        await _due(env, REPORT_INTERVAL_SECONDS)
+        first, second, empty = env.gateway.reports
+        assert (first["usageSince"], first["usage"][0]["calls"]) == ("2026-11-27", 3)
+        assert (second["usageSince"], second["usage"][0]["calls"]) == ("2026-11-28", 4)
+        assert (empty["usageSince"], empty["usage"], empty["usageTruncated"]) == ("2026-12-05", [], False)
 
     @pytest.mark.asyncio
     async def test_only_library_get_rows_count(self, env):
@@ -866,82 +762,23 @@ class TestUsage:
         assert env.gateway.reports[0]["usage"] == [{"id": DECK, "version": "1.0.0", "digest": DIGEST_B, "calls": 1}]
 
     @pytest.mark.asyncio
-    async def test_versions_that_the_report_cannot_name_are_left_out(self, env):
-        env.gateway.publish("deck")
-        await env.library.refresh()
-        await _use(env.db, "@acme/deck", DIGEST_A)
-        await _use(env.db, DECK, "sha256:short")
-
-        await _due(env)
-        await _use(env.db, DECK, DIGEST_A)
-        await _due(env, REPORT_INTERVAL_SECONDS)
-
-        first, second = env.gateway.reports
-        assert (first["usageId"], first["usage"]) == ("", [])
-        assert second["usage"] == [{"id": DECK, "version": "1.0.0", "digest": DIGEST_A, "calls": 1}]
-        assert (await _state(env.db))["usage_cursor"] == 3
-
-    @pytest.mark.asyncio
-    async def test_a_batch_has_at_most_400_versions(self, env, monkeypatch):
+    async def test_truncation_counts_only_distinct_reportable_releases(self, env, monkeypatch):
         monkeypatch.setattr(report_module, "MAX_USAGE_VERSIONS", 2)
         env.gateway.publish("deck")
         await env.library.refresh()
-        await _use(env.db, DECK, DIGEST_A)
-        await _use(env.db, DECK, DIGEST_B)
-        await _use(env.db, DECK, DIGEST_A)
+        # These sort before and after the valid entries. Neither fills a slot.
+        await _use(env.db, "@acme/bad", DIGEST_A)
+        await _use(env.db, "@nerve/z", DIGEST_A, version="unknown")
         await _use(env.db, NOTES, DIGEST_A)
-        await _use(env.db, DECK, DIGEST_B)
-
-        await _due(env)
-        await _due(env, REPORT_INTERVAL_SECONDS)
-
-        first, second = env.gateway.reports
-        # The batch ends before the first call of the third version.
-        assert first["usage"] == [
-            {"id": DECK, "version": "1.0.0", "digest": DIGEST_A, "calls": 2},
-            {"id": DECK, "version": "1.0.0", "digest": DIGEST_B, "calls": 1},
-        ]
-        assert second["usage"] == [
-            {"id": DECK, "version": "1.0.0", "digest": DIGEST_B, "calls": 1},
-            {"id": NOTES, "version": "1.0.0", "digest": DIGEST_A, "calls": 1},
-        ]
-
-    @pytest.mark.asyncio
-    async def test_a_batch_counts_at_most_a_million_calls(self, env, monkeypatch):
-        monkeypatch.setattr(report_module, "MAX_USAGE_CALLS", 2)
-        env.gateway.publish("deck")
-        await env.library.refresh()
-        await _use(env.db, DECK, DIGEST_A, 3)
-
-        await _due(env)
-        await _due(env, REPORT_INTERVAL_SECONDS)
-
-        assert [r["usage"][0]["calls"] for r in env.gateway.reports] == [2, 1]
-
-    @pytest.mark.asyncio
-    async def test_no_batch_without_a_send(self, env):
-        env.gateway.publish("deck")
-        await env.library.refresh()
+        await _use(env.db, DECK, DIGEST_B, 3)
         await _due(env)
         await _use(env.db, DECK, DIGEST_A)
-
-        await _due(env, 60)
-
-        assert await _state(env.db) is None
-
-    @pytest.mark.asyncio
-    async def test_a_sent_batch_of_another_end_does_not_move_the_cursor(self, env):
-        await _use(env.db, DECK, DIGEST_A)
-        batch = await env.db.library_usage_batch(
-            "b1", source=SOURCE_LIBRARY, max_versions=400, max_rows=10, keep=reportable,
-        )
-        await env.db.library_usage_sent(batch.end + 1)
-
-        state = await _state(env.db)
-        assert (state["usage_cursor"], state["batch_id"]) == (0, "b1")
-
-
-# --- The task ---------------------------------------------------------------------------
+        await _due(env, REPORT_INTERVAL_SECONDS)
+        exact, cut = env.gateway.reports
+        assert [r["id"] for r in exact["usage"]] == [DECK, NOTES]
+        assert not exact["usageTruncated"]
+        assert [(r["digest"], r["calls"]) for r in cut["usage"]] == [(DIGEST_A, 1), (DIGEST_B, 3)]
+        assert cut["usageTruncated"]
 
 
 class TestTask:
@@ -1148,11 +985,11 @@ class TestApi:
 
     @pytest.mark.asyncio
     async def test_an_item_that_nerve_leaves_out_gets_no_fields(self, env, monkeypatch, bypass_auth):
-        digest = env.gateway.publish("deck", installed_by="required")
+        env.gateway.publish("deck", installed_by="required")
         await env.library.refresh()
         catalog = env.library.catalog
-        yanked = dataclasses.replace(catalog.items[0], yanked=(digest,))
-        env.library.catalog = dataclasses.replace(catalog, items=(yanked,))
+        unsupported = dataclasses.replace(catalog.items[0], kind="unknown")
+        env.library.catalog = dataclasses.replace(catalog, items=(unsupported,))
 
         async with _client(env.mgr, env.db, monkeypatch, bypass_auth) as http:
             listed = (await http.get("/api/skills")).json()["skills"]
@@ -1171,34 +1008,3 @@ class TestApi:
             listed = (await http.get("/api/skills")).json()["skills"]
 
         assert [(s["id"], "locked" in s) for s in listed] == [("own", False)]
-
-
-# --- The migration ------------------------------------------------------------------
-
-
-class TestMigration:
-    @pytest.mark.asyncio
-    async def test_v076_is_idempotent_and_checks_the_batch(self, db):
-        import sqlite3
-
-        from nerve.db.migrations.v076_library_report import up
-
-        await up(db.db)
-        await up(db.db)
-        await db.db.execute(
-            "INSERT INTO library_report_state (id, usage_cursor, updated_at) VALUES (1, 0, 'x')",
-        )
-        for sql in (
-            "INSERT INTO library_report_state (id, usage_cursor, updated_at) VALUES (2, 0, 'x')",
-            "UPDATE library_report_state SET batch_id = 'b'",
-            "UPDATE library_report_state SET batch_id = 'b', batch_end = 1",
-        ):
-            with pytest.raises(sqlite3.IntegrityError):
-                await db.db.execute(sql)
-        await db.db.rollback()
-
-
-def test_the_example_report_is_the_documented_example():
-    """docs/config.md shows the same report."""
-    docs = (Path(__file__).parent.parent / "docs" / "config.md").read_text(encoding="utf-8")
-    assert EXAMPLE_REPORT.read_text(encoding="utf-8").strip() in docs

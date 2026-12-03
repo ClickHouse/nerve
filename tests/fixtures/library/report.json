@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "revision": "sha256:aa6e423c2992cd7cd54ed0a4af360d6ba01d55f4a666924886ba4ef25478f078",
+  "revision": "sha256:7373f8b28865aef77292479423f0903334d39290d5568049a77e3707a0375cfd",
   "status": "accepted",
   "reason": "",
   "nerveVersion": "0.42.0",
@@ -37,19 +37,20 @@
       "version": "0.9.0"
     }
   ],
-  "usageId": "6f1c2d9e-4b7a-4c1e-9d2f-0a1b2c3d4e5f",
+  "usageSince": "2026-11-27",
+  "usageTruncated": false,
   "usage": [
-    {
-      "id": "@nerve/slide-deck",
-      "digest": "sha256:97d54c3d2ea96e68ab2cc526e8ad860bad6b1eb2d148cff210e60a8202da3942",
-      "version": "1.0.0",
-      "calls": 3
-    },
     {
       "id": "@nerve/slide-deck",
       "digest": "sha256:39278437117f84180ad381c3d7edf997e977c8fbff2049916e58a120a8e9db5a",
       "version": "0.9.0",
       "calls": 1
+    },
+    {
+      "id": "@nerve/slide-deck",
+      "digest": "sha256:97d54c3d2ea96e68ab2cc526e8ad860bad6b1eb2d148cff210e60a8202da3942",
+      "version": "1.0.0",
+      "calls": 3
     }
   ]
 }
