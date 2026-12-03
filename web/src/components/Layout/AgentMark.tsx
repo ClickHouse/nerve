@@ -6,11 +6,10 @@ export const AGENT_ICON_SRC = '/favicon.ico';
 /**
  * The mark at the top of the nav rail: the agent's icon, else the letter N.
  *
- * It shows the same `/favicon.ico` as the browser tab. Behind the Nerve Cloud
- * gateway that is the agent's icon, which the gateway reads from the control
- * plane. A local install answers with the favicon that the workspace config
- * tracks, or with 404 when it tracks none; then the image fails to load and
- * the letter shows.
+ * It shows the same `/favicon.ico` as the browser tab. A hosting gateway that
+ * answers `/favicon.ico` itself gives the agent's icon there. Nerve answers
+ * with the favicon that the workspace config tracks, or with 404 when it
+ * tracks none; then the image fails to load and the letter shows.
  */
 export function AgentMark() {
   const [failed, setFailed] = useState(false);
