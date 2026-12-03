@@ -747,6 +747,10 @@ Two things to know about `NERVE_LOCKDOWN`:
   directory ([platform skills](architecture.md#platform-skills)) are
   machine-local, and no reviewer saw them, so a locked instance leaves them out
   and logs this when the directory exists.
+- **Library skills are read.** The skills from the MCP gateway's library
+  ([skills from the MCP gateway](#skills-from-the-mcp-gateway)) passed the
+  review of the organization that provides them, so a locked instance reads
+  them.
 - **Runtime edits to the reviewed surface are blocked.** Creating, updating,
   deleting or toggling a skill, Telegram pairing, writing a workspace file that
   lands in that surface, and other config mutations fail with a "locked" error
@@ -2636,6 +2640,302 @@ as for a change of the model.
 A session with an earlier catalog gets no access that the policy does not
 allow: the gateway checks each call against the current policy and refuses
 a server or a tool that the organization removed.
+
+### Skills from the MCP gateway
+
+In [external mode](#authentication-mode) with `mcp_gateway_url` set, the
+organization that runs the agent can give it skills from its library. Nerve
+serves them as read-only skills of the source `library`, with qualified ids
+such as `@nerve/slide-deck`. Local mode does not change, and no setting turns
+this on or off: a gateway that offers no library answers 404.
+
+Nerve reads `GET <mcp_gateway_url>/library` when it starts, before each
+client build, and every 30 seconds,
+after the catalog. The request rules are those of the catalog: no credential,
+no proxy, at most 5 seconds, one read at a time. A new session that waits
+while another read runs uses the result of that read. A read also fetches
+the archives that the cache does not have, one after the other, each in at
+most 5 seconds, so a new session can wait for the sum of these fetches (for
+example after a new version of many items).
+
+#### The document
+
+The gateway answers 200 with `Content-Type: application/json`:
+
+```json
+{
+  "schemaVersion": 1,
+  "revision": "sha256:7373f8b28865aef77292479423f0903334d39290d5568049a77e3707a0375cfd",
+  "managedBy": {
+    "name": "Example Corp",
+    "url": "https://console.example.com/tenants/6b0c1d2e-3f40-4a51-8b62-7c83d94ea5f1/library"
+  },
+  "items": [
+    {
+      "id": "@nerve/release-notes",
+      "kind": "skill",
+      "name": "Release notes",
+      "description": "Write the notes of a release from its merged changes.",
+      "tags": [],
+      "availability": "required",
+      "installedBy": "required",
+      "version": "2.1.0",
+      "digest": "sha256:45b4723b3cb0d4bc3f29cc86e8504e4fca41891cc4a642610067e8f9c6a3397d",
+      "size": 2048,
+      "supersedes": []
+    },
+    {
+      "id": "@nerve/slide-deck",
+      "kind": "skill",
+      "name": "Slide deck",
+      "description": "Build an HTML slide deck from an outline.",
+      "tags": [],
+      "availability": "default",
+      "installedBy": "default",
+      "version": "1.0.0",
+      "digest": "sha256:97d54c3d2ea96e68ab2cc526e8ad860bad6b1eb2d148cff210e60a8202da3942",
+      "size": 3072,
+      "supersedes": []
+    }
+  ]
+}
+```
+
+| Member | Value |
+|---|---|
+| `schemaVersion` | `1`. Nerve refuses another value. |
+| `revision` | A non-empty string. Nerve compares revisions for equality only. |
+| `managedBy` | Who manages the library. `name`: 1 to 256 bytes. `url`: an absolute `https` URL with a host and no user information, or `http` for `localhost`, a name under `.localhost` or a loopback address (development), at most 2048 bytes. `null` only when `items` is empty. |
+| `items` | At most 200 items, in `id` order, with no repeated `id`. |
+| `items[].id` | `@<scope>/<slug>`: a scope of 1 to 63 lowercase letters, digits and `-` that starts with a letter or digit, and a slug `^[a-z0-9]+(-[a-z0-9]+)*$` of at most 64 bytes. |
+| `items[].kind` | A non-empty string. Nerve serves an item of kind `skill` only, and leaves out an item of another kind. |
+| `items[].name` | 1 to 256 bytes. |
+| `items[].description` | 0 to 1024 bytes. |
+| `items[].tags` | At most 5 tags, each in the slug format. |
+| `items[].availability` | A string: `not_available`, `available`, `default` or `required`. Nerve serves an item with `default` or `required`, and leaves out an item with another value. |
+| `items[].installedBy` | A string: `required` or `default`. Nerve leaves out an item with another value. |
+| `items[].version` | `MAJOR.MINOR.PATCH`: digits, no leading zero except `0`, at most 9 digits each. |
+| `items[].digest` | The current version: `sha256:` and the 64 lowercase hex digits of the SHA-256 of its archive. |
+| `items[].size` | The size of the archive in bytes, 1 to 1048576. |
+| `items[].supersedes` | Nerve ignores it. |
+
+- An agent whose organization gives it no item gets a document with
+  `"managedBy": null` and `"items": []`.
+- A `kind`, an `availability` or an `installedBy` value that Nerve does not
+  serve (for example a value of a later version of the protocol) leaves out
+  that item only, with a log line at info level. Nerve accepts the rest of
+  the document.
+- Nerve refuses the whole document when a member of the table is missing or
+  not valid, when an `id` repeats, or when a value is out of its bounds. It
+  also refuses a response that is larger than 4 MiB (4194304 bytes), that
+  has a content coding, or that is not strict UTF-8 JSON (another encoding, a
+  byte order mark, `NaN` or `Infinity`). It ignores members that are not in
+  the table. When
+  Nerve refuses a document, it keeps the last good one and logs a warning.
+- HTTP 404, with any body: the gateway offers no library. Nerve removes the
+  library skills and logs at debug level only.
+- Any other status (for example 503 `library_unavailable` or 429), no answer,
+  or an answer after 5 seconds: Nerve keeps the last good document.
+- Nerve keeps the last good document in `<NERVE_HOME>/library/catalog.json`
+  (written in one step, readable by the owner only) and reads it when it
+  starts. A restart while the gateway does not answer thus keeps the skills.
+  After a 404, Nerve removes the file; the next safe turn drops those items.
+  When the write or the removal fails, Nerve logs it and tries again at each
+  later read until it succeeds.
+
+#### The content
+
+`GET <mcp_gateway_url>/library/blobs/<64 hex>` (the digest without `sha256:`)
+gives the content of one version: an uncompressed POSIX tar archive.
+
+- Nerve fetches the current archive of each supported item when the cache does not have it. When a release is withdrawn, the gateway supplies its replacement or removes the item.
+- Nerve refuses a response that is larger than 1 MiB or that has a content
+  coding, and an archive whose size or SHA-256 is not the `size` or the
+  `digest` of the item. It checks this before it opens the archive.
+- Each entry of the archive must be a regular file or a folder. A file is
+  `SKILL.md`, or a file under `references/` with 1 to 4 path segments after
+  `references/` and a name that ends in `.md`. Each segment matches
+  `^[A-Za-z0-9_][A-Za-z0-9._-]*$`, so `.` and `..` are not segments. A path is
+  at most 100 bytes and occurs once. A folder entry is `references` or a folder
+  under it. At most 64 files, each at most 128 KiB (131072 bytes), valid UTF-8
+  and with no NUL byte. `SKILL.md` must be in the archive.
+- Nerve refuses an archive with another entry: an absolute path, `..`, a
+  symbolic link, a hard link, a device, `scripts/` or any other path.
+- Nerve unpacks the archive into a new folder in `<NERVE_HOME>/library/cache/`,
+  makes the files read only, and renames the folder to
+  `<NERVE_HOME>/library/cache/<64 hex>/`. The folder does not change after
+  that.
+- An archive that Nerve cannot fetch or that it refuses is left out until the
+  next read, which tries again. When the gateway does not answer for an
+  archive (no answer, 429, or 5xx), Nerve fetches no more archives in that
+  read.
+
+#### The skills
+
+- The `library` source gives each item of kind `skill` whose current
+  content is in the cache. Its folder is the
+  cache folder of the digest.
+- The name, the description and the version come from the document: the
+  values that the organization approved. They are used in the system prompt's
+  skill index, `skill_list`, `skill_get`, the API and the usage records.
+- Nerve does not parse the frontmatter of a library `SKILL.md` and uses none
+  of its keys (for example `disable-model-invocation` or `allowed-tools`).
+  The content of `skill_get` is the text after the frontmatter block. The
+  block opens with a first line that is exactly `---` and closes at the next
+  line that is exactly `---`; a file without such a block is the content as
+  it is.
+- The skills are read only. `skill_update`, `PUT /api/skills/{id}` and
+  `DELETE /api/skills/{id}` refuse them with "This skill is provided by your
+  organization and cannot be changed here." (HTTP 403).
+- `installedBy: default`: the skill is on until a person turns it off on the
+  Skills page. The choice holds, as for other skills.
+- `installedBy: required`: the skill is on, and
+  `PATCH /api/skills/{id}/toggle` answers HTTP 409 "Required by your
+  organization", also while the content of the current version is not in the
+  cache and on a locked instance. Nerve keeps the person's earlier choice,
+  which applies again when the item is `default` again.
+- A [locked instance](#when-locked) reads the library skills: each version
+  passed the review of the organization.
+- When the library changes, the current turn keeps the releases its prompt and
+  tools started with. On the next turn, the same conversation picks up the
+  change, including a yank or a release with the same archive and new text.
+  The usual [client rebuild safeguards](#catalog-changes-in-running-sessions)
+  defer the switch while a background task runs, output is buffered, or the
+  saved conversation cannot be resumed. A discarded client keeps no releases.
+- After each read, also when the skill scan fails, Nerve marks the cache
+  folder of each digest that the document, a session's skill set or the last
+  skill scan of its process names
+  (it sets the modification time of the folder). It removes each cache entry
+  that no process marked for 24 hours. A command such as `nerve sync` or
+  `nerve cron` that runs while the gateway runs marks the folders of its own
+  sessions at each of its reads, so the gateway keeps them. A process that
+  holds a version and reads no library for more than 24 hours after the
+  version left the document can lose that version.
+- The Skills page shows the library skills under **From the Nerve skills library**,
+  with the version of the document. A `required` skill has a locked switch,
+  the text "Required by ‹tenant name›" and a link to `managedBy.url`. Turning a default library skill on or off changes it for everyone using that agent.
+
+#### The report
+
+Nerve tells the gateway what it applied:
+`POST <mcp_gateway_url>/library/applied` with
+`Content-Type: application/json`. The request rules are those of the read: no
+credential, no proxy, at most 5 seconds. Only the gateway process sends
+reports. A command such as `nerve sync` or `nerve cron` sends none.
+
+```json
+{
+  "schemaVersion": 1,
+  "revision": "sha256:7373f8b28865aef77292479423f0903334d39290d5568049a77e3707a0375cfd",
+  "status": "accepted",
+  "reason": "",
+  "nerveVersion": "0.42.0",
+  "items": [
+    {
+      "id": "@nerve/release-notes",
+      "installedBy": "required",
+      "state": "on",
+      "version": "2.1.0",
+      "digest": "sha256:45b4723b3cb0d4bc3f29cc86e8504e4fca41891cc4a642610067e8f9c6a3397d"
+    },
+    {
+      "id": "@nerve/slide-deck",
+      "installedBy": "default",
+      "state": "on",
+      "version": "1.0.0",
+      "digest": "sha256:97d54c3d2ea96e68ab2cc526e8ad860bad6b1eb2d148cff210e60a8202da3942"
+    }
+  ],
+  "inUse": [
+    {
+      "id": "@nerve/release-notes",
+      "digest": "sha256:45b4723b3cb0d4bc3f29cc86e8504e4fca41891cc4a642610067e8f9c6a3397d",
+      "version": "2.1.0"
+    },
+    {
+      "id": "@nerve/slide-deck",
+      "digest": "sha256:97d54c3d2ea96e68ab2cc526e8ad860bad6b1eb2d148cff210e60a8202da3942",
+      "version": "1.0.0"
+    },
+    {
+      "id": "@nerve/slide-deck",
+      "digest": "sha256:39278437117f84180ad381c3d7edf997e977c8fbff2049916e58a120a8e9db5a",
+      "version": "0.9.0"
+    }
+  ],
+  "usageSince": "2026-11-27",
+  "usageTruncated": false,
+  "usage": [
+    {
+      "id": "@nerve/slide-deck",
+      "digest": "sha256:39278437117f84180ad381c3d7edf997e977c8fbff2049916e58a120a8e9db5a",
+      "version": "0.9.0",
+      "calls": 1
+    },
+    {
+      "id": "@nerve/slide-deck",
+      "digest": "sha256:97d54c3d2ea96e68ab2cc526e8ad860bad6b1eb2d148cff210e60a8202da3942",
+      "version": "1.0.0",
+      "calls": 3
+    }
+  ]
+}
+```
+
+| Member | Value |
+|---|---|
+| `schemaVersion` | `1`. |
+| `revision` | The revision of the last document that Nerve read, accepted or refused. Empty when Nerve read none, or when the revision is not a digest: the receiver accepts only an empty revision or a `sha256:` digest, and the MCP gateway gives digests. |
+| `status` | `accepted`, or `refused` when Nerve refused the last document that it read. |
+| `reason` | Why Nerve refused the document, at most 512 bytes (cut at a character). Empty when `status` is `accepted`. |
+| `nerveVersion` | The version of Nerve, 1 to 64 bytes. |
+| `items` | Each item of the last good document that Nerve serves, at most 200, with `id`, `installedBy`, `version` and `digest` of the document. An item that Nerve leaves out (another kind, availability or `installedBy`) is not in the report. `state`: `on`; `off` when a person turned the skill off; `failed` when the content is not in the cache. |
+| `inUse` | Releases loaded by live clients at report time, at most 400 distinct (`id`, `digest`, `version`) references in that order. A previous release can appear until the client rebuilds on a safe turn or closes. An idle conversation without a client holds none. |
+| `usageSince` | First UTC date of the seven-day window (`YYYY-MM-DD`), even for an empty report. |
+| `usageTruncated` | True when more than 400 reportable releases have reads in the window. |
+| `usage` | The `skill_get` count per release (`id`, `digest`, `version`), at most the first 400 distinct releases sorted by those fields. |
+
+- The report names only items of the scope `nerve` (`@nerve/<slug>`).
+  Nerve leaves an item, a version in use or a usage entry with another id
+  out of the report. Each report is at most 256 KiB (262144 bytes).
+- Nerve sends a report when the applied set changes: the items of the
+  report, their states, or the `status` and `reason`. A read of the library
+  and an on or off choice on the Skills page start this check. Nerve also
+  sends a report every 15 minutes. It sends at most one report in 10
+  seconds, and none while it has read no library (no document yet, or HTTP
+  404 on `/library`). The first report after a library comes back goes at
+  once.
+- The request has `Content-Type: application/json`. The gateway refuses
+  another media type (400), so that a web page inside the machine cannot
+  send a report without a CORS preflight.
+- 202, with no body: the report is sent.
+- 429 `report_rate_limited` or 503 `library_unavailable`, with `Retry-After`
+  of 1 to 10 seconds (the rest of the agent's 10-second window), or 429
+  `agent_request_limit` with `Retry-After: 1`: Nerve sends the report again
+  `Retry-After` seconds after the answer, and not before 10 seconds after
+  the last report. A `Retry-After` that is missing or not a number of
+  seconds counts as 10 seconds; more than 15 minutes counts as 15 minutes.
+  Nerve keeps the 10-second window in memory: a restart within 10 seconds of
+  a report can get one 429, and then Nerve waits for `Retry-After`.
+- 400 `invalid_report`: the gateway refused the body (not valid, over
+  256 KiB, sent too slowly, or another media type). It counts as the agent's
+  report for the 10-second window. Nerve logs one warning for each new
+  problem, and sends again at the next change or after 15 minutes.
+- 404: the gateway offers no library. Nerve logs at debug level only, and
+  sends no report until it reads a document with another revision, or until
+  the gateway offers no library document and then offers one again. Then
+  the report goes at once.
+- Any other answer, no answer, or an answer after 5 seconds: Nerve logs one
+  warning for each new problem. It sends again at the next change or after
+  15 minutes.
+- Nerve does not read the body of the answer.
+
+Every send counts reads by event time from the local skill usage records, for
+this UTC day and the preceding six. Reads from an older release still count;
+creates, updates and reads of skills outside the library do not. The receiver
+replaces the previous window rather than adding counts. Retrying a report
+therefore cannot double-count a read. An agent that stops reporting leaves
+its last reported window in the console, with its original dates.
 
 ## MCP Apps
 

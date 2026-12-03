@@ -5,11 +5,13 @@ skills and resolves one id to a folder that holds ``SKILL.md``. The folder of
 an id is the source's own choice: it need not be ``<root>/<id>``, and two
 reads can give two folders.
 
-Two sources ship with Nerve:
+The sources of Nerve:
 
 - ``workspace``: ``<workspace>/skills/<id>/``. Writable, bare ids.
 - ``platform``: ``<config_dir>/skills/<id>/``, next to ``platform.md``.
   Read only, bare ids. A locked instance does not read it.
+- ``library`` (``nerve/skills/library.py``), in external mode only: the
+  library of the MCP gateway. Read only, qualified ids.
 
 An id is bare (``deploy``) or qualified (``@<scope>/<slug>``). Only a source
 that is not ``workspace`` can serve a qualified id.
@@ -66,6 +68,13 @@ class SkillEntry:
     path: Path
     # The digest of the skill's content, when the source gives one.
     digest: str | None = None
+    # The name, the description and the version that the source gives. Each
+    # one that is not None wins over the value in SKILL.md.
+    name: str | None = None
+    description: str | None = None
+    version: str | None = None
+    # A required skill is on, and a person cannot turn it off.
+    required: bool = False
 
 
 class SkillSource(ABC):
@@ -74,16 +83,31 @@ class SkillSource(ABC):
     name: str = ""
     # Used in messages: "This skill is provided by <label> ...".
     label: str = ""
+    unavailable_hint = "It is available in a new session."
     read_only: bool = True
+    # Whether Nerve reads the YAML frontmatter of the source's SKILL.md
+    # files. A source that does not gives the name, the description and the
+    # version in its entries; Nerve then takes the body after the
+    # frontmatter block as text and parses nothing.
+    reads_frontmatter: bool = True
 
     @property
     def read_only_message(self) -> str:
         return f"This skill is provided by {self.label} and cannot be changed here."
 
+    @property
+    def required_message(self) -> str:
+        return f"Required by {self.label}"
+
     def available(self) -> bool:
         """Whether the source is read now. A locked instance does not read
         the platform source, for example."""
         return True
+
+    def required(self, skill_id: str) -> bool:
+        """Whether the source marks ``skill_id`` required, also when it
+        cannot serve the skill now. Blocking."""
+        return False
 
     @abstractmethod
     def accepts(self, skill_id: str) -> bool:

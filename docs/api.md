@@ -1847,6 +1847,24 @@ read-only skill in `skills/` in the config directory
 ([platform skills](architecture.md#platform-skills)). Another read-only source
 has its own name ([sources and ids](architecture.md#sources-and-ids)).
 
+A skill of the source `library`
+([skills from the MCP gateway](config.md#skills-from-the-mcp-gateway)) has
+three more fields, from the last good library document:
+
+```json
+{
+  "id": "@nerve/release-notes", "source": "library", "version": "2.1.0",
+  "installed_by": "required", "locked": true,
+  "managed_by": {"name": "Example Corp", "url": "https://console.example.com/tenants/6b0c1d2e-3f40-4a51-8b62-7c83d94ea5f1/library"}
+}
+```
+
+`installed_by` is `required` or `default`. `locked` is true for a `required`
+skill: `PATCH /api/skills/{id}/toggle` refuses it with HTTP 409. `managed_by`
+names the organization that manages the library and the page of its console
+(`null` when the document has none). Its `version` is the version of the
+document. `GET /api/skills/{id}` gives the same fields.
+
 A skill id in a path is bare (`code-review`) or qualified
 (`@acme/code-review`). The routes take an id with a `/`, as is or encoded
 (`/api/skills/%40acme%2Fcode-review`). A string that is not a skill id gets

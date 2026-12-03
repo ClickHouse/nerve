@@ -101,6 +101,40 @@ describe('SkillDetailPage', () => {
     expect(screen.getByRole('textbox')).toHaveAttribute('readonly');
   });
 
+  it('locks the switch of a required library skill', async () => {
+    getSkill.mockResolvedValue(detail({
+      id: '@nerve/deck', name: 'deck', source: 'library', installed_by: 'required', locked: true,
+      managed_by: { name: 'Example Corp', url: 'https://console.example.com/library' },
+    }));
+    renderPage('/skills/%40nerve%2Fdeck');
+
+    expect(await screen.findByText('Published by Nerve')).toBeInTheDocument();
+    expect(screen.getByText('This published version is read-only.'))
+      .toBeInTheDocument();
+    const enabled = screen.getByRole('button', { name: 'Enabled' });
+    expect(enabled).toBeDisabled();
+    expect(enabled).toHaveAccessibleDescription('Required by Example Corp');
+    await userEvent.click(enabled);
+    expect(toggleSkill).not.toHaveBeenCalled();
+    expect(screen.getByRole('link', { name: /Managed by Example Corp/ }))
+      .toHaveAttribute('href', 'https://console.example.com/library');
+  });
+
+  it('keeps the switch of a library skill that is installed by default', async () => {
+    getSkill.mockResolvedValue(detail({
+      id: '@nerve/deck', name: 'deck', source: 'library', installed_by: 'default', locked: false,
+      managed_by: { name: 'Example Corp', url: 'https://console.example.com/library' },
+    }));
+    toggleSkill.mockResolvedValue({ id: '@nerve/deck', enabled: false });
+    renderPage('/skills/%40nerve%2Fdeck');
+
+    const toggle = await screen.findByRole('button', { name: 'Enabled' });
+    expect(toggle).toHaveAccessibleDescription('Turning this skill on or off affects everyone who uses this agent.');
+    await userEvent.click(toggle);
+    expect(toggleSkill).toHaveBeenCalledWith('@nerve/deck', false);
+    expect(screen.queryByText('Required by Example Corp')).not.toBeInTheDocument();
+  });
+
   it('keeps the edit and delete controls for a workspace skill', async () => {
     getSkill.mockResolvedValue(detail({ source: 'workspace' }));
     renderPage();

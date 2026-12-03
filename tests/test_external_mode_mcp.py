@@ -12,6 +12,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from unittest.mock import patch
 
+import httpx
 import pytest
 from claude_agent_sdk import AssistantMessage, ResultMessage, TextBlock
 
@@ -52,6 +53,7 @@ def _engine(tmp_path: Path, db, gateway: FakeGateway | None = None) -> AgentEngi
     engine = AgentEngine(_config(tmp_path, **extra), db)
     if gateway is not None and engine._mcp_gateway is not None:
         engine._mcp_gateway = gateway.reader()
+        engine._library._transport = httpx.MockTransport(gateway)
     return engine
 
 

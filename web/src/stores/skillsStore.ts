@@ -4,10 +4,17 @@ import { api } from '../api/client';
 /**
  * Where a skill comes from. `workspace`: this agent's own skills, which can be
  * changed. `platform`: the operator or the hosting platform wrote it in the
- * config directory, and it is read only here. Any other value is another
- * source of read-only skills.
+ * config directory, and it is read only here. `library`: the organization's
+ * library, from the MCP gateway (external mode), read only. Any other value
+ * is another source of read-only skills.
  */
-export type SkillSource = 'workspace' | 'platform' | (string & {});
+export type SkillSource = 'workspace' | 'platform' | 'library' | (string & {});
+
+/** Who manages a library skill, and the page of its console. */
+export interface ManagedBy {
+  name: string;
+  url: string;
+}
 
 export interface Skill {
   id: string;
@@ -25,6 +32,13 @@ export interface Skill {
   last_used: string | null;
   created_at: string;
   updated_at: string;
+  /** A library skill only: `required` or `default`. */
+  installed_by?: string;
+  /** A library skill that the organization made required: a person cannot
+   * turn it off. */
+  locked?: boolean;
+  /** A library skill only. */
+  managed_by?: ManagedBy | null;
 }
 
 export interface SkillDetail extends Skill {

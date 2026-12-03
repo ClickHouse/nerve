@@ -7,7 +7,8 @@ from pydantic import BaseModel
 
 from nerve.gateway.auth import require_auth
 from nerve.gateway.routes._deps import get_deps
-from nerve.skills.manager import SOURCE_WORKSPACE, validate_skill_id
+from nerve.skills.library import SOURCE_LIBRARY, LibraryCatalog, LibrarySource
+from nerve.skills.manager import SOURCE_WORKSPACE, SkillManager, validate_skill_id
 from nerve.skills.sources import is_qualified_id
 
 router = APIRouter(dependencies=[Depends(require_auth)])
@@ -35,14 +36,43 @@ def _require_skill_manager():
     return deps.engine._skill_manager
 
 
+def _library_catalog(mgr: SkillManager | None) -> LibraryCatalog | None:
+    """The last good library document of the manager's library source."""
+    for source in mgr.sources if mgr is not None else ():
+        if isinstance(source, LibrarySource):
+            return source.library.catalog
+    return None
+
+
+def _library_fields(catalog: LibraryCatalog | None, skill_id: str) -> dict:
+    """What the Skills page shows of a library skill: how it got on the
+    agent, whether a person cannot turn it off, and who manages the library
+    and where. The ``version`` of a library skill is already the version of
+    the document."""
+    item = catalog.item(skill_id) if catalog is not None else None
+    if item is None or not item.usable:
+        return {}
+    managed_by = catalog.managed_by
+    return {
+        "installed_by": item.installed_by,
+        "locked": item.required,
+        "managed_by": (
+            {"name": managed_by.name, "url": managed_by.url} if managed_by is not None else None
+        ),
+    }
+
+
 @router.get("/api/skills")
 async def list_skills():
     """List all skills with usage stats and where each one comes from."""
     deps = get_deps()
     skills = await deps.db.get_all_skills_with_stats()
     mgr = getattr(deps.engine, "_skill_manager", None) if deps.engine else None
+    catalog = _library_catalog(mgr)
     for skill in skills:
         skill["source"] = mgr.source(skill["id"]) if mgr else SOURCE_WORKSPACE
+        if skill["source"] == SOURCE_LIBRARY:
+            skill.update(_library_fields(catalog, skill["id"]))
     return {"skills": skills}
 
 
@@ -114,6 +144,9 @@ async def get_skill_detail(skill_id: str):
     stats = await deps.db.get_skill_stats(skill_id)
     usage = await deps.db.get_skill_usage(skill_id, limit=20)
     refs = await mgr.list_references(skill_id)
+    library = (
+        _library_fields(_library_catalog(mgr), skill.id) if skill.source == SOURCE_LIBRARY else {}
+    )
 
     return {
         "id": skill.id,
@@ -135,6 +168,7 @@ async def get_skill_detail(skill_id: str):
         "recent_usage": usage,
         "created_at": db_row.get("created_at") if db_row else None,
         "updated_at": db_row.get("updated_at") if db_row else None,
+        **library,
     }
 
 

@@ -20,6 +20,13 @@ reads them. A locked instance does not read them.
 
 A session uses the read-only skills that its system prompt was built with
 (:class:`SessionSkillSet`). Workspace skills are read live.
+
+A source can give the name, the description and the version of a skill; they
+win over the frontmatter of ``SKILL.md``. A source can also tell Nerve not to
+parse the frontmatter (``SkillSource.reads_frontmatter``), and mark a skill
+required: it is on, and :meth:`SkillManager.toggle_skill` refuses it with
+:class:`RequiredSkillError`. The person's choice stays in the database and
+applies again when the source does not mark the skill required.
 """
 
 from __future__ import annotations
@@ -30,7 +37,7 @@ import os
 import re
 import shutil
 import subprocess
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from types import MappingProxyType
@@ -63,6 +70,7 @@ __all__ = [
     "SOURCE_WORKSPACE",
     "PlatformSkillError",
     "ReadOnlySkillError",
+    "RequiredSkillError",
     "SessionSkill",
     "SessionSkillSet",
     "SkillContent",
@@ -162,6 +170,11 @@ class ReadOnlySkillError(RuntimeError):
 PlatformSkillError = ReadOnlySkillError
 
 
+class RequiredSkillError(RuntimeError):
+    """Raised for a person's on or off choice for a skill that a read-only
+    source marks required."""
+
+
 class SkillExistsError(RuntimeError):
     """Raised for a create whose id already has a folder under ``skills/``."""
 
@@ -175,12 +188,9 @@ class SkillExistsError(RuntimeError):
 class SkillNotInSessionError(LookupError):
     """Raised for a read-only skill that is not in the session's skill set."""
 
-    def __init__(self, skill_id: str):
+    def __init__(self, skill_id: str, hint: str):
         self.skill_id = skill_id
-        super().__init__(
-            f"Skill {skill_id} is not available in this session. "
-            f"It is available in a new session."
-        )
+        super().__init__(f"Skill {skill_id} is not available in this session. {hint}")
 
 
 def validate_skill_id(skill_id: object) -> str:
@@ -245,6 +255,24 @@ def _parse_skill_md(raw: str) -> tuple[dict, str]:
     return frontmatter, body
 
 
+# The line that opens and closes a frontmatter block.
+FRONTMATTER_DELIMITER = "---"
+
+
+def _body_after_frontmatter(raw: str) -> str:
+    """The body of a SKILL.md whose frontmatter Nerve does not parse: the
+    text after the frontmatter block, with no parse. A block opens with a
+    first line that is exactly ``---`` and closes at the next line that is
+    exactly ``---``. A file with no such block is the body as it is.
+    Nerve reads SKILL.md in text mode, so each line ends in ``\\n``."""
+    lines = raw.split("\n")
+    if lines[0] == FRONTMATTER_DELIMITER:
+        for index in range(1, len(lines)):
+            if lines[index] == FRONTMATTER_DELIMITER:
+                return "\n".join(lines[index + 1:]).strip()
+    return raw
+
+
 def _build_skill_md(name: str, description: str, body: str = "", version: str = "1.0.0", **extra) -> str:
     """Build a SKILL.md file from components."""
     fm: dict[str, Any] = {"name": name, "description": description, "version": version}
@@ -273,10 +301,12 @@ class SkillManager:
         config_dir: Path | None = None,
         *,
         sources: Sequence[SkillSource] = (),
+        on_toggle: Callable[[str], None] | None = None,
     ):
         """``sources`` are more read-only sources, after the platform's.
         Each must refuse bare ids that the platform or the workspace can
-        hold, or come after them in precedence."""
+        hold, or come after them in precedence. ``on_toggle`` gets the id of
+        each skill that a person turned on or off."""
         self.skills_dir = workspace / "skills"
         self.workspace_source = WorkspaceSource(self.skills_dir)
         # Platform skills: ``<config_dir>/skills``, next to ``platform.md``.
@@ -295,6 +325,7 @@ class SkillManager:
                 raise ValueError(f"skill source {source.name!r} must be read only")
             read_only.append(source)
         self._read_only_sources = read_only
+        self._on_toggle = on_toggle
         self.db = db
         self._cache: dict[str, SkillMeta] = {}
         # The entry of each skill of the last scan: its source and folder.
@@ -344,7 +375,7 @@ class SkillManager:
             if held is not None and self.source_available(held.source):
                 return SkillEntry(held.id, held.source, held.path, held.digest)
             if live is not None:
-                raise SkillNotInSessionError(skill_id)
+                raise SkillNotInSessionError(skill_id, live[0].unavailable_hint)
         elif live is not None:
             return live[1]
         if self.workspace_source.accepts(skill_id):
@@ -376,6 +407,28 @@ class SkillManager:
         live = self._read_only_entry(skill_id)
         if live is not None:
             raise ReadOnlySkillError(live[0].read_only_message)
+
+    def _required_by(self, skill_id: str) -> SkillSource | None:
+        """The read-only source that marks ``skill_id`` required, also when
+        it cannot serve the skill now. ``None`` for another id or a string
+        that is not an id."""
+        if not is_skill_id(skill_id):
+            return None
+        for source in self._read_only_sources:
+            if source.available() and source.accepts(skill_id) and source.required(skill_id):
+                return source
+        return None
+
+    def _skill_md(self, source: str, raw: str) -> tuple[dict, str]:
+        """The frontmatter and the body of a SKILL.md of ``source``. For a
+        source that does not read frontmatter: no frontmatter, and the body
+        split off as text."""
+        reads = all(
+            s.reads_frontmatter for s in self._read_only_sources if s.name == source
+        )
+        if reads:
+            return _parse_skill_md(raw)
+        return {}, _body_after_frontmatter(raw)
 
     async def discover(self) -> list[SkillMeta]:
         """Scan the skill sources for SKILL.md files, parse frontmatter,
@@ -445,19 +498,23 @@ class SkillManager:
             found_ids.add(skill_id)
 
             try:
-                fm, body = _parse_skill_md(raw)
+                fm, body = self._skill_md(entry.source, raw)
 
-                name = fm.get("name", skill_id)
-                description = fm.get("description", "")
-                if not description:
-                    # Use first non-empty line of body as fallback
-                    for line in body.split("\n"):
-                        line = line.strip()
-                        if line and not line.startswith("#"):
-                            description = line[:200]
-                            break
+                # The source's values win over the frontmatter.
+                name = entry.name if entry.name is not None else fm.get("name", skill_id)
+                if entry.description is not None:
+                    description = entry.description
+                else:
+                    description = fm.get("description", "")
+                    if not description:
+                        # Use first non-empty line of body as fallback
+                        for line in body.split("\n"):
+                            line = line.strip()
+                            if line and not line.startswith("#"):
+                                description = line[:200]
+                                break
 
-                version = fm.get("version", "1.0.0")
+                version = entry.version if entry.version is not None else fm.get("version", "1.0.0")
                 user_invocable = fm.get("user-invocable", True)
                 model_invocable = not fm.get("disable-model-invocation", False)
                 allowed_tools_raw = fm.get("allowed-tools")
@@ -484,7 +541,7 @@ class SkillManager:
                     name=name,
                     description=description,
                     version=str(version),
-                    enabled=preferences.get(skill_id, True),
+                    enabled=entry.required or preferences.get(skill_id, True),
                     user_invocable=user_invocable,
                     model_invocable=model_invocable,
                     allowed_tools=allowed_tools,
@@ -508,6 +565,7 @@ class SkillManager:
                     model_invocable=model_invocable,
                     allowed_tools=allowed_tools,
                     metadata=extra_meta,
+                    required=entry.required,
                 )
 
             except Exception as e:
@@ -564,15 +622,21 @@ class SkillManager:
             return None
 
         raw = await asyncio.to_thread(skill_md.read_text, encoding="utf-8")
-        fm, body = _parse_skill_md(raw)
+        fm, body = self._skill_md(entry.source, raw)
 
-        # Get metadata from the cache when it is of the same folder
+        held = skill_set.get(skill_id) if skill_set is not None else None
+        if held is not None and (held.source != entry.source or held.path != skill_dir):
+            held = None
         cached = self._cache.get(skill_id)
         scanned = self._entries.get(skill_id)
         if cached and (scanned is None or scanned.path == skill_dir):
+            # Releases can share a content-addressed folder. Keep the pinned
+            # release label; unversioned folders still use their live metadata.
+            label = held if held is not None and held.digest is not None else cached
             return SkillContent(
-                id=cached.id, name=cached.name, description=cached.description,
-                version=cached.version, enabled=cached.enabled,
+                id=cached.id, name=label.name, description=label.description,
+                version=label.version,
+                enabled=cached.enabled,
                 user_invocable=cached.user_invocable,
                 model_invocable=cached.model_invocable,
                 allowed_tools=cached.allowed_tools,
@@ -588,12 +652,23 @@ class SkillManager:
                 digest=entry.digest,
             )
 
-        # Fallback: parse from file
-        name = fm.get("name", skill_id)
-        description = fm.get("description", "")
+        # Fallback: the session's values for its folder, else the source's,
+        # else the file's
+        if held is not None:
+            name, description, version = held.name, held.description, held.version
+        else:
+            name = entry.name if entry.name is not None else fm.get("name", skill_id)
+            description = (
+                entry.description if entry.description is not None
+                else fm.get("description", "")
+            )
+            version = (
+                entry.version if entry.version is not None
+                else str(fm.get("version", "1.0.0"))
+            )
         return SkillContent(
             id=skill_id, name=name, description=description,
-            version=str(fm.get("version", "1.0.0")),
+            version=version,
             content=body, raw=raw,
             has_references=(skill_dir / "references").is_dir(),
             has_scripts=(skill_dir / "scripts").is_dir(),
@@ -728,21 +803,31 @@ class SkillManager:
 
     async def toggle_skill(self, skill_id: str, enabled: bool) -> bool:
         """Turn a skill on or off. The choice is kept apart from the index,
-        so it holds across a restart, a reload and a sync."""
-        ensure_not_locked("toggle a skill")
+        so it holds across a restart, a reload and a sync. A required skill
+        is refused first, also on a locked instance."""
         skill_id = validate_skill_id(skill_id)
+        required_by = self._required_by(skill_id)
+        if required_by is not None:
+            raise RequiredSkillError(required_by.required_message)
+        ensure_not_locked("toggle a skill")
         existing = await self.db.get_skill_row(skill_id)
         if not existing:
             return False
         await self.db.update_skill_enabled(skill_id, enabled)
         if skill_id in self._cache:
             self._cache[skill_id].enabled = enabled
+        if self._on_toggle is not None:
+            self._on_toggle(skill_id)
         return True
 
     async def is_enabled(self, skill_id: str) -> bool:
-        """Whether the skill is on now. It reads the database at each call,
-        so a change on the Skills page applies to a running session."""
-        return await self.db.skill_enabled(validate_skill_id(skill_id))
+        """Whether the skill is on now: required by its source, or on in the
+        database. It reads both at each call, so a change on the Skills page
+        or of the source applies to a running session."""
+        skill_id = validate_skill_id(skill_id)
+        if self._required_by(skill_id) is not None:
+            return True
+        return await self.db.skill_enabled(skill_id)
 
     async def list_references(
         self, skill_id: str, skill_set: SessionSkillSet | None = None,
@@ -862,7 +947,7 @@ class SkillManager:
             }
             for skill in skill_set.skills.values()
             if skill.model_invocable
-            and preferences.get(skill.id, True)
+            and (preferences.get(skill.id, True) or self._required_by(skill.id) is not None)
             and self.source_available(skill.source)
         ]
         held = {

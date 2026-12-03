@@ -894,11 +894,20 @@ Uses Zustand for lightweight state management:
   - The Skills page has two sections. **This agent's skills** holds the
     workspace skills: a person can create, change, delete and turn them on or
     off. **Provided** holds the read-only skills, in one group for each
-    source: first **From the platform**, then the other sources by name. A
-    provided skill has a switch to turn it on or off, and no edit or delete
-    control. The page hides **Provided** when no source provides a skill.
+    source: first **From the platform**, then **From the Nerve skills library** (the
+    library of the MCP gateway in external mode), then the other sources by
+    name. A provided skill has a switch to turn it on or off, except a skill
+    that the organization requires (below), and no edit or delete control.
+    When a provided skill is required, the text under **Provided** says that
+    such a skill stays on. The page hides **Provided** when no source
+    provides a skill.
   - The groups come from the `source` field of `GET /api/skills`, with the
     headings in `PROVIDED_SOURCES` (`web/src/pages/skillSources.ts`). A source
     that is not in it gets the heading "From <source>".
   - A provided skill has a badge with its source (**Platform** for a platform
-    skill). Its detail view is read only, without Save or Delete.
+    skill, **Published by Nerve** for a library skill). Its detail view is read
+    only, without Save or Delete.
+  - A skill with `locked` (a library skill that the organization made
+    required) has a switch that is disabled, on the card and on the detail
+    view, the text "Required by ‹tenant name›", and a link to the
+    console page of `managed_by` (only an `http` or `https` URL). Turning a default library skill on or off changes it for everyone using that agent.
