@@ -994,13 +994,19 @@ class AgentEngine:
             logger.warning("Failed to get skill summaries: %s", e)
             return None
 
-    async def initialize(self, *, reconcile_agents: bool = True) -> None:
+    async def initialize(
+        self, *, reconcile_agents: bool = True, report_library: bool = True,
+    ) -> None:
         """Initialize the agent engine — set up tools and main session.
 
         ``reconcile_agents=False`` leaves agent records a previous process
         left live alone: a one-shot CLI engine (``nerve sync``, ``nerve
         cron``) started while the gateway runs must not mark the gateway's
         live agents interrupted.
+
+        ``report_library=False`` sends no library report: a one-shot CLI
+        engine passes it, also while the gateway does not run, because its
+        sessions are not the agent's sessions.
         """
         self._memory_bridge = create_memory_bridge(self.config, audit_db=self.db)
         await self._memory_bridge.initialize()
@@ -1037,9 +1043,7 @@ class AgentEngine:
         except Exception as e:
             logger.error("Skills discovery failed: %s", e)
         await self._refresh_library()
-        if self._library is not None and reconcile_agents:
-            # A one-shot command does not report: its sessions are not the
-            # agent's sessions.
+        if self._library is not None and report_library:
             self._library_reporter = LibraryReporter(
                 self._library, self.db,
                 in_use=self._library_in_use, nerve_version=nerve_version,

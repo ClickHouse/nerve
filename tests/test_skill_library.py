@@ -1972,7 +1972,7 @@ class TestEngine:
         daemon, _ = _engine(tmp_path, db, gateway)
         command, command_backend = _engine(tmp_path, db, gateway)
         await _initialize(daemon)
-        await _initialize(command, reconcile_agents=False)
+        await _initialize(command, reconcile_agents=False, report_library=False)
         try:
             assert daemon._library.state_dir == command._library.state_dir
             await _session(command, db, "c1")

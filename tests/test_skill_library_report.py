@@ -958,10 +958,13 @@ class TestEngine:
         assert reporter._task is None and engine._library_reporter is None
 
     @pytest.mark.asyncio
-    async def test_a_one_shot_command_does_not_report(self, tmp_path, db, gateway, external, unlocked):
+    @pytest.mark.parametrize("gateway_running", [True, False], ids=["beside-gateway", "alone"])
+    async def test_a_one_shot_command_does_not_report(
+        self, tmp_path, db, gateway, external, unlocked, gateway_running,
+    ):
         gateway.publish("deck")
         engine, _ = _engine(tmp_path, db, gateway)
-        await _initialize(engine, reconcile_agents=False)
+        await _initialize(engine, reconcile_agents=not gateway_running, report_library=False)
         try:
             assert engine._library_reporter is None
             engine._library_report_due()

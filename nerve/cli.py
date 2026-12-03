@@ -3756,13 +3756,13 @@ async def _start_one_shot_engine(config, db):
 
     While the gateway runs, the agent records a previous process left live
     are the gateway's own agents, so the engine leaves them alone instead of
-    marking them interrupted.
+    marking them interrupted. The engine never sends the library report.
     """
     from nerve.agent.engine import AgentEngine
 
     engine = AgentEngine(config, db)
     gateway_running, _pid = _get_daemon_status()
-    await engine.initialize(reconcile_agents=not gateway_running)
+    await engine.initialize(reconcile_agents=not gateway_running, report_library=False)
     return engine
 
 
