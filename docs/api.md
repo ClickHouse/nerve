@@ -115,6 +115,13 @@ is not set). In local mode, and in external mode with neither setting, the
 member is absent. See
 [Published artifacts](web-ui.md#published-artifacts).
 
+When `NERVE_DISPLAY_NAME` names the agent, the answer also has
+`"agent_name": "Ada"`: the variable without leading and trailing spaces. A
+hosting platform sets the variable from its own record of the agent. The
+member is absent when the variable is not set, is blank, or has a control
+character. The web UI puts the name in the browser tab title (see
+[Layout](web-ui.md#layout)).
+
 ### Accounts
 
 Every signed-in account can manage accounts. System credentials cannot. Account

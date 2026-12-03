@@ -75,6 +75,10 @@ The sidebar is collapsible (toggle in header, persists via localStorage). The si
 
 On a phone (narrower than 768 px), a bar at the bottom replaces the nav rail: **Inbox**, **Chat**, **Tasks**, **Notifs** (with the count of pending notifications) and **More** (all other pages, Plans included). On the chat page the session list is a drawer over the chat.
 
+The top of the nav rail shows the icon of the browser tab (`/favicon.ico`). Behind the Nerve Cloud gateway that is the agent's icon. A local install shows its [favicon](config.md#favicon), or the letter N when it has none.
+
+The browser tab title is the agent's name, and on the chat page the open session's title, then `|` and the agent's name. The agent's name comes from `NERVE_DISPLAY_NAME`, which a hosting platform sets (see [`GET /api/auth/me`](api.md#get-apiauthme)). Without it the title is `Nerve`, or the session's title alone.
+
 ## Features
 
 ### Session Management

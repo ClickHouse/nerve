@@ -39,6 +39,7 @@ from nerve.gateway.routes.accounts import (
 )
 from nerve.gateway.routes.actors import actor_out
 from nerve.identity import Actor, ActorResolutionError, actor_for_account
+from nerve.setup_checklist import platform_agent_name
 
 logger = logging.getLogger(__name__)
 
@@ -347,6 +348,8 @@ class ViewerResponse(BaseModel):
     preview: ViewerPreview | None = None
     # Only in external mode with artifacts.publish or artifacts.viewer_origin.
     artifacts: ViewerArtifacts | None = None
+    # Only when NERVE_DISPLAY_NAME names the agent; absent otherwise.
+    agent_name: str | None = None
 
 
 @router.get("/api/auth/me", response_model=ViewerResponse)
@@ -359,6 +362,9 @@ async def who_am_i(actor: Actor = Depends(require_auth)):
     the Preview tab (``nerve/gateway/routes/preview.py``). ``artifacts`` is
     there only in external mode with ``artifacts.publish`` or
     ``artifacts.viewer_origin`` set (``nerve/gateway/routes/artifacts.py``).
+    ``agent_name`` is there only when ``NERVE_DISPLAY_NAME`` names the agent
+    (:func:`nerve.setup_checklist.platform_agent_name`); the web UI puts it in
+    the browser tab title.
     """
     db = get_deps().db
     ref = await db.get_actor_ref(actor.actor_id)
@@ -371,6 +377,10 @@ async def who_am_i(actor: Actor = Depends(require_auth)):
     ).model_dump(mode="json", by_alias=True)
     body.pop("preview")
     body.pop("artifacts")
+    body.pop("agent_name")
+    agent_name = platform_agent_name()
+    if agent_name is not None:
+        body["agent_name"] = agent_name
     if get_deps().preview_serving:
         from nerve.gateway.routes.preview import PREVIEW_MAX_BYTES
 
