@@ -24,6 +24,7 @@ import pytest_asyncio
 from nerve.skills import library_report as report_module
 from nerve.skills.library import SOURCE_LIBRARY, LibrarySource
 from nerve.skills.library_report import (
+    MAX_BATCH_REFUSALS,
     MAX_REASON_BYTES,
     MIN_REPORT_INTERVAL_SECONDS,
     REPORT_INTERVAL_SECONDS,
@@ -761,6 +762,50 @@ class TestUsage:
         # The calls after the batch go in the next one.
         await _due(env, REPORT_INTERVAL_SECONDS)
         assert env.gateway.reports[-1]["usage"] == [{"id": DECK, "digest": DIGEST_A, "calls": 5}]
+
+    @pytest.mark.asyncio
+    async def test_a_batch_refused_three_times_is_dropped(self, env, caplog):
+        env.gateway.publish("deck")
+        await env.library.refresh()
+        await _use(env.db, DECK, DIGEST_A, 2)
+        env.gateway.answers = [400] * MAX_BATCH_REFUSALS
+
+        with caplog.at_level(logging.WARNING, logger=report_module.__name__):
+            for _ in range(MAX_BATCH_REFUSALS):
+                await _due(env, REPORT_INTERVAL_SECONDS)
+        refused = list(env.gateway.reports)
+        assert len(refused) == MAX_BATCH_REFUSALS
+        assert len({r["usageId"] for r in refused}) == 1
+        assert refused[0]["usage"] == [{"id": DECK, "digest": DIGEST_A, "calls": 2}]
+        state = await _state(env.db)
+        assert (state["usage_cursor"], state["batch_id"], state["batch_end"]) == (2, None, None)
+        assert "the batch is dropped, with 1 usage entries" in caplog.text
+
+        # The calls after the dropped batch go in a new batch.
+        await _use(env.db, DECK, DIGEST_A, 5)
+        await _due(env, REPORT_INTERVAL_SECONDS)
+        last = env.gateway.reports[-1]
+        assert last["usage"] == [{"id": DECK, "digest": DIGEST_A, "calls": 5}]
+        assert last["usageId"] != refused[0]["usageId"]
+
+    @pytest.mark.asyncio
+    async def test_fewer_refusals_keep_the_batch(self, env):
+        env.gateway.publish("deck")
+        await env.library.refresh()
+        await _use(env.db, DECK, DIGEST_A, 2)
+        env.gateway.answers = [400] * (MAX_BATCH_REFUSALS - 1) + [503, 202]
+
+        for _ in range(MAX_BATCH_REFUSALS - 1):
+            await _due(env, REPORT_INTERVAL_SECONDS)
+        await _due(env, REPORT_INTERVAL_SECONDS)
+        await _due(env, REPORT_INTERVAL_SECONDS)
+
+        reports = env.gateway.reports
+        assert len(reports) == MAX_BATCH_REFUSALS + 1
+        assert len({r["usageId"] for r in reports}) == 1
+        assert reports[-1]["usage"] == [{"id": DECK, "digest": DIGEST_A, "calls": 2}]
+        state = await _state(env.db)
+        assert (state["usage_cursor"], state["batch_id"], state["batch_end"]) == (2, None, None)
 
     @pytest.mark.asyncio
     async def test_the_cursor_moves_only_after_a_2xx(self, env):

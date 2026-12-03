@@ -233,8 +233,9 @@ class SkillStore:
         return batch
 
     async def library_usage_sent(self, end: int) -> None:
-        """A report with the batch that ends at ``end`` got a 2xx answer:
-        move the cursor to ``end`` and remove the batch."""
+        """The batch that ends at ``end`` is done (a report with it got a
+        2xx answer, or the reporter dropped it after 400 answers): move the
+        cursor to ``end`` and remove the batch."""
         await self._write(
             """UPDATE library_report_state
                SET usage_cursor = batch_end, batch_id = NULL, batch_end = NULL,

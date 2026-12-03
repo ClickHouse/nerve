@@ -2892,6 +2892,11 @@ with `source` `library` and `action` `get`, for each `id` and `digest`.
   each report until one gets a 2xx answer, also after a restart. Then it moves
   the cursor to the end of the batch. The calls that came after the batch go
   in the next batch.
+- When the gateway answers HTTP 400 to three reports with the same batch in
+  one process, Nerve drops the batch: it moves the cursor to the end of the
+  batch, and the calls of the batch are not counted. A batch that the gateway
+  always refuses then does not stop the later reports. A restart starts the
+  count again.
 - The receiver adds the counts of one `usageId` once, so a report that it
   receives again adds nothing.
 

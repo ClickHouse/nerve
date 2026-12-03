@@ -17,7 +17,9 @@ The organization's console shows it as reported by the agent.
   usage batch (``usageId``). Nerve sends the same batch, with the same id
   and the same counts, until a report gets a 2xx answer. Only then does the
   usage cursor move (migration v076). The receiver adds the counts of one
-  batch id once.
+  batch id once. After three 400 answers to reports with the same batch in
+  one process, Nerve drops the batch: the cursor moves to its end, and its
+  counts are lost.
 - Only the gateway process reports. A one-shot command does not: its
   sessions are not the agent's sessions.
 
@@ -50,6 +52,7 @@ from nerve.skills.library import (
 
 if TYPE_CHECKING:
     from nerve.db import Database
+    from nerve.db.skills import LibraryUsageBatch
 
 logger = logging.getLogger(__name__)
 
@@ -78,6 +81,12 @@ MAX_NERVE_VERSION_BYTES = 64
 # The answers after which Nerve sends again after Retry-After.
 RETRY_STATUSES = frozenset({429, 503})
 NOT_FOUND = 404
+# The gateway refuses the report (invalid_report). After this many such
+# answers to reports with the same usage batch, Nerve drops the batch, so
+# that a batch that the gateway always refuses does not stop all later
+# reports.
+REFUSED = 400
+MAX_BATCH_REFUSALS = 3
 
 # Schema version 1 of the report names only items of the scope ``nerve``. The
 # gateway refuses a whole report with another id, so Nerve leaves such an
@@ -161,6 +170,10 @@ class LibraryReporter:
         # After a 404 answer: the revision of the last document then. No
         # report goes while it is the revision of the last document read.
         self._halted: str | None = None
+        # The id of the usage batch of the last 400 answer, and the number
+        # of 400 answers to reports with that batch.
+        self._refused_batch: str | None = None
+        self._refusals = 0
 
     def poke(self) -> None:
         """Check for a change of the applied set now."""
@@ -304,7 +317,27 @@ class LibraryReporter:
             logger.debug("MCP gateway offers no library for the report (HTTP 404)")
         else:
             self._failed(f"MCP gateway answered HTTP {status}")
+            if status == REFUSED and batch is not None:
+                await self._batch_refused(batch)
         return False
+
+    async def _batch_refused(self, batch: LibraryUsageBatch) -> None:
+        """A 400 answer to a report with ``batch``. At the
+        ``MAX_BATCH_REFUSALS``-th such answer for the batch, Nerve drops
+        it: the cursor moves to its end, and the next report has a new
+        batch."""
+        if batch.id != self._refused_batch:
+            self._refused_batch, self._refusals = batch.id, 0
+        self._refusals += 1
+        if self._refusals < MAX_BATCH_REFUSALS:
+            return
+        await self._db.library_usage_sent(batch.end)
+        self._refused_batch, self._refusals = None, 0
+        logger.warning(
+            "MCP gateway refused the library report %d times with the same usage "
+            "batch (HTTP 400): the batch is dropped, with %d usage entries",
+            MAX_BATCH_REFUSALS, len(batch.usage),
+        )
 
     def _done(self, applied: _Applied, now: float) -> None:
         """The report got an answer that ends its tries, or no answer: the
