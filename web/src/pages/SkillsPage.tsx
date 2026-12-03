@@ -4,12 +4,16 @@ import { Plus, RefreshCw, Zap, CheckCircle, XCircle, Clock } from '../components
 import { useSkillsStore, type Skill } from '../stores/skillsStore';
 import { Badge, Button, Modal, TextArea, TextField } from '../components/ui';
 import { groupProvided, isProvided, providedSource } from './skillSources';
+import { SkillRequiredNote } from './SkillRequiredNote';
 
 function SkillCard({ skill, headingLevel }: { skill: Skill; headingLevel: 3 | 4 }) {
   const navigate = useNavigate();
   const { toggleSkill } = useSkillsStore();
   const Heading = headingLevel === 4 ? 'h4' : 'h3';
   const provided = isProvided(skill.source);
+  // A skill that its source made required: on, and the switch is locked.
+  const locked = !!skill.locked;
+  const requiredId = useId();
   const successRate = skill.total_invocations > 0
     ? Math.round((skill.success_count / skill.total_invocations) * 100)
     : null;
@@ -27,22 +31,28 @@ function SkillCard({ skill, headingLevel }: { skill: Skill; headingLevel: 3 | 4 
             {provided && <Badge tone="accent">{providedSource(skill.source).badge}</Badge>}
           </div>
           <p className="text-xs text-text-muted mt-1 line-clamp-2">{skill.description}</p>
+          {locked && <SkillRequiredNote skill={skill} id={requiredId} className="mt-2" />}
         </div>
         {/* A switch, not an icon button: the track *is* the control, so there
             is no glyph for `IconButton` to take as children.
 
             `bg-success-solid`, not `bg-success`: the white knob has to stay
             legible on the track, and the bare token is a feedback *foreground*
-            — pale mint in dark mode, where the knob would vanish. */}
+            — pale mint in dark mode, where the knob would vanish.
+
+            A locked switch is disabled and names the reason with
+            `aria-describedby`. */}
         <button
           type="button"
           onClick={(e) => { e.stopPropagation(); toggleSkill(skill.id, !skill.enabled); }}
-          className={`ml-3 w-8 h-4 rounded-full transition-colors flex items-center shrink-0 cursor-pointer ${
+          disabled={locked}
+          className={`ml-3 w-8 h-4 rounded-full transition-colors flex items-center shrink-0 cursor-pointer disabled:cursor-not-allowed disabled:opacity-60 ${
             skill.enabled ? 'bg-success-solid justify-end' : 'bg-border-subtle justify-start'
           }`}
-          title={skill.enabled ? 'Enabled' : 'Disabled'}
+          title={locked ? providedSource(skill.source).requiredNote : skill.enabled ? 'Enabled' : 'Disabled'}
           aria-label={`Enable ${skill.name}`}
           aria-pressed={skill.enabled}
+          aria-describedby={locked ? requiredId : undefined}
         >
           <div className="w-3 h-3 rounded-full bg-white mx-0.5" />
         </button>
@@ -84,11 +94,13 @@ function SkillGrid({ skills, headingLevel }: { skills: Skill[]; headingLevel: 3 
 }
 
 /** "Provided": the read-only skills, one group for each source. A person can
- * turn them on and off, and cannot change or delete them. */
+ * turn them on and off, except a skill that its source made required, and
+ * cannot change or delete them. */
 function ProvidedSection({ skills }: { skills: Skill[] }) {
   const headingId = useId();
   const groups = groupProvided(skills);
   if (groups.length === 0) return null;
+  const anyLocked = groups.some(group => group.skills.some(skill => skill.locked));
   return (
     <section aria-labelledby={headingId} className="space-y-3">
       <div>
@@ -97,6 +109,7 @@ function ProvidedSection({ skills }: { skills: Skill[] }) {
         </h2>
         <p className="text-2xs text-text-dim mt-0.5">
           Read-only skills. You can turn them on or off.
+          {anyLocked && ' A skill that your organization requires stays on.'}
         </p>
       </div>
       {groups.map(group => (

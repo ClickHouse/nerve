@@ -1,9 +1,10 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useId, useState } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
 import { ArrowLeft, Save, Trash2, Zap, CheckCircle, XCircle, Clock, FileText } from '../components/ui/icons';
 import { useSkillsStore } from '../stores/skillsStore';
 import { Badge, Button, IconButton, Modal, TextArea } from '../components/ui';
 import { isProvided, providedSource } from './skillSources';
+import { SkillRequiredNote } from './SkillRequiredNote';
 
 function UsageBar({ total, success }: { total: number; success: number }) {
   if (total === 0) return null;
@@ -25,6 +26,7 @@ export function SkillDetailPage() {
   const [editContent, setEditContent] = useState('');
   const [hasChanges, setHasChanges] = useState(false);
   const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
+  const requiredId = useId();
 
   useEffect(() => {
     if (skillId) loadSkill(decodeURIComponent(skillId));
@@ -70,6 +72,8 @@ export function SkillDetailPage() {
   // to change or delete it.
   const readOnly = isProvided(selectedSkill.source);
   const provider = readOnly ? providedSource(selectedSkill.source) : null;
+  // A skill that its source made required: on, and the switch is locked.
+  const locked = !!selectedSkill.locked;
   const stats = selectedSkill.stats;
   const successRate = stats.total_invocations > 0
     ? Math.round((stats.success_count / stats.total_invocations) * 100)
@@ -90,6 +94,7 @@ export function SkillDetailPage() {
               {provider && <Badge tone="accent">{provider.badge}</Badge>}
             </div>
             <p className="text-2xs text-text-dim mt-0.5">{selectedSkill.id}</p>
+            {locked && <SkillRequiredNote skill={selectedSkill} id={requiredId} className="mt-1" />}
           </div>
         </div>
         <div className="flex items-center gap-2">
@@ -99,6 +104,8 @@ export function SkillDetailPage() {
             variant={selectedSkill.enabled ? 'success' : 'secondary'}
             size="xs"
             aria-pressed={selectedSkill.enabled}
+            disabled={locked}
+            aria-describedby={locked ? requiredId : undefined}
             onClick={() => toggleSkill(selectedSkill.id, !selectedSkill.enabled)}
           >
             {selectedSkill.enabled ? 'Enabled' : 'Disabled'}

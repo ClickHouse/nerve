@@ -8,10 +8,12 @@ the rules of the report of schema version 1 (``_check_contract``).
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import json
 import logging
 import re
 import uuid
+from contextlib import asynccontextmanager
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -1014,6 +1016,101 @@ def engine_version() -> str:
     from nerve import __version__
 
     return __version__
+
+
+# --- The API of the Skills page --------------------------------------------------
+
+
+@asynccontextmanager
+async def _client(mgr, db, monkeypatch, bypass_auth):
+    from nerve.gateway import server
+    from nerve.gateway.routes import _deps as deps_module
+
+    @asynccontextmanager
+    async def no_lifespan(_app):
+        yield
+
+    monkeypatch.setattr(
+        deps_module, "_deps",
+        deps_module.RouteDeps(engine=SimpleNamespace(_skill_manager=mgr), db=db),
+    )
+    monkeypatch.setattr(server, "lifespan", no_lifespan)
+    app = bypass_auth(server.create_app())
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://nerve-test",
+    ) as http:
+        yield http
+
+
+class TestApi:
+    @pytest.mark.asyncio
+    async def test_library_skills_get_the_library_fields(self, env, monkeypatch, bypass_auth):
+        env.gateway.publish("deck", installed_by="required", version="2.1.0")
+        env.gateway.publish("notes")
+        (env.mgr.skills_dir / "own").mkdir()
+        (env.mgr.skills_dir / "own" / "SKILL.md").write_text("---\nname: own\n---\nBody.\n")
+        await env.library.refresh()
+        await env.mgr.discover()
+
+        async with _client(env.mgr, env.db, monkeypatch, bypass_auth) as http:
+            listed = {s["id"]: s for s in (await http.get("/api/skills")).json()["skills"]}
+            detail = (await http.get(f"/api/skills/{DECK}")).json()
+            own = (await http.get("/api/skills/own")).json()
+
+        managed_by = {"name": "Example Corp", "url": CONSOLE_URL}
+        deck = listed[DECK]
+        assert (deck["installed_by"], deck["locked"], deck["managed_by"], deck["version"]) == (
+            "required", True, managed_by, "2.1.0",
+        )
+        notes = listed[NOTES]
+        assert (notes["installed_by"], notes["locked"], notes["managed_by"]) == (
+            "default", False, managed_by,
+        )
+        for key in ("installed_by", "locked", "managed_by"):
+            assert key not in listed["own"]
+            assert key not in own
+        assert (detail["installed_by"], detail["locked"], detail["managed_by"]) == (
+            "required", True, managed_by,
+        )
+        assert detail["version"] == "2.1.0"
+
+    @pytest.mark.asyncio
+    async def test_a_library_skill_that_left_the_catalog(self, env, monkeypatch, bypass_auth):
+        env.gateway.publish("deck")
+        await env.library.refresh()
+        env.library.catalog = None
+
+        async with _client(env.mgr, env.db, monkeypatch, bypass_auth) as http:
+            listed = (await http.get("/api/skills")).json()["skills"]
+
+        assert [s["id"] for s in listed] == [DECK]
+        assert "locked" not in listed[0]
+
+    @pytest.mark.asyncio
+    async def test_an_item_that_nerve_leaves_out_gets_no_fields(self, env, monkeypatch, bypass_auth):
+        digest = env.gateway.publish("deck", installed_by="required")
+        await env.library.refresh()
+        catalog = env.library.catalog
+        yanked = dataclasses.replace(catalog.items[0], yanked=(digest,))
+        env.library.catalog = dataclasses.replace(catalog, items=(yanked,))
+
+        async with _client(env.mgr, env.db, monkeypatch, bypass_auth) as http:
+            listed = (await http.get("/api/skills")).json()["skills"]
+
+        assert [s["id"] for s in listed] == [DECK]
+        assert "locked" not in listed[0] and "installed_by" not in listed[0]
+
+    @pytest.mark.asyncio
+    async def test_no_library_source(self, tmp_path, db, monkeypatch, bypass_auth, unlocked):
+        (tmp_path / "ws" / "skills" / "own").mkdir(parents=True)
+        (tmp_path / "ws" / "skills" / "own" / "SKILL.md").write_text("Body.\n")
+        mgr = SkillManager(tmp_path / "ws", db)
+        await mgr.discover()
+
+        async with _client(mgr, db, monkeypatch, bypass_auth) as http:
+            listed = (await http.get("/api/skills")).json()["skills"]
+
+        assert [(s["id"], "locked" in s) for s in listed] == [("own", False)]
 
 
 # --- The migration ------------------------------------------------------------------

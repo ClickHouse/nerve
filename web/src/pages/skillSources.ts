@@ -6,7 +6,7 @@
  * groups under "Provided". A source that is not in `PROVIDED_SOURCES` gets a
  * group with its own name, after the known ones.
  */
-import type { Skill, SkillSource } from '../stores/skillsStore';
+import type { ManagedBy, Skill, SkillSource } from '../stores/skillsStore';
 
 export const WORKSPACE_SOURCE = 'workspace';
 
@@ -17,6 +17,9 @@ export interface ProvidedSource {
   badge: string;
   /** The sentence on the detail page of a read-only skill. */
   readOnlyNote: string;
+  /** The text next to the locked switch of a skill that the source made
+   * required. Only a source that can make a skill required has it. */
+  requiredNote?: string;
 }
 
 /** The known sources of read-only skills, in the order of their groups. */
@@ -25,6 +28,12 @@ export const PROVIDED_SOURCES: Record<string, ProvidedSource> = {
     heading: 'From the platform',
     badge: 'Platform',
     readOnlyNote: 'The platform provides this skill. You cannot change it here.',
+  },
+  library: {
+    heading: 'From your organization',
+    badge: 'Organization',
+    readOnlyNote: 'Your organization provides this skill. You cannot change it here.',
+    requiredNote: 'Required by your organization',
   },
 };
 
@@ -38,6 +47,18 @@ export function providedSource(source: SkillSource): ProvidedSource {
     badge: source,
     readOnlyNote: `The source "${source}" provides this skill. You cannot change it here.`,
   };
+}
+
+/** The console link of a library skill: its `managed_by` URL when it is an
+ * `http` or `https` URL, else `null`. */
+export function managedByLink(managedBy: ManagedBy | null | undefined): string | null {
+  if (!managedBy) return null;
+  try {
+    const url = new URL(managedBy.url);
+    return url.protocol === 'https:' || url.protocol === 'http:' ? url.href : null;
+  } catch {
+    return null;
+  }
 }
 
 export interface ProvidedGroup {
