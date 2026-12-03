@@ -69,21 +69,25 @@ def _classify_file(media_type: str) -> str:
     return "text"
 
 
-def _uploads_dir() -> Path:
-    """Return the uploads root directory."""
-    config = get_config()
-    return config.workspace / ".uploads"
+def _uploads_dir(workspace: Path | None = None) -> Path:
+    """Return the uploads root directory of *workspace* (default: the configured one)."""
+    if workspace is None:
+        workspace = get_config().workspace
+    return workspace / ".uploads"
 
 
-def session_upload_dir(session_id: str) -> Path | None:
+def session_upload_dir(session_id: str, workspace: Path | None = None) -> Path | None:
     """The directory for a session's uploads, or None if the id cannot name one.
 
     The session id comes from the client: ``/api/chat`` and the WebSocket
     create a session with any id that they get. Joined onto the uploads root
     as it is, ``..`` segments or an absolute path name a directory anywhere on
     the disk. The directory must resolve inside the uploads root.
+
+    *workspace* lets a channel that holds its own config (Telegram) name the
+    same directory without the global config.
     """
-    root = _uploads_dir().resolve()
+    root = _uploads_dir(workspace).resolve()
     try:
         candidate = (root / session_id).resolve()
     except (OSError, RuntimeError, ValueError):

@@ -79,7 +79,7 @@ Call tools as `mcp__nerve__<name>`. The system prompt lists what is live; this i
 - **Pages to show** (Preview tab, `artifacts.preview`): a folder with an `index.html`, an `.html` file, an image, or a `.md`/`.csv` file (drawn as a Markdown page or a table page). Send one with `send_file` to show it in the chat; the person opens it in the Preview tab from there. A deck: one entry page (`index.html` of its folder, or a single `.html` file) with `<section class="slide">` slides of 1280x720 px, `<link rel="stylesheet" href="nerve-kit/deck.css">` and `<script src="nerve-kit/deck.js"></script>` after the slides; the helper adds keys, slide numbers (`data-slide-number`), present and print. Relative addresses for your own files; nothing loads from another host (`docs/artifact-kit.md`).
 - **Backups**: `nerve backup` (`--state-only`, `--no-secrets`) bundles databases, secrets, cron and workspace; `nerve restore <bundle>` verifies first; scheduled `backup.*` is opt-in; `nerve db prune|vacuum` for retention.
 - **Accounts**: local accounts with stable actor ids; autonomous work (crons, impl sessions, `nerve_api`, workflow runs) acts as the system actor.
-- **CLI**: `nerve init|start|stop|restart|status|logs|doctor|reload|upgrade|sync|cron|pair|backup|restore|migrate|setup-telegram|config|codex|workflow|db|migrate-openclaw|backfill-timestamps`.
+- **CLI**: `nerve init|start|stop|restart|status|logs|doctor|reload|upgrade|sync|cron|pair|backup|restore|migrate|setup-telegram|setup-transcription|config|codex|workflow|db|migrate-openclaw|backfill-timestamps`.
 
 ## Local notes
 
