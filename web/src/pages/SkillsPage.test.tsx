@@ -11,6 +11,16 @@ vi.mock('../api/client', () => ({
     syncSkills: vi.fn(),
     createSkill: vi.fn(),
     removeLibraryItem: vi.fn(),
+    pinLibraryItem: vi.fn(),
+    followLibraryItem: vi.fn(),
+  },
+  apiErrorCode: (e: unknown) => {
+    const raw = e instanceof Error ? e.message : '';
+    try {
+      return JSON.parse(raw.slice(raw.indexOf(':') + 1)).detail?.code ?? null;
+    } catch {
+      return null;
+    }
   },
   apiErrorDetail: (e: unknown) => {
     const raw = e instanceof Error ? e.message : '';
@@ -29,6 +39,8 @@ const { SkillsPage } = await import('./SkillsPage');
 const listSkills = vi.mocked(api.listSkills);
 const toggleSkill = vi.mocked(api.toggleSkill);
 const removeLibraryItem = vi.mocked(api.removeLibraryItem);
+const pinLibraryItem = vi.mocked(api.pinLibraryItem);
+const followLibraryItem = vi.mocked(api.followLibraryItem);
 
 const CONSOLE_URL = 'https://console.example.com/tenants/6b0c1d2e-3f40-4a51-8b62-7c83d94ea5f1/library';
 const LIBRARY: Partial<Skill> = {
@@ -211,6 +223,91 @@ describe('SkillsPage library', () => {
     expect(await screen.findByText('Failed')).toBeInTheDocument();
     expect(screen.getByText('Required by Example Corp')).toBeInTheDocument();
     expect(screen.getByRole('link', { name: /Managed by Example Corp/ })).toHaveAttribute('href', CONSOLE_URL);
+  });
+});
+
+describe('SkillsPage library pins', () => {
+  const NEW = 'sha256:' + 'b'.repeat(64);
+  const PINNED = { version: '1.0.0', in_effect: true, reason: '' as const };
+  const LATEST = { version: '1.1.0', digest: NEW, name: 'Alpha', description: 'New text.' };
+
+  it('shows the Pinned badge and the newer version', async () => {
+    listSkills.mockResolvedValue({
+      skills: [
+        skill({ id: '@nerve/a', name: 'Alpha', source: 'library', ...LIBRARY, pin: PINNED, latest: LATEST }),
+        skill({ id: '@nerve/b', name: 'Beta', source: 'library', ...LIBRARY, pin: null, latest: null }),
+      ],
+      library: LIBRARY_STATE,
+    });
+    render(<MemoryRouter><SkillsPage /></MemoryRouter>);
+    expect(await screen.findByRole('heading', { name: 'Beta' })).toBeInTheDocument();
+    // Alpha only.
+    expect(screen.getAllByText('Pinned')).toHaveLength(1);
+    expect(screen.getAllByText(/is available/)).toHaveLength(1);
+    expect(screen.getByText('Version 1.1.0 is available.')).toBeInTheDocument();
+  });
+
+  it('says why a pin is not in effect, with no Pinned badge', async () => {
+    listSkills.mockResolvedValue({
+      skills: [
+        skill({
+          id: '@nerve/a', name: 'Alpha', source: 'library', ...LIBRARY, version: '1.1.0',
+          pin: { version: '1.0.0', in_effect: false, reason: 'withdrawn' },
+        }),
+        skill({
+          id: '@nerve/b', name: 'Beta', source: 'library', ...LIBRARY, installed_by: 'required', locked: true,
+          pin: { version: '2.0.0', in_effect: false, reason: 'required' },
+        }),
+      ],
+      library: LIBRARY_STATE,
+    });
+    render(<MemoryRouter><SkillsPage /></MemoryRouter>);
+    expect(await screen.findByText(
+      'Pin not in effect: the library withdrew version 1.0.0. This agent has version 1.1.0.',
+    )).toBeInTheDocument();
+    expect(screen.getByText(
+      'Pin not in effect: Example Corp requires this skill. It has the current version.',
+    )).toBeInTheDocument();
+    expect(screen.queryByText('Pinned')).not.toBeInTheDocument();
+  });
+
+  it('offers Update and Follow on a pinned skill whose files failed', async () => {
+    const failed = skill({
+      id: '@nerve/a', name: 'Alpha', source: 'library', ...LIBRARY, failed: true, pin: PINNED, latest: LATEST,
+    });
+    listSkills.mockResolvedValue({ skills: [failed], library: LIBRARY_STATE });
+    pinLibraryItem.mockResolvedValue({ id: '@nerve/a', installed_by: 'default', enabled: true });
+    followLibraryItem.mockResolvedValue({ id: '@nerve/a', installed_by: 'default', enabled: true });
+    render(<MemoryRouter><SkillsPage /></MemoryRouter>);
+    await userEvent.click(await screen.findByRole('button', { name: 'Update to 1.1.0' }));
+    expect(pinLibraryItem).toHaveBeenCalledWith('@nerve/a', '1.1.0', NEW);
+    await userEvent.click(screen.getByRole('button', { name: 'Follow updates' }));
+    expect(followLibraryItem).toHaveBeenCalledWith('@nerve/a');
+  });
+
+  it('shows the message of a refused update on a failed card', async () => {
+    const failed = skill({
+      id: '@nerve/a', name: 'Alpha', source: 'library', ...LIBRARY, failed: true, pin: PINNED, latest: LATEST,
+    });
+    listSkills.mockResolvedValue({ skills: [failed], library: LIBRARY_STATE });
+    pinLibraryItem.mockRejectedValue(new Error(
+      'HTTP 409: {"detail": {"code": "release_changed", "message": "The library has another version of this skill now."}}',
+    ));
+    render(<MemoryRouter><SkillsPage /></MemoryRouter>);
+    await userEvent.click(await screen.findByRole('button', { name: 'Update to 1.1.0' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('The library has another version of this skill now.');
+    // The list loads again, so the card shows the release that the library has now.
+    await waitFor(() => expect(listSkills).toHaveBeenCalledTimes(2));
+  });
+
+  it('has no pin actions on a locked instance', async () => {
+    const failed = skill({
+      id: '@nerve/a', name: 'Alpha', source: 'library', ...LIBRARY, failed: true, pin: PINNED, latest: LATEST,
+    });
+    listSkills.mockResolvedValue({ skills: [failed], library: { ...LIBRARY_STATE, changes_allowed: false } });
+    render(<MemoryRouter><SkillsPage /></MemoryRouter>);
+    expect(await screen.findByText('Version 1.1.0 is available.')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Follow updates' })).not.toBeInTheDocument();
   });
 });
 

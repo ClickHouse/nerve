@@ -920,6 +920,24 @@ Uses Zustand for lightweight state management:
     library skill whose files Nerve could not get (`failed`)
     has the badge **Failed**, no switch and no detail view; a required one
     still says "Required by ‹tenant name›" with the console link.
+  - A library skill whose pin is in effect has the badge **Pinned**, and
+    "Version X is available" when the library has a newer version. A pin
+    that is not in effect says why: "Pin not in effect: the library
+    withdrew version X" or "...: ‹tenant name› requires this skill". A
+    failed pinned skill has **Update to X** and **Follow updates** on its
+    card.
+  - The detail view of a library skill has the panel **Library version**
+    (`LibraryReleasePanel`; not on a locked instance, and for a required
+    skill only while it has a pin). It says whether the skill follows
+    updates or is pinned, with **Pin this version**, **Follow updates**,
+    **Show changes** and **Update to X** for a newer version, **Update pin
+    to X** for a withdrawn pinned version, and **Make own copy**. **Show
+    changes** opens a dialog with the name and the description of both
+    versions as plain text and a `DiffView` of each changed file. **Make own
+    copy** opens a dialog that says what the copy is and that the library
+    skill goes off; after the copy the page opens the new skill. When the
+    library has another current release, the page shows the message and
+    loads the skill again.
   - **Browse library** (shown when `library.offered` of `GET /api/skills` is
     true) opens `/library` (`LibraryBrowserPage`). It has a search
     field (the search runs 300 ms after the last key press), a tag filter

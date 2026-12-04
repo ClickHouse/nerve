@@ -4,7 +4,7 @@ import { Plus, RefreshCw, Zap, CheckCircle, XCircle, Clock, Search, ExternalLink
 import { useSkillsStore, type Skill } from '../stores/skillsStore';
 import { Badge, Button, Modal, TextArea, TextField } from '../components/ui';
 import { apiErrorDetail } from '../api/client';
-import { groupProvided, isProvided, isRemovable, libraryOriginNote, managedByLink, providedSource, skillSwitchNote } from './skillSources';
+import { groupProvided, isPinned, isProvided, isRemovable, libraryOriginNote, managedByLink, pinNote, providedSource, skillSwitchNote } from './skillSources';
 import { SkillSwitchNote } from './SkillSwitchNote';
 
 /** The sentence of a failed request: `detail.message` of Nerve, else `fallback`. */
@@ -69,6 +69,68 @@ function LibraryOrigin({ skill }: { skill: Skill }) {
   );
 }
 
+/** The pin of a library skill: why a pin is not in effect, and the newer
+ * version that a pinned skill can update to. */
+function LibraryPinState({ skill }: { skill: Skill }) {
+  const { library } = useSkillsStore();
+  const note = pinNote(skill, skill.managed_by?.name ?? library?.managed_by?.name);
+  const latest = skill.source === 'library' ? skill.latest : null;
+  if (!note && !latest) return null;
+  return (
+    <div className="mt-1 text-2xs">
+      {note && <p className="text-text-muted">{note}</p>}
+      {latest && <p className="text-text">Version {latest.version} is available.</p>}
+    </div>
+  );
+}
+
+/** A pinned skill whose files Nerve could not get: "Follow updates", and
+ * "Update to X" for a newer version. The changes of the newer version are
+ * on the detail page, which this skill does not have now. */
+function FailedPinActions({ skill }: { skill: Skill }) {
+  const { library, pinLibraryItem, followLibraryUpdates } = useSkillsStore();
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  if (!library?.changes_allowed || !skill.pin) return null;
+  const run = async (action: () => Promise<void>, fallback: string) => {
+    setBusy(true);
+    setError(null);
+    try {
+      await action();
+    } catch (e) {
+      setError(errorMessage(e, fallback));
+    } finally {
+      setBusy(false);
+    }
+  };
+  const latest = skill.latest;
+  return (
+    <div className="mt-2 text-2xs">
+      <p className="flex flex-wrap items-center gap-x-3 gap-y-1">
+        {latest && (
+          <Button
+            variant="link"
+            size="xs"
+            disabled={busy}
+            onClick={() => void run(() => pinLibraryItem(skill.id, latest.version, latest.digest), 'The skill was not updated.')}
+          >
+            Update to {latest.version}
+          </Button>
+        )}
+        <Button
+          variant="link"
+          size="xs"
+          disabled={busy}
+          onClick={() => void run(() => followLibraryUpdates(skill.id), 'The pin was not removed.')}
+        >
+          Follow updates
+        </Button>
+      </p>
+      {error && <p role="alert" className="text-error mt-1">{error}</p>}
+    </div>
+  );
+}
+
 /** A library item that Nerve serves but whose files it could not get. It
  * has no detail page and no switch. */
 function FailedSkillCard({ skill, headingLevel }: { skill: Skill; headingLevel: 3 | 4 }) {
@@ -82,6 +144,7 @@ function FailedSkillCard({ skill, headingLevel }: { skill: Skill; headingLevel: 
         <Heading className="text-sm font-medium text-text truncate">{skill.name}</Heading>
         <Badge>v{skill.version}</Badge>
         <Badge tone="danger"><AlertTriangle size={10} aria-hidden="true" />Failed</Badge>
+        {isPinned(skill) && <Badge>Pinned</Badge>}
       </div>
       <p className="text-xs text-text-muted mt-1 line-clamp-2">{skill.description}</p>
       <p className="text-2xs text-text-muted mt-2">
@@ -89,6 +152,8 @@ function FailedSkillCard({ skill, headingLevel }: { skill: Skill; headingLevel: 
       </p>
       {requiredNote && <SkillSwitchNote note={requiredNote} skill={skill} id={noteId} className="mt-2" />}
       <LibraryOrigin skill={skill} />
+      <LibraryPinState skill={skill} />
+      <FailedPinActions skill={skill} />
     </div>
   );
 }
@@ -122,10 +187,12 @@ function ServedSkillCard({ skill, headingLevel }: { skill: Skill; headingLevel: 
             <Heading className="text-sm font-medium text-text truncate">{skill.name}</Heading>
             <Badge>v{skill.version}</Badge>
             {provided && <Badge tone="accent">{providedSource(skill.source).badge}</Badge>}
+            {isPinned(skill) && <Badge>Pinned</Badge>}
           </div>
           <p className="text-xs text-text-muted mt-1 line-clamp-2">{skill.description}</p>
           {switchNote && <SkillSwitchNote note={switchNote} skill={skill} id={switchNoteId} className="mt-2" />}
           <LibraryOrigin skill={skill} />
+          <LibraryPinState skill={skill} />
         </div>
         {/* A switch, not an icon button: the track *is* the control, so there
             is no glyph for `IconButton` to take as children.

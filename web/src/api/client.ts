@@ -6,6 +6,7 @@ import type {
   AgentDetail, AgentOutput, AgentSnapshot, AgentTranscriptPage, ForceStopResult, QueueEntryView,
   StopAgentResponse, StopAllResult, StopTurnResult,
 } from '../types/agents';
+import type { FileDiff } from '../types/chat';
 import type { PullRequestResult } from '../types/github';
 import type { McpAppResource, McpAppTool, McpAppsConfig, McpCallToolResult } from '../types/mcpApps';
 import type { PreviewBundle, ViewerPreview } from '../types/preview';
@@ -1132,6 +1133,42 @@ export interface LibraryChange {
   enabled: boolean | null;
 }
 
+/** Why the pin of a library item is not in effect: the pinned release is
+ * withdrawn, or the organization requires the item now. `''` while the pin
+ * is in effect. */
+export type LibraryPinReason = '' | 'withdrawn' | 'required';
+
+/** The pin of a library item on this agent. The organization decides at
+ * each read whether it is in effect. */
+export interface LibraryPin {
+  version: string;
+  in_effect: boolean;
+  reason: LibraryPinReason;
+}
+
+/** One release of a library item. */
+export interface LibraryRelease {
+  version: string;
+  digest: string;
+  name: string;
+  description: string;
+}
+
+/** The current release that a pinned item offers, with the diff of each
+ * file against the release that the agent has. */
+export interface LibraryOffer {
+  id: string;
+  served: LibraryRelease;
+  latest: LibraryRelease;
+  /** `SKILL.md` first, then the other paths. */
+  files: FileDiff[];
+}
+
+export interface LibraryCopy extends LibraryChange {
+  /** The id of the new skill of this agent. */
+  copy_id: string;
+}
+
 /** An item id in a path: `@nerve/x` as `@nerve/x`, each part encoded. */
 function libraryItemPath(id: string): string {
   return id.split('/').map(encodeURIComponent).join('/');
@@ -1992,6 +2029,24 @@ export const api = {
     request<LibraryChange>(`/skills/library/installs/${libraryItemPath(id)}`, { method: 'PUT' }),
   removeLibraryItem: (id: string) =>
     request<LibraryChange>(`/skills/library/installs/${libraryItemPath(id)}`, { method: 'DELETE' }),
+  /** Pin an item to its current release, as the page showed it: "Pin this
+   * version", and "Update" of a pinned item. */
+  pinLibraryItem: (id: string, version: string, digest: string) =>
+    request<LibraryChange>(
+      `/skills/library/pins/${libraryItemPath(id)}?${new URLSearchParams({ version, digest })}`,
+      { method: 'PUT' },
+    ),
+  /** "Follow updates": remove the pin. */
+  followLibraryItem: (id: string) =>
+    request<LibraryChange>(`/skills/library/pins/${libraryItemPath(id)}`, { method: 'DELETE' }),
+  getLibraryOffer: (id: string) =>
+    request<LibraryOffer>(`/skills/library/offers/${libraryItemPath(id)}`),
+  /** Make an own copy of the release that the page showed. */
+  copyLibraryItem: (id: string, version: string, digest: string) =>
+    request<LibraryCopy>(
+      `/skills/library/copies/${libraryItemPath(id)}?${new URLSearchParams({ version, digest })}`,
+      { method: 'POST' },
+    ),
 
   // MCP Servers
   listMcpServers: () => request<{ servers: any[] }>('/mcp-servers'),
