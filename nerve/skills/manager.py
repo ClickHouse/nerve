@@ -394,6 +394,12 @@ class SkillManager:
         # skill of a read-only source other than the platform (a library
         # item): the caller scans again.
         self.read_only_index_complete = True
+        # One scan at a time (the start, Skills Sync, a configuration
+        # reload, the scans of the library): scans share the cache, the
+        # entries and the index rows. A scan awaits only the database and
+        # its worker thread, and on_scan is synchronous, so a scan never
+        # waits for a lock that its caller holds.
+        self._scan_lock = asyncio.Lock()
 
     @property
     def sources(self) -> list[SkillSource]:
@@ -502,7 +508,12 @@ class SkillManager:
         that no longer exist on the filesystem. Their preferences and usage
         records stay, so a skill that is missing for one scan is still off
         when it comes back. A missing platform directory is not an error.
+        Scans run one at a time, in the order that they start.
         """
+        async with self._scan_lock:
+            return await self._discover()
+
+    async def _discover(self) -> list[SkillMeta]:
         await asyncio.to_thread(self.skills_dir.mkdir, parents=True, exist_ok=True)
         discovered: list[SkillMeta] = []
         found_ids: set[str] = set()

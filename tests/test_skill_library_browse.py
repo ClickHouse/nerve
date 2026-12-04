@@ -1485,6 +1485,51 @@ class TestDetail:
             assert engine._skill_manager.read_only_index_complete
 
     @pytest.mark.asyncio
+    async def test_a_scan_of_a_read_waits_for_the_scan_of_skills_sync(
+        self, tmp_path, db, gateway, external, unlocked, monkeypatch,
+    ):
+        """Skills Sync is inside its scan (its index row of the item failed)
+        when a library read asks for a scan. The second scan starts only
+        after the first ends, and it writes the row."""
+        gateway.publish("deck")
+        async with _running(tmp_path, db, gateway) as (engine, _):
+            await db.delete_skill_row(DECK)
+            events: list[str] = []
+            real_upsert, real_list = db.upsert_skill, db.list_skills
+            failures = [RuntimeError("database is locked")]
+            in_list = asyncio.Event()
+            go_on = asyncio.Event()
+
+            async def upsert(skill_id, *args, **kwargs):
+                events.append(f"upsert {skill_id}")
+                if skill_id == DECK and failures:
+                    raise failures.pop()
+                return await real_upsert(skill_id, *args, **kwargs)
+
+            async def list_skills(*args, **kwargs):
+                events.append("list")
+                if not go_on.is_set():
+                    in_list.set()
+                    await go_on.wait()
+                return await real_list(*args, **kwargs)
+
+            monkeypatch.setattr(db, "upsert_skill", upsert)
+            monkeypatch.setattr(db, "list_skills", list_skills)
+            sync = asyncio.create_task(engine._skill_manager.discover())
+            await asyncio.wait_for(in_list.wait(), 5)
+            read = asyncio.create_task(engine._refresh_library())
+            await asyncio.sleep(0.2)
+            # The read asked for a scan; it waits for the scan of Sync.
+            assert not read.done()
+            assert events == [f"upsert {DECK}", "list"]
+            go_on.set()
+            await asyncio.wait_for(sync, 5)
+            await asyncio.wait_for(read, 5)
+            assert events == [f"upsert {DECK}", "list", f"upsert {DECK}", "list"]
+            assert await db.get_skill_row(DECK) is not None
+            assert engine._skill_manager.read_only_index_complete
+
+    @pytest.mark.asyncio
     async def test_an_archive_that_another_process_cached_is_scanned(
         self, tmp_path, db, gateway, external, unlocked, monkeypatch, bypass_auth,
     ):
