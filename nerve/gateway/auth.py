@@ -775,6 +775,13 @@ async def require_auth(request: Request) -> Actor:
     return actor
 
 
+def refuse_non_person(actor: Actor, detail: object) -> None:
+    """Answer 403 with ``detail`` for an actor that is not a person: a
+    system or MCP token. For a change that only a person makes."""
+    if not actor.is_human:
+        raise HTTPException(status_code=403, detail=detail)
+
+
 async def authenticate_websocket(websocket: WebSocket) -> Actor | None:
     """Resolve a WebSocket actor when the connection is admitted.
 

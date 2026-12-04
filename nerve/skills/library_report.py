@@ -6,7 +6,7 @@ The organization's console shows it as reported by the agent.
 
 - Nerve sends a report when the applied set changes (the items, their state,
   or whether Nerve accepted the last document), and every 15 minutes. A read
-  of the library and a person's on or off choice wake the check.
+  or a write of the library and a person's on or off choice wake the check.
 - At most one report in 10 seconds. After 429 or 503, Nerve sends again after
   ``Retry-After``. After 404 (the gateway offers no library), it sends no
   report until it reads a document with another revision, or until the
@@ -249,6 +249,7 @@ class LibraryReporter:
             items.append({
                 "id": item.id, "installedBy": item.installed_by, "state": state,
                 "version": item.version, "digest": item.digest,
+                "pinned": item.pin is not None and item.pin.in_effect,
             })
         in_use = sorted({pair for pair in self._in_use() if reportable(*pair)})[:MAX_IN_USE]
         status = STATUS_REFUSED if refusal else STATUS_ACCEPTED

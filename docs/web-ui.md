@@ -912,3 +912,43 @@ Uses Zustand for lightweight state management:
     required) has a switch that is disabled, on the card and on the detail
     view, the text "Required by ‹tenant name›", and a link to the
     console page of `managed_by` (only an `http` or `https` URL). Turning a default library skill on or off changes it for everyone using that agent.
+  - A library skill says how it got on the agent: "Installed by default",
+    "Installed from the console" (with the console link of `managed_by`), or
+    "Added on this agent". An install from the console or from this agent
+    has **Remove** (except on a locked instance); the on or off choice of
+    the skill stays. A required or default skill has no **Remove**. A
+    library skill whose files Nerve could not get (`failed`)
+    has the badge **Failed**, no switch and no detail view; a required one
+    still says "Required by ‹tenant name›" with the console link.
+  - A library skill whose pin is in effect has the badge **Pinned**, and
+    "Version X is available" when the library has a newer version. A pin
+    that is not in effect says why: "Pin not in effect: the library
+    withdrew version X" or "...: ‹tenant name› requires this skill". A
+    failed pinned skill has **Update to X** and **Follow updates** on its
+    card.
+  - The detail view of a library skill has the panel **Library version**
+    (`LibraryReleasePanel`; not on a locked instance, and for a required
+    skill only while it has a pin). It says whether the skill follows
+    updates or is pinned, with **Pin this version**, **Follow updates**,
+    **Show changes** and **Update to X** for a newer version, **Update pin
+    to X** for a withdrawn pinned version, and **Make own copy**. **Show
+    changes** opens a dialog with the name and the description of both
+    versions as plain text and a `DiffView` of each changed file. **Make own
+    copy** opens a dialog that says what the copy is and that the library
+    skill goes off; after the copy the page opens the new skill. When the
+    library has another current release, the page shows the message and
+    loads the skill again.
+  - **Browse library** (shown when `library.offered` of `GET /api/skills` is
+    true) opens `/library` (`LibraryBrowserPage`). It has a search
+    field (the search runs 300 ms after the last key press), a tag filter
+    with the count of results of each tag (at most 5 tags), the results with
+    their tags, release and "Used by N agents", and pages of 50. A result
+    shows how it is on the agent ("Required", "Installed by default",
+    "Installed from the console", "Added") or has **Add** (disabled on a
+    locked instance, with the reason); an install has **Remove**, with the
+    same rule as on the Skills page. The page shows
+    the results of the current query only: while a new search runs, and
+    after a failed one, no earlier result is shown. The name of a
+    result opens a dialog with the files of the item in a read-only viewer,
+    and **Add** or **Remove**. Each error shows the `detail.message` of
+    Nerve.

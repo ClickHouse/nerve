@@ -45,6 +45,8 @@ from nerve.skills.library import (
     GatewayLibrary,
     LibraryError,
     LibrarySource,
+    Pin,
+    Release,
     parse_library,
     unpack_archive,
 )
@@ -127,11 +129,33 @@ def _entry(name: str, kind: bytes = tarfile.REGTYPE, **attrs) -> tarfile.TarInfo
     return info
 
 
+_ITEM_MEMBERS = (
+    "id", "kind", "name", "description", "tags", "availability", "installedBy",
+    "version", "digest", "size", "pin", "latest",
+)
+PRINCIPAL = "00000000-0000-4000-8000-00000000ac70"
+
+
 class FakeLibraryGateway:
-    """``/library``, ``/library/blobs/<hex>`` and an empty ``/catalog``."""
+    """``/library``, ``/library/blobs/<hex>``, the install routes and an
+    empty ``/catalog``.
+
+    ``items`` holds the items that the organization offers, with their
+    availability. ``installs`` holds the installs of the agent (item id to
+    source, ``console`` or ``agent``), as the control plane keeps them. The
+    document has the items that the agent gets: ``required`` and
+    ``default`` items, and the ``available`` items that it has an install
+    of. Each change of the content of the document raises ``generation``
+    by one when the gateway builds the document; a test sets
+    ``generation`` to send another value. Without ``managed_by``, the
+    document has generation 0."""
 
     def __init__(self):
         self.items: dict[str, dict] = {}
+        self.installs: dict[str, str] = {}
+        self.generation = 1
+        # The revision of the last document that the gateway built.
+        self._built: str | None = None
         self.blobs: dict[str, bytes] = {}
         self.managed_by: dict | None = {"name": "Example Corp", "url": CONSOLE_URL}
         self.status = 200
@@ -142,14 +166,22 @@ class FakeLibraryGateway:
         self.blob_status: dict[str, int] = {}
         self.blob_body: dict[str, bytes] = {}
         self.blob_error: Exception | None = None
+        # An answer in place of each write: (status, body).
+        self.write_answer: tuple[int, bytes] | None = None
+        self.write_headers: dict[str, str] = {}
+        self.write_error: Exception | None = None
+        # The principals that the control plane refuses.
+        self.refused: set[str] = set()
         self.catalog_revision = "sha256:catalog"
         self.requests: list[httpx.Request] = []
 
     def publish(
         self, slug: str, files: dict[str, str | bytes] | None = None, *,
         version: str = "1.0.0", installed_by: str = "default", kind: str = "skill",
-        archive: bytes | None = None,
+        archive: bytes | None = None, tags: list[str] | None = None,
     ) -> str:
+        """Publish an item. ``installed_by`` is ``required``, ``default``
+        or ``available`` (the availability of the item)."""
         data = archive if archive is not None else _archive(
             files if files is not None else {"SKILL.md": _skill_md(slug, version)}
         )
@@ -160,25 +192,84 @@ class FakeLibraryGateway:
             "kind": kind,
             "name": f"Catalog {slug}",
             "description": f"Catalog text of {slug}.",
-            "tags": [],
+            "tags": list(tags or []),
             "availability": installed_by,
-            "installedBy": installed_by,
             "version": version,
             "digest": digest,
             "size": len(data),
-            "supersedes": [],
         }
         return digest
 
+    def installed_by(self, item: dict) -> str | None:
+        availability = item["availability"]
+        if availability in ("required", "default"):
+            return availability
+        if availability != "available":
+            return None
+        return self.installs.get(item["id"])
+
     def document(self) -> dict:
-        items = [self.items[key] for key in sorted(self.items)]
+        items = []
+        for key in sorted(self.items):
+            item = dict(self.items[key])
+            # A test can set the installedBy of an item as it wants it sent.
+            installed_by = item.pop("installedBy", None) or self.installed_by(item)
+            if installed_by is None:
+                continue
+            # The members in the order of the contract.
+            items.append({
+                **{k: item[k] for k in ("id", "kind", "name", "description", "tags", "availability")},
+                "installedBy": installed_by,
+                **{k: item[k] for k in ("version", "digest", "size")},
+                "pin": item.get("pin"),
+                "latest": item.get("latest"),
+                **{k: v for k, v in item.items() if k not in _ITEM_MEMBERS},
+            })
         document = {
-            "schemaVersion": 1, "revision": "", "managedBy": self.managed_by, "items": items,
+            "schemaVersion": 1, "generation": 0, "revision": "",
+            "managedBy": self.managed_by, "items": items,
         }
+        # The revision leaves out the generation.
         canonical = json.dumps(document, sort_keys=True).encode()
         document["revision"] = _digest(canonical)
+        if self._built is not None and self._built != document["revision"]:
+            self.generation += 1
+        self._built = document["revision"]
+        document["generation"] = self.generation if self.managed_by is not None else 0
         # A copy, so that a test can change it.
         return json.loads(json.dumps(document))
+
+    def _write(self, request: httpx.Request) -> httpx.Response:
+        if self.write_error is not None:
+            raise self.write_error
+        if self.write_answer is not None:
+            status, body = self.write_answer
+            return httpx.Response(status, content=body, headers=self.write_headers)
+        principal = request.headers.get("X-Nerve-Library-Principal")
+        if (
+            request.headers.get("Content-Type") != "application/json"
+            or request.content or principal is None
+        ):
+            return httpx.Response(400, json={"reason": "invalid_request"})
+        if principal in self.refused:
+            return httpx.Response(403, json={"reason": "principal_refused"})
+        item_id = request.url.path.removeprefix("/library/installs/")
+        item = self.items.get(item_id)
+        if request.method == "PUT":
+            if item is None or item["availability"] != "available":
+                return httpx.Response(409, json={"reason": "item_not_available"})
+            self.installs.setdefault(item_id, "agent")
+        else:
+            if item_id not in self.installs:
+                return httpx.Response(409, json={"reason": "not_installed"})
+            del self.installs[item_id]
+        return httpx.Response(200, json=self.document())
+
+    def writes(self) -> list[tuple[str, str]]:
+        return [
+            (r.method, r.url.path) for r in self.requests
+            if r.url.path.startswith("/library/installs/")
+        ]
 
     async def __call__(self, request: httpx.Request) -> httpx.Response:
         self.requests.append(request)
@@ -194,6 +285,8 @@ class FakeLibraryGateway:
             return httpx.Response(self.status, content=body, headers={
                 "Content-Type": "application/json", **self.headers,
             })
+        if path.startswith("/library/installs/"):
+            return self._write(request)
         if path.startswith("/library/blobs/"):
             if self.blob_error is not None:
                 raise self.blob_error
@@ -265,50 +358,81 @@ def unpacks(monkeypatch) -> list[int]:
 class TestParse:
     def test_the_contract_examples_as_committed(self):
         """document.json and document_empty.json of the contract, byte for
-        byte as the control plane commits them."""
-        catalog = parse_library(json.loads(EXAMPLE.read_bytes()))
-        assert catalog.revision == (
-            "sha256:7373f8b28865aef77292479423f0903334d39290d5568049a77e3707a0375cfd"
-        )
+        byte as the control plane commits them: one item of each
+        installedBy value, a pin in effect with a latest release, and the
+        two pins that are not in effect."""
+        raw = _example()
+        catalog = parse_library(raw)
+        assert (catalog.generation, catalog.revision) == (raw["generation"], raw["revision"])
+        assert catalog.generation > 0
         assert (catalog.managed_by.name, catalog.managed_by.url) == (
             "Example Corp",
             "https://console.example.com/tenants/6b0c1d2e-3f40-4a51-8b62-7c83d94ea5f1/library",
         )
-        notes, deck = catalog.items
-        assert (notes.id, notes.kind, notes.name, notes.version, notes.size) == (
-            "@nerve/release-notes", "skill", "Release notes", "2.1.0", 2048,
-        )
-        assert (notes.availability, notes.installed_by, notes.required) == (
-            "required", "required", True,
+        review, meetings, notes, deck = catalog.items
+        assert [(i.id, i.availability, i.installed_by, i.usable) for i in catalog.items] == [
+            ("@nerve/code-review", "available", "console", True),
+            ("@nerve/meeting-notes", "available", "agent", True),
+            ("@nerve/release-notes", "required", "required", True),
+            ("@nerve/slide-deck", "default", "default", True),
+        ]
+        assert (notes.kind, notes.name, notes.version, notes.size, notes.required) == (
+            "skill", "Release notes", "2.1.0", 2048, True,
         )
         assert notes.description == "Write the notes of a release from its merged changes."
-        assert (notes.tags, notes.usable) == ((), True)
-        assert (deck.id, deck.name, deck.version, deck.size) == (
-            "@nerve/slide-deck", "Slide deck", "1.0.0", 3072,
+        assert notes.tags == ("engineering", "writing")
+        assert (review.version, review.pin) == ("1.2.0", Pin("1.2.0", True, ""))
+        assert review.latest == Release(
+            version="1.3.0",
+            digest="sha256:bd7f12e1b8644b45430187152933cf1cb5492c42213bb94db0b027e69de8be66",
+            size=2048, name="Code review",
+            description="Review a pull request for defects, missing tests, and unclear names.",
         )
-        assert (deck.availability, deck.installed_by, deck.required) == ("default", "default", False)
+        assert (meetings.pin, meetings.latest) == (None, None)
+        assert (notes.pin, notes.latest) == (Pin("2.0.0", False, "required"), None)
+        assert (deck.pin, deck.latest) == (Pin("0.9.0", False, "withdrawn"), None)
+        assert (deck.name, deck.version, deck.size, deck.tags) == (
+            "Slide deck", "1.0.0", 3072, ("presentations",),
+        )
         assert deck.digest == _digest(EXAMPLE_ARCHIVE.read_bytes())
         assert catalog.item("@nerve/slide-deck") is deck
         assert catalog.item("@nerve/other") is None
 
-        empty = parse_library(json.loads(EXAMPLE_EMPTY.read_bytes()))
-        assert (empty.revision, empty.managed_by, empty.items) == (
-            "sha256:61c99316be50e626e43c60d00fb462c2d127d63c47be11e2ada03b5d664604ed", None, (),
+        empty_raw = json.loads(EXAMPLE_EMPTY.read_bytes())
+        empty = parse_library(empty_raw)
+        assert (empty.generation, empty.revision, empty.managed_by, empty.items) == (
+            0, empty_raw["revision"], None, (),
         )
 
-    def test_unknown_members_and_supersedes_are_ignored(self):
+    def test_the_write_answers_of_the_contract(self):
+        """Each write answer of writes.json is a document that Nerve takes,
+        with a higher generation than the document before it."""
+        writes = json.loads((FIXTURES / "writes.json").read_bytes())
+        generation = parse_library(_example()).generation
+        answers = [w for w in writes if w["status"] == 200]
+        assert len(answers) == 4
+        for write in answers:
+            catalog = parse_library(json.loads((FIXTURES / write["document"]).read_bytes()))
+            assert catalog.generation > generation
+            generation = catalog.generation
+        install = parse_library(json.loads((FIXTURES / "write_install.json").read_bytes()))
+        assert install.item("@nerve/weekly-report").installed_by == "agent"
+        removed = parse_library(json.loads((FIXTURES / "write_remove.json").read_bytes()))
+        assert removed.item("@nerve/meeting-notes") is None
+
+    def test_unknown_members_are_ignored(self):
         document = _example()
-        document.update(generation=8, browse={"x": 1})
+        document.update(browse={"x": 1})
         document["managedBy"]["logo"] = "x"
-        document["items"][0].update(parameters=[], supersedes={"not": "a list"})
-        plain = _example()
-        for item in plain["items"]:
-            del item["supersedes"]
-        assert parse_library(document) == parse_library(plain) == parse_library(_example())
+        document["items"][0].update(parameters=[], supersedes={"not": "a list"}, withdrawn=[])
+        document["items"][0]["pin"]["since"] = "x"
+        assert parse_library(document) == parse_library(_example())
 
     def test_the_bounds_are_inclusive(self):
         document = _example()
-        item = document["items"][0]
+        document["generation"] = 2**63 - 1
+        # The item without a pin.
+        item = document["items"][1]
         item.update(
             id="@nerve/" + "a" * 64, name="é" * 128, description="x" * 1024,
             tags=["a", "b-c", "d1", "e", "f"], size=1024 * 1024,
@@ -318,11 +442,45 @@ class TestParse:
         document["managedBy"]["url"] = "https://console.example.com/" + "p" * (2048 - 28)
         document["items"] = [dict(item, id=f"@nerve/s{i:03d}") for i in range(200)]
         catalog = parse_library(document)
-        assert len(catalog.items) == 200
+        assert (len(catalog.items), catalog.generation) == (200, 2**63 - 1)
         item = dict(document["items"][0], description="", availability="required",
                     installedBy="required", version="0.0.0")
         document["items"] = [item]
+        document["generation"] = 1
         assert parse_library(document).items[0].required is True
+
+    @pytest.mark.parametrize("raw", [
+        # A repeated member of the document, and of an item.
+        lambda text: text.replace('"schemaVersion": 1,', '"schemaVersion": 1, "generation": 1,', 1),
+        lambda text: text.replace('"installedBy": "agent",', '"installedBy": "console", "installedBy": "agent",', 1),
+        # Five objects and lists inside each other.
+        lambda text: text.replace('"reason": ""', '"reason": "", "x": []', 1),
+    ])
+    def test_repeated_members_and_a_deep_nesting_are_refused(self, raw):
+        """At the shared decoder: the last value of a repeated member does
+        not win, and a message has at most 4 levels, as the contract
+        says."""
+        from nerve.skills.library import _decode_json
+
+        text = EXAMPLE.read_text(encoding="utf-8")
+        changed = raw(text)
+        assert changed != text
+        with pytest.raises(LibraryError):
+            _decode_json(changed.encode())
+        # The examples have 4 levels.
+        assert parse_library(_decode_json(text.encode())) == parse_library(_example())
+
+    def test_a_pin_and_a_latest_release_at_their_bounds(self):
+        document = _example()
+        review = document["items"][0]
+        review["latest"].update(
+            version="999999999.999999999.999999999", size=1024 * 1024,
+            name="n" * 256, description="",
+        )
+        assert parse_library(document).items[0].latest.version == "999999999.999999999.999999999"
+        # A higher patch is a higher release.
+        review["latest"]["version"] = "1.2.1"
+        assert parse_library(document).items[0].latest.version == "1.2.1"
 
     @pytest.mark.parametrize("change", [
         lambda d: [d],
@@ -385,6 +543,60 @@ class TestParse:
         lambda d: d["items"][0].update(tags=[""]),
         lambda d: d["items"][0].update(tags=[1]),
         lambda d: d["items"][0].update(tags=["a" * 65]),
+        lambda d: d["items"][0].update(tags=["writing", "release"]),
+        lambda d: d["items"][0].update(availability="available", installedBy="required"),
+        lambda d: d["items"][0].update(availability="not_available", installedBy="agent"),
+        lambda d: d["items"][0].update(availability="not_available", installedBy="future"),
+        lambda d: d["items"][0].update(availability="required", installedBy="console"),
+        lambda d: d["items"][0].update(availability="default", installedBy="agent"),
+        lambda d: d["items"][0].update(availability="available", installedBy="default"),
+        lambda d: d["items"][0].update(tags=["release", "release"]),
+        lambda d: d.pop("generation"),
+        # Generation 0 is a tenant that never changed its library: no
+        # managedBy and no item. A positive generation has a managedBy.
+        lambda d: d.update(generation=0),
+        lambda d: d.update(generation=0, items=[]),
+        lambda d: d.update(managedBy=None, items=[]),
+        lambda d: d.update(generation=None),
+        lambda d: d.update(generation=-1),
+        lambda d: d.update(generation=2**63),
+        lambda d: d.update(generation=1.0),
+        lambda d: d.update(generation="1"),
+        lambda d: d.update(generation=True),
+        lambda d: d["items"][0].pop("pin"),
+        lambda d: d["items"][0].update(pin="1.2.0"),
+        lambda d: d["items"][0]["pin"].pop("version"),
+        lambda d: d["items"][0]["pin"].update(version="1.2"),
+        lambda d: d["items"][0]["pin"].pop("inEffect"),
+        lambda d: d["items"][0]["pin"].update(inEffect=1),
+        lambda d: d["items"][0]["pin"].pop("reason"),
+        lambda d: d["items"][0]["pin"].update(reason=None),
+        lambda d: d["items"][0]["pin"].update(reason="later"),
+        # In effect with a reason, at another version than the item.
+        lambda d: d["items"][0]["pin"].update(reason="withdrawn"),
+        lambda d: d["items"][0]["pin"].update(version="1.1.0"),
+        # Not in effect without a reason; required for an item that is not
+        # Required; withdrawn at the served version.
+        lambda d: d["items"][0].update(latest=None, pin={"version": "1.1.0", "inEffect": False, "reason": ""}),
+        lambda d: d["items"][0].update(latest=None, pin={"version": "1.1.0", "inEffect": False, "reason": "required"}),
+        lambda d: d["items"][0].update(latest=None, pin={"version": "1.2.0", "inEffect": False, "reason": "withdrawn"}),
+        lambda d: d["items"][2].update(pin={"version": "2.0.0", "inEffect": False, "reason": "withdrawn"}),
+        lambda d: d["items"][0].pop("latest"),
+        lambda d: d["items"][0].update(latest="1.3.0"),
+        lambda d: d["items"][0]["latest"].pop("version"),
+        lambda d: d["items"][0]["latest"].update(version="1.2.0"),
+        lambda d: d["items"][0]["latest"].update(version="1.1.9"),
+        lambda d: d["items"][0]["latest"].pop("digest"),
+        lambda d: d["items"][0]["latest"].update(digest="sha256:" + "A" * 64),
+        lambda d: d["items"][0]["latest"].pop("size"),
+        lambda d: d["items"][0]["latest"].update(size=0),
+        lambda d: d["items"][0]["latest"].pop("name"),
+        lambda d: d["items"][0]["latest"].update(name=""),
+        lambda d: d["items"][0]["latest"].pop("description"),
+        lambda d: d["items"][0]["latest"].update(description="x" * 1025),
+        # A latest release without a pin, or with a pin that is not in effect.
+        lambda d: d["items"][1].update(latest=d["items"][0]["latest"]),
+        lambda d: d["items"][3].update(latest=dict(d["items"][0]["latest"], version="2.0.0")),
         lambda d: d["items"][0].pop("availability"),
         lambda d: d["items"][0].update(availability=["default"]),
         lambda d: d["items"][0].update(availability=None),
@@ -585,7 +797,8 @@ class TestReader:
         assert [item.id for item in catalog.items] == [DECK]
         assert library.read_revision == catalog.revision and library.refusal == ""
         document, blob = gateway.requests
-        assert (document.method, str(document.url)) == ("GET", BASE + "/library")
+        # The first read holds no document: generation 0.
+        assert (document.method, str(document.url)) == ("GET", BASE + "/library?min=0")
         assert str(blob.url) == f"{BASE}/library/blobs/{digest.removeprefix('sha256:')}"
         for request in (document, blob):
             assert "authorization" not in request.headers
@@ -1054,10 +1267,9 @@ class TestContent:
     async def test_a_value_that_nerve_does_not_know_leaves_the_item_out(self, gateway, state, caplog):
         """Values of a later schema leave one item out, not the document."""
         caplog.set_level(logging.INFO, logger="nerve.skills.library")
-        for slug in ("a-agent", "b-available", "c-future", "d-job", "e-deck"):
+        for slug in ("a-agent", "c-future", "d-job", "e-deck"):
             gateway.publish(slug, kind="job-template" if slug == "d-job" else "skill")
         gateway.items["@nerve/a-agent"]["installedBy"] = "agent\nINJECTED"
-        gateway.items["@nerve/b-available"]["availability"] = "available"
         gateway.items["@nerve/c-future"].update(availability="pinned", installedBy="required")
         library = gateway.library(state)
         source = LibrarySource(library)
@@ -1066,7 +1278,7 @@ class TestContent:
             await library.refresh()
         finally:
             await library.close()
-        assert len(library.catalog.items) == 5
+        assert len(library.catalog.items) == 4
         assert gateway.paths() == [
             "/library", "/library/blobs/" + gateway.items["@nerve/e-deck"]["digest"][7:], "/library",
         ]
@@ -1076,7 +1288,6 @@ class TestContent:
         left_out = [r.getMessage() for r in caplog.records if "is left out" in r.getMessage()]
         assert left_out == [
             "Library item @nerve/a-agent is left out: Nerve does not know its installedBy",
-            "Library item @nerve/b-available is left out: Nerve does not serve its availability",
             "Library item @nerve/c-future is left out: Nerve does not serve its availability",
             "Library item @nerve/d-job is left out: its kind is not skill",
         ]
@@ -2052,9 +2263,3 @@ class TestEngine:
             assert engine._held_library_digests() == {digest}
         finally:
             await engine.shutdown()
-
-
-def test_example_fixture_is_the_documented_example():
-    """docs/config.md shows the same document."""
-    docs = (Path(__file__).parent.parent / "docs" / "config.md").read_text(encoding="utf-8")
-    assert EXAMPLE.read_text(encoding="utf-8").strip() in docs

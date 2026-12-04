@@ -27,6 +27,7 @@ import { PlansPage } from './pages/PlansPage';
 import { PlanDetailPage } from './pages/PlanDetailPage';
 import { SkillsPage } from './pages/SkillsPage';
 import { SkillDetailPage } from './pages/SkillDetailPage';
+import { LibraryBrowserPage } from './pages/LibraryBrowserPage';
 import { McpServersPage } from './pages/McpServersPage';
 import { UltracodePage } from './pages/UltracodePage';
 import { WorkflowRunsPage } from './pages/WorkflowRunsPage';
@@ -134,6 +135,7 @@ function App() {
           <Route path="/plans" element={<PlansPage />} />
           <Route path="/plans/:planId" element={<PlanDetailPage />} />
           <Route path="/skills" element={<SkillsPage />} />
+          <Route path="/library" element={<LibraryBrowserPage />} />
           <Route path="/skills/:skillId" element={<SkillDetailPage />} />
           <Route path="/ultracode" element={<UltracodePage />} />
           <Route path="/workflow-runs" element={<WorkflowRunsPage />} />

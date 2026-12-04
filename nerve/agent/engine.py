@@ -120,7 +120,16 @@ from nerve.observability.langfuse import attributes as lf_attrs
 from nerve.paths import library_dir
 from nerve.platform.activity import LEASE_MEMORIZE, keep_awake
 from nerve.session_origin import cron_origin, session_origin
-from nerve.skills.library import SOURCE_LIBRARY, GatewayLibrary, LibrarySource
+from nerve.skills.library import (
+    REASON_NOT_INSTALLED,
+    REASON_NOT_PINNED,
+    REASON_NOT_TURNED_ON,
+    SOURCE_LIBRARY,
+    GatewayLibrary,
+    LibrarySource,
+    LibraryWriteError,
+)
+from nerve.skills.library_browse import LibraryBrowser
 from nerve.skills.library_report import LibraryReporter
 from nerve.skills.manager import SessionSkillSet, SkillManager
 from nerve.utils.llm import response_text
@@ -580,11 +589,14 @@ class AgentEngine:
         # ``library``). Read with the catalog, before each client's
         # skill set is taken.
         self._library: GatewayLibrary | None = None
+        self._library_browser: LibraryBrowser | None = None
         if self._managed_mcp and config.mcp_gateway_url:
             self._library = GatewayLibrary(
                 config.mcp_gateway_url, library_dir(),
                 on_change=self._library_changed, held=self._held_library_digests,
+                scanned=self._library_scanned,
             )
+            self._library_browser = LibraryBrowser(self._library)
         # The report of the applied library skills; only the gateway process
         # sends it (initialize).
         self._library_reporter: LibraryReporter | None = None
@@ -592,8 +604,10 @@ class AgentEngine:
         self._mcp_catalog_revision: str | None = None
         # The periodic catalog read, started by initialize().
         self._mcp_catalog_task: asyncio.Task | None = None
-        # A library scan can make a previously missing archive available even
-        # when the document revision is unchanged.
+        # The library skills of the last scan, as _library_signature gives
+        # them. A scan can make a missing archive available while the
+        # document revision stays the same.
+        self._library_served: tuple = ()
         self._library_generation = 0
         self._client_catalogs: dict[str, tuple[str | None, int]] = {}
         # The read-only skills of each session with a client, taken when its
@@ -821,6 +835,17 @@ class AgentEngine:
         )
         await self._sync_mcp_servers_to_db()
 
+    @property
+    def library(self) -> GatewayLibrary | None:
+        """The library of the MCP gateway; ``None`` outside external mode or
+        without ``mcp_gateway_url``."""
+        return self._library
+
+    @property
+    def library_browser(self) -> LibraryBrowser | None:
+        """The browser of the library; ``None`` when there is no library."""
+        return self._library_browser
+
     async def _refresh_library(self) -> None:
         """External mode: read the gateway's library and fetch the content
         that the cache does not have. A change of the items runs a skill
@@ -830,10 +855,146 @@ class AgentEngine:
             await self._library.refresh()
             self._library_report_due()
 
-    async def _library_changed(self) -> None:
-        if self._skill_manager is not None:
-            await self._skill_manager.discover()
+    async def install_library_item(self, item_id: str, principal: str) -> None:
+        """Install a library item on this agent through the MCP gateway, in
+        the name of the person ``principal``, and turn it on. Nerve takes
+        the answer, the new document, as a read: the archives and the scan
+        follow. Raises :class:`LibraryWriteError`; with the reason
+        :data:`REASON_NOT_TURNED_ON` when the install is done and the skill
+        could not be turned on (an install again does it)."""
+        library = self._require_library()
+        await library.install(item_id, principal)
+        self._library_report_due()
+        if self._skill_manager is None:
+            return
+        try:
+            await self._skill_manager.turn_on(item_id)
+        except Exception:  # noqa: BLE001 - the page says what is left to do
+            logger.exception("Library skill %s is installed, but not turned on", item_id)
+            raise LibraryWriteError(REASON_NOT_TURNED_ON) from None
+
+    async def remove_library_item(self, item_id: str, principal: str) -> None:
+        """Remove the install of a library item from this agent through the
+        MCP gateway, in the name of the person ``principal``. The on or off
+        choice of the item stays. When the agent has no install of the item
+        (another person or the console removed it), the remove is done:
+        Nerve reads the document again. Raises :class:`LibraryWriteError`."""
+        library = self._require_library()
+        try:
+            await library.remove(item_id, principal)
+        except LibraryWriteError as e:
+            if e.reason != REASON_NOT_INSTALLED:
+                raise
+            await self._refresh_library()
+            return
+        self._library_report_due()
+
+    async def pin_library_item(
+        self, item_id: str, version: str, digest: str, principal: str,
+    ) -> None:
+        """Pin a library item to its current release, which ``version`` and
+        ``digest`` name as the person saw it, through the MCP gateway, in
+        the name of the person ``principal``. Nerve takes the answer as a
+        read. Raises :class:`LibraryWriteError`."""
+        await self._require_library().pin(item_id, version, digest, principal)
+        self._library_report_due()
+
+    async def follow_library_item(self, item_id: str, principal: str) -> None:
+        """Remove the pin of a library item through the MCP gateway, in the
+        name of the person ``principal``: the item follows updates. When
+        the item has no pin (another person removed it), the change is
+        done: Nerve reads the document again. Raises
+        :class:`LibraryWriteError`."""
+        library = self._require_library()
+        try:
+            await library.follow(item_id, principal)
+        except LibraryWriteError as e:
+            if e.reason != REASON_NOT_PINNED:
+                raise
+            await self._refresh_library()
+            return
+        self._library_report_due()
+
+    def _require_library(self) -> GatewayLibrary:
+        if self._library is None:
+            raise RuntimeError("this agent has no library of an MCP gateway")
+        return self._library
+
+    def _library_scanned(self) -> dict[str, str | None]:
+        """The library skills of the last skill scan: id to digest. No
+        skill when the last scan could not write the index row of a library
+        item, whatever started it (the start, Skills Sync, a read): then
+        each read scans again until a scan writes every row
+        (GatewayLibrary.scan_lacks_cached)."""
+        if self._skill_manager is None or not self._skill_manager.read_only_index_complete:
+            return {}
+        return {
+            skill.id: skill.digest
+            for skill in self._skill_manager.session_skill_set().skills.values()
+            if skill.source == SOURCE_LIBRARY
+        }
+
+    async def library_content_arrived(self, digest: str) -> None:
+        """The library browser has the archive ``digest`` in the cache. When
+        a served release is in the cache and the last skill scan does not
+        hold it (:meth:`GatewayLibrary.scan_lacks_cached`, the check that
+        each read makes too), scan again through the retryable scan of the
+        library (:meth:`GatewayLibrary.rescan`), under the lock of the
+        reads: a scan that fails stays due for the next read."""
+        library = self._library
+        if library is None or self._skill_manager is None:
+            return
+        if not await library.scan_lacks_cached():
+            return
+        await library.rescan()
+        self._library_report_due()
+
+    def _library_signature(self) -> tuple:
+        """What live clients take from the library: the id, version, digest,
+        name and description of each library skill of the last scan, and
+        whether the skill is on, which decides whether the prompt lists it."""
+        if self._skill_manager is None:
+            return ()
+        skills = self._skill_manager.session_skill_set().skills.values()
+        index = self._skill_manager._cache
+        return tuple(sorted(
+            (
+                skill.id, skill.version, skill.digest, skill.name, skill.description,
+                bool(index[skill.id].enabled) if skill.id in index else False,
+            )
+            for skill in skills if skill.source == SOURCE_LIBRARY
+        ))
+
+    async def _library_changed(self) -> bool:
+        """Scan the skills after a change of the document or of the cache.
+        Live clients build again only when the library skills that Nerve
+        serves changed (:meth:`_library_signature`): a change of tags, of
+        the generation or of the revision alone builds nothing again."""
+        if self._skill_manager is None:
+            return True
+        await self._skill_manager.discover()
+        # False keeps the scan due: the index of a library item was not
+        # written.
+        return self._skill_manager.read_only_index_complete
+
+    def _library_prompt_check(self) -> None:
+        """The one place that compares what live clients take from the
+        library (:meth:`_library_signature`) with what they took, stores it,
+        and makes live clients build again at their next safe turn when it
+        changed. It runs at the end of every skill scan, whoever starts it
+        (`SkillManager(on_scan=...)`: a read, a write of the library, Skills
+        Sync, a configuration reload), and after a person's on or off
+        choice of a library skill."""
+        signature = self._library_signature()
+        if signature != self._library_served:
+            self._library_served = signature
             self._library_generation += 1
+
+    def _skill_toggled(self, skill_id: str) -> None:
+        """A person turned a skill on or off: wake the report, and check
+        the library skills of the prompt."""
+        self._library_report_due()
+        self._library_prompt_check()
 
     def _library_report_due(self, *_: object) -> None:
         """Wake the library report after a read or a person's on or off
@@ -1040,13 +1201,16 @@ class AgentEngine:
             library_sources.append(LibrarySource(self._library))
         self._skill_manager = SkillManager(
             self.config.workspace, self.db, config_dir=self.config.config_dir,
-            sources=library_sources, on_toggle=self._library_report_due,
+            sources=library_sources, on_toggle=self._skill_toggled,
+            on_scan=self._library_prompt_check,
         )
         try:
             skills = await self._skill_manager.discover()
             logger.info("Skills system initialized: %d skills discovered", len(skills))
         except Exception as e:
             logger.error("Skills discovery failed: %s", e)
+        # No client exists yet: the first scan sets what clients take.
+        self._library_served = self._library_signature()
         await self._refresh_library()
         if self._library is not None and report_library:
             self._library_reporter = LibraryReporter(

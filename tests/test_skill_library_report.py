@@ -69,9 +69,10 @@ def _check_contract(report: dict) -> None:
     assert len(report["items"]) <= 200
     assert len({item["id"] for item in report["items"]}) == len(report["items"])
     for item in report["items"]:
-        assert list(item) == ["id", "installedBy", "state", "version", "digest"]
+        assert list(item) == ["id", "installedBy", "state", "version", "digest", "pinned"]
         assert ITEM_ID_RE.fullmatch(item["id"])
-        assert item["installedBy"] in ("required", "default")
+        assert item["installedBy"] in ("required", "default", "console", "agent")
+        assert isinstance(item["pinned"], bool)
         assert item["state"] in ("on", "off", "failed")
         assert VERSION_RE.fullmatch(item["version"])
         assert DIGEST_RE.fullmatch(item["digest"])
@@ -201,6 +202,9 @@ class TestBody:
         env.in_use.update((ref["id"], ref["digest"], ref["version"]) for ref in example["inUse"])
         for entry in example["usage"]:
             await _use(env.db, entry["id"], entry["digest"], entry["calls"], version=entry["version"])
+        for item in example["items"]:
+            if item["state"] == "off":
+                await env.db.update_skill_enabled(item["id"], False)
         since = date.fromisoformat(example["usageSince"])
         await env.db._write("UPDATE skill_usage SET created_at = ?", (since.isoformat(),))
         monkeypatch.setattr(report_module, "_utc_today", lambda: since + timedelta(days=6))
@@ -209,7 +213,10 @@ class TestBody:
 
         [report] = env.gateway.reports
 
-        # inUse is a set; usage has a canonical sort order.
+        # inUse is a set; usage has a canonical sort order. pinned is the
+        # inEffect of the pin: true for the pin in effect, false for the
+        # pins that are not in effect and for an item without a pin.
+        assert [item["pinned"] for item in report["items"]] == [True, False, False, False]
         assert report == {
             **example,
             "inUse": sorted(example["inUse"], key=lambda e: (e["id"], e["digest"], e["version"])),
@@ -240,12 +247,17 @@ class TestBody:
         del env.gateway.items["@nerve/yanked"]
         missing = env.gateway.publish("missing")
         env.gateway.blob_status[missing.removeprefix("sha256:")] = 404
+        # An install from the console and one from Nerve are served and
+        # reported.
+        env.gateway.publish("console", installed_by="available")
+        env.gateway.installs["@nerve/console"] = "console"
+        env.gateway.publish("added", installed_by="available")
+        env.gateway.installs["@nerve/added"] = "agent"
         # Items that Nerve does not serve: not in the report.
         env.gateway.publish("prompt", kind="prompt")
-        env.gateway.publish("console")
-        env.gateway.items["@nerve/console"]["installedBy"] = "console"
-        env.gateway.publish("available")
-        env.gateway.items["@nerve/available"]["availability"] = "available"
+        env.gateway.publish("future")
+        env.gateway.items["@nerve/future"]["installedBy"] = "future"
+        env.gateway.publish("available", installed_by="available")
         await env.library.refresh()
         assert env.library.cached(yanked) and not env.library.cached(missing)
         await env.mgr.toggle_skill("@nerve/off", False)
@@ -255,13 +267,17 @@ class TestBody:
 
         items = {item["id"]: item for item in env.gateway.reports[0]["items"]}
         assert {key: item["state"] for key, item in items.items()} == {
+            "@nerve/added": "on", "@nerve/console": "on",
             "@nerve/missing": "failed", "@nerve/off": "off", "@nerve/on": "on",
             "@nerve/required": "on",
         }
         assert items["@nerve/on"] == {
             "id": "@nerve/on", "installedBy": "default", "state": "on",
-            "version": "1.0.0", "digest": on,
+            "version": "1.0.0", "digest": on, "pinned": False,
         }
+        assert items["@nerve/console"]["installedBy"] == "console"
+        assert items["@nerve/added"]["installedBy"] == "agent"
+        assert all(item["pinned"] is False for item in items.values())
         assert items["@nerve/required"]["installedBy"] == "required"
         assert items["@nerve/required"]["digest"] == required
         assert items["@nerve/off"]["digest"] == off
@@ -363,6 +379,40 @@ class TestBody:
         assert first_revision != second["revision"]
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize(("availability", "installed_by"), [
+        ("available", "required"), ("not_available", "required"), ("not_available", "agent"),
+    ])
+    async def test_a_document_whose_installed_by_and_availability_disagree(
+        self, env, availability, installed_by,
+    ):
+        """Two known values that do not go together, or the level
+        not_available, which a document never has, refuse the whole
+        document: the skills of the last good one stay, and the report says
+        refused with the new revision."""
+        env.gateway.publish("deck", installed_by="required")
+        env.gateway.publish("notes")
+        await env.library.refresh()
+        good = env.library.catalog
+        assert [e.id for e in env.mgr.session_skill_set().skills.values()] == [DECK, NOTES]
+        document = env.gateway.document()
+        document["items"][0].update(availability=availability, installedBy=installed_by)
+        document["items"][1]["description"] = "Changed in the same document."
+        document["revision"] = DIGEST_A
+        env.gateway.body = json.dumps(document).encode()
+        await env.library.refresh()
+        assert env.library.catalog is good
+        assert env.library.catalog.item(DECK).required
+        assert "installedBy" in env.library.refusal or "not_available" in env.library.refusal
+
+        await _due(env)
+
+        [report] = env.gateway.reports
+        assert (report["status"], report["revision"]) == ("refused", DIGEST_A)
+        assert [(i["id"], i["installedBy"]) for i in report["items"]] == [
+            (DECK, "required"), (NOTES, "default"),
+        ]
+
+    @pytest.mark.asyncio
     async def test_a_refused_document_before_any_good_one(self, env):
         env.gateway.body = b'{"schemaVersion": 2, "revision": "x"}'
         await env.library.refresh()
@@ -373,6 +423,31 @@ class TestBody:
         [report] = env.gateway.reports
         assert (report["status"], report["revision"], report["items"]) == ("refused", "", [])
         assert "schemaVersion" in report["reason"]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("body", [
+        b"not json",
+        # A repeated member, and five levels.
+        b'{"schemaVersion": 1, "schemaVersion": 1, "revision": "sha256:x"}',
+        b'{"revision": "sha256:x", "items": [{"pin": {"x": []}}]}',
+    ])
+    async def test_a_body_that_is_not_valid_json_is_refused(self, env, body):
+        """The report says refused, with an empty revision: the revision of
+        such a body is not known. The good document stays."""
+        env.gateway.publish("deck")
+        await env.library.refresh()
+        good = env.library.catalog
+        await _due(env)
+        env.gateway.body = body
+        await env.library.refresh()
+        assert env.library.catalog is good
+
+        await _due(env, MIN_REPORT_INTERVAL_SECONDS)
+
+        assert [r["status"] for r in env.gateway.reports] == ["accepted", "refused"]
+        report = env.gateway.reports[-1]
+        assert (report["status"], report["revision"]) == ("refused", "")
+        assert [item["id"] for item in report["items"]] == [DECK]
 
     @pytest.mark.asyncio
     async def test_a_long_reason_is_cut_at_a_character(self, env):
