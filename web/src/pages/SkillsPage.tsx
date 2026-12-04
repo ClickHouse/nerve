@@ -143,6 +143,7 @@ function FailedSkillCard({ skill, headingLevel }: { skill: Skill; headingLevel: 
       <div className="flex items-center gap-2">
         <Heading className="text-sm font-medium text-text truncate">{skill.name}</Heading>
         <Badge>v{skill.version}</Badge>
+        <Badge tone="accent">{providedOf(skill).badge}</Badge>
         <Badge tone="danger"><AlertTriangle size={10} aria-hidden="true" />Failed</Badge>
         {isPinned(skill) && <Badge>Pinned</Badge>}
       </div>
@@ -455,7 +456,7 @@ export function SkillsPage() {
         {!loading && <SuspendedSection library={library} />}
         {loading ? (
           <div className="text-center text-text-dim text-sm py-12">Loading skills...</div>
-        ) : skills.length === 0 ? (
+        ) : skills.length === 0 && !library?.suspended?.length ? (
           <div className="text-center py-12">
             <Zap size={32} className="mx-auto text-text-faint mb-3" />
             <p className="text-sm text-text-dim mb-1">No skills yet</p>

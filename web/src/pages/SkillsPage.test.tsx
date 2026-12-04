@@ -180,8 +180,19 @@ describe('SkillsPage library', () => {
     });
     render(<MemoryRouter><SkillsPage /></MemoryRouter>);
     expect(await screen.findByText('Failed')).toBeInTheDocument();
+    expect(screen.getByText('Published by Nerve')).toBeInTheDocument();
     expect(screen.getByText(/could not get the files of this skill/)).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Enable Alpha' })).not.toBeInTheDocument();
+  });
+
+  it('shows the organization badge on a failed skill of the organization', async () => {
+    listSkills.mockResolvedValue({
+      skills: [skill({ id: '@org/a', name: 'Alpha', source: 'library', ...LIBRARY, failed: true })],
+      library: LIBRARY_STATE,
+    });
+    render(<MemoryRouter><SkillsPage /></MemoryRouter>);
+    expect(await screen.findByText('Failed')).toBeInTheDocument();
+    expect(screen.getByText('Your organization')).toBeInTheDocument();
   });
 
   it('shows a done remove also when the reload of the list fails', async () => {
@@ -476,7 +487,7 @@ describe('SkillsPage', () => {
     expect(screen.queryByRole('button', { name: 'Enable Incident review' })).not.toBeInTheDocument();
   });
 
-  it('shows a suspended skill also when the agent has no skill', async () => {
+  it('shows a suspended skill, and no first-use text, when the agent has no other skill', async () => {
     listSkills.mockResolvedValue({
       skills: [],
       library: { ...LIBRARY_STATE, suspended: [{ id: '@org/deck', name: 'Our deck', reason: 'Under review.' }] },
@@ -486,7 +497,8 @@ describe('SkillsPage', () => {
 
     const section = await screen.findByRole('region', { name: 'Suspended' });
     expect(within(section).getByText('Reason: Under review.')).toBeInTheDocument();
-    expect(screen.getByText('No skills yet')).toBeInTheDocument();
+    expect(screen.queryByText('No skills yet')).not.toBeInTheDocument();
+    expect(screen.getByRole('region', { name: "This agent's skills" })).toBeInTheDocument();
   });
 
   it('shows no suspended section without suspended skills', async () => {

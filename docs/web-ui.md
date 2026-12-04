@@ -916,7 +916,8 @@ Uses Zustand for lightweight state management:
     organization suspended (`library.suspended` of `GET /api/skills`): its
     name, its id and the reason of the organization as plain text, with no
     switch and no detail view. The page hides it when no skill is
-    suspended.
+    suspended. The first-use text "No skills yet" shows only when the agent
+    has no skill and no suspended skill.
   - A skill with `locked` (a library skill that the organization made
     required) has a switch that is disabled, on the card and on the detail
     view, the text "Required by ‹tenant name›", and a link to the
@@ -927,7 +928,7 @@ Uses Zustand for lightweight state management:
     has **Remove** (except on a locked instance); the on or off choice of
     the skill stays. A required or default skill has no **Remove**. A
     library skill whose files Nerve could not get (`failed`)
-    has the badge **Failed**, no switch and no detail view; a required one
+    has the badge of its group and the badge **Failed**, no switch and no detail view; a required one
     still says "Required by ‹tenant name›" with the console link.
   - A library skill whose pin is in effect has the badge **Pinned**, and
     "Version X is available" when the library has a newer version. A pin
