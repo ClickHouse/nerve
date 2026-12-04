@@ -37,12 +37,15 @@ instance does not read the library.
   in the cache, as read-only skills with qualified ids. The name, the
   description and the version come from the document. Nerve does not parse
   the frontmatter of a library ``SKILL.md``.
-- An item with a kind, an availability, an ``installedBy`` or an id scope
-  that Nerve does not serve is left out; the rest of the document applies.
+- An item with a kind, an availability or an ``installedBy`` that Nerve does
+  not serve is left out; the rest of the document applies. An item id of
+  another scope than ``nerve`` or ``org``, and an item with the availability
+  ``suspended``, refuse the whole document.
 - ``suspended`` lists the items that the agent would get if the
   organization had not suspended them, each with the reason of the
-  organization. Such an item is not in ``items``, so Nerve does not serve it;
-  the Skills page shows the reason.
+  organization. Such an item is not in ``items``, so Nerve does not serve it,
+  also not to a session that holds it (:meth:`LibrarySource.withheld`); the
+  Skills page shows the reason.
 
 docs/config.md, "Skills from the MCP gateway", has the protocol.
 """
@@ -70,7 +73,7 @@ from uuid import UUID
 
 import httpx
 
-from nerve.skills.sources import SkillEntry, SkillSource, is_qualified_id
+from nerve.skills.sources import SkillEntry, SkillSource
 from nerve.utils.fs import atomic_write_text
 
 logger = logging.getLogger(__name__)
@@ -96,8 +99,10 @@ KIND_SKILL = "skill"
 AVAILABILITY_REQUIRED = "required"
 AVAILABILITY_DEFAULT = "default"
 AVAILABILITY_AVAILABLE = "available"
-# A level that the contract never puts in a document.
+# Levels that the contract never puts in an item of a document.
 AVAILABILITY_NOT_AVAILABLE = "not_available"
+AVAILABILITY_SUSPENDED = "suspended"
+REFUSED_AVAILABILITY = frozenset({AVAILABILITY_NOT_AVAILABLE, AVAILABILITY_SUSPENDED})
 INSTALLED_BY_REQUIRED = "required"
 INSTALLED_BY_DEFAULT = "default"
 # A member of the organization installed the item on this agent in the console.
@@ -242,6 +247,12 @@ SEGMENT_RE = re.compile(r"[A-Za-z0-9_][A-Za-z0-9._-]*")
 
 LOOPBACK_NAME = "localhost"
 
+# The answer of a skill tool for a skill that the organization suspended.
+SUSPENDED_MESSAGE = (
+    "Your organization suspended this skill. It is not available until the"
+    " organization resumes it."
+)
+
 
 def is_library_item_id(value: object) -> bool:
     """Whether ``value`` is the id of a library item: ``@nerve/<slug>`` (an
@@ -368,8 +379,6 @@ class LibraryItem:
         value of a later schema, for example)."""
         if self.kind != KIND_SKILL:
             return "its kind is not skill"
-        if not is_library_item_id(self.id):
-            return "Nerve does not know the scope of its id"
         if self.availability not in DELIVERED_AVAILABILITY:
             return "Nerve does not serve its availability"
         if self.installed_by not in INSTALLED_BY_VALUES:
@@ -404,6 +413,9 @@ class LibraryCatalog:
 
     def item(self, item_id: str) -> LibraryItem | None:
         return next((item for item in self.items if item.id == item_id), None)
+
+    def is_suspended(self, item_id: str) -> bool:
+        return any(entry.id == item_id for entry in self.suspended)
 
 
 # --- The document -------------------------------------------------------------
@@ -578,9 +590,8 @@ def _latest(value: Any, version: str, pin: Pin | None, field: str) -> Release | 
 def _item(value: Any, field: str) -> LibraryItem:
     data = _object(value, field)
     item_id = _member(data, "id", field)
-    match = ITEM_ID_RE.fullmatch(item_id) if isinstance(item_id, str) else None
-    if match is None or len(match["slug"]) > MAX_SLUG_BYTES:
-        raise LibraryError(f"library {field}.id is not a valid item id")
+    if not is_library_item_id(item_id):
+        raise LibraryError(f"library {field}.id is not the id of a library item")
     kind = _member(data, "kind", field)
     if not isinstance(kind, str) or not kind:
         raise LibraryError(f"library {field}.kind is not a non-empty string")
@@ -595,8 +606,8 @@ def _item(value: Any, field: str) -> LibraryItem:
     # A level that a document never has, and two values that Nerve knows
     # and that do not agree, break a rule of the contract: they refuse the
     # whole document.
-    if availability == AVAILABILITY_NOT_AVAILABLE:
-        raise LibraryError(f"library {field}.availability is not_available")
+    if availability in REFUSED_AVAILABILITY:
+        raise LibraryError(f"library {field}.availability is {availability}")
     if (
         installed_by in INSTALLED_BY_VALUES
         and availability in DELIVERED_AVAILABILITY
@@ -1504,7 +1515,15 @@ class LibrarySource(SkillSource):
         self.library = library
 
     def accepts(self, skill_id: str) -> bool:
-        return is_qualified_id(skill_id)
+        return is_library_item_id(skill_id)
+
+    def withheld(self, skill_id: str) -> str | None:
+        """The organization suspended the item: a session that holds it
+        does not get it either."""
+        catalog = self.library.catalog
+        if catalog is None or not catalog.is_suspended(skill_id):
+            return None
+        return SUSPENDED_MESSAGE
 
     def required(self, skill_id: str) -> bool:
         """From the catalog, also while the content of the current version

@@ -34,6 +34,7 @@ from nerve.agent.backends import SystemEvent
 from nerve.agent.engine import AgentEngine
 from nerve.agent.tools.handlers.skills import (
     skill_get_handler,
+    skill_list_handler,
     skill_read_reference_handler,
 )
 from nerve.config import LockdownError, NerveConfig
@@ -46,6 +47,7 @@ from nerve.skills.library import (
     LibraryError,
     LibrarySource,
     Pin,
+    SUSPENDED_MESSAGE,
     Release,
     SuspendedItem,
     parse_library,
@@ -206,6 +208,11 @@ class FakeLibraryGateway:
         }
         return digest
 
+    def current_name(self, item_id: str, item: dict) -> str:
+        """The name of the current release of an item, for a suspended
+        entry."""
+        return item["name"]
+
     def installed_by(self, item: dict) -> str | None:
         availability = item["availability"]
         if availability in ("required", "default"):
@@ -223,7 +230,9 @@ class FakeLibraryGateway:
             if installed_by is None:
                 continue
             if key in self.suspended:
-                suspended.append({"id": key, "name": item["name"], "reason": self.suspended[key]})
+                suspended.append({
+                    "id": key, "name": self.current_name(key, item), "reason": self.suspended[key],
+                })
                 continue
             # The members in the order of the contract.
             items.append({
@@ -663,6 +672,9 @@ class TestParse:
         lambda d: d["items"][0].update(size=1.5),
         lambda d: d["items"][0].update(size="10"),
         lambda d: d["items"][0].update(id="@acme/" + "a" * 65),
+        lambda d: d["items"][0].update(id="@acme/code-review"),
+        lambda d: d["items"][1].update(availability="suspended", installedBy="default"),
+        lambda d: d["items"][1].update(availability="suspended"),
         # The member suspended.
         lambda d: d.update(suspended=None),
         lambda d: d.update(suspended={}),
@@ -1004,6 +1016,9 @@ class TestReader:
         # httpx does not decode "compress", so Nerve's own check refuses it.
         lambda g: g.headers.update({"Content-Encoding": "compress"}),
         lambda g: setattr(g, "body", _padded(g.document(), 4 * 1024 * 1024 + 1)),
+        # An item of a third scope, and a suspended item in items.
+        lambda g: g.publish("other", scope="acme"),
+        lambda g: g.items["@nerve/deck"].update(availability="suspended", installedBy="default"),
     ])
     async def test_a_failure_keeps_the_last_good_catalog(self, gateway, state, fail):
         digest = gateway.publish("deck")
@@ -1337,7 +1352,6 @@ class TestContent:
         caplog.set_level(logging.INFO, logger="nerve.skills.library")
         for slug in ("a-agent", "c-future", "d-job", "e-deck"):
             gateway.publish(slug, kind="job-template" if slug == "d-job" else "skill")
-        gateway.publish("b-scope", scope="acme")
         gateway.items["@nerve/a-agent"]["installedBy"] = "agent\nINJECTED"
         gateway.items["@nerve/c-future"].update(availability="pinned", installedBy="required")
         library = gateway.library(state)
@@ -1347,17 +1361,15 @@ class TestContent:
             await library.refresh()
         finally:
             await library.close()
-        assert len(library.catalog.items) == 5
+        assert len(library.catalog.items) == 4
         assert gateway.paths() == [
             "/library", "/library/blobs/" + gateway.items["@nerve/e-deck"]["digest"][7:], "/library",
         ]
         assert [e.id for e in source.list_skills()] == ["@nerve/e-deck"]
         assert not source.required("@nerve/c-future")
         assert source.resolve("@nerve/a-agent") is None
-        assert source.resolve("@acme/b-scope") is None
         left_out = [r.getMessage() for r in caplog.records if "is left out" in r.getMessage()]
         assert left_out == [
-            "Library item @acme/b-scope is left out: Nerve does not know the scope of its id",
             "Library item @nerve/a-agent is left out: Nerve does not know its installedBy",
             "Library item @nerve/c-future is left out: Nerve does not serve its availability",
             "Library item @nerve/d-job is left out: its kind is not skill",
@@ -2055,6 +2067,44 @@ class TestSessionSet:
             (u["version"], u["digest"]) for u in await env.db.get_skill_usage(DECK)
         )
         assert usage == [("1.0.0", old), ("2.0.0", new)]
+
+    @pytest.mark.asyncio
+    async def test_a_session_that_holds_a_suspended_skill_does_not_get_it(self, env):
+        """The organization suspends an enabled skill during a session. The
+        session holds the release, but its tools refuse the skill until the
+        organization resumes it. The person's on or off choice stays."""
+        org = "@org/deck"
+        env.gateway.publish("deck", {
+            "SKILL.md": "Org body.\n", "references/r.md": "Org ref.",
+        }, scope="org")
+        env.gateway.publish("notes")
+        await env.library.refresh()
+        held = env.mgr.session_skill_set()
+        env.sets.append(held)
+        assert await env.mgr.is_enabled(org)
+
+        env.gateway.suspended[org] = "The contacts are out of date."
+        await env.library.refresh()
+        assert held.get(org) is not None
+        got = _text(await skill_get_handler(_ctx(env.mgr, held), {"name": org}))
+        reference = _text(await skill_read_reference_handler(
+            _ctx(env.mgr, held), {"name": org, "path": "r.md"},
+        ))
+        listed = _text(await skill_list_handler(_ctx(env.mgr, held), {}))
+        for text in (got, reference):
+            assert text == f"Skill {org} is not available. {SUSPENDED_MESSAGE}"
+        assert org not in listed and "@nerve/notes" in listed
+        assert await env.db.get_skill_usage(org) == []
+        # Another skill of the same set works as before.
+        assert "# Skill: Catalog notes" in _text(
+            await skill_get_handler(_ctx(env.mgr, held), {"name": "@nerve/notes"}),
+        )
+        assert await env.mgr.is_enabled(org)
+
+        del env.gateway.suspended[org]
+        await env.library.refresh()
+        assert "Org body." in _text(await skill_get_handler(_ctx(env.mgr, held), {"name": org}))
+        assert org in _text(await skill_list_handler(_ctx(env.mgr, held), {}))
 
 
 # --- The engine ------------------------------------------------------------

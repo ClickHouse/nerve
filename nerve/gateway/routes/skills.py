@@ -163,6 +163,9 @@ async def list_skills():
         # No library document (local mode, no mcp_gateway_url, or the
         # gateway offers no library): the answer has no library member.
         return {"skills": skills}
+    # The index can still hold a skill that the organization suspended,
+    # until the scan after the read: the page shows it as suspended only.
+    skills = [skill for skill in skills if not catalog.is_suspended(skill["id"])]
     listed = {skill["id"] for skill in skills}
     skills.extend(_failed_rows(catalog, listed, await deps.db.get_skill_preferences()))
     return {"skills": skills, "library": _library_state(catalog)}

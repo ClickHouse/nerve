@@ -2681,14 +2681,18 @@ does with them.
 - Nerve checks the whole document with the rules of the contract. It
   refuses a document that breaks a rule, keeps the last good one, and logs
   a warning. It ignores unknown members. An item with a kind, an
-  availability, an install source or an id scope that Nerve does not know
-  is left out, with a log line at info level; the rest of the document
-  applies.
+  availability or an install source that Nerve does not know is left out,
+  with a log line at info level; the rest of the document applies. An item
+  id with another scope than `nerve` or `org`, and an item with the
+  availability `suspended`, break a rule: Nerve refuses the document.
 - The organization can suspend a skill. A suspended skill is not in the
   items of the document: the document lists it apart, with its name and
   the reason of the organization (1 to 512 bytes), and only when the agent
-  would otherwise get it. Nerve does not serve it, and the organization
-  does not offer it in the browser or for an add. The items and the
+  would otherwise get it. Nerve does not serve it, also not to a session
+  that started before the suspension: `skill_get`, `skill_read_reference`
+  and `skill_list` of that session refuse or leave out the skill until the
+  organization resumes it. The organization does not offer it in the
+  browser or for an add. The items and the
   suspended skills together are at most 200, and a skill is never in both.
   When the organization resumes the skill, it is an item again, with its
   installs and pins as they were. A document without the list of suspended

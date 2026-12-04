@@ -202,6 +202,15 @@ class SkillNotInSessionError(LookupError):
         super().__init__(f"Skill {skill_id} is not available in this session. {hint}")
 
 
+class SkillWithheldError(SkillNotInSessionError):
+    """Raised for a skill of the session's skill set that its source holds
+    back now (:meth:`SkillSource.withheld`)."""
+
+    def __init__(self, skill_id: str, message: str):
+        self.skill_id = skill_id
+        LookupError.__init__(self, f"Skill {skill_id} is not available. {message}")
+
+
 def validate_skill_id(skill_id: object) -> str:
     """Validate a caller-supplied skill id before it is used.
 
@@ -417,6 +426,16 @@ class SkillManager:
                 return source, entry
         return None
 
+    def _withheld(self, skill_id: str) -> str | None:
+        """The sentence of the read-only source that holds ``skill_id``
+        back now, ``None`` when no source does."""
+        for source in self._read_only_sources:
+            if source.available() and source.accepts(skill_id):
+                message = source.withheld(skill_id)
+                if message is not None:
+                    return message
+        return None
+
     def source_available(self, name: str) -> bool:
         """Whether the read-only source ``name`` is read now. False for a
         name that no source of this manager has."""
@@ -434,7 +453,8 @@ class SkillManager:
         read-only skill comes from the set, and one that is not in it raises
         :class:`SkillNotInSessionError`. A skill of the set whose source is
         not read now (the platform source after lockdown) is left out, as a
-        live lookup leaves it out. A bare id that no read-only source has
+        live lookup leaves it out. A skill of the set that its source holds
+        back now raises :class:`SkillWithheldError`. A bare id that no read-only source has
         gives the workspace folder, also when it has no ``SKILL.md``.
         ``None`` for a qualified id that no source has.
         """
@@ -443,6 +463,9 @@ class SkillManager:
         if skill_set is not None:
             held = skill_set.get(skill_id)
             if held is not None and self.source_available(held.source):
+                withheld = self._withheld(skill_id)
+                if withheld is not None:
+                    raise SkillWithheldError(skill_id, withheld)
                 return SkillEntry(held.id, held.source, held.path, held.digest)
             if live is not None:
                 raise SkillNotInSessionError(skill_id, live[0].unavailable_hint)
@@ -1135,6 +1158,7 @@ class SkillManager:
             if skill.model_invocable
             and (preferences.get(skill.id, True) or self._required_by(skill.id) is not None)
             and self.source_available(skill.source)
+            and self._withheld(skill.id) is None
         ]
         held = {
             skill.id for skill in skill_set.skills.values()

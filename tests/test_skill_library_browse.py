@@ -1087,11 +1087,15 @@ class TestInstallRemove:
                 await http.get(f"/api/skills/library/items/{DECK}"),
                 await http.put(f"/api/skills/library/installs/{DECK}"),
                 await http.delete(f"/api/skills/library/installs/{DECK}"),
+                # An id of the organization gets the same answer.
+                await http.get("/api/skills/library/items/@org/deck"),
+                await http.put("/api/skills/library/installs/@org/deck"),
+                await http.put("/api/skills/library/pins/@org/deck?version=1.0.0&digest=sha256:" + "a" * 64),
             ]
         # The answer of a Nerve without a library.
         assert listed == {"skills": []}
         assert [(a.status_code, a.json()["detail"]["code"]) for a in answers] == [
-            (404, "no_library")] * 4
+            (404, "no_library")] * 7
 
 
 class TestNoLibraryDocument:

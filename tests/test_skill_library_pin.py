@@ -92,11 +92,16 @@ class PinningGateway(BrowsingGateway):
 
     def document(self) -> dict:
         current = self.items
+        self._current = current
         self.items = {key: self._served(item) for key, item in current.items()}
         try:
             return super().document()
         finally:
             self.items = current
+
+    def current_name(self, item_id: str, item: dict) -> str:
+        # The current release, not the release of the pin.
+        return self._current[item_id]["name"]
 
     def _write(self, request: httpx.Request) -> httpx.Response:
         answer = super()._write(request)
@@ -661,6 +666,48 @@ class TestOrganizationItems:
         assert (install.status_code, install.json()["detail"]["code"]) == (409, "not_offered")
         assert resumed["library"]["suspended"] == []
         assert org in {s["id"] for s in resumed["skills"]}
+
+
+    @pytest.mark.asyncio
+    async def test_a_suspended_pinned_skill_has_the_name_of_the_current_release(
+        self, tmp_path, db, gateway, external, unlocked, monkeypatch, bypass_auth,
+    ):
+        org = "@org/handover"
+        gateway.publish("handover", installed_by="available", scope="org")
+        gateway.installs[org] = "agent"
+        gateway.pins[org] = "1.0.0"
+        gateway.publish("handover", version="1.1.0", installed_by="available", scope="org")
+        gateway.items[org]["name"] = "Handover two"
+        gateway.releases[org]["1.1.0"]["name"] = "Handover two"
+        async with _running(tmp_path, db, gateway) as (engine, backend), \
+                _api(engine, db, monkeypatch, bypass_auth) as http:
+            [row] = [s for s in (await http.get("/api/skills")).json()["skills"] if s["id"] == org]
+            gateway.suspended[org] = "Under review."
+            await engine._refresh_library()
+            listed = (await http.get("/api/skills")).json()
+        assert (row["name"], row["latest"]["name"]) == ("Catalog handover", "Handover two")
+        assert listed["library"]["suspended"] == [{"id": org, "name": "Handover two", "reason": "Under review."}]
+
+    @pytest.mark.asyncio
+    async def test_the_list_leaves_out_a_suspended_skill_before_the_scan(
+        self, tmp_path, db, gateway, external, unlocked, monkeypatch, bypass_auth,
+    ):
+        """The index holds a skill until the scan after the read. The list
+        shows a suspended skill only as suspended."""
+        org = "@org/handover"
+        gateway.publish("handover", installed_by="default", scope="org")
+        async with _running(tmp_path, db, gateway) as (engine, backend), \
+                _api(engine, db, monkeypatch, bypass_auth) as http:
+            before = (await http.get("/api/skills")).json()
+            gateway.suspended[org] = "Under review."
+            engine.library._on_change = None
+            await engine._refresh_library()
+            indexed = await db.get_all_skills_with_stats()
+            listed = (await http.get("/api/skills")).json()
+        assert org in {s["id"] for s in before["skills"]}
+        assert org in {s["id"] for s in indexed}
+        assert org not in {s["id"] for s in listed["skills"]}
+        assert [e["id"] for e in listed["library"]["suspended"]] == [org]
 
 
 class TestMakeOwnCopy:
