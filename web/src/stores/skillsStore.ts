@@ -19,6 +19,14 @@ export interface ManagedBy {
   url: string;
 }
 
+/** A library skill that the organization suspended: the agent does not get
+ * it. `name` and `reason` are text of the organization. */
+export interface SuspendedSkill {
+  id: string;
+  name: string;
+  reason: string;
+}
+
 /** The library of the agent (external mode with an MCP gateway). */
 export interface LibraryState {
   /** Whether the gateway offers a library. */
@@ -27,6 +35,9 @@ export interface LibraryState {
   /** A person can add, remove, pin and copy items: the instance is not
    * locked. */
   changes_allowed: boolean;
+  /** The skills that the agent would get if the organization had not
+   * suspended them, in id order. */
+  suspended: SuspendedSkill[];
 }
 
 export interface Skill {

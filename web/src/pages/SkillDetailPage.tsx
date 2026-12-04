@@ -3,7 +3,7 @@ import { useParams, useNavigate } from 'react-router-dom';
 import { ArrowLeft, Save, Trash2, Zap, CheckCircle, XCircle, Clock, FileText } from '../components/ui/icons';
 import { useSkillsStore } from '../stores/skillsStore';
 import { Badge, Button, IconButton, Modal, TextArea } from '../components/ui';
-import { isPinned, isProvided, providedSource, showsReleasePanel, skillSwitchNote } from './skillSources';
+import { isPinned, isProvided, providedOf, showsReleasePanel, skillSwitchNote } from './skillSources';
 import { SkillSwitchNote } from './SkillSwitchNote';
 import { LibraryReleasePanel } from './LibraryReleasePanel';
 
@@ -72,7 +72,7 @@ export function SkillDetailPage() {
   // A skill of any source but the workspace is read only: the server refuses
   // to change or delete it.
   const readOnly = isProvided(selectedSkill.source);
-  const provider = readOnly ? providedSource(selectedSkill.source) : null;
+  const provider = readOnly ? providedOf(selectedSkill) : null;
   // A skill that its source made required: on, and the switch is locked.
   const locked = !!selectedSkill.locked;
   const switchNote = skillSwitchNote(selectedSkill);
