@@ -1378,6 +1378,14 @@ Response: {
 #### `GET /api/sessions/{id}/file-diff?path=...&context=4`
 Compute a unified diff for a single file against its session baseline snapshot. Returns structured hunks with line numbers for GitHub PR-style rendering. For markdown files (`.md`, `.markdown`) the response also carries `markdown_content` — the post-change file content (original content for deleted files) used by the UI's rendered-preview toggle — plus `markdown_truncated` when it was cut at the diff line limit. Both are `null`/`false` for other file types.
 
+Every diff of Nerve (this route, the counts of `modified-files`, and the
+changes of a library skill) has the same line rules. A line ends at `\n`,
+`\r\n` or `\r`; other characters (U+2028, U+0085, a form feed) stay in
+their line. A file that ends with a line end has no empty line after it. A
+hunk line that starts with `---` or `+++` (a removed `--` line, an added
+`++` line) is a line of the change. `stats` counts the whole change; only
+`hunks` and `patch` stop at 2000 lines, and then `truncated` is true.
+
 ```json
 Response: {
   "path": "/home/user/project/foo.py",
@@ -1879,11 +1887,29 @@ four more fields, from the last good library document:
 agent in Nerve). `locked` is true for a `required` skill:
 `PATCH /api/skills/{id}/toggle` refuses it with HTTP 409. `managed_by` names
 the organization that manages the library and the page of its console
-(`null` when the document has none). Its `version` is the version of the
-document. `failed` is true for an item of the document whose archive Nerve
-could not get: the list has a row for it with no usage, and
-`GET /api/skills/{id}` answers 404. `GET /api/skills/{id}` gives the same
-fields for the other library skills.
+(`null` when the document has none). `version`, `name`, `description` and
+`digest` are of the release that Nerve serves. `failed` is true for an item
+of the document whose archive Nerve could not get: the list has a row for it
+with no usage, and `GET /api/skills/{id}` answers 404. `GET /api/skills/{id}`
+gives the same fields for the other library skills, all of one document, and
+`changes_allowed` (false on a locked instance).
+
+A library skill also has `pin` and `latest`:
+
+```json
+{
+  "pin": {"version": "1.2.0", "in_effect": true, "reason": ""},
+  "latest": {"version": "1.3.0", "digest": "sha256:...", "name": "Code review", "description": "..."}
+}
+```
+
+`pin` is `null` when the skill follows updates. While the pin is in effect,
+Nerve serves the pinned release. When it is not in effect, `reason` is
+`withdrawn` (the library withdrew the pinned release) or `required` (the
+organization requires the skill now), and Nerve serves the current release.
+The organization keeps the pin until a person follows updates or removes the
+install. `latest` is the current release when the pin is in effect and the
+current release is higher; else `null`.
 
 The answer has `library` only while Nerve has a library document (external
 mode with `mcp_gateway_url`, and a gateway that offers a library):
@@ -1897,8 +1923,8 @@ mode with `mcp_gateway_url`, and a gateway that offers a library):
 ```
 
 `offered` is true. `changes_allowed` is false on a locked instance, which
-refuses an add and a remove. Without a library document, the answer is
-`{"skills": [...]}`, as in local mode.
+refuses an add, a remove, a pin, a follow and an own copy. Without a library
+document, the answer is `{"skills": [...]}`, as in local mode.
 
 A skill id in a path is bare (`code-review`) or qualified
 (`@acme/code-review`). The routes take an id with a `/`, as is or encoded
@@ -2038,7 +2064,68 @@ agent has no install of the item, the remove is done already: Nerve reads
 the document again and answers as for a done remove. Until the gateway reads
 the document of the control plane again (10 seconds by default), that
 document can still show the install. The answer and the errors have the form
-of `PUT`, without `installed_not_on`.
+of `PUT`, without `installed_not_on`. The organization removes the pin of the
+item with the install.
+
+#### `PUT /api/skills/library/pins/{id}?version=&digest=`
+Pin an item to its current release ("Pin this version"), or move the pin of
+a pinned item to the current release ("Update"). `version` and `digest`
+name the release that the page showed. Nerve sends the write through the
+MCP gateway in the name of the person of the request, as for an install.
+The answer has the form of the install answer. Errors: as for an install
+(without `installed_not_on`), and 400 `invalid_release` when `version` or
+`digest` is missing or not valid, 409 `release_changed` when the current
+release is another one now (the page loads the skill again), 409
+`item_required` for a Required item.
+
+#### `DELETE /api/skills/library/pins/{id}`
+Remove the pin of an item ("Follow updates"): Nerve serves the current
+release. When the item has no pin, the change is done already: Nerve reads
+the document again. The answer and the errors have the form of the pin.
+
+#### `GET /api/skills/library/offers/{id}`
+The newer version of a pinned item (`latest` of the skill) and its changes:
+
+```json
+Response: {
+  "id": "@nerve/code-review",
+  "served": {"version": "1.2.0", "digest": "sha256:...", "name": "Code review", "description": "..."},
+  "latest": {"version": "1.3.0", "digest": "sha256:...", "name": "Code review", "description": "..."},
+  "files": [{"path": "SKILL.md", "status": "modified", "stats": {"additions": 3, "deletions": 1}, "hunks": [], "patch": "...", "truncated": false}]
+}
+```
+
+`files` has a diff of each file of the two releases, in the form of
+`file-diff` without `markdown_content`: `SKILL.md` first, then the other
+paths. Nerve fetches and checks the archive of each release when the cache
+does not have it. 404 `no_offer` when the item has no pin in effect with a
+higher current release; 502 `library_unavailable` when Nerve could not get
+an archive.
+
+#### `POST /api/skills/library/copies/{id}?version=&digest=`
+Make an own copy: a skill `<slug>` of this agent in `skills/<slug>/` with
+the files of the release that Nerve serves, which `version` and `digest`
+name as the page showed it. Then the library skill is off; its install
+stays, so the page offers Remove. Nerve writes the frontmatter of the copy
+from the name, the description and the version of the release, and takes
+the text of `SKILL.md` after its frontmatter block as it is, with its line
+ends. The copy has no link to
+the library, and the request sends nothing to the gateway.
+
+```json
+Response: { "id": "@nerve/code-review", "installed_by": "console", "enabled": false, "copy_id": "code-review" }
+```
+
+Errors: 400 `invalid_item_id`, 400 `invalid_release`, 403 `not_a_person`,
+403 on a locked instance, 404 `no_library`, 404 `not_on_agent` (the item is
+not on this agent), 409 `item_required` (a Required skill cannot be off),
+409 `release_changed` (Nerve serves another release now), 409 `no_files`
+(the files of the release are not in the cache), 409 `skill_exists`
+(`skills/<slug>/` exists, or a platform skill has the id; Nerve does not
+change it), 422 `copy_not_possible` (the name or the description cannot be
+written as frontmatter, the id is one that another route of
+`/api/skills/` answers, such as `stats`, or `skills/` is on another file
+system than the workspace).
 
 ### MCP Servers
 

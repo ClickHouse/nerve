@@ -8,8 +8,14 @@ from pydantic import BaseModel
 from nerve.config import is_locked
 from nerve.gateway.auth import require_auth
 from nerve.gateway.routes._deps import get_deps
-from nerve.skills.library import SOURCE_LIBRARY, LibraryCatalog, LibrarySource
-from nerve.skills.manager import SOURCE_WORKSPACE, SkillManager, validate_skill_id
+from nerve.skills.library import SOURCE_LIBRARY, GatewayLibrary, LibraryCatalog, LibrarySource
+from nerve.skills.manager import (
+    SOURCE_WORKSPACE,
+    SessionSkill,
+    SessionSkillSet,
+    SkillManager,
+    validate_skill_id,
+)
 from nerve.skills.sources import is_qualified_id
 
 router = APIRouter(dependencies=[Depends(require_auth)])
@@ -44,32 +50,62 @@ def _library_source(mgr: SkillManager | None) -> LibrarySource | None:
     return None
 
 
-def _library_catalog(mgr: SkillManager | None) -> LibraryCatalog | None:
-    """The last good library document of the manager's library source."""
-    source = _library_source(mgr)
-    return source.library.catalog if source is not None else None
-
-
 def _managed_by(catalog: LibraryCatalog | None) -> dict | None:
     managed_by = catalog.managed_by if catalog is not None else None
     return {"name": managed_by.name, "url": managed_by.url} if managed_by is not None else None
 
 
 def _library_fields(catalog: LibraryCatalog | None, skill_id: str, *, failed: bool = False) -> dict:
-    """What the Skills page shows of a library skill: how it got on the
-    agent (``required``, ``default``, ``console`` or ``agent``), whether a
-    person cannot turn it off, who manages the library and where, and
-    whether Nerve could not get its content (``failed``). The ``version`` of
-    a library skill is already the version of the document."""
+    """What the Skills page shows of a library skill, from one document:
+    how it got on the agent (``required``, ``default``, ``console`` or
+    ``agent``), whether a person cannot turn it off, who manages the library
+    and where, whether Nerve could not get its content (``failed``), the
+    release that Nerve serves (``version``, ``name``, ``description`` and
+    ``digest``), its ``pin`` (``null``, or the pinned version, whether the
+    pin is in effect, and the reason when it is not), and the current
+    release that a pinned item offers (``latest``)."""
     item = catalog.item(skill_id) if catalog is not None else None
     if item is None or not item.usable:
         return {}
+    pin, latest = item.pin, item.latest
     return {
+        "version": item.version,
+        "name": item.name,
+        "description": item.description,
+        "digest": item.digest,
         "installed_by": item.installed_by,
         "locked": item.required,
         "managed_by": _managed_by(catalog),
         "failed": failed,
+        "pin": (
+            {"version": pin.version, "in_effect": pin.in_effect, "reason": pin.reason}
+            if pin is not None else None
+        ),
+        "latest": (
+            {
+                "version": latest.version, "digest": latest.digest,
+                "name": latest.name, "description": latest.description,
+            }
+            if latest is not None else None
+        ),
     }
+
+
+def _library_skill_set(
+    library: GatewayLibrary, catalog: LibraryCatalog | None, skill_id: str,
+) -> SessionSkillSet | None:
+    """The release of a library skill that Nerve serves in ``catalog``, as
+    a skill set of one skill, so that the text, the references and the
+    fields of one answer are all of one release. ``None`` for another
+    skill."""
+    item = catalog.item(skill_id) if catalog is not None else None
+    if item is None or not item.usable:
+        return None
+    return SessionSkillSet({skill_id: SessionSkill(
+        id=skill_id, source=SOURCE_LIBRARY, path=library.folder(item.digest),
+        version=item.version, digest=item.digest, name=item.name,
+        description=item.description, model_invocable=True,
+    )})
 
 
 def _failed_rows(
@@ -97,8 +133,8 @@ def _failed_rows(
 
 def _library_state(catalog: LibraryCatalog) -> dict:
     """The library of the agent for the Skills page: who manages it, and
-    whether a person can install and remove items (not on a locked
-    instance)."""
+    whether a person can install, remove, pin and copy items (not on a
+    locked instance)."""
     return {
         "offered": True,
         "managed_by": _managed_by(catalog),
@@ -125,6 +161,11 @@ async def list_skills():
     listed = {skill["id"] for skill in skills}
     skills.extend(_failed_rows(catalog, listed, await deps.db.get_skill_preferences()))
     return {"skills": skills, "library": _library_state(catalog)}
+
+
+# The bare skill ids whose ``GET /api/skills/<id>`` a route above the detail
+# route answers: a skill with such an id has no detail view.
+SHADOWED_SKILL_IDS = frozenset({"stats"})
 
 
 @router.get("/api/skills/stats")
@@ -184,19 +225,27 @@ async def toggle_skill(skill_id: str, req: SkillToggleRequest):
 
 @router.get("/api/skills/{skill_id:path}")
 async def get_skill_detail(skill_id: str):
-    """Get full skill content + metadata + usage stats."""
+    """Get full skill content + metadata + usage stats.
+
+    A library skill is answered from one document, read before the first
+    ``await``: the text, the references and the library fields are of the
+    release that Nerve served at that moment."""
     deps = get_deps()
     mgr = _require_skill_manager()
-    skill = await mgr.get_skill(skill_id)
+    source = _library_source(mgr)
+    catalog = source.library.catalog if source is not None else None
+    skill_set = _library_skill_set(source.library, catalog, skill_id) if source is not None else None
+    skill = await mgr.get_skill(skill_id, skill_set)
     if not skill:
         raise HTTPException(status_code=404, detail="Skill not found")
 
     db_row = await deps.db.get_skill_row(skill_id)
     stats = await deps.db.get_skill_stats(skill_id)
     usage = await deps.db.get_skill_usage(skill_id, limit=20)
-    refs = await mgr.list_references(skill_id)
+    refs = await mgr.list_references(skill_id, skill_set)
     library = (
-        _library_fields(_library_catalog(mgr), skill.id) if skill.source == SOURCE_LIBRARY else {}
+        {**_library_fields(catalog, skill.id), "changes_allowed": not is_locked()}
+        if skill.source == SOURCE_LIBRARY else {}
     )
 
     return {

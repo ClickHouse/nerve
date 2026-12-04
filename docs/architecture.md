@@ -321,6 +321,24 @@ folder `<NERVE_HOME>/library/cache/<digest>/`.
   `LibraryWriteError` with a bounded reason, which the route maps to an
   error of Nerve. A locked instance refuses both routes; the installs of the
   control plane apply while it is locked.
+- Pin and Update on the detail page call `AgentEngine.pin_library_item`,
+  which sends the release that the page showed through the MCP gateway
+  (`GatewayLibrary.pin`), in the same way; Follow
+  (`AgentEngine.follow_library_item`, `GatewayLibrary.follow`) removes the
+  pin. The control plane
+  keeps each pin and decides at each read whether it is in effect, so the
+  document already names the release that Nerve serves (the pinned one
+  while the pin is in effect), and the current release that a pinned item
+  offers (`latest`). Nerve reads library skills like other skills; the
+  checks of the archive and of the unpack decide what is in the cache. A
+  route that answers with the text and the fields of a library skill takes
+  `GatewayLibrary.catalog` once (an immutable value), so one answer is of
+  one release.
+- **Make own copy** (`SkillManager.make_own_copy`) is local: it writes the
+  files of the served release into a hidden folder beside `skills/`, with a
+  frontmatter that Nerve builds from the document, renames it to
+  `skills/<slug>`, and turns the library skill off. When the off step fails,
+  it removes the copy. The install in the control plane stays.
 - A change of the items or newly available files runs `discover()`. The
   engine builds live clients again (at the next safe turn) only when the
   library skills of the scan changed: an item that comes or goes, a new id,

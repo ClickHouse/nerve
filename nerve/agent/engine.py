@@ -122,6 +122,7 @@ from nerve.platform.activity import LEASE_MEMORIZE, keep_awake
 from nerve.session_origin import cron_origin, session_origin
 from nerve.skills.library import (
     REASON_NOT_INSTALLED,
+    REASON_NOT_PINNED,
     REASON_NOT_TURNED_ON,
     SOURCE_LIBRARY,
     GatewayLibrary,
@@ -883,6 +884,32 @@ class AgentEngine:
             await library.remove(item_id, principal)
         except LibraryWriteError as e:
             if e.reason != REASON_NOT_INSTALLED:
+                raise
+            await self._refresh_library()
+            return
+        self._library_report_due()
+
+    async def pin_library_item(
+        self, item_id: str, version: str, digest: str, principal: str,
+    ) -> None:
+        """Pin a library item to its current release, which ``version`` and
+        ``digest`` name as the person saw it, through the MCP gateway, in
+        the name of the person ``principal``. Nerve takes the answer as a
+        read. Raises :class:`LibraryWriteError`."""
+        await self._require_library().pin(item_id, version, digest, principal)
+        self._library_report_due()
+
+    async def follow_library_item(self, item_id: str, principal: str) -> None:
+        """Remove the pin of a library item through the MCP gateway, in the
+        name of the person ``principal``: the item follows updates. When
+        the item has no pin (another person removed it), the change is
+        done: Nerve reads the document again. Raises
+        :class:`LibraryWriteError`."""
+        library = self._require_library()
+        try:
+            await library.follow(item_id, principal)
+        except LibraryWriteError as e:
+            if e.reason != REASON_NOT_PINNED:
                 raise
             await self._refresh_library()
             return

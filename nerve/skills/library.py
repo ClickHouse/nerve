@@ -15,9 +15,14 @@ instance does not read the library.
 - Each document has a ``generation`` that only goes up. Nerve keeps the
   document that it holds when a read or a write answer gives a lower
   generation, and sends the generation that it holds in ``min``.
-- A person installs or removes an item through the write routes of the
-  gateway (:meth:`GatewayLibrary.install`, :meth:`GatewayLibrary.remove`).
-  The answer is the new document, which Nerve takes as the answer of a read.
+- A person installs or removes an item, pins it to its current release, or
+  makes it follow updates again through the write routes of the gateway
+  (:meth:`GatewayLibrary.install`, :meth:`GatewayLibrary.remove`,
+  :meth:`GatewayLibrary.pin`, :meth:`GatewayLibrary.follow`). The answer
+  is the new document, which Nerve takes as the answer of a read. The
+  control plane keeps the pins and decides at each read whether a pin is
+  in effect; the document names the release that Nerve serves, and the
+  current release that a pinned item offers (``latest``).
 - Nerve keeps the last good document in ``<NERVE_HOME>/library/catalog.json``
   and reads it at start, so a restart while the gateway does not answer keeps
   the skills.
@@ -115,6 +120,11 @@ PIN_REASONS = frozenset({PIN_REASON_NONE, PIN_REASON_WITHDRAWN, PIN_REASON_REQUI
 
 # The write routes of the gateway: the item id is the rest of the path.
 INSTALLS_PATH = "/library/installs/"
+PINS_PATH = "/library/pins/"
+# The query parameters of a pin: the release that the person saw, which
+# must be the current release of the item.
+PIN_DIGEST_PARAM = "digest"
+PIN_VERSION_PARAM = "version"
 # The person who makes a write: one canonical lower-case UUID, as for the
 # inference principal header.
 PRINCIPAL_HEADER = "X-Nerve-Library-Principal"
@@ -805,10 +815,10 @@ class GatewayLibrary:
     last scan does not hold (an archive that another process fetched, a
     failed scan) makes a scan due.
 
-    After each read and each write, :meth:`refresh` and :meth:`install` or
-    :meth:`remove` call ``on_change`` when the items that Nerve can serve
-    changed. ``on_change`` gives False when the scan could not write the
-    index of a library item; the scan is then due again. Then the read marks
+    After each read and each write, :meth:`refresh` and the writes call
+    ``on_change`` when the items that Nerve can serve changed.
+    ``on_change`` gives False when the scan could not write the index of a
+    library item; the scan is then due again. Then the read marks
     the cache folder of each digest that the catalog or ``held()`` names (the
     digests that sessions and the last scan of the skills use), and removes
     each cache entry that no process marked for
@@ -1177,6 +1187,31 @@ class GatewayLibrary:
         the name of the person ``principal``. Gives the catalog after the
         write answer. Raises :class:`LibraryWriteError`."""
         return await self._write("DELETE", INSTALLS_PATH, item_id, principal)
+
+    async def pin(
+        self, item_id: str, version: str, digest: str, principal: str,
+    ) -> LibraryCatalog | None:
+        """Pin the item ``item_id`` to its current release, which
+        ``version`` and ``digest`` name as the person saw it, in the name of
+        the person ``principal``: "Pin this version", and "Update" of a
+        pinned item. The gateway refuses another release with
+        :data:`REASON_RELEASE_CHANGED`. Gives the catalog after the write
+        answer. Raises :class:`LibraryWriteError`."""
+        if not (
+            isinstance(version, str) and VERSION_RE.fullmatch(version)
+            and isinstance(digest, str) and DIGEST_RE.fullmatch(digest)
+        ):
+            raise LibraryWriteError(REASON_INVALID_REQUEST)
+        return await self._write(
+            "PUT", PINS_PATH, item_id, principal,
+            {PIN_DIGEST_PARAM: digest, PIN_VERSION_PARAM: version},
+        )
+
+    async def follow(self, item_id: str, principal: str) -> LibraryCatalog | None:
+        """Remove the pin of the item ``item_id`` in the name of the person
+        ``principal``: "Follow updates". Gives the catalog after the write
+        answer. Raises :class:`LibraryWriteError`."""
+        return await self._write("DELETE", PINS_PATH, item_id, principal)
 
     async def _write(
         self, method: str, route: str, item_id: str, principal: str,

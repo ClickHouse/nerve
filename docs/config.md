@@ -2825,6 +2825,48 @@ console or from Nerve, on the Skills page or in the browser (`PUT` and
 - A [locked instance](#when-locked) refuses an add and a remove (HTTP 403).
   The installs of the control plane apply while it is locked.
 
+#### Pins, newer versions and own copies
+
+The control plane keeps the pin of each item on the agent and decides at
+each read whether it is in effect. Nerve stores no pin: it serves the
+release that the document names, and shows the pin and the newer version
+that the document gives (`pin` and `latest` of each skill in
+`GET /api/skills`, see [api.md](api.md)).
+
+- **Pin and Update.** On the detail page of a library skill that the
+  organization does not require, **Pin this version** pins the item to the
+  release that the page shows, and **Update to X** moves the pin of a
+  pinned item to the newer version. Nerve sends the write through the MCP
+  gateway, as for an install, with the version and the digest that the
+  page showed. When the library has another current release now, the page
+  says so and loads the skill again.
+- **Follow updates** removes the pin. When the item has no pin now, the
+  change is done already: Nerve reads the document again.
+- **A pin that is not in effect.** When the library withdraws the pinned
+  release, or the organization makes the item Required, the document serves
+  the current release and says why. The page shows "Pin not in effect" with
+  the reason, and the person chooses **Follow updates** or, for a withdrawn
+  release, **Update pin to X**.
+- **Show changes** compares the files of the release that the agent has
+  with those of the newer version. Nerve fetches and checks both archives as
+  for the library browser, and the diff has the line rules of every diff of
+  Nerve.
+- **Make own copy** writes the files of the release that Nerve serves into
+  `skills/<slug>/` as a skill of this agent, then turns the library skill
+  off. Nerve writes the frontmatter of the copy (name, description,
+  version) from the document, with the line ends of the file, and copies
+  the text of `SKILL.md` after its frontmatter block as it is (each space,
+  line and line end), and the files under `references/`, so no frontmatter
+  key of the library file applies to the copy. The copy is
+  written into a hidden folder beside `skills/` and renamed into place, so
+  `skills/` must be on the file system of the workspace; an existing
+  `skills/<slug>/` is never changed. When the off step fails, Nerve removes
+  the copy. A crash can leave a hidden `.skill-copy-*` folder in the
+  workspace, which a person can remove. The copy sends nothing to the
+  gateway: the install stays, and the Skills page offers **Remove** for it.
+- A locked instance refuses each of these changes. A pin applies on a
+  locked instance too, because the control plane keeps it.
+
 #### The library browser
 
 The **Browse library** page searches every item that the organization

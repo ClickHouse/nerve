@@ -1,12 +1,15 @@
 """Routes of the library of the MCP gateway, for the Skills page.
 
 External mode with a gateway that offers ``/library`` only. A person
-browses the items that the organization offers, opens the files of one, and
-installs or removes an item on this agent. Each install and remove goes
+browses the items that the organization offers, opens the files of one,
+installs or removes an item on this agent, pins an item to its current
+release or makes it follow updates, sees the changes of a newer release,
+and makes an own copy of an item. Each install, remove, pin and follow goes
 through the write routes of the gateway to the control plane, in the name of
-the person of the request; Nerve then serves what the new document says.
-Each failure is an answer of Nerve, ``{"detail": {"code": ..., "message":
-...}}``: no body of the gateway reaches the browser.
+the person of the request; Nerve then serves what the new document says. An
+own copy is local: it makes no request to the gateway. Each failure is an
+answer of Nerve, ``{"detail": {"code": ..., "message": ...}}``: no body of
+the gateway reaches the browser.
 
 The router comes before the skill routes, whose
 ``/api/skills/{skill_id:path}`` takes any rest of the path.
@@ -14,13 +17,19 @@ The router comes before the skill routes, whose
 
 from __future__ import annotations
 
+import asyncio
+
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 
 from nerve.config import ensure_not_locked
 from nerve.gateway.auth import refuse_non_person, require_auth
+from nerve.gateway.diff import compute_file_diff
 from nerve.gateway.routes._deps import get_deps
+from nerve.gateway.routes.skills import SHADOWED_SKILL_IDS
 from nerve.identity import Actor
 from nerve.skills.library import (
+    DIGEST_RE,
+    LIBRARY_SCOPE,
     REASON_AGENT_REQUEST_LIMIT,
     REASON_INVALID_REQUEST,
     REASON_ITEM_NOT_AVAILABLE,
@@ -34,8 +43,12 @@ from nerve.skills.library import (
     REASON_RELEASE_CHANGED,
     REASON_UNAVAILABLE,
     REASON_WRITE_RATE_LIMITED,
+    SKILL_FILE,
+    VERSION_RE,
     LibraryCatalog,
+    LibraryItem,
     LibraryWriteError,
+    Release,
     is_library_item_id,
 )
 from nerve.skills.library_browse import (
@@ -48,10 +61,12 @@ from nerve.skills.library_browse import (
     STATUS_OF_CODE,
     BrowseError,
     BrowseItem,
+    ContentFile,
     LibraryBrowser,
     check_query,
     parse_raw_query,
 )
+from nerve.skills.manager import ReadOnlySkillError, SkillCopyError, SkillExistsError
 
 router = APIRouter(dependencies=[Depends(require_auth)])
 
@@ -61,7 +76,21 @@ BROWSE_PARAMS = ("q", "tags", "page")
 
 CODE_INVALID_ITEM = "invalid_item_id"
 CODE_NOT_PERSON = "not_a_person"
+# ``version`` or ``digest`` of the request is missing or not valid.
+CODE_INVALID_RELEASE = "invalid_release"
+# The item is not in the agent's set, or Nerve does not serve it.
+CODE_NOT_ON_AGENT = "not_on_agent"
+# The item has no pin in effect with a higher current release.
+CODE_NO_OFFER = "no_offer"
+# The files of the release that Nerve serves are not in the cache.
+CODE_NO_FILES = "no_files"
+# ``skills/<slug>/`` exists, or a read-only source has the bare id.
+CODE_SKILL_EXISTS = "skill_exists"
+CODE_COPY_NOT_POSSIBLE = "copy_not_possible"
 STATUS_INVALID_ITEM = 400
+STATUS_INVALID_RELEASE = 400
+STATUS_NOT_FOUND = 404
+STATUS_COPY_NOT_POSSIBLE = 422
 # The person may not make the change.
 STATUS_REFUSED = 403
 # The state of the library does not allow the change.
@@ -84,7 +113,9 @@ WRITE_ERRORS: dict[str, tuple[int, str, str]] = {
     ),
     REASON_ITEM_REQUIRED: (STATUS_CONFLICT, "item_required", "The organization requires this skill."),
     REASON_RELEASE_CHANGED: (
-        STATUS_CONFLICT, "release_changed", "The library has another version of this skill now.",
+        STATUS_CONFLICT, "release_changed",
+        "The library has another version of this skill now. If you still see the previous"
+        " version, open the skill again after the next library refresh.",
     ),
     REASON_NOT_INSTALLED: (STATUS_CONFLICT, "not_installed", "This skill is not installed on this agent."),
     REASON_NOT_PINNED: (STATUS_CONFLICT, "not_pinned", "This skill is not pinned on this agent."),
@@ -315,3 +346,172 @@ async def remove_library_item(item_id: str, actor: Actor = Depends(require_auth)
     except LibraryWriteError as e:
         raise _write_error(e) from None
     return await _change_answer(engine, item_id)
+
+
+def _release_query(version: str | None, digest: str | None) -> tuple[str, str]:
+    """The release that the page showed, from the query: ``version``
+    (``MAJOR.MINOR.PATCH``) and ``digest`` (``sha256:<64 hex>``)."""
+    if (
+        version is None or not VERSION_RE.fullmatch(version)
+        or digest is None or not DIGEST_RE.fullmatch(digest)
+    ):
+        raise _error(
+            STATUS_INVALID_RELEASE, CODE_INVALID_RELEASE,
+            "The request does not name a valid version and digest.",
+        )
+    return version, digest
+
+
+@router.put(f"{PREFIX}/pins/{{item_id:path}}")
+async def pin_library_item(
+    item_id: str,
+    version: str | None = Query(default=None, description="The version that the page showed."),
+    digest: str | None = Query(default=None, description="The digest that the page showed."),
+    actor: Actor = Depends(require_auth),
+):
+    """Pin an item to its current release, in the name of the person of the
+    request: "Pin this version", and "Update" of a pinned item. ``version``
+    and ``digest`` name the release that the page showed; the library
+    refuses another release with ``409 release_changed``, and a Required
+    item with ``409 item_required``."""
+    item_id = _item_id(item_id)
+    principal = _person(actor)
+    _browser()  # 404 when the agent has no library
+    ensure_not_locked("pin a library skill")
+    version, digest = _release_query(version, digest)
+    engine = _engine()
+    try:
+        await engine.pin_library_item(item_id, version, digest, principal)
+    except LibraryWriteError as e:
+        raise _write_error(e) from None
+    return await _change_answer(engine, item_id)
+
+
+@router.delete(f"{PREFIX}/pins/{{item_id:path}}")
+async def follow_library_item(item_id: str, actor: Actor = Depends(require_auth)):
+    """Remove the pin of an item, in the name of the person of the request:
+    "Follow updates". When the item has no pin, the change is done
+    already."""
+    item_id = _item_id(item_id)
+    principal = _person(actor)
+    _browser()  # 404 when the agent has no library
+    ensure_not_locked("change a library skill")
+    engine = _engine()
+    try:
+        await engine.follow_library_item(item_id, principal)
+    except LibraryWriteError as e:
+        raise _write_error(e) from None
+    return await _change_answer(engine, item_id)
+
+
+def _release(release: LibraryItem | Release) -> dict:
+    return {
+        "version": release.version, "digest": release.digest,
+        "name": release.name, "description": release.description,
+    }
+
+
+def _diff_files(served: list[ContentFile], latest: list[ContentFile]) -> list[dict]:
+    """The diff of each file of two releases: ``SKILL.md`` first, then the
+    other paths in byte order. Blocking."""
+    old = {f.path: f.content for f in served}
+    new = {f.path: f.content for f in latest}
+    paths = sorted(old.keys() | new.keys(), key=lambda p: (p != SKILL_FILE, p.encode()))
+    diffs = []
+    for path in paths:
+        diff = compute_file_diff(old.get(path), new.get(path), path)
+        # The page shows the patch only.
+        diff.pop("markdown_content", None)
+        diff.pop("markdown_truncated", None)
+        diffs.append(diff)
+    return diffs
+
+
+@router.get(f"{PREFIX}/offers/{{item_id:path}}")
+async def library_offer(item_id: str):
+    """The current release that a pinned item offers (``latest`` of the
+    document): its name, its description, and the diff of each file
+    against the release that Nerve serves. ``404 no_offer`` when the item
+    has no pin in effect with a higher current release."""
+    item_id = _item_id(item_id)
+    browser = _browser()
+    catalog = browser.library.catalog
+    item = catalog.item(item_id) if catalog is not None else None
+    if item is None or not item.usable or item.latest is None:
+        raise _error(STATUS_NOT_FOUND, CODE_NO_OFFER, "This library skill has no newer version.")
+    latest = item.latest
+    try:
+        served_files = await browser.content(item.digest, item.size)
+        latest_files = await browser.content(latest.digest, latest.size)
+    except BrowseError as e:
+        raise _browse_error(e) from None
+    return {
+        "id": item_id,
+        "served": _release(item),
+        "latest": _release(latest),
+        "files": await asyncio.to_thread(_diff_files, served_files, latest_files),
+    }
+
+
+@router.post(f"{PREFIX}/copies/{{item_id:path}}")
+async def copy_library_item(
+    item_id: str,
+    version: str | None = Query(default=None, description="The version that the page showed."),
+    digest: str | None = Query(default=None, description="The digest that the page showed."),
+    actor: Actor = Depends(require_auth),
+):
+    """"Make own copy": the workspace skill ``<slug>`` with the files of the
+    release that Nerve serves, which ``version`` and ``digest`` name as the
+    page showed it; then the library skill is off. Nerve writes the
+    frontmatter of the copy from the name, the description and the version
+    of the release. The copy has no link to the library, and the request
+    makes no request to the gateway. The install of the item stays: the
+    page offers Remove for it.
+
+    ``409 release_changed`` when Nerve serves another release now, ``409
+    item_required`` for a Required item, ``409 skill_exists`` when
+    ``skills/<slug>/`` exists."""
+    item_id = _item_id(item_id)
+    _person(actor)
+    library = _browser().library
+    ensure_not_locked("make an own copy of a library skill")
+    shown = _release_query(version, digest)
+    engine = _engine()
+    mgr = getattr(engine, "_skill_manager", None)
+    if mgr is None:
+        raise HTTPException(status_code=503, detail="Skills system not available")
+    catalog = library.catalog
+    item = catalog.item(item_id) if catalog is not None else None
+    if item is None or not item.usable:
+        raise _error(STATUS_NOT_FOUND, CODE_NOT_ON_AGENT, "This library skill is not on this agent.")
+    if item.required:
+        raise _write_error(LibraryWriteError(REASON_ITEM_REQUIRED))
+    if shown != (item.version, item.digest):
+        raise _write_error(LibraryWriteError(REASON_RELEASE_CHANGED))
+    if not await asyncio.to_thread(library.cached, item.digest):
+        raise _error(
+            STATUS_CONFLICT, CODE_NO_FILES,
+            "Nerve does not have the files of this version yet. Try again later.",
+        )
+    copy_id = item_id.removeprefix(f"@{LIBRARY_SCOPE}/")
+    if copy_id in SHADOWED_SKILL_IDS:
+        raise _error(
+            STATUS_COPY_NOT_POSSIBLE, CODE_COPY_NOT_POSSIBLE,
+            f"A skill of this agent cannot have the id {copy_id}: the Skills page cannot open it.",
+        )
+    try:
+        await mgr.make_own_copy(
+            item_id, copy_id, library.folder(item.digest),
+            name=item.name, description=item.description, version=item.version,
+        )
+    except (SkillExistsError, ReadOnlySkillError):
+        raise _error(
+            STATUS_CONFLICT, CODE_SKILL_EXISTS,
+            f"This agent has a skill {copy_id} already. Nerve does not change it.",
+        ) from None
+    except SkillCopyError as e:
+        raise _error(STATUS_COPY_NOT_POSSIBLE, CODE_COPY_NOT_POSSIBLE, str(e)) from None
+    # The new workspace skill gets its index row. A scan that fails runs
+    # again at the next read of the library.
+    await library.rescan()
+    return {**await _change_answer(engine, item_id), "copy_id": copy_id}

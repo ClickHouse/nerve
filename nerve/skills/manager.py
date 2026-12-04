@@ -32,9 +32,12 @@ applies again when the source does not mark the skill required.
 from __future__ import annotations
 
 import asyncio
+import errno
+import io
 import logging
 import os
 import re
+import secrets
 import shutil
 import subprocess
 from collections.abc import Callable, Mapping, Sequence
@@ -74,6 +77,7 @@ __all__ = [
     "SessionSkill",
     "SessionSkillSet",
     "SkillContent",
+    "SkillCopyError",
     "SkillExistsError",
     "SkillIdError",
     "SkillManager",
@@ -185,6 +189,11 @@ class SkillExistsError(RuntimeError):
         )
 
 
+class SkillCopyError(RuntimeError):
+    """Raised for an own copy whose frontmatter Nerve cannot write so that
+    it reads back as the name, the description and the version."""
+
+
 class SkillNotInSessionError(LookupError):
     """Raised for a read-only skill that is not in the session's skill set."""
 
@@ -265,12 +274,54 @@ def _body_after_frontmatter(raw: str) -> str:
     first line that is exactly ``---`` and closes at the next line that is
     exactly ``---``. A file with no such block is the body as it is.
     Nerve reads SKILL.md in text mode, so each line ends in ``\\n``."""
-    lines = raw.split("\n")
-    if lines[0] == FRONTMATTER_DELIMITER:
+    after = _text_after_frontmatter(raw)
+    return after.strip() if after is not None else raw
+
+
+def _text_after_frontmatter(raw: str) -> str | None:
+    """The text of a SKILL.md after the line that closes its frontmatter
+    block, as it is, with its line ends; ``None`` for a file with no such
+    block (see :func:`_body_after_frontmatter`). A line ends at ``\\n``,
+    ``\\r\\n`` or ``\\r``."""
+    # newline="": universal newlines, with each line end as it is.
+    lines = io.StringIO(raw, newline="").readlines()
+    if lines and lines[0].rstrip("\r\n") == FRONTMATTER_DELIMITER:
         for index in range(1, len(lines)):
-            if lines[index] == FRONTMATTER_DELIMITER:
-                return "\n".join(lines[index + 1:]).strip()
-    return raw
+            if lines[index].rstrip("\r\n") == FRONTMATTER_DELIMITER:
+                return "".join(lines[index + 1:])
+    return None
+
+
+# The characters of a value of the frontmatter of an own copy that Nerve
+# writes as an escape: the YAML line breaks and the other characters that a
+# YAML reader does not take as they are.
+_COPY_ESCAPED = re.compile(r'["\\\x00-\x1f\x7f-\x9f\u2028\u2029\ufeff\ufffe\uffff]')
+# A "-" after two others: no value has a run of three, which the workspace
+# reader takes as the end of the frontmatter.
+_COPY_DASH_RUN = re.compile(r"(?<=--)-")
+
+
+def _copy_scalar(value: str) -> str:
+    """``value`` as a double-quoted YAML scalar for the frontmatter of an
+    own copy. Line breaks, control characters, ``"`` and ``\\`` are
+    escapes, and so is a ``-`` that would make a run of three."""
+    def escape(match: re.Match[str]) -> str:
+        ch = match.group()
+        if ch in '"\\':
+            return "\\" + ch
+        code = ord(ch)
+        return f"\\x{code:02x}" if code < 0x100 else f"\\u{code:04x}"
+
+    escaped = _COPY_ESCAPED.sub(escape, value)
+    return '"' + _COPY_DASH_RUN.sub(r"\\x2d", escaped) + '"'
+
+
+def _copy_frontmatter(name: str, description: str, version: str, eol: str) -> str:
+    """The frontmatter of an own copy: only these three fields, with the
+    line end ``eol``."""
+    fields = (("name", name), ("description", description), ("version", version))
+    lines = ["---", *(f"{key}: {_copy_scalar(value)}" for key, value in fields), "---"]
+    return eol.join(lines) + eol
 
 
 def _build_skill_md(name: str, description: str, body: str = "", version: str = "1.0.0", **extra) -> str:
@@ -282,6 +333,12 @@ def _build_skill_md(name: str, description: str, body: str = "", version: str = 
     if body:
         parts.append(body)
     return "\n\n".join(parts) + "\n"
+
+
+_BOM = "\ufeff"
+# The name of the folder of an own copy before it is in place: beside
+# ``skills/``, hidden. A crash can leave one behind.
+COPY_FOLDER_PREFIX = ".skill-copy-"
 
 
 def _files_under(root: Path) -> list[str]:
@@ -762,6 +819,99 @@ class SkillManager:
         self._cache[skill_id] = meta
         self._entries[skill_id] = SkillEntry(skill_id, SOURCE_WORKSPACE, skill_dir)
         return meta
+
+    async def make_own_copy(
+        self, skill_id: str, copy_id: str, source: Path, *,
+        name: str, description: str, version: str,
+    ) -> None:
+        """Make ``skills/<copy_id>`` an own copy of the read-only skill
+        ``skill_id`` from the folder ``source``, then turn ``skill_id`` off.
+
+        Nerve writes the frontmatter of the copy from ``name``,
+        ``description`` and ``version``. After it comes the text of
+        ``source/SKILL.md`` after its frontmatter block, as it is and with
+        no parse, so no frontmatter key of that file gets into the copy. The
+        files under ``references/`` are copied as they are. The copy is
+        written into a new hidden folder beside ``skills/`` and renamed into
+        place; an existing ``skills/<copy_id>`` is never changed. When the
+        off step fails, the copy is removed.
+
+        Raises :class:`SkillExistsError` when ``skills/`` has an entry for
+        ``copy_id``, :class:`ReadOnlySkillError` when a read-only source has
+        the id ``copy_id``, :class:`RequiredSkillError` when a source marks
+        ``skill_id`` required, and :class:`SkillCopyError` when the
+        frontmatter does not read back or ``skills/`` is on another file
+        system than the workspace.
+        """
+        ensure_not_locked("make an own copy of a skill")
+        skill_id = validate_skill_id(skill_id)
+        copy_id = _workspace_id(copy_id)
+        required_by = self._required_by(skill_id)
+        if required_by is not None:
+            raise RequiredSkillError(required_by.required_message)
+        live = self._read_only_entry(copy_id)
+        if live is not None:
+            raise ReadOnlySkillError(
+                f"A skill with the id {copy_id!r} is provided by {live[0].label}. "
+                f"Nerve cannot make an own copy with this id."
+            )
+        target = self.workspace_source.folder(copy_id)
+        skills_dir = self.skills_dir
+
+        def _copy() -> None:
+            # The bytes as text, with the line ends of the file.
+            raw = (source / "SKILL.md").read_bytes().decode("utf-8").removeprefix(_BOM)
+            eol = "\r\n" if "\r\n" in raw else "\n"
+            after = _text_after_frontmatter(raw)
+            # Only the frontmatter is new: the rest keeps each space, line
+            # and line end.
+            text = _copy_frontmatter(name, description, version, eol) + (
+                after if after is not None else eol + raw
+            )
+            expected = {"name": name, "description": description, "version": version}
+            # As the scan reads it: text mode, then the workspace reader.
+            if _parse_skill_md(io.StringIO(text, newline=None).read())[0] != expected:
+                raise SkillCopyError(
+                    "Nerve cannot write the name and the description of this skill "
+                    "as the frontmatter of a copy."
+                )
+            references = source / "references"
+            skills_dir.mkdir(parents=True, exist_ok=True)
+            if os.path.lexists(target):
+                raise SkillExistsError(copy_id)
+            # On the file system of skills/, so the rename puts the whole
+            # copy in place in one step. os.mkdir gives the folder the mode
+            # of a new folder of the agent.
+            folder = skills_dir.parent / f"{COPY_FOLDER_PREFIX}{copy_id}-{secrets.token_hex(4)}"
+            os.mkdir(folder)
+            try:
+                (folder / "SKILL.md").write_bytes(text.encode("utf-8"))
+                for rel in _files_under(references):
+                    (folder / "references" / rel).parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copyfile(references / rel, folder / "references" / rel)
+                if os.path.lexists(target):
+                    raise SkillExistsError(copy_id)
+                try:
+                    os.rename(folder, target)
+                except OSError as e:
+                    if os.path.lexists(target):
+                        raise SkillExistsError(copy_id) from None
+                    if e.errno == errno.EXDEV:
+                        raise SkillCopyError(
+                            "skills/ is on another file system than the workspace, so "
+                            "Nerve cannot put a copy in place in one step."
+                        ) from None
+                    raise
+            except BaseException:
+                shutil.rmtree(folder, ignore_errors=True)
+                raise
+
+        await asyncio.to_thread(_copy)
+        try:
+            await self._set_enabled(skill_id, False)
+        except BaseException:
+            await asyncio.to_thread(shutil.rmtree, target, True)
+            raise
 
     async def update_skill(self, skill_id: str, content: str) -> SkillMeta | None:
         """Update SKILL.md content (full raw file), re-parse frontmatter, sync DB."""
