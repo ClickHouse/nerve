@@ -927,6 +927,12 @@ class GatewayLibrary:
         self.catalog_lock_file = self.state_dir / CATALOG_LOCK_FILE
         self.cache_dir = self.state_dir / CACHE_DIR
         self.catalog: LibraryCatalog | None = None
+        # The ids that a catalog of this process listed as suspended, until
+        # a later catalog has the item in items again. A session that holds
+        # such an item does not get it, also after the item left the
+        # document (a remove of its install, for example). Process memory
+        # only: a restart also drops the sessions that hold an item.
+        self.suspended_seen: set[str] = set()
         self.read_revision = ""
         self.refusal = ""
         self._on_change = on_change
@@ -971,8 +977,16 @@ class GatewayLibrary:
         except LibraryError as e:
             logger.warning("Library catalog %s not used: %s", self.catalog_file, e)
             return
-        self.catalog = catalog
+        self._set_catalog(catalog)
         self.read_revision = catalog.revision
+
+    def _set_catalog(self, catalog: LibraryCatalog) -> None:
+        """Take ``catalog`` as the catalog, and update
+        :attr:`suspended_seen`: add each suspended id, remove each id of
+        ``items``."""
+        self.catalog = catalog
+        self.suspended_seen.update(entry.id for entry in catalog.suspended)
+        self.suspended_seen.difference_update(item.id for item in catalog.items)
 
     def _save(self, payload: Any) -> None:
         """Write ``catalog.json``, unless it holds a document of a higher
@@ -1216,7 +1230,7 @@ class GatewayLibrary:
         self.refusal = ""
         if previous == document:
             return False
-        self.catalog = document
+        self._set_catalog(document)
         self._pending_write = payload
         if (
             previous is not None
@@ -1518,12 +1532,9 @@ class LibrarySource(SkillSource):
         return is_library_item_id(skill_id)
 
     def withheld(self, skill_id: str) -> str | None:
-        """The organization suspended the item: a session that holds it
-        does not get it either."""
-        catalog = self.library.catalog
-        if catalog is None or not catalog.is_suspended(skill_id):
-            return None
-        return SUSPENDED_MESSAGE
+        """The organization suspended the item, and no later catalog has it
+        in items again: a session that holds it does not get it either."""
+        return SUSPENDED_MESSAGE if skill_id in self.library.suspended_seen else None
 
     def required(self, skill_id: str) -> bool:
         """From the catalog, also while the content of the current version

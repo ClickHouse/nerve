@@ -2690,8 +2690,12 @@ does with them.
   the reason of the organization (1 to 512 bytes), and only when the agent
   would otherwise get it. Nerve does not serve it, also not to a session
   that started before the suspension: `skill_get`, `skill_read_reference`
-  and `skill_list` of that session refuse or leave out the skill until the
-  organization resumes it. The organization does not offer it in the
+  and `skill_list` of that session refuse or leave out the skill until a
+  document has it in the items again. This holds also when the skill
+  leaves the document during the suspension (for example, a person removes
+  its install). Nerve keeps this in the memory of the process; a restart
+  ends the sessions that hold the skill. The skill index of a list without
+  a session leaves out a suspended skill too. The organization does not offer it in the
   browser or for an add. The items and the
   suspended skills together are at most 200, and a skill is never in both.
   When the organization resumes the skill, it is an item again, with its

@@ -1133,7 +1133,9 @@ class SkillManager:
         db_skills = await self.db.list_skills()
         summaries = []
         for s in db_skills:
-            if s["enabled"] and s["model_invocable"]:
+            # A suspended skill can stay in the index until the scan after
+            # the read.
+            if s["enabled"] and s["model_invocable"] and self._withheld(s["id"]) is None:
                 summaries.append({
                     "id": s["id"],
                     "name": s["name"],

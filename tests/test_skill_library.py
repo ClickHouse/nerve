@@ -2106,6 +2106,70 @@ class TestSessionSet:
         assert "Org body." in _text(await skill_get_handler(_ctx(env.mgr, held), {"name": org}))
         assert org in _text(await skill_list_handler(_ctx(env.mgr, held), {}))
 
+    @pytest.mark.asyncio
+    async def test_a_suspended_skill_stays_held_back_after_its_install_is_removed(self, env):
+        """The organization suspends an installed skill, then a person
+        removes the install: the item is in neither member of the document,
+        and the session that holds it still does not get it. A document
+        that delivers the item again ends the hold."""
+        org = "@org/deck"
+        env.gateway.publish("deck", {
+            "SKILL.md": "Org body.\n", "references/r.md": "Org ref.",
+        }, installed_by="available", scope="org")
+        env.gateway.installs[org] = "console"
+        await env.library.refresh()
+        held = env.mgr.session_skill_set()
+        env.sets.append(held)
+
+        env.gateway.suspended[org] = "Under review."
+        await env.library.refresh()
+        del env.gateway.installs[org]
+        await env.library.refresh()
+        catalog = env.library.catalog
+        assert (catalog.item(org), catalog.suspended) == (None, ())
+        listed = _text(await skill_list_handler(_ctx(env.mgr, held), {}))
+        got = _text(await skill_get_handler(_ctx(env.mgr, held), {"name": org}))
+        reference = _text(await skill_read_reference_handler(
+            _ctx(env.mgr, held), {"name": org, "path": "r.md"},
+        ))
+        assert org not in listed
+        for text in (got, reference):
+            assert text == f"Skill {org} is not available. {SUSPENDED_MESSAGE}"
+
+        # The organization resumes it and a person installs it again.
+        del env.gateway.suspended[org]
+        env.gateway.installs[org] = "agent"
+        await env.library.refresh()
+        assert "Org body." in _text(await skill_get_handler(_ctx(env.mgr, held), {"name": org}))
+        assert _text(await skill_read_reference_handler(
+            _ctx(env.mgr, held), {"name": org, "path": "r.md"},
+        )) == "Org ref."
+        assert org in _text(await skill_list_handler(_ctx(env.mgr, held), {}))
+
+    @pytest.mark.asyncio
+    async def test_a_suspension_in_the_saved_catalog_holds_the_skill_back(self, env, tmp_path):
+        """A catalog that Nerve reads from catalog.json counts too."""
+        org = "@org/deck"
+        env.gateway.publish("deck", scope="org")
+        env.gateway.suspended[org] = "Under review."
+        await env.library.refresh()
+        other = GatewayLibrary(BASE, env.library.state_dir)
+        other.load()
+        assert other.suspended_seen == {org}
+        assert LibrarySource(other).withheld(org) == SUSPENDED_MESSAGE
+        assert LibrarySource(other).withheld("@nerve/deck") is None
+
+    @pytest.mark.asyncio
+    async def test_the_list_without_a_session_leaves_out_a_suspended_skill_before_the_scan(self, env):
+        env.gateway.publish("deck", scope="org")
+        await env.library.refresh()
+        await env.mgr.discover()
+        env.library._on_change = None
+        env.gateway.suspended["@org/deck"] = "Under review."
+        await env.library.refresh()
+        assert "@org/deck" in {row["id"] for row in await env.db.list_skills()}
+        assert "@org/deck" not in {s["id"] for s in await env.mgr.get_enabled_summaries()}
+
 
 # --- The engine ------------------------------------------------------------
 
