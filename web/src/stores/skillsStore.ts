@@ -1,5 +1,5 @@
 import { create } from 'zustand';
-import { api } from '../api/client';
+import { api, type LibraryChange, type LibraryInstalledBy } from '../api/client';
 
 /**
  * Where a skill comes from. `workspace`: this agent's own skills, which can be
@@ -14,6 +14,15 @@ export type SkillSource = 'workspace' | 'platform' | 'library' | (string & {});
 export interface ManagedBy {
   name: string;
   url: string;
+}
+
+/** The library of the agent (external mode with an MCP gateway). */
+export interface LibraryState {
+  /** Whether the gateway offers a library. */
+  offered: boolean;
+  managed_by: ManagedBy | null;
+  /** A person can add and remove items: the instance is not locked. */
+  changes_allowed: boolean;
 }
 
 export interface Skill {
@@ -32,13 +41,15 @@ export interface Skill {
   last_used: string | null;
   created_at: string;
   updated_at: string;
-  /** A library skill only: `required` or `default`. */
-  installed_by?: string;
+  /** A library skill only: how it got on the agent. */
+  installed_by?: LibraryInstalledBy;
   /** A library skill that the organization made required: a person cannot
    * turn it off. */
   locked?: boolean;
   /** A library skill only. */
   managed_by?: ManagedBy | null;
+  /** A library skill whose files Nerve could not get. */
+  failed?: boolean;
 }
 
 export interface SkillDetail extends Skill {
@@ -68,6 +79,9 @@ export interface SkillDetail extends Skill {
 
 interface SkillsState {
   skills: Skill[];
+  /** `null` without a library document (local mode, no MCP gateway, or a
+   * gateway that offers no library). */
+  library: LibraryState | null;
   selectedSkill: SkillDetail | null;
   loading: boolean;
   detailLoading: boolean;
@@ -81,12 +95,18 @@ interface SkillsState {
   deleteSkill: (id: string) => Promise<void>;
   toggleSkill: (id: string, enabled: boolean) => Promise<void>;
   syncSkills: () => Promise<void>;
+  /** Install (Add) or remove a library item on this agent, then load the
+   * skills again. Gives the answer of the change; throws the error of the
+   * request. */
+  addLibraryItem: (id: string) => Promise<LibraryChange>;
+  removeLibraryItem: (id: string) => Promise<LibraryChange>;
   setShowCreateDialog: (show: boolean) => void;
   clearSelectedSkill: () => void;
 }
 
 export const useSkillsStore = create<SkillsState>((set, get) => ({
   skills: [],
+  library: null,
   selectedSkill: null,
   loading: true,
   detailLoading: false,
@@ -95,8 +115,8 @@ export const useSkillsStore = create<SkillsState>((set, get) => ({
 
   loadSkills: async () => {
     try {
-      const { skills } = await api.listSkills();
-      set({ skills, loading: false });
+      const { skills, library } = await api.listSkills();
+      set({ skills, library: library ?? null, loading: false });
     } catch (e) {
       console.error('Failed to load skills:', e);
       set({ loading: false });
@@ -180,6 +200,29 @@ export const useSkillsStore = create<SkillsState>((set, get) => ({
     } finally {
       set({ actionLoading: false });
     }
+  },
+
+  addLibraryItem: async (id: string) => {
+    const change = await api.addLibraryItem(id);
+    await get().loadSkills();
+    return change;
+  },
+
+  removeLibraryItem: async (id: string) => {
+    const change = await api.removeLibraryItem(id);
+    // The remove is done: the page shows it also when the reload fails. An
+    // item that the organization still gives stays with that way, with the
+    // on or off state of the answer.
+    const supplier = change.installed_by;
+    set(state => ({
+      skills: supplier
+        ? state.skills.map(s => (s.id === id
+          ? { ...s, installed_by: supplier, locked: supplier === 'required', enabled: change.enabled ?? s.enabled }
+          : s))
+        : state.skills.filter(s => s.id !== id),
+    }));
+    await get().loadSkills();
+    return change;
   },
 
   setShowCreateDialog: (show: boolean) => set({ showCreateDialog: show }),

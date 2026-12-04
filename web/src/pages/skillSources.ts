@@ -6,6 +6,7 @@
  * groups under "Provided". A source that is not in `PROVIDED_SOURCES` gets a
  * group with its own name, after the known ones.
  */
+import type { LibraryInstalledBy } from '../api/client';
 import type { ManagedBy, Skill, SkillSource } from '../stores/skillsStore';
 
 export const WORKSPACE_SOURCE = 'workspace';
@@ -90,6 +91,18 @@ export function groupProvided(skills: Skill[]): ProvidedGroup[] {
   }));
 }
 
+/** How a library skill got on this agent, for every way but `required`
+ * (the switch note says that one). `undefined` for another skill. */
+export function libraryOriginNote(skill: Skill): string | undefined {
+  if (skill.source !== 'library') return undefined;
+  switch (skill.installed_by) {
+    case 'default': return 'Installed by default';
+    case 'console': return 'Installed from the console';
+    case 'agent': return 'Added on this agent';
+    default: return undefined;
+  }
+}
+
 /** What the switch changes for this agent, or who requires it to stay on. */
 export function skillSwitchNote(skill: Skill): string | undefined {
   if (skill.source === 'library') {
@@ -97,4 +110,11 @@ export function skillSwitchNote(skill: Skill): string | undefined {
     return 'Turning this skill on or off affects everyone who uses this agent.';
   }
   return skill.locked ? 'Required' : undefined;
+}
+
+/** Whether a person can remove the install of a library skill on this
+ * agent: an install from the console or from this agent. The organization's
+ * Required and Installed by default have no install to remove. */
+export function isRemovable(installedBy: LibraryInstalledBy | null | undefined): boolean {
+  return installedBy === 'console' || installedBy === 'agent';
 }

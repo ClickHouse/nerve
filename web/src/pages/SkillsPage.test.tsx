@@ -1,4 +1,4 @@
-import { render, screen, within } from '@testing-library/react';
+import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -10,6 +10,15 @@ vi.mock('../api/client', () => ({
     toggleSkill: vi.fn(),
     syncSkills: vi.fn(),
     createSkill: vi.fn(),
+    removeLibraryItem: vi.fn(),
+  },
+  apiErrorDetail: (e: unknown) => {
+    const raw = e instanceof Error ? e.message : '';
+    try {
+      return JSON.parse(raw.slice(raw.indexOf(':') + 1)).detail ?? null;
+    } catch {
+      return null;
+    }
   },
 }));
 
@@ -19,6 +28,7 @@ const { SkillsPage } = await import('./SkillsPage');
 
 const listSkills = vi.mocked(api.listSkills);
 const toggleSkill = vi.mocked(api.toggleSkill);
+const removeLibraryItem = vi.mocked(api.removeLibraryItem);
 
 const CONSOLE_URL = 'https://console.example.com/tenants/6b0c1d2e-3f40-4a51-8b62-7c83d94ea5f1/library';
 const LIBRARY: Partial<Skill> = {
@@ -48,9 +58,160 @@ function skill(overrides: Partial<Skill>): Skill {
   };
 }
 
+const LIBRARY_STATE = {
+  offered: true,
+  managed_by: { name: 'Example Corp', url: CONSOLE_URL },
+  changes_allowed: true,
+};
+
+function LocationProbe() {
+  const location = useLocation();
+  return <div data-testid="location">{location.pathname}</div>;
+}
+
 beforeEach(() => {
   vi.clearAllMocks();
-  useSkillsStore.setState({ skills: [], loading: true, showCreateDialog: false });
+  useSkillsStore.setState({ skills: [], library: null, loading: true, showCreateDialog: false });
+});
+
+describe('SkillsPage library', () => {
+  it('shows Browse library only when the gateway offers a library', async () => {
+    listSkills.mockResolvedValue({ skills: [skill({})], library: LIBRARY_STATE });
+    render(
+      <MemoryRouter initialEntries={['/skills']}>
+        <Routes><Route path="*" element={<><SkillsPage /><LocationProbe /></>} /></Routes>
+      </MemoryRouter>,
+    );
+    await userEvent.click(await screen.findByRole('button', { name: 'Browse library' }));
+    expect(screen.getByTestId('location')).toHaveTextContent(/^\/library$/);
+  });
+
+  it('has no Browse library without a library', async () => {
+    listSkills.mockResolvedValue({ skills: [skill({})], library: null });
+    render(<MemoryRouter><SkillsPage /></MemoryRouter>);
+    await screen.findByRole('heading', { name: 'alpha' });
+    expect(screen.queryByRole('button', { name: 'Browse library' })).not.toBeInTheDocument();
+  });
+
+  it('says how each library skill got on the agent, with Remove for each install', async () => {
+    listSkills.mockResolvedValue({
+      skills: [
+        skill({ id: '@nerve/a', name: 'Alpha', source: 'library', ...LIBRARY, installed_by: 'default' }),
+        skill({ id: '@nerve/b', name: 'Beta', source: 'library', ...LIBRARY, installed_by: 'console' }),
+        skill({ id: '@nerve/c', name: 'Gamma', source: 'library', ...LIBRARY, installed_by: 'agent' }),
+        skill({ id: '@nerve/r', name: 'Rho', source: 'library', ...LIBRARY, installed_by: 'required', locked: true }),
+      ],
+      library: LIBRARY_STATE,
+    });
+    render(<MemoryRouter><SkillsPage /></MemoryRouter>);
+    // The heading's row, then the block with the notes of the card.
+    const card = async (name: string) => (await screen.findByRole('heading', { name })).parentElement!.parentElement!;
+    const alpha = await card('Alpha');
+    expect(within(alpha).getByText('Installed by default')).toBeInTheDocument();
+    expect(within(alpha).queryByRole('button', { name: /Remove/ })).not.toBeInTheDocument();
+    const beta = await card('Beta');
+    expect(within(beta).getByText('Installed from the console')).toBeInTheDocument();
+    expect(within(beta).getByRole('link', { name: /Managed by Example Corp/ })).toHaveAttribute('href', CONSOLE_URL);
+    expect(within(beta).getByRole('button', { name: 'Remove Beta from this agent' })).toBeInTheDocument();
+    const gamma = await card('Gamma');
+    expect(within(gamma).getByText('Added on this agent')).toBeInTheDocument();
+    expect(within(gamma).getByRole('button', { name: 'Remove Gamma from this agent' })).toBeInTheDocument();
+    const rho = await card('Rho');
+    expect(within(rho).getByText('Required by Example Corp')).toBeInTheDocument();
+    expect(within(rho).queryByRole('button', { name: /Remove/ })).not.toBeInTheDocument();
+  });
+
+  it('removes an install from the console', async () => {
+    listSkills.mockResolvedValueOnce({
+      skills: [skill({ id: '@nerve/b', name: 'Beta', source: 'library', ...LIBRARY, installed_by: 'console' })],
+      library: LIBRARY_STATE,
+    });
+    listSkills.mockResolvedValue({ skills: [], library: LIBRARY_STATE });
+    removeLibraryItem.mockResolvedValue({ id: '@nerve/b', installed_by: null, enabled: null });
+    render(<MemoryRouter><SkillsPage /></MemoryRouter>);
+    await userEvent.click(await screen.findByRole('button', { name: 'Remove Beta from this agent' }));
+    expect(removeLibraryItem).toHaveBeenCalledWith('@nerve/b');
+    expect(await screen.findByText('No skills yet')).toBeInTheDocument();
+  });
+
+  it('shows the message of a refused remove', async () => {
+    listSkills.mockResolvedValue({
+      skills: [skill({ id: '@nerve/c', name: 'Gamma', source: 'library', ...LIBRARY, installed_by: 'agent' })],
+      library: LIBRARY_STATE,
+    });
+    removeLibraryItem.mockRejectedValue(new Error('403: {"detail": {"code": "not_allowed", "message": "The organization does not let you change the skills of this agent."}}'));
+    render(<MemoryRouter><SkillsPage /></MemoryRouter>);
+    await userEvent.click(await screen.findByRole('button', { name: 'Remove Gamma from this agent' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('The organization does not let you change the skills of this agent.');
+    expect(screen.getByRole('heading', { name: 'Gamma' })).toBeInTheDocument();
+  });
+
+  it('has no Remove on a locked instance', async () => {
+    listSkills.mockResolvedValue({
+      skills: [
+        skill({ id: '@nerve/b', name: 'Beta', source: 'library', ...LIBRARY, installed_by: 'console' }),
+        skill({ id: '@nerve/c', name: 'Gamma', source: 'library', ...LIBRARY, installed_by: 'agent' }),
+      ],
+      library: { ...LIBRARY_STATE, changes_allowed: false },
+    });
+    render(<MemoryRouter><SkillsPage /></MemoryRouter>);
+    expect(await screen.findByText('Added on this agent')).toBeInTheDocument();
+    expect(screen.getByText('Installed from the console')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /Remove/ })).not.toBeInTheDocument();
+  });
+
+  it('shows a skill whose files failed as failed, with no switch and no link', async () => {
+    listSkills.mockResolvedValue({
+      skills: [skill({ id: '@nerve/a', name: 'Alpha', source: 'library', ...LIBRARY, failed: true })],
+      library: LIBRARY_STATE,
+    });
+    render(<MemoryRouter><SkillsPage /></MemoryRouter>);
+    expect(await screen.findByText('Failed')).toBeInTheDocument();
+    expect(screen.getByText(/could not get the files of this skill/)).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Enable Alpha' })).not.toBeInTheDocument();
+  });
+
+  it('shows a done remove also when the reload of the list fails', async () => {
+    listSkills.mockResolvedValueOnce({
+      skills: [
+        skill({ id: '@nerve/c', name: 'Gamma', source: 'library', ...LIBRARY, installed_by: 'agent' }),
+        skill({ id: '@nerve/b', name: 'Beta', source: 'library', ...LIBRARY, installed_by: 'console' }),
+      ],
+      library: LIBRARY_STATE,
+    });
+    listSkills.mockRejectedValue(new Error('503: {"detail": "Skills system not available"}'));
+    removeLibraryItem.mockResolvedValueOnce({ id: '@nerve/c', installed_by: null, enabled: null });
+    render(<MemoryRouter><SkillsPage /></MemoryRouter>);
+    await userEvent.click(await screen.findByRole('button', { name: 'Remove Gamma from this agent' }));
+    await waitFor(() => expect(screen.queryByRole('heading', { name: 'Gamma' })).not.toBeInTheDocument());
+    expect(screen.getByRole('heading', { name: 'Beta' })).toBeInTheDocument();
+  });
+
+  it('keeps the on or off state of the answer when the organization still gives the skill', async () => {
+    listSkills.mockResolvedValueOnce({
+      skills: [skill({ id: '@nerve/b', name: 'Beta', source: 'library', ...LIBRARY, installed_by: 'console', enabled: false })],
+      library: LIBRARY_STATE,
+    });
+    listSkills.mockRejectedValue(new Error('503: {"detail": "Skills system not available"}'));
+    // The organization made the item Installed by default after the page loaded.
+    removeLibraryItem.mockResolvedValue({ id: '@nerve/b', installed_by: 'default', enabled: false });
+    render(<MemoryRouter><SkillsPage /></MemoryRouter>);
+    await userEvent.click(await screen.findByRole('button', { name: 'Remove Beta from this agent' }));
+    await waitFor(() => expect(screen.getByText('Installed by default')).toBeInTheDocument());
+    expect(screen.getByRole('button', { name: 'Enable Beta' })).toHaveAttribute('aria-pressed', 'false');
+    expect(screen.queryByRole('button', { name: /Remove/ })).not.toBeInTheDocument();
+  });
+
+  it('says who requires a skill whose files failed', async () => {
+    listSkills.mockResolvedValue({
+      skills: [skill({ id: '@nerve/a', name: 'Alpha', source: 'library', ...LIBRARY, installed_by: 'required', locked: true, failed: true })],
+      library: LIBRARY_STATE,
+    });
+    render(<MemoryRouter><SkillsPage /></MemoryRouter>);
+    expect(await screen.findByText('Failed')).toBeInTheDocument();
+    expect(screen.getByText('Required by Example Corp')).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: /Managed by Example Corp/ })).toHaveAttribute('href', CONSOLE_URL);
+  });
 });
 
 describe('SkillsPage', () => {

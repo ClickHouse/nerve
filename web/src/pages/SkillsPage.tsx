@@ -1,12 +1,104 @@
 import { useEffect, useId, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { Plus, RefreshCw, Zap, CheckCircle, XCircle, Clock } from '../components/ui/icons';
+import { Plus, RefreshCw, Zap, CheckCircle, XCircle, Clock, Search, ExternalLink, AlertTriangle } from '../components/ui/icons';
 import { useSkillsStore, type Skill } from '../stores/skillsStore';
 import { Badge, Button, Modal, TextArea, TextField } from '../components/ui';
-import { groupProvided, isProvided, providedSource, skillSwitchNote } from './skillSources';
+import { apiErrorDetail } from '../api/client';
+import { groupProvided, isProvided, isRemovable, libraryOriginNote, managedByLink, providedSource, skillSwitchNote } from './skillSources';
 import { SkillSwitchNote } from './SkillSwitchNote';
 
+/** The sentence of a failed request: `detail.message` of Nerve, else `fallback`. */
+export function errorMessage(e: unknown, fallback: string): string {
+  const message = apiErrorDetail(e)?.message;
+  return typeof message === 'string' ? message : fallback;
+}
+
+/** How a library skill got on this agent: the console link of a console
+ * install, and "Remove" for an install from the console or from this
+ * agent. */
+function LibraryOrigin({ skill }: { skill: Skill }) {
+  const { library, removeLibraryItem } = useSkillsStore();
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const note = libraryOriginNote(skill);
+  if (!note) return null;
+  const link = skill.installed_by === 'console' ? managedByLink(skill.managed_by) : null;
+  const canRemove = isRemovable(skill.installed_by) && !!library?.changes_allowed;
+  const remove = async () => {
+    setBusy(true);
+    setError(null);
+    try {
+      await removeLibraryItem(skill.id);
+    } catch (e) {
+      setError(errorMessage(e, 'The skill was not removed.'));
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <div className="mt-1 text-2xs text-text-muted">
+      <p className="flex flex-wrap items-center gap-x-3 gap-y-1">
+        {note && <span>{note}</span>}
+        {link && skill.managed_by && (
+          <a
+            href={link}
+            target="_blank"
+            rel="noopener noreferrer"
+            onClick={(e) => e.stopPropagation()}
+            className="inline-flex items-center gap-1 text-accent underline underline-offset-2"
+          >
+            Managed by {skill.managed_by.name}{' '}
+            <ExternalLink size={10} aria-hidden="true" />
+            <span className="sr-only">(opens in a new tab)</span>
+          </a>
+        )}
+        {canRemove && (
+          <Button
+            variant="link"
+            size="xs"
+            disabled={busy}
+            onClick={(e) => { e.stopPropagation(); void remove(); }}
+            aria-label={`Remove ${skill.name} from this agent`}
+          >
+            Remove
+          </Button>
+        )}
+      </p>
+      {error && <p role="alert" className="text-error mt-1">{error}</p>}
+    </div>
+  );
+}
+
+/** A library item that Nerve serves but whose files it could not get. It
+ * has no detail page and no switch. */
+function FailedSkillCard({ skill, headingLevel }: { skill: Skill; headingLevel: 3 | 4 }) {
+  const Heading = headingLevel === 4 ? 'h4' : 'h3';
+  const noteId = useId();
+  // A required item says who requires it, with the console link.
+  const requiredNote = skill.locked ? skillSwitchNote(skill) : undefined;
+  return (
+    <div className="bg-surface-raised border border-border rounded-lg p-4">
+      <div className="flex items-center gap-2">
+        <Heading className="text-sm font-medium text-text truncate">{skill.name}</Heading>
+        <Badge>v{skill.version}</Badge>
+        <Badge tone="danger"><AlertTriangle size={10} aria-hidden="true" />Failed</Badge>
+      </div>
+      <p className="text-xs text-text-muted mt-1 line-clamp-2">{skill.description}</p>
+      <p className="text-2xs text-text-muted mt-2">
+        Nerve could not get the files of this skill. It tries again at the next library read.
+      </p>
+      {requiredNote && <SkillSwitchNote note={requiredNote} skill={skill} id={noteId} className="mt-2" />}
+      <LibraryOrigin skill={skill} />
+    </div>
+  );
+}
+
 function SkillCard({ skill, headingLevel }: { skill: Skill; headingLevel: 3 | 4 }) {
+  if (skill.failed) return <FailedSkillCard skill={skill} headingLevel={headingLevel} />;
+  return <ServedSkillCard skill={skill} headingLevel={headingLevel} />;
+}
+
+function ServedSkillCard({ skill, headingLevel }: { skill: Skill; headingLevel: 3 | 4 }) {
   const navigate = useNavigate();
   const { toggleSkill } = useSkillsStore();
   const Heading = headingLevel === 4 ? 'h4' : 'h3';
@@ -33,6 +125,7 @@ function SkillCard({ skill, headingLevel }: { skill: Skill; headingLevel: 3 | 4 
           </div>
           <p className="text-xs text-text-muted mt-1 line-clamp-2">{skill.description}</p>
           {switchNote && <SkillSwitchNote note={switchNote} skill={skill} id={switchNoteId} className="mt-2" />}
+          <LibraryOrigin skill={skill} />
         </div>
         {/* A switch, not an icon button: the track *is* the control, so there
             is no glyph for `IconButton` to take as children.
@@ -220,7 +313,8 @@ function CreateSkillDialog() {
 }
 
 export function SkillsPage() {
-  const { skills, loading, showCreateDialog, loadSkills, syncSkills, setShowCreateDialog, actionLoading } = useSkillsStore();
+  const { skills, library, loading, showCreateDialog, loadSkills, syncSkills, setShowCreateDialog, actionLoading } = useSkillsStore();
+  const navigate = useNavigate();
 
   useEffect(() => { loadSkills(); }, []);
 
@@ -243,6 +337,12 @@ export function SkillsPage() {
             <RefreshCw size={12} className={actionLoading ? 'animate-spin' : ''} />
             Sync
           </Button>
+          {library?.offered && (
+            <Button variant="subtle" size="xs" onClick={() => navigate('/library')}>
+              <Search size={12} />
+              Browse library
+            </Button>
+          )}
           <Button variant="primary" size="xs" onClick={() => setShowCreateDialog(true)}>
             <Plus size={12} />
             New Skill
