@@ -1,0 +1,4 @@
+{
+  "reason": "base_not_current",
+  "message": "The item has a newer version than the base version. Read the current version and propose again."
+}

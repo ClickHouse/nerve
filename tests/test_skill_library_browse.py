@@ -83,14 +83,17 @@ class BrowsingGateway(FakeLibraryGateway):
             # The contract: with id, no other parameter.
             assert set(params) == {"id"}
             item = self.items.get(params["id"][0])
-            offered = item is not None and item["availability"] != "not_available"
+            offered = (
+                item is not None and item["availability"] != "not_available"
+                and item["id"] not in self.suspended
+            )
             return self._answer([item] if offered else [], 1)
         terms = query_words(params.get("q", [""])[0])
         tags = set(params.get("tags", [""])[0].split(",")) - {""}
         results = []
         for key in sorted(self.items):
             item = self.items[key]
-            if item["availability"] == "not_available":
+            if item["availability"] == "not_available" or key in self.suspended:
                 continue
             words = item["id"].split("/")[1].split("-")
             if not all(any(w.startswith(t) for w in words) for t in terms):
@@ -626,6 +629,8 @@ class TestWriteClient:
     @pytest.mark.parametrize(("item_id", "principal", "reason"), [
         ("@other/deck", PRINCIPAL, "invalid_request"),
         ("@nerve/deck/../x", PRINCIPAL, "invalid_request"),
+        ("@org/deck/../x", PRINCIPAL, "invalid_request"),
+        ("@org/" + "a" * 65, PRINCIPAL, "invalid_request"),
         (DECK, "", REASON_PRINCIPAL_REFUSED),
         (DECK, PRINCIPAL.upper(), REASON_PRINCIPAL_REFUSED),
         (DECK, "00000000-0000-0000-0000-000000000000", REASON_PRINCIPAL_REFUSED),
@@ -807,7 +812,7 @@ class TestInstallRemove:
             ]
             assert listed["library"] == {
                 "offered": True, "changes_allowed": True,
-                "managed_by": {"name": "Example Corp", "url": CONSOLE_URL},
+                "managed_by": {"name": "Example Corp", "url": CONSOLE_URL}, "suspended": [],
             }
             await _session(engine, db, "s1")
             assert "`@nerve/deck`" in backend.specs[-1].system_prompt
@@ -1053,7 +1058,7 @@ class TestInstallRemove:
         assert _write_requests(gateway) == []
 
     @pytest.mark.asyncio
-    @pytest.mark.parametrize("item_id", ["@other/deck", "@nerve/Deck", "deck", "@nerve/deck/x"])
+    @pytest.mark.parametrize("item_id", ["@other/deck", "@nerve/Deck", "@org/Deck", "deck", "@nerve/deck/x", "@org/deck/x"])
     async def test_an_id_that_is_not_an_item_id(
         self, tmp_path, db, gateway, external, unlocked, monkeypatch, bypass_auth, item_id,
     ):
@@ -1688,16 +1693,30 @@ class TestRawQuery:
 class TestParseBrowse:
     def test_the_contract_example(self):
         result = parse_browse(json.loads(EXAMPLE_BROWSE.read_bytes()))
-        notes, meetings = result.items
+        notes, handover, meetings = result.items
         assert (notes.id, notes.name, notes.tags, notes.version, notes.size, notes.agents) == (
             "@nerve/release-notes", "Release notes", ("engineering", "writing"), "2.1.0", 2048, 3,
         )
         assert notes.availability == "required"
+        # An item of the organization, in the search order of the gateway.
+        assert (handover.id, handover.name, handover.availability, handover.agents) == (
+            "@org/handover-notes", "Handover notes", "available", 2,
+        )
         assert (meetings.id, meetings.tags, meetings.availability, meetings.agents) == (
             "@nerve/meeting-notes", ("meetings", "writing"), "available", 1,
         )
-        assert result.tags == (("writing", 2), ("engineering", 1), ("meetings", 1))
-        assert (result.total, result.page, result.pages) == (2, 1, 1)
+        assert result.tags == (("writing", 3), ("engineering", 1), ("meetings", 1), ("support", 1))
+        assert (result.total, result.page, result.pages) == (3, 1, 1)
+
+    def test_an_organization_offers_at_most_2000_items(self):
+        """1000 items of the platform and 1000 of the organization."""
+        answer = {"schemaVersion": 1, "items": [], "tags": [], "total": 2000, "page": 41, "pages": 40}
+        assert parse_browse(answer).total == 2000
+        from nerve.skills.library import LibraryError
+
+        answer.update(total=2001, page=42, pages=41)
+        with pytest.raises(LibraryError):
+            parse_browse(answer)
 
     @pytest.mark.parametrize("change", [
         lambda d: d.update(schemaVersion=2),
@@ -1742,7 +1761,7 @@ class TestParseBrowse:
         lambda d: d["items"][0].update(agents=-1),
         lambda d: d["items"][0].pop("agents"),
         lambda d: d.update(total=1),
-        lambda d: d["tags"][0].update(count=3),
+        lambda d: d["tags"][0].update(count=4),
         lambda d: d.update(page=2),
     ])
     def test_an_answer_that_is_not_valid(self, change):
@@ -1764,8 +1783,8 @@ class TestLeftOut:
         answer = json.loads(EXAMPLE_BROWSE.read_bytes())
         answer["items"][0].update(change)
         result = parse_browse(answer)
-        assert [item.id for item in result.items] == ["@nerve/meeting-notes"]
-        assert result.total == 2
+        assert [item.id for item in result.items] == ["@org/handover-notes", "@nerve/meeting-notes"]
+        assert result.total == 3
 
     def test_a_nesting_that_is_too_deep_is_not_json(self):
         from nerve.skills.library import LibraryError, _decode_json

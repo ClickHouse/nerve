@@ -68,18 +68,19 @@ FIRST_PAGE = 1
 MAX_RAW_QUERY_BYTES = 16 * 1024
 # A % that does not start an escape of two hex digits.
 BAD_ESCAPE_RE = re.compile(rb"%(?![0-9A-Fa-f]{2})")
-# The platform publishes at most this many items, so no page above it has
-# items.
-MAX_PLATFORM_ITEMS = 1000
+# The platform publishes at most 1000 items, and the organization has at
+# most 1000 items of its own: an organization offers at most this many.
+MAX_OFFERED_ITEMS = 2000
 BROWSE_PAGE_SIZE = 50
-MAX_PAGE = MAX_PLATFORM_ITEMS
+# The highest page that the gateway takes.
+MAX_PAGE = 1000
 # A page in decimal digits, no sign, no leading zero, at most the digits of
 # MAX_PAGE.
 PAGE_RE = re.compile(rf"[1-9][0-9]{{0,{len(str(MAX_PAGE)) - 1}}}")
 
 # Bounds of the answer.
 MAX_BROWSE_BYTES = 4 * 1024 * 1024
-MAX_RESULT_TAGS = MAX_PLATFORM_ITEMS * MAX_TAGS
+MAX_RESULT_TAGS = MAX_OFFERED_ITEMS * MAX_TAGS
 
 
 # The codes of a BrowseError, with the HTTP status of Nerve's answer.
@@ -317,7 +318,7 @@ def parse_browse(payload: Any) -> BrowseResult:
     total = _count(_member(data, "total", "browse"), "total", minimum=0)
     page = _count(_member(data, "page", "browse"), "page", minimum=FIRST_PAGE)
     pages = _count(_member(data, "pages", "browse"), "pages", minimum=FIRST_PAGE)
-    if total > MAX_PLATFORM_ITEMS or page > MAX_PAGE:
+    if total > MAX_OFFERED_ITEMS or page > MAX_PAGE:
         raise LibraryError("library browse total or page is out of its bounds")
     if pages != max(FIRST_PAGE, -(-total // BROWSE_PAGE_SIZE)):
         raise LibraryError("library browse pages is not the number of pages of total")

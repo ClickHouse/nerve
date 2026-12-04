@@ -50,7 +50,7 @@ DIGEST_A = "sha256:" + "a" * 64
 DIGEST_B = "sha256:" + "b" * 64
 DIGEST_RE = re.compile(r"sha256:[0-9a-f]{64}")
 VERSION_RE = re.compile(r"(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})")
-ITEM_ID_RE = re.compile(r"@nerve/[a-z0-9]+(-[a-z0-9]+)*")
+ITEM_ID_RE = re.compile(r"@(nerve|org)/[a-z0-9]+(-[a-z0-9]+)*")
 
 
 def _check_contract(report: dict) -> None:
@@ -216,7 +216,7 @@ class TestBody:
         # inUse is a set; usage has a canonical sort order. pinned is the
         # inEffect of the pin: true for the pin in effect, false for the
         # pins that are not in effect and for an item without a pin.
-        assert [item["pinned"] for item in report["items"]] == [True, False, False, False]
+        assert [item["pinned"] for item in report["items"]] == [True, False, False, False, False]
         assert report == {
             **example,
             "inUse": sorted(example["inUse"], key=lambda e: (e["id"], e["digest"], e["version"])),
@@ -486,6 +486,8 @@ class TestBody:
         (DECK, DIGEST_A, True),
         ("@nerve/" + "a" * 64, DIGEST_A, True),
         ("@nerve/" + "a" * 65, DIGEST_A, False),
+        ("@org/deck", DIGEST_A, True),
+        ("@org/" + "a" * 65, DIGEST_A, False),
         ("@acme/deck", DIGEST_A, False),
         ("deck", DIGEST_A, False),
         ("@nerve/Deck", DIGEST_A, False),

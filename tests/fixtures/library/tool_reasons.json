@@ -1,0 +1,42 @@
+[
+  {
+    "reason": "invalid_request",
+    "retryable": false,
+    "search": true
+  },
+  {
+    "reason": "library_unavailable",
+    "retryable": true,
+    "search": true
+  },
+  {
+    "reason": "item_not_found",
+    "retryable": false,
+    "search": false
+  },
+  {
+    "reason": "base_not_current",
+    "retryable": false,
+    "search": false
+  },
+  {
+    "reason": "duplicate_name",
+    "retryable": false,
+    "search": false
+  },
+  {
+    "reason": "duplicate_content",
+    "retryable": false,
+    "search": false
+  },
+  {
+    "reason": "proposal_limit",
+    "retryable": false,
+    "search": false
+  },
+  {
+    "reason": "rate_limited",
+    "retryable": true,
+    "search": true
+  }
+]

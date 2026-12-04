@@ -7,7 +7,9 @@ session, and at the interval of the MCP catalog. The gateway identifies the
 agent from the connection, so the request carries no credential. A self-hosted
 instance does not read the library.
 
-- The document lists the agent's items, sorted by id. The control plane keeps
+- The document lists the agent's items, sorted by id. An item id is
+  ``@nerve/<slug>`` for an item of the platform, or ``@org/<slug>`` for an
+  item of the organization that runs the agent. The control plane keeps
   the installs and the pins of the agent and computes the document; Nerve
   stores no library state of its own. Nerve refuses a whole document that is
   not valid and keeps the last good one. It ignores unknown members. HTTP 404
@@ -35,8 +37,12 @@ instance does not read the library.
   in the cache, as read-only skills with qualified ids. The name, the
   description and the version come from the document. Nerve does not parse
   the frontmatter of a library ``SKILL.md``.
-- An item with a kind, an availability or an ``installedBy`` that Nerve does
-  not serve is left out; the rest of the document applies.
+- An item with a kind, an availability, an ``installedBy`` or an id scope
+  that Nerve does not serve is left out; the rest of the document applies.
+- ``suspended`` lists the items that the agent would get if the
+  organization had not suspended them, each with the reason of the
+  organization. Such an item is not in ``items``, so Nerve does not serve it;
+  the Skills page shows the reason.
 
 docs/config.md, "Skills from the MCP gateway", has the protocol.
 """
@@ -114,8 +120,11 @@ DELIVERED_AVAILABILITY = frozenset(INSTALLED_BY_AVAILABILITY.values())
 GENERATION_PARAM = "min"
 # The largest generation: the largest signed 64-bit value.
 MAX_GENERATION = 2**63 - 1
-# The scope of the items of the library.
-LIBRARY_SCOPE = "nerve"
+# The scopes of the item ids: the items of the platform, and the items of
+# the organization that runs the agent.
+SCOPE_NERVE = "nerve"
+SCOPE_ORG = "org"
+LIBRARY_SCOPES = frozenset({SCOPE_NERVE, SCOPE_ORG})
 
 # The reason of a pin that is not in effect, or "" for a pin in effect.
 PIN_REASON_NONE = ""
@@ -206,6 +215,7 @@ MAX_DESCRIPTION_BYTES = 1024
 MAX_TAGS = 5
 MAX_MANAGED_BY_NAME_BYTES = 256
 MAX_MANAGED_BY_URL_BYTES = 2048
+MAX_SUSPEND_REASON_BYTES = 512
 
 # Bounds of the content of one version.
 MAX_ARCHIVE_BYTES = 1024 * 1024
@@ -234,14 +244,21 @@ LOOPBACK_NAME = "localhost"
 
 
 def is_library_item_id(value: object) -> bool:
-    """Whether ``value`` is the id of a library item: ``@nerve/<slug>``,
-    with a slug of at most :data:`MAX_SLUG_BYTES` bytes."""
+    """Whether ``value`` is the id of a library item: ``@nerve/<slug>`` (an
+    item of the platform) or ``@org/<slug>`` (an item of the organization
+    that runs the agent), with a slug of at most :data:`MAX_SLUG_BYTES`
+    bytes."""
     match = ITEM_ID_RE.fullmatch(value) if isinstance(value, str) else None
     return (
         match is not None
-        and match["scope"] == LIBRARY_SCOPE
+        and match["scope"] in LIBRARY_SCOPES
         and len(match["slug"]) <= MAX_SLUG_BYTES
     )
+
+
+def item_slug(item_id: str) -> str:
+    """The slug of a library item id: ``@org/deck`` gives ``deck``."""
+    return item_id.split("/", 1)[1]
 
 
 def is_principal(value: object) -> bool:
@@ -351,11 +368,24 @@ class LibraryItem:
         value of a later schema, for example)."""
         if self.kind != KIND_SKILL:
             return "its kind is not skill"
+        if not is_library_item_id(self.id):
+            return "Nerve does not know the scope of its id"
         if self.availability not in DELIVERED_AVAILABILITY:
             return "Nerve does not serve its availability"
         if self.installed_by not in INSTALLED_BY_VALUES:
             return "Nerve does not know its installedBy"
         return None
+
+
+@dataclass(frozen=True)
+class SuspendedItem:
+    """An item that the organization suspended: the agent does not get it.
+    ``reason`` is the text of the organization, which the Skills page shows
+    as plain text."""
+
+    id: str
+    name: str
+    reason: str
 
 
 @dataclass(frozen=True)
@@ -367,6 +397,10 @@ class LibraryCatalog:
     items: tuple[LibraryItem, ...]
     # Only goes up. A document with a lower generation is older.
     generation: int = 0
+
+    # The items that the agent would get if the organization had not
+    # suspended them, in id order. Nerve does not serve them.
+    suspended: tuple[SuspendedItem, ...] = ()
 
     def item(self, item_id: str) -> LibraryItem | None:
         return next((item for item in self.items if item.id == item_id), None)
@@ -587,12 +621,35 @@ def _item(value: Any, field: str) -> LibraryItem:
     )
 
 
+def _suspended(value: Any) -> tuple[SuspendedItem, ...]:
+    """The member ``suspended``: at most :data:`MAX_ITEMS` entries with a
+    library item id, a name and a reason, in strict ascending id order."""
+    entries = _list(value, "suspended", MAX_ITEMS)
+    suspended = []
+    for index, raw in enumerate(entries):
+        field = f"suspended[{index}]"
+        data = _object(raw, field)
+        item_id = _member(data, "id", field)
+        if not is_library_item_id(item_id):
+            raise LibraryError(f"library {field}.id is not the id of a library item")
+        suspended.append(SuspendedItem(
+            id=item_id,
+            name=_name(data, field),
+            reason=_text(
+                _member(data, "reason", field), f"{field}.reason",
+                min_bytes=1, max_bytes=MAX_SUSPEND_REASON_BYTES,
+            ),
+        ))
+    _ascending([entry.id for entry in suspended], "suspended")
+    return tuple(suspended)
+
+
 def parse_library(payload: Any) -> LibraryCatalog:
     """Check a decoded document and return it.
 
     Raises :class:`LibraryError` for a document with a member that is missing
-    or not valid, an id that repeats, or a value outside its bounds. Unknown
-    members are ignored.
+    or not valid, an id that repeats, or a value outside its bounds. The
+    member ``suspended`` can be absent. Unknown members are ignored.
     """
     data = _object(payload, "document")
     schema = _member(data, "schemaVersion", "document")
@@ -608,13 +665,19 @@ def parse_library(payload: Any) -> LibraryCatalog:
     raw_items = _list(_member(data, "items", "document"), "items", MAX_ITEMS)
     items = tuple(_item(raw, f"items[{index}]") for index, raw in enumerate(raw_items))
     _ascending([item.id for item in items], "items")
-    if managed_by is None and items:
-        raise LibraryError("library managedBy is null, but items is not empty")
+    suspended = _suspended(data["suspended"]) if "suspended" in data else ()
+    if len(items) + len(suspended) > MAX_ITEMS:
+        raise LibraryError(f"library items and suspended have more than {MAX_ITEMS} entries")
+    if {item.id for item in items} & {entry.id for entry in suspended}:
+        raise LibraryError("library suspended has an item of items")
+    if managed_by is None and (items or suspended):
+        raise LibraryError("library managedBy is null, but items or suspended is not empty")
     # Generation 0 is a tenant that never changed its library.
     if (generation == 0) != (managed_by is None):
         raise LibraryError("library generation is 0 exactly when managedBy is null")
     return LibraryCatalog(
         revision=revision, managed_by=managed_by, items=items, generation=generation,
+        suspended=suspended,
     )
 
 
@@ -1159,6 +1222,8 @@ class GatewayLibrary:
         for item in document.items:
             if item.left_out is not None:
                 logger.info("Library item %s is left out: %s", item.id, item.left_out)
+        for entry in document.suspended:
+            logger.info("Library item %s is suspended by the organization", entry.id)
         return True
 
     async def _write_pending(self) -> None:

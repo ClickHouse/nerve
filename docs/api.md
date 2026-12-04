@@ -1918,12 +1918,18 @@ mode with `mcp_gateway_url`, and a gateway that offers a library):
 "library": {
   "offered": true,
   "managed_by": {"name": "Example Corp", "url": "https://console.example.com/tenants/6b0c1d2e-3f40-4a51-8b62-7c83d94ea5f1/library"},
-  "changes_allowed": true
+  "changes_allowed": true,
+  "suspended": [
+    {"id": "@org/escalation-guide", "name": "Escalation guide", "reason": "The on-call contacts are out of date."}
+  ]
 }
 ```
 
 `offered` is true. `changes_allowed` is false on a locked instance, which
-refuses an add, a remove, a pin, a follow and an own copy. Without a library
+refuses an add, a remove, a pin, a follow and an own copy. `suspended` lists
+the skills that the organization suspended, in id order, with the reason of
+the organization: the agent would get them otherwise, and Nerve does not
+serve them. They are not in `skills`. Without a library
 document, the answer is `{"skills": [...]}`, as in local mode.
 
 A skill id in a path is bare (`code-review`) or qualified
@@ -1989,7 +1995,8 @@ Re-scan the `workspace/skills/` directory and the platform skills directory, and
 External mode with an MCP gateway that offers a library
 ([skills from the MCP gateway](config.md#skills-from-the-mcp-gateway)). The
 routes come before `/api/skills/{id}`. An item id in a path is
-`@nerve/<slug>`, as is or encoded. An error has the body
+`@nerve/<slug>` (a skill of the platform) or `@org/<slug>` (a skill of the
+organization), as is or encoded. An error has the body
 `{"detail": {"code": "<code>", "message": "<sentence>"}}`, except the
 lockdown refusal (HTTP 403, a string `detail`). Without a library, and while
 Nerve has no current or last good library document (the gateway offers no
@@ -2049,7 +2056,7 @@ Response: { "id": "@nerve/meeting-notes", "installed_by": "agent", "enabled": tr
 `installed_by` comes from the document after the write, and `enabled`
 (whether the item is on now) from the on or off choice of the skill; both
 are `null` when the item is not in the agent's set. Errors: 400
-`invalid_item_id` for an id that is not `@nerve/<slug>`; 403 `not_a_person`
+`invalid_item_id` for an id that is not `@nerve/<slug>` or `@org/<slug>`; 403 `not_a_person`
 for a system or MCP token; 403 on a locked instance; for a refusal of the
 gateway 403 `not_allowed`, 409 `not_offered`, 409 `too_many_skills`, 429
 `rate_limited` (with the `Retry-After` of the gateway), 404 `no_library`,
@@ -2103,7 +2110,8 @@ higher current release; 502 `library_unavailable` when Nerve could not get
 an archive.
 
 #### `POST /api/skills/library/copies/{id}?version=&digest=`
-Make an own copy: a skill `<slug>` of this agent in `skills/<slug>/` with
+Make an own copy: a skill `<slug>` of this agent in `skills/<slug>/` (the
+slug of the item, for both scopes) with
 the files of the release that Nerve serves, which `version` and `digest`
 name as the page showed it. Then the library skill is off; its install
 stays, so the page offers Remove. Nerve writes the frontmatter of the copy

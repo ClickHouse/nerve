@@ -132,13 +132,18 @@ def _failed_rows(
 
 
 def _library_state(catalog: LibraryCatalog) -> dict:
-    """The library of the agent for the Skills page: who manages it, and
+    """The library of the agent for the Skills page: who manages it,
     whether a person can install, remove, pin and copy items (not on a
-    locked instance)."""
+    locked instance), and the items that the organization suspended, with
+    its reason."""
     return {
         "offered": True,
         "managed_by": _managed_by(catalog),
         "changes_allowed": not is_locked(),
+        "suspended": [
+            {"id": entry.id, "name": entry.name, "reason": entry.reason}
+            for entry in catalog.suspended
+        ],
     }
 
 

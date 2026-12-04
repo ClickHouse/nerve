@@ -29,7 +29,6 @@ import contextlib
 import json
 import logging
 import math
-import re
 import time
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
@@ -40,10 +39,10 @@ from nerve.skills.library import (
     DIGEST_RE,
     FETCH_TIMEOUT_SECONDS,
     MAX_ITEMS,
-    MAX_SLUG_BYTES,
     VERSION_RE,
     SOURCE_LIBRARY,
     GatewayLibrary,
+    is_library_item_id,
 )
 
 if TYPE_CHECKING:
@@ -78,18 +77,13 @@ MAX_NERVE_VERSION_BYTES = 64
 RETRY_STATUSES = frozenset({429, 503})
 NOT_FOUND = 404
 
-# Only releases in the platform's namespace can appear in this report.
-REPORT_ID_RE = re.compile(r"@nerve/(?P<slug>[a-z0-9]+(-[a-z0-9]+)*)")
-
 
 def reportable(item_id: str, digest: str, version: str | None) -> bool:
     """Whether the report can name this release."""
     if not isinstance(item_id, str) or not isinstance(digest, str) or not isinstance(version, str):
         return False
-    match = REPORT_ID_RE.fullmatch(item_id)
     return (
-        match is not None
-        and len(match["slug"]) <= MAX_SLUG_BYTES
+        is_library_item_id(item_id)
         and DIGEST_RE.fullmatch(digest) is not None
         and VERSION_RE.fullmatch(version) is not None
     )

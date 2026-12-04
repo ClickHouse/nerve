@@ -2647,9 +2647,13 @@ a server or a tool that the organization removed.
 
 In [external mode](#authentication-mode) with `mcp_gateway_url` set, the
 organization that runs the agent can give it skills from its library. Nerve
-serves them as read-only skills of the source `library`, with qualified ids
-such as `@nerve/slide-deck`. Local mode does not change, and no setting turns
-this on or off: a gateway that offers no library answers 404.
+serves them as read-only skills of the source `library`, with qualified ids.
+The library has the skills of two scopes: `@nerve/<slug>` (for example
+`@nerve/slide-deck`) for a skill that the platform publishes, and
+`@org/<slug>` for a skill of the organization that runs the agent. The two
+scopes are separate: `@nerve/deck` and `@org/deck` are two skills. Local
+mode does not change, and no setting turns this on or off: a gateway that
+offers no library answers 404.
 
 The control plane of the organization keeps the installs and the pins of
 each agent and computes the library document of the agent; the MCP gateway
@@ -2677,8 +2681,18 @@ does with them.
 - Nerve checks the whole document with the rules of the contract. It
   refuses a document that breaks a rule, keeps the last good one, and logs
   a warning. It ignores unknown members. An item with a kind, an
-  availability or an install source that Nerve does not know is left out,
-  with a log line at info level; the rest of the document applies.
+  availability, an install source or an id scope that Nerve does not know
+  is left out, with a log line at info level; the rest of the document
+  applies.
+- The organization can suspend a skill. A suspended skill is not in the
+  items of the document: the document lists it apart, with its name and
+  the reason of the organization (1 to 512 bytes), and only when the agent
+  would otherwise get it. Nerve does not serve it, and the organization
+  does not offer it in the browser or for an add. The items and the
+  suspended skills together are at most 200, and a skill is never in both.
+  When the organization resumes the skill, it is an item again, with its
+  installs and pins as they were. A document without the list of suspended
+  skills has none.
 - The document gives the release that Nerve serves for each item: the
   pinned release while the pin is in effect, else the current release.
 - HTTP 404: the gateway offers no library. Nerve removes the library skills
@@ -2774,14 +2788,20 @@ gives the content of one version: an uncompressed POSIX tar archive.
   sessions at each of its reads, so the gateway keeps them. A process that
   holds a version and reads no library for more than 24 hours after the
   version left the document can lose that version.
-- The Skills page shows the library skills under **From the Nerve skills library**,
-  with the version of the document and how each one got on the agent. A
+- The Skills page shows the library skills in two groups: **From your
+  organization** for the `@org` skills, and **From the Nerve skills
+  library** for the `@nerve` skills. Each card has the version of the
+  document and how the skill got on the agent. A
   `required` skill has a locked switch, the text "Required by ‹tenant name›"
   and a link to `managedBy.url`. A console install has the text "Installed
   from the console" and the same link, and an item added in Nerve has "Added
   on this agent". Both installs have **Remove**. Turning a
   library skill on or off changes it for everyone using that agent. An item
   whose archive Nerve could not get is shown as failed, with no switch.
+- The Skills page shows each suspended skill under **Suspended**, with its
+  name, its id and the reason of the organization as plain text, and no
+  switch. The on or off choice of the skill stays, and applies again after
+  the organization resumes it.
 
 #### Adding and removing items
 
@@ -2909,9 +2929,9 @@ accepted the last document (with the reason of a refusal), the releases
 that live clients use, and the reads of each release in the last seven UTC
 days.
 
-- The report names only items of the scope `nerve` (`@nerve/<slug>`).
-  Nerve leaves an item, a version in use or a usage entry with another id
-  out of the report. Each report is at most 256 KiB (262144 bytes).
+- The report names only items of the scopes `nerve` and `org`
+  (`@nerve/<slug>`, `@org/<slug>`). Nerve leaves an item, a version in use
+  or a usage entry with another id out of the report. Each report is at most 256 KiB (262144 bytes).
 - Nerve sends a report when the applied set changes: the items of the
   report, their states, or the `status` and `reason`. A read or a write of
   the library and an on or off choice on the Skills page start this check. Nerve also
