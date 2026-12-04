@@ -304,6 +304,18 @@ describe('live cost', () => {
     expect(useChatStore.getState().liveUsage).toMatchObject({ calls: 3, session_cost_usd: 11 });
   });
 
+  it('a reconnect to a running turn with no estimate yet drops the one on screen', () => {
+    useChatStore.setState({ liveUsage: live });
+    send({ type: 'session_status', session_id: 's1', is_running: true, live_usage: null });
+    expect(useChatStore.getState().liveUsage).toBeNull();
+  });
+
+  it('keeps the estimate when the server leaves the field out', () => {
+    useChatStore.setState({ liveUsage: live });
+    send({ type: 'session_status', session_id: 's1', is_running: true });
+    expect(useChatStore.getState().liveUsage).toEqual(live);
+  });
+
   it('ignores another session\'s estimate', () => {
     useChatStore.setState({ liveUsage: null });
     send({ type: 'usage_update', session_id: 'other', ...live });

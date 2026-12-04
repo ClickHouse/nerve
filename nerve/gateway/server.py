@@ -326,9 +326,10 @@ async def _send_session_status(
     if is_running:
         status_msg["buffered_events"] = broadcaster.get_buffer(session_id)
         # The running turn's cost estimate (usage_update stays out of the
-        # replay buffer; its latest state comes here).
+        # replay buffer; its latest state comes here). None too: a turn with
+        # no estimate yet must not leave an earlier turn's on screen.
         live = getattr(_engine, "live_usage", None)
-        if callable(live) and live(session_id) is not None:
+        if callable(live):
             status_msg["live_usage"] = live(session_id)
     base = getattr(_engine, "agents_cost_base", None)
     if callable(base) and base(session_id) is not None:

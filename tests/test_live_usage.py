@@ -334,6 +334,25 @@ async def test_session_status_carries_the_live_estimate(monkeypatch):
     assert "live_usage" not in sent[-1]
 
 
+@pytest.mark.asyncio
+async def test_a_running_turn_with_no_estimate_yet_says_so(monkeypatch):
+    # A reconnect before the turn's first call: the client must drop the
+    # estimate of the turn before, whose done it may have missed.
+    from nerve.gateway import server
+
+    sent: list[dict] = []
+
+    class _Socket:
+        async def send_json(self, message):
+            sent.append(message)
+
+    monkeypatch.setattr(server, "_engine", SimpleNamespace(
+        live_usage=lambda sid: None, agents_cost_base=lambda sid: None,
+    ))
+    await server._send_session_status(_Socket(), SID, True, {"status": "active"}, agents={})
+    assert "live_usage" in sent[-1] and sent[-1]["live_usage"] is None
+
+
 # --------------------------------------------------------------------- #
 #  A message_delta that carries only part of the usage                   #
 # --------------------------------------------------------------------- #

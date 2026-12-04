@@ -4791,8 +4791,9 @@ class AgentEngine:
                 elif isinstance(event, TurnCompleted):
                     self._record_turn_result(event, st)
                     break
-                elif isinstance(event, SystemEvent) or _is_sidechain(event):
-                    # Background agents go on while the conversation compacts.
+                elif isinstance(event, (SystemEvent, CallUsage)) or _is_sidechain(event):
+                    # Background agents go on while the conversation compacts,
+                    # and the compact's own call shows in the running estimate.
                     await self._process_agent_event(session_id, event, st)
                 # Text of the main chain is the runtime's answer to the
                 # command ("No messages to compact"), not a reply: not shown.
@@ -5380,6 +5381,9 @@ class AgentEngine:
         tentative_deadline: float | None = None
         session_framing = False
         pending_model: ModelObserved | None = None
+        # Usage of the turn's first call (message_start) comes before any
+        # content frames the turn: replayed once it frames, as pending_model.
+        pending_usage: list[CallUsage] = []
         idle_batches = 0                    # batches read while st is None
         deferred = False                    # an idle-timeout deferral was logged
 
@@ -5422,6 +5426,9 @@ class AgentEngine:
             if pending_model is not None:
                 await self._process_agent_event(session_id, pending_model, st)
                 pending_model = None
+            for usage in pending_usage:
+                await self._process_agent_event(session_id, usage, st)
+            pending_usage.clear()
 
         async def _close_turn() -> None:
             nonlocal st, framed, turns
@@ -5477,6 +5484,7 @@ class AgentEngine:
                                 session_id, first_content_timeout,
                             )
                             st, pending_model = None, None
+                            pending_usage.clear()
                             break
                         if not st.got_content:
                             # Framed but empty (as before): drop or record
@@ -5539,6 +5547,9 @@ class AgentEngine:
                         # that never does.
                         pending_model = event
                         continue
+                    if isinstance(event, CallUsage) and not framed:
+                        pending_usage.append(event)  # as pending_model
+                        continue
                     if isinstance(event, TurnCompleted) and st is None:
                         # Stray terminal event with no preceding content
                         # (e.g. a prior drain timed out mid-turn).  Consume
@@ -5560,6 +5571,7 @@ class AgentEngine:
                             "drain[%s] empty autonomous turn dropped", session_id,
                         )
                         st, pending_model = None, None
+                        pending_usage.clear()
                         continue
                     if not framed and isinstance(
                         event,

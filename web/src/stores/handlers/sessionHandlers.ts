@@ -140,7 +140,11 @@ export function handleSessionStatus(
   // Live cost: the running turn's latest estimate, and the agents' cost the
   // billed total covers (for the estimate between turns).
   if (msg.agents_cost_base != null) set({ agentsCostBase: msg.agents_cost_base });
-  set({ liveUsage: msg.is_running ? (msg.live_usage ?? get().liveUsage) : null });
+  // A running turn's estimate as the server has it now; null when it has none
+  // yet (a reconnect right after a done this socket missed). A server that
+  // leaves the field out keeps what is on screen.
+  const live = msg.live_usage === undefined ? get().liveUsage : msg.live_usage;
+  set({ liveUsage: msg.is_running ? live : null });
   if (!msg.is_running) {
     // The turn on screen ended while the socket was down (a phone that slept,
     // a dropped network), so its done never came. Leave streaming mode and

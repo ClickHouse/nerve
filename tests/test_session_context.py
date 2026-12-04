@@ -337,6 +337,22 @@ async def test_compact_runs_as_a_turn_and_returns_the_new_context(api):
 
 
 @pytest.mark.asyncio
+async def test_a_compact_shows_its_call_in_the_running_estimate(api):
+    frames = _compact_frames()
+    frames.insert(-1, ev.CallUsage(
+        message_id="m-compact", model="claude-opus-5-5",
+        usage={"input_tokens": 3, "cache_read_input_tokens": 35_000, "output_tokens": 900}, final=True,
+    ))
+    api.engine.sessions.set_client(SID, _Client(frames))
+    response = await api.client.post(f"/api/sessions/{SID}/compact")
+    assert response.status_code == 200
+    (update,) = [m for m in api.sent if m["type"] == "usage_update"]
+    assert update["session_id"] == SID and update["calls"] == 1
+    assert update["usage"]["output_tokens"] == 900
+    assert api.engine.live_usage(SID) is None  # the end of the compact drops it
+
+
+@pytest.mark.asyncio
 async def test_compact_with_nothing_to_compact_shows_no_reply(api):
     client = _Client([
         ev.TextDelta(text="Error: No messages to compact"),

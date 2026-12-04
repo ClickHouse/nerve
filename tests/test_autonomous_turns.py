@@ -1478,6 +1478,37 @@ async def test_empty_autonomous_turn_is_never_framed(subtype, is_error):
 
 
 @pytest.mark.asyncio
+async def test_an_autonomous_turn_counts_its_first_calls_input():
+    """The first call's usage (message_start) arrives before any content
+    frames the turn: it is kept and applied once the turn frames."""
+    engine = _make_engine()
+    seen: list[dict] = []
+
+    async def _usage(sid, event, st):
+        seen.append(dict(event.usage))
+
+    engine._on_call_usage = _usage
+    start = {
+        "type": "stream_event", "uuid": "u-s", "session_id": "sdk-1", "parent_tool_use_id": None,
+        "event": {"type": "message_start", "message": {
+            "id": "m1", "model": "claude-test",
+            "usage": {"input_tokens": 2, "cache_read_input_tokens": 100_000, "output_tokens": 1},
+        }},
+    }
+    stream = _FakeStream([_sys_msg("init", cwd="/tmp"), start, _assistant_text("visible"), _result_msg()])
+    client = _fake_client(stream)
+    client._open_call = None
+    _patch_finalize(engine)
+    engine.sessions = _RecordingSessions()
+    with patch("nerve.agent.engine.broadcaster") as bc:
+        _recording_broadcaster(bc, [])
+        await engine._drain_pending_messages(
+            "s1", client, "web", None, manage_framing=True, first_content_timeout=5.0,
+        )
+    assert seen and seen[0]["cache_read_input_tokens"] == 100_000
+
+
+@pytest.mark.asyncio
 async def test_visible_autonomous_turn_is_persisted():
     engine = _make_engine()
     stream = _FakeStream([_assistant_text("visible"), _result_msg()])
