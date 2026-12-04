@@ -24,6 +24,7 @@ from nerve.identity import Actor
 from nerve.skills.library import (
     REASON_INVALID_REQUEST,
     LibraryWriteError,
+    parse_library,
     version_key,
 )
 from nerve.skills.manager import SkillCopyError, SkillManager
@@ -510,6 +511,34 @@ class TestOwnCopy:
         assert not listed[DECK]["enabled"] and listed[DECK]["installed_by"] == "agent"
         assert copy_detail["name"] == "Catalog deck"
         assert gateway.installs == {DECK: "agent"}
+
+    @pytest.mark.asyncio
+    async def test_an_item_that_becomes_required_during_the_copy(
+        self, tmp_path, db, gateway, external, unlocked, monkeypatch, bypass_auth,
+    ):
+        """The organization makes the item Required after the checks of the
+        route and before the copy: the page gets 409 item_required, and
+        nothing changes."""
+        digest = gateway.publish("deck", installed_by="available")
+        gateway.installs[DECK] = "agent"
+        async with _running(tmp_path, db, gateway) as (engine, _), \
+                _api(engine, db, monkeypatch, bypass_auth) as http:
+            library = engine.library
+            gateway.items[DECK]["availability"] = "required"
+            gateway.generation += 1
+            required = parse_library(gateway.document())
+            cached = library.cached
+
+            def required_now(item_digest):
+                # The last check of the route before the copy.
+                library.catalog = required
+                return cached(item_digest)
+
+            monkeypatch.setattr(library, "cached", required_now)
+            answer = await http.post(f"/api/skills/library/copies/{DECK}?version=1.0.0&digest={digest}")
+        assert (answer.status_code, answer.json()["detail"]["code"]) == (409, "item_required")
+        assert not (tmp_path / "ws" / "skills" / "deck").exists()
+        assert [p.name for p in (tmp_path / "ws").iterdir() if p.name.startswith(".skill-copy-")] == []
 
     @pytest.mark.asyncio
     async def test_refusals(self, tmp_path, db, gateway, external, unlocked, monkeypatch, bypass_auth):

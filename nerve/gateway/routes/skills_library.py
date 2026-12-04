@@ -66,7 +66,12 @@ from nerve.skills.library_browse import (
     check_query,
     parse_raw_query,
 )
-from nerve.skills.manager import ReadOnlySkillError, SkillCopyError, SkillExistsError
+from nerve.skills.manager import (
+    ReadOnlySkillError,
+    RequiredSkillError,
+    SkillCopyError,
+    SkillExistsError,
+)
 
 router = APIRouter(dependencies=[Depends(require_auth)])
 
@@ -511,6 +516,9 @@ async def copy_library_item(
         ) from None
     except SkillCopyError as e:
         raise _error(STATUS_COPY_NOT_POSSIBLE, CODE_COPY_NOT_POSSIBLE, str(e)) from None
+    except RequiredSkillError:
+        # The organization made the item Required after the check above.
+        raise _write_error(LibraryWriteError(REASON_ITEM_REQUIRED)) from None
     # The new workspace skill gets its index row. A scan that fails runs
     # again at the next read of the library.
     await library.rescan()
