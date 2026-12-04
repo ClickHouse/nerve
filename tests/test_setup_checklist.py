@@ -233,6 +233,16 @@ class TestDoneRules:
         monkeypatch.delenv("NERVE_DISPLAY_NAME")
         assert checklist.agent_display_name_from_environment() is None
 
+    def test_platform_agent_name_has_no_length_bound(self, monkeypatch):
+        for value, want in (
+            ("  Ada  ", "Ada"), ("x" * 41, "x" * 41), ("x" * 256, "x" * 256), ("", None), ("   ", None),
+            ("Ada\nLovelace", None), ("Ada\x07", None), ("Ada\x85Bot", None),
+        ):
+            monkeypatch.setenv("NERVE_DISPLAY_NAME", value)
+            assert checklist.platform_agent_name() == want, repr(value)
+        monkeypatch.delenv("NERVE_DISPLAY_NAME")
+        assert checklist.platform_agent_name() is None
+
     def test_memory(self, personal):
         assert statuses(facts(personal))["memory"] == "pending"
         key = cfg(personal, openai_api_key="sk-REPLACE00000000")

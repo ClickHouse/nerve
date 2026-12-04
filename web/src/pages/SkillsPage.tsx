@@ -1,12 +1,20 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useId, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { Plus, RefreshCw, Zap, CheckCircle, XCircle, Clock } from '../components/ui/icons';
 import { useSkillsStore, type Skill } from '../stores/skillsStore';
 import { Badge, Button, Modal, TextArea, TextField } from '../components/ui';
+import { groupProvided, isProvided, providedSource, skillSwitchNote } from './skillSources';
+import { SkillSwitchNote } from './SkillSwitchNote';
 
-function SkillCard({ skill }: { skill: Skill }) {
+function SkillCard({ skill, headingLevel }: { skill: Skill; headingLevel: 3 | 4 }) {
   const navigate = useNavigate();
   const { toggleSkill } = useSkillsStore();
+  const Heading = headingLevel === 4 ? 'h4' : 'h3';
+  const provided = isProvided(skill.source);
+  // A skill that its source made required: on, and the switch is locked.
+  const locked = !!skill.locked;
+  const switchNote = skillSwitchNote(skill);
+  const switchNoteId = useId();
   const successRate = skill.total_invocations > 0
     ? Math.round((skill.success_count / skill.total_invocations) * 100)
     : null;
@@ -19,26 +27,33 @@ function SkillCard({ skill }: { skill: Skill }) {
       <div className="flex items-start justify-between mb-2">
         <div className="flex-1 min-w-0">
           <div className="flex items-center gap-2">
-            <h3 className="text-sm font-medium text-text truncate">{skill.name}</h3>
+            <Heading className="text-sm font-medium text-text truncate">{skill.name}</Heading>
             <Badge>v{skill.version}</Badge>
-            {skill.source === 'platform' && <Badge tone="accent">Platform</Badge>}
+            {provided && <Badge tone="accent">{providedSource(skill.source).badge}</Badge>}
           </div>
           <p className="text-xs text-text-muted mt-1 line-clamp-2">{skill.description}</p>
+          {switchNote && <SkillSwitchNote note={switchNote} skill={skill} id={switchNoteId} className="mt-2" />}
         </div>
         {/* A switch, not an icon button: the track *is* the control, so there
             is no glyph for `IconButton` to take as children.
 
             `bg-success-solid`, not `bg-success`: the white knob has to stay
             legible on the track, and the bare token is a feedback *foreground*
-            — pale mint in dark mode, where the knob would vanish. */}
+            — pale mint in dark mode, where the knob would vanish.
+
+            A locked switch is disabled and names the reason with
+            `aria-describedby`. */}
         <button
           type="button"
           onClick={(e) => { e.stopPropagation(); toggleSkill(skill.id, !skill.enabled); }}
-          className={`ml-3 w-8 h-4 rounded-full transition-colors flex items-center shrink-0 cursor-pointer ${
+          disabled={locked}
+          className={`ml-3 w-8 h-4 rounded-full transition-colors flex items-center shrink-0 cursor-pointer disabled:cursor-not-allowed disabled:opacity-60 ${
             skill.enabled ? 'bg-success-solid justify-end' : 'bg-border-subtle justify-start'
           }`}
-          title={skill.enabled ? 'Enabled' : 'Disabled'}
+          title={locked ? switchNote : skill.enabled ? 'Enabled' : 'Disabled'}
+          aria-label={`Enable ${skill.name}`}
           aria-pressed={skill.enabled}
+          aria-describedby={switchNote ? switchNoteId : undefined}
         >
           <div className="w-3 h-3 rounded-full bg-white mx-0.5" />
         </button>
@@ -66,6 +81,71 @@ function SkillCard({ skill }: { skill: Skill }) {
         )}
       </div>
     </div>
+  );
+}
+
+function SkillGrid({ skills, headingLevel }: { skills: Skill[]; headingLevel: 3 | 4 }) {
+  return (
+    <div className="grid gap-3 grid-cols-1 md:grid-cols-2 xl:grid-cols-3">
+      {skills.map(skill => (
+        <SkillCard key={skill.id} skill={skill} headingLevel={headingLevel} />
+      ))}
+    </div>
+  );
+}
+
+/** "Provided": the read-only skills, one group for each source. A person can
+ * turn them on and off, except a skill that its source made required, and
+ * cannot change or delete them. */
+function ProvidedSection({ skills }: { skills: Skill[] }) {
+  const headingId = useId();
+  const groups = groupProvided(skills);
+  if (groups.length === 0) return null;
+  const anyLocked = groups.some(group => group.skills.some(skill => skill.locked));
+  return (
+    <section aria-labelledby={headingId} className="space-y-3">
+      <div>
+        <h2 id={headingId} className="text-xs font-medium text-text-muted uppercase tracking-wide">
+          Provided
+        </h2>
+        <p className="text-2xs text-text-dim mt-0.5">
+          Read-only skills. You can turn them on or off.
+          {anyLocked && ' A skill that your organization requires stays on.'}
+        </p>
+      </div>
+      {groups.map(group => (
+        <ProvidedGroupSection key={group.source} heading={group.heading} skills={group.skills} />
+      ))}
+    </section>
+  );
+}
+
+function ProvidedGroupSection({ heading, skills }: { heading: string; skills: Skill[] }) {
+  const headingId = useId();
+  return (
+    <section aria-labelledby={headingId} className="space-y-2">
+      <h3 id={headingId} className="text-xs text-text-secondary">{heading}</h3>
+      <SkillGrid skills={skills} headingLevel={4} />
+    </section>
+  );
+}
+
+function OwnSection({ skills }: { skills: Skill[] }) {
+  const headingId = useId();
+  return (
+    <section aria-labelledby={headingId} className="space-y-3">
+      <h2 id={headingId} className="text-xs font-medium text-text-muted uppercase tracking-wide">
+        This agent's skills
+      </h2>
+      {skills.length === 0 ? (
+        <p className="text-xs text-text-faint">
+          This agent has no skills of its own yet. Skills are stored as SKILL.md
+          files in <code className="text-accent">workspace/skills/</code>.
+        </p>
+      ) : (
+        <SkillGrid skills={skills} headingLevel={3} />
+      )}
+    </section>
   );
 }
 
@@ -185,10 +265,9 @@ export function SkillsPage() {
             </p>
           </div>
         ) : (
-          <div className="grid gap-3 grid-cols-1 md:grid-cols-2 xl:grid-cols-3">
-            {skills.map(skill => (
-              <SkillCard key={skill.id} skill={skill} />
-            ))}
+          <div className="space-y-6">
+            <OwnSection skills={skills.filter(skill => !isProvided(skill.source))} />
+            <ProvidedSection skills={skills} />
           </div>
         )}
       </div>

@@ -25,6 +25,7 @@ from nerve.channels.access import Decision
 from nerve.channels.base import (
     BaseChannel,
     ChannelCapability,
+    FileSender,
     InboundMessage,
     ObservedMessage,
     OutboundMessage,
@@ -109,6 +110,9 @@ class ChannelRouter:
         # Per-session inbound message context (for reaction support)
         # Maps session_id -> {channel_name, target, message_id}
         self._message_context: dict[str, dict[str, Any]] = {}
+        # Routed tasks enter the engine's own turn queue. Match its active
+        # task before using a captured destination instead of the last inbound.
+        self._inbound_file_senders: dict[asyncio.Task, tuple[str, FileSender | None]] = {}
         # Per-session locks and pending queues for message batching.
         # Messages arriving while a session is busy are queued and
         # processed as a single combined turn once the current run ends.
@@ -325,22 +329,8 @@ class ChannelRouter:
         images = msg.metadata.get("images") if msg.metadata else None
 
         task = asyncio.create_task(
-            self.engine.run(
-                session_id=session_id,
-                user_message=msg.text,
-                source=msg.channel_name,
-                channel=msg.channel_name,
-                images=images,
-                # A self-hosted channel has no mapping from a provider user
-                # to a person, so its messages have no actor. A hosted
-                # channel sets the person that the channel gateway resolved.
-                actor=msg.actor,
-                origin=msg.channel_name,
-                generated_image_sender=(
-                    channel.bind_generated_image_sender(msg, session_id)
-                    if msg.post_answer and ChannelCapability.SEND_FILES in channel.capabilities
-                    else None
-                ),
+            self._run_inbound_turn(
+                channel, msg, session_id, text=msg.text, images=images, post_answer=msg.post_answer,
             )
         )
         self.engine.register_task(session_id, task)
@@ -389,19 +379,9 @@ class ChannelRouter:
             await self._setup_streaming(channel, sender_id, session_id)
 
         task = asyncio.create_task(
-            self.engine.run(
-                session_id=session_id,
-                user_message=combined_text,
-                source=last_msg.channel_name,
-                channel=last_msg.channel_name,
-                images=all_images or None,
-                actor=last_msg.actor,
-                origin=last_msg.channel_name,
-                generated_image_sender=(
-                    channel.bind_generated_image_sender(last_msg, session_id)
-                    if post_answer and ChannelCapability.SEND_FILES in channel.capabilities
-                    else None
-                ),
+            self._run_inbound_turn(
+                channel, last_msg, session_id, text=combined_text, images=all_images or None,
+                post_answer=post_answer,
             )
         )
         self.engine.register_task(session_id, task)
@@ -416,6 +396,42 @@ class ChannelRouter:
                 await self._teardown_streaming(
                     channel.name, sender_id, session_id,
                 )
+
+    async def _run_inbound_turn(
+        self,
+        channel: BaseChannel,
+        message: InboundMessage,
+        session_id: str,
+        *,
+        text: str,
+        images: list[dict[str, Any]] | None,
+        post_answer: bool,
+    ) -> str:
+        can_send_files = ChannelCapability.SEND_FILES in channel.capabilities
+        task = asyncio.current_task()
+        if can_send_files and task is not None:
+            # A missing sender is still a bound outcome for an inbound turn
+            # whose channel cannot identify a safe reply target.
+            self._inbound_file_senders[task] = (
+                channel.name, channel.bind_file_sender(message, session_id),
+            )
+        try:
+            return await self.engine.run(
+                session_id=session_id,
+                user_message=text,
+                source=message.channel_name,
+                channel=message.channel_name,
+                images=images,
+                actor=message.actor,
+                origin=message.channel_name,
+                generated_image_sender=(
+                    channel.bind_generated_image_sender(message, session_id)
+                    if post_answer and can_send_files else None
+                ),
+            )
+        finally:
+            if task is not None:
+                self._inbound_file_senders.pop(task, None)
 
     async def _show_typing(
         self, channel: BaseChannel, target: str, channel_name: str,
@@ -505,11 +521,9 @@ class ChannelRouter:
         to whatever chat last touched the session (e.g. a stale
         Telegram inbound from hours earlier).
 
-        ``_message_context`` is consulted only to look up the target
-        identifier when its cached channel matches the requested
-        ``channel``; otherwise the target is empty. Channels needing
-        a real target (Telegram) fail safely inside their own
-        ``send_file``; broadcast channels (web) succeed regardless.
+        A routed turn uses the destination captured from its originating
+        message. Other callers retain the channel-matched cached target
+        (or the empty target supported by broadcast channels such as web).
 
         Returns True on successful delivery, False otherwise.
         """
@@ -519,6 +533,13 @@ class ChannelRouter:
         chan_obj = self._channels.get(channel)
         if not chan_obj or ChannelCapability.SEND_FILES not in chan_obj.capabilities:
             return False
+
+        if self._inbound_file_senders:
+            turn = self.engine.sessions.turn_task(session_id)
+            route = self._inbound_file_senders.get(turn)
+            if route is not None and route[0] == channel:
+                sender = route[1]
+                return await sender(file_path) if sender is not None else False
 
         ctx = self._message_context.get(session_id)
         target = ctx["target"] if ctx and ctx.get("channel_name") == channel else ""

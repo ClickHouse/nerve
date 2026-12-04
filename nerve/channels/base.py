@@ -12,14 +12,19 @@ import abc
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from enum import Flag, auto
+from functools import partial
 from pathlib import Path
-from typing import Any
+from typing import Any, Protocol
 
 from nerve.channels.access import Decision
 from nerve.identity import Actor
 
 
 GeneratedImageSender = Callable[[Path, bytes], Awaitable[bool]]
+
+
+class FileSender(Protocol):
+    def __call__(self, path: str, *, content: bytes | None = None) -> Awaitable[bool]: ...
 
 
 class ChannelCapability(Flag):
@@ -285,14 +290,20 @@ class BaseChannel(abc.ABC):
     #  Only called if channel declares ChannelCapability.SEND_FILES.        #
     # ------------------------------------------------------------------ #
 
+    def bind_file_sender(self, message: InboundMessage, session_id: str) -> FileSender | None:
+        """Capture a file destination from the originating message."""
+        return partial(self.send_file, message.sender_id, session_id=session_id)
+
     def bind_generated_image_sender(
         self, message: InboundMessage, session_id: str,
     ) -> GeneratedImageSender | None:
         """Capture the reply destination for automatic attachments."""
-        target = message.sender_id
+        sender = self.bind_file_sender(message, session_id)
+        if sender is None:
+            return None
 
         async def send(path: Path, content: bytes) -> bool:
-            return await self.send_file(target, str(path), session_id=session_id, content=content)
+            return await sender(str(path), content=content)
 
         return send
 

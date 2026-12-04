@@ -387,9 +387,9 @@ with them the cached prefix of every web session, once.
   pointed at an address (the load is refused, the connection is made first),
   and with WebRTC (a STUN or TURN server of its choosing). No policy closes
   these. A widget has nothing of the chat to send that way, only what the
-  agent wrote into it. The same holds for the view of an MCP App, and an
-  image in the markdown of an answer asks its address for the image without
-  any of this.
+  agent wrote into it. The same holds for the view of an MCP App. An image
+  in the markdown of an answer loads only from Nerve's own address (see
+  [Images in Markdown](web-ui.md#images-in-markdown)).
 - **A prerender link.** One of these carries a request, not only a
   connection. `<link rel="prerender" href="…">` in any frame makes Chrome
   load the page at that address in the background, with no click. It is the

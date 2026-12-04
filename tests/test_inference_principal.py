@@ -1033,10 +1033,13 @@ async def test_a_cli_command_with_its_own_connection_names_the_system_actor(
 
 _CODEX_ENDPOINT = "http://127.0.0.1:4000/v1"
 _CODEX_PRINCIPAL_ENV = "NERVE_CODEX_INFERENCE_PRINCIPAL"
+_CODEX_TRIGGER_ENV = "NERVE_CODEX_INFERENCE_TRIGGER"
+_CODEX_ORIGIN_ENV = "NERVE_CODEX_INFERENCE_ORIGIN"
 
 
-def _codex_principals(overrides: list[str], env: dict[str, str]) -> list[str]:
-    """The principal headers that Codex sends for these overrides and this env.
+def _codex_headers(overrides: list[str], env: dict[str, str]) -> dict[str, str]:
+    """The headers that Codex sends for these overrides and this env, by
+    lower-case name.
 
     Codex 0.164.0 reads the ``http_headers`` and ``env_http_headers`` tables
     of the selected provider. ``env_http_headers`` maps a header name to the
@@ -1052,7 +1055,7 @@ def _codex_principals(overrides: list[str], env: dict[str, str]) -> list[str]:
         values[key] = tomllib.loads(f"value = {raw}")["value"]
     provider = values.get("model_provider")
     if provider is None:
-        return []
+        return {}
     base = f"model_providers.{provider}"
     headers: dict[str, str] = {}
     for name, value in (values.get(f"{base}.http_headers") or {}).items():
@@ -1060,11 +1063,22 @@ def _codex_principals(overrides: list[str], env: dict[str, str]) -> list[str]:
     for name, variable in (values.get(f"{base}.env_http_headers") or {}).items():
         if env.get(variable):
             headers[name.lower()] = env[variable]
+    return headers
+
+
+def _codex_principals(overrides: list[str], env: dict[str, str]) -> list[str]:
+    """The principal headers that Codex sends for these overrides and this env."""
     wanted = INFERENCE_PRINCIPAL_HEADER.lower()
-    return [value for name, value in headers.items() if name == wanted]
+    return [
+        value for name, value in _codex_headers(overrides, env).items()
+        if name == wanted
+    ]
 
 
-def _codex_process(tmp_path, principal: str | None, **codex):
+def _codex_process(
+    tmp_path, principal: str | None, *,
+    trigger: str | None = None, origin: str | None = None, **codex,
+):
     """The argv overrides and environment of the Codex process of a session."""
     from nerve.agent.backends.codex import CodexBackend
     from nerve.agent.backends.codex.backend import CodexClient
@@ -1072,7 +1086,11 @@ def _codex_process(tmp_path, principal: str | None, **codex):
 
     config = _config(tmp_path, **({"base_url": _CODEX_ENDPOINT} | codex))
     backend = CodexBackend(_deps(config))
-    client = CodexClient(backend, _spec(config, inference_principal=principal))
+    spec = _spec(
+        config, inference_principal=principal,
+        inference_trigger=trigger, inference_origin=origin,
+    )
+    client = CodexClient(backend, spec)
     return client._transport._config_overrides, client._transport._env
 
 
@@ -1120,6 +1138,55 @@ class TestCodexEndpoint:
             assert _codex_principals(overrides, env) == []
             assert _CODEX_PRINCIPAL_ENV not in env
 
+    def test_a_session_names_its_trigger_and_origin(self, external, tmp_path):
+        overrides, env = _codex_process(
+            tmp_path, ALICE.actor_id, trigger="cron", origin="cron=nightly",
+        )
+        assert _codex_headers(overrides, env) == {
+            INFERENCE_PRINCIPAL_HEADER.lower(): ALICE.actor_id,
+            INFERENCE_TRIGGER_HEADER.lower(): "cron",
+            INFERENCE_ORIGIN_HEADER.lower(): "cron=nightly",
+        }
+        assert env[_CODEX_TRIGGER_ENV] == "cron"
+        assert env[_CODEX_ORIGIN_ENV] == "cron=nightly"
+        assert not any("cron=nightly" in line for line in overrides)
+
+    def test_a_session_with_no_cause_names_its_trigger(self, external, tmp_path):
+        overrides, env = _codex_process(tmp_path, None, trigger="slack")
+        assert _codex_headers(overrides, env) == {
+            INFERENCE_TRIGGER_HEADER.lower(): "slack",
+        }
+        assert _CODEX_PRINCIPAL_ENV not in env
+        assert _CODEX_ORIGIN_ENV not in env
+
+    def test_inherited_trigger_and_origin_variables_do_not_reach_codex(
+        self, external, monkeypatch, tmp_path,
+    ):
+        monkeypatch.setenv(_CODEX_TRIGGER_ENV, "chat")
+        monkeypatch.setenv(_CODEX_ORIGIN_ENV, "cron=other")
+        overrides, env = _codex_process(tmp_path, ALICE.actor_id, trigger="cron")
+        headers = _codex_headers(overrides, env)
+        assert headers[INFERENCE_TRIGGER_HEADER.lower()] == "cron"
+        assert INFERENCE_ORIGIN_HEADER.lower() not in headers
+        assert _CODEX_ORIGIN_ENV not in env
+
+    def test_local_mode_names_no_trigger_or_origin(self, tmp_path):
+        overrides, env = _codex_process(
+            tmp_path, ALICE.actor_id, trigger="cron", origin="cron=nightly",
+        )
+        assert _codex_headers(overrides, env) == {}
+        assert _CODEX_TRIGGER_ENV not in env
+        assert _CODEX_ORIGIN_ENV not in env
+
+    def test_an_invalid_trigger_or_origin_is_not_named(self, external, tmp_path):
+        overrides, env = _codex_process(
+            tmp_path, ALICE.actor_id,
+            trigger="bogus", origin="cron=nightly\nX-Other: 1",
+        )
+        assert _codex_headers(overrides, env) == {
+            INFERENCE_PRINCIPAL_HEADER.lower(): ALICE.actor_id,
+        }
+
     @pytest.mark.asyncio
     async def test_the_preflight_names_the_system_actor(
         self, external, global_db, monkeypatch, tmp_path,
@@ -1144,6 +1211,7 @@ class TestCodexEndpoint:
 
         assert status["available"] is True, status
         (process,) = spawned
-        assert _codex_principals(process["config_overrides"], process["env"]) == [
-            global_db.system_actor_id,
-        ]
+        assert _codex_headers(process["config_overrides"], process["env"]) == {
+            INFERENCE_PRINCIPAL_HEADER.lower(): global_db.system_actor_id,
+            INFERENCE_TRIGGER_HEADER.lower(): "system",
+        }

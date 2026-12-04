@@ -34,6 +34,12 @@ class FileStore:
             return dict(row) if row else None
 
     async def get_uploaded_files_by_ids(self, file_ids: list[str]) -> list[dict]:
+        """The records of *file_ids* in the order of *file_ids*, each once.
+
+        An id with no record is left out. SQLite gives the rows of an
+        ``IN`` query in the order of the primary key index, so the order
+        is set here.
+        """
         if not file_ids:
             return []
         placeholders = ",".join("?" for _ in file_ids)
@@ -41,7 +47,8 @@ class FileStore:
             f"SELECT * FROM uploaded_files WHERE id IN ({placeholders})",
             file_ids,
         ) as cursor:
-            return [dict(row) async for row in cursor]
+            by_id = {row["id"]: dict(row) async for row in cursor}
+        return [by_id[fid] for fid in dict.fromkeys(file_ids) if fid in by_id]
 
     async def delete_uploaded_files(self, session_id: str) -> list[str]:
         """Delete all uploaded file records for a session. Returns disk paths for cleanup."""

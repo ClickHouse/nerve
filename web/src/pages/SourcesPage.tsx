@@ -10,6 +10,7 @@ import {
 import { Badge, Button, Checkbox, IconButton, type BadgeTone } from '../components/ui';
 import { useSourcesStore, type SourceOverviewEntry } from '../stores/sourcesStore';
 import { MessageContent } from '../components/Sources/MessageContent';
+import { SOURCE_MARKDOWN_COMPONENTS } from '../components/Sources/renderers/MarkdownRenderer';
 import { sourceLabel } from '../utils/sourceLabel';
 import { metadataValueText } from '../utils/sourceMetadata';
 
@@ -611,7 +612,7 @@ function MessageDetail() {
                   generate nothing. `.markdown-content` is this app's own rule
                   set and covers the same ground. */}
               <div className="markdown-content text-sm text-text-muted">
-                <ReactMarkdown remarkPlugins={[remarkGfm]}>
+                <ReactMarkdown remarkPlugins={[remarkGfm]} components={SOURCE_MARKDOWN_COMPONENTS}>
                   {msg.processed_content || ''}
                 </ReactMarkdown>
               </div>

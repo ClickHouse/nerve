@@ -56,6 +56,9 @@ def _channel(
     ch._extract_image = AsyncMock(return_value=None)
     ch._extract_sticker = AsyncMock(return_value=(None, ""))
     ch._extract_document = AsyncMock(return_value=([], ""))
+    ch._save_attachment = AsyncMock(return_value=None)
+    ch._describe_media = MagicMock(return_value="")
+    ch._transcribe = AsyncMock(return_value="")
     return ch
 
 

@@ -4,7 +4,6 @@ skill_run_script, skill_create, skill_update.
 
 from __future__ import annotations
 
-import asyncio
 import logging
 import time
 
@@ -17,9 +16,36 @@ from nerve.agent.tools.schemas import (
     SKILL_RUN_SCRIPT_SCHEMA,
     SKILL_UPDATE_SCHEMA,
 )
-from nerve.skills.manager import SOURCE_PLATFORM
+from nerve.skills.manager import (
+    ACTION_CREATE,
+    ACTION_UPDATE,
+    SOURCE_WORKSPACE,
+    SkillExistsError,
+    SkillNotInSessionError,
+)
 
 logger = logging.getLogger(__name__)
+
+
+def _skill_off(skill_id: str) -> ToolResult:
+    return ToolResult.text(
+        f"Skill {skill_id} is turned off. A person can turn it on in the Skills page."
+    )
+
+
+def _read_only_mark(source: str | None) -> str:
+    """``[platform, read only] `` for a skill of a read-only source."""
+    if not source or source == SOURCE_WORKSPACE:
+        return ""
+    return f"[{source}, read only] "
+
+
+async def skill_summaries(ctx: ToolContext) -> list[dict]:
+    """The skills that are on, for a tool that lists them: the session's
+    skills when the context has a skill set, else every skill, read live."""
+    if ctx.skill_set is not None:
+        return await ctx.skill_manager.session_summaries(ctx.skill_set)
+    return await ctx.skill_manager.get_enabled_summaries()
 
 
 async def skill_list_handler(ctx: ToolContext, args: dict) -> ToolResult:
@@ -27,13 +53,13 @@ async def skill_list_handler(ctx: ToolContext, args: dict) -> ToolResult:
         return ToolResult.text("Skills system not available.")
 
     try:
-        summaries = await ctx.skill_manager.get_enabled_summaries()
+        summaries = await skill_summaries(ctx)
         if not summaries:
             return ToolResult.text("No skills available.")
 
         lines = [f"**{len(summaries)} skill(s) available:**\n"]
         for s in summaries:
-            mark = "[platform, read only] " if s.get("source") == SOURCE_PLATFORM else ""
+            mark = _read_only_mark(s.get("source"))
             lines.append(f"- **{s['name']}** (`{s['id']}`): {mark}{s['description'][:200]}")
 
         return ToolResult.text("\n".join(lines))
@@ -49,52 +75,52 @@ async def skill_get_handler(ctx: ToolContext, args: dict) -> ToolResult:
         return ToolResult.text("Skills system not available.")
 
     try:
+        if not await ctx.skill_manager.is_enabled(skill_id):
+            return _skill_off(skill_id)
         start = time.monotonic()
-        skill = await ctx.skill_manager.get_skill(skill_id)
+        skill = await ctx.skill_manager.get_skill(skill_id, ctx.skill_set)
         duration_ms = int((time.monotonic() - start) * 1000)
 
         if not skill:
             return ToolResult.text(f"Skill not found: {skill_id}")
 
         await ctx.skill_manager.record_usage(
-            skill_id=skill_id, invoked_by="model", duration_ms=duration_ms, success=True,
+            skill_id=skill_id, session_id=ctx.session_id, invoked_by="model",
+            duration_ms=duration_ms, success=True,
+            source=skill.source, version=skill.version, digest=skill.digest,
         )
 
         parts = [f"# Skill: {skill.name} (v{skill.version})\n"]
-        source = "platform (read only)" if skill.source == SOURCE_PLATFORM else skill.source
+        source = (
+            f"{skill.source} (read only)" if _read_only_mark(skill.source) else skill.source
+        )
         parts.append(f"Source: {source}\n")
         parts.append(skill.content)
 
         if skill.has_references:
-            refs = await ctx.skill_manager.list_references(skill_id)
+            refs = await ctx.skill_manager.list_references(skill_id, ctx.skill_set)
             if refs:
-                parts.append(f"\n**References available** (use `skill_read_reference` to load):")
+                parts.append("\n**References available** (use `skill_read_reference` to load):")
                 for r in refs:
                     parts.append(f"  - `{r}`")
 
         if skill.has_scripts:
-            scripts_dir = ctx.skill_manager.skill_dir(skill_id) / "scripts"
-
-            def _list_scripts() -> list[str]:
-                return sorted(
-                    str(f.relative_to(scripts_dir))
-                    for f in scripts_dir.rglob("*")
-                    if f.is_file()
-                )
-
-            scripts = await asyncio.to_thread(_list_scripts)
+            scripts = await ctx.skill_manager.list_scripts(skill_id, ctx.skill_set)
             if scripts:
-                parts.append(f"\n**Scripts available** (use `skill_run_script` to execute):")
+                parts.append("\n**Scripts available** (use `skill_run_script` to execute):")
                 for s in scripts:
                     parts.append(f"  - `{s}`")
 
         return ToolResult.text("\n".join(parts))
+    except SkillNotInSessionError as e:
+        return ToolResult.text(str(e))
     except Exception as e:
         logger.error("skill_get failed: %s", e)
         if ctx.skill_manager:
             try:
                 await ctx.skill_manager.record_usage(
-                    skill_id=skill_id, invoked_by="model", success=False, error=str(e),
+                    skill_id=skill_id, session_id=ctx.session_id, invoked_by="model",
+                    success=False, error=str(e),
                 )
             except Exception:
                 pass
@@ -109,10 +135,14 @@ async def skill_read_reference_handler(ctx: ToolContext, args: dict) -> ToolResu
         return ToolResult.text("Skills system not available.")
 
     try:
-        content = await ctx.skill_manager.read_reference(skill_id, rel_path)
+        if not await ctx.skill_manager.is_enabled(skill_id):
+            return _skill_off(skill_id)
+        content = await ctx.skill_manager.read_reference(skill_id, rel_path, ctx.skill_set)
         if content is None:
             return ToolResult.text(f"Reference not found: {skill_id}/{rel_path}")
         return ToolResult.text(content)
+    except SkillNotInSessionError as e:
+        return ToolResult.text(str(e))
     except Exception as e:
         return ToolResult.text(f"Error reading reference: {e}")
 
@@ -126,8 +156,14 @@ async def skill_run_script_handler(ctx: ToolContext, args: dict) -> ToolResult:
         return ToolResult.text("Skills system not available.")
 
     try:
-        output = await ctx.skill_manager.run_script(skill_id, rel_path, script_args)
+        if not await ctx.skill_manager.is_enabled(skill_id):
+            return _skill_off(skill_id)
+        output = await ctx.skill_manager.run_script(
+            skill_id, rel_path, script_args, skill_set=ctx.skill_set,
+        )
         return ToolResult.text(output)
+    except SkillNotInSessionError as e:
+        return ToolResult.text(str(e))
     except Exception as e:
         return ToolResult.text(f"Error running script: {e}")
 
@@ -148,11 +184,18 @@ async def skill_create_handler(ctx: ToolContext, args: dict) -> ToolResult:
             name=name, description=description, content=content,
         )
         await ctx.skill_manager.record_usage(
-            skill_id=meta.id, invoked_by="model", success=True,
+            skill_id=meta.id, session_id=ctx.session_id, invoked_by="model",
+            success=True, source=SOURCE_WORKSPACE, version=meta.version,
+            action=ACTION_CREATE,
         )
         return ToolResult.text(
             f"Skill created: **{meta.name}** (`{meta.id}`)\n"
             f"Path: {ctx.skill_manager.skills_dir / meta.id}/SKILL.md"
+        )
+    except SkillExistsError as e:
+        return ToolResult.text(
+            f"A skill with the id {e.skill_id} exists. Use skill_update to "
+            f"change it, or choose another name."
         )
     except Exception as e:
         logger.error("skill_create failed: %s", e)
@@ -172,7 +215,9 @@ async def skill_update_handler(ctx: ToolContext, args: dict) -> ToolResult:
             return ToolResult.text(f"Skill not found: {skill_id}")
 
         await ctx.skill_manager.record_usage(
-            skill_id=skill_id, invoked_by="model", success=True,
+            skill_id=skill_id, session_id=ctx.session_id, invoked_by="model",
+            success=True, source=SOURCE_WORKSPACE, version=meta.version,
+            action=ACTION_UPDATE,
         )
         return ToolResult.text(
             f"Skill updated: **{meta.name}** (`{meta.id}`) v{meta.version}"

@@ -1666,6 +1666,14 @@ class TelegramConfig:
     # restores the old behaviour: a reply is context-only — it quotes the
     # replied-to message and lands in the active session, like a plain message.
     reply_routes_to_origin_session: bool = True
+    # On (the default), a file the user sends — a photo, a document of any
+    # type, a voice message, audio, a video, a video note or a GIF, on the
+    # message itself or on the message it replies to — is saved in the
+    # session's upload directory (<workspace>/.uploads/<session id>/), and
+    # the turn names the saved path, so the agent can open the file with its
+    # tools. False writes nothing to disk: the turn names the attachment and
+    # carries only what is read inline (photos, images, PDFs, text, ZIPs).
+    save_attachments: bool = True
     # Chats whose traffic feeds the inbox — see ChannelSourceConfig.
     source: ChannelSourceConfig = field(default_factory=ChannelSourceConfig)
 
@@ -1714,6 +1722,7 @@ class TelegramConfig:
             reply_routes_to_origin_session=d.get(
                 "reply_routes_to_origin_session", True,
             ),
+            save_attachments=d.get("save_attachments", True),
             source=ChannelSourceConfig.from_dict(
                 d.get("source", {}), subject="chats",
             ).outside_hosted_mode("chats"),
@@ -1875,6 +1884,37 @@ class SlackConfig:
             stream_mode=stream_mode,
             commands=_slack_commands(d.get("commands")),
             source=source,
+        )
+
+
+@dataclass
+class TranscriptionConfig:
+    """Local speech-to-text for voice messages (see nerve.transcription).
+
+    On by default and never asked about: when the Telegram bot starts, the
+    model recommended for this host is installed in the background, or
+    skipped when none fits. Nothing is sent off the machine. Machine-local,
+    as the model is installed on this box.
+    """
+
+    # False: no model is installed and voice messages stay files.
+    enabled: bool = True
+    # A faster-whisper model offered by nerve.transcription.MODELS; "" is
+    # the one recommended for this host.
+    model: str = ""
+    # An ISO 639-1 code such as "ru" to skip language detection; "" detects.
+    language: str = ""
+    # A transcription that runs longer is stopped and the file goes on alone.
+    timeout_seconds: int = 300
+
+    @classmethod
+    @_coerced
+    def from_dict(cls, d: dict) -> TranscriptionConfig:
+        return cls(
+            enabled=d.get("enabled", True),
+            model=d.get("model") or "",
+            language=d.get("language") or "",
+            timeout_seconds=d.get("timeout_seconds", 300),
         )
 
 
@@ -4420,6 +4460,65 @@ class LangfuseConfig:
         )
 
 
+#: Always hidden from the Files page unless ``files.default_excludes`` is off:
+#: version-control internals and build caches nobody browses.
+DEFAULT_FILES_EXCLUDES: tuple[str, ...] = (
+    ".git",
+    "node_modules",
+    "__pycache__",
+    ".venv",
+    "*.pyc",
+    ".DS_Store",
+)
+
+
+@dataclass
+class FilesConfig:
+    """The Files page: a read-only view of the whole workspace.
+
+    ``exclude`` holds gitignore-style patterns that are hidden from the
+    listing and refused by the read route. A pattern without a ``/``
+    (``tmp``, ``*.log``) matches a file or directory of that name at any
+    depth. A pattern with a ``/`` (``repos/clickhouse-private``,
+    ``drafts/*.tmp``) matches the path from the workspace root. A trailing
+    ``/`` (``build/``) matches directories only. Matching is ``fnmatch``,
+    case-sensitive. The patterns add to :data:`DEFAULT_FILES_EXCLUDES`
+    unless ``default_excludes`` is false.
+
+    Only the memory markdown files (``*.md`` at the root and under
+    ``memory/``) stay editable; every other file opens read-only.
+    """
+
+    exclude: list[str] = field(default_factory=list)
+    default_excludes: bool = True
+    # Larger files list but don't open; download them instead.
+    max_file_bytes: int = 1024 * 1024
+    # Per directory: the rest is cut off and the listing says so.
+    max_entries: int = 2000
+
+    @property
+    def patterns(self) -> list[str]:
+        base = list(DEFAULT_FILES_EXCLUDES) if self.default_excludes else []
+        return base + [p for p in self.exclude if p not in base]
+
+    @classmethod
+    @_coerced
+    def from_dict(cls, d: Any) -> FilesConfig:
+        if not isinstance(d, dict):
+            return cls()
+        raw = d.get("exclude") or []
+        if isinstance(raw, str):
+            raw = [raw]
+        exclude = [str(p).strip() for p in raw if str(p).strip()]
+        return cls(
+            exclude=exclude,
+            # Raw values: @_coerced turns "false" / "2000" into the declared types.
+            default_excludes=d.get("default_excludes", True),
+            max_file_bytes=d.get("max_file_bytes", 1024 * 1024),
+            max_entries=d.get("max_entries", 2000),
+        )
+
+
 @dataclass
 class XmemoryConfig:
     """xmemory.ai structured memory — optional, runs alongside memU.
@@ -4552,6 +4651,7 @@ class NerveConfig:
     telegram: TelegramConfig = field(default_factory=TelegramConfig)
     slack: SlackConfig = field(default_factory=SlackConfig)
     email: EmailConfig = field(default_factory=EmailConfig)
+    transcription: TranscriptionConfig = field(default_factory=TranscriptionConfig)
     sync: SyncConfig = field(default_factory=SyncConfig)
     memory: MemoryConfig = field(default_factory=MemoryConfig)
     cron: CronConfig = field(default_factory=CronConfig)
@@ -4572,6 +4672,7 @@ class NerveConfig:
     houseofagents: HouseOfAgentsConfig = field(default_factory=HouseOfAgentsConfig)
     langfuse: LangfuseConfig = field(default_factory=LangfuseConfig)
     xmemory: XmemoryConfig = field(default_factory=XmemoryConfig)
+    files: FilesConfig = field(default_factory=FilesConfig)
     mcp_endpoint: McpEndpointConfig = field(default_factory=McpEndpointConfig)
     mcp_apps: McpAppsConfig = field(default_factory=McpAppsConfig)
     artifacts: ArtifactsConfig = field(default_factory=ArtifactsConfig)
@@ -5056,6 +5157,7 @@ class NerveConfig:
             telegram=TelegramConfig.from_dict(d.get("telegram", {}), locked=locked),
             slack=SlackConfig.from_dict(d.get("slack", {}), locked=locked),
             email=EmailConfig.from_dict(d.get("email") or {}),
+            transcription=TranscriptionConfig.from_dict(d.get("transcription") or {}),
             sync=SyncConfig.from_dict(d.get("sync", {})),
             memory=MemoryConfig.from_dict(d.get("memory", {})),
             cron=CronConfig.from_dict(d.get("cron", {}), workspace=workspace, locked=locked),
@@ -5076,6 +5178,7 @@ class NerveConfig:
             houseofagents=HouseOfAgentsConfig.from_dict(d.get("houseofagents", {})),
             langfuse=LangfuseConfig.from_dict(d.get("langfuse", {})),
             xmemory=XmemoryConfig.from_dict(d.get("xmemory", {})),
+            files=FilesConfig.from_dict(d.get("files", {})),
             mcp_endpoint=McpEndpointConfig.from_dict(d.get("mcp_endpoint", {})),
             mcp_apps=McpAppsConfig.from_dict(d.get("mcp_apps") or {}),
             artifacts=ArtifactsConfig.from_dict(d.get("artifacts") or {}),

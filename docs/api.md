@@ -115,6 +115,13 @@ is not set). In local mode, and in external mode with neither setting, the
 member is absent. See
 [Published artifacts](web-ui.md#published-artifacts).
 
+When `NERVE_DISPLAY_NAME` names the agent, the answer also has
+`"agent_name": "Ada"`: the variable without leading and trailing spaces. A
+hosting platform sets the variable from its own record of the agent. The
+member is absent when the variable is not set, is blank, or has a control
+character. The web UI puts the name in the browser tab title (see
+[Layout](web-ui.md#layout)).
+
 ### Accounts
 
 Every signed-in account can manage accounts. System credentials cannot. Account
@@ -1072,9 +1079,19 @@ Response: { "unarchived": true }
 Create a new session.
 
 ```json
-Request:  { "title": "My Session" }
-Response: { "id": "a1b2c3d4", "title": "My Session", "source": "web", "created_by_actor_id": "…", "caused_by_actor_id": "…" }
+Request:  { "title": "My Session", "model": "claude-opus-5-5", "effort": "medium" }
+Response: { "id": "a1b2c3d4", "title": "My Session", "source": "web", "effort": "medium", "created_by_actor_id": "…", "caused_by_actor_id": "…" }
 ```
+
+`effort` is the session's reasoning effort: `low`, `medium`, `high`, `xhigh`
+or `max`. Omitted or `null` means Default: `agent.effort`, or
+`agent.cron_effort` for cron and hook turns. An unknown level answers `400`.
+Every session payload carries `effort` (`null` for Default). The runtime gets
+it when the session's client is built (Claude: `--effort`), and the
+sub-agents and workflow agents it starts inherit it unless a call or an agent
+definition asks for its own level (see
+[Sub-agents](agents.md#effort)). A per-run effort (a workflow run's, a cron
+job's `effort` in jobs.yaml) still wins over the session's.
 
 `created_by_actor_id` is an actor id for [`GET /api/actors`](#actors), not an
 account id. It is `null` for legacy rows and sessions caused by an unidentified
@@ -1167,8 +1184,11 @@ session's pending questions; the notification rows stay. A turn never creates
 a deleted session again: a run in it is refused.
 
 #### `PATCH /api/sessions/{id}`
-Update `title`, `starred`, `model`, `parent_session_id` or `codex_daybreak`.
-A `model` change recreates the session's runtime, which would end its live
+Update `title`, `starred`, `model`, `effort`, `parent_session_id` or
+`codex_daybreak`. `effort` takes a level, or `null` (or `""`) to go back to
+Default; an unknown level answers `400`. A `model` or `effort` change
+recreates the session's runtime on its next turn (the conversation resumes),
+which would end its live
 background agents: while any run it answers `409` with
 `{"detail": {"code": "live_background_agents", "message": "…", "live": 2}}`.
 A `title` sets the session's `title_source` to `manual`, so Nerve no longer
@@ -1837,7 +1857,32 @@ Response: {
 
 `source` is `workspace` for a skill in `workspace/skills/` and `platform` for a
 read-only skill in `skills/` in the config directory
-([platform skills](architecture.md#platform-skills)).
+([platform skills](architecture.md#platform-skills)). Another read-only source
+has its own name ([sources and ids](architecture.md#sources-and-ids)).
+
+A skill of the source `library`
+([skills from the MCP gateway](config.md#skills-from-the-mcp-gateway)) has
+three more fields, from the last good library document:
+
+```json
+{
+  "id": "@nerve/release-notes", "source": "library", "version": "2.1.0",
+  "installed_by": "required", "locked": true,
+  "managed_by": {"name": "Example Corp", "url": "https://console.example.com/tenants/6b0c1d2e-3f40-4a51-8b62-7c83d94ea5f1/library"}
+}
+```
+
+`installed_by` is `required` or `default`. `locked` is true for a `required`
+skill: `PATCH /api/skills/{id}/toggle` refuses it with HTTP 409. `managed_by`
+names the organization that manages the library and the page of its console
+(`null` when the document has none). Its `version` is the version of the
+document. `GET /api/skills/{id}` gives the same fields.
+
+A skill id in a path is bare (`code-review`) or qualified
+(`@acme/code-review`). The routes take an id with a `/`, as is or encoded
+(`/api/skills/%40acme%2Fcode-review`). A string that is not a skill id gets
+HTTP 400. `GET /api/skills/@<scope>/usage` gives the skill `@<scope>/usage`;
+the usage of that skill is at `/api/skills/@<scope>/usage/usage`.
 
 #### `GET /api/skills/{id}`
 Get full skill content, metadata (including `source`), references, and usage stats.
@@ -1851,6 +1896,9 @@ Response: { "id": "code-review", "name": "code-review", "created": true }
 ```
 
 When a platform skill has the id that the name gives, the request gets HTTP 403.
+When `workspace/skills/` already has a folder for the id, the request gets HTTP
+409 with `{"detail": "A skill with the id 'code-review' exists. Choose another name."}`,
+and the existing skill does not change.
 
 #### `PUT /api/skills/{id}`
 Update a skill's SKILL.md content (full raw file including frontmatter).
@@ -1864,11 +1912,13 @@ A platform skill gets HTTP 403 with
 `{"detail": "This skill is provided by the platform and cannot be changed here."}`.
 
 #### `DELETE /api/skills/{id}`
-Delete a skill (removes directory and DB record). A platform skill gets HTTP 403,
-as for `PUT`.
+Delete a skill (removes the directory, the index row, the on or off choice and
+the usage records). A platform skill gets HTTP 403, as for `PUT`.
 
 #### `PATCH /api/skills/{id}/toggle`
-Enable or disable a skill.
+Turn a skill on or off. The choice holds across a restart, a reload and a sync,
+also when the skill is missing for one scan
+([on and off](architecture.md#on-and-off)).
 
 ```json
 Request:  { "enabled": false }
@@ -1876,13 +1926,15 @@ Response: { "id": "code-review", "enabled": false }
 ```
 
 #### `GET /api/skills/{id}/usage?limit=50`
-Get usage history and aggregate stats for a skill.
+Get usage history and aggregate stats for a skill. Each row has `session_id`,
+`source`, `version`, `digest` and `action` (`get`, `create` or `update`). The
+stats count only `get` rows.
 
 #### `GET /api/skills/stats`
 Aggregate usage stats across all skills.
 
 #### `POST /api/skills/sync`
-Re-scan the `workspace/skills/` directory and the platform skills directory, and sync to DB. Discovers new skills, removes deleted ones, preserves enabled state.
+Re-scan the `workspace/skills/` directory and the platform skills directory, and sync to DB. Discovers new skills and removes the index rows of deleted ones. The on or off choice and the usage records of a removed skill stay, so they apply again when it comes back.
 
 ### MCP Servers
 
@@ -2123,6 +2175,65 @@ there was something. 400 `bad_widget_id`; 404 `session_not_found`,
 Response: { "deleted": true }
 Response: { "deleted": false }
 ```
+
+### Workspace Files
+
+Read-only browsing for the Files page. Paths are relative to the workspace root.
+Paths matched by `files.exclude` (see [config.md](config.md#files-page)), paths
+outside the workspace, and symlinks that lead to either get 404. There is no
+write route: saves go through `PUT /api/memory/file/{path}`.
+
+#### `GET /api/workspace/list?path=<dir>`
+One directory's visible children, directories first. `path` is empty for the root.
+
+```json
+Response: {
+  "path": "drafts",
+  "entries": [
+    { "name": "plan.md", "path": "drafts/plan.md", "type": "file", "size": 812,
+      "modified": "2026-11-10T01:00:00+00:00",
+      "read_only": true, "read_only_reason": "not_memory" }
+  ],
+  "total": 1,
+  "truncated": false
+}
+```
+
+`read_only_reason` is `not_memory` (only memory markdown is writable) or
+`lockdown` (a reviewed file on a locked instance), and `null` for a file that
+`PUT /api/memory/file` would save. Directories carry no write state. Past
+`files.max_entries`, `truncated` is true and `total` counts every entry.
+
+#### `GET /api/workspace/file?path=<file>`
+A file's text, as UTF-8. A binary or non-UTF-8 file comes back with
+`binary: true`, and a file over `files.max_file_bytes` with `too_large: true`.
+Either way `content` is empty.
+
+```json
+Response: { "path": "TOOLS.md", "name": "TOOLS.md", "size": 17325, "content": "...",
+            "binary": false, "too_large": false,
+            "read_only": false, "read_only_reason": null }
+```
+
+#### `GET /api/workspace/download?path=<file>`
+The file itself, as `application/octet-stream` with
+`Content-Disposition: attachment`, under the name the path asks for. The same
+404s as the read route apply, and `files.max_file_bytes` does not: this is how
+the Files page offers binary and oversized files. A link can't send a header,
+so the page passes the session token as `?token=`.
+
+With `?inline=1`, a raster image (by extension: `.png`, `.jpg`/`.jpeg`, `.gif`,
+`.webp`, `.avif`, `.bmp`) comes back under its own type with
+`Content-Disposition: inline`, `X-Content-Type-Options: nosniff` and
+`Content-Security-Policy: default-src 'none'; img-src 'self' data:; sandbox`, for
+the Files page preview. Any other file ignores the flag and stays an attachment.
+
+#### `GET /api/files/uploads/{id}`
+A file uploaded to a chat. A raster image (PNG, JPEG, GIF, WebP, AVIF, BMP, by
+its stored type) is sent inline with the headers above, so it opens in a tab
+instead of downloading. Any other type, SVG and HTML included, is an
+attachment, because opened as a page of the panel's origin a script in it could
+read the session token. `?download=1` makes an image an attachment too.
 
 ### Preview
 
@@ -2658,8 +2769,10 @@ those for another session. Events marked *global* go to every socket.
 { type: "user_message", session_id: "main", content: "Hello", blocks: null, actor_id: "…", client_msg_id: "4b6f…" | null }
 
 // Sent on every bind (connect and switch_session): running state, lifecycle
-// status, the agent snapshot, and the turn's buffered events when a turn runs
-{ type: "session_status", session_id: "abc123", is_running: true, status: "active", buffered_events?: [...], agents: AgentSnapshot }
+// status, the model that answers in place of the session's own (null while
+// its own does; the web UI names it in the chat header), the agent snapshot,
+// and the turn's buffered events when a turn runs
+{ type: "session_status", session_id: "abc123", is_running: true, status: "active", serving_model: null, buffered_events?: [...], agents: AgentSnapshot }
 { type: "session_switched", session_id: "abc123" }
 // The answer to a switch_session that names a session that does not exist: a
 // link that outlived its session, or a session deleted in another tab. The
@@ -2706,7 +2819,9 @@ those for another session. Events marked *global* go to every socket.
 // or $CLAUDE_CONFIG_DIR/plans/ — also by a sub-agent)
 { type: "plan_update", session_id: "main", content: "# Plan\n..." }
 
-// The serving model changed (a capacity fallback and back)
+// The serving model changed (a capacity fallback and back). downgrade: true
+// = another model answers in place of the session's own (to_model, what a
+// later session_status carries as serving_model), false = its own again
 { type: "model_changed", session_id: "main", from_model: "…", to_model: "…", downgrade: true }
 
 // Backend status (Codex rate limits, retryable errors)

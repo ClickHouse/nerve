@@ -491,6 +491,54 @@ class TestToolAnswer:
         assert upload["connection_id"] == CHAT_CONNECTION
         assert upload["operation"]["file_send"]["destination"] == {"conversation": {"id": "room-1"}}
 
+    async def test_an_explicit_attachment_keeps_the_turns_hosted_connection(self, two):
+        stream = await two.stream(advertise=False)
+        second_connection = str(uuid.uuid4())
+        await announce(stream, CHAT, CHAT_CONNECTION, answer="tool")
+        await announce(stream, CHAT, second_connection, answer="tool")
+        path = two.config.workspace / "image.png"
+        path.write_bytes(b"workspace attachment")
+        started = asyncio.Event()
+        release = asyncio.Event()
+        delivered = asyncio.get_running_loop().create_future()
+
+        async def run(*, session_id, user_message, channel, **kwargs):
+            if not user_message.endswith("First request"):
+                return ""
+            task = asyncio.current_task()
+            sessions = two.router.engine.sessions
+            sessions.set_turn_task(session_id, task)
+            started.set()
+            try:
+                await release.wait()
+                assert kwargs["generated_image_sender"] is None
+                delivered.set_result(await two.router.send_file(session_id, str(path), channel=channel))
+            finally:
+                sessions.clear_turn_task(session_id, task)
+            return ""
+
+        two.router.engine.run = run
+        first = two.gateway.store(chat_event(text="First request"))
+        await stream.nudge("invoke")
+        assert (await two.acknowledged(first))[first] == "accepted"
+        await asyncio.wait_for(started.wait(), timeout=EVENT_TIMEOUT)
+        try:
+            second = two.gateway.store(chat_event(
+                text="Second request", connection_id=second_connection, message_id="m-2",
+            ))
+            await stream.nudge("invoke")
+            assert (await two.acknowledged(second))[second] == "accepted"
+            assert two.runtime.channels[CHAT].connection_for("room-1") == uuid.UUID(second_connection)
+
+            release.set()
+            assert await asyncio.wait_for(delivered, timeout=EVENT_TIMEOUT)
+
+            [upload] = [record for record in two.gateway.operations if record["kind"] == "file_send"]
+            assert upload["connection_id"] == CHAT_CONNECTION
+            assert upload["operation"]["file_send"]["destination"] == {"conversation": {"id": "room-1"}}
+        finally:
+            release.set()
+
     async def test_a_connection_without_capabilities_posts_its_answer(self, two):
         stream = await two.stream(advertise=False)
 

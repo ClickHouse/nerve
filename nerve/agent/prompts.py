@@ -1281,15 +1281,11 @@ def build_system_prompt(
     if platform_notes:
         parts.append(platform_notes)
 
-    # Load MEMORY.md (truncated to first 300 lines for context window)
+    # MEMORY.md is loaded whole, like the other workspace files: a cut by
+    # line count keeps the rules at the end of the file out of every session.
     memory_content = _read_if_exists(workspace / "MEMORY.md")
     if memory_content:
-        lines = memory_content.split("\n")
-        if len(lines) > 300:
-            truncated = "\n".join(lines[:300])
-            parts.append(f"# MEMORY.md (first 300 lines)\n\n{truncated}\n\n... (truncated, {len(lines)} total lines)")
-        else:
-            parts.append(memory_content)
+        parts.append(memory_content)
 
     # Session context. Deliberately date-resolution only: a minute-level
     # timestamp here changes the system-prompt bytes on every client

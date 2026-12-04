@@ -9,11 +9,12 @@ import pytest
 from nerve.agent.backends.codex.backend import CodexClient
 from nerve.agent.backends.events import GeneratedImage, TextDelta
 from nerve.agent.engine import AgentEngine, _TurnState
+from nerve.config import FilesConfig
 
 
 def image_engine(tmp_path):
     engine = AgentEngine.__new__(AgentEngine)
-    engine.config = SimpleNamespace(workspace=tmp_path)
+    engine.config = SimpleNamespace(workspace=tmp_path, files=FilesConfig())
     engine.agents = SimpleNamespace(
         note_main_tool_use=AsyncMock(), ingest_sidechain=AsyncMock(),
         on_main_tool_result=AsyncMock(),
@@ -51,7 +52,7 @@ async def test_delivery_failure_keeps_live_file_card_and_turn(tmp_path, stream, 
     stream.broadcast_tool_result.assert_awaited_once()
     assert not st.ordered_blocks[0]["is_error"]
     assert st.ordered_blocks[0]["result"].startswith("File ready:")
-    assert "attachment delivery failed" in st.ordered_blocks[-1]["content"]
+    assert "attachment delivery was not confirmed" in st.ordered_blocks[-1]["content"]
     assert st.full_response_text == "The turn continues."
 
 
@@ -129,3 +130,30 @@ async def test_native_image_delivers_validated_bytes_once_and_persists_card(tmp_
     assert block["result"].startswith("Sent file:")
     assert not block["is_error"]
     assert encoded not in str(st.ordered_blocks)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("delivery", ["local", "sent", "failed"])
+async def test_excluded_generated_image_reports_no_download_without_blocking_attachment(
+    tmp_path, stream, delivery,
+):
+    encoded = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAAAAAA6fptVAAAACklEQVR4nGP4DwABAQEAsTj2FAAAAABJRU5ErkJggg=="
+    engine = image_engine(tmp_path)
+    engine.config.files = FilesConfig(exclude=["output/"])
+    sender = None if delivery == "local" else AsyncMock(return_value=delivery == "sent")
+    st = _TurnState(generated_image_sender=sender)
+
+    event = GeneratedImage("call-1", f"data:image/png;base64,{encoded}")
+    await engine._process_agent_event("s1", event, st)
+    await engine._settle_image_uploads("s1", st, finish=True)
+
+    saved, = (tmp_path / "output" / "generated-images").glob("*/*.png")
+    assert saved.read_bytes() == b64decode(encoded)
+    if sender is not None:
+        sender.assert_awaited_once_with(saved, b64decode(encoded))
+    stream.broadcast_tool_use.assert_not_awaited()
+    only_notice, = st.ordered_blocks
+    assert only_notice["type"] == "text"
+    assert "Web download is unavailable under the workspace file rules." in only_notice["content"]
+    assert "Open the web panel" not in only_notice["content"]
+    assert ("attachment delivery was not confirmed" in only_notice["content"]) == (delivery == "failed")

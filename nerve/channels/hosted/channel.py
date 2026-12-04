@@ -91,7 +91,7 @@ from nerve.channels.base import (
     BaseChannel,
     ChannelCapability,
     ChannelConstraints,
-    GeneratedImageSender,
+    FileSender,
     InboundMessage,
     ObservedMessage,
     OutboundMessage,
@@ -708,9 +708,7 @@ class HostedChannel(BaseChannel):
         except OperationFailed as error:
             logger.warning("Hosted %s reaction in %s failed: %s", self._provider, target, _why(error))
 
-    def bind_generated_image_sender(
-        self, message: InboundMessage, session_id: str,
-    ) -> GeneratedImageSender | None:
+    def bind_file_sender(self, message: InboundMessage, session_id: str) -> FileSender | None:
         """Capture both the conversation and the connection that delivered it."""
         connection = message.metadata.get("connection_id")
         if not isinstance(connection, str):
@@ -719,12 +717,7 @@ class HostedChannel(BaseChannel):
             connection_id = uuid.UUID(connection)
         except ValueError:
             return None
-        target = message.sender_id
-
-        async def send(path: Path, content: bytes) -> bool:
-            return await self._send_file(target, str(path), content=content, connection=connection_id)
-
-        return send
+        return functools.partial(self._send_file, message.sender_id, connection=connection_id)
 
     async def send_file(
         self, target: str, file_path: str, *, session_id: str | None = None,
@@ -742,7 +735,7 @@ class HostedChannel(BaseChannel):
 
     async def _send_file(
         self, target: str, file_path: str, *,
-        content: bytes | None, connection: uuid.UUID | None = None,
+        content: bytes | None = None, connection: uuid.UUID | None = None,
     ) -> bool:
         path = Path(file_path)
         conversation, thread = parse_target(target)

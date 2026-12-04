@@ -358,6 +358,9 @@ def _handler_channel(
     ch._extract_image = AsyncMock(return_value=None)
     ch._extract_sticker = AsyncMock(return_value=(None, None))
     ch._extract_document = AsyncMock(return_value=([], None))
+    ch._save_attachment = AsyncMock(return_value=None)
+    ch._describe_media = MagicMock(return_value="")
+    ch._transcribe = AsyncMock(return_value="")
     return ch
 
 
@@ -488,7 +491,7 @@ async def test_router_send_file_passes_the_session_to_the_channel(tmp_path):
     channel = MagicMock()
     channel.capabilities = {ChannelCapability.SEND_FILES}
     channel.send_file = AsyncMock(return_value=True)
-    router = ChannelRouter.__new__(ChannelRouter)
+    router = ChannelRouter(MagicMock())
     router._channels = {"telegram": channel}
     router._message_context = {
         "sess-f": {"channel_name": "telegram", "target": str(_CHAT)},

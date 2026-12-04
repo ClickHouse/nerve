@@ -38,6 +38,7 @@ from nerve.config import EXTERNAL_VERIFICATION_LOG, NerveConfig, get_config
 from nerve.db import Database, init_db, close_db
 from nerve.db.base import check_database_file
 from nerve.artifacts.publish import pin_publish_settings
+from nerve.channels.archives import MAX_TEXT_SIZE
 from nerve.gateway.actor_context import KeysUnavailable
 from nerve.gateway.auth import (
     ACTOR_CONTEXT_HEADER,
@@ -299,6 +300,16 @@ async def _agent_snapshot(session_id: str) -> dict:
     return empty_snapshot(session_id)
 
 
+def _serving_model(session_record: dict | None) -> str | None:
+    """The model that answers the session in place of its own (None while
+    its own does, and when the engine cannot answer)."""
+    serving = getattr(_engine, "serving_model", None)
+    if session_record is None or serving is None:
+        return None
+    value = serving(session_record)
+    return value if isinstance(value, str) else None
+
+
 async def _send_session_status(
     websocket: WebSocket,
     session_id: str,
@@ -314,13 +325,16 @@ async def _send_session_status(
     roster (``agents``, the session's ``AgentSnapshot``) even when no turn
     runs. When the session is running, the accumulated stream buffer is
     attached so the client can rebuild ``streamingBlocks``, panels, todos,
-    and interaction state without waiting for new events.
+    and interaction state without waiting for new events. ``serving_model``
+    is the model that answers in place of the session's own: a client that
+    was not bound when it changed has missed the ``model_changed`` event.
     """
     status_msg: dict = {
         "type": "session_status",
         "session_id": session_id,
         "is_running": is_running,
         "status": session_record.get("status") if session_record else "unknown",
+        "serving_model": _serving_model(session_record),
     }
     if is_running:
         status_msg["buffered_events"] = broadcaster.get_buffer(session_id)
@@ -1253,6 +1267,20 @@ def create_app() -> FastAPI:
     async def _platform_skill_handler(request, exc: PlatformSkillError):  # noqa: ANN001
         return JSONResponse(status_code=403, content={"detail": str(exc)})
 
+    # A required skill stays on: the organization that provides it decides.
+    from nerve.skills.manager import RequiredSkillError
+
+    @app.exception_handler(RequiredSkillError)
+    async def _required_skill_handler(request, exc: RequiredSkillError):  # noqa: ANN001
+        return JSONResponse(status_code=409, content={"detail": str(exc)})
+
+    # A create never replaces a skill: the id's folder already exists.
+    from nerve.skills.manager import SkillExistsError
+
+    @app.exception_handler(SkillExistsError)
+    async def _skill_exists_handler(request, exc: SkillExistsError):  # noqa: ANN001
+        return JSONResponse(status_code=409, content={"detail": str(exc)})
+
     # Setup field errors render as ``{"detail", "field"}`` so the wizard can
     # attach the message to the input it is about.
     from nerve.gateway.routes.setup import install_handlers as _install_setup_handlers
@@ -1912,10 +1940,35 @@ pre{padding:.75rem 1rem;overflow:auto}p{margin:.75rem 0}
 """
 
 
+def _uploaded_text(path: Path, filename: str, budget: int) -> str | None:
+    """The text that an uploaded file adds to the message.
+
+    Returns ``None`` when the file has more than *budget* bytes. The read
+    stops one byte past *budget*, so a large file is not read. A file that
+    is not UTF-8 gives one line with its size and its path.
+    """
+    with path.open("rb") as fh:
+        data = fh.read(budget + 1)
+    if len(data) > budget:
+        return None
+    try:
+        return data.decode("utf-8")
+    except UnicodeDecodeError:
+        return (
+            f"[Binary file: {filename}, {len(data)} bytes. "
+            f"The file is at {path.resolve()}.]"
+        )
+
+
 async def _load_uploaded_files(
     db: Database, file_ids: list[str],
 ) -> tuple[list[dict], list[dict]]:
     """Load uploaded files from DB/disk into the engine image format.
+
+    The text of the files goes into the message while all file text of the
+    message stays within ``MAX_TEXT_SIZE`` bytes. For a file that does not
+    fit, the message gets its size and its path on disk, so that the agent
+    can read the file with its tools.
 
     Returns:
         (images, image_refs) where images is the list for engine.run(images=...)
@@ -1926,6 +1979,7 @@ async def _load_uploaded_files(
     records = await db.get_uploaded_files_by_ids(file_ids)
     images: list[dict] = []
     image_refs: list[dict] = []
+    text_budget = MAX_TEXT_SIZE
 
     for rec in records:
         disk_path = Path(rec["disk_path"])
@@ -1933,14 +1987,14 @@ async def _load_uploaded_files(
             logger.warning("Uploaded file not found on disk: %s", disk_path)
             continue
 
-        # Multi-MB reads + base64 of uploads are blocking — off the loop.
-        data = await asyncio.to_thread(disk_path.read_bytes)
         file_type = rec["file_type"]
         media_type = rec["media_type"]
         file_id = rec["id"]
         filename = rec["filename"]
 
         if file_type in ("image", "pdf"):
+            # Multi-MB reads and base64 of uploads block: run them off the loop.
+            data = await asyncio.to_thread(disk_path.read_bytes)
             b64 = await asyncio.to_thread(
                 lambda d=data: base64.b64encode(d).decode("utf-8"),
             )
@@ -1957,10 +2011,19 @@ async def _load_uploaded_files(
             })
         else:
             # Text file — will be appended to user message by the engine
-            try:
-                text_content = data.decode("utf-8")
-            except UnicodeDecodeError:
-                text_content = f"[Binary file: {filename}, {len(data)} bytes]"
+            text_content = await asyncio.to_thread(
+                _uploaded_text, disk_path, filename, text_budget,
+            )
+            if text_content is None:
+                size = (await asyncio.to_thread(disk_path.stat)).st_size
+                text_content = (
+                    f"[Not in the message: the file has {size} bytes, and one "
+                    f"message carries at most {MAX_TEXT_SIZE // 1024} KB of "
+                    f"file text. The file is at {disk_path.resolve()}. Read "
+                    "the parts that you need from there.]"
+                )
+            else:
+                text_budget = max(0, text_budget - len(text_content.encode("utf-8")))
             images.append({
                 "type": "text_file",
                 "filename": filename,

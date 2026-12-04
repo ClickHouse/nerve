@@ -216,6 +216,9 @@ def build_ctx_resolver(engine: "AgentEngine", resolver: SatelliteSessionResolver
             xmemory_bridge=engine._xmemory_bridge,
             config=engine.config,
             skill_manager=engine._skill_manager,
+            # The session's read-only skills, when this process built the
+            # session's prompt (a backend-managed agent). Else live.
+            skill_set=engine.session_skill_set(session_id),
             engine=engine,
             notification_service=engine.notification_service,
             runtime_metadata=runtime_metadata,
