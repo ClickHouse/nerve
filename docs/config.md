@@ -1479,7 +1479,8 @@ telegram:
 The topic is let go of on the events in `close_on`: the session is archived
 (by hand, in a cascade, or by the cleanup after
 `sessions.archive_after_days`), deleted, or, for a cron run's own session
-(`cron:<job>:<run>`), its run ended and no background work is left. The topic
+(`cron:<job>:<run>`), its run ended and no background work is left (its
+last turn can be one that showed nothing). The topic
 gets a last note, is unbound, and is closed in a forum. In a private chat
 Telegram cannot close a topic: `unbind` leaves it with the note, and `delete`
 deletes it with its messages. Topics opened by hand are not touched.
@@ -1672,7 +1673,8 @@ What the agent gets:
 
 Messages of one chat reach the agent in the order they were sent: a text
 sent right after a voice message waits until the voice message is
-transcribed.
+transcribed. Where topics are sessions of their own, each topic keeps its
+own order, so a voice message in one topic does not hold up the others.
 - Transcription off, the model not ready, or a failure: the file alone. A
   transcript is kept beside the saved file (`<file>.transcript.json`), so a
   later reply to the same voice message does not run the model again;

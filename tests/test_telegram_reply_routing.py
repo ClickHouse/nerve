@@ -18,7 +18,7 @@ import pytest
 
 from nerve.agent.engine import NotAcceptingTurnsError
 from nerve.channels.base import OutboundMessage
-from nerve.channels.telegram import REPLY_UNRESOLVED_MSG, TelegramChannel
+from nerve.channels.telegram import REPLY_UNRESOLVED_MSG, TelegramChannel, format_target
 from nerve.config import NerveConfig
 from nerve.db import Database
 from nerve.db.reply_routes import REPLY_ROUTE_RETENTION_DAYS
@@ -525,6 +525,35 @@ async def test_handler_answers_a_pending_question_by_reply(db, routing_enabled):
     )
     update.message.reply_text.assert_awaited_once_with(
         "Answer recorded for: Deploy to staging?",
+    )
+    ch.router.handle_message.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_a_reply_in_a_sink_topic_answers_its_question_with_topics_off(db):
+    # The card went into a topic of the notifications group and was recorded
+    # under that topic. With topics-as-sessions off, the reply still has to
+    # find it there, as a button tap on the card does.
+    ch = _handler_channel(db, {})
+    ch.config.telegram.topics.enabled = False
+    ch.config.notifications.delivery_only_sink = True
+    ch.config.notifications.telegram_chat_id = _CHAT
+    await db.create_notification("n-1", "sess-q", "question", "Deploy to staging?", options=["yes", "no"])
+    await db.record_notification_delivery(
+        "n-1", "telegram", target=format_target(_CHAT, 77), message_id="500",
+    )
+    ch._notification_service = _question_service(
+        return_value={"id": "n-1", "title": "Deploy to staging?", "status": "answered"},
+    )
+
+    update = _reply_update(500)
+    update.effective_chat.type = "supergroup"
+    update.message.is_topic_message = True
+    update.message.message_thread_id = 77
+    await ch._handle_message(update, None)
+
+    ch._notification_service.answer_delivered_notification.assert_awaited_once_with(
+        "n-1", "yes, go ahead", channel="telegram", target=format_target(_CHAT, 77), actor=str(_USER),
     )
     ch.router.handle_message.assert_not_awaited()
 

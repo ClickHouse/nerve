@@ -5289,11 +5289,13 @@ class AgentEngine:
                         persist_message=visible,
                     )
                     turns += 1
-                    if visible:
-                        self._emit_turn_finished(
-                            session_id, source, channel,
-                            user_message=None, st=st, autonomous=True,
-                        )
+                    # A silent turn too (its text is ""): it can be the last
+                    # of a run, and channels act on that (a one-run cron's
+                    # topic closes when no work is left).
+                    self._emit_turn_finished(
+                        session_id, source, channel,
+                        user_message=None, st=st, autonomous=True,
+                    )
                 # Nothing at all — dropped; the finally backstop ships a
                 # synthetic done if framing opened.
             st, framed = None, False

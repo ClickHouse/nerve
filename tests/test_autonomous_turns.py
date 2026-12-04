@@ -17,7 +17,7 @@ import contextlib
 import logging
 import time
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import anyio
 import pytest
@@ -1444,6 +1444,30 @@ async def test_usage_only_autonomous_turn_not_persisted():
     assert st.last_usage == {"input_tokens": 5, "output_tokens": 7}
     assert st.recorded_persist_message is False
     assert st.recorded_bump_updated_at is False
+
+
+@pytest.mark.asyncio
+async def test_a_silent_autonomous_turn_still_tells_the_channels_it_finished():
+    """Channels hear of a usage-only turn as well, with no text: it can be the
+    last turn of a run (a one-run cron's topic closes on it)."""
+    engine = _make_engine()
+    engine._router = MagicMock()
+    engine._has_live_background_tasks = lambda sid: False
+    stream = _FakeStream([_sys_msg("init", cwd="/tmp"), _result_msg()])
+    client = _fake_client(stream)
+    _patch_finalize(engine)
+    engine.sessions = _RecordingSessions()
+
+    with patch("nerve.agent.engine.broadcaster") as bc:
+        _recording_broadcaster(bc, [])
+        await engine._drain_pending_messages(
+            "s1", client, "web", None, manage_framing=True,
+            first_content_timeout=5.0,
+        )
+
+    (event,) = [c.args[0] for c in engine._router.turn_finished.call_args_list]
+    assert event.session_id == "s1" and event.autonomous is True
+    assert event.text == "" and event.work_pending is False
 
 
 @pytest.mark.asyncio

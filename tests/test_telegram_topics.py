@@ -1143,6 +1143,27 @@ async def test_open_replaces_a_topic_that_was_deleted():
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("error", [
+    RuntimeError("Timed out"),
+    RuntimeError("Bad Request: can't parse entities: unsupported start tag"),
+])
+async def test_open_keeps_a_topic_it_could_not_post_into(error):
+    # Only Telegram saying the topic is gone lets go of it: after a timeout
+    # or a refused card the topic is most likely still there.
+    router = _Router()
+    sid = _web_session(router)
+    router.bound[f"telegram:{OWNER}:77"] = sid
+    ch = _channel(router)
+    ch._app.bot.fail_next = [error]
+
+    result = await ch.open_session_topic(sid)
+
+    assert result.channel_key is None and "Couldn't post into its topic" in result.error
+    assert router.bound == {f"telegram:{OWNER}:77": sid}
+    assert ch._app.bot.named("create_forum_topic") == []
+
+
+@pytest.mark.asyncio
 async def test_open_opens_another_topic_for_a_session_with_one_in_another_chat():
     router = _Router()
     sid = _web_session(router)

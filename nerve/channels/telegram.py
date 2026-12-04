@@ -98,6 +98,8 @@ _TOPIC_NAME_MAX = 128
 # about closing a topic that is closed already
 _TOPIC_GONE_ERRORS = ("thread not found", "topic_id_invalid", "topic_deleted")
 _TOPIC_UNCHANGED_ERRORS = ("topic_not_modified",)
+# What _post_session_card returns when Telegram says the topic is gone
+_CARD_TOPIC_GONE = "gone"
 # Messages in a "Send transcript" document, newest kept when a session has more
 _TRANSCRIPT_MAX_MESSAGES = 10_000
 # Watchdog: check every 30s, log heartbeat every ~5 min
@@ -905,6 +907,9 @@ def _write_saved_file(path: Path, data: bytes) -> None:
 class _ChatOrder:
     """Hands each chat's messages to the router in the order they arrived.
 
+    A topic that is a session of its own keeps its own order: a voice
+    message in one topic does not hold up the chat's other topics.
+
     Updates are handled concurrently, and a voice message waits for its
     transcription (seconds, on a CPU), so a text sent right after it would
     otherwise reach the agent first. Each message takes a turn as it
@@ -919,19 +924,20 @@ class _ChatOrder:
     WAIT = 30 * 60
 
     def __init__(self) -> None:
-        self._last: dict[int, asyncio.Future] = {}
+        self._last: dict[tuple[int, int | None], asyncio.Future] = {}
 
-    def take(self, chat_id: int) -> _Turn:
-        previous = self._last.get(chat_id)
+    def take(self, chat_id: int, thread_id: int | None = None) -> _Turn:
+        key = (chat_id, thread_id)
+        previous = self._last.get(key)
         mine = asyncio.get_running_loop().create_future()
-        self._last[chat_id] = mine
-        return _Turn(self, chat_id, previous, mine)
+        self._last[key] = mine
+        return _Turn(self, key, previous, mine)
 
 
 class _Turn:
-    def __init__(self, order: _ChatOrder, chat_id: int, previous: asyncio.Future | None,
-                 mine: asyncio.Future) -> None:
-        self._order, self._chat_id = order, chat_id
+    def __init__(self, order: _ChatOrder, key: tuple[int, int | None],
+                 previous: asyncio.Future | None, mine: asyncio.Future) -> None:
+        self._order, self._key = order, key
         self._previous, self._mine = previous, mine
         self._waited = False
         self._held = False
@@ -943,7 +949,7 @@ class _Turn:
             if self._previous is not None and not self._previous.done():
                 await asyncio.wait_for(asyncio.shield(self._previous), timeout=_ChatOrder.WAIT)
         except (TimeoutError, asyncio.TimeoutError):
-            logger.warning("Chat %s: the message before waited too long; going on", self._chat_id)
+            logger.warning("Chat %s: the message before waited too long; going on", self._key)
         self._waited = True
 
     def hold(self) -> None:
@@ -974,8 +980,8 @@ class _Turn:
             self._deadline = None
         if not self._mine.done():
             self._mine.set_result(None)
-        if self._order._last.get(self._chat_id) is self._mine:
-            del self._order._last[self._chat_id]
+        if self._order._last.get(self._key) is self._mine:
+            del self._order._last[self._key]
 
 
 # Inline-keyboard /sessions rendering ------------------------------------- #
@@ -2602,12 +2608,16 @@ class TelegramChannel(BaseChannel):
             logger.info("Could not greet %s: %s", topic.channel_key, exc)
         return topic, session_id, ""
 
-    async def _post_session_card(self, topic: _Address, session: dict) -> bool:
-        """Post the session's catch-up card into *topic*; False if Telegram refuses.
+    async def _post_session_card(self, topic: _Address, session: dict) -> str:
+        """Post the session's catch-up card into *topic*: ``""`` when it is posted,
+        :data:`_CARD_TOPIC_GONE` when Telegram says the topic is gone, else
+        why it was not posted.
 
         Telegram cannot move history into a topic, so the card shows the last
         messages and offers the whole conversation as a document. A rate
         limit is raised, since it says nothing about whether the topic exists.
+        Any other failure (a timeout, a card Telegram refused) is not taken
+        for a deleted topic either.
         """
         sid = session["id"]
         messages = await self.router.get_session_messages(sid, limit=_TAIL_WINDOW)
@@ -2632,8 +2642,10 @@ class TelegramChannel(BaseChannel):
             raise
         except Exception as exc:
             logger.info("Could not post into %s: %s", topic.channel_key, exc)
-            return False
-        return True
+            if _error_says(exc, _TOPIC_GONE_ERRORS):
+                return _CARD_TOPIC_GONE
+            return str(exc) or type(exc).__name__
+        return ""
 
     def _home_chat(self) -> int | None:
         """The chat a session gets its topic in when no chat is named.
@@ -2702,8 +2714,13 @@ class TelegramChannel(BaseChannel):
             topic = _address_of_key(key)
             if topic is None or topic.chat_id != chat_id or topic.thread_id is None:
                 continue
-            if await self._post_session_card(topic, session):
+            failed = await self._post_session_card(topic, session)
+            if not failed:
                 return SessionTopic(key)
+            if failed != _CARD_TOPIC_GONE:
+                # The topic may well be there (a timeout, a card Telegram
+                # refused): keep it. Another topic would split the session.
+                return SessionTopic(None, error=f"Couldn't post into its topic: {failed}")
             await self.router.forget_channel(key)  # the topic is gone
         thread_id, error = await self._open_topic(
             chat_id, title or session.get("title") or f"Session {session_id}",
@@ -4253,12 +4270,15 @@ class TelegramChannel(BaseChannel):
     async def _handle_message(self, update: Update, context: Any) -> None:
         """Handle an incoming message — text, a photo, a file or other media — via the router.
 
-        Takes the message's turn in its chat as it arrives (see _ChatOrder),
-        before anything is awaited, and gives it up however handling ends.
+        Takes the message's turn in its chat, or in its topic where a topic is
+        a session of its own, as it arrives (see _ChatOrder), before anything
+        is awaited, and gives it up however handling ends.
         """
         chat = getattr(update, "effective_chat", None)
         order: _ChatOrder | None = getattr(self, "_order", None)
-        turn = order.take(chat.id) if order is not None and chat is not None else None
+        turn = None
+        if order is not None and chat is not None:
+            turn = order.take(chat.id, self._topic_of(getattr(update, "message", None)))
         try:
             await self._handle_message_in_turn(update, turn)
         finally:
@@ -5070,8 +5090,9 @@ class TelegramChannel(BaseChannel):
         reply_to = getattr(message, "reply_to_message", None)
         if reply_to is None or not text or self._notification_service is None:
             return False
-        # A card in a topic is recorded under the topic's target.
-        target = self._address(update).target
+        # A card is recorded under the target it was delivered to, the topic
+        # included, whether or not topics are sessions (as for its buttons).
+        target = self._answer_target(update.effective_chat.id, message)
         notif = await self.router.engine.db.find_notification_for_delivery(
             "telegram", target, str(reply_to.message_id),
         )
