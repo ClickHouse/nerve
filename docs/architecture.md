@@ -292,7 +292,8 @@ In external mode with `mcp_gateway_url` set, the `library` source
 (`nerve/skills/library.py`) gives the skills of the organization's library.
 `GatewayLibrary` reads `GET <mcp_gateway_url>/library` at startup, before each
 client build, and in the 30-second loop of the MCP
-catalog. It keeps the last good document in `<NERVE_HOME>/library/catalog.json`,
+catalog. It keeps the last good document in `<NERVE_HOME>/library/catalog.json`
+(a process does not replace it with a document of a lower generation),
 and the content of each version, checked against its SHA-256, in a read-only
 folder `<NERVE_HOME>/library/cache/<digest>/`.
 
@@ -301,8 +302,47 @@ folder `<NERVE_HOME>/library/cache/<digest>/`.
   source does not read frontmatter (`SkillSource.reads_frontmatter`): Nerve
   does not parse the frontmatter of a library `SKILL.md`, uses none of its
   keys, and takes the text after the frontmatter block as the content.
+- The control plane keeps the installs and the pins of the agent, and the
+  MCP gateway gives its document. Nerve stores no library state except the
+  on or off choice of each skill (`skill_preferences`). Each document has a
+  `generation` that only goes up: Nerve sends the generation that it holds
+  in `min`, and keeps the document that it holds when a read or a write
+  answer gives a lower generation (another replica of the gateway can hold
+  an older document).
+- An add or a remove on the Skills page (`nerve/gateway/routes/skills_library.py`)
+  calls `AgentEngine.install_library_item` or `remove_library_item`, which
+  send `PUT` or `DELETE <mcp_gateway_url>/library/installs/<id>` through
+  `GatewayLibrary.install` or `remove`, in the name of the person of the
+  request (`X-Nerve-Library-Principal`, the actor ID). The answer is the new
+  document. `GatewayLibrary` takes it under the lock of its reads, with the
+  steps of a read: the checks, the generation rule, the archives, the scan
+  and `catalog.json`. An add then turns the skill on (`SkillManager.turn_on`);
+  a remove keeps the choice. A refusal of the gateway is a
+  `LibraryWriteError` with a bounded reason, which the route maps to an
+  error of Nerve. A locked instance refuses both routes; the installs of the
+  control plane apply while it is locked.
 - A change of the items or newly available files runs `discover()`. The
-  next safe turn uses the applied release, even when it reuses the same files.
+  engine builds live clients again (at the next safe turn) only when the
+  library skills of the scan changed: an item that comes or goes, a new id,
+  version, digest, name or description, or a change of whether the skill is
+  on, which decides whether the prompt lists it. One method
+  (`AgentEngine._library_prompt_check`) compares and stores it. It runs at
+  the end of every skill scan, whoever starts it (`SkillManager(on_scan=...)`:
+  a read, a write, Skills Sync, a configuration reload), and after
+  a person's on or off choice of a library skill. A change of tags, of
+  `installedBy`, of the generation or of the revision alone builds nothing
+  again. The next
+  safe turn uses the applied release, even when it reuses the same files.
+- `LibraryBrowser` (`nerve/skills/library_browse.py`) sends the search of the
+  **Browse library** page to `GET <mcp_gateway_url>/library/browse`, checks
+  the answer, and maps each failure to an error of Nerve: no body of the
+  gateway reaches the browser. It keeps no item between requests: the
+  detail of an item that is not in the set asks `browse?id=` each time, so
+  an item shows only while the organization offers it. Its files come from
+  its archive, fetched by digest with the checks of an item of the document
+  (`GatewayLibrary.fetch_content`), into the same cache, which holds bytes
+  and no offer. Without a current or last good document the library routes
+  answer `no_library` and change nothing.
 - Each read marks (sets the modification time of) the cache folders that the
   document, the session skill sets and the last scan of its process name,
   and removes each cache entry that no process marked for 24 hours. Thus a

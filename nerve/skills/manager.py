@@ -302,11 +302,13 @@ class SkillManager:
         *,
         sources: Sequence[SkillSource] = (),
         on_toggle: Callable[[str], None] | None = None,
+        on_scan: Callable[[], None] | None = None,
     ):
         """``sources`` are more read-only sources, after the platform's.
         Each must refuse bare ids that the platform or the workspace can
         hold, or come after them in precedence. ``on_toggle`` gets the id of
-        each skill that a person turned on or off."""
+        each skill that a person turned on or off. ``on_scan`` runs at the
+        end of each scan (:meth:`discover`), whoever runs it."""
         self.skills_dir = workspace / "skills"
         self.workspace_source = WorkspaceSource(self.skills_dir)
         # Platform skills: ``<config_dir>/skills``, next to ``platform.md``.
@@ -326,10 +328,15 @@ class SkillManager:
             read_only.append(source)
         self._read_only_sources = read_only
         self._on_toggle = on_toggle
+        self._on_scan = on_scan
         self.db = db
         self._cache: dict[str, SkillMeta] = {}
         # The entry of each skill of the last scan: its source and folder.
         self._entries: dict[str, SkillEntry] = {}
+        # False when the last scan could not write the index row of a
+        # skill of a read-only source other than the platform (a library
+        # item): the caller scans again.
+        self.read_only_index_complete = True
 
     @property
     def sources(self) -> list[SkillSource]:
@@ -442,6 +449,7 @@ class SkillManager:
         await asyncio.to_thread(self.skills_dir.mkdir, parents=True, exist_ok=True)
         discovered: list[SkillMeta] = []
         found_ids: set[str] = set()
+        index_complete = True
         preferences = await self.db.get_skill_preferences()
         if (
             self.platform_dir is not None
@@ -570,6 +578,8 @@ class SkillManager:
 
             except Exception as e:
                 logger.error("Failed to load skill %s: %s", skill_id, e)
+                if entry.source not in (SOURCE_WORKSPACE, SOURCE_PLATFORM):
+                    index_complete = False
 
         # Remove the index rows of skills that no longer exist on the
         # filesystem. The preference and the usage records stay.
@@ -582,6 +592,9 @@ class SkillManager:
         for skill_id in set(self._cache) - found_ids:
             del self._cache[skill_id]
         self._entries = entries
+        self.read_only_index_complete = index_complete
+        if self._on_scan is not None:
+            self._on_scan()
 
         logger.info("Discovered %d skills", len(discovered))
         return discovered
@@ -813,12 +826,21 @@ class SkillManager:
         existing = await self.db.get_skill_row(skill_id)
         if not existing:
             return False
+        await self._set_enabled(skill_id, enabled)
+        return True
+
+    async def turn_on(self, skill_id: str) -> None:
+        """Turn a skill on for a person's add of a library item, also when
+        the scan did not index it (its archive did not arrive). The caller
+        checks the lock."""
+        await self._set_enabled(validate_skill_id(skill_id), True)
+
+    async def _set_enabled(self, skill_id: str, enabled: bool) -> None:
         await self.db.update_skill_enabled(skill_id, enabled)
         if skill_id in self._cache:
             self._cache[skill_id].enabled = enabled
         if self._on_toggle is not None:
             self._on_toggle(skill_id)
-        return True
 
     async def is_enabled(self, skill_id: str) -> bool:
         """Whether the skill is on now: required by its source, or on in the

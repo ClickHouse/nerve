@@ -7,9 +7,17 @@ session, and at the interval of the MCP catalog. The gateway identifies the
 agent from the connection, so the request carries no credential. A self-hosted
 instance does not read the library.
 
-- The document lists the agent's items, sorted by id. Nerve refuses a whole
-  document that is not valid and keeps the last good one. It ignores unknown
-  members. HTTP 404 means that the gateway offers no library: no items.
+- The document lists the agent's items, sorted by id. The control plane keeps
+  the installs and the pins of the agent and computes the document; Nerve
+  stores no library state of its own. Nerve refuses a whole document that is
+  not valid and keeps the last good one. It ignores unknown members. HTTP 404
+  means that the gateway offers no library: no items.
+- Each document has a ``generation`` that only goes up. Nerve keeps the
+  document that it holds when a read or a write answer gives a lower
+  generation, and sends the generation that it holds in ``min``.
+- A person installs or removes an item through the write routes of the
+  gateway (:meth:`GatewayLibrary.install`, :meth:`GatewayLibrary.remove`).
+  The answer is the new document, which Nerve takes as the answer of a read.
 - Nerve keeps the last good document in ``<NERVE_HOME>/library/catalog.json``
   and reads it at start, so a restart while the gateway does not answer keeps
   the skills.
@@ -42,11 +50,12 @@ import shutil
 import tarfile
 import tempfile
 import time
-from collections.abc import Awaitable, Callable, Iterable
+from collections.abc import Awaitable, Callable, Iterable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
+from uuid import UUID
 
 import httpx
 
@@ -66,11 +75,102 @@ UNPACK_PREFIX = ".unpack-"
 
 SCHEMA_VERSION = 1
 KIND_SKILL = "skill"
+AVAILABILITY_REQUIRED = "required"
+AVAILABILITY_DEFAULT = "default"
+AVAILABILITY_AVAILABLE = "available"
+# A level that the contract never puts in a document.
+AVAILABILITY_NOT_AVAILABLE = "not_available"
 INSTALLED_BY_REQUIRED = "required"
 INSTALLED_BY_DEFAULT = "default"
-INSTALLED_BY_VALUES = frozenset({INSTALLED_BY_REQUIRED, INSTALLED_BY_DEFAULT})
+# A member of the organization installed the item on this agent in the console.
+INSTALLED_BY_CONSOLE = "console"
+# A person installed the item on this agent from Nerve.
+INSTALLED_BY_AGENT = "agent"
+# The availability that each installedBy value goes with.
+INSTALLED_BY_AVAILABILITY = {
+    INSTALLED_BY_REQUIRED: AVAILABILITY_REQUIRED,
+    INSTALLED_BY_DEFAULT: AVAILABILITY_DEFAULT,
+    INSTALLED_BY_CONSOLE: AVAILABILITY_AVAILABLE,
+    INSTALLED_BY_AGENT: AVAILABILITY_AVAILABLE,
+}
+INSTALLED_BY_VALUES = frozenset(INSTALLED_BY_AVAILABILITY)
 # The availability values of an item that the agent gets.
-DELIVERED_AVAILABILITY = frozenset({"default", "required"})
+DELIVERED_AVAILABILITY = frozenset(INSTALLED_BY_AVAILABILITY.values())
+
+# The query parameter of the document request: the generation that Nerve
+# holds.
+GENERATION_PARAM = "min"
+# The largest generation: the largest signed 64-bit value.
+MAX_GENERATION = 2**63 - 1
+# The scope of the items of the library.
+LIBRARY_SCOPE = "nerve"
+
+# The reason of a pin that is not in effect, or "" for a pin in effect.
+PIN_REASON_NONE = ""
+# The pinned release is withdrawn.
+PIN_REASON_WITHDRAWN = "withdrawn"
+# The organization made the item Required.
+PIN_REASON_REQUIRED = "required"
+PIN_REASONS = frozenset({PIN_REASON_NONE, PIN_REASON_WITHDRAWN, PIN_REASON_REQUIRED})
+
+# The write routes of the gateway: the item id is the rest of the path.
+INSTALLS_PATH = "/library/installs/"
+# The person who makes a write: one canonical lower-case UUID, as for the
+# inference principal header.
+PRINCIPAL_HEADER = "X-Nerve-Library-Principal"
+# A write has this media type and no body. A web page in the VM cannot send
+# such a request without a CORS preflight, which the gateway does not answer.
+WRITE_MEDIA_TYPE = "application/json"
+# The most bytes of an error body of the gateway that Nerve reads.
+MAX_ERROR_BYTES = 4096
+
+# The reasons of an error answer of a write route (``{"reason": ...}``).
+REASON_INVALID_REQUEST = "invalid_request"
+REASON_PRINCIPAL_REFUSED = "principal_refused"
+REASON_ITEM_NOT_AVAILABLE = "item_not_available"
+REASON_ITEM_REQUIRED = "item_required"
+REASON_RELEASE_CHANGED = "release_changed"
+REASON_NOT_INSTALLED = "not_installed"
+REASON_NOT_PINNED = "not_pinned"
+REASON_LIMIT_EXCEEDED = "library_limit_exceeded"
+REASON_WRITE_RATE_LIMITED = "write_rate_limited"
+REASON_UNAVAILABLE = "library_unavailable"
+# The per-agent limit of requests in progress of the gateway.
+REASON_AGENT_REQUEST_LIMIT = "agent_request_limit"
+# The gateway offers no library (HTTP 404). Nerve's own reason: a 404 of
+# the gateway has no reason of the write table.
+REASON_NO_LIBRARY = "no_library"
+# Nerve's own reason: the install is done, and Nerve could not turn the
+# skill on.
+REASON_NOT_TURNED_ON = "not_turned_on"
+GATEWAY_BAD_REQUEST = 400
+GATEWAY_REFUSED = 403
+GATEWAY_NOT_FOUND = 404
+GATEWAY_CONFLICT = 409
+GATEWAY_RATE_LIMITED = 429
+GATEWAY_UNAVAILABLE = 503
+# Each reason of a write route, with the only status that it goes with.
+WRITE_REASON_STATUS = {
+    REASON_INVALID_REQUEST: GATEWAY_BAD_REQUEST,
+    REASON_PRINCIPAL_REFUSED: GATEWAY_REFUSED,
+    REASON_ITEM_NOT_AVAILABLE: GATEWAY_CONFLICT,
+    REASON_ITEM_REQUIRED: GATEWAY_CONFLICT,
+    REASON_RELEASE_CHANGED: GATEWAY_CONFLICT,
+    REASON_NOT_INSTALLED: GATEWAY_CONFLICT,
+    REASON_NOT_PINNED: GATEWAY_CONFLICT,
+    REASON_LIMIT_EXCEEDED: GATEWAY_CONFLICT,
+    REASON_WRITE_RATE_LIMITED: GATEWAY_RATE_LIMITED,
+    REASON_AGENT_REQUEST_LIMIT: GATEWAY_RATE_LIMITED,
+    REASON_UNAVAILABLE: GATEWAY_UNAVAILABLE,
+}
+WRITE_REASONS = frozenset(WRITE_REASON_STATUS)
+# The wait after a write that the gateway limited, in seconds: its
+# Retry-After within these bounds, else the default.
+DEFAULT_RETRY_AFTER_SECONDS = 1
+MAX_RETRY_AFTER_SECONDS = 60
+RETRY_AFTER_RE = re.compile(r"[0-9]{1,3}")
+# The most objects and lists inside each other in a message of the gateway.
+MAX_JSON_DEPTH = 4
 
 # A cache entry that no process of the instance marked for this time is
 # removed. Each read of a process marks the folders that it names.
@@ -107,7 +207,7 @@ DIGEST_RE = re.compile(r"sha256:[0-9a-f]{64}")
 HEX_RE = re.compile(r"[0-9a-f]{64}")
 SLUG_RE = re.compile(r"[a-z0-9]+(-[a-z0-9]+)*")
 # ``@<scope>/<slug>``: the scope of a qualified skill id and a library slug.
-ITEM_ID_RE = re.compile(r"@[a-z0-9][a-z0-9-]{0,62}/(?P<slug>[a-z0-9]+(-[a-z0-9]+)*)")
+ITEM_ID_RE = re.compile(r"@(?P<scope>[a-z0-9][a-z0-9-]{0,62})/(?P<slug>[a-z0-9]+(-[a-z0-9]+)*)")
 # MAJOR.MINOR.PATCH: digits, no leading zero except "0", at most 9 digits each.
 VERSION_RE = re.compile(r"(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})")
 # One segment of an archive path: no leading dot, so never "." or "..".
@@ -116,12 +216,53 @@ SEGMENT_RE = re.compile(r"[A-Za-z0-9_][A-Za-z0-9._-]*")
 LOOPBACK_NAME = "localhost"
 
 
+def is_library_item_id(value: object) -> bool:
+    """Whether ``value`` is the id of a library item: ``@nerve/<slug>``,
+    with a slug of at most :data:`MAX_SLUG_BYTES` bytes."""
+    match = ITEM_ID_RE.fullmatch(value) if isinstance(value, str) else None
+    return (
+        match is not None
+        and match["scope"] == LIBRARY_SCOPE
+        and len(match["slug"]) <= MAX_SLUG_BYTES
+    )
+
+
+def is_principal(value: object) -> bool:
+    """Whether ``value`` names a person for a write: a canonical lower-case
+    UUID other than the nil UUID."""
+    try:
+        return isinstance(value, str) and str(UUID(value)) == value and UUID(value).int != 0
+    except ValueError:
+        return False
+
+
+def version_key(version: str) -> tuple[int, int, int]:
+    """The order of two ``MAJOR.MINOR.PATCH`` versions."""
+    major, minor, patch = version.split(".")
+    return int(major), int(minor), int(patch)
+
+
 class LibraryError(Exception):
     """The gateway gave no document or archive, or one that is not valid.
 
     The message names the problem only. It never holds the response body or a
     path from an archive.
     """
+
+
+class LibraryWriteError(Exception):
+    """A write that the gateway did not take, or whose answer Nerve did not
+    take. ``reason`` is one of :data:`WRITE_REASONS`,
+    :data:`REASON_NO_LIBRARY` or :data:`REASON_NOT_TURNED_ON`: a reason of
+    the gateway that Nerve does not know, a reason with another status than
+    its own, or a failure without a reason, is :data:`REASON_UNAVAILABLE`.
+    ``retry_after`` is the wait in seconds after a rate-limited write. Nothing
+    else of the answer is kept."""
+
+    def __init__(self, reason: str, *, retry_after: int | None = None):
+        super().__init__(reason)
+        self.reason = reason
+        self.retry_after = retry_after
 
 
 @dataclass(frozen=True)
@@ -133,8 +274,33 @@ class ManagedBy:
 
 
 @dataclass(frozen=True)
+class Pin:
+    """The pin of an item on the agent. The control plane decides at each
+    read whether it is in effect; ``reason`` says why it is not
+    (:data:`PIN_REASON_WITHDRAWN`, :data:`PIN_REASON_REQUIRED`), ``""``
+    while it is."""
+
+    version: str
+    in_effect: bool
+    reason: str
+
+
+@dataclass(frozen=True)
+class Release:
+    """A release of an item: the current release that a pinned item offers
+    (``latest``)."""
+
+    version: str
+    digest: str
+    size: int
+    name: str
+    description: str
+
+
+@dataclass(frozen=True)
 class LibraryItem:
-    """One item of the document: its current version."""
+    """One item of the document: the release that Nerve serves (the pinned
+    one while the pin is in effect, else the current one)."""
 
     id: str
     kind: str
@@ -146,6 +312,10 @@ class LibraryItem:
     version: str
     digest: str
     size: int
+    pin: Pin | None = None
+    # The current release while the pin is in effect and the current release
+    # is higher; else None.
+    latest: Release | None = None
 
     @property
     def required(self) -> bool:
@@ -178,6 +348,8 @@ class LibraryCatalog:
     revision: str
     managed_by: ManagedBy | None
     items: tuple[LibraryItem, ...]
+    # Only goes up. A document with a lower generation is older.
+    generation: int = 0
 
     def item(self, item_id: str) -> LibraryItem | None:
         return next((item for item in self.items if item.id == item_id), None)
@@ -273,6 +445,85 @@ def _ascending(values: list[str], field: str) -> None:
             raise LibraryError(f"library {field} is not in ascending order")
 
 
+def _tags(value: Any, field: str) -> tuple[str, ...]:
+    """At most :data:`MAX_TAGS` slugs, in strict ascending order."""
+    tags = _list(value, field, MAX_TAGS)
+    for index, tag in enumerate(tags):
+        if not isinstance(tag, str) or not SLUG_RE.fullmatch(tag) or len(tag) > MAX_SLUG_BYTES:
+            raise LibraryError(f"library {field}[{index}] is not a valid tag")
+    _ascending(tags, field)
+    return tuple(tags)
+
+
+def _version(value: Any, field: str) -> str:
+    if not isinstance(value, str) or not VERSION_RE.fullmatch(value):
+        raise LibraryError(f"library {field} is not MAJOR.MINOR.PATCH")
+    return value
+
+
+def _size(value: Any, field: str) -> int:
+    if type(value) is not int or not 1 <= value <= MAX_ARCHIVE_BYTES:
+        raise LibraryError(f"library {field} is not 1 to {MAX_ARCHIVE_BYTES}")
+    return value
+
+
+def _name(data: dict, field: str) -> str:
+    return _text(_member(data, "name", field), f"{field}.name", min_bytes=1, max_bytes=MAX_NAME_BYTES)
+
+
+def _description(data: dict, field: str) -> str:
+    return _text(
+        _member(data, "description", field), f"{field}.description",
+        min_bytes=0, max_bytes=MAX_DESCRIPTION_BYTES,
+    )
+
+
+def _pin(value: Any, version: str, availability: str, field: str) -> Pin | None:
+    """``null``, or a pin with the rules of the contract: in effect without
+    a reason and at the served ``version``; not in effect with the reason
+    ``required`` exactly when the item is Required, or ``withdrawn`` at
+    another version."""
+    if value is None:
+        return None
+    data = _object(value, field)
+    pin_version = _version(_member(data, "version", field), f"{field}.version")
+    in_effect = _member(data, "inEffect", field)
+    if not isinstance(in_effect, bool):
+        raise LibraryError(f"library {field}.inEffect is not true or false")
+    reason = _member(data, "reason", field)
+    if not isinstance(reason, str) or reason not in PIN_REASONS:
+        raise LibraryError(f"library {field}.reason is not a reason of a pin")
+    if in_effect != (reason == PIN_REASON_NONE):
+        raise LibraryError(f"library {field} has a reason exactly when it is not in effect")
+    if in_effect and pin_version != version:
+        raise LibraryError(f"library {field} is in effect at another version than the item")
+    if (reason == PIN_REASON_REQUIRED) != (availability == AVAILABILITY_REQUIRED):
+        raise LibraryError(f"library {field}.reason does not go with the availability")
+    if reason == PIN_REASON_WITHDRAWN and pin_version == version:
+        raise LibraryError(f"library {field} is withdrawn at the version of the item")
+    return Pin(version=pin_version, in_effect=in_effect, reason=reason)
+
+
+def _latest(value: Any, version: str, pin: Pin | None, field: str) -> Release | None:
+    """``null``, or the current release of an item whose pin is in effect,
+    higher than the served ``version``."""
+    if value is None:
+        return None
+    if pin is None or not pin.in_effect:
+        raise LibraryError(f"library {field} is set without a pin in effect")
+    data = _object(value, field)
+    latest_version = _version(_member(data, "version", field), f"{field}.version")
+    if version_key(latest_version) <= version_key(version):
+        raise LibraryError(f"library {field}.version is not higher than the version")
+    return Release(
+        version=latest_version,
+        digest=_digest(_member(data, "digest", field), f"{field}.digest"),
+        size=_size(_member(data, "size", field), f"{field}.size"),
+        name=_name(data, field),
+        description=_description(data, field),
+    )
+
+
 def _item(value: Any, field: str) -> LibraryItem:
     data = _object(value, field)
     item_id = _member(data, "id", field)
@@ -282,10 +533,7 @@ def _item(value: Any, field: str) -> LibraryItem:
     kind = _member(data, "kind", field)
     if not isinstance(kind, str) or not kind:
         raise LibraryError(f"library {field}.kind is not a non-empty string")
-    tags = _list(_member(data, "tags", field), f"{field}.tags", MAX_TAGS)
-    for index, tag in enumerate(tags):
-        if not isinstance(tag, str) or not SLUG_RE.fullmatch(tag) or len(tag) > MAX_SLUG_BYTES:
-            raise LibraryError(f"library {field}.tags[{index}] is not a valid tag")
+    tags = _tags(_member(data, "tags", field), f"{field}.tags")
     # A value that Nerve does not know leaves the item out (LibraryItem.left_out).
     availability = _member(data, "availability", field)
     if not isinstance(availability, str):
@@ -293,29 +541,32 @@ def _item(value: Any, field: str) -> LibraryItem:
     installed_by = _member(data, "installedBy", field)
     if not isinstance(installed_by, str):
         raise LibraryError(f"library {field}.installedBy is not a string")
-    version = _member(data, "version", field)
-    if not isinstance(version, str) or not VERSION_RE.fullmatch(version):
-        raise LibraryError(f"library {field}.version is not MAJOR.MINOR.PATCH")
-    size = _member(data, "size", field)
-    if type(size) is not int or not 1 <= size <= MAX_ARCHIVE_BYTES:
-        raise LibraryError(f"library {field}.size is not 1 to {MAX_ARCHIVE_BYTES}")
+    # A level that a document never has, and two values that Nerve knows
+    # and that do not agree, break a rule of the contract: they refuse the
+    # whole document.
+    if availability == AVAILABILITY_NOT_AVAILABLE:
+        raise LibraryError(f"library {field}.availability is not_available")
+    if (
+        installed_by in INSTALLED_BY_VALUES
+        and availability in DELIVERED_AVAILABILITY
+        and INSTALLED_BY_AVAILABILITY[installed_by] != availability
+    ):
+        raise LibraryError(f"library {field}.installedBy does not go with its availability")
+    version = _version(_member(data, "version", field), f"{field}.version")
+    pin = _pin(_member(data, "pin", field), version, availability, f"{field}.pin")
     return LibraryItem(
         id=item_id,
         kind=kind,
-        name=_text(
-            _member(data, "name", field), f"{field}.name",
-            min_bytes=1, max_bytes=MAX_NAME_BYTES,
-        ),
-        description=_text(
-            _member(data, "description", field), f"{field}.description",
-            min_bytes=0, max_bytes=MAX_DESCRIPTION_BYTES,
-        ),
+        name=_name(data, field),
+        description=_description(data, field),
         tags=tuple(tags),
         availability=availability,
         installed_by=installed_by,
         version=version,
         digest=_digest(_member(data, "digest", field), f"{field}.digest"),
-        size=size,
+        size=_size(_member(data, "size", field), f"{field}.size"),
+        pin=pin,
+        latest=_latest(_member(data, "latest", field), version, pin, f"{field}.latest"),
     )
 
 
@@ -324,12 +575,15 @@ def parse_library(payload: Any) -> LibraryCatalog:
 
     Raises :class:`LibraryError` for a document with a member that is missing
     or not valid, an id that repeats, or a value outside its bounds. Unknown
-    members are ignored, ``supersedes`` too.
+    members are ignored.
     """
     data = _object(payload, "document")
     schema = _member(data, "schemaVersion", "document")
     if type(schema) is not int or schema != SCHEMA_VERSION:
         raise LibraryError(f"library schemaVersion is not {SCHEMA_VERSION}")
+    generation = _member(data, "generation", "document")
+    if type(generation) is not int or not 0 <= generation <= MAX_GENERATION:
+        raise LibraryError(f"library generation is not 0 to {MAX_GENERATION}")
     revision = _member(data, "revision", "document")
     if not isinstance(revision, str) or not revision:
         raise LibraryError("library revision is not a non-empty string")
@@ -339,7 +593,12 @@ def parse_library(payload: Any) -> LibraryCatalog:
     _ascending([item.id for item in items], "items")
     if managed_by is None and items:
         raise LibraryError("library managedBy is null, but items is not empty")
-    return LibraryCatalog(revision=revision, managed_by=managed_by, items=items)
+    # Generation 0 is a tenant that never changed its library.
+    if (generation == 0) != (managed_by is None):
+        raise LibraryError("library generation is 0 exactly when managedBy is null")
+    return LibraryCatalog(
+        revision=revision, managed_by=managed_by, items=items, generation=generation,
+    )
 
 
 # --- The archive --------------------------------------------------------------
@@ -431,13 +690,39 @@ def _no_constant(name: str) -> Any:
     raise ValueError(f"{name} is not JSON")
 
 
+def _no_repeats(pairs: list[tuple[str, Any]]) -> dict:
+    data = dict(pairs)
+    if len(data) != len(pairs):
+        raise LibraryError("library message repeats a member name")
+    return data
+
+
+def _too_deep(value: Any, depth: int = 1) -> bool:
+    """Whether ``value`` has more than :data:`MAX_JSON_DEPTH` objects and
+    lists inside each other. The walk stops at that depth."""
+    if isinstance(value, dict):
+        children = value.values()
+    elif isinstance(value, list):
+        children = value
+    else:
+        return False
+    return depth > MAX_JSON_DEPTH or any(_too_deep(child, depth + 1) for child in children)
+
+
 def _decode_json(data: bytes) -> Any:
-    """Strict UTF-8 JSON: no other encoding, no NaN or Infinity."""
+    """Strict UTF-8 JSON: no other encoding, no NaN or Infinity, no repeated
+    member name, at most :data:`MAX_JSON_DEPTH` levels."""
     try:
-        return json.loads(data.decode("utf-8"), parse_constant=_no_constant)
-    except ValueError:
-        # UnicodeDecodeError is a ValueError too.
+        value = json.loads(
+            data.decode("utf-8"), parse_constant=_no_constant, object_pairs_hook=_no_repeats,
+        )
+    except (ValueError, RecursionError):
+        # UnicodeDecodeError is a ValueError too. A nesting deeper than the
+        # decoder takes is a RecursionError.
         raise LibraryError("library document is not UTF-8 JSON") from None
+    if _too_deep(value):
+        raise LibraryError(f"library message is deeper than {MAX_JSON_DEPTH} levels")
+    return value
 
 
 async def _read_body(response: httpx.Response, max_bytes: int, what: str) -> bytes:
@@ -459,6 +744,38 @@ class _NoLibrary(Exception):
     """The gateway answered 404: it offers no library."""
 
 
+# The reasons of a write that the gateway refused as the contract says: an
+# answer for the person, not a failure of Nerve or of the gateway.
+_REFUSALS = WRITE_REASONS - {REASON_INVALID_REQUEST, REASON_UNAVAILABLE}
+
+
+async def _error_reason(response: httpx.Response) -> str:
+    """The reason of an error answer of a write route, when it is one of
+    :data:`WRITE_REASONS` and goes with the status of the answer. Else
+    :data:`REASON_AGENT_REQUEST_LIMIT` for a 429, and
+    :data:`REASON_UNAVAILABLE` for another status."""
+    try:
+        body = await _read_body(response, MAX_ERROR_BYTES, "error answer")
+        reason = _decode_json(body).get("reason")
+    except (LibraryError, AttributeError, httpx.HTTPError):
+        reason = None
+    if isinstance(reason, str) and WRITE_REASON_STATUS.get(reason) == response.status_code:
+        return reason
+    if response.status_code == GATEWAY_RATE_LIMITED:
+        return REASON_AGENT_REQUEST_LIMIT
+    return REASON_UNAVAILABLE
+
+
+def _retry_after(response: httpx.Response) -> int:
+    """The ``Retry-After`` of a rate-limited answer in seconds, from 1 to
+    :data:`MAX_RETRY_AFTER_SECONDS`; :data:`DEFAULT_RETRY_AFTER_SECONDS`
+    when it is missing or not a number of seconds."""
+    value = response.headers.get("Retry-After", "").strip()
+    if not RETRY_AFTER_RE.fullmatch(value):
+        return DEFAULT_RETRY_AFTER_SECONDS
+    return min(max(int(value), 1), MAX_RETRY_AFTER_SECONDS)
+
+
 # The write of catalog.json that a read asks for and that waits: the decoded
 # document to save, or _FORGET to remove the file.
 _FORGET = object()
@@ -474,20 +791,30 @@ class _BlobError(LibraryError):
 
 
 class GatewayLibrary:
-    """Read the agent's library from the MCP gateway and keep its content.
+    """Read the agent's library from the MCP gateway, write its installs, and
+    keep its content.
 
     ``catalog`` is the last good document, ``None`` when there is none or the
     gateway offers no library. ``read_revision`` is the revision of the last
     document read, accepted or refused (``""`` for none), and ``refusal`` the
-    reason when Nerve refused it (``""`` when it accepted it).
+    reason when Nerve refused it (``""`` when it accepted it). A document with
+    a lower generation than ``catalog`` is not taken, and is not a refusal.
 
-    After each read, :meth:`refresh` calls ``on_change`` when the items that
-    it can serve changed. Then it marks the cache folder of each digest that
-    the catalog or ``held()`` names (the digests that sessions and the last
-    scan of the skills use), and removes each cache entry that no process
-    marked for :data:`UNUSED_GRACE_SECONDS`. Another process that shares the
-    cache (a command that runs beside the gateway) marks the folders of its
-    own sessions at each of its reads.
+    ``scanned()`` gives the library skills of the last scan of the process
+    (id to digest): a read that finds a served release in the cache that the
+    last scan does not hold (an archive that another process fetched, a
+    failed scan) makes a scan due.
+
+    After each read and each write, :meth:`refresh` and :meth:`install` or
+    :meth:`remove` call ``on_change`` when the items that Nerve can serve
+    changed. ``on_change`` gives False when the scan could not write the
+    index of a library item; the scan is then due again. Then the read marks
+    the cache folder of each digest that the catalog or ``held()`` names (the
+    digests that sessions and the last scan of the skills use), and removes
+    each cache entry that no process marked for
+    :data:`UNUSED_GRACE_SECONDS`. Another process that shares the cache (a
+    command that runs beside the gateway) marks the folders of its own
+    sessions at each of its reads.
     """
 
     def __init__(
@@ -496,12 +823,14 @@ class GatewayLibrary:
         state_dir: Path,
         *,
         transport: httpx.AsyncBaseTransport | None = None,
-        on_change: Callable[[], Awaitable[None]] | None = None,
+        on_change: Callable[[], Awaitable[bool | None]] | None = None,
         held: Callable[[], Iterable[str]] = tuple,
+        scanned: Callable[[], Mapping[str, str | None]] | None = None,
     ):
         base = base_url.rstrip("/")
         self.library_url = base + LIBRARY_PATH
         self._blob_url = base + BLOB_PATH
+        self._base_url = base
         self.state_dir = Path(state_dir)
         self.catalog_file = self.state_dir / CATALOG_FILE
         self.cache_dir = self.state_dir / CACHE_DIR
@@ -510,8 +839,10 @@ class GatewayLibrary:
         self.refusal = ""
         self._on_change = on_change
         self._held = held
+        self._scanned = scanned
         self._transport = transport
         self._client: httpx.AsyncClient | None = None
+        # One read or write at a time, with its scan.
         self._lock = asyncio.Lock()
         self._reads = 0  # completed or failed reads
         self._error: str | None = None
@@ -552,8 +883,42 @@ class GatewayLibrary:
         self.read_revision = catalog.revision
 
     def _save(self, payload: Any) -> None:
+        """Write ``catalog.json``, unless it holds a document of a higher
+        generation: another process of the instance (the gateway, or a
+        command beside it) can have saved a newer one."""
         self.state_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+        saved = self._saved()
+        if saved is not None and saved[1] > payload["generation"]:
+            logger.debug(
+                "Library catalog %s has generation %d, above %d; kept",
+                self.catalog_file, saved[1], payload["generation"],
+            )
+            return
         atomic_write_text(self.catalog_file, json.dumps(payload), mode=0o600)
+
+    def _saved(self) -> tuple[Any, int] | None:
+        """The decoded document in ``catalog.json`` and its generation;
+        ``None`` when there is no file or no valid document. Another read
+        error raises: the write then waits for a later read. Blocking."""
+        try:
+            payload = _decode_json(self.catalog_file.read_bytes())
+            return payload, parse_library(payload).generation
+        except (FileNotFoundError, LibraryError):
+            return None
+
+    def _newest(self, payload: Any) -> Any:
+        """``payload``, or the saved document when it has a higher
+        generation: another process of the instance saved a newer one, which
+        the scan and the index then get. Blocking."""
+        generation = payload.get("generation") if isinstance(payload, dict) else None
+        try:
+            saved = self._saved() if type(generation) is int else None
+        except OSError:
+            saved = None
+        if saved is None or saved[1] <= generation:
+            return payload
+        logger.debug("Library catalog %s is newer than the document read; taken", self.catalog_file)
+        return saved[0]
 
     def _forget(self) -> None:
         self.catalog_file.unlink(missing_ok=True)
@@ -575,16 +940,10 @@ class GatewayLibrary:
             try:
                 try:
                     changed = await self._read()
-                    if self.catalog is not None:
-                        changed = await self._fetch_missing(self.catalog) or changed
-                    if (changed or self._scan_due) and self._on_change is not None:
-                        # A scan that fails runs again at the next read.
-                        self._scan_due = True
-                        await self._on_change()
-                        self._scan_due = False
                 except Exception:  # noqa: BLE001 - a new session must not fail
                     logger.exception("Library refresh failed")
-                await self._write_pending()
+                    changed = False
+                await self._apply(changed)
                 # After every read, also when the scan failed: the marks keep
                 # the folders of this process's sessions for other processes.
                 try:
@@ -595,6 +954,60 @@ class GatewayLibrary:
             finally:
                 self._reads += 1
             return self.catalog
+
+    async def _apply(self, changed: bool) -> None:
+        """After a read or a write answer: fetch the archives that the cache
+        does not have, scan the skills when the catalog changed or a scan is
+        due, and save ``catalog.json``. Under the lock. Never raises."""
+        try:
+            if self.catalog is not None:
+                changed = await self._fetch_missing(self.catalog) or changed
+            if await self.scan_lacks_cached():
+                # Another process put a release in the cache, or a scan
+                # failed: the last scan does not hold it.
+                self._scan_due = True
+            if (changed or self._scan_due) and self._on_change is not None:
+                # A scan that fails, or that gives False (it could not write
+                # the index of a library item), runs again at the next read.
+                self._scan_due = True
+                done = await self._on_change()
+                self._scan_due = done is False
+        except Exception:  # noqa: BLE001 - a new session must not fail
+            logger.exception("Library refresh failed")
+        await self._write_pending()
+
+    async def scan_lacks_cached(self) -> bool:
+        """Whether an item that Nerve serves has its release in the cache,
+        and the last skill scan (``scanned()``: id to digest) does not hold
+        it with that digest. Then a scan is due."""
+        catalog = self.catalog
+        if catalog is None or self._scanned is None:
+            return False
+        scanned = dict(self._scanned())
+        candidates = [
+            item for item in catalog.items
+            if item.usable and scanned.get(item.id) != item.digest
+        ]
+        if not candidates:
+            return False
+        return await asyncio.to_thread(
+            lambda: any(self.cached(item.digest) for item in candidates)
+        )
+
+    async def rescan(self) -> None:
+        """Run the scan of ``on_change`` now, under the read lock. The scan
+        is due until it succeeds: when it fails or gives False, the next
+        read runs it again. Never raises."""
+        async with self._lock:
+            self._scan_due = True
+            if self._on_change is None:
+                return
+            try:
+                done = await self._on_change()
+            except Exception:  # noqa: BLE001 - the next read tries again
+                logger.exception("Library scan failed")
+                return
+            self._scan_due = done is False
 
     async def close(self) -> None:
         if self._client is not None:
@@ -615,15 +1028,15 @@ class GatewayLibrary:
 
     async def _read(self) -> bool:
         """Read the document. True when the catalog changed."""
-        previous = self.catalog
         try:
             async with asyncio.timeout(FETCH_TIMEOUT_SECONDS):
-                payload = await self._fetch_document()
+                body = await self._fetch_document()
         except _NoLibrary:
             if self._error is not None:
                 logger.info("MCP gateway library read again")
                 self._error = None
             logger.debug("MCP gateway offers no library (HTTP 404)")
+            previous = self.catalog
             self.catalog = None
             self.read_revision = ""
             self.refusal = ""
@@ -636,28 +1049,73 @@ class GatewayLibrary:
             ))
             return False
         try:
-            catalog = parse_library(payload)
+            return await self._accept(body)
+        except LibraryError as e:
+            self._failed(f"document refused: {e}")
+            return False
+
+    async def _accept(self, body: bytes) -> bool:
+        """Take the body of a document of a read or of a write answer: the
+        decode, the saved document when it is newer (:meth:`_newest`), then
+        :meth:`_take`. A body that is not valid JSON is a refusal with an
+        empty revision. Raises :class:`LibraryError`."""
+        try:
+            payload = _decode_json(body)
+        except LibraryError as e:
+            self.read_revision = ""
+            self.refusal = str(e)
+            raise
+        generation = payload.get("generation") if isinstance(payload, dict) else None
+        held = self.catalog.generation if self.catalog is not None else -1
+        if type(generation) is int and generation > held:
+            # The document changes what this process applies.
+            payload = await asyncio.to_thread(self._newest, payload)
+        return self._take(payload)
+
+    def _take(self, payload: Any) -> bool:
+        """Take a decoded document of a read or of a write answer. True when
+        the items or the revision changed.
+
+        A document with a lower generation than the catalog is older: the
+        catalog stays, and it is not a refusal. Raises :class:`LibraryError`
+        for a document that is not valid, after it records the refusal."""
+        try:
+            document = parse_library(payload)
         except LibraryError as e:
             revision = payload.get("revision") if isinstance(payload, dict) else None
             self.read_revision = revision if isinstance(revision, str) else ""
             self.refusal = str(e)
-            self._failed(f"document refused: {e}")
-            return False
+            raise
         if self._error is not None:
             logger.info("MCP gateway library read again")
             self._error = None
-        self.read_revision = catalog.revision
-        self.refusal = ""
-        self.catalog = catalog
-        if previous is not None and previous.revision == catalog.revision:
+        previous = self.catalog
+        if previous is not None and document.generation < previous.generation:
+            # Another replica of the gateway can hold an older document.
+            logger.debug(
+                "MCP gateway library document of generation %d is older than %d; kept",
+                document.generation, previous.generation,
+            )
             return False
+        self.read_revision = document.revision
+        self.refusal = ""
+        if previous == document:
+            return False
+        self.catalog = document
         self._pending_write = payload
+        if (
+            previous is not None
+            and previous.revision == document.revision
+            and previous.items == document.items
+        ):
+            # Only the generation is new.
+            return False
         # The revision is opaque text of the gateway, so the log leaves it out.
         logger.info(
             "MCP gateway library read: %d item(s) (%s)",
-            len(catalog.items), ", ".join(item.id for item in catalog.items) or "none",
+            len(document.items), ", ".join(item.id for item in document.items) or "none",
         )
-        for item in catalog.items:
+        for item in document.items:
             if item.left_out is not None:
                 logger.info("Library item %s is left out: %s", item.id, item.left_out)
         return True
@@ -692,17 +1150,89 @@ class GatewayLibrary:
         log("MCP gateway library not read: %s", error)
         self._error = error
 
-    async def _fetch_document(self) -> Any:
+    async def _fetch_document(self) -> bytes:
+        # The parameter is not part of library_url, because the report URL
+        # is built from it.
+        held = self.catalog.generation if self.catalog is not None else 0
         async with self._http().stream(
-            "GET", self.library_url,
+            "GET", self.library_url, params={GENERATION_PARAM: str(held)},
             headers={"Accept": "application/json", "Accept-Encoding": "identity"},
         ) as response:
-            if response.status_code == 404:
+            if response.status_code == GATEWAY_NOT_FOUND:
                 raise _NoLibrary()
             if response.status_code != 200:
                 raise LibraryError(f"MCP gateway answered HTTP {response.status_code}")
-            body = await _read_body(response, MAX_DOCUMENT_BYTES, "library document")
-        return _decode_json(body)
+            return await _read_body(response, MAX_DOCUMENT_BYTES, "library document")
+
+    # The writes.
+
+    async def install(self, item_id: str, principal: str) -> LibraryCatalog | None:
+        """Install the item ``item_id`` on the agent in the name of the
+        person ``principal``. Gives the catalog after the write answer.
+        Raises :class:`LibraryWriteError`."""
+        return await self._write("PUT", INSTALLS_PATH, item_id, principal)
+
+    async def remove(self, item_id: str, principal: str) -> LibraryCatalog | None:
+        """Remove the install of the item ``item_id`` (of either source) in
+        the name of the person ``principal``. Gives the catalog after the
+        write answer. Raises :class:`LibraryWriteError`."""
+        return await self._write("DELETE", INSTALLS_PATH, item_id, principal)
+
+    async def _write(
+        self, method: str, route: str, item_id: str, principal: str,
+        params: Mapping[str, str] | None = None,
+    ) -> LibraryCatalog | None:
+        """Send one write, and take its answer, the new document, as the
+        answer of a read: the parse, the generation rule, the archives and
+        the scan. Under the lock of the reads."""
+        if not is_library_item_id(item_id):
+            raise LibraryWriteError(REASON_INVALID_REQUEST)
+        if not is_principal(principal):
+            raise LibraryWriteError(REASON_PRINCIPAL_REFUSED)
+        url = self._base_url + route + item_id
+        async with self._lock:
+            try:
+                async with asyncio.timeout(FETCH_TIMEOUT_SECONDS):
+                    body = await self._send_write(method, url, principal, params)
+            except LibraryWriteError:
+                raise
+            except Exception as e:  # noqa: BLE001 - the page shows an error
+                logger.warning(
+                    "MCP gateway library %s failed (%s)", method,
+                    str(e) if isinstance(e, LibraryError) else type(e).__name__,
+                )
+                raise LibraryWriteError(REASON_UNAVAILABLE) from None
+            try:
+                changed = await self._accept(body)
+            except LibraryError as e:
+                # The write can be done: the next read shows it.
+                self._failed(f"document of a write answer refused: {e}")
+                raise LibraryWriteError(REASON_UNAVAILABLE) from None
+            await self._apply(changed)
+            return self.catalog
+
+    async def _send_write(
+        self, method: str, url: str, principal: str, params: Mapping[str, str] | None,
+    ) -> bytes:
+        async with self._http().stream(
+            method, url, params=params,
+            headers={
+                PRINCIPAL_HEADER: principal,
+                "Content-Type": WRITE_MEDIA_TYPE,
+                "Accept": "application/json",
+                "Accept-Encoding": "identity",
+            },
+        ) as response:
+            status = response.status_code
+            if status == 200:
+                return await _read_body(response, MAX_DOCUMENT_BYTES, "write answer")
+            if status == GATEWAY_NOT_FOUND:
+                raise LibraryWriteError(REASON_NO_LIBRARY)
+            reason = await _error_reason(response)
+            log = logger.info if reason in _REFUSALS else logger.warning
+            log("MCP gateway library %s answered HTTP %d (%s)", method, status, reason)
+            retry_after = _retry_after(response) if status == GATEWAY_RATE_LIMITED else None
+            raise LibraryWriteError(reason, retry_after=retry_after)
 
     async def _fetch_missing(self, catalog: LibraryCatalog) -> bool:
         """Fetch the archive of each usable item that the cache does not
@@ -714,7 +1244,7 @@ class GatewayLibrary:
                 continue
             try:
                 async with asyncio.timeout(FETCH_TIMEOUT_SECONDS):
-                    data = await self._fetch_blob(item)
+                    data = await self._fetch_blob(item.digest, item.size)
                 await asyncio.to_thread(self._unpack, item.digest, data)
             except Exception as e:  # noqa: BLE001 - the item is left out
                 error = str(e) if isinstance(e, LibraryError) else (
@@ -733,8 +1263,26 @@ class GatewayLibrary:
             fetched = True
         return fetched
 
-    async def _fetch_blob(self, item: LibraryItem) -> bytes:
-        url = self._blob_url + item.digest.removeprefix(DIGEST_PREFIX)
+    async def fetch_content(self, digest: str, size: int) -> Path:
+        """The cache folder of the archive ``digest``, fetched and unpacked
+        when the cache does not have it. For an item that is not in the
+        document: the archive gets the same checks (its size and SHA-256,
+        then each entry). Raises :class:`LibraryError`."""
+        if not DIGEST_RE.fullmatch(digest) or not 1 <= size <= MAX_ARCHIVE_BYTES:
+            raise LibraryError("archive digest or size is not valid")
+        if not await asyncio.to_thread(self.cached, digest):
+            try:
+                async with asyncio.timeout(FETCH_TIMEOUT_SECONDS):
+                    data = await self._fetch_blob(digest, size)
+            except TimeoutError:
+                raise LibraryError("MCP gateway did not send the archive in time") from None
+            except httpx.HTTPError as e:
+                raise LibraryError(f"archive request failed ({type(e).__name__})") from None
+            await asyncio.to_thread(self._unpack, digest, data)
+        return self.folder(digest)
+
+    async def _fetch_blob(self, digest: str, size: int) -> bytes:
+        url = self._blob_url + digest.removeprefix(DIGEST_PREFIX)
         async with self._http().stream(
             "GET", url,
             headers={"Accept": "application/x-tar", "Accept-Encoding": "identity"},
@@ -745,9 +1293,9 @@ class GatewayLibrary:
                     stop=response.status_code == 429 or response.status_code >= 500,
                 )
             data = await _read_body(response, MAX_ARCHIVE_BYTES, "archive")
-        if len(data) != item.size:
+        if len(data) != size:
             raise LibraryError("archive size is not the size of the item")
-        if DIGEST_PREFIX + hashlib.sha256(data).hexdigest() != item.digest:
+        if DIGEST_PREFIX + hashlib.sha256(data).hexdigest() != digest:
             raise LibraryError("archive SHA-256 is not the digest of the item")
         return data
 
@@ -809,9 +1357,9 @@ class GatewayLibrary:
 
 class LibrarySource(SkillSource):
     """The items of the library as read-only skills: qualified ids, of kind
-    ``skill`` with content in the cache. A locked
-    instance reads them too: each version passed the review of the
-    organization."""
+    ``skill`` with content in the cache. A locked instance reads them too:
+    the control plane keeps the installs, and each version passed the review
+    of the organization."""
 
     name = SOURCE_LIBRARY
     label = "your organization"

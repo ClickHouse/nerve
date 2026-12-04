@@ -1851,7 +1851,8 @@ Response: {
     "version": "1.0.0", "enabled": true, "source": "workspace",
     "total_invocations": 5, "success_count": 5,
     "avg_duration_ms": 12, "last_used": "2026-03-06T21:00:00"
-  }]
+  }],
+  "library": null
 }
 ```
 
@@ -1862,21 +1863,42 @@ has its own name ([sources and ids](architecture.md#sources-and-ids)).
 
 A skill of the source `library`
 ([skills from the MCP gateway](config.md#skills-from-the-mcp-gateway)) has
-three more fields, from the last good library document:
+four more fields, from the last good library document:
 
 ```json
 {
   "id": "@nerve/release-notes", "source": "library", "version": "2.1.0",
   "installed_by": "required", "locked": true,
-  "managed_by": {"name": "Example Corp", "url": "https://console.example.com/tenants/6b0c1d2e-3f40-4a51-8b62-7c83d94ea5f1/library"}
+  "managed_by": {"name": "Example Corp", "url": "https://console.example.com/tenants/6b0c1d2e-3f40-4a51-8b62-7c83d94ea5f1/library"},
+  "failed": false
 }
 ```
 
-`installed_by` is `required` or `default`. `locked` is true for a `required`
-skill: `PATCH /api/skills/{id}/toggle` refuses it with HTTP 409. `managed_by`
-names the organization that manages the library and the page of its console
+`installed_by` is how the skill got on the agent: `required`, `default`,
+`console` (installed on this agent in the console) or `agent` (added on this
+agent in Nerve). `locked` is true for a `required` skill:
+`PATCH /api/skills/{id}/toggle` refuses it with HTTP 409. `managed_by` names
+the organization that manages the library and the page of its console
 (`null` when the document has none). Its `version` is the version of the
-document. `GET /api/skills/{id}` gives the same fields.
+document. `failed` is true for an item of the document whose archive Nerve
+could not get: the list has a row for it with no usage, and
+`GET /api/skills/{id}` answers 404. `GET /api/skills/{id}` gives the same
+fields for the other library skills.
+
+The answer has `library` only while Nerve has a library document (external
+mode with `mcp_gateway_url`, and a gateway that offers a library):
+
+```json
+"library": {
+  "offered": true,
+  "managed_by": {"name": "Example Corp", "url": "https://console.example.com/tenants/6b0c1d2e-3f40-4a51-8b62-7c83d94ea5f1/library"},
+  "changes_allowed": true
+}
+```
+
+`offered` is true. `changes_allowed` is false on a locked instance, which
+refuses an add and a remove. Without a library document, the answer is
+`{"skills": [...]}`, as in local mode.
 
 A skill id in a path is bare (`code-review`) or qualified
 (`@acme/code-review`). The routes take an id with a `/`, as is or encoded
@@ -1935,6 +1957,88 @@ Aggregate usage stats across all skills.
 
 #### `POST /api/skills/sync`
 Re-scan the `workspace/skills/` directory and the platform skills directory, and sync to DB. Discovers new skills and removes the index rows of deleted ones. The on or off choice and the usage records of a removed skill stay, so they apply again when it comes back.
+
+### Skills library
+
+External mode with an MCP gateway that offers a library
+([skills from the MCP gateway](config.md#skills-from-the-mcp-gateway)). The
+routes come before `/api/skills/{id}`. An item id in a path is
+`@nerve/<slug>`, as is or encoded. An error has the body
+`{"detail": {"code": "<code>", "message": "<sentence>"}}`, except the
+lockdown refusal (HTTP 403, a string `detail`). Without a library, and while
+Nerve has no current or last good library document (the gateway offers no
+library, or no read succeeded), each route answers 404 `no_library` and
+reads and changes nothing.
+
+#### `GET /api/skills/library/browse?q=&tags=&page=`
+One page of the items that the organization offers. `q` is the search text,
+`tags` a filter of at most 5 tags joined by `,`, and `page` the page, 1 to
+1000. An empty `page`, or any parameter name that is in the request twice,
+is 400 `invalid_request`. Another parameter given once is ignored.
+Nerve passes the query to the gateway and maps each failure of the gateway to
+its own code: 400 `invalid_request`, 404 `no_library`, 429 `rate_limited`
+(with `Retry-After: 1`), 502 `library_unavailable`.
+
+```json
+Response: {
+  "items": [{
+    "id": "@nerve/meeting-notes", "kind": "skill", "name": "Meeting notes",
+    "description": "Write the notes of a meeting from its transcript.",
+    "tags": ["meetings", "writing"], "availability": "available", "version": "0.3.0",
+    "digest": "sha256:8282cea4282170c1d0c54fe855e5ccc149f5ab14d9d8d5b1dde1b1a038365bc5",
+    "size": 2048, "agents": 1, "installed_by": "agent"
+  }],
+  "tags": [{"tag": "writing", "count": 2}, {"tag": "meetings", "count": 1}],
+  "total": 2, "page": 1, "pages": 1
+}
+```
+
+`installed_by` says how the item is in this agent's set (`null` when it is
+not). `agents` is the number of agents of the organization whose last
+report has the item on.
+
+#### `GET /api/skills/library/items/{id}`
+One item with its files as text: `id`, `name`, `description`, `tags`,
+`version`, `digest`, `size`, `agents` (`null` for an item of the set, whose
+detail has no use count), `installed_by`, and `files`
+(`[{"path": "SKILL.md", "content": "..."}]`, `SKILL.md` first, then the
+files under `references/` in path order). For an item that is not in the
+set, Nerve asks the gateway at each request whether the organization offers
+it (`GET /library/browse?id=`), then fetches its archive by digest, checks
+it and keeps it in the cache. The cache holds bytes only: an item that the
+organization stops offering gets 404, also when its files are in the cache. 404 `not_found` when the library does not offer the item, 502
+`library_unavailable` when Nerve could not get or check its archive.
+
+#### `PUT /api/skills/library/installs/{id}`
+Add (install) an item on this agent and turn it on. Nerve sends the write
+through the MCP gateway to the control plane in the name of the person of
+the request, and takes the answer, the new document, before it answers. The
+organization must offer the item as `available`. A `PUT` again keeps the one
+install of the control plane and turns the skill on.
+
+```json
+Response: { "id": "@nerve/meeting-notes", "installed_by": "agent", "enabled": true }
+```
+
+`installed_by` comes from the document after the write, and `enabled`
+(whether the item is on now) from the on or off choice of the skill; both
+are `null` when the item is not in the agent's set. Errors: 400
+`invalid_item_id` for an id that is not `@nerve/<slug>`; 403 `not_a_person`
+for a system or MCP token; 403 on a locked instance; for a refusal of the
+gateway 403 `not_allowed`, 409 `not_offered`, 409 `too_many_skills`, 429
+`rate_limited` (with the `Retry-After` of the gateway), 404 `no_library`,
+or 502 `library_unavailable`; and 500 `installed_not_on` when the install
+is done and Nerve could not turn the skill on (a `PUT` again turns it on).
+See [adding and removing items](config.md#adding-and-removing-items).
+
+#### `DELETE /api/skills/library/installs/{id}`
+Remove the install of an item from this agent, from the console or from
+Nerve, in the same way. The on or off choice of the item stays. When the
+agent has no install of the item, the remove is done already: Nerve reads
+the document again and answers as for a done remove. Until the gateway reads
+the document of the control plane again (10 seconds by default), that
+document can still show the install. The answer and the errors have the form
+of `PUT`, without `installed_not_on`.
 
 ### MCP Servers
 

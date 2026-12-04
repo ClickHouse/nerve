@@ -5,6 +5,7 @@ from __future__ import annotations
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 
+from nerve.config import is_locked
 from nerve.gateway.auth import require_auth
 from nerve.gateway.routes._deps import get_deps
 from nerve.skills.library import SOURCE_LIBRARY, LibraryCatalog, LibrarySource
@@ -36,29 +37,72 @@ def _require_skill_manager():
     return deps.engine._skill_manager
 
 
-def _library_catalog(mgr: SkillManager | None) -> LibraryCatalog | None:
-    """The last good library document of the manager's library source."""
+def _library_source(mgr: SkillManager | None) -> LibrarySource | None:
     for source in mgr.sources if mgr is not None else ():
         if isinstance(source, LibrarySource):
-            return source.library.catalog
+            return source
     return None
 
 
-def _library_fields(catalog: LibraryCatalog | None, skill_id: str) -> dict:
+def _library_catalog(mgr: SkillManager | None) -> LibraryCatalog | None:
+    """The last good library document of the manager's library source."""
+    source = _library_source(mgr)
+    return source.library.catalog if source is not None else None
+
+
+def _managed_by(catalog: LibraryCatalog | None) -> dict | None:
+    managed_by = catalog.managed_by if catalog is not None else None
+    return {"name": managed_by.name, "url": managed_by.url} if managed_by is not None else None
+
+
+def _library_fields(catalog: LibraryCatalog | None, skill_id: str, *, failed: bool = False) -> dict:
     """What the Skills page shows of a library skill: how it got on the
-    agent, whether a person cannot turn it off, and who manages the library
-    and where. The ``version`` of a library skill is already the version of
-    the document."""
+    agent (``required``, ``default``, ``console`` or ``agent``), whether a
+    person cannot turn it off, who manages the library and where, and
+    whether Nerve could not get its content (``failed``). The ``version`` of
+    a library skill is already the version of the document."""
     item = catalog.item(skill_id) if catalog is not None else None
     if item is None or not item.usable:
         return {}
-    managed_by = catalog.managed_by
     return {
         "installed_by": item.installed_by,
         "locked": item.required,
-        "managed_by": (
-            {"name": managed_by.name, "url": managed_by.url} if managed_by is not None else None
-        ),
+        "managed_by": _managed_by(catalog),
+        "failed": failed,
+    }
+
+
+def _failed_rows(
+    catalog: LibraryCatalog | None, listed: set[str], preferences: dict[str, bool],
+) -> list[dict]:
+    """A row for each item that Nerve serves but whose content is not in
+    the cache: the scan does not index it, and the page shows it as
+    failed."""
+    rows = []
+    for item in catalog.items if catalog is not None else ():
+        if not item.usable or item.id in listed:
+            continue
+        rows.append({
+            "id": item.id, "name": item.name, "description": item.description,
+            "version": item.version,
+            "enabled": item.required or preferences.get(item.id, True),
+            "user_invocable": True, "model_invocable": True, "allowed_tools": None,
+            "metadata": {}, "created_at": None, "updated_at": None,
+            "total_invocations": 0, "success_count": 0, "avg_duration_ms": None,
+            "last_used": None, "source": SOURCE_LIBRARY,
+            **_library_fields(catalog, item.id, failed=True),
+        })
+    return rows
+
+
+def _library_state(catalog: LibraryCatalog) -> dict:
+    """The library of the agent for the Skills page: who manages it, and
+    whether a person can install and remove items (not on a locked
+    instance)."""
+    return {
+        "offered": True,
+        "managed_by": _managed_by(catalog),
+        "changes_allowed": not is_locked(),
     }
 
 
@@ -68,12 +112,19 @@ async def list_skills():
     deps = get_deps()
     skills = await deps.db.get_all_skills_with_stats()
     mgr = getattr(deps.engine, "_skill_manager", None) if deps.engine else None
-    catalog = _library_catalog(mgr)
+    source = _library_source(mgr)
+    catalog = source.library.catalog if source is not None else None
     for skill in skills:
         skill["source"] = mgr.source(skill["id"]) if mgr else SOURCE_WORKSPACE
         if skill["source"] == SOURCE_LIBRARY:
             skill.update(_library_fields(catalog, skill["id"]))
-    return {"skills": skills}
+    if catalog is None:
+        # No library document (local mode, no mcp_gateway_url, or the
+        # gateway offers no library): the answer has no library member.
+        return {"skills": skills}
+    listed = {skill["id"] for skill in skills}
+    skills.extend(_failed_rows(catalog, listed, await deps.db.get_skill_preferences()))
+    return {"skills": skills, "library": _library_state(catalog)}
 
 
 @router.get("/api/skills/stats")
