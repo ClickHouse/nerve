@@ -22,6 +22,7 @@ slip past, e.g. workspace ``/srv/ws`` would accept ``/srv/ws-evil/secret.txt``.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import logging
 import re
@@ -561,6 +562,7 @@ async def _snapshot_for_web(ctx: ToolContext, path: Path) -> str | None:
     upload_dir = session_upload_dir(ctx.session_id)
     if upload_dir is None:
         return None
+    disk_path: Path | None = None
     try:
         size = path.stat().st_size
         if size > _WEB_IMAGE_MAX_BYTES:
@@ -580,8 +582,19 @@ async def _snapshot_for_web(ctx: ToolContext, path: Path) -> str | None:
         )
     except Exception as e:
         logger.warning("send_image: could not keep a copy for the web UI: %s", e)
+        # No row names the copy, so deleting the session would not remove it.
+        if disk_path is not None:
+            with contextlib.suppress(OSError):
+                disk_path.unlink(missing_ok=True)
         return None
     return f"/api/files/uploads/{file_id}"
+
+
+def _has_control_chars(value: str) -> bool:
+    """True for a newline or another control character, which no file name
+    or address the tool sends needs, and which would let a name pass for a
+    line of the result."""
+    return any(ord(c) < 32 or ord(c) == 127 for c in value)
 
 
 async def send_image_handler(ctx: ToolContext, args: dict) -> ToolResult:
@@ -603,6 +616,10 @@ async def send_image_handler(ctx: ToolContext, args: dict) -> ToolResult:
         return ToolResult.text("Error: provide file_path or url, not both.")
     if url and not url.lower().startswith(("https://", "http://")):
         return ToolResult.text("Error: url must be an http(s) URL.")
+    if _has_control_chars(file_path) or _has_control_chars(url):
+        return ToolResult.text(
+            "Error: file_path and url must not contain a newline or another control character."
+        )
 
     # Workspace containment for local files
     web_url = None
@@ -618,8 +635,11 @@ async def send_image_handler(ctx: ToolContext, args: dict) -> ToolResult:
         file_path = str(resolved)
         web_url = await _snapshot_for_web(ctx, resolved)
 
+    from nerve.channels.base import DeliveryUnconfirmed
+
     delivered = False
     as_file = False
+    unconfirmed = ""
     active_channel = None
     if ctx.engine is not None:
         try:
@@ -637,12 +657,21 @@ async def send_image_handler(ctx: ToolContext, args: dict) -> ToolResult:
                 as_file = delivered = await ctx.engine.router.send_file(
                     ctx.session_id, file_path, channel=active_channel,
                 )
+        except DeliveryUnconfirmed as e:
+            # The image may be in the chat: no file fallback, which could
+            # deliver it twice.
+            unconfirmed = e.reason
         except Exception as e:
             logger.error("send_image dispatch failed: %s", e)
             delivered = False
 
     source = Path(file_path).name if file_path else url
     suffix = f"\nweb_url: {web_url}" if web_url else ""
+    if unconfirmed:
+        return ToolResult.text(
+            f"Image sent, but {active_channel} did not confirm it arrived ({unconfirmed}); "
+            f"do not send it again: {source}{suffix}"
+        )
     if delivered:
         how = "Image sent as a file" if as_file else "Image sent"
         return ToolResult.text(f"{how}: {source}{suffix}")
@@ -658,7 +687,7 @@ async def send_image_handler(ctx: ToolContext, args: dict) -> ToolResult:
         return ToolResult.text(f"Image shown in the web UI only: {source}{suffix}")
 
     return ToolResult.text(
-        "Image delivery not available on this channel. "
+        "Error: image delivery is not available on this channel. "
         "Try send_file as a fallback, or open the web panel."
     )
 

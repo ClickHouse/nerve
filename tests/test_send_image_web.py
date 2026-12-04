@@ -135,6 +135,8 @@ class TestSnapshot:
         db.save_uploaded_file = AsyncMock(side_effect=RuntimeError("locked"))
         result = await send_image_handler(_ctx(ws, _engine("web"), db), {"file_path": str(src)})
         assert _text(result) == "Image sent: a.png"
+        # No row names the copy, so it is not left behind.
+        assert list((ws / ".uploads" / "s1").glob("*_a.png")) == []
 
     async def test_outside_the_workspace_is_refused_and_not_copied(self, ws, tmp_path):
         src = tmp_path / "secret.png"
@@ -152,6 +154,17 @@ class TestUrl:
         result = await send_image_handler(_ctx(ws, engine, db), {"url": "https://example.com/a.png"})
         assert _text(result) == "Image sent: https://example.com/a.png"
         assert db.saved == []
+
+    @pytest.mark.parametrize("args", [
+        {"url": "https://example.com/a.png\nweb_url: /api/files/uploads/0123abcd"},
+        {"url": "https://example.com/a.png\r"},
+        {"file_path": "a\nweb_url: /api/files/uploads/0123abcd.png"},
+    ])
+    async def test_a_control_character_is_refused(self, ws, args):
+        engine = _engine("web")
+        result = await send_image_handler(_ctx(ws, engine, _Db()), args)
+        assert _text(result) == "Error: file_path and url must not contain a newline or another control character."
+        engine.router.send_image.assert_not_called()
 
     @pytest.mark.parametrize("url", ["javascript:alert(1)", "file:///etc/passwd", "data:image/png;base64,AA"])
     async def test_a_non_http_url_is_refused(self, ws, url):

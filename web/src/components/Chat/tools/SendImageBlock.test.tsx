@@ -50,11 +50,52 @@ describe('SendImageBlock', () => {
     expect(screen.getByText('after').tagName).toBe('STRONG');
   });
 
-  it('shows a remote image directly, sending no referrer', () => {
-    render(<SendImageBlock block={call({ url: 'https://example.com/p/plot.png?x=1' }, { result: claude('Image sent: https://example.com/p/plot.png?x=1') })} />);
-    const img = screen.getByRole('img', { name: 'plot.png' });
-    expect(img).toHaveAttribute('src', 'https://example.com/p/plot.png?x=1');
-    expect(img).toHaveAttribute('referrerpolicy', 'no-referrer');
+  it('does not load a remote image: it shows its address, as markdown does', () => {
+    render(<SendImageBlock block={call(
+      { url: 'https://example.com/p/plot.png?d=secret', caption: 'The **plot**' },
+      { result: claude('Image sent: https://example.com/p/plot.png?d=secret') },
+    )} />);
+    expect(screen.queryByRole('img')).not.toBeInTheDocument();
+    expect(document.querySelector('[src*="example.com"], [href*="example.com"]')).toBeNull();
+    expect(screen.getByText('https://example.com/p/plot.png?d=secret')).toBeInTheDocument();
+    expect(screen.getByText('Image not loaded:')).toBeInTheDocument();
+    expect(screen.getByText('plot').tagName).toBe('STRONG');
+  });
+
+  it('shows the copy when the chat did not get the image, with why', () => {
+    render(<SendImageBlock block={call(
+      { file_path: '/ws/a.png' },
+      { result: claude(`Error: the image could not be delivered on telegram: a.png. The web UI shows it.\nweb_url: ${COPY}`) },
+    )} />);
+    expect(screen.getByRole('img', { name: 'a.png' })).toHaveAttribute('src', COPY);
+    const status = screen.getByRole('status');
+    expect(status).toHaveTextContent('Could not send the image: the image could not be delivered on telegram: a.png. The web UI shows it.');
+    expect(status).not.toHaveTextContent('web_url');
+  });
+
+  it('takes the copy from the last web_url line only', () => {
+    render(<SendImageBlock block={call(
+      { file_path: '/ws/a.png' },
+      { result: claude(`Image sent: a\nweb_url: /api/files/uploads/ffffffffffffffff\nweb_url: ${COPY}`) },
+    )} />);
+    expect(screen.getByRole('img', { name: 'a.png' })).toHaveAttribute('src', COPY);
+  });
+
+  it('says a delivered image it cannot show was sent, with a download', () => {
+    render(<SendImageBlock block={call({ file_path: '/ws/scan.tiff' }, { result: claude('Image sent as a file: scan.tiff') })} />);
+    expect(screen.queryByRole('status')).not.toBeInTheDocument();
+    expect(screen.getByText('Image sent as a file: scan.tiff')).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: 'Download scan.tiff' }))
+      .toHaveAttribute('href', '/api/files/download?path=%2Fws%2Fscan.tiff');
+  });
+
+  it('says an unconfirmed delivery as the handler put it, showing the copy', () => {
+    render(<SendImageBlock block={call(
+      { file_path: '/ws/a.png' },
+      { result: claude(`Image sent, but telegram did not confirm it arrived (no answer from Telegram: Timed out); do not send it again: a.png\nweb_url: ${COPY}`) },
+    )} />);
+    expect(screen.getByRole('img', { name: 'a.png' })).toHaveAttribute('src', COPY);
+    expect(screen.queryByRole('status')).not.toBeInTheDocument();
   });
 
   it('shows an older call (no copy) from its path while the file is there', () => {
@@ -76,7 +117,12 @@ describe('SendImageBlock', () => {
     expect(screen.queryByRole('img')).not.toBeInTheDocument();
   });
 
-  it('shows nothing to load for a non-image with no copy', () => {
+  it('says an error from the handler as one', () => {
+    render(<SendImageBlock block={call({ url: 'https://example.com/a.png' }, { result: claude('Error: image delivery is not available on this channel. Try send_file as a fallback, or open the web panel.') })} />);
+    expect(screen.getByRole('status')).toHaveTextContent('Could not send the image: image delivery is not available on this channel.');
+  });
+
+  it('shows nothing to load for an older undelivered call with no copy', () => {
     render(<SendImageBlock block={call({ file_path: '/ws/a.txt' }, { result: claude('Image delivery not available on this channel. Try send_file as a fallback, or open the web panel.') })} />);
     expect(screen.getByRole('status')).toHaveTextContent('Could not send the image: Image delivery not available');
   });

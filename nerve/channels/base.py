@@ -129,6 +129,20 @@ class OutboundRefused(Exception):
         self.reason = reason
 
 
+class DeliveryUnconfirmed(Exception):
+    """The transport may have delivered a message but did not confirm it.
+
+    A timeout or a dropped connection after the request went out: the
+    message can be in the chat already. The caller must not send it again
+    another way, which could deliver it twice. ``reason`` is fit for the
+    agent.
+    """
+
+    def __init__(self, reason: str) -> None:
+        super().__init__(reason)
+        self.reason = reason
+
+
 class BaseChannel(abc.ABC):
     """Abstract base for all communication channels.
 

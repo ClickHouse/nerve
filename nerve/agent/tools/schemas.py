@@ -1113,7 +1113,9 @@ SEND_IMAGE_SCHEMA = {
         },
         "url": {
             "type": "string",
-            "description": "URL of a remote image to send. Provide either url or file_path, not both.",
+            "description": "URL of a remote image to send. Provide either url or file_path, not both. "
+            "The web UI shows the address, not the image: to show it there, download it into the "
+            "workspace and send file_path.",
             "default": "",
         },
         "caption": {

@@ -7,6 +7,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+from telegram.error import BadRequest, TimedOut
 
 import nerve.config as cfg
 from nerve.agent.tools.handlers.notifications import send_image_handler
@@ -27,15 +28,18 @@ def ws(tmp_path, monkeypatch):
 
 
 class _PhotoBot:
-    def __init__(self, fail_html: bool = False, fail_all: bool = False):
+    def __init__(self, fail_html: bool = False, fail_all: bool = False, error: Exception | None = None):
         self.calls: list[dict] = []
         self.fail_html = fail_html
         self.fail_all = fail_all
+        self.error = error
 
     async def send_photo(self, **kwargs):
         self.calls.append(kwargs)
+        if self.error is not None:
+            raise self.error
         if self.fail_all or (self.fail_html and kwargs.get("parse_mode")):
-            raise RuntimeError("Bad Request: can't parse entities")
+            raise BadRequest("Can't parse entities")
         return SimpleNamespace(message_id=77)
 
 
@@ -73,6 +77,26 @@ class TestTelegramPhoto:
         channel = _telegram(_PhotoBot(fail_all=True))
 
         assert not await channel.send_image("4242", file_path=str(ws / "a.png"), session_id="s1")
+        channel._record_reply_route.assert_not_awaited()
+
+    async def test_a_refusal_with_no_caption_is_not_sent_again(self, ws):
+        (ws / "a.png").write_bytes(_PNG)
+        bot = _PhotoBot(fail_all=True)
+
+        assert not await _telegram(bot).send_image("4242", file_path=str(ws / "a.png"))
+        assert len(bot.calls) == 1
+
+    @pytest.mark.parametrize("caption", ["", "**hi**"])
+    async def test_a_timeout_is_unconfirmed_and_not_sent_again(self, ws, caption):
+        from nerve.channels.base import DeliveryUnconfirmed
+
+        (ws / "a.png").write_bytes(_PNG)
+        bot = _PhotoBot(error=TimedOut())
+        channel = _telegram(bot)
+
+        with pytest.raises(DeliveryUnconfirmed):
+            await channel.send_image("4242", file_path=str(ws / "a.png"), caption=caption, session_id="s1")
+        assert len(bot.calls) == 1
         channel._record_reply_route.assert_not_awaited()
 
 
@@ -118,6 +142,30 @@ class TestFallback:
         result = await send_image_handler(ctx, {"file_path": str(ws / "a.png")})
 
         assert result.content[0]["text"].startswith("Error: the image could not be delivered on telegram: a.png.")
+
+    async def test_an_unconfirmed_photo_is_not_sent_as_a_file_too(self, ws):
+        from nerve.channels.base import DeliveryUnconfirmed
+
+        (ws / "a.png").write_bytes(_PNG)
+        engine = _engine("telegram", image_ok=False, file_ok=True)
+        engine.router.send_image = AsyncMock(side_effect=DeliveryUnconfirmed("no answer from Telegram: Timed out"))
+        ctx = ToolContext(session_id="s1", workspace=ws, db=None, engine=engine)
+
+        result = await send_image_handler(ctx, {"file_path": str(ws / "a.png")})
+
+        assert result.content[0]["text"] == (
+            "Image sent, but telegram did not confirm it arrived (no answer from Telegram: Timed out); "
+            "do not send it again: a.png"
+        )
+        engine.router.send_file.assert_not_awaited()
+
+    async def test_no_channel_and_no_copy_is_an_error(self, ws):
+        engine = _engine(None, image_ok=False)
+        ctx = ToolContext(session_id="s1", workspace=ws, db=None, engine=engine)
+
+        result = await send_image_handler(ctx, {"url": "https://example.com/a.png"})
+
+        assert result.content[0]["text"].startswith("Error: image delivery is not available on this channel.")
 
     async def test_a_url_on_such_a_channel_is_an_error_too(self, ws):
         engine = _engine("slack", image_ok=False)

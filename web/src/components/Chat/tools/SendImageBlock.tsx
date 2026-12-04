@@ -5,10 +5,12 @@ import type { ToolCallBlockData } from '../../../types/chat';
 import { extractResultText } from '../../../utils/extractResultText';
 import { MarkdownContent } from '../MarkdownContent';
 
-/** The handler names its copy of a local image on this line of the result. */
-const WEB_URL = /^web_url: (\/api\/files\/uploads\/[A-Za-z0-9]+)$/m;
+/** The handler names its copy of a local image on a line like this one, the last of the result. */
+const WEB_URL = /^web_url: (\/api\/files\/uploads\/[A-Za-z0-9]+)$/gm;
 /** A refused call: the handler's errors start with this. */
 const ERROR_RESULT = /^Error:\s*/;
+/** What the handler said before its errors started with `Error:`, when nothing was delivered. */
+const OLD_UNDELIVERED = /^Image delivery not available/;
 /** A local image from before the copy existed still shows from its path while the file is there. */
 const IMAGE_FILE = /\.(png|jpe?g|gif|webp|avif|svg)$/i;
 
@@ -20,20 +22,20 @@ interface Source {
   name: string;
 }
 
-function sourceOf(block: ToolCallBlockData, result: string): Source | null {
-  const filePath = typeof block.input?.file_path === 'string' ? block.input.file_path : '';
-  const url = typeof block.input?.url === 'string' ? block.input.url : '';
-  const copy = WEB_URL.exec(result)?.[1];
-  if (copy) {
-    const name = filePath.split('/').pop() || 'image';
-    return { src: authUrl(copy), download: authUrl(`${copy}?download=1`), name };
-  }
-  if (/^https?:\/\//i.test(url)) {
-    return { src: url, download: url, name: url.split(/[?#]/)[0].split('/').pop() || 'image' };
-  }
+/** The copy the handler kept. Its line is the last one, so a name or an address earlier in the result can't stand in for it. */
+function copyOf(result: string): string | undefined {
+  let copy: string | undefined;
+  for (const m of result.matchAll(WEB_URL)) copy = m[1];
+  return copy;
+}
+
+/** An image this app serves: the copy, or the local file of an older call while it is there. */
+function sourceOf(filePath: string, copy: string | undefined): Source | null {
+  const name = filePath.split('/').pop() || 'image';
+  if (copy) return { src: authUrl(copy), download: authUrl(`${copy}?download=1`), name };
   if (filePath && IMAGE_FILE.test(filePath)) {
     const path = authUrl(`/api/files/download?path=${encodeURIComponent(filePath)}`);
-    return { src: path, download: path, name: filePath.split('/').pop() || 'image' };
+    return { src: path, download: path, name };
   }
   return null;
 }
@@ -42,6 +44,11 @@ function sourceOf(block: ToolCallBlockData, result: string): Source | null {
  * A `send_image` call: the image in the chat, its caption under it. The
  * image is a link marked for the app's image viewer (`data-lightbox`); with
  * no viewer mounted a click opens it in a tab.
+ *
+ * Only an image this app serves loads: the copy the handler kept, or an older
+ * call's local file. A remote `url` shows as its address, not loaded, as for
+ * an image of markdown on another site (see MarkdownImage): the browser loads
+ * an image with no click, and the address can carry data in its query.
  */
 export function SendImageBlock({ block }: { block: ToolCallBlockData }) {
   const [broken, setBroken] = useState(false);
@@ -56,14 +63,64 @@ export function SendImageBlock({ block }: { block: ToolCallBlockData }) {
   }
 
   const result = block.result ? extractResultText(block.result) : '';
-  const source = block.isError || ERROR_RESULT.test(result) ? null : sourceOf(block, result);
-  if (!source) {
-    const reason = result.replace(ERROR_RESULT, '');
+  const filePath = typeof block.input?.file_path === 'string' ? block.input.file_path : '';
+  const url = typeof block.input?.url === 'string' ? block.input.url : '';
+  const failed = Boolean(block.isError) || ERROR_RESULT.test(result) || OLD_UNDELIVERED.test(result);
+  // What the handler said, without the line that names the copy.
+  const said = result.replace(WEB_URL, '').replace(ERROR_RESULT, '').trim();
+  const failure = failed ? (
+    <div role="status" className="my-1.5 flex items-start gap-2 px-3 py-2 text-sm text-error">
+      <ImageOff size={14} className="shrink-0 mt-0.5" aria-hidden="true" />
+      <span className="min-w-0 break-words">Could not send the image{said && `: ${said}`}</span>
+    </div>
+  ) : null;
+  const captionView = caption && (
+    <div className="text-sm text-text-secondary"><MarkdownContent content={caption} /></div>
+  );
+
+  // A failed delivery still shows the copy the web UI has, with the failure.
+  const copy = copyOf(result);
+  if (failed && !copy) return failure;
+  const source = sourceOf(filePath, copy);
+
+  if (!source && /^https?:\/\//i.test(url)) {
     return (
-      <div role="status" className="my-1.5 flex items-start gap-2 px-3 py-2 text-sm text-error">
-        <ImageOff size={14} className="shrink-0 mt-0.5" aria-hidden="true" />
-        <span className="min-w-0 break-words">Could not send the image{reason && `: ${reason}`}</span>
-      </div>
+      <figure className="my-2 max-w-full">
+        <span
+          className="inline-flex items-baseline gap-1 max-w-full rounded border border-border-subtle px-1.5 py-0.5 text-sm text-text-muted"
+          title="Not loaded: the image is on another site"
+          data-remote-image=""
+        >
+          <ImageOff size={12} aria-hidden="true" className="shrink-0 self-center" />
+          <span className="sr-only">Image not loaded:</span>
+          <span className="font-mono text-xs text-text-dim break-all">{url}</span>
+        </span>
+        {captionView && <figcaption className="mt-1 min-w-0">{captionView}</figcaption>}
+      </figure>
+    );
+  }
+
+  if (!source) {
+    // Delivered, but not as an image this card can show (a BMP or TIFF, say).
+    const name = filePath.split('/').pop() || 'image';
+    const download = filePath ? authUrl(`/api/files/download?path=${encodeURIComponent(filePath)}`) : '';
+    return (
+      <figure className="my-2 max-w-full text-sm text-text-muted">
+        <div className="flex items-center gap-1 min-w-0">
+          <span className="min-w-0 break-words">{said || `Image sent: ${name}`}</span>
+          {download && (
+            <a
+              href={download}
+              download={name}
+              aria-label={`Download ${name}`}
+              className="shrink-0 p-1 rounded hover:text-text hover:bg-surface"
+            >
+              <Download size={12} aria-hidden="true" />
+            </a>
+          )}
+        </div>
+        {captionView && <figcaption className="mt-1 min-w-0">{captionView}</figcaption>}
+      </figure>
     );
   }
 
@@ -94,8 +151,9 @@ export function SendImageBlock({ block }: { block: ToolCallBlockData }) {
           />
         </a>
       )}
+      {failure}
       <figcaption className="mt-1 min-w-0 text-xs text-text-muted">
-        {caption && <div className="text-sm text-text-secondary"><MarkdownContent content={caption} /></div>}
+        {captionView}
         <div className="flex items-center gap-1 min-w-0">
           <span className="truncate">{source.name}</span>
           {!broken && (
