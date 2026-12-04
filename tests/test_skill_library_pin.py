@@ -535,7 +535,9 @@ class TestOwnCopy:
                 return cached(item_digest)
 
             monkeypatch.setattr(library, "cached", required_now)
+            choices = await db.get_skill_preferences()
             answer = await http.post(f"/api/skills/library/copies/{DECK}?version=1.0.0&digest={digest}")
+            assert await db.get_skill_preferences() == choices
         assert (answer.status_code, answer.json()["detail"]["code"]) == (409, "item_required")
         assert not (tmp_path / "ws" / "skills" / "deck").exists()
         assert [p.name for p in (tmp_path / "ws").iterdir() if p.name.startswith(".skill-copy-")] == []

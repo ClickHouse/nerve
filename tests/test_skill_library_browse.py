@@ -15,6 +15,7 @@ import asyncio
 import json
 import logging
 from contextlib import asynccontextmanager
+from pathlib import Path
 from urllib.parse import parse_qs
 
 import httpx
@@ -44,6 +45,7 @@ from nerve.skills.library_browse import (
 )
 from tests.conftest import TEST_ACTOR
 from tests.test_skill_library import (
+    BASE,
     CONSOLE_URL,
     DECK,
     FIXTURES,
@@ -195,6 +197,26 @@ async def _no_read(*_args, **_kwargs) -> None:
     """In place of AgentEngine._refresh_library: no read of the library."""
 
 
+# Another process that saves catalog.json: it stops after its check of the
+# saved generation (with the lock), until a line comes on its input.
+_SAVE_AND_WAIT = """
+import json, sys
+from pathlib import Path
+from nerve.skills import library
+
+base, state, document = sys.argv[1], Path(sys.argv[2]), Path(sys.argv[3])
+write = library.atomic_write_text
+
+def paused(path, content, **kwargs):
+    print("checked", flush=True)
+    sys.stdin.readline()
+    write(path, content, **kwargs)
+
+library.atomic_write_text = paused
+library.GatewayLibrary(base, state)._save(json.loads(document.read_text()))
+"""
+
+
 # --- The generation -----------------------------------------------------------
 
 
@@ -333,13 +355,20 @@ class TestGeneration:
             await daemon.close()
         assert json.loads((state / "catalog.json").read_text())["generation"] == newest
 
-    def test_two_saves_at_once_keep_the_newer_generation(self, gateway, tmp_path, monkeypatch):
-        """Two processes save at the same time. The older save has passed
-        its check and waits before its rename; the newer save then waits for
-        the lock, checks again after the older rename, and writes last."""
+    def test_two_processes_that_save_at_once_keep_the_newer_generation(
+        self, gateway, tmp_path, monkeypatch,
+    ):
+        """Another process (a command beside the gateway) has passed its
+        check and waits before its rename, with the lock. This process finds
+        the lock held, tries again, and saves after the other rename, with
+        the check after it: the newer document stays."""
+        import fcntl
         import os
         import stat
+        import subprocess
+        import sys
         import threading
+        import time
 
         from nerve.skills import library as library_module
 
@@ -349,34 +378,78 @@ class TestGeneration:
         gateway.publish("plan")
         newer = gateway.document()
         assert newer["generation"] > older["generation"]
-        real = library_module.atomic_write_text
-        older_checked = threading.Event()
-        newer_done = threading.Event()
+        older_file = tmp_path / "older.json"
+        older_file.write_text(json.dumps(older), encoding="utf-8")
+        command = subprocess.Popen(
+            [sys.executable, "-c", _SAVE_AND_WAIT, BASE, str(state), str(older_file)],
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
+            env={**os.environ, "PYTHONPATH": str(Path(__file__).parent.parent)},
+        )
+        try:
+            assert command.stdout.readline().strip() == "checked"
+            tries = []
+            real_flock = fcntl.flock
 
-        def write(path, content, **kwargs):
-            if json.loads(content)["generation"] == older["generation"]:
-                older_checked.set()
-                # Without the lock the newer save writes in this time.
-                newer_done.wait(0.5)
-            real(path, content, **kwargs)
+            def flock(fd, operation):
+                tries.append(operation)
+                return real_flock(fd, operation)
 
-        monkeypatch.setattr(library_module, "atomic_write_text", write)
-        command = gateway.library(state)
-        daemon = gateway.library(state)
-
-        def save_newer():
-            daemon._save(newer)
-            newer_done.set()
-
-        first = threading.Thread(target=command._save, args=(older,))
-        first.start()
-        assert older_checked.wait(5)
-        second = threading.Thread(target=save_newer)
-        second.start()
-        first.join(10)
-        second.join(10)
+            monkeypatch.setattr(fcntl, "flock", flock)
+            # Enough tries for a slow machine; the bound has its own test.
+            monkeypatch.setattr(library_module, "CATALOG_LOCK_ATTEMPTS", 300)
+            daemon = gateway.library(state)
+            saver = threading.Thread(target=daemon._save, args=(newer,))
+            saver.start()
+            deadline = time.monotonic() + 10
+            while len(tries) < 2 and time.monotonic() < deadline:
+                time.sleep(0.01)
+            # The lock of the other process stopped the first try.
+            assert len(tries) >= 2
+            command.stdin.write("\n")
+            command.stdin.flush()
+            assert command.wait(10) == 0
+            saver.join(10)
+            assert not saver.is_alive()
+        finally:
+            if command.poll() is None:
+                command.kill()
+                command.wait()
         assert json.loads((state / "catalog.json").read_text())["generation"] == newer["generation"]
         assert stat.S_IMODE(os.stat(state / "catalog.lock").st_mode) == 0o600
+
+    @pytest.mark.asyncio
+    async def test_a_held_lock_leaves_the_save_to_the_next_read(self, gateway, tmp_path, monkeypatch):
+        """Another process holds the lock (it is stopped): the save gives up
+        after its tries, the read ends, and the next read saves."""
+        import fcntl
+        import os
+        import time
+
+        from nerve.skills import library as library_module
+
+        monkeypatch.setattr(library_module, "CATALOG_LOCK_RETRY_SECONDS", 0.01)
+        state = tmp_path / "library"
+        state.mkdir()
+        gateway.publish("deck")
+        library = gateway.library(state)
+        # A lock on another open file of catalog.lock, as another process
+        # holds it.
+        holder = os.open(state / "catalog.lock", os.O_RDWR | os.O_CREAT, 0o600)
+        try:
+            fcntl.flock(holder, fcntl.LOCK_EX)
+            started = time.monotonic()
+            # A save that waits for the lock without bound fails here.
+            await asyncio.wait_for(library.refresh(), 10)
+            assert time.monotonic() - started < 5
+            assert library.catalog is not None
+            assert not (state / "catalog.json").exists()
+        finally:
+            os.close(holder)
+        try:
+            await library.refresh()
+        finally:
+            await library.close()
+        assert json.loads((state / "catalog.json").read_text())["generation"] == gateway.generation
 
 # --- The write client ---------------------------------------------------------
 
@@ -1377,6 +1450,39 @@ class TestDetail:
             assert engine._skill_manager.read_only_index_complete
             [deck] = (await http.get("/api/skills")).json()["skills"]
             assert deck["failed"] is False
+
+    @pytest.mark.asyncio
+    async def test_a_skills_sync_that_stops_after_a_failed_index_write(
+        self, tmp_path, db, gateway, external, unlocked, monkeypatch,
+    ):
+        """The index row of a library item fails, and then the removal of a
+        stale row fails too, so the scan stops with an error. The next read
+        of the same document writes the row."""
+        gateway.publish("deck")
+        async with _running(tmp_path, db, gateway) as (engine, _):
+            await db.delete_skill_row(DECK)
+            await db.upsert_skill(skill_id="gone", name="gone", description="", version="1.0.0")
+            real_upsert, real_delete = db.upsert_skill, db.delete_skill_row
+
+            async def failing_upsert(skill_id, *args, **kwargs):
+                if skill_id == DECK:
+                    raise RuntimeError("database is locked")
+                return await real_upsert(skill_id, *args, **kwargs)
+
+            async def failing_delete(skill_id):
+                raise RuntimeError("database is locked")
+
+            monkeypatch.setattr(db, "upsert_skill", failing_upsert)
+            monkeypatch.setattr(db, "delete_skill_row", failing_delete)
+            with pytest.raises(RuntimeError):
+                await engine._skill_manager.discover()
+            assert not engine._skill_manager.read_only_index_complete
+            monkeypatch.setattr(db, "upsert_skill", real_upsert)
+            monkeypatch.setattr(db, "delete_skill_row", real_delete)
+            await engine._refresh_library()
+            assert await db.get_skill_row(DECK) is not None
+            assert await db.get_skill_row("gone") is None
+            assert engine._skill_manager.read_only_index_complete
 
     @pytest.mark.asyncio
     async def test_an_archive_that_another_process_cached_is_scanned(

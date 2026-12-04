@@ -77,6 +77,10 @@ CATALOG_FILE = "catalog.json"
 # The lock of the save of catalog.json, beside it: one process at a time
 # from the check of the saved generation to the rename.
 CATALOG_LOCK_FILE = "catalog.lock"
+# A save tries the lock this many times, with this wait between two tries
+# (at most about 1 second), then leaves the document for the next read.
+CATALOG_LOCK_ATTEMPTS = 10
+CATALOG_LOCK_RETRY_SECONDS = 0.1
 CACHE_DIR = "cache"
 # The prefix of a folder that an unpack writes before it is in place.
 UNPACK_PREFIX = ".unpack-"
@@ -902,13 +906,25 @@ class GatewayLibrary:
         command beside it) can have saved a newer one. An exclusive lock on
         ``catalog.lock`` holds from the check to the rename, so two
         processes cannot both pass the check and then write in the wrong
-        order. Blocking."""
+        order. When another process holds the lock for longer than the
+        tries of :data:`CATALOG_LOCK_ATTEMPTS`, raises
+        :class:`BlockingIOError`: the write waits for the next read, and a
+        stopped process cannot stop the reads of this one. Blocking."""
         import fcntl
 
         self.state_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
         lock = os.open(self.catalog_lock_file, os.O_RDWR | os.O_CREAT | os.O_CLOEXEC, 0o600)
         try:
-            fcntl.flock(lock, fcntl.LOCK_EX)
+            for attempt in range(1, CATALOG_LOCK_ATTEMPTS + 1):
+                try:
+                    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    break
+                except BlockingIOError:
+                    if attempt == CATALOG_LOCK_ATTEMPTS:
+                        raise BlockingIOError(
+                            f"{self.catalog_lock_file.name} is held by another process"
+                        ) from None
+                    time.sleep(CATALOG_LOCK_RETRY_SECONDS)
             saved = self._saved()
             if saved is not None and saved[1] > payload["generation"]:
                 logger.debug(

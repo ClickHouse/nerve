@@ -637,6 +637,9 @@ class SkillManager:
                 logger.error("Failed to load skill %s: %s", skill_id, e)
                 if entry.source not in (SOURCE_WORKSPACE, SOURCE_PLATFORM):
                     index_complete = False
+                    # At once: a later step of this scan can fail too, and
+                    # the flag must still say that a row is missing.
+                    self.read_only_index_complete = False
 
         # Remove the index rows of skills that no longer exist on the
         # filesystem. The preference and the usage records stay.
