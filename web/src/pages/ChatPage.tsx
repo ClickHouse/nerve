@@ -68,7 +68,7 @@ function ChatPageView() {
   const {
     sessions, archivedSessions, systemSessions, activeSession, virtualSession, messages,
     isStreaming, loading,
-    agentStatus, contextUsage, backendStatus, currentTodos, currentCCTasks,
+    agentStatus, contextUsage, backendStatus, servingModel, currentTodos, currentCCTasks,
     sidebarCollapsed, mobileSidebarOpen, panelVisible,
     modifiedFiles, modifiedFilesCount, sessionTasks,
     backendDefault, newChatBackend,
@@ -86,6 +86,7 @@ function ChatPageView() {
     agentStatus: s.agentStatus,
     contextUsage: s.contextUsage,
     backendStatus: s.backendStatus,
+    servingModel: s.servingModel,
     currentTodos: s.currentTodos,
     currentCCTasks: s.currentCCTasks,
     sidebarCollapsed: s.sidebarCollapsed,
@@ -411,9 +412,22 @@ function ChatPageView() {
                 const model = activeSessionRow?.model;
                 // The chat's own effort, when it has one (Default adds nothing).
                 const effort = activeSessionRow?.effort;
-                return model ? (
-                  <span className="hidden md:inline shrink-0 text-xs text-text-faint bg-surface-raised px-1.5 py-0.5 rounded">
-                    {modelLabel(model)}{effort ? ` · ${effort}` : ''}
+                // The provider can answer with another model than the chat's
+                // own (a fallback under load). The badge then names the model
+                // that answers, in the tone of the chat's "Model downgraded"
+                // marker, and goes back with the "Model changed" one.
+                const serving = servingModel || null;
+                const shown = serving ?? model;
+                return shown ? (
+                  <span
+                    title={serving && model
+                      ? `Served by ${serving} in place of this chat's model, ${model}`
+                      : undefined}
+                    className={`hidden md:inline shrink-0 text-xs px-1.5 py-0.5 rounded ${
+                      serving ? 'text-warning bg-warning-bg' : 'text-text-faint bg-surface-raised'
+                    }`}
+                  >
+                    {modelLabel(shown)}{effort ? ` · ${effort}` : ''}
                   </span>
                 ) : null;
               })()}

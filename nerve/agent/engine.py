@@ -1824,9 +1824,8 @@ class AgentEngine:
             # Seed the serving-model baseline from the last persisted
             # observation so downgrade detection survives restarts without
             # re-firing an event on every resumed session.
-            if session and session_id not in self._observed_models:
-                if session_meta.get("observed_model"):
-                    self._observed_models[session_id] = session_meta["observed_model"]
+            if session:
+                self._restore_observed_model(session_id, session_meta, requested_model)
 
             # A fork keeps its source until its first completed turn
             # (_persist_turn clears it). The source is never the fork's own
@@ -3665,6 +3664,58 @@ class AgentEngine:
             downgrade=downgrade,
         )
 
+    def serving_model(self, session: dict) -> str | None:
+        """The model that answers a session in place of its own model.
+
+        None while the session's model (``sessions.model``) answers, and
+        for a session that has no reply yet. A value means that the last
+        reply came from another model family: the state that a
+        ``model_change`` block with ``downgrade`` announced.
+
+        Read from the observation that change detection keeps: the live
+        one, made under the model of the session's client, else the one
+        that the last turn stored (``observed_model`` under
+        ``observed_under``), so it survives a restart. An observation
+        counts only for the model it was made under: after the person
+        picks another model it says nothing, also when a turn that was
+        running at the pick stores it later.
+        """
+        session_id = session["id"]
+        own = session.get("model")
+        observed = self._observed_models.get(session_id)
+        under = self._session_models.get(session_id)
+        if not (observed and under):
+            meta = self._row_metadata(session)
+            observed, under = meta.get("observed_model"), meta.get("observed_under")
+        if (
+            not (own and observed and under)
+            or _model_family(under) != _model_family(own)
+            or _model_family(observed) == _model_family(own)
+        ):
+            return None
+        return observed
+
+    def _restore_observed_model(
+        self, session_id: str, session_meta: dict, model: str,
+    ) -> None:
+        """Set the baseline of serving-model changes for a client built on
+        ``model``.
+
+        The baseline is the session's last observation under this model:
+        the live one, else the one stored with the last turn, so that
+        change detection does not fire again on every resumed session. An
+        observation under another model is dropped (the person picked this
+        one since): the first reply is then compared with ``model`` itself,
+        so the pick is no serving-model change and a fallback of the new
+        model is one.
+        """
+        observed = session_meta.get("observed_model")
+        under = session_meta.get("observed_under")
+        if not (observed and under) or _model_family(under) != _model_family(model):
+            self._observed_models.pop(session_id, None)
+        else:
+            self._observed_models.setdefault(session_id, observed)
+
     async def _process_agent_event(
         self, session_id: str, event: Any, st: _TurnState,
     ) -> bool:
@@ -4237,10 +4288,13 @@ class AgentEngine:
             session_record = await self.db.get_session(session_id)
             meta = json.loads(session_record.get("metadata") or "{}") if session_record else {}
             meta["last_usage"] = usage_data
-            if st.last_model:
+            bound_model = self._session_models.get(session_id)
+            if st.last_model and bound_model:
                 # Baseline for serving-model change detection across
-                # restarts (see _track_serving_model).
+                # restarts (see _track_serving_model), with the model that
+                # the turn ran under: it counts only for that one.
                 meta["observed_model"] = st.last_model
+                meta["observed_under"] = bound_model
 
             # Extract server_tool_use counts
             server_tool = st.last_usage.get("server_tool_use") or {}
@@ -4305,7 +4359,10 @@ class AgentEngine:
                 current = self._row_metadata(await self.db.get_session(session_id))
                 current.update({
                     key: meta[key]
-                    for key in ("last_usage", "observed_model", "_sdk_cumulative_cost")
+                    for key in (
+                        "last_usage", "observed_model", "observed_under",
+                        "_sdk_cumulative_cost",
+                    )
                     if key in meta
                 })
                 await self.db.update_session_metadata(session_id, current)

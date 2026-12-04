@@ -240,6 +240,11 @@ interface ChatState {
     context_tokens?: number;
   } | null;
   backendStatus:{ subtype: string; data: Record<string, unknown> } | null;
+  // The model that answers the open chat in place of its own (the provider
+  // switched it: a "Model downgraded" marker in the chat), or null while its
+  // own model answers. The header's model badge names it. From the session's
+  // status on every bind, then kept by `model_changed`.
+  servingModel: string | null;
   // TodoWrite panel state (legacy Claude Code todos)
   currentTodos: TodoItem[];
   // Claude Code 2.1+ task panel state (TaskCreate / TaskUpdate / TaskList)
@@ -556,6 +561,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
   agentStatus: { state: 'idle' },
   contextUsage: null,
   backendStatus: null,
+  servingModel: null,
   currentTodos: [],
   currentCCTasks: [],
   quotes: [],
@@ -1492,10 +1498,15 @@ export const useChatStore = create<ChatState>((set, get) => ({
     // re-point the row immediately; revert if the server rejects the pick
     // (e.g. a model the session's backend can't serve).
     const prev = get().sessions.find(s => s.id === sessionId)?.model;
-    const repoint = (m: string | undefined) => set((state) => ({
+    const prevServing = get().servingModel;
+    const repoint = (m: string | undefined, serving: string | null) => set((state) => ({
       sessions: state.sessions.map(s => s.id === sessionId ? { ...s, model: m } : s),
+      ...(state.activeSession === sessionId ? { servingModel: serving } : {}),
     }));
-    repoint(model);
+    // What the provider answered with in place of the old model ends with
+    // it: the header names the pick (the server counts an observation only
+    // for the model it was made under).
+    repoint(model, model === prev ? prevServing : null);
     try {
       const updated = await api.updateSession(sessionId, { model });
       // On a model without a Daybreak program the server turns the switch of
@@ -1509,7 +1520,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
       }));
     } catch (e) {
       console.error('Failed to update session model:', e);
-      repoint(prev);
+      repoint(prev, prevServing);
     }
   },
 
@@ -1736,6 +1747,8 @@ export const useChatStore = create<ChatState>((set, get) => ({
         streamingBlocks: [],
         isStreaming: false,
         agentStatus: { state: 'idle' as const },
+        // The new chat has no reply: what answered the chat before is not its.
+        servingModel: null,
         messages: [
           // Attribute the deferred prompt to the requester; the Nerve-generated
           // acknowledgement has no actor_id.
