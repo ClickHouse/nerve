@@ -921,8 +921,12 @@ class AgentEngine:
         return self._library
 
     def _library_scanned(self) -> dict[str, str | None]:
-        """The library skills of the last skill scan: id to digest."""
-        if self._skill_manager is None:
+        """The library skills of the last skill scan: id to digest. No
+        skill when the last scan could not write the index row of a library
+        item, whatever started it (the start, Skills Sync, a read): then
+        each read scans again until a scan writes every row
+        (GatewayLibrary.scan_lacks_cached)."""
+        if self._skill_manager is None or not self._skill_manager.read_only_index_complete:
             return {}
         return {
             skill.id: skill.digest

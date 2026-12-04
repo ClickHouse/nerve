@@ -74,6 +74,9 @@ SOURCE_LIBRARY = "library"
 LIBRARY_PATH = "/library"
 BLOB_PATH = "/library/blobs/"
 CATALOG_FILE = "catalog.json"
+# The lock of the save of catalog.json, beside it: one process at a time
+# from the check of the saved generation to the rename.
+CATALOG_LOCK_FILE = "catalog.lock"
 CACHE_DIR = "cache"
 # The prefix of a folder that an unpack writes before it is in place.
 UNPACK_PREFIX = ".unpack-"
@@ -813,7 +816,7 @@ class GatewayLibrary:
     ``scanned()`` gives the library skills of the last scan of the process
     (id to digest): a read that finds a served release in the cache that the
     last scan does not hold (an archive that another process fetched, a
-    failed scan) makes a scan due.
+    failed scan, a scan that could not write an index row) makes a scan due.
 
     After each read and each write, :meth:`refresh` and the writes call
     ``on_change`` when the items that Nerve can serve changed.
@@ -843,6 +846,7 @@ class GatewayLibrary:
         self._base_url = base
         self.state_dir = Path(state_dir)
         self.catalog_file = self.state_dir / CATALOG_FILE
+        self.catalog_lock_file = self.state_dir / CATALOG_LOCK_FILE
         self.cache_dir = self.state_dir / CACHE_DIR
         self.catalog: LibraryCatalog | None = None
         self.read_revision = ""
@@ -895,16 +899,27 @@ class GatewayLibrary:
     def _save(self, payload: Any) -> None:
         """Write ``catalog.json``, unless it holds a document of a higher
         generation: another process of the instance (the gateway, or a
-        command beside it) can have saved a newer one."""
+        command beside it) can have saved a newer one. An exclusive lock on
+        ``catalog.lock`` holds from the check to the rename, so two
+        processes cannot both pass the check and then write in the wrong
+        order. Blocking."""
+        import fcntl
+
         self.state_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
-        saved = self._saved()
-        if saved is not None and saved[1] > payload["generation"]:
-            logger.debug(
-                "Library catalog %s has generation %d, above %d; kept",
-                self.catalog_file, saved[1], payload["generation"],
-            )
-            return
-        atomic_write_text(self.catalog_file, json.dumps(payload), mode=0o600)
+        lock = os.open(self.catalog_lock_file, os.O_RDWR | os.O_CREAT | os.O_CLOEXEC, 0o600)
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            saved = self._saved()
+            if saved is not None and saved[1] > payload["generation"]:
+                logger.debug(
+                    "Library catalog %s has generation %d, above %d; kept",
+                    self.catalog_file, saved[1], payload["generation"],
+                )
+                return
+            atomic_write_text(self.catalog_file, json.dumps(payload), mode=0o600)
+        finally:
+            # Closing the file releases the lock.
+            os.close(lock)
 
     def _saved(self) -> tuple[Any, int] | None:
         """The decoded document in ``catalog.json`` and its generation;

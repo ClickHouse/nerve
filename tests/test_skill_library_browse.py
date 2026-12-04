@@ -333,6 +333,51 @@ class TestGeneration:
             await daemon.close()
         assert json.loads((state / "catalog.json").read_text())["generation"] == newest
 
+    def test_two_saves_at_once_keep_the_newer_generation(self, gateway, tmp_path, monkeypatch):
+        """Two processes save at the same time. The older save has passed
+        its check and waits before its rename; the newer save then waits for
+        the lock, checks again after the older rename, and writes last."""
+        import os
+        import stat
+        import threading
+
+        from nerve.skills import library as library_module
+
+        state = tmp_path / "library"
+        gateway.publish("deck")
+        older = gateway.document()
+        gateway.publish("plan")
+        newer = gateway.document()
+        assert newer["generation"] > older["generation"]
+        real = library_module.atomic_write_text
+        older_checked = threading.Event()
+        newer_done = threading.Event()
+
+        def write(path, content, **kwargs):
+            if json.loads(content)["generation"] == older["generation"]:
+                older_checked.set()
+                # Without the lock the newer save writes in this time.
+                newer_done.wait(0.5)
+            real(path, content, **kwargs)
+
+        monkeypatch.setattr(library_module, "atomic_write_text", write)
+        command = gateway.library(state)
+        daemon = gateway.library(state)
+
+        def save_newer():
+            daemon._save(newer)
+            newer_done.set()
+
+        first = threading.Thread(target=command._save, args=(older,))
+        first.start()
+        assert older_checked.wait(5)
+        second = threading.Thread(target=save_newer)
+        second.start()
+        first.join(10)
+        second.join(10)
+        assert json.loads((state / "catalog.json").read_text())["generation"] == newer["generation"]
+        assert stat.S_IMODE(os.stat(state / "catalog.lock").st_mode) == 0o600
+
 # --- The write client ---------------------------------------------------------
 
 
@@ -1301,6 +1346,35 @@ class TestDetail:
             await engine._refresh_library()
             assert await db.get_skill_row(DECK) is not None
             assert not engine.library._scan_due
+            [deck] = (await http.get("/api/skills")).json()["skills"]
+            assert deck["failed"] is False
+
+    @pytest.mark.asyncio
+    async def test_a_failed_index_write_of_skills_sync_is_written_at_the_next_read(
+        self, tmp_path, db, gateway, external, unlocked, monkeypatch, bypass_auth,
+    ):
+        """Skills Sync cannot write the index row of a cached library item:
+        the next read of the same document scans again and writes it."""
+        gateway.publish("deck")
+        async with _running(tmp_path, db, gateway) as (engine, _), \
+                _api(engine, db, monkeypatch, bypass_auth) as http:
+            await db.delete_skill_row(DECK)
+            real = db.upsert_skill
+            failures = [RuntimeError("database is locked")]
+
+            async def flaky(skill_id, *args, **kwargs):
+                if skill_id == DECK and failures:
+                    raise failures.pop()
+                return await real(skill_id, *args, **kwargs)
+
+            monkeypatch.setattr(db, "upsert_skill", flaky)
+            assert (await http.post("/api/skills/sync")).status_code == 200
+            assert await db.get_skill_row(DECK) is None
+            [deck] = (await http.get("/api/skills")).json()["skills"]
+            assert deck["failed"] is True
+            await engine._refresh_library()
+            assert await db.get_skill_row(DECK) is not None
+            assert engine._skill_manager.read_only_index_complete
             [deck] = (await http.get("/api/skills")).json()["skills"]
             assert deck["failed"] is False
 
