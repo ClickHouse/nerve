@@ -3101,6 +3101,8 @@ Nerve then does these steps:
   A larger candidate sends nothing and gives `candidate_invalid`.
 - It sends these bytes in `POST <mcp_gateway_url>/library/proposals` with
   `Content-Type: application/json`, with a total time limit of 60 seconds.
+  The connection to the gateway has a limit of 10 seconds: when it does not
+  complete, nothing was sent, and the tool gives `not_sent`.
   The request has no credential and no person header: the gateway takes
   the agent from its connection, and the person is in the body. The
   gateway answers `201` with the proposal (`id`, `state` `open`,

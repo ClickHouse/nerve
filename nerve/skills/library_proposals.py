@@ -144,6 +144,11 @@ MAX_STATED_INPUT_BYTES = 500
 MAX_PROPOSE_RESULT_BYTES = 4 * 1024
 #: The time of one call to the MCP gateway.
 CALL_TIMEOUT_SECONDS = 60.0
+#: The time to connect to the MCP gateway, and to wait for a connection of
+#: the pool. It is shorter than :data:`CALL_TIMEOUT_SECONDS`, so that a
+#: connection that does not complete gives :data:`NOT_SENT` before the
+#: limit of the call: no byte of the request left Nerve.
+CONNECT_TIMEOUT_SECONDS = 10.0
 #: The status of a proposal that the library took.
 PROPOSAL_CREATED = 201
 #: The lowest status of a server error.
@@ -744,7 +749,9 @@ async def _post(library: GatewayLibrary, body: bytes) -> tuple[int, bytes, int |
             "Accept": "application/json",
             "Accept-Encoding": "identity",
         },
-        timeout=CALL_TIMEOUT_SECONDS,
+        timeout=httpx.Timeout(
+            CALL_TIMEOUT_SECONDS, connect=CONNECT_TIMEOUT_SECONDS, pool=CONNECT_TIMEOUT_SECONDS,
+        ),
     ) as response:
         status = response.status_code
         if status == GATEWAY_NOT_FOUND:

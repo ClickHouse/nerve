@@ -807,6 +807,57 @@ class TestTheCall:
         monkeypatch.setattr(proposals_mod, "_post", slow)
         assert (await rig.refused()).code == NO_ANSWER
 
+    async def test_the_connect_and_the_pool_wait_have_a_shorter_limit(self, rig):
+        await rig.propose()
+        [request] = rig.fake.requests
+        timeout = request.extensions["timeout"]
+        assert timeout["connect"] == timeout["pool"] == proposals_mod.CONNECT_TIMEOUT_SECONDS
+        assert timeout["read"] == timeout["write"] == proposals_mod.CALL_TIMEOUT_SECONDS
+        assert proposals_mod.CONNECT_TIMEOUT_SECONDS < proposals_mod.CALL_TIMEOUT_SECONDS
+
+    async def test_a_connection_that_does_not_complete_is_not_sent(self, tmp_path, monkeypatch):
+        """The network does not complete the connection: httpx gives
+        ConnectTimeout at the connect limit, before the limit of the call."""
+        import httpcore
+
+        class Hanging(httpcore.AsyncNetworkBackend):
+            def __init__(self) -> None:
+                self.timeouts: list[float | None] = []
+
+            async def connect_tcp(self, host, port, timeout=None, local_address=None, socket_options=None):
+                self.timeouts.append(timeout)
+                await asyncio.sleep(timeout if timeout is not None else 3600)
+                raise httpcore.ConnectTimeout("the connection did not complete")
+
+            async def sleep(self, seconds):
+                await asyncio.sleep(seconds)
+
+        monkeypatch.setattr(proposals_mod, "CONNECT_TIMEOUT_SECONDS", 0.05)
+        monkeypatch.setattr(proposals_mod, "CALL_TIMEOUT_SECONDS", 5.0)
+        transport = httpx.AsyncHTTPTransport()
+        backend = Hanging()
+        transport._pool._network_backend = backend
+        library = _library(tmp_path, transport=transport)
+        try:
+            loop = asyncio.get_running_loop()
+            start = loop.time()
+            with pytest.raises(ProposalError) as raised:
+                await send_proposal(library, {"x": "y"})
+            assert loop.time() - start < 2.0
+        finally:
+            await library.close()
+        assert (raised.value.code, raised.value.message) == (NOT_SENT, NOT_SENT_SENTENCE)
+        assert backend.timeouts == [0.05]
+
+    async def test_an_answer_that_does_not_end_after_the_request_left_is_no_answer(self, rig, monkeypatch):
+        """The request reached the gateway: the outcome is not known."""
+        monkeypatch.setattr(proposals_mod, "CONNECT_TIMEOUT_SECONDS", 0.05)
+        monkeypatch.setattr(proposals_mod, "CALL_TIMEOUT_SECONDS", 0.2)
+        rig.fake.stall = True
+        error = await asyncio.wait_for(rig.refused(), 5)
+        assert error.code == NO_ANSWER and error.code in UNKNOWN_OUTCOME_REASONS
+        assert len(rig.fake.requests) == 1
+
     async def test_an_answer_with_a_content_coding_is_not_valid(self, rig):
         rig.fake.headers = {"Content-Encoding": "gzip"}
         assert (await rig.refused()).code == INVALID_ANSWER
