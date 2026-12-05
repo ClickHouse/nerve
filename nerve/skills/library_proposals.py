@@ -107,8 +107,7 @@ LIBRARY_TOOLS = frozenset({SEARCH_TOOL, PROPOSE_TOOL, LIST_TOOL})
 #: The guidance for the skills library in the system prompt. A session gets
 #: it only while its tool list has the tools of :data:`LIBRARY_TOOLS`
 #: (:func:`~nerve.agent.prompts.build_system_prompt`). The descriptions of
-#: the tools hold the steps of a proposal and what happens to it; this text
-#: does not repeat them.
+#: the tools hold the steps of a proposal; this text does not repeat them.
 LIBRARY_GUIDANCE = f"""\
 # Skills library of the organization
 
@@ -116,10 +115,11 @@ Your organization shares skills in a library. Obey these rules:
 
 - Before you create a skill, or suggest a new skill to a person, use \
 `{SEARCH_TOOL}` to find a skill that does the same work. If the organization \
-has one, do not make a copy: tell the person about it. If that skill must \
-change, propose a change to it.
-- A skill with an `@org/` ID is read only on this agent. To change it, do the \
-steps in the descriptions of `{LIST_TOOL}` and `{PROPOSE_TOOL}`.
+has one, do not make a copy: tell the person about it. A person installs it on \
+this agent on the Skills page of Nerve.
+- You can propose a change only to a skill with an `@org/` ID. Such a skill is \
+read only on this agent. To change it, do the steps in the descriptions of \
+`{LIST_TOOL}` and `{PROPOSE_TOOL}`.
 - When a skill of this agent works well, think about whether the organization \
 should have it. All three must be true: other agents or people of the \
 organization would use it; `{SEARCH_TOOL}` finds no skill that does the same \
@@ -129,7 +129,9 @@ detail that is only for this agent or its people.
 `@org/<slug>` before a person agrees. In a conversation, the person must say \
 yes. In a scheduled run, make the proposal with `{PROPOSE_TOOL}` a step of the \
 plan that you propose, so that the person reviews it with the plan. The \
-session that implements the approved plan does that step."""
+session that implements the approved plan does that step.
+- A proposal publishes nothing until people of the organization review it in \
+the console."""
 
 #: The most bytes of the body of one proposal: the encoded arguments, as
 #: the MCP gateway measures them.
@@ -144,6 +146,8 @@ MAX_PROPOSE_RESULT_BYTES = 4 * 1024
 CALL_TIMEOUT_SECONDS = 60.0
 #: The status of a proposal that the library took.
 PROPOSAL_CREATED = 201
+#: The lowest status of a server error.
+FIRST_SERVER_ERROR = 500
 #: The longest wait of a rate-limited proposal: the gateway takes 5
 #: proposals of an agent in 10 minutes.
 MAX_PROPOSE_RETRY_AFTER_SECONDS = 10 * 60
@@ -218,8 +222,14 @@ REFUSAL_SENTENCES: dict[str, str] = {
     REASON_RATE_LIMITED: "This agent sent 5 proposals in 10 minutes, the most that the library takes.",
     REASON_AGENT_REQUEST_LIMIT: (
         "The MCP gateway had too many requests of this agent at the same time, and no proposal was "
-        "made. Try again in a minute."
+        "made."
     ),
+}
+#: The wait of each reason with a ``Retry-After``, when the answer has no
+#: valid ``Retry-After``.
+DEFAULT_WAIT: dict[str, str] = {
+    REASON_RATE_LIMITED: f"Wait {MAX_PROPOSE_RETRY_AFTER_SECONDS // 60} minutes",
+    REASON_AGENT_REQUEST_LIMIT: "Wait 1 minute",
 }
 #: The sentence of a proposal route that answers that it offers no library.
 NO_LIBRARY_SENTENCE = (
@@ -626,8 +636,7 @@ def proposal_arguments(
     within the rules of the library, with an empty title: the title of a
     session can hold text of a person (Nerve makes it from the first
     message), and the decision comes back by the id alone.
-    Raises :class:`ProposalError` when the encoded arguments are larger
-    than :data:`MAX_PROPOSE_ARGUMENTS_BYTES`."""
+    :func:`send_proposal` checks the size of the encoded arguments."""
     sessions = []
     if _stored_text(session_id, 1, MAX_SESSION_ID_BYTES):
         sessions.append({"id": session_id, "title": ""})
@@ -642,8 +651,6 @@ def proposal_arguments(
         "inputs": inputs,
         "requestedBy": requested_by if is_principal(requested_by) else None,
     }
-    if len(encode_arguments(arguments)) > MAX_PROPOSE_ARGUMENTS_BYTES:
-        raise _refused(TOO_LARGE_SENTENCE)
     return arguments
 
 
@@ -682,20 +689,27 @@ def refusal_error(status: int, body: bytes, retry_after: int | None = None) -> P
     """The error of an answer that is not ``201``. ``404`` is "no library",
     with any body. Another status needs a body ``{"reason"}``: a known
     reason must come with its status, and gives Nerve's sentence; another
-    reason in the format of a reason gives the code. Anything else is not a
-    valid answer. ``retry_after`` goes into the sentence of
-    :data:`REASON_RATE_LIMITED`."""
+    reason in the format of a reason, with a status from 400 to 499, gives
+    the code. Anything else is not a valid answer: a server error that the
+    contract does not give for its reason can come from a proxy after the
+    proposal arrived. ``retry_after`` goes into the sentence of a reason of
+    :data:`DEFAULT_WAIT`."""
     if status == GATEWAY_NOT_FOUND:
         return ProposalError(REASON_NO_LIBRARY, NO_LIBRARY_SENTENCE)
     reason = _reason(body)
     known = REASON_STATUS.get(reason) if reason is not None else None
-    if reason is None or status < GATEWAY_BAD_REQUEST or (known is not None and known != status):
+    if (
+        reason is None
+        or status < GATEWAY_BAD_REQUEST
+        or (known is None and status >= FIRST_SERVER_ERROR)
+        or (known is not None and known != status)
+    ):
         logger.warning("Library proposal: the refusal of the library is not valid (HTTP %d)", status)
         return ProposalError(INVALID_ANSWER, INVALID_ANSWER_SENTENCE)
-    if reason == REASON_RATE_LIMITED:
+    if reason in DEFAULT_WAIT:
         wait = (
             f"Wait {retry_after} second{'' if retry_after == 1 else 's'}" if retry_after is not None
-            else f"Wait {MAX_PROPOSE_RETRY_AFTER_SECONDS // 60} minutes"
+            else DEFAULT_WAIT[reason]
         )
         return ProposalError(reason, f"{REFUSAL_SENTENCES[reason]} {wait}, then propose again.")
     return ProposalError(
@@ -733,6 +747,9 @@ async def _post(library: GatewayLibrary, body: bytes) -> tuple[int, bytes, int |
         timeout=CALL_TIMEOUT_SECONDS,
     ) as response:
         status = response.status_code
+        if status == GATEWAY_NOT_FOUND:
+            # The status alone means "no library": the body is not read.
+            return status, b"", None
         limit = MAX_PROPOSE_RESULT_BYTES if status == PROPOSAL_CREATED else MAX_ERROR_BYTES
         answer = await _read_body(response, limit, "proposal answer")
         retry_after = _wait_seconds(response) if status == GATEWAY_RATE_LIMITED else None

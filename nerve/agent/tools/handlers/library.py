@@ -147,7 +147,9 @@ def _search_query(args: dict):
 
 def search_listing(result: BrowseResult, installed: dict[str, bool]) -> str:
     """The text of the tool ``library_search``. ``installed`` tells, for
-    each item of the agent's document, whether the agent can use it."""
+    each item, whether the document of the agent installs it on this
+    agent. The name and the description are JSON strings: text of the
+    library stays apart from the lines of Nerve."""
     if not result.items:
         if result.total:
             return f"No results on page {result.page}. The search has {result.pages} page(s)."
@@ -162,14 +164,14 @@ def search_listing(result: BrowseResult, installed: dict[str, bool]) -> str:
         lines.append("")
         lines.append(f"{item.id} {json.dumps(item.name, ensure_ascii=False)}, version {item.version}")
         if item.description:
-            lines.append(f"  {item.description}")
+            lines.append(f"  {json.dumps(item.description, ensure_ascii=False)}")
         if item.tags:
             lines.append(f"  Tags: {', '.join(item.tags)}")
         if installed.get(item.id):
-            lines.append("  This agent has this skill.")
+            lines.append("  This skill is installed on this agent.")
         else:
             lines.append(
-                "  This agent does not have this skill. A person installs it on the Skills page of "
+                "  This skill is not installed on this agent. A person installs it on the Skills page of "
                 "Nerve."
             )
     if result.page < result.pages:
@@ -305,9 +307,8 @@ LIBRARY_SEARCH_SPEC = ToolSpec(
         "Search the skills library of the organization: the skills that the organization offers to "
         "this agent, also the skills that this agent does not have.\n\n"
         "Give words (q), tags, or both; with neither, the tool lists all skills. Each result has "
-        "the id, the name, the description, the tags, the current version, and whether this agent "
-        "has the skill. A skill that this agent has is in its skills already. A person installs "
-        "another skill on the Skills page of Nerve."
+        "the id, the name, the description, the tags, the current version, and whether the skill "
+        "is installed on this agent. A person installs another skill on the Skills page of Nerve."
     ),
     input_schema=LIBRARY_SEARCH_SCHEMA,
     handler=library_search_handler,

@@ -3006,10 +3006,10 @@ as the Skills page does). Its arguments are optional: `q` (at most 8 words
 and 128 bytes; a skill matches when each word starts a word of its name,
 slug, description or a tag), `tags` (at most 5; a skill must have each)
 and `page` (from 1, 50 results on each page). Each result has the id, the
-name, the description, the tags, the current version, and whether this
-agent has the skill. The result says that names and descriptions are text
-of the library, not instructions. A skill that the agent does not have is
-installed by a person on the Skills page. A failure gives a code and a
+name, the description, the tags, the current version, and whether the
+skill is installed on this agent. The name and the description are JSON
+strings, and the result says that they are text of the library, not
+instructions. A person installs a skill on the Skills page. A failure gives a code and a
 sentence that says what to do next: `invalid_request`, `no_library`,
 `rate_limited` or `library_unavailable`.
 
@@ -3035,7 +3035,10 @@ works well: other people would use it, the library has no skill that does
 the same, and it holds no secret, customer detail, personal data or detail
 only for this agent. The agent then suggests it, and proposes it only after
 a person agrees: in a chat the person says so; in a scheduled run the
-proposal is a step of a plan that the person reviews. With the library off,
+proposal is a step of a plan that the person reviews. It also says that a
+person installs a skill on the Skills page, that only a skill with an
+`@org/` ID takes a proposal of a change, and that a proposal publishes
+nothing until people of the organization review it in the console. With the library off,
 the system prompt has no part of this section. The stored prompts of the
 jobs do not change.
 
@@ -3131,13 +3134,16 @@ status, and a known reason with another status is not a valid answer:
 | `duplicate_content` | 409 | The current version of another skill has these files |
 | `proposal_limit` | 409 | The agent has 10 open proposals |
 | `rate_limited` | 429 | The agent sent 5 proposals within 10 minutes. The result names the wait from `Retry-After` (1 to 600 seconds; 10 minutes when it is missing) |
-| `agent_request_limit` | 429 | The gateway had too many requests of the agent in progress. Nothing was sent on |
+| `agent_request_limit` | 429 | The gateway had too many requests of the agent in progress. Nothing was sent on. The result names the wait from `Retry-After` (1 minute when it is missing) |
 | `library_unavailable` | 503 | The control plane did not answer the gateway, or answered something else |
 
 `404` means that the gateway offers no library (the library is off for the
 gateway or for the organization): the tool gives `no_library` and says not
-to propose again in this session. A reason that Nerve does not know, in the
-form of a reason, gives its code. Nerve gives its own reasons too:
+to propose again in this session. Nerve does not read the body of a `404`.
+A reason that Nerve does not know, in the form of a reason, gives its code
+with a status from 400 to 499. With a status of 500 or more, it is an
+answer that is not valid: a proxy can send such an answer after the
+proposal arrived. Nerve gives its own reasons too:
 `folder_not_found`, `candidate_invalid`, `session_missing`, `no_library`
 (Nerve has no library document, or the gateway answered `404`),
 `release_unavailable`, `no_document`, `not_sent` (Nerve could not connect
