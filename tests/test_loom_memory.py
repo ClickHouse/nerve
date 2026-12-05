@@ -1980,7 +1980,7 @@ async def test_a_session_under_loom_is_offered_no_memory_tool(tmp_path) -> None:
     deps = BackendDeps(
         config=lambda: config, db=MagicMock(), registry=MagicMock(),
         tool_ctx_factory=MagicMock(), external_mcp_servers=list,
-        claude_plugins=list, gateway_port=0, mint_session_token=lambda s: "",
+        claude_plugins=list, gateway_port=lambda: None, mint_session_token=lambda s: "",
     )
     for backend in build_backends(deps).values():
         assert MEMORY_TOOLS <= backend.excluded_tools(), backend.name
