@@ -14,6 +14,7 @@ from fastapi.responses import FileResponse
 from nerve.config import get_config
 from nerve.gateway.auth import require_auth
 from nerve.gateway.routes._deps import get_deps
+from nerve.utils.workspace_paths import workspace_download_is_allowed
 
 logger = logging.getLogger(__name__)
 
@@ -202,10 +203,6 @@ async def download_file(
     ``files.exclude`` applies here as on the Files page's routes: an
     excluded path, or a path that resolves to one, is not found.
     """
-    import os
-
-    from nerve.gateway.routes.workspace import resolve_workspace_path
-
     config = get_config()
     workspace_root = config.workspace.resolve()
 
@@ -213,16 +210,7 @@ async def download_file(
     if not resolved.is_relative_to(workspace_root):
         raise HTTPException(status_code=403, detail="Access denied: path outside workspace")
 
-    # Judge the path as asked (lexically, ".." folded) and where it resolves.
-    asked = Path(os.path.normpath(path))
-    rel = (
-        asked.relative_to(workspace_root) if asked.is_relative_to(workspace_root)
-        else resolved.relative_to(workspace_root)
-    )
-    # Serve only what the check approved: a symlink before a ".." makes the
-    # lexical path and the resolved one differ, and the resolved one is sent.
-    approved = resolve_workspace_path(workspace_root, rel.as_posix(), config.files.patterns)
-    if approved is None or approved != resolved:
+    if not workspace_download_is_allowed(config.workspace, path, resolved, config.files.patterns):
         raise HTTPException(status_code=404, detail="File not found")
 
     if not resolved.exists() or not resolved.is_file():

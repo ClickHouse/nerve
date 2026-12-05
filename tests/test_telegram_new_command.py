@@ -9,12 +9,15 @@ That makes it the escape hatch from reply routing: a reply sent as
 by) the replied-to message's session.
 """
 
+import asyncio
+from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock, MagicMock, call
 
 import pytest
 
 from nerve.agent.engine import NotAcceptingTurnsError
+from nerve.channels.router import ChannelRouter
 from nerve.channels.telegram import REPLY_UNRESOLVED_MSG, TelegramChannel
 from nerve.config import NerveConfig
 from nerve.db import Database
@@ -139,6 +142,76 @@ async def test_new_with_text_delivers_it_as_the_first_message(db):
     assert _replies(update)[-1] == f"New session: `{_NEW}`"
     # A later reply to the user's own /new message comes back to that session.
     assert await ch._lookup_reply_route(900, _CHAT) == _NEW
+
+
+@pytest.mark.asyncio
+async def test_new_from_topic_preserves_attachment_destination(db):
+    ch = _channel(db)
+    ch._app = SimpleNamespace(bot=SimpleNamespace(
+        send_document=AsyncMock(return_value=SimpleNamespace(message_id=1000)),
+    ))
+    update, context = _text_update("/new Draw a square")
+    update.effective_chat.type = "supergroup"
+    update.message.is_topic_message = True
+    update.message.message_thread_id = 11
+
+    await ch._handle_new_session(update, context)
+
+    msg = _delivered(ch)
+    assert msg.session_id == _NEW
+    assert msg.metadata["message_thread_id"] == 11
+    sender = ch.bind_generated_image_sender(msg, msg.session_id)
+    assert sender is not None
+    assert await sender(Path("generated.png"), b"image")
+    ch._app.bot.send_document.assert_awaited_once_with(
+        chat_id=_CHAT, document=b"image", filename="generated.png", message_thread_id=11,
+    )
+    assert await ch._lookup_reply_route(1000, _CHAT) == _NEW
+
+
+@pytest.mark.asyncio
+async def test_same_session_keeps_telegram_topic_uploads_separate(db):
+    ch = _channel(db, routing=False)
+    ch._app = SimpleNamespace(bot=SimpleNamespace(
+        send_document=AsyncMock(return_value=None),
+    ))
+
+    async def run(*, session_id, user_message, generated_image_sender, **_kwargs):
+        assert session_id == _NEW
+        assert generated_image_sender is not None
+        assert await generated_image_sender(Path("generated.png"), user_message.encode())
+        return ""
+
+    engine = SimpleNamespace(
+        db=db,
+        sessions=SimpleNamespace(get_active_session=AsyncMock(return_value=_NEW)),
+        register_task=MagicMock(),
+        run=AsyncMock(side_effect=run),
+    )
+    router = ChannelRouter(engine)
+    router.BATCH_DEBOUNCE = 0
+    router._show_typing = AsyncMock()
+    router._setup_streaming = AsyncMock()
+    router._teardown_streaming = AsyncMock()
+    router.register(ch)
+    ch.router = router
+    # Keep the reply-route database write from serializing these arrivals
+    # before they reach the router's debounce window.
+    ch._record_reply_route = AsyncMock()
+    first, _ = _text_update("Draw a square", message_id=901)
+    second, _ = _text_update("Draw a circle", message_id=902)
+    for topic_id, update in [(11, first), (22, second)]:
+        update.effective_chat.type = "supergroup"
+        update.message.is_topic_message = True
+        update.message.message_thread_id = topic_id
+
+    await asyncio.gather(ch._handle_message(first, None), ch._handle_message(second, None))
+
+    assert engine.run.await_count == 2
+    assert ch._app.bot.send_document.await_args_list == [
+        call(chat_id=_CHAT, document=b"Draw a square", filename="generated.png", message_thread_id=11),
+        call(chat_id=_CHAT, document=b"Draw a circle", filename="generated.png", message_thread_id=22),
+    ]
 
 
 @pytest.mark.asyncio

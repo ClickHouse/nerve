@@ -11,17 +11,11 @@ import { imageLinkProps } from '../../../utils/imageLinks';
 const IMAGE_FILE = /\.(png|jpe?g|gif|webp|avif|svg)$/i;
 /** The handler gives a refused or missing file as a normal result whose text starts with this. */
 const ERROR_RESULT = /^Error:\s*/;
+/** Status returned by send_file for a path that cannot be downloaded in the web UI. */
+const DOWNLOAD_UNAVAILABLE = 'Web download unavailable:';
 
 const CARD_CLASS = 'inline-flex items-center gap-2 px-3 py-2 rounded-lg border border-border bg-surface '
   + 'hover:bg-surface-hover transition-colors text-sm text-text-secondary';
-
-/** The reason that a call failed, or null when the file was sent. */
-function failure(block: ToolCallBlockData): string | null {
-  // The text of the MCP content blocks. A result in plain text stays as it is.
-  const result = block.result ? extractResultText(block.result) : '';
-  if (block.isError) return result;
-  return ERROR_RESULT.test(result) ? result.replace(ERROR_RESULT, '') : null;
-}
 
 /**
  * A `send_file` call. An image file shows in the chat, and a click opens it
@@ -44,7 +38,18 @@ export function SendFileBlock({ block }: { block: ToolCallBlockData }) {
     );
   }
 
-  const reason = failure(block);
+  // A tool result can be plain text or wrapped in MCP content blocks.
+  const result = block.result ? extractResultText(block.result) : '';
+  if (result.startsWith(DOWNLOAD_UNAVAILABLE)) {
+    return (
+      <div role="status" className="my-1.5 flex items-start gap-2 px-3 py-2 text-sm text-text-secondary">
+        <FileText size={14} className="shrink-0 mt-0.5" aria-hidden="true" />
+        <span className="min-w-0 break-words whitespace-pre-line">{result}</span>
+      </div>
+    );
+  }
+
+  const reason = block.isError ? result : ERROR_RESULT.test(result) ? result.replace(ERROR_RESULT, '') : null;
   if (reason !== null) {
     return (
       <div role="status" className="my-1.5 flex items-start gap-2 px-3 py-2 text-sm text-error">
