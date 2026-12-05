@@ -2812,6 +2812,9 @@ class TelegramChannel(BaseChannel):
                     "media_type": "application/pdf",
                     "data": base64.b64encode(data).decode("utf-8"),
                 }
+                if saved is not None:
+                    # A backend that cannot take the PDF points the agent here.
+                    pdf_block["path"] = str(saved)
                 return [pdf_block], meta_line
             except Exception as e:
                 logger.warning("Failed to download PDF %s: %s", file_name, e)

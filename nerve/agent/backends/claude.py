@@ -65,6 +65,7 @@ from nerve.agent.backends.base import (
     runtime_only_catalog_tools,
 )
 from nerve.agent.backends.images import validate_image_data, validate_image_file
+from nerve.agent.backends.pdfs import validate_pdf_data
 from nerve.agent.cache_policy import cache_ttl_env
 from nerve.agent.interactive import (
     FILE_MODIFY_TOOLS,
@@ -1630,6 +1631,28 @@ class ClaudeClient(AgentClient):
                     blocks.append({
                         "type": "text",
                         "text": f"[Image skipped: {img_error}]",
+                    })
+                    continue
+
+            # A PDF over the API's page limit would fail the turn, and the
+            # CLI would drop it anyway: send a note with its path instead.
+            if block_type == "document":
+                pdf_error = validate_pdf_data(img.get("data", ""))
+                if pdf_error:
+                    logger.warning(
+                        "Not attaching a PDF for session %s: %s",
+                        self._spec.session_id[:8], pdf_error,
+                    )
+                    path = img.get("path")
+                    where = (
+                        f" The file is at {path}. Read the parts that you need from there."
+                        if path else
+                        " If the message names the file's saved path, read the "
+                        "parts that you need from there."
+                    )
+                    blocks.append({
+                        "type": "text",
+                        "text": f"[PDF not attached: {pdf_error}.{where}]",
                     })
                     continue
 

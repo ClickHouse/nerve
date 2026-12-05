@@ -195,7 +195,10 @@ async def test_an_inline_file_is_fetched_once(db, tmp_path):
     await ch._deliver_message(_update(_message(901, document=pdf)), "")
 
     pdf.get_file.assert_awaited_once()
-    assert _delivered(ch).metadata["images"][0]["data"] == base64.b64encode(b"%PDF-1.7").decode()
+    block = _delivered(ch).metadata["images"][0]
+    assert block["data"] == base64.b64encode(b"%PDF-1.7").decode()
+    (saved_pdf,) = [p for p in _session_dir(tmp_path).iterdir() if p.name.endswith("_spec.pdf")]
+    assert block["path"] == str(saved_pdf)
 
 
 @pytest.mark.asyncio
