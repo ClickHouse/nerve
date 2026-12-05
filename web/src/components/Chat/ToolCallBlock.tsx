@@ -55,8 +55,8 @@ export function ToolCallBlock({
   // A tool of an MCP server that has an interactive view (MCP Apps), on a
   // Nerve that hosts them: the ordinary card, folded, and the view under it.
   // With the feature off the call is routed below like any other.
-  const mcpAppsEnabled = useMcpAppsStore(s => s.enabled);
-  if (block.mcpApp && mcpAppsEnabled) {
+  const mcpAppViews = useMcpAppsStore(s => s.views);
+  if (block.mcpApp && mcpAppViews) {
     return <McpAppBlock block={block} app={block.mcpApp} chrome={<GenericToolBlock block={block} />} />;
   }
 

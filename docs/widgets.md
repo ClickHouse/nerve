@@ -27,9 +27,10 @@ Drag the slider to change the rate.
 ````
 
 Widgets run in the sandbox of [MCP Apps](mcp-apps.md) and are on exactly when
-that sandbox is: `mcp_apps.enabled`, in local mode. There is no setting of
-their own. Web chat only: Telegram and Slack show the block as text, and the
-agent is not told about widgets there.
+that sandbox is served: with `mcp_apps.enabled`, in local mode and in
+[external mode](#external-mode). There is no setting of their own. Web chat
+only: Telegram and Slack show the block as text, and the agent is not told
+about widgets there.
 
 ## Enabling
 
@@ -379,6 +380,33 @@ same for every session of an instance and the prompt cache keeps working.
 Turning the feature on or off changes that line and the list of tools, and
 with them the cached prefix of every web session, once.
 
+## External mode
+
+In [external mode](config.md#authentication-mode) a gateway in front of
+Nerve signs in each request to the address with a session cookie, and the
+web UI holds no token. With `mcp_apps.enabled`, widgets are drawn there as
+in local mode: the same frames, the same policies, the same saved state and
+the same tool for the agent. The views of MCP servers are not shown there
+(see [MCP Apps](mcp-apps.md#security-model)), and the `csp` parameter of the
+sandbox document does not count: the document always has the policy that
+allows no origin.
+
+What keeps a widget apart from the web UI there:
+
+- The gateway in front must pass `/mcp-app-sandbox.html` and its
+  `Content-Security-Policy` header through as they are, like every other
+  path of the address. A sandbox document that arrives without the header
+  refuses to run (see [Troubleshooting](#troubleshooting)).
+- A request from a widget to Nerve's address counts as one of another site
+  (the frame has no origin), so a cookie with `SameSite=Lax` or `Strict`
+  does not go with it, and the policy lets the widget make no such request
+  at all. A gateway whose session cookie is `SameSite=None` gives that
+  second line up.
+- The one load that passes every policy in Chrome, a prerender link (see
+  [Limits](#limits)), can reach any address with a GET, and a GET to Nerve's
+  address arrives signed in with the gateway's cookie. Nerve's GET routes
+  change nothing, and the widget sees no answer.
+
 ## Limits
 
 - **What a policy cannot stop.** In current Chrome a script in any frame,
@@ -444,13 +472,11 @@ with them the cached prefix of every web session, once.
 - **One browser.** Checked in Chrome. The frame relies on `light-dark()`,
   on the sandbox attribute and on policies in a `srcdoc` frame, which other
   current browsers have too.
-- Local mode only, like MCP Apps.
 
 ## Troubleshooting
 
 - **The block is a code block that says "widgets are off on this Nerve".**
-  `mcp_apps.enabled` is off, or the instance runs in external mode. The
-  startup log says which.
+  `mcp_apps.enabled` is off, or it was turned on without a restart.
 - **"The widget sandbox does not answer."** The frame got no sandbox
   document: `/mcp-app-sandbox.html` of the chat's own address is not answered
   by this gateway (a proxy in front answers for it, or the web UI is not

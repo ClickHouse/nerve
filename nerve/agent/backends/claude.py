@@ -984,7 +984,8 @@ class ClaudeBackend:
         # MCP Apps host: the CLI tells MCP servers that this client shows
         # their ui:// views, and keeps tools that are for a view only out of
         # the model's tool list. See mcp_apps (docs/mcp-apps.md). Local mode
-        # only: ``managed_mcp`` is external mode, where the feature is off.
+        # only: ``managed_mcp`` is external mode, where MCP Apps draws
+        # widgets and shows no view.
         if getattr(config, "mcp_apps_active", False) and not getattr(
             self._deps, "managed_mcp", False,
         ):

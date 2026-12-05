@@ -75,8 +75,8 @@ class TestHostFlag:
             assert mcp_apps.HOST_ENV not in _cli_env(NerveConfig.from_dict({"mcp_apps": section}))
 
     def test_absent_in_external_mode(self):
-        """Behind a gateway that signs in every request the feature is not
-        turned on: it is for local mode only."""
+        """Behind a gateway that signs in every request no view is shown:
+        there MCP Apps draws widgets only."""
         config = NerveConfig.from_dict({"mcp_apps": {"enabled": True}})
         deps = SimpleNamespace(config=lambda: config, managed_mcp=True)
         assert mcp_apps.HOST_ENV not in ClaudeBackend(deps)._build_env()

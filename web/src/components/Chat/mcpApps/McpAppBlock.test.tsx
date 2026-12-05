@@ -98,7 +98,7 @@ beforeEach(() => {
     return host;
   });
   resetMcpAppsConfig();
-  useMcpAppsStore.setState({ enabled: true });
+  useMcpAppsStore.setState({ enabled: true, views: true });
   useChatStore.setState({ activeSession: 'session-1' });
   useThemeStore.setState({ resolved: 'dark' });
   useAgentStore.setState({ composerInsert: null, composerHasText: false });
@@ -111,7 +111,20 @@ afterEach(() => {
 
 describe('a tool call with a view', () => {
   it('is an ordinary tool call while the feature is off', async () => {
-    useMcpAppsStore.setState({ enabled: false });
+    useMcpAppsStore.setState({ enabled: false, views: false });
+
+    const { container } = render(<ToolCallBlock block={call({ status: 'complete', result: '10:00', mcpAppResult: RESULT })} />);
+    await act(async () => { await Promise.resolve(); });
+
+    expect(screen.getByRole('button', { name: /mcp__example-server__get-time/ })).toBeInTheDocument();
+    expect(container.querySelector('[data-mcp-app]')).toBeNull();
+    expect(created).not.toHaveBeenCalled();
+  });
+
+  it('is an ordinary tool call where the feature draws widgets and shows no view', async () => {
+    // Behind the sign-in gateway: a block that names a view (a chat that
+    // came from another Nerve) asks for no document and makes no frame.
+    useMcpAppsStore.setState({ enabled: true, views: false });
 
     const { container } = render(<ToolCallBlock block={call({ status: 'complete', result: '10:00', mcpAppResult: RESULT })} />);
     await act(async () => { await Promise.resolve(); });

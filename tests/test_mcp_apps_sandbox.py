@@ -33,6 +33,7 @@ from nerve.gateway.mcp_apps_sandbox import (
     build_csp_header,
     sanitize_csp_domains,
     serves_sandbox,
+    shows_views,
 )
 
 PROXY = b"<!doctype html><title>sandbox proxy</title><script>/* relay */</script>"
@@ -500,15 +501,30 @@ class TestServing:
         assert record.levelno == logging.INFO
         assert SANDBOX_PATH in record.getMessage()
 
-    def test_external_mode_leaves_it_off_with_a_warning(self, document, caplog):
+    def test_local_mode_shows_views(self, document):
+        assert serves_sandbox(_config(), document.parent) is True
+        assert shows_views() is True
+
+    def test_external_mode_serves_it_for_widgets_and_shows_no_view(self, document, caplog):
         from nerve.gateway.auth import AUTH_MODE_EXTERNAL, pin_auth_mode
 
         pin_auth_mode(AUTH_MODE_EXTERNAL)
         with caplog.at_level(logging.INFO, logger="nerve.gateway.mcp_apps_sandbox"):
-            assert serves_sandbox(_config(), document.parent) is False
+            assert serves_sandbox(_config(), document.parent) is True
+        assert shows_views() is False
         (record,) = caplog.records
-        assert record.levelno == logging.WARNING
-        assert "local mode only" in record.getMessage()
+        assert record.levelno == logging.INFO
+        assert "for widgets" in record.getMessage()
+        assert "no view" in record.getMessage()
+        assert SANDBOX_PATH in record.getMessage()
+
+    def test_external_mode_without_the_flag_stays_off(self, document, caplog):
+        from nerve.gateway.auth import AUTH_MODE_EXTERNAL, pin_auth_mode
+
+        pin_auth_mode(AUTH_MODE_EXTERNAL)
+        with caplog.at_level(logging.INFO, logger="nerve.gateway.mcp_apps_sandbox"):
+            assert serves_sandbox(_config(enabled=False), document.parent) is False
+        assert caplog.records == []
 
     def test_a_missing_document_is_said_at_startup(self, tmp_path, caplog):
         with caplog.at_level(logging.WARNING, logger="nerve.gateway.mcp_apps_sandbox"):
@@ -630,6 +646,22 @@ class TestTheGatewaysOwnAddress:
         # The host the request names and the address the gateway is bound to.
         assert policy["connect-src"] == ["https://api.example.com"]
         assert _sandboxes(r.headers["content-security-policy"])
+
+    def test_in_external_mode_a_declared_source_does_not_count(self, main):
+        """Behind a gateway that signs in every request MCP Apps draws
+        widgets and shows no view. A widget declares nothing, and the ``csp``
+        parameter, which is for a view, is not read."""
+        from nerve.gateway.auth import AUTH_MODE_EXTERNAL, pin_auth_mode, unpin_auth_mode
+
+        # The app of the fixture pinned local mode when it was made.
+        unpin_auth_mode()
+        pin_auth_mode(AUTH_MODE_EXTERNAL)
+        main.serving(True)
+        csp = {"connectDomains": ["https://api.example.com"], "resourceDomains": ["https://cdn.example.com"]}
+        r = main.client.get(SANDBOX_PATH, params={"csp": json.dumps(csp)})
+        assert (r.status_code, r.content) == (200, PROXY)
+        assert r.headers["content-security-policy"] == DEFAULT_POLICY
+        assert "example.com" not in r.headers["content-security-policy"]
 
     @pytest.mark.parametrize("on", [True, False, None])
     @pytest.mark.parametrize("method", METHODS)

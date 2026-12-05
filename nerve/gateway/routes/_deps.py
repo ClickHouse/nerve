@@ -24,8 +24,9 @@ class RouteDeps:
     db: "Database"
     notification_service: "NotificationService | None" = None
     external_agents_sync: "SyncService | None" = None
-    # The gateway serves the sandbox document of MCP Apps, and with it shows
-    # views and widgets. The lifespan decides it once, at startup.
+    # The gateway serves the sandbox document of MCP Apps, and with it draws
+    # widgets and, in local mode, shows views. The lifespan decides it once,
+    # at startup.
     mcp_apps_serving: bool = False
     # The gateway serves the sandbox document for the Preview tab
     # (``artifacts.preview``). It turns on no view and no widget.

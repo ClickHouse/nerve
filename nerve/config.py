@@ -3744,8 +3744,9 @@ class McpAppsConfig:
     ```widget blocks of an answer. Both run in a frame whose document the
     gateway serves from its own address with a policy that takes the
     document's origin away, so that it shares none with the web UI (see
-    nerve/gateway/mcp_apps_sandbox.py). Views: Claude backend only. Off by
-    default; see docs/mcp-apps.md.
+    nerve/gateway/mcp_apps_sandbox.py). Views: Claude backend only, and
+    local mode only. Widgets: in local mode and in external mode. Off by
+    default; see docs/mcp-apps.md and docs/widgets.md.
 
     Not to be confused with :class:`McpServerConfig` (the servers themselves)
     or :class:`McpEndpointConfig` (Nerve as an MCP server).
@@ -4768,9 +4769,10 @@ class NerveConfig:
 
     @property
     def mcp_apps_active(self) -> bool:
-        """True when MCP Apps is enabled in the configuration. Whether the
-        gateway shows views is decided at its startup, in local mode only
-        (:func:`nerve.gateway.mcp_apps_sandbox.serves_sandbox`)."""
+        """True when MCP Apps is enabled in the configuration. The gateway
+        decides at its startup whether it serves the sandbox document
+        (:func:`nerve.gateway.mcp_apps_sandbox.serves_sandbox`); it shows
+        views in local mode only, and draws widgets in both modes."""
         return bool(self.mcp_apps.enabled)
 
     @property

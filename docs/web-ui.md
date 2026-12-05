@@ -338,9 +338,10 @@ make no such request at all. The one load that passes every policy in
 Chrome, a `<link rel="prerender">` that a script adds, is described in the
 [limits of widgets](widgets.md#limits): it can reach any address with a GET,
 and a GET to Nerve's address arrives signed in with the gateway's cookie.
-Nerve's GET routes change nothing, and the page sees no answer. MCP App
-views and widgets stay off in external mode; this switch does not turn them
-on.
+Nerve's GET routes change nothing, and the page sees no answer. This switch
+turns on neither widgets nor MCP App views: they have their own
+(`mcp_apps.enabled`), which draws [widgets](widgets.md#external-mode) in
+both modes and shows views in local mode only.
 
 **Messages.** A page of the bundle can tell the tab what it is, with
 `postMessage` to its parent: objects with `channel: "nerve-artifact"` and
