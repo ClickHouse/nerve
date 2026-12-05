@@ -29,11 +29,12 @@ function call(filePath: string, overrides: Partial<ToolCallBlockData> = {}): Too
 }
 
 const DOWNLOAD = '/api/files/download?path=%2Fws%2Fshots%2Fchart%20one.png';
+const INLINE = `${DOWNLOAD}&inline=1`;
 
 describe('SendFileBlock', () => {
   it.each(BACKENDS)('shows an image file in the chat, with its name and a download link (%s)', (_, result) => {
     render(<SendFileBlock block={call('/ws/shots/chart one.png', { result: result('Sent file: chart one.png (2,048 bytes)') })} />);
-    expect(screen.getByRole('img', { name: 'chart one.png' })).toHaveAttribute('src', DOWNLOAD);
+    expect(screen.getByRole('img', { name: 'chart one.png' })).toHaveAttribute('src', INLINE);
     expect(screen.getByRole('link', { name: 'Download chart one.png' })).toHaveAttribute('href', DOWNLOAD);
   });
 
@@ -43,11 +44,19 @@ describe('SendFileBlock', () => {
       render(<><ImageViewerHost /><SendFileBlock block={call('/ws/shots/chart one.png')} /></>);
       await userEvent.click(screen.getByRole('link', { name: 'chart one.png' }));
       const dialog = await screen.findByRole('dialog', { name: 'chart one.png' });
-      expect(dialog.querySelector('img')).toHaveAttribute('src', DOWNLOAD);
+      expect(dialog.querySelector('img')).toHaveAttribute('src', INLINE);
+      expect(within(dialog).getByRole('link', { name: 'Open original' })).toHaveAttribute('href', INLINE);
       expect(within(dialog).getByRole('link', { name: 'Download' })).toHaveAttribute('href', DOWNLOAD);
     } finally {
       vi.unstubAllGlobals();
     }
+  });
+
+  it('keeps the browser tab for an SVG on the attachment URL', () => {
+    render(<SendFileBlock block={call('/ws/chart.svg')} />);
+    const url = '/api/files/download?path=%2Fws%2Fchart.svg';
+    expect(screen.getByRole('img', { name: 'chart.svg' })).toHaveAttribute('src', url);
+    expect(screen.getByRole('link', { name: 'chart.svg' })).toHaveAttribute('href', url);
   });
 
   it.each(['report.csv', 'notes.md', 'archive.tar.zst'])('shows %s as a download card', (name) => {

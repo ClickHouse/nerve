@@ -121,6 +121,25 @@ describe('FilesPage on a desktop', () => {
 });
 
 describe('FilesPage workspace tree', () => {
+  it('loads and displays a directory named constructor', async () => {
+    listWorkspaceDir.mockResolvedValueOnce({
+      path: '', entries: [dir('constructor'), file('README.md')], total: 2, truncated: false,
+    }).mockResolvedValueOnce({
+      path: 'constructor', entries: [file('constructor/notes.md')], total: 1, truncated: false,
+    });
+    await renderPage();
+
+    const folder = screen.getByRole('button', { name: 'constructor' });
+    await userEvent.click(folder);
+    expect(await screen.findByRole('button', { name: 'notes.md' })).toBeInTheDocument();
+    expect(listWorkspaceDir).toHaveBeenCalledWith('constructor');
+
+    await userEvent.click(folder);
+    await userEvent.click(folder);
+    expect(screen.getByRole('button', { name: 'notes.md' })).toBeInTheDocument();
+    expect(listWorkspaceDir).toHaveBeenCalledTimes(2);
+  });
+
   it('loads a directory only when it is expanded, and once', async () => {
     await renderPage();
     expect(listWorkspaceDir).toHaveBeenCalledTimes(1);
