@@ -147,6 +147,7 @@ prompt definition.
 | `catchup` | bool | no | Fire once if the job missed a run while the server was down (on startup) or while the machine was paused (on resume — see [After a pause](#after-a-pause-sleep-suspend-snapshot-restore)) (default: true) |
 | `enabled` | bool | no | Whether the job is active (default: true) |
 | `lock` | bool | no | Serialize this job's runs inside the daemon: a web-triggered run waits for the previous one to finish, and so does a scheduled fire that comes while a run for delivered source records goes on (see [Runs on delivery](#runs-on-delivery)). Any other overlapping scheduled fire or catch-up run is skipped either way, and `nerve cron <id>` runs outside the lock (default: false) |
+| `on_busy` | string | no | What a due fire does while an interactive session has the model, once `cron.pause_when_interactive_busy` is on: `queue` (default) runs it once the lane quiets, `skip` leaves it to the next fire, `protect` runs it regardless and never yields mid-run. Manual runs ignore it. See [The cron lane](#the-cron-lane) |
 | `run_if` | list | no | Run gates — preconditions that must all hold for the job to fire. See [Run Gates](#run-gates) |
 | `workflow` | map | yes* | Launch a budget-capped [workflow run](workflow-runs.md) instead of a prompt: `{engine, prompt, budget_usd[, title, model, effort, cwd]}`. Takes precedence over `prompt`/`prompt_file`; the cron job only launches the run (fire-and-forget) — the run notifies on its own |
 
@@ -742,6 +743,81 @@ that name its gate, see below):
 > at daemon startup. This is the same trust model as `config.yaml`, configured
 > MCP servers, and cron prompt files — all user-controlled code/config the
 > daemon already loads. Only place files you trust in this directory.
+
+## The cron lane
+
+Two knobs for the case where every session shares one model server — a local
+one, or any server that serves one request at a time. There, cron runs
+overlapping each other or an interactive turn buy no parallelism: they pile
+into the same queue and every run pays the wait of the ones ahead of it. The
+lane turns the pile-up into a queue, and the pause hands the model to the
+person.
+
+```yaml
+# config/settings.yaml
+cron:
+  max_concurrent: 4                  # default; 0 is uncapped
+  pause_when_interactive_busy: false # default
+  interactive_grace_minutes: 5       # default
+```
+
+**The cap** (`cron.max_concurrent`, default 4; `0` is uncapped — the
+behaviour from before the lane): how many agent cron runs may execute at
+once. Runs past the cap wait on the lane with their run-log row open, so the
+wait shows as a run in progress rather than a fire that went missing.
+Workflow jobs take no slot — the cron job only launches the run, and the run
+has its own cap (`workflows.max_concurrent_runs`) — and source runners are
+pure ingestors that hold no model turn.
+
+**The pause** (`cron.pause_when_interactive_busy`): while a person's session
+is mid-turn, a due cron fire does not start — the interactive session has
+the model. The lane also counts as busy for `cron.interactive_grace_minutes`
+(default 5) after the last interactive turn ended: a person reads, thinks
+and types between turns, and the point of the pause is to keep the model
+where the person is. A person's session is any session that is neither a
+cron run (`cron:`) nor a workflow run (`workflow:`) — pausing every cron for
+the hours a workflow run can take would silence the schedule rather than
+share the model. The pause holds an agent job and delays a workflow job's
+launch alike; a manual run — Run now on the Cron page, `nerve cron <id>`,
+the trigger API — never waits: the person who pressed Run may know better
+than the session list.
+
+What a held fire does is the job's `on_busy` (see [Job Fields](#job-fields)):
+
+- **`queue`** (default): the run is *deferred* and runs once the lane
+  quiets — in deferral order, one at a time, with the busy check re-made
+  before each. A later fire of the same job supersedes its deferred run, so
+  a job never runs twice in a minute. The deferral itself is in the daemon
+  log, not the run log: there is no row yet, and a gate's state (its
+  `on_run` callbacks) is left untouched for the run that will really start.
+  Deferrals do not survive a restart — after one, the job's catch-up (its
+  `catchup` flag) decides whether the work still matters.
+- **`skip`**: the fire is simply not run (the daemon log says so; a run that
+  had already opened its log row closes it as *missed*, with the reason),
+  and the job waits for its next scheduled fire. For time-shaped work — a
+  briefing is stale by noon.
+- **`protect`**: the job runs despite the pause, and its run in flight is
+  never preempted either. For work that must keep its time.
+
+**Yielding the model:** when an interactive turn starts, the agent cron runs
+already in flight give it up — they are stopped the way Stop stops a web
+turn, and their run row closes as *missed* with the reason *yielded to an
+interactive turn*, without a failure health notice. The job's next fire
+decides whether the work still matters. `protect` jobs keep running;
+workflow runs and source runners are not cron sessions and are never
+touched. A cron run that found the lane quiet at its fire and then waited
+for a slot re-makes the busy check before it creates a session, and one
+whose turn starts right into the busy lane is stopped by that same
+hand-over, so no run keeps the model after the person arrives.
+
+The rows the pause closes carry the *missed* status — the same one a fire
+the scheduler dropped carries — because the run produced nothing and
+nothing broke: `success` would fool the interval anchor and the startup
+catch-up into counting the work as done, and `error` would raise a health
+notice for a pause that is working as configured.
+
+All three settings are read at every lane decision, so a change follows a
+config reload without a restart.
 
 ## Session Modes
 

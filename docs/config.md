@@ -244,6 +244,7 @@ A reload is always explicit. Two things cause one:
 | Cron file locations (`cron.jobs_file`, `system_file`, `gate_plugins_dir`) | ✅ re-read from the new config |
 | Cron sources: `sync.telegram`, `.gmail`, `.github`, `.github_events`, `.github_repos`, `.message_ttl_days`, and each source's `schedule` | ✅ runners are rebuilt and rescheduled, all or nothing: a `schedule` the scheduler will not take refuses the source reload with the running sources on their old triggers, and reports the error rather than `ok`. In hosted mode the GitHub filters, `pr_watch`, `thread_items`, `inbox` and the repository watch (`sync.github_repos`) are published to the gateway again. **`sync.codex` and `sync.github.mode` are not among these**; see the restart table |
 | `cron.delivery_debounce_seconds`, `cron.delivery_min_interval_seconds` | ✅ read for each delivery |
+| `cron.max_concurrent`, `cron.pause_when_interactive_busy`, `cron.interactive_grace_minutes` | ✅ read at each cron-lane decision (see [cron.md](cron.md#the-cron-lane)) |
 | MCP servers (`mcp_servers`) | ✅ new sessions get the new set |
 | Skills (`skills/`, and the platform skills in `skills/` in the config directory) | ✅ re-scanned |
 | `lockdown` | ✅ the write guards and the layer stack both follow |
@@ -2264,6 +2265,18 @@ records wait in the inbox for that scheduled run. `0` runs the jobs for every
 burst, a negative value reads as `0`, and a value above `21600` is used as
 `21600` (`nerve config validate` warns). See
 [cron.md](cron.md#runs-on-delivery).
+
+## Cron lane
+
+For the case where every session shares one model server (see
+[cron.md](cron.md#the-cron-lane)). All three are read at every lane
+decision, so a change follows a reload:
+
+| Key | Type | Default | Description |
+|-----|------|---------|-------------|
+| `cron.max_concurrent` | int | `4` | How many agent cron runs may execute at once; runs past the cap wait with their run-log row open. `0` is uncapped (the behaviour from before the lane), a negative value reads as `0`, a value above `64` is used as `64` (`nerve config validate` warns). Workflow jobs and source runners take no slot — each has its own cap |
+| `cron.pause_when_interactive_busy` | bool | `false` | Hold a due cron fire while a person's session is mid-turn, or less than `cron.interactive_grace_minutes` after the last one ended. What a held fire does is each job's `on_busy` in jobs.yaml; a manual run never waits |
+| `cron.interactive_grace_minutes` | int | `5` | How long the lane still counts as busy after the last interactive turn ended — the reading, thinking and typing between turns. A negative value reads as `0`, a value above `240` is used as `240` (`nerve config validate` warns) |
 
 ## Memory
 
