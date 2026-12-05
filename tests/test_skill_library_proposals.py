@@ -52,6 +52,7 @@ from nerve.skills.library_proposals import (
     FOLDER_NOT_FOUND,
     INVALID_ANSWER,
     KEPT_SENTENCE,
+    LIBRARY_GUIDANCE,
     LIST_TOOL,
     MAX_NOTED_DECISIONS,
     MAX_PROPOSE_ARGUMENTS_BYTES,
@@ -892,10 +893,10 @@ class TestWhereTheToolsExist:
     @pytest.mark.parametrize("mode", ["personal", "worker"])
     @pytest.mark.parametrize("offered", [False, True])
     def test_the_whole_prompt_of_each_shipped_profile(self, tmp_path, monkeypatch, mode, offered):
-        """The system prompt of a new workspace names the tools only while
-        Nerve has a library document. The guidance for a skill of the
-        organization is in the descriptions of the tools, not in the
-        prompt."""
+        """The system prompt of a new workspace names the tools, and has the
+        guidance for the library, only while Nerve has a library document.
+        The steps of a proposal are in the descriptions of the tools, not in
+        the prompt."""
         from nerve.agent.prompts import build_system_prompt
         from nerve.workspace import initialize_workspace
 
@@ -906,7 +907,89 @@ class TestWhereTheToolsExist:
         prompt = build_system_prompt(tmp_path / "ws", excluded_tools=config_excluded_tools(_config(), library))
         for name in LIBRARY_TOOLS:
             assert (name in prompt) is offered, name
+        assert (prompt.count(LIBRARY_GUIDANCE) == 1) is offered
         assert PROPOSALS_FOLDER not in prompt
+
+    @pytest.mark.parametrize("static", [True, False])
+    @pytest.mark.parametrize("source", ["web", "telegram", "cron"])
+    def test_without_the_tools_the_prompt_has_no_byte_of_the_guidance(self, tmp_path, monkeypatch, static, source):
+        """The prompt without the tools of the library is the prompt with
+        them, less the guidance and the lines of the three tools."""
+        from nerve.agent.prompts import build_system_prompt
+        from nerve.workspace import initialize_workspace
+
+        monkeypatch.setattr("nerve.agent.backends.base.widgets_drawn", lambda config: True)
+        monkeypatch.setenv(AUTH_MODE_ENV, "external")
+        initialize_workspace(tmp_path / "ws", "personal")
+        skills = [{"id": "deploy", "name": "deploy", "description": "Deploy the app."}]
+
+        def prompt(library):
+            return build_system_prompt(
+                tmp_path / "ws", source=source, static=static, skill_summaries=skills,
+                excluded_tools=config_excluded_tools(_config(), library),
+            )
+
+        on = prompt(_library(tmp_path))
+        off = prompt(_library(tmp_path, absent=True))
+        assert on.count(LIBRARY_GUIDANCE) == 1
+        expected = on.replace("\n\n---\n\n" + LIBRARY_GUIDANCE, "")
+        for name in sorted(LIBRARY_TOOLS):
+            line = next(line for line in expected.splitlines() if line.startswith(f"- `mcp__nerve__{name}`"))
+            expected = expected.replace(line + "\n", "")
+        assert off == expected
+        assert "library" not in off.lower()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("hosted", [False, True])
+    @pytest.mark.parametrize("source, rendering", [
+        ("web", "web"), ("telegram", "telegram"), ("cron", "cron"), ("wakeup", "web"),
+    ])
+    async def test_no_session_without_a_library_gets_the_guidance(
+        self, tmp_path, db, monkeypatch, hosted, source, rendering,
+    ):
+        """The prompt of each kind of session, built as the engine builds
+        it: a session that a person chats in, a run of a cron job such as
+        skill-extractor or skill-reviser (source cron), and the session that
+        implements a skill plan (source web). Self-hosted Nerve has no
+        library; hosted Nerve without a library document has none either."""
+        from nerve.agent.prompts import build_system_prompt
+        from tests.test_external_mode_mcp import _engine
+        from tests.test_mcp_gateway import FakeGateway
+        from tests.test_mcp_gateway import _document as _catalog_document
+
+        if hosted:
+            monkeypatch.setenv(AUTH_MODE_ENV, "external")
+            engine = _engine(tmp_path, db, FakeGateway(_catalog_document("docs")))
+            await engine._refresh_mcp_catalog()
+        else:
+            engine = _engine(tmp_path, db)
+        try:
+            assert engine._library is None or engine._library.catalog is None
+            for backend in ("claude", "codex"):
+                prompt = build_system_prompt(
+                    engine.config.workspace, source=source, rendering_source=rendering,
+                    excluded_tools=engine._backends[backend].excluded_tools(),
+                )
+                assert LIBRARY_GUIDANCE not in prompt and "# Skills library" not in prompt, backend
+            if hosted:
+                engine._library.catalog = parse_library(_json("document.json"))
+                prompt = build_system_prompt(
+                    engine.config.workspace, source=source, rendering_source=rendering,
+                    excluded_tools=engine._backends["claude"].excluded_tools(),
+                )
+                assert prompt.count(LIBRARY_GUIDANCE) == 1
+        finally:
+            await engine.shutdown()
+
+    def test_the_guidance_and_the_descriptions_do_not_repeat_a_rule(self):
+        """The guidance names the tools; the steps of a proposal and its
+        review stay in the descriptions of the tools."""
+        registry = build_default_registry()
+        for name in LIBRARY_TOOLS:
+            assert registry.get(name) is not None and f"`{name}`" in LIBRARY_GUIDANCE
+        assert PROPOSALS_FOLDER not in LIBRARY_GUIDANCE and "console" not in LIBRARY_GUIDANCE
+        assert "before a person agrees" in LIBRARY_GUIDANCE
+        assert "search for a skill" not in registry.get(SEARCH_TOOL).description
 
     def test_the_descriptions_have_the_guidance_for_a_skill_of_the_organization(self):
         registry = build_default_registry()
@@ -1283,7 +1366,9 @@ class TestTheSearchTool:
 
     async def test_the_description_names_the_next_steps(self):
         description = build_default_registry().get(SEARCH_TOOL).description
-        assert "Skills page" in description and "library_propose_change" in description
+        assert "Skills page" in description
+        # The rule to search before a new skill is in the guidance of the prompt.
+        assert "library_propose_change" not in description and "library_search" in LIBRARY_GUIDANCE
         assert "\n" in description
 
 

@@ -307,8 +307,7 @@ LIBRARY_SEARCH_SPEC = ToolSpec(
         "Give words (q), tags, or both; with neither, the tool lists all skills. Each result has "
         "the id, the name, the description, the tags, the current version, and whether this agent "
         "has the skill. A skill that this agent has is in its skills already. A person installs "
-        "another skill on the Skills page of Nerve. Before you propose a new skill with "
-        "library_propose_change, search for a skill that does the same."
+        "another skill on the Skills page of Nerve."
     ),
     input_schema=LIBRARY_SEARCH_SCHEMA,
     handler=library_search_handler,

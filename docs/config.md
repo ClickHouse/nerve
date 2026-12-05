@@ -3023,6 +3023,22 @@ agent observed no decision, the agent asks a person to look at its review
 page before it sends the same change again, and it can still propose other
 changes of that skill.
 
+**The guidance in the system prompt.** While the session has the three
+tools, its system prompt has a short section "Skills library of the
+organization" after the skills summary. Every session gets it: a chat, a run
+of a cron job (`skill-extractor` and `skill-reviser` too), and the session
+that implements a skill plan. It tells the agent to search the library
+before it creates or suggests a skill, and to tell the person of a skill
+that does the same work, not to make a copy. It also tells the agent to
+think about whether the organization should have a skill of this agent that
+works well: other people would use it, the library has no skill that does
+the same, and it holds no secret, customer detail, personal data or detail
+only for this agent. The agent then suggests it, and proposes it only after
+a person agrees: in a chat the person says so; in a scheduled run the
+proposal is a step of a plan that the person reviews. With the library off,
+the system prompt has no part of this section. The stored prompts of the
+jobs do not change.
+
 **The candidate.** The agent writes the candidate in a folder of the
 workspace, normally `library-proposals/<slug>/`, from the text of the
 current skill. That folder is not a skill: Nerve does not serve it, it

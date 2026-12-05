@@ -104,6 +104,33 @@ LIST_TOOL = "library_proposals"
 #: document (:func:`library_tools_offered`).
 LIBRARY_TOOLS = frozenset({SEARCH_TOOL, PROPOSE_TOOL, LIST_TOOL})
 
+#: The guidance for the skills library in the system prompt. A session gets
+#: it only while its tool list has the tools of :data:`LIBRARY_TOOLS`
+#: (:func:`~nerve.agent.prompts.build_system_prompt`). The descriptions of
+#: the tools hold the steps of a proposal and what happens to it; this text
+#: does not repeat them.
+LIBRARY_GUIDANCE = f"""\
+# Skills library of the organization
+
+Your organization shares skills in a library. Obey these rules:
+
+- Before you create a skill, or suggest a new skill to a person, use \
+`{SEARCH_TOOL}` to find a skill that does the same work. If the organization \
+has one, do not make a copy: tell the person about it. If that skill must \
+change, propose a change to it.
+- A skill with an `@org/` ID is read only on this agent. To change it, do the \
+steps in the descriptions of `{LIST_TOOL}` and `{PROPOSE_TOOL}`.
+- When a skill of this agent works well, think about whether the organization \
+should have it. All three must be true: other agents or people of the \
+organization would use it; `{SEARCH_TOOL}` finds no skill that does the same \
+work; it holds no secret, credential, customer detail, personal data, or \
+detail that is only for this agent or its people.
+- Then suggest it to the person. Do not propose a skill of this agent as a new \
+`@org/<slug>` before a person agrees. In a conversation, the person must say \
+yes. In a scheduled run, make the proposal with `{PROPOSE_TOOL}` a step of the \
+plan that you propose, so that the person reviews it with the plan. The \
+session that implements the approved plan does that step."""
+
 #: The most bytes of the body of one proposal: the encoded arguments, as
 #: the MCP gateway measures them.
 MAX_PROPOSE_ARGUMENTS_BYTES = 896 * 1024
