@@ -93,7 +93,7 @@ from nerve.agent.tools import (
 # keep working. The new runtime path uses ``self.registry`` + a
 # per-session ``ToolContext`` and ignores those globals.
 from nerve.agent.tools import init_tools
-from nerve.config import McpServerConfig, NerveConfig, RESUME_QUEUE_FILE, load_mcp_servers
+from nerve.config import McpServerConfig, NerveConfig, RESUME_QUEUE_FILE
 from nerve.db import Database
 from nerve.identity import (
     CAUSE_FROM_ACTOR,
@@ -662,6 +662,7 @@ class AgentEngine:
                 gateway_port=self._gateway_port,
                 mint_session_token=self._mint_mcp_session_token,
                 managed_mcp=self._managed_mcp,
+                library=lambda: self._library,
             )
         )
         self._session_backends: dict[str, str] = {}
@@ -961,25 +962,28 @@ class AgentEngine:
         self._library_report_due()
 
     def _library_signature(self) -> tuple:
-        """What live clients take from the library: the id, version, digest,
-        name and description of each library skill of the last scan, and
-        whether the skill is on, which decides whether the prompt lists it."""
+        """What live clients take from the library: whether the tools of
+        the library exist (Nerve has a library document), and the id,
+        version, digest, name and description of each library skill of the
+        last scan, and whether the skill is on, which decides whether the
+        prompt lists it."""
         if self._skill_manager is None:
             return ()
         skills = self._skill_manager.session_skill_set().skills.values()
         index = self._skill_manager._cache
-        return tuple(sorted(
+        return (library_tools_offered(self.config, self._library), tuple(sorted(
             (
                 skill.id, skill.version, skill.digest, skill.name, skill.description,
                 bool(index[skill.id].enabled) if skill.id in index else False,
             )
             for skill in skills if skill.source == SOURCE_LIBRARY
-        ))
+        )))
 
     async def _library_changed(self) -> bool:
         """Scan the skills after a change of the document or of the cache.
         Live clients build again only when the library skills that Nerve
-        serves changed (:meth:`_library_signature`): a change of tags, of
+        serves, or the tools of the library, changed
+        (:meth:`_library_signature`): a change of tags, of
         the generation or of the revision alone builds nothing again."""
         if self._skill_manager is None:
             return True
@@ -1119,10 +1123,10 @@ class AgentEngine:
         :data:`~nerve.skills.library_proposals.MAX_NOTED_DECISIONS`, the
         oldest first), and their proposal ids. Writes nothing: the turn marks
         them seen when the backend took it (:meth:`_library_decisions_seen`),
-        so a turn that fails before that gives them again. While the catalog
-        of the MCP gateway does not have the library server, no decision
-        goes to the model and the rows stay pending."""
-        if not library_tools_offered(self.config, self.current_mcp_servers()):
+        so a turn that fails before that gives them again. While Nerve has
+        no library document, no decision goes to the model and the rows
+        stay pending."""
+        if not library_tools_offered(self.config, self._library):
             return None, []
         try:
             rows, waiting = await self.db.pending_library_decisions(session_id, MAX_NOTED_DECISIONS)

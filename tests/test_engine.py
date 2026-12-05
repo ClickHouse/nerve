@@ -1973,6 +1973,7 @@ def test_build_options_forwards_subagent_text(tmp_path):
             registry=SimpleNamespace(),
             tool_ctx_factory=lambda sid: None,
             external_mcp_servers=lambda: [],
+            library=lambda: None,
             claude_plugins=lambda: [],
             managed_mcp=False,
         ))

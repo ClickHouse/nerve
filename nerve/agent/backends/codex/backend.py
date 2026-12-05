@@ -434,7 +434,7 @@ class CodexBackend:
         return self.codex.model
 
     def excluded_tools(self) -> set[str]:
-        return config_excluded_tools(self.config, self._deps.external_mcp_servers())
+        return config_excluded_tools(self.config, self._deps.library())
 
     async def validate_model(self, model: str) -> None:
         """Reject obvious cross-backend model leakage before spawning Codex.

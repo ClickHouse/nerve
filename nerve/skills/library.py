@@ -146,6 +146,8 @@ PIN_REASONS = frozenset({PIN_REASON_NONE, PIN_REASON_WITHDRAWN, PIN_REASON_REQUI
 # The write routes of the gateway: the item id is the rest of the path.
 INSTALLS_PATH = "/library/installs/"
 PINS_PATH = "/library/pins/"
+# The route that takes a proposal of the agent (``POST``, a JSON body).
+PROPOSALS_PATH = "/library/proposals"
 # The query parameters of a pin: the release that the person saw, which
 # must be the current release of the item.
 PIN_DIGEST_PARAM = "digest"
@@ -1025,6 +1027,7 @@ class GatewayLibrary:
         base = base_url.rstrip("/")
         self.library_url = base + LIBRARY_PATH
         self._blob_url = base + BLOB_PATH
+        self.proposals_url = base + PROPOSALS_PATH
         self._base_url = base
         self.state_dir = Path(state_dir)
         self.catalog_file = self.state_dir / CATALOG_FILE
