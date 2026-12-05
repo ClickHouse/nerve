@@ -148,6 +148,20 @@ describe('SkillDetailPage', () => {
     expect(screen.getByRole('textbox')).toHaveAttribute('readonly');
   });
 
+  it('names the organization as the publisher of an @org library skill', async () => {
+    getSkill.mockResolvedValue(detail({
+      id: '@org/deck', name: 'Our deck', source: 'library', installed_by: 'console',
+      managed_by: { name: 'Example Corp', url: 'https://console.example.com/library' },
+    }));
+    renderPage('/skills/%40org%2Fdeck');
+
+    expect(await screen.findByText('Your organization')).toBeInTheDocument();
+    expect(getSkill).toHaveBeenCalledWith('@org/deck');
+    expect(screen.getByText('Your organization publishes this skill. This published version is read-only.'))
+      .toBeInTheDocument();
+    expect(screen.queryByText('Published by Nerve')).not.toBeInTheDocument();
+  });
+
   it('locks the switch of a required library skill', async () => {
     getSkill.mockResolvedValue(detail({
       id: '@nerve/deck', name: 'deck', source: 'library', installed_by: 'required', locked: true,

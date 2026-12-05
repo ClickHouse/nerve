@@ -132,13 +132,18 @@ def _failed_rows(
 
 
 def _library_state(catalog: LibraryCatalog) -> dict:
-    """The library of the agent for the Skills page: who manages it, and
+    """The library of the agent for the Skills page: who manages it,
     whether a person can install, remove, pin and copy items (not on a
-    locked instance)."""
+    locked instance), and the items that the organization suspended, with
+    its reason."""
     return {
         "offered": True,
         "managed_by": _managed_by(catalog),
         "changes_allowed": not is_locked(),
+        "suspended": [
+            {"id": entry.id, "name": entry.name, "reason": entry.reason}
+            for entry in catalog.suspended
+        ],
     }
 
 
@@ -158,6 +163,9 @@ async def list_skills():
         # No library document (local mode, no mcp_gateway_url, or the
         # gateway offers no library): the answer has no library member.
         return {"skills": skills}
+    # The index can still hold a skill that the organization suspended,
+    # until the scan after the read: the page shows it as suspended only.
+    skills = [skill for skill in skills if not catalog.is_suspended(skill["id"])]
     listed = {skill["id"] for skill in skills}
     skills.extend(_failed_rows(catalog, listed, await deps.db.get_skill_preferences()))
     return {"skills": skills, "library": _library_state(catalog)}

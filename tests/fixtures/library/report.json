@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "revision": "sha256:92959a9c3e666e21a48cb5e0918903123c8a085858b997ac2a1cbb7146149df8",
+  "revision": "sha256:a97cdc6deb43753ad14af05e35a536bc09d8b9c0b0b7dab5a98dc9247980b48d",
   "status": "accepted",
   "reason": "",
   "nerveVersion": "0.42.0",
@@ -36,6 +36,14 @@
       "version": "1.0.0",
       "digest": "sha256:97d54c3d2ea96e68ab2cc526e8ad860bad6b1eb2d148cff210e60a8202da3942",
       "pinned": false
+    },
+    {
+      "id": "@org/handover-notes",
+      "installedBy": "console",
+      "state": "on",
+      "version": "1.1.0",
+      "digest": "sha256:d7a3da72ffd8935daf218516d4d978c1015571212281470276987de6e8c77385",
+      "pinned": false
     }
   ],
   "inUse": [
@@ -58,6 +66,11 @@
       "id": "@nerve/slide-deck",
       "digest": "sha256:39278437117f84180ad381c3d7edf997e977c8fbff2049916e58a120a8e9db5a",
       "version": "0.9.0"
+    },
+    {
+      "id": "@org/handover-notes",
+      "digest": "sha256:d7a3da72ffd8935daf218516d4d978c1015571212281470276987de6e8c77385",
+      "version": "1.1.0"
     }
   ],
   "usageSince": "2026-11-27",
@@ -80,6 +93,12 @@
       "digest": "sha256:97d54c3d2ea96e68ab2cc526e8ad860bad6b1eb2d148cff210e60a8202da3942",
       "version": "1.0.0",
       "calls": 3
+    },
+    {
+      "id": "@org/handover-notes",
+      "digest": "sha256:d7a3da72ffd8935daf218516d4d978c1015571212281470276987de6e8c77385",
+      "version": "1.1.0",
+      "calls": 4
     }
   ]
 }

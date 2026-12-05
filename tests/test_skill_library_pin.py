@@ -59,7 +59,7 @@ class PinningGateway(BrowsingGateway):
 
     def publish(self, slug, files=None, *, description=None, **kwargs) -> str:
         digest = super().publish(slug, files, **kwargs)
-        item = self.items[f"@nerve/{slug}"]
+        item = self.items[f"@{kwargs.get('scope', 'nerve')}/{slug}"]
         if description is not None:
             item["description"] = description
         self.releases.setdefault(item["id"], {})[item["version"]] = {
@@ -92,11 +92,16 @@ class PinningGateway(BrowsingGateway):
 
     def document(self) -> dict:
         current = self.items
+        self._current = current
         self.items = {key: self._served(item) for key, item in current.items()}
         try:
             return super().document()
         finally:
             self.items = current
+
+    def current_name(self, item_id: str, item: dict) -> str:
+        # The current release, not the release of the pin.
+        return self._current[item_id]["name"]
 
     def _write(self, request: httpx.Request) -> httpx.Response:
         answer = super()._write(request)
@@ -578,6 +583,131 @@ class TestOwnCopy:
         assert enabled == [True, True]
         assert not any((skills / name).exists() for name in ("deck", "plan", "stats"))
         assert [p.name for p in (tmp_path / "ws").iterdir() if p.name.startswith(".skill-copy-")] == []
+
+
+class TestOrganizationItems:
+    @pytest.mark.asyncio
+    async def test_browse_install_pin_and_copy_an_item_of_the_organization(
+        self, tmp_path, db, gateway, external, unlocked, monkeypatch, bypass_auth,
+    ):
+        """An ``@org`` item goes through the same routes as an ``@nerve``
+        item. The own copy of ``@org/<slug>`` is the workspace skill
+        ``<slug>``."""
+        org = "@org/handover"
+        gateway.publish("deck", installed_by="available")
+        digest = gateway.publish("handover", {
+            "SKILL.md": "Write the handover.\n", "references/a.md": "# A\n",
+        }, installed_by="available", scope="org")
+        async with _running(tmp_path, db, gateway) as (engine, backend), \
+                _api(engine, db, monkeypatch, bypass_auth) as http:
+            listed = (await http.get("/api/skills/library/browse")).json()
+            detail = await http.get(f"/api/skills/library/items/{org}")
+            installed = await http.put(f"/api/skills/library/installs/{org}")
+            rows = {s["id"]: s for s in (await http.get("/api/skills")).json()["skills"]}
+            pinned = await http.put(_pin_path(org, "1.0.0", digest))
+            new = gateway.publish(
+                "handover", {"SKILL.md": "Newer.\n"}, version="1.1.0", installed_by="available", scope="org",
+            )
+            await engine._refresh_library()
+            offer = (await http.get(f"/api/skills/library/offers/{org}")).json()
+            copied = await http.post(f"/api/skills/library/copies/{org}?version=1.0.0&digest={digest}")
+            followed = await http.delete(f"/api/skills/library/pins/{org}")
+            served = engine._skill_manager.session_skill_set().get(org)
+            removed = await http.delete(f"/api/skills/library/installs/{org}")
+        assert [i["id"] for i in listed["items"]] == [DECK, org]
+        assert detail.status_code == 200, detail.text
+        assert [f["path"] for f in detail.json()["files"]] == ["SKILL.md", "references/a.md"]
+        assert installed.json() == {"id": org, "installed_by": "agent", "enabled": True}
+        assert (rows[org]["source"], rows[org]["installed_by"], rows[org]["digest"]) == (
+            "library", "agent", digest,
+        )
+        assert pinned.status_code == 200, pinned.text
+        assert (offer["served"]["version"], offer["latest"]["digest"]) == ("1.0.0", new)
+        assert copied.status_code == 200, copied.text
+        assert copied.json() == {"id": org, "installed_by": "agent", "enabled": False, "copy_id": "handover"}
+        assert (tmp_path / "ws" / "skills" / "handover" / "references" / "a.md").read_text() == "# A\n"
+        assert followed.status_code == 200 and served is not None and served.digest == new
+        assert removed.json() == {"id": org, "installed_by": None, "enabled": None}
+        writes = [
+            (r.method, r.url.path) for r in gateway.requests
+            if r.method != "GET" and r.url.path != "/library/applied"
+        ]
+        assert writes == [
+            ("PUT", f"/library/installs/{org}"), ("PUT", f"/library/pins/{org}"),
+            ("DELETE", f"/library/pins/{org}"), ("DELETE", f"/library/installs/{org}"),
+        ]
+
+    @pytest.mark.asyncio
+    async def test_a_suspended_skill_has_a_notice(
+        self, tmp_path, db, gateway, external, unlocked, monkeypatch, bypass_auth,
+    ):
+        """The Skills page gets each suspended item with the reason of the
+        organization. Nerve does not serve it, and the organization does
+        not offer it."""
+        org = "@org/handover"
+        gateway.publish("handover", installed_by="default", scope="org")
+        gateway.publish("deck", installed_by="available")
+        gateway.suspended[org] = "The contacts are out of date."
+        async with _running(tmp_path, db, gateway) as (engine, backend), \
+                _api(engine, db, monkeypatch, bypass_auth) as http:
+            listed = (await http.get("/api/skills")).json()
+            detail = await http.get(f"/api/skills/{org}")
+            item = await http.get(f"/api/skills/library/items/{org}")
+            install = await http.put(f"/api/skills/library/installs/{org}")
+            del gateway.suspended[org]
+            await engine._refresh_library()
+            resumed = (await http.get("/api/skills")).json()
+        assert listed["library"]["suspended"] == [
+            {"id": org, "name": "Catalog handover", "reason": "The contacts are out of date."},
+        ]
+        assert org not in {s["id"] for s in listed["skills"]}
+        assert detail.status_code == 404
+        assert (item.status_code, item.json()["detail"]["code"]) == (404, "not_found")
+        assert (install.status_code, install.json()["detail"]["code"]) == (409, "not_offered")
+        assert resumed["library"]["suspended"] == []
+        assert org in {s["id"] for s in resumed["skills"]}
+
+
+    @pytest.mark.asyncio
+    async def test_a_suspended_pinned_skill_has_the_name_of_the_current_release(
+        self, tmp_path, db, gateway, external, unlocked, monkeypatch, bypass_auth,
+    ):
+        org = "@org/handover"
+        gateway.publish("handover", installed_by="available", scope="org")
+        gateway.installs[org] = "agent"
+        gateway.pins[org] = "1.0.0"
+        gateway.publish("handover", version="1.1.0", installed_by="available", scope="org")
+        gateway.items[org]["name"] = "Handover two"
+        gateway.releases[org]["1.1.0"]["name"] = "Handover two"
+        async with _running(tmp_path, db, gateway) as (engine, backend), \
+                _api(engine, db, monkeypatch, bypass_auth) as http:
+            [row] = [s for s in (await http.get("/api/skills")).json()["skills"] if s["id"] == org]
+            gateway.suspended[org] = "Under review."
+            await engine._refresh_library()
+            listed = (await http.get("/api/skills")).json()
+        assert (row["name"], row["latest"]["name"]) == ("Catalog handover", "Handover two")
+        assert listed["library"]["suspended"] == [{"id": org, "name": "Handover two", "reason": "Under review."}]
+
+    @pytest.mark.asyncio
+    async def test_the_list_leaves_out_a_suspended_skill_before_the_scan(
+        self, tmp_path, db, gateway, external, unlocked, monkeypatch, bypass_auth,
+    ):
+        """The index holds a skill until the scan after the read. The list
+        shows a suspended skill only as suspended."""
+        org = "@org/handover"
+        gateway.publish("handover", installed_by="default", scope="org")
+        async with _running(tmp_path, db, gateway) as (engine, backend), \
+                _api(engine, db, monkeypatch, bypass_auth) as http:
+            before = (await http.get("/api/skills")).json()
+            gateway.suspended[org] = "Under review."
+            engine.library._on_change = None
+            await engine._refresh_library()
+            indexed = await db.get_all_skills_with_stats()
+            listed = (await http.get("/api/skills")).json()
+        assert org in {s["id"] for s in before["skills"]}
+        assert org in {s["id"] for s in indexed}
+        assert org not in {s["id"] for s in listed["skills"]}
+        assert [e["id"] for e in listed["library"]["suspended"]] == [org]
 
 
 class TestMakeOwnCopy:

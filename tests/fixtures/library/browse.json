@@ -17,6 +17,21 @@
       "agents": 3
     },
     {
+      "id": "@org/handover-notes",
+      "kind": "skill",
+      "name": "Handover notes",
+      "description": "Write the handover notes of a support shift.",
+      "tags": [
+        "support",
+        "writing"
+      ],
+      "availability": "available",
+      "version": "1.1.0",
+      "digest": "sha256:d7a3da72ffd8935daf218516d4d978c1015571212281470276987de6e8c77385",
+      "size": 2048,
+      "agents": 2
+    },
+    {
       "id": "@nerve/meeting-notes",
       "kind": "skill",
       "name": "Meeting notes",
@@ -35,7 +50,7 @@
   "tags": [
     {
       "tag": "writing",
-      "count": 2
+      "count": 3
     },
     {
       "tag": "engineering",
@@ -44,9 +59,13 @@
     {
       "tag": "meetings",
       "count": 1
+    },
+    {
+      "tag": "support",
+      "count": 1
     }
   ],
-  "total": 2,
+  "total": 3,
   "page": 1,
   "pages": 1
 }

@@ -29,7 +29,6 @@ from nerve.gateway.routes.skills import SHADOWED_SKILL_IDS
 from nerve.identity import Actor
 from nerve.skills.library import (
     DIGEST_RE,
-    LIBRARY_SCOPE,
     REASON_AGENT_REQUEST_LIMIT,
     REASON_INVALID_REQUEST,
     REASON_ITEM_NOT_AVAILABLE,
@@ -50,6 +49,7 @@ from nerve.skills.library import (
     LibraryWriteError,
     Release,
     is_library_item_id,
+    item_slug,
 )
 from nerve.skills.library_browse import (
     CODE_INVALID_REQUEST,
@@ -498,7 +498,7 @@ async def copy_library_item(
             STATUS_CONFLICT, CODE_NO_FILES,
             "Nerve does not have the files of this version yet. Try again later.",
         )
-    copy_id = item_id.removeprefix(f"@{LIBRARY_SCOPE}/")
+    copy_id = item_slug(item_id)
     if copy_id in SHADOWED_SKILL_IDS:
         raise _error(
             STATUS_COPY_NOT_POSSIBLE, CODE_COPY_NOT_POSSIBLE,

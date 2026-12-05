@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "generation": 1733313603000000,
-  "revision": "sha256:1709d1e2916786b59564838f3ca9b8302d287f2c93238a03507e6a40fb81cd73",
+  "revision": "sha256:0bb4c047b4dee3740b0b091fedc5c0ed9eb03fe064d8d2a101a0a05ebcc75e21",
   "managedBy": {
     "name": "Example Corp",
     "url": "https://console.example.com/tenants/6b0c1d2e-3f40-4a51-8b62-7c83d94ea5f1/library"
@@ -98,6 +98,69 @@
       "size": 2048,
       "pin": null,
       "latest": null
+    },
+    {
+      "id": "@org/handover-notes",
+      "kind": "skill",
+      "name": "Handover notes",
+      "description": "Write the handover notes of a support shift.",
+      "tags": [
+        "support",
+        "writing"
+      ],
+      "availability": "available",
+      "installedBy": "console",
+      "version": "1.1.0",
+      "digest": "sha256:d7a3da72ffd8935daf218516d4d978c1015571212281470276987de6e8c77385",
+      "size": 2048,
+      "pin": null,
+      "latest": null
+    }
+  ],
+  "suspended": [
+    {
+      "id": "@nerve/incident-review",
+      "name": "Incident review",
+      "reason": "The platform team reviews the escalation steps."
+    },
+    {
+      "id": "@org/escalation-guide",
+      "name": "Escalation guide",
+      "reason": "The on-call contacts are out of date."
+    }
+  ],
+  "proposals": [
+    {
+      "id": "3d1f6a2b-8c4e-4f70-9a15-6b2e8d0c4f31",
+      "item": "@org/handover-notes",
+      "state": "approved",
+      "comment": "Thanks. The open tickets first is a good change.",
+      "version": "1.1.0",
+      "decidedAt": "2024-12-04T11:40:00Z"
+    },
+    {
+      "id": "7e2a9c4d-1b3f-4e58-8d26-0f4a7c9e2b53",
+      "item": "@org/escalation-guide",
+      "state": "changes_requested",
+      "comment": "Keep the old phone list in references/contacts.md until the new one is approved.",
+      "version": null,
+      "decidedAt": "2024-12-04T10:15:00Z"
+    },
+    {
+      "id": "a4c8e1f3-6d2b-4a97-b350-2e8f1d6c9a74",
+      "item": "@org/refund-policy",
+      "state": "rejected",
+      "comment": "The finance team owns the refund rules. Ask them first.",
+      "version": null,
+      "decidedAt": "2024-12-03T16:05:00Z"
+    },
+    {
+      "id": "c9b3d7e1-4f6a-4c28-9e71-5a0d3b8f6e95",
+      "item": "@org/handover-notes",
+      "state": "drafted",
+      "comment": "",
+      "version": null,
+      "decidedAt": "2024-12-02T09:30:00Z"
     }
   ]
 }

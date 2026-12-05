@@ -50,7 +50,7 @@ DIGEST_A = "sha256:" + "a" * 64
 DIGEST_B = "sha256:" + "b" * 64
 DIGEST_RE = re.compile(r"sha256:[0-9a-f]{64}")
 VERSION_RE = re.compile(r"(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})")
-ITEM_ID_RE = re.compile(r"@nerve/[a-z0-9]+(-[a-z0-9]+)*")
+ITEM_ID_RE = re.compile(r"@(nerve|org)/[a-z0-9]+(-[a-z0-9]+)*")
 
 
 def _check_contract(report: dict) -> None:
@@ -216,7 +216,7 @@ class TestBody:
         # inUse is a set; usage has a canonical sort order. pinned is the
         # inEffect of the pin: true for the pin in effect, false for the
         # pins that are not in effect and for an item without a pin.
-        assert [item["pinned"] for item in report["items"]] == [True, False, False, False]
+        assert [item["pinned"] for item in report["items"]] == [True, False, False, False, False]
         assert report == {
             **example,
             "inUse": sorted(example["inUse"], key=lambda e: (e["id"], e["digest"], e["version"])),
@@ -284,13 +284,12 @@ class TestBody:
         assert list(items) == sorted(items)
 
     @pytest.mark.asyncio
-    async def test_items_of_another_scope_are_left_out(self, env):
+    async def test_releases_of_another_scope_are_left_out(self, env):
+        """A document with an item of a third scope is refused, so only a
+        release in use can have such an id."""
         env.gateway.publish("deck")
-        other = env.gateway.publish("other")
-        item = env.gateway.items.pop("@nerve/other")
-        env.gateway.items["@acme/other"] = {**item, "id": "@acme/other"}
         await env.library.refresh()
-        env.in_use.update({("@acme/other", other, "1.0.0"), (DECK, "sha256:short", "1.0.0")})
+        env.in_use.update({("@acme/other", DIGEST_A, "1.0.0"), (DECK, "sha256:short", "1.0.0")})
 
         await _due(env)
 
@@ -334,12 +333,18 @@ class TestBody:
         assert [item["id"] for item in env.gateway.reports[0]["items"]] == [DECK]
 
     @pytest.mark.asyncio
-    async def test_a_refused_document(self, env):
+    @pytest.mark.parametrize(("change", "word"), [
+        (lambda item: item.update(version="1.0"), "version"),
+        # Only the scopes nerve and org, and never a suspended item in items.
+        (lambda item: item.update(id="@acme/deck"), "id"),
+        (lambda item: item.update(availability="suspended"), "suspended"),
+    ])
+    async def test_a_refused_document(self, env, change, word):
         env.gateway.publish("deck")
         await env.library.refresh()
         good = env.library.catalog.revision
         document = env.gateway.document()
-        document["items"][0]["version"] = "1.0"
+        change(document["items"][0])
         document["revision"] = DIGEST_A
         env.gateway.body = json.dumps(document).encode()
         await env.library.refresh()
@@ -350,7 +355,7 @@ class TestBody:
         assert report["status"] == "refused"
         assert report["revision"] == DIGEST_A != good
         assert report["reason"] == env.library.refusal
-        assert "version" in report["reason"]
+        assert word in report["reason"]
         # The last good document is what Nerve applies.
         assert [item["id"] for item in report["items"]] == [DECK]
 
@@ -486,6 +491,8 @@ class TestBody:
         (DECK, DIGEST_A, True),
         ("@nerve/" + "a" * 64, DIGEST_A, True),
         ("@nerve/" + "a" * 65, DIGEST_A, False),
+        ("@org/deck", DIGEST_A, True),
+        ("@org/" + "a" * 65, DIGEST_A, False),
         ("@acme/deck", DIGEST_A, False),
         ("deck", DIGEST_A, False),
         ("@nerve/Deck", DIGEST_A, False),

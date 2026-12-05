@@ -1,10 +1,10 @@
 import { useEffect, useId, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { Plus, RefreshCw, Zap, CheckCircle, XCircle, Clock, Search, ExternalLink, AlertTriangle } from '../components/ui/icons';
-import { useSkillsStore, type Skill } from '../stores/skillsStore';
+import { useSkillsStore, type LibraryState, type Skill } from '../stores/skillsStore';
 import { Badge, Button, Modal, TextArea, TextField } from '../components/ui';
 import { apiErrorDetail } from '../api/client';
-import { groupProvided, isPinned, isProvided, isRemovable, libraryOriginNote, managedByLink, pinNote, providedSource, skillSwitchNote } from './skillSources';
+import { groupProvided, isPinned, isProvided, isRemovable, libraryOriginNote, managedByLink, pinNote, providedOf, skillSwitchNote } from './skillSources';
 import { SkillSwitchNote } from './SkillSwitchNote';
 
 /** The sentence of a failed request: `detail.message` of Nerve, else `fallback`. */
@@ -143,6 +143,7 @@ function FailedSkillCard({ skill, headingLevel }: { skill: Skill; headingLevel: 
       <div className="flex items-center gap-2">
         <Heading className="text-sm font-medium text-text truncate">{skill.name}</Heading>
         <Badge>v{skill.version}</Badge>
+        <Badge tone="accent">{providedOf(skill).badge}</Badge>
         <Badge tone="danger"><AlertTriangle size={10} aria-hidden="true" />Failed</Badge>
         {isPinned(skill) && <Badge>Pinned</Badge>}
       </div>
@@ -186,7 +187,7 @@ function ServedSkillCard({ skill, headingLevel }: { skill: Skill; headingLevel: 
           <div className="flex items-center gap-2">
             <Heading className="text-sm font-medium text-text truncate">{skill.name}</Heading>
             <Badge>v{skill.version}</Badge>
-            {provided && <Badge tone="accent">{providedSource(skill.source).badge}</Badge>}
+            {provided && <Badge tone="accent">{providedOf(skill).badge}</Badge>}
             {isPinned(skill) && <Badge>Pinned</Badge>}
           </div>
           <p className="text-xs text-text-muted mt-1 line-clamp-2">{skill.description}</p>
@@ -286,6 +287,39 @@ function ProvidedGroupSection({ heading, skills }: { heading: string; skills: Sk
     <section aria-labelledby={headingId} className="space-y-2">
       <h3 id={headingId} className="text-xs text-text-secondary">{heading}</h3>
       <SkillGrid skills={skills} headingLevel={4} />
+    </section>
+  );
+}
+
+/** The library skills that the organization suspended, each with its
+ * reason: the agent does not get them until the organization resumes them.
+ * The name and the reason are text of the organization, shown as plain
+ * text. */
+function SuspendedSection({ library }: { library: LibraryState | null }) {
+  const headingId = useId();
+  const suspended = library?.suspended ?? [];
+  if (suspended.length === 0) return null;
+  const organization = library?.managed_by?.name || 'Your organization';
+  return (
+    <section aria-labelledby={headingId} className="space-y-2">
+      <h2 id={headingId} className="text-xs font-medium text-text-muted uppercase tracking-wide">
+        Suspended
+      </h2>
+      <ul className="grid gap-3 grid-cols-1 md:grid-cols-2 xl:grid-cols-3">
+        {suspended.map(item => (
+          <li key={item.id} className="bg-surface-raised border border-border rounded-lg p-4">
+            <div className="flex items-center gap-2">
+              <h3 className="text-sm font-medium text-text truncate">{item.name}</h3>
+              <Badge tone="warning"><AlertTriangle size={10} aria-hidden="true" />Suspended</Badge>
+            </div>
+            <p className="text-2xs text-text-dim mt-0.5">{item.id}</p>
+            <p className="text-xs text-text-muted mt-2">
+              {organization} suspended this skill. This agent does not use it until it is resumed.
+            </p>
+            <p className="text-xs text-text-muted mt-1">Reason: {item.reason}</p>
+          </li>
+        ))}
+      </ul>
     </section>
   );
 }
@@ -418,10 +452,11 @@ export function SkillsPage() {
       </div>
 
       {/* Content */}
-      <div className="flex-1 overflow-y-auto p-4">
+      <div className="flex-1 overflow-y-auto p-4 space-y-6">
+        {!loading && <SuspendedSection library={library} />}
         {loading ? (
           <div className="text-center text-text-dim text-sm py-12">Loading skills...</div>
-        ) : skills.length === 0 ? (
+        ) : skills.length === 0 && !library?.suspended?.length ? (
           <div className="text-center py-12">
             <Zap size={32} className="mx-auto text-text-faint mb-3" />
             <p className="text-sm text-text-dim mb-1">No skills yet</p>

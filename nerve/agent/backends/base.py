@@ -298,7 +298,7 @@ class AgentBackend(Protocol):
         ...
 
 
-def config_excluded_tools(config: Any) -> set[str]:
+def config_excluded_tools(config: Any, servers: Any = ()) -> set[str]:
     """Registry tools the configuration leaves nothing to serve.
 
     Separate from a backend's own exclusions, which turn on the runtime
@@ -312,7 +312,12 @@ def config_excluded_tools(config: Any) -> set[str]:
     uses Loom's own tools from the MCP gateway's catalog instead.
     ``widget_state`` reads what the web chat's widgets saved, and without
     the sandbox that draws widgets there is no widget. ``publish_artifact``
-    exists only in external mode with ``artifacts.publish`` on.
+    exists only in external mode with ``artifacts.publish`` on. The tools
+    of the skills library (``library_propose_change``,
+    ``library_proposals``) exist only where Nerve reads a library and the
+    MCP gateway's catalog ``servers`` (the servers that new sessions get)
+    has the enabled ``nerve-library`` server; with no ``servers`` they are
+    left out.
     """
     excluded: set[str] = set()
     if not config.outbound_channels:
@@ -327,6 +332,9 @@ def config_excluded_tools(config: Any) -> set[str]:
 
     if not publish_active(config):
         excluded.add(PUBLISH_TOOL)
+    from nerve.skills.library_proposals import excluded_library_tools
+
+    excluded.update(excluded_library_tools(config, list(servers)))
     return excluded
 
 
@@ -336,11 +344,16 @@ def runtime_only_catalog_tools(servers: Any) -> dict[str, list[str]]:
 
     The runtime calls these tools itself: the upload tools of the
     ``nerve-artifacts`` server, which ``publish_artifact`` uses
-    (:data:`nerve.artifacts.publish.RUNTIME_ONLY_TOOLS`). Each backend keeps
-    them out of the tool list of the model in its own form. Every other tool
-    of a server stays, also a tool that the runtime does not know.
+    (:data:`nerve.artifacts.publish.RUNTIME_ONLY_TOOLS`), and the proposal
+    tool of the ``nerve-library`` server, which Nerve's own
+    ``library_propose_change`` uses
+    (:data:`nerve.skills.library_proposals.RUNTIME_ONLY_TOOLS`). Each backend
+    keeps them out of the tool list of the model in its own form. Every other
+    tool of a server stays, also a tool that the runtime does not know.
     """
-    from nerve.artifacts.publish import RUNTIME_ONLY_TOOLS
+    from nerve.artifacts.publish import RUNTIME_ONLY_TOOLS as ARTIFACT_TOOLS
+    from nerve.skills.library_proposals import RUNTIME_ONLY_TOOLS as LIBRARY_TOOLS
 
     names = {getattr(server, "name", "") for server in servers if getattr(server, "enabled", True)}
-    return {name: sorted(tools) for name, tools in RUNTIME_ONLY_TOOLS.items() if name in names}
+    hidden = {**ARTIFACT_TOOLS, **LIBRARY_TOOLS}
+    return {name: sorted(tools) for name, tools in hidden.items() if name in names}

@@ -12,7 +12,7 @@ import {
 } from '../api/client';
 import { useSkillsStore } from '../stores/skillsStore';
 import { errorMessage } from './SkillsPage';
-import { isRemovable } from './skillSources';
+import { isOrganizationItem, isRemovable, PROVIDED_SOURCES, ORGANIZATION_GROUP } from './skillSources';
 
 /** The wait after the last key press before the search runs. */
 export const SEARCH_DEBOUNCE_MS = 300;
@@ -105,6 +105,13 @@ function TagList({ tags }: { tags: string[] }) {
   );
 }
 
+/** The badge of an item of the organization (`@org/<slug>`); nothing for an
+ * item of the platform. */
+function OrganizationBadge({ id }: { id: string }) {
+  if (!isOrganizationItem(id)) return null;
+  return <Badge tone="accent">{PROVIDED_SOURCES[ORGANIZATION_GROUP].badge}</Badge>;
+}
+
 function ResultCard({ item, changesAllowed, onOpen, onChanged, noteId }: {
   item: LibraryResult;
   changesAllowed: boolean;
@@ -123,6 +130,7 @@ function ResultCard({ item, changesAllowed, onOpen, onChanged, noteId }: {
               </button>
             </h2>
             <Badge>v{item.version}</Badge>
+            <OrganizationBadge id={item.id} />
           </div>
           <p className="text-2xs text-text-dim mt-0.5">{item.id}</p>
         </div>
@@ -199,6 +207,7 @@ function ItemDetail({ id, agents, changesAllowed, onClose, onChanged }: {
             <div className="flex flex-wrap items-center gap-2 text-2xs text-text-dim">
               <span>{detail.id}</span>
               <Badge>v{detail.version}</Badge>
+              <OrganizationBadge id={detail.id} />
               {(detail.agents ?? agents) !== null && <span>{usedBy((detail.agents ?? agents)!)}</span>}
             </div>
             <p className="text-xs text-text-muted">{detail.description}</p>

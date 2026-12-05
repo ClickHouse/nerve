@@ -34,6 +34,7 @@ from nerve.agent.backends import SystemEvent
 from nerve.agent.engine import AgentEngine
 from nerve.agent.tools.handlers.skills import (
     skill_get_handler,
+    skill_list_handler,
     skill_read_reference_handler,
 )
 from nerve.config import LockdownError, NerveConfig
@@ -46,7 +47,9 @@ from nerve.skills.library import (
     LibraryError,
     LibrarySource,
     Pin,
+    SUSPENDED_MESSAGE,
     Release,
+    SuspendedItem,
     parse_library,
     unpack_archive,
 )
@@ -145,7 +148,9 @@ class FakeLibraryGateway:
     source, ``console`` or ``agent``), as the control plane keeps them. The
     document has the items that the agent gets: ``required`` and
     ``default`` items, and the ``available`` items that it has an install
-    of. Each change of the content of the document raises ``generation``
+    of. ``suspended`` holds the items that the organization suspended (item
+    id to reason): the document lists such an item under ``suspended`` when
+    the agent would get it. Each change of the content of the document raises ``generation``
     by one when the gateway builds the document; a test sets
     ``generation`` to send another value. Without ``managed_by``, the
     document has generation 0."""
@@ -153,6 +158,7 @@ class FakeLibraryGateway:
     def __init__(self):
         self.items: dict[str, dict] = {}
         self.installs: dict[str, str] = {}
+        self.suspended: dict[str, str] = {}
         self.generation = 1
         # The revision of the last document that the gateway built.
         self._built: str | None = None
@@ -178,17 +184,19 @@ class FakeLibraryGateway:
     def publish(
         self, slug: str, files: dict[str, str | bytes] | None = None, *,
         version: str = "1.0.0", installed_by: str = "default", kind: str = "skill",
-        archive: bytes | None = None, tags: list[str] | None = None,
+        archive: bytes | None = None, tags: list[str] | None = None, scope: str = "nerve",
     ) -> str:
         """Publish an item. ``installed_by`` is ``required``, ``default``
-        or ``available`` (the availability of the item)."""
+        or ``available`` (the availability of the item). ``scope`` is
+        ``nerve`` for an item of the platform, ``org`` for an item of the
+        organization."""
         data = archive if archive is not None else _archive(
             files if files is not None else {"SKILL.md": _skill_md(slug, version)}
         )
         digest = _digest(data)
         self.blobs[digest.removeprefix("sha256:")] = data
-        self.items[f"@nerve/{slug}"] = {
-            "id": f"@nerve/{slug}",
+        self.items[f"@{scope}/{slug}"] = {
+            "id": f"@{scope}/{slug}",
             "kind": kind,
             "name": f"Catalog {slug}",
             "description": f"Catalog text of {slug}.",
@@ -200,6 +208,11 @@ class FakeLibraryGateway:
         }
         return digest
 
+    def current_name(self, item_id: str, item: dict) -> str:
+        """The name of the current release of an item, for a suspended
+        entry."""
+        return item["name"]
+
     def installed_by(self, item: dict) -> str | None:
         availability = item["availability"]
         if availability in ("required", "default"):
@@ -209,12 +222,17 @@ class FakeLibraryGateway:
         return self.installs.get(item["id"])
 
     def document(self) -> dict:
-        items = []
+        items, suspended = [], []
         for key in sorted(self.items):
             item = dict(self.items[key])
             # A test can set the installedBy of an item as it wants it sent.
             installed_by = item.pop("installedBy", None) or self.installed_by(item)
             if installed_by is None:
+                continue
+            if key in self.suspended:
+                suspended.append({
+                    "id": key, "name": self.current_name(key, item), "reason": self.suspended[key],
+                })
                 continue
             # The members in the order of the contract.
             items.append({
@@ -227,7 +245,7 @@ class FakeLibraryGateway:
             })
         document = {
             "schemaVersion": 1, "generation": 0, "revision": "",
-            "managedBy": self.managed_by, "items": items,
+            "managedBy": self.managed_by, "items": items, "suspended": suspended,
         }
         # The revision leaves out the generation.
         canonical = json.dumps(document, sort_keys=True).encode()
@@ -256,7 +274,7 @@ class FakeLibraryGateway:
         item_id = request.url.path.removeprefix("/library/installs/")
         item = self.items.get(item_id)
         if request.method == "PUT":
-            if item is None or item["availability"] != "available":
+            if item is None or item["availability"] != "available" or item_id in self.suspended:
                 return httpx.Response(409, json={"reason": "item_not_available"})
             self.installs.setdefault(item_id, "agent")
         else:
@@ -369,13 +387,29 @@ class TestParse:
             "Example Corp",
             "https://console.example.com/tenants/6b0c1d2e-3f40-4a51-8b62-7c83d94ea5f1/library",
         )
-        review, meetings, notes, deck = catalog.items
+        review, meetings, notes, deck, handover = catalog.items
         assert [(i.id, i.availability, i.installed_by, i.usable) for i in catalog.items] == [
             ("@nerve/code-review", "available", "console", True),
             ("@nerve/meeting-notes", "available", "agent", True),
             ("@nerve/release-notes", "required", "required", True),
             ("@nerve/slide-deck", "default", "default", True),
+            ("@org/handover-notes", "available", "console", True),
         ]
+        assert (handover.name, handover.version, handover.pin, handover.latest) == (
+            "Handover notes", "1.1.0", None, None,
+        )
+        # A suspended item of each scope, with the reason of the
+        # organization. The member proposals is not read.
+        assert catalog.suspended == (
+            SuspendedItem(
+                "@nerve/incident-review", "Incident review",
+                "The platform team reviews the escalation steps.",
+            ),
+            SuspendedItem(
+                "@org/escalation-guide", "Escalation guide", "The on-call contacts are out of date.",
+            ),
+        )
+        assert catalog.item("@org/escalation-guide") is None
         assert (notes.kind, notes.name, notes.version, notes.size, notes.required) == (
             "skill", "Release notes", "2.1.0", 2048, True,
         )
@@ -400,8 +434,8 @@ class TestParse:
 
         empty_raw = json.loads(EXAMPLE_EMPTY.read_bytes())
         empty = parse_library(empty_raw)
-        assert (empty.generation, empty.revision, empty.managed_by, empty.items) == (
-            0, empty_raw["revision"], None, (),
+        assert (empty.generation, empty.revision, empty.managed_by, empty.items, empty.suspended) == (
+            0, empty_raw["revision"], None, (), (),
         )
 
     def test_the_write_answers_of_the_contract(self):
@@ -423,6 +457,7 @@ class TestParse:
     def test_unknown_members_are_ignored(self):
         document = _example()
         document.update(browse={"x": 1})
+        document["suspended"][0]["since"] = "x"
         document["managedBy"]["logo"] = "x"
         document["items"][0].update(parameters=[], supersedes={"not": "a list"}, withdrawn=[])
         document["items"][0]["pin"]["since"] = "x"
@@ -441,8 +476,14 @@ class TestParse:
         document["managedBy"]["name"] = "n" * 256
         document["managedBy"]["url"] = "https://console.example.com/" + "p" * (2048 - 28)
         document["items"] = [dict(item, id=f"@nerve/s{i:03d}") for i in range(200)]
+        document["suspended"] = []
         catalog = parse_library(document)
         assert (len(catalog.items), catalog.generation) == (200, 2**63 - 1)
+        # items and suspended hold at most 200 together.
+        document["items"] = document["items"][:199]
+        document["suspended"] = [{"id": "@org/" + "z" * 64, "name": "é" * 128, "reason": "r" * 512}]
+        catalog = parse_library(document)
+        assert (len(catalog.items), catalog.suspended[0].reason) == (199, "r" * 512)
         item = dict(document["items"][0], description="", availability="required",
                     installedBy="required", version="0.0.0")
         document["items"] = [item]
@@ -469,6 +510,15 @@ class TestParse:
             _decode_json(changed.encode())
         # The examples have 4 levels.
         assert parse_library(_decode_json(text.encode())) == parse_library(_example())
+
+    def test_suspended_and_proposals_can_be_absent(self):
+        """A reader takes a document without the two members."""
+        document = _example()
+        del document["suspended"], document["proposals"]
+        catalog = parse_library(document)
+        assert (catalog.items, catalog.suspended, catalog.proposals) == (
+            parse_library(_example()).items, (), (),
+        )
 
     def test_a_pin_and_a_latest_release_at_their_bounds(self):
         document = _example()
@@ -620,6 +670,35 @@ class TestParse:
         lambda d: d["items"][0].update(size=True),
         lambda d: d["items"][0].update(size=1.5),
         lambda d: d["items"][0].update(size="10"),
+        lambda d: d["items"][0].update(id="@acme/" + "a" * 65),
+        lambda d: d["items"][0].update(id="@acme/code-review"),
+        lambda d: d["items"][1].update(availability="suspended", installedBy="default"),
+        lambda d: d["items"][1].update(availability="suspended"),
+        # The member suspended.
+        lambda d: d.update(suspended=None),
+        lambda d: d.update(suspended={}),
+        lambda d: d["suspended"].append("item"),
+        lambda d: d["suspended"].reverse(),
+        lambda d: d["suspended"].append(d["suspended"][1]),
+        lambda d: d["suspended"].append(dict(d["suspended"][1], id="@org/z", name="n" * 257)),
+        lambda d: d["suspended"][0].pop("id"),
+        lambda d: d["suspended"][0].update(id="@acme/incident-review"),
+        lambda d: d["suspended"][0].update(id="@nerve/Incident"),
+        lambda d: d["suspended"][0].update(id=None),
+        lambda d: d["suspended"][0].pop("name"),
+        lambda d: d["suspended"][0].update(name=""),
+        lambda d: d["suspended"][0].pop("reason"),
+        lambda d: d["suspended"][0].update(reason=""),
+        lambda d: d["suspended"][0].update(reason="r" * 513),
+        lambda d: d["suspended"][0].update(reason=None),
+        # An item in items and in suspended.
+        lambda d: d["suspended"].insert(0, {"id": "@nerve/code-review", "name": "Code review", "reason": "r"}),
+        # items and suspended with more than 200 together.
+        lambda d: d["suspended"].extend(
+            {"id": f"@org/s{i:03d}", "name": "n", "reason": "r"} for i in range(195)
+        ),
+        # A suspended item with generation 0.
+        lambda d: d.update(generation=0, managedBy=None, items=[]),
     ])
     def test_a_document_that_is_not_valid_is_refused(self, change):
         document = _example()
@@ -936,6 +1015,9 @@ class TestReader:
         # httpx does not decode "compress", so Nerve's own check refuses it.
         lambda g: g.headers.update({"Content-Encoding": "compress"}),
         lambda g: setattr(g, "body", _padded(g.document(), 4 * 1024 * 1024 + 1)),
+        # An item of a third scope, and a suspended item in items.
+        lambda g: g.publish("other", scope="acme"),
+        lambda g: g.items["@nerve/deck"].update(availability="suspended", installedBy="default"),
     ])
     async def test_a_failure_keeps_the_last_good_catalog(self, gateway, state, fail):
         digest = gateway.publish("deck")
@@ -1646,6 +1728,51 @@ class TestSource:
         )) == "Guide."
 
     @pytest.mark.asyncio
+    async def test_items_of_both_scopes_are_served(self, env):
+        """An item of the platform and an item of the organization with the
+        same slug are two skills."""
+        platform = env.gateway.publish("deck")
+        own = env.gateway.publish("deck", {"SKILL.md": "---\nname: x\n---\nOwn deck.\n"}, scope="org")
+        await env.library.refresh()
+        metas = await env.mgr.discover()
+        assert [(m.id, m.source) for m in metas] == [(DECK, "library"), ("@org/deck", "library")]
+        assert (await env.mgr.get_skill(DECK)).digest == platform
+        skill = await env.mgr.get_skill("@org/deck")
+        assert (skill.name, skill.content, skill.digest) == ("Catalog deck", "Own deck.", own)
+
+    @pytest.mark.asyncio
+    async def test_a_suspended_item_is_not_served(self, env, caplog):
+        """The organization suspends an item that the agent has: Nerve
+        stops serving it and keeps the reason. Resume serves it again."""
+        caplog.set_level(logging.INFO, logger="nerve.skills.library")
+        env.gateway.publish("deck", scope="org")
+        env.gateway.publish("notes")
+        await env.library.refresh()
+        assert [m.id for m in await env.mgr.discover()] == ["@nerve/notes", "@org/deck"]
+        assert await env.mgr.toggle_skill("@org/deck", False)
+
+        env.gateway.suspended["@org/deck"] = "The contacts are out of date."
+        await env.library.refresh()
+        catalog = env.library.catalog
+        assert [item.id for item in catalog.items] == ["@nerve/notes"]
+        assert catalog.suspended == (
+            SuspendedItem("@org/deck", "Catalog deck", "The contacts are out of date."),
+        )
+        assert [s.id for s in LibrarySource(env.library).list_skills()] == ["@nerve/notes"]
+        assert await env.mgr.get_skill("@org/deck") is None
+        assert [s["id"] for s in await env.mgr.get_enabled_summaries()] == ["@nerve/notes"]
+        assert "Library item @org/deck is suspended by the organization" in caplog.messages
+        # The reason is text of the organization: the log leaves it out.
+        assert not any("contacts" in m for m in caplog.messages)
+
+        del env.gateway.suspended["@org/deck"]
+        await env.library.refresh()
+        assert env.library.catalog.suspended == ()
+        assert (await env.mgr.get_skill("@org/deck")) is not None
+        # The choice of a person holds across the suspension.
+        assert not await env.mgr.is_enabled("@org/deck")
+
+    @pytest.mark.asyncio
     async def test_the_frontmatter_of_a_library_skill_is_not_parsed(self, env, monkeypatch):
         """YAML aliases expand to millions of nodes when they are encoded:
         Nerve parses no frontmatter of a library skill and uses none of its
@@ -1939,6 +2066,108 @@ class TestSessionSet:
             (u["version"], u["digest"]) for u in await env.db.get_skill_usage(DECK)
         )
         assert usage == [("1.0.0", old), ("2.0.0", new)]
+
+    @pytest.mark.asyncio
+    async def test_a_session_that_holds_a_suspended_skill_does_not_get_it(self, env):
+        """The organization suspends an enabled skill during a session. The
+        session holds the release, but its tools refuse the skill until the
+        organization resumes it. The person's on or off choice stays."""
+        org = "@org/deck"
+        env.gateway.publish("deck", {
+            "SKILL.md": "Org body.\n", "references/r.md": "Org ref.",
+        }, scope="org")
+        env.gateway.publish("notes")
+        await env.library.refresh()
+        held = env.mgr.session_skill_set()
+        env.sets.append(held)
+        assert await env.mgr.is_enabled(org)
+
+        env.gateway.suspended[org] = "The contacts are out of date."
+        await env.library.refresh()
+        assert held.get(org) is not None
+        got = _text(await skill_get_handler(_ctx(env.mgr, held), {"name": org}))
+        reference = _text(await skill_read_reference_handler(
+            _ctx(env.mgr, held), {"name": org, "path": "r.md"},
+        ))
+        listed = _text(await skill_list_handler(_ctx(env.mgr, held), {}))
+        for text in (got, reference):
+            assert text == f"Skill {org} is not available. {SUSPENDED_MESSAGE}"
+        assert org not in listed and "@nerve/notes" in listed
+        assert await env.db.get_skill_usage(org) == []
+        # Another skill of the same set works as before.
+        assert "# Skill: Catalog notes" in _text(
+            await skill_get_handler(_ctx(env.mgr, held), {"name": "@nerve/notes"}),
+        )
+        assert await env.mgr.is_enabled(org)
+
+        del env.gateway.suspended[org]
+        await env.library.refresh()
+        assert "Org body." in _text(await skill_get_handler(_ctx(env.mgr, held), {"name": org}))
+        assert org in _text(await skill_list_handler(_ctx(env.mgr, held), {}))
+
+    @pytest.mark.asyncio
+    async def test_a_suspended_skill_stays_held_back_after_its_install_is_removed(self, env):
+        """The organization suspends an installed skill, then a person
+        removes the install: the item is in neither member of the document,
+        and the session that holds it still does not get it. A document
+        that delivers the item again ends the hold."""
+        org = "@org/deck"
+        env.gateway.publish("deck", {
+            "SKILL.md": "Org body.\n", "references/r.md": "Org ref.",
+        }, installed_by="available", scope="org")
+        env.gateway.installs[org] = "console"
+        await env.library.refresh()
+        held = env.mgr.session_skill_set()
+        env.sets.append(held)
+
+        env.gateway.suspended[org] = "Under review."
+        await env.library.refresh()
+        del env.gateway.installs[org]
+        await env.library.refresh()
+        catalog = env.library.catalog
+        assert (catalog.item(org), catalog.suspended) == (None, ())
+        listed = _text(await skill_list_handler(_ctx(env.mgr, held), {}))
+        got = _text(await skill_get_handler(_ctx(env.mgr, held), {"name": org}))
+        reference = _text(await skill_read_reference_handler(
+            _ctx(env.mgr, held), {"name": org, "path": "r.md"},
+        ))
+        assert org not in listed
+        for text in (got, reference):
+            assert text == f"Skill {org} is not available. {SUSPENDED_MESSAGE}"
+
+        # The organization resumes it and a person installs it again.
+        del env.gateway.suspended[org]
+        env.gateway.installs[org] = "agent"
+        await env.library.refresh()
+        assert "Org body." in _text(await skill_get_handler(_ctx(env.mgr, held), {"name": org}))
+        assert _text(await skill_read_reference_handler(
+            _ctx(env.mgr, held), {"name": org, "path": "r.md"},
+        )) == "Org ref."
+        assert org in _text(await skill_list_handler(_ctx(env.mgr, held), {}))
+
+    @pytest.mark.asyncio
+    async def test_a_suspension_in_the_saved_catalog_holds_the_skill_back(self, env, tmp_path):
+        """A catalog that Nerve reads from catalog.json counts too."""
+        org = "@org/deck"
+        env.gateway.publish("deck", scope="org")
+        env.gateway.suspended[org] = "Under review."
+        await env.library.refresh()
+        other = GatewayLibrary(BASE, env.library.state_dir)
+        other.load()
+        assert other.suspended_seen == {org}
+        assert LibrarySource(other).withheld(org) == SUSPENDED_MESSAGE
+        assert LibrarySource(other).withheld("@nerve/deck") is None
+
+    @pytest.mark.asyncio
+    async def test_the_list_without_a_session_leaves_out_a_suspended_skill_before_the_scan(self, env):
+        env.gateway.publish("deck", scope="org")
+        await env.library.refresh()
+        await env.mgr.discover()
+        env.library._on_change = None
+        env.gateway.suspended["@org/deck"] = "Under review."
+        await env.library.refresh()
+        assert "@org/deck" in {row["id"] for row in await env.db.list_skills()}
+        assert "@org/deck" not in {s["id"] for s in await env.mgr.get_enabled_summaries()}
 
 
 # --- The engine ------------------------------------------------------------

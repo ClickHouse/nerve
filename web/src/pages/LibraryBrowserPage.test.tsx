@@ -113,6 +113,31 @@ describe('LibraryBrowserPage', () => {
     expect(browseLibrary).toHaveBeenCalledWith({ q: '', tags: [], page: 1 }, expect.any(AbortSignal));
   });
 
+  it('marks the items of the organization, in the list and in the detail', async () => {
+    browseLibrary.mockResolvedValue(answer([
+      result({}),
+      result({ id: '@org/handover-notes', name: 'Handover notes' }),
+    ]));
+    getLibraryItem.mockResolvedValue({
+      ...result({ id: '@org/handover-notes', name: 'Handover notes' }),
+      files: [{ path: 'SKILL.md', content: '# Handover\n' }],
+    });
+    addLibraryItem.mockResolvedValue({ id: '@org/handover-notes', installed_by: 'agent', enabled: true });
+    renderPage();
+
+    const list = await screen.findByRole('list', { name: 'Results' });
+    const [platform, own] = within(list).getAllByRole('listitem').filter(li => li.parentElement === list);
+    expect(within(own).getByText('Your organization')).toBeInTheDocument();
+    expect(within(own).getByText('@org/handover-notes')).toBeInTheDocument();
+    expect(within(platform).queryByText('Your organization')).not.toBeInTheDocument();
+    await userEvent.click(within(own).getByRole('button', { name: 'Add Handover notes' }));
+    expect(addLibraryItem).toHaveBeenCalledWith('@org/handover-notes');
+    await userEvent.click(within(own).getByRole('button', { name: 'Handover notes' }));
+    const dialog = await screen.findByRole('dialog');
+    expect(await within(dialog).findByText('Your organization')).toBeInTheDocument();
+    expect(getLibraryItem).toHaveBeenCalledWith('@org/handover-notes');
+  });
+
   it('searches after the last key press only', async () => {
     browseLibrary.mockResolvedValue(answer([result({})]));
     renderPage();

@@ -634,7 +634,9 @@ class ClaudeBackend:
         # ScheduleWakeup is a Claude CLI built-in (captured via the
         # PostToolUse hook) — the registry equivalent exists for backends
         # without built-ins and would be a confusing duplicate here.
-        return {"schedule_wakeup"} | config_excluded_tools(self.config)
+        return {"schedule_wakeup"} | config_excluded_tools(
+            self.config, self._deps.external_mcp_servers(),
+        )
 
     def validate_resume_target(self, native_id: str, cwd: str) -> bool:
         """Check whether Claude Code still has the conversation .jsonl

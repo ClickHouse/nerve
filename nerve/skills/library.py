@@ -7,7 +7,9 @@ session, and at the interval of the MCP catalog. The gateway identifies the
 agent from the connection, so the request carries no credential. A self-hosted
 instance does not read the library.
 
-- The document lists the agent's items, sorted by id. The control plane keeps
+- The document lists the agent's items, sorted by id. An item id is
+  ``@nerve/<slug>`` for an item of the platform, or ``@org/<slug>`` for an
+  item of the organization that runs the agent. The control plane keeps
   the installs and the pins of the agent and computes the document; Nerve
   stores no library state of its own. Nerve refuses a whole document that is
   not valid and keeps the last good one. It ignores unknown members. HTTP 404
@@ -36,7 +38,17 @@ instance does not read the library.
   description and the version come from the document. Nerve does not parse
   the frontmatter of a library ``SKILL.md``.
 - An item with a kind, an availability or an ``installedBy`` that Nerve does
-  not serve is left out; the rest of the document applies.
+  not serve is left out; the rest of the document applies. An item id of
+  another scope than ``nerve`` or ``org``, and an item with the availability
+  ``suspended``, refuse the whole document.
+- ``suspended`` lists the items that the agent would get if the
+  organization had not suspended them, each with the reason of the
+  organization. Such an item is not in ``items``, so Nerve does not serve it,
+  also not to a session that holds it (:meth:`LibrarySource.withheld`); the
+  Skills page shows the reason.
+- ``proposals`` lists the decisions of the people of the organization on
+  the proposals of the agent (``nerve/skills/library_proposals.py``). Nerve
+  puts each decision into the session that made the proposal, one time.
 
 docs/config.md, "Skills from the MCP gateway", has the protocol.
 """
@@ -57,6 +69,7 @@ import tempfile
 import time
 from collections.abc import Awaitable, Callable, Iterable, Mapping
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
@@ -64,7 +77,7 @@ from uuid import UUID
 
 import httpx
 
-from nerve.skills.sources import SkillEntry, SkillSource, is_qualified_id
+from nerve.skills.sources import SkillEntry, SkillSource
 from nerve.utils.fs import atomic_write_text
 
 logger = logging.getLogger(__name__)
@@ -90,8 +103,10 @@ KIND_SKILL = "skill"
 AVAILABILITY_REQUIRED = "required"
 AVAILABILITY_DEFAULT = "default"
 AVAILABILITY_AVAILABLE = "available"
-# A level that the contract never puts in a document.
+# Levels that the contract never puts in an item of a document.
 AVAILABILITY_NOT_AVAILABLE = "not_available"
+AVAILABILITY_SUSPENDED = "suspended"
+REFUSED_AVAILABILITY = frozenset({AVAILABILITY_NOT_AVAILABLE, AVAILABILITY_SUSPENDED})
 INSTALLED_BY_REQUIRED = "required"
 INSTALLED_BY_DEFAULT = "default"
 # A member of the organization installed the item on this agent in the console.
@@ -114,8 +129,11 @@ DELIVERED_AVAILABILITY = frozenset(INSTALLED_BY_AVAILABILITY.values())
 GENERATION_PARAM = "min"
 # The largest generation: the largest signed 64-bit value.
 MAX_GENERATION = 2**63 - 1
-# The scope of the items of the library.
-LIBRARY_SCOPE = "nerve"
+# The scopes of the item ids: the items of the platform, and the items of
+# the organization that runs the agent.
+SCOPE_NERVE = "nerve"
+SCOPE_ORG = "org"
+LIBRARY_SCOPES = frozenset({SCOPE_NERVE, SCOPE_ORG})
 
 # The reason of a pin that is not in effect, or "" for a pin in effect.
 PIN_REASON_NONE = ""
@@ -206,6 +224,23 @@ MAX_DESCRIPTION_BYTES = 1024
 MAX_TAGS = 5
 MAX_MANAGED_BY_NAME_BYTES = 256
 MAX_MANAGED_BY_URL_BYTES = 2048
+MAX_SUSPEND_REASON_BYTES = 512
+# The member ``proposals``: the decisions on the proposals of the agent.
+MAX_DOCUMENT_PROPOSALS = 50
+MAX_COMMENT_BYTES = 2000
+PROPOSAL_APPROVED = "approved"
+PROPOSAL_REJECTED = "rejected"
+PROPOSAL_CHANGES_REQUESTED = "changes_requested"
+PROPOSAL_DRAFTED = "drafted"
+# The states of a decision. A document has no other state.
+DECIDED_STATES = frozenset({
+    PROPOSAL_APPROVED, PROPOSAL_REJECTED, PROPOSAL_CHANGES_REQUESTED, PROPOSAL_DRAFTED,
+})
+# The states of a decision that has a comment of 1 or more bytes.
+COMMENTED_STATES = frozenset({PROPOSAL_REJECTED, PROPOSAL_CHANGES_REQUESTED})
+# The time of a decision: RFC 3339 in UTC, in whole seconds.
+DECIDED_AT_FORMAT = "%Y-%m-%dT%H:%M:%SZ"
+DECIDED_AT_RE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z")
 
 # Bounds of the content of one version.
 MAX_ARCHIVE_BYTES = 1024 * 1024
@@ -232,16 +267,41 @@ SEGMENT_RE = re.compile(r"[A-Za-z0-9_][A-Za-z0-9._-]*")
 
 LOOPBACK_NAME = "localhost"
 
+# The answer of a skill tool for a skill that the organization suspended.
+SUSPENDED_MESSAGE = (
+    "Your organization suspended this skill. It is not available until the"
+    " organization resumes it."
+)
+
 
 def is_library_item_id(value: object) -> bool:
-    """Whether ``value`` is the id of a library item: ``@nerve/<slug>``,
-    with a slug of at most :data:`MAX_SLUG_BYTES` bytes."""
+    """Whether ``value`` is the id of a library item: ``@nerve/<slug>`` (an
+    item of the platform) or ``@org/<slug>`` (an item of the organization
+    that runs the agent), with a slug of at most :data:`MAX_SLUG_BYTES`
+    bytes."""
     match = ITEM_ID_RE.fullmatch(value) if isinstance(value, str) else None
     return (
         match is not None
-        and match["scope"] == LIBRARY_SCOPE
+        and match["scope"] in LIBRARY_SCOPES
         and len(match["slug"]) <= MAX_SLUG_BYTES
     )
+
+
+def is_org_item_id(value: object) -> bool:
+    """Whether ``value`` is the id of an item of the organization:
+    ``@org/<slug>``, with the rules of :func:`is_library_item_id`."""
+    return is_library_item_id(value) and value.startswith(f"@{SCOPE_ORG}/")  # type: ignore[union-attr]
+
+
+def item_slug(item_id: str) -> str:
+    """The slug of a library item id: ``@org/deck`` gives ``deck``."""
+    return item_id.split("/", 1)[1]
+
+
+def is_proposal_id(value: object) -> bool:
+    """Whether ``value`` is the id of a proposal: a canonical lower-case
+    UUID other than the nil UUID."""
+    return is_principal(value)
 
 
 def is_principal(value: object) -> bool:
@@ -359,6 +419,32 @@ class LibraryItem:
 
 
 @dataclass(frozen=True)
+class SuspendedItem:
+    """An item that the organization suspended: the agent does not get it.
+    ``reason`` is the text of the organization, which the Skills page shows
+    as plain text."""
+
+    id: str
+    name: str
+    reason: str
+
+
+@dataclass(frozen=True)
+class ProposalDecision:
+    """The decision of a person of the organization on a proposal of the
+    agent. It names no person. ``comment`` is the text of the reviewer
+    (``""`` for none), which Nerve gives only as quoted text. ``version``
+    is the version that an approval made, else ``None``."""
+
+    id: str
+    item: str
+    state: str
+    comment: str
+    version: str | None
+    decided_at: str
+
+
+@dataclass(frozen=True)
 class LibraryCatalog:
     """A valid document: the agent's items, in id order."""
 
@@ -368,8 +454,19 @@ class LibraryCatalog:
     # Only goes up. A document with a lower generation is older.
     generation: int = 0
 
+    # The items that the agent would get if the organization had not
+    # suspended them, in id order. Nerve does not serve them.
+    suspended: tuple[SuspendedItem, ...] = ()
+
+    # The decisions on the proposals of the agent of the last 14 days, the
+    # newest first.
+    proposals: tuple[ProposalDecision, ...] = ()
+
     def item(self, item_id: str) -> LibraryItem | None:
         return next((item for item in self.items if item.id == item_id), None)
+
+    def is_suspended(self, item_id: str) -> bool:
+        return any(entry.id == item_id for entry in self.suspended)
 
 
 # --- The document -------------------------------------------------------------
@@ -544,9 +641,8 @@ def _latest(value: Any, version: str, pin: Pin | None, field: str) -> Release | 
 def _item(value: Any, field: str) -> LibraryItem:
     data = _object(value, field)
     item_id = _member(data, "id", field)
-    match = ITEM_ID_RE.fullmatch(item_id) if isinstance(item_id, str) else None
-    if match is None or len(match["slug"]) > MAX_SLUG_BYTES:
-        raise LibraryError(f"library {field}.id is not a valid item id")
+    if not is_library_item_id(item_id):
+        raise LibraryError(f"library {field}.id is not the id of a library item")
     kind = _member(data, "kind", field)
     if not isinstance(kind, str) or not kind:
         raise LibraryError(f"library {field}.kind is not a non-empty string")
@@ -561,8 +657,8 @@ def _item(value: Any, field: str) -> LibraryItem:
     # A level that a document never has, and two values that Nerve knows
     # and that do not agree, break a rule of the contract: they refuse the
     # whole document.
-    if availability == AVAILABILITY_NOT_AVAILABLE:
-        raise LibraryError(f"library {field}.availability is not_available")
+    if availability in REFUSED_AVAILABILITY:
+        raise LibraryError(f"library {field}.availability is {availability}")
     if (
         installed_by in INSTALLED_BY_VALUES
         and availability in DELIVERED_AVAILABILITY
@@ -587,12 +683,87 @@ def _item(value: Any, field: str) -> LibraryItem:
     )
 
 
+def _suspended(value: Any) -> tuple[SuspendedItem, ...]:
+    """The member ``suspended``: at most :data:`MAX_ITEMS` entries with a
+    library item id, a name and a reason, in strict ascending id order."""
+    entries = _list(value, "suspended", MAX_ITEMS)
+    suspended = []
+    for index, raw in enumerate(entries):
+        field = f"suspended[{index}]"
+        data = _object(raw, field)
+        item_id = _member(data, "id", field)
+        if not is_library_item_id(item_id):
+            raise LibraryError(f"library {field}.id is not the id of a library item")
+        suspended.append(SuspendedItem(
+            id=item_id,
+            name=_name(data, field),
+            reason=_text(
+                _member(data, "reason", field), f"{field}.reason",
+                min_bytes=1, max_bytes=MAX_SUSPEND_REASON_BYTES,
+            ),
+        ))
+    _ascending([entry.id for entry in suspended], "suspended")
+    return tuple(suspended)
+
+
+def _decided_at(value: Any, field: str) -> str:
+    """A time in the format :data:`DECIDED_AT_FORMAT` that names a real time."""
+    if not isinstance(value, str) or not DECIDED_AT_RE.fullmatch(value):
+        raise LibraryError(f"library {field} is not a time YYYY-MM-DDTHH:MM:SSZ")
+    try:
+        datetime.strptime(value, DECIDED_AT_FORMAT)
+    except ValueError:
+        raise LibraryError(f"library {field} is not a time YYYY-MM-DDTHH:MM:SSZ") from None
+    return value
+
+
+def _decision(value: Any, field: str) -> ProposalDecision:
+    data = _object(value, field)
+    proposal_id = _member(data, "id", field)
+    if not is_proposal_id(proposal_id):
+        raise LibraryError(f"library {field}.id is not the id of a proposal")
+    item = _member(data, "item", field)
+    if not is_org_item_id(item):
+        raise LibraryError(f"library {field}.item is not the id of an item of the organization")
+    state = _member(data, "state", field)
+    if not isinstance(state, str) or state not in DECIDED_STATES:
+        raise LibraryError(f"library {field}.state is not the state of a decision")
+    comment = _text(
+        _member(data, "comment", field), f"{field}.comment",
+        min_bytes=1 if state in COMMENTED_STATES else 0, max_bytes=MAX_COMMENT_BYTES,
+    )
+    version = _member(data, "version", field)
+    if state == PROPOSAL_APPROVED:
+        version = _version(version, f"{field}.version")
+    elif version is not None:
+        raise LibraryError(f"library {field}.version is set for a decision that is not approved")
+    return ProposalDecision(
+        id=proposal_id, item=item, state=state, comment=comment, version=version,
+        decided_at=_decided_at(_member(data, "decidedAt", field), f"{field}.decidedAt"),
+    )
+
+
+def _proposals(value: Any) -> tuple[ProposalDecision, ...]:
+    """The member ``proposals``: at most :data:`MAX_DOCUMENT_PROPOSALS`
+    decisions, each proposal once, the newest ``decidedAt`` first, then
+    the ids in ascending order."""
+    entries = _list(value, "proposals", MAX_DOCUMENT_PROPOSALS)
+    decisions = tuple(_decision(raw, f"proposals[{index}]") for index, raw in enumerate(entries))
+    if len({decision.id for decision in decisions}) != len(decisions):
+        raise LibraryError("library proposals has a proposal more than once")
+    for earlier, later in zip(decisions, decisions[1:]):
+        if (earlier.decided_at, later.id) < (later.decided_at, earlier.id):
+            raise LibraryError("library proposals is not in the order newest first, then id")
+    return decisions
+
+
 def parse_library(payload: Any) -> LibraryCatalog:
     """Check a decoded document and return it.
 
     Raises :class:`LibraryError` for a document with a member that is missing
-    or not valid, an id that repeats, or a value outside its bounds. Unknown
-    members are ignored.
+    or not valid, an id that repeats, or a value outside its bounds. The
+    members ``suspended`` and ``proposals`` can be absent. Unknown members
+    are ignored.
     """
     data = _object(payload, "document")
     schema = _member(data, "schemaVersion", "document")
@@ -608,13 +779,20 @@ def parse_library(payload: Any) -> LibraryCatalog:
     raw_items = _list(_member(data, "items", "document"), "items", MAX_ITEMS)
     items = tuple(_item(raw, f"items[{index}]") for index, raw in enumerate(raw_items))
     _ascending([item.id for item in items], "items")
-    if managed_by is None and items:
-        raise LibraryError("library managedBy is null, but items is not empty")
+    suspended = _suspended(data["suspended"]) if "suspended" in data else ()
+    if len(items) + len(suspended) > MAX_ITEMS:
+        raise LibraryError(f"library items and suspended have more than {MAX_ITEMS} entries")
+    if {item.id for item in items} & {entry.id for entry in suspended}:
+        raise LibraryError("library suspended has an item of items")
+    if managed_by is None and (items or suspended):
+        raise LibraryError("library managedBy is null, but items or suspended is not empty")
     # Generation 0 is a tenant that never changed its library.
     if (generation == 0) != (managed_by is None):
         raise LibraryError("library generation is 0 exactly when managedBy is null")
+    proposals = _proposals(data["proposals"]) if "proposals" in data else ()
     return LibraryCatalog(
         revision=revision, managed_by=managed_by, items=items, generation=generation,
+        suspended=suspended, proposals=proposals,
     )
 
 
@@ -853,6 +1031,12 @@ class GatewayLibrary:
         self.catalog_lock_file = self.state_dir / CATALOG_LOCK_FILE
         self.cache_dir = self.state_dir / CACHE_DIR
         self.catalog: LibraryCatalog | None = None
+        # The ids that a catalog of this process listed as suspended, until
+        # a later catalog has the item in items again. A session that holds
+        # such an item does not get it, also after the item left the
+        # document (a remove of its install, for example). Process memory
+        # only: a restart also drops the sessions that hold an item.
+        self.suspended_seen: set[str] = set()
         self.read_revision = ""
         self.refusal = ""
         self._on_change = on_change
@@ -897,8 +1081,16 @@ class GatewayLibrary:
         except LibraryError as e:
             logger.warning("Library catalog %s not used: %s", self.catalog_file, e)
             return
-        self.catalog = catalog
+        self._set_catalog(catalog)
         self.read_revision = catalog.revision
+
+    def _set_catalog(self, catalog: LibraryCatalog) -> None:
+        """Take ``catalog`` as the catalog, and update
+        :attr:`suspended_seen`: add each suspended id, remove each id of
+        ``items``."""
+        self.catalog = catalog
+        self.suspended_seen.update(entry.id for entry in catalog.suspended)
+        self.suspended_seen.difference_update(item.id for item in catalog.items)
 
     def _save(self, payload: Any) -> None:
         """Write ``catalog.json``, unless it holds a document of a higher
@@ -1142,7 +1334,7 @@ class GatewayLibrary:
         self.refusal = ""
         if previous == document:
             return False
-        self.catalog = document
+        self._set_catalog(document)
         self._pending_write = payload
         if (
             previous is not None
@@ -1159,6 +1351,8 @@ class GatewayLibrary:
         for item in document.items:
             if item.left_out is not None:
                 logger.info("Library item %s is left out: %s", item.id, item.left_out)
+        for entry in document.suspended:
+            logger.info("Library item %s is suspended by the organization", entry.id)
         return True
 
     async def _write_pending(self) -> None:
@@ -1439,7 +1633,12 @@ class LibrarySource(SkillSource):
         self.library = library
 
     def accepts(self, skill_id: str) -> bool:
-        return is_qualified_id(skill_id)
+        return is_library_item_id(skill_id)
+
+    def withheld(self, skill_id: str) -> str | None:
+        """The organization suspended the item, and no later catalog has it
+        in items again: a session that holds it does not get it either."""
+        return SUSPENDED_MESSAGE if skill_id in self.library.suspended_seen else None
 
     def required(self, skill_id: str) -> bool:
         """From the catalog, also while the content of the current version
