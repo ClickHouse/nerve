@@ -7,6 +7,9 @@ large files, and which files the UI may offer to edit.
 
 from __future__ import annotations
 
+import os
+from contextlib import contextmanager
+from types import SimpleNamespace
 from urllib.parse import quote
 
 import pytest
@@ -108,6 +111,34 @@ class TestListRoute:
         assert client.get("/api/workspace/list", params={"path": "tmp/big"}).status_code == 404
         r = client.get("/api/workspace/file", params={"path": "drafts/deep/notes.txt"})
         assert r.status_code == 404
+
+    def test_excluded_entries_need_no_stat(self, ws, monkeypatch):
+        (ws / "tmp" / "hidden.log").write_text("hidden")
+        stat_calls = []
+
+        class Entry:
+            def __init__(self, entry):
+                self.entry = entry
+
+            def __getattr__(self, name):
+                return getattr(self.entry, name)
+
+            def stat(self):
+                stat_calls.append(self.entry.name)
+                return self.entry.stat()
+
+        @contextmanager
+        def scandir(directory):
+            with os.scandir(directory) as entries:
+                yield (Entry(entry) for entry in entries)
+
+        monkeypatch.setattr(ws_routes, "os", SimpleNamespace(scandir=scandir, path=os.path))
+        client = _client(ws, monkeypatch, exclude=["*.log"])
+        response = client.get("/api/workspace/list", params={"path": "tmp"})
+        assert response.status_code == 200
+        assert response.json()["total"] == 1
+        assert [entry["name"] for entry in response.json()["entries"]] == ["big"]
+        assert stat_calls == ["big"]
 
     def test_default_excludes_can_be_switched_off(self, ws, monkeypatch):
         client = _client(ws, monkeypatch, default_excludes=False)

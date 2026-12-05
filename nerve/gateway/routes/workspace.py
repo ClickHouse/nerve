@@ -25,7 +25,6 @@ from __future__ import annotations
 import asyncio
 import heapq
 import os
-import stat
 from collections.abc import Iterator
 from datetime import datetime, timezone
 from fnmatch import fnmatchcase
@@ -131,16 +130,16 @@ def _list_dir_sync(workspace: Path, rel: str, files_cfg: FilesConfig) -> dict:
                 target = path.resolve() if entry.is_symlink() else path
                 if not target.is_relative_to(root):
                     continue
+                is_dir = entry.is_dir()
+                asked_parts = Path(os.path.normpath(base / entry.name)).parts
+                if is_excluded(asked_parts, is_dir, patterns) or is_excluded(
+                    target.relative_to(root).parts, is_dir, patterns,
+                ):
+                    continue
                 metadata = entry.stat()
             except (OSError, RuntimeError):
                 continue
 
-            is_dir = stat.S_ISDIR(metadata.st_mode)
-            asked_parts = Path(os.path.normpath(base / entry.name)).parts
-            if is_excluded(asked_parts, is_dir, patterns) or is_excluded(
-                target.relative_to(root).parts, is_dir, patterns,
-            ):
-                continue
             total += 1
             yield is_dir, entry.name, metadata
 
