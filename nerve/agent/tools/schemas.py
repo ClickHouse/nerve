@@ -1076,6 +1076,32 @@ PUBLISH_ARTIFACT_SCHEMA = {
     "required": ["path", "title"],
 }
 
+LIBRARY_SEARCH_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "q": {
+            "type": "string",
+            "description": (
+                "Optional. The search words: a skill matches when each word starts a word of its "
+                "name, its slug, its description or a tag. At most 8 words and 128 bytes"
+            ),
+        },
+        "tags": {
+            "type": "array",
+            "items": {"type": "string"},
+            "maxItems": 5,
+            "description": "Optional. Only skills that have every one of these tags, at most 5",
+        },
+        "page": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 1000,
+            "description": "Optional. The page of the results, 50 on each page (default 1)",
+        },
+    },
+    "required": [],
+}
+
 LIBRARY_PROPOSE_CHANGE_SCHEMA = {
     "type": "object",
     "properties": {

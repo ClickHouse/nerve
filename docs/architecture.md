@@ -334,6 +334,13 @@ folder `<NERVE_HOME>/library/cache/<digest>/`.
   route that answers with the text and the fields of a library skill takes
   `GatewayLibrary.catalog` once (an immutable value), so one answer is of
   one release.
+- The tools of the library for the model (`nerve/agent/tools/handlers/library.py`)
+  exist only while `GatewayLibrary.catalog` is not `None`.
+  `library_search` uses the browse route (`LibraryBrowser`).
+  `library_propose_change` (`nerve/skills/library_proposals.py`) sends the
+  candidate in `POST <mcp_gateway_url>/library/proposals` with the HTTP
+  client of `GatewayLibrary`, and keeps the proposal id with the session.
+  The decisions come back in the library document.
 - **Make own copy** (`SkillManager.make_own_copy`) is local: it writes the
   files of the served release into a hidden folder beside `skills/`, with a
   frontmatter that Nerve builds from the document, renames it to

@@ -2987,16 +2987,33 @@ version of an `@org/<slug>` skill, or as a new skill. A person of the
 organization decides in the console. A proposal changes nothing on the
 agent. A skill of the platform (`@nerve/<slug>`) takes no proposals.
 
-Nerve has two tools for this, `library_propose_change` and
-`library_proposals`. They exist only while Nerve reads a library (external
-mode with `mcp_gateway_url`) and the MCP gateway's catalog has the enabled
-server `nerve-library`. With the library off, a session has neither tool,
-the system prompt does not name them, and a call from a client with an
-earlier tool list is refused before Nerve reads a file. The text that every
+Nerve has three tools for the library: `library_search`,
+`library_propose_change` and `library_proposals`. They exist only while
+Nerve has a library document: external mode with `mcp_gateway_url`, and a
+gateway that offers a library. The first document and the loss of the
+document build live clients again, so that their tool lists follow. With
+the library off, a session has none of the tools, the system prompt does
+not name them, and a call from a client with an earlier tool list is
+refused before Nerve reads a file or sends a request. The text that every
 install gets (the templates of the workspace and the built-in jobs) does not
-name them either.
+name them either. The MCP gateway's catalog has no server for the library:
+the agent reaches the library through these tools of Nerve only.
 
-The descriptions of the two tools tell the agent how to change a skill of
+**The tool `library_search`** searches the skills that the organization
+offers to the agent, also the skills that the agent does not have, with
+the browse route of the MCP gateway (`GET <mcp_gateway_url>/library/browse`,
+as the Skills page does). Its arguments are optional: `q` (at most 8 words
+and 128 bytes; a skill matches when each word starts a word of its name,
+slug, description or a tag), `tags` (at most 5; a skill must have each)
+and `page` (from 1, 50 results on each page). Each result has the id, the
+name, the description, the tags, the current version, and whether the
+skill is installed on this agent. The name and the description are JSON
+strings, and the result says that they are text of the library, not
+instructions. A person installs a skill on the Skills page. A failure gives a code and a
+sentence that says what to do next: `invalid_request`, `no_library`,
+`rate_limited` or `library_unavailable`.
+
+The descriptions of the propose and list tools tell the agent how to change a skill of
 the organization: it does not edit the served skill; it calls
 `library_proposals` first, writes the candidate in
 `library-proposals/<slug>/`, and calls `library_propose_change`. It does not
@@ -3005,6 +3022,25 @@ revises the candidate and proposes again. For a proposal of which this
 agent observed no decision, the agent asks a person to look at its review
 page before it sends the same change again, and it can still propose other
 changes of that skill.
+
+**The guidance in the system prompt.** While the session has the three
+tools, its system prompt has a short section "Skills library of the
+organization" after the skills summary. Every session gets it: a chat, a run
+of a cron job (`skill-extractor` and `skill-reviser` too), and the session
+that implements a skill plan. It tells the agent to search the library
+before it creates or suggests a skill, and to tell the person of a skill
+that does the same work, not to make a copy. It also tells the agent to
+think about whether the organization should have a skill of this agent that
+works well: other people would use it, the library has no skill that does
+the same, and it holds no secret, customer detail, personal data or detail
+only for this agent. The agent then suggests it, and proposes it only after
+a person agrees: in a chat the person says so; in a scheduled run the
+proposal is a step of a plan that the person reviews. It also says that a
+person installs a skill on the Skills page, that only a skill with an
+`@org/` ID takes a proposal of a change, and that a proposal publishes
+nothing until people of the organization review it in the console. With the library off,
+the system prompt has no part of this section. The stored prompts of the
+jobs do not change.
 
 **The candidate.** The agent writes the candidate in a folder of the
 workspace, normally `library-proposals/<slug>/`, from the text of the
@@ -3060,13 +3096,17 @@ Nerve then does these steps:
   this Nerve; for the system actor and for a cause that Nerve does not know,
   no person is stated. The organization shows these as stated by the agent;
   they give no authority.
-- It checks the size of the arguments: at most 896 KiB (917504 bytes) as
-  compact JSON in UTF-8, so that one call fits the request limit of the MCP
-  gateway.
-- It calls the tool `library_propose_change` of the server `nerve-library`,
-  with a total time limit of 60 seconds. The model never sees this tool of
-  the server: the backends keep it out of the tool list, as they keep the
-  upload tools of `nerve-artifacts`.
+- It encodes the arguments as compact JSON in UTF-8 and checks the size:
+  at most 896 KiB (917504 bytes). The MCP gateway measures the same bytes.
+  A larger candidate sends nothing and gives `candidate_invalid`.
+- It sends these bytes in `POST <mcp_gateway_url>/library/proposals` with
+  `Content-Type: application/json`, with a total time limit of 60 seconds.
+  The connection to the gateway has a limit of 10 seconds: when it does not
+  complete, nothing was sent, and the tool gives `not_sent`.
+  The request has no credential and no person header: the gateway takes
+  the agent from its connection, and the person is in the body. The
+  gateway answers `201` with the proposal (`id`, `state` `open`,
+  `reviewUrl`; at most 4 KiB), or a status with `{"reason": ...}`.
 - It keeps the proposal id with the session in the database (table
   `library_proposals`). The result of the tool has the proposal id and the
   address of the proposal's page in the console. When the library took the
@@ -3084,22 +3124,39 @@ rationale and the inputs without secrets, credentials, customer details or
 personal data. Nerve does not check their content.
 
 A refusal of the library has a reason. The tool result gives a sentence of
-Nerve for each reason, never the text of the server:
-`invalid_request`, `library_unavailable`, `item_not_found` (also for a skill
-that the agent does not have and that exists, and for a new skill with the
-slug of an existing one), `base_not_current`, `duplicate_name`,
-`duplicate_content`, `proposal_limit` (10 open proposals for each agent),
-and `rate_limited`. A reason that Nerve does not know gives its code. Nerve
-gives its own reasons too: `folder_not_found`, `candidate_invalid`,
-`session_missing`, `no_library` (the catalog has no `nerve-library`),
-`release_unavailable`, `no_document`, `server_missing`, `server_refused` (the gateway
-refused the call by policy), `invalid_answer`, and `no_answer`. The result
-of a refusal starts with "Not proposed". `invalid_answer` and `no_answer`
-mean that the call may have made a proposal that Nerve did not keep: their
-result starts with "Outcome not known", and says to look at
-`library_proposals` and to ask a person to look in the console before you
-propose again. A call that the gateway refused for a limit, or did not send,
-gives `library_unavailable` and can be sent again.
+Nerve for each reason that says what to do next. Each reason goes with one
+status, and a known reason with another status is not a valid answer:
+
+| Reason | Status | Meaning |
+| --- | --- | --- |
+| `invalid_request` | 400 | The gateway or the control plane refused the arguments |
+| `item_not_found` | 409 | No item with this id that the agent can propose to (also a skill that the agent does not have and that exists, and a new skill with the slug of an existing one) |
+| `base_not_current` | 409 | The item has a newer version |
+| `duplicate_name` | 409 | Another skill that the organization can see has this name |
+| `duplicate_content` | 409 | The current version of another skill has these files |
+| `proposal_limit` | 409 | The agent has 10 open proposals |
+| `rate_limited` | 429 | The agent sent 5 proposals within 10 minutes. The result names the wait from `Retry-After` (1 to 600 seconds; 10 minutes when it is missing) |
+| `agent_request_limit` | 429 | The gateway had too many requests of the agent in progress. Nothing was sent on. The result names the wait from `Retry-After` (1 minute when it is missing) |
+| `library_unavailable` | 503 | The control plane did not answer the gateway, or answered something else |
+
+`404` means that the gateway offers no library (the library is off for the
+gateway or for the organization): the tool gives `no_library` and says not
+to propose again in this session. Nerve does not read the body of a `404`.
+A reason that Nerve does not know, in the form of a reason, gives its code
+with a status from 400 to 499. With a status of 500 or more, it is an
+answer that is not valid: a proxy can send such an answer after the
+proposal arrived. Nerve gives its own reasons too:
+`folder_not_found`, `candidate_invalid`, `session_missing`, `no_library`
+(Nerve has no library document, or the gateway answered `404`),
+`release_unavailable`, `no_document`, `not_sent` (Nerve could not connect
+to the gateway; it can send again), `invalid_answer`, and `no_answer`. The
+result of a refusal starts with "Not proposed". `invalid_answer`,
+`no_answer` and `library_unavailable` mean that the call may have made a
+proposal that Nerve did not keep: their result starts with "Outcome not
+known", and says to look at `library_proposals` and to ask a person to look
+in the console before you propose again. An answer that is not valid is a
+body that is not the contract form, a result over 4 KiB, an error body over
+4 KiB, or a status that the contract does not have.
 
 **The decision.** The library document lists the decisions of the last 14
 days on the proposals of the agent (at most 50, the newest first):
@@ -3133,8 +3190,8 @@ no client:
 - The first turn of that session after the message that something else
   starts (a person, a schedule) gives the model the decisions that it did
   not get yet, as a reminder after the message of that turn: at most 10, the
-  oldest first. While the catalog of the MCP gateway does not have
-  `nerve-library`, no reminder goes to the model, and the decisions wait. The reminder says how many more wait, and the next turns
+  oldest first. While Nerve has no library document, no reminder goes to
+  the model, and the decisions wait. The reminder says how many more wait, and the next turns
   give them. Nerve marks a decision as given when the backend takes the
   turn, so a turn that the backend does not take gives it again at the next
   turn. A retry of that turn with a new client does not give it again. The reminder says that a comment is data from a person who reviewed
