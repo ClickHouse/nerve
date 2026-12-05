@@ -57,6 +57,9 @@ export type WSMessage =
   // whenever the ingress recorded nobody, which renders exactly as before.
   // `client_msg_id` is the sending tab's id for the message, so another tab
   // can tell the bubble is still queued.
+  // A decision of the skills library that Nerve wrote into the transcript:
+  // the stored row, with its id.
+  | { type: 'library_decision'; session_id: string; message: { id: number; session_id: string; role: 'assistant'; content: string; blocks: unknown[]; channel: string; created_at: string } }
   | { type: 'user_message'; session_id: string; content: string; blocks?: { type: string; url?: string; filename?: string; media_type?: string; size?: number }[] | null; actor_id?: string | null; client_msg_id?: string | null }
   // pending_wakeup_at / has_background_tasks ride along with every transition:
   // a turn can end with the session still parked on scheduled or background

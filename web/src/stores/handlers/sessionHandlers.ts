@@ -469,6 +469,21 @@ export function handleAnswerInjected(
   }
 }
 
+export function handleLibraryDecision(
+  msg: Extract<WSMessage, { type: 'library_decision' }>,
+  get: Get,
+  set: Set,
+): void {
+  // Nerve wrote a decision of the skills library into the transcript of this
+  // session. The event carries the stored row with its id, so a history read
+  // that has it already keeps one card.
+  if (msg.session_id !== get().activeSession) return;
+  const id = msg.message?.id;
+  if (typeof id !== 'number' || get().messages.some(m => m.id === id)) return;
+  const hydrated = hydrateMessage(msg.message);
+  set(s => ({ messages: [...s.messages, hydrated] }));
+}
+
 export function handleUserMessage(
   msg: Extract<WSMessage, { type: 'user_message' }>,
   get: Get,

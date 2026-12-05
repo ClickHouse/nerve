@@ -193,9 +193,11 @@ function MessageListImpl({ messages, isStreaming, onForkMessage, messageForks, u
         // "Fork from here" needs a persisted row id (live-streamed messages
         // gain one on the next reload) and at least one native turn mapping
         // in the transcript to anchor the branch to.
-        const canFork = !!onForkMessage && msg.id != null && hasForkAnchors
-          && msg.channel !== 'review-loop';
-        const actions = msg.channel === 'review-loop' ? undefined : (
+        // A review loop milestone and a decision of the skills library are
+        // rows that Nerve wrote: no turn of the model to fork from or act on.
+        const nerveRow = msg.channel === 'review-loop' || msg.channel === 'library';
+        const canFork = !!onForkMessage && msg.id != null && hasForkAnchors && !nerveRow;
+        const actions = nerveRow ? undefined : (
           <MessageActions
             message={msg}
             onFork={canFork ? () => onForkMessage!(msg.id!) : undefined}
