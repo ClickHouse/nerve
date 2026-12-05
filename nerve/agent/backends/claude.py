@@ -65,7 +65,7 @@ from nerve.agent.backends.base import (
     runtime_only_catalog_tools,
 )
 from nerve.agent.backends.images import validate_image_data, validate_image_file
-from nerve.agent.backends.pdfs import validate_pdf_data
+from nerve.agent.backends.pdfs import PdfPageBudget
 from nerve.agent.cache_policy import cache_ttl_env
 from nerve.agent.interactive import (
     FILE_MODIFY_TOOLS,
@@ -1549,7 +1549,9 @@ class ClaudeClient(AgentClient):
         self._last_entry_uuid = None
         try:
             if turn.images or turn.documents:
-                blocks = self._build_content_blocks(turn)
+                # Off the event loop: checking a PDF decodes and scans the
+                # whole file, megabytes for a long one.
+                blocks = await asyncio.to_thread(self._build_content_blocks, turn)
 
                 async def _prompt():
                     yield {
@@ -1599,6 +1601,9 @@ class ClaudeClient(AgentClient):
         text = self._escape_slash(turn.text)
         if text:
             blocks.append({"type": "text", "text": text})
+        # The API's PDF page limit holds for the whole request, so all PDFs
+        # of the message share it.
+        pdf_pages = PdfPageBudget()
         for img in (turn.images or []) + (turn.documents or []):
             # Text files are inlined as text context blocks
             if img.get("type") == "text_file":
@@ -1637,7 +1642,7 @@ class ClaudeClient(AgentClient):
             # A PDF over the API's page limit would fail the turn, and the
             # CLI would drop it anyway: send a note with its path instead.
             if block_type == "document":
-                pdf_error = validate_pdf_data(img.get("data", ""))
+                pdf_error = pdf_pages.admit(img.get("data", ""))
                 if pdf_error:
                     logger.warning(
                         "Not attaching a PDF for session %s: %s",
