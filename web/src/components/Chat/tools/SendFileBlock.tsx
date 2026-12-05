@@ -5,10 +5,8 @@ import type { ToolCallBlockData } from '../../../types/chat';
 import { extractResultText } from '../../../utils/extractResultText';
 import { InlinePreview } from '../../Preview/InlinePreview';
 import { PreviewButton } from '../../Preview/PreviewButton';
-import { imageLinkProps } from '../../../utils/imageLinks';
+import { imageLinkProps, isRasterImagePath } from '../../../utils/imageLinks';
 
-/** The file names that show as an image. An `<img>` element runs no script, also for an SVG file. */
-const IMAGE_FILE = /\.(png|jpe?g|gif|webp|avif|svg)$/i;
 /** The handler gives a refused or missing file as a normal result whose text starts with this. */
 const ERROR_RESULT = /^Error:\s*/;
 
@@ -35,6 +33,8 @@ export function SendFileBlock({ block }: { block: ToolCallBlockData }) {
   const filename = filePath.split('/').pop() || 'file';
   const downloadPath = `/api/files/download?path=${encodeURIComponent(filePath)}`;
   const fileUrl = authUrl(downloadPath);
+  const raster = isRasterImagePath(filename);
+  const imagePath = raster ? `${downloadPath}&inline=1` : downloadPath;
 
   if (block.status === 'running') {
     return (
@@ -62,7 +62,8 @@ export function SendFileBlock({ block }: { block: ToolCallBlockData }) {
     </a>
   );
 
-  if (!IMAGE_FILE.test(filename) || broken) {
+  // An SVG is safe inside an img element but still opens as an attachment.
+  if ((!raster && !/\.svg$/i.test(filename)) || broken) {
     return (
       <div className="my-2">
         <div className="flex items-center gap-1">
@@ -77,12 +78,12 @@ export function SendFileBlock({ block }: { block: ToolCallBlockData }) {
   return (
     <figure className="my-2 max-w-full">
       <a
-        {...imageLinkProps(downloadPath, filename, downloadPath)}
+        {...imageLinkProps(imagePath, filename, downloadPath)}
         title="Open at full size"
         className="block w-fit max-w-full rounded-lg overflow-hidden border border-border hover:border-accent/50 transition-colors cursor-zoom-in focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/60"
       >
         <img
-          src={fileUrl}
+          src={authUrl(imagePath)}
           alt={filename}
           loading="lazy"
           onError={() => setBroken(true)}

@@ -7,6 +7,11 @@ large files, and which files the UI may offer to edit.
 
 from __future__ import annotations
 
+import os
+from contextlib import contextmanager
+from types import SimpleNamespace
+from urllib.parse import quote
+
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
@@ -107,6 +112,34 @@ class TestListRoute:
         r = client.get("/api/workspace/file", params={"path": "drafts/deep/notes.txt"})
         assert r.status_code == 404
 
+    def test_excluded_entries_need_no_stat(self, ws, monkeypatch):
+        (ws / "tmp" / "hidden.log").write_text("hidden")
+        stat_calls = []
+
+        class Entry:
+            def __init__(self, entry):
+                self.entry = entry
+
+            def __getattr__(self, name):
+                return getattr(self.entry, name)
+
+            def stat(self):
+                stat_calls.append(self.entry.name)
+                return self.entry.stat()
+
+        @contextmanager
+        def scandir(directory):
+            with os.scandir(directory) as entries:
+                yield (Entry(entry) for entry in entries)
+
+        monkeypatch.setattr(ws_routes, "os", SimpleNamespace(scandir=scandir, path=os.path))
+        client = _client(ws, monkeypatch, exclude=["*.log"])
+        response = client.get("/api/workspace/list", params={"path": "tmp"})
+        assert response.status_code == 200
+        assert response.json()["total"] == 1
+        assert [entry["name"] for entry in response.json()["entries"]] == ["big"]
+        assert stat_calls == ["big"]
+
     def test_default_excludes_can_be_switched_off(self, ws, monkeypatch):
         client = _client(ws, monkeypatch, default_excludes=False)
         assert ".git" in _names(client)
@@ -131,12 +164,18 @@ class TestListRoute:
         assert drafts["plan.md"]["read_only"] is True  # markdown, but not a memory file
 
     def test_the_cap_cuts_a_big_directory(self, ws, monkeypatch):
-        for i in range(5):
+        for i in reversed(range(5)):
             (ws / "tmp" / f"f{i}.txt").write_text("x")
         client = _client(ws, monkeypatch, max_entries=3)
         body = client.get("/api/workspace/list", params={"path": "tmp"}).json()
         assert len(body["entries"]) == 3
         assert body["truncated"] is True and body["total"] == 6
+        assert [entry["name"] for entry in body["entries"]] == ["big", "f0.txt", "f1.txt"]
+
+    def test_exclusions_follow_the_directory_behind_an_alias(self, ws, monkeypatch):
+        (ws / "drafts-view").symlink_to(ws / "drafts")
+        client = _client(ws, monkeypatch, exclude=["drafts/deep", "drafts-view/scratch.tmp"])
+        assert _names(client, "drafts-view") == ["plan.md"]
 
     def test_a_symlink_out_of_the_workspace_is_not_listed(self, ws, monkeypatch, tmp_path):
         (ws / "out").symlink_to(tmp_path)
@@ -162,6 +201,25 @@ class TestFileRoute:
         client = _client(ws, monkeypatch)
         body = client.get("/api/workspace/file", params={"path": "memory/a.md"}).json()
         assert body["read_only"] is False and body["read_only_reason"] is None
+
+    def test_a_literal_workspace_name_is_preserved_on_read_and_save(self, ws, monkeypatch):
+        from nerve.gateway.routes import memory
+
+        name = " Daily notes #2.md"
+        file = ws / name
+        file.write_text("Opening notes\n")
+        client = _client(ws, monkeypatch)
+        client.app.include_router(memory.router)
+
+        opened = client.get("/api/workspace/file", params={"path": name})
+        assert opened.status_code == 200
+        assert opened.json()["path"] == name
+        assert opened.json()["content"] == "Opening notes\n"
+        assert opened.json()["read_only"] is False
+
+        saved = client.put(f"/api/memory/file/{quote(name)}", json={"content": "Edited notes\n"})
+        assert saved.status_code == 200 and saved.json()["path"] == name
+        assert file.read_text() == "Edited notes\n"
 
     def test_binary_and_non_utf8_are_flagged_without_content(self, ws, monkeypatch):
         client = _client(ws, monkeypatch)

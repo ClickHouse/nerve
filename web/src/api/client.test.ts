@@ -116,6 +116,22 @@ function gatewayError(status: number, reason: string): Response {
 }
 
 describe('local requests', () => {
+  it('encodes a memory file name without changing its path separators', async () => {
+    fetchMock.mockImplementation(async () => response(200));
+    const path = 'memory/Weekly notes #2?.md';
+    const url = '/api/memory/file/memory/Weekly%20notes%20%232%3F.md';
+
+    await api.readMemoryFile(path);
+    await api.writeMemoryFile(path, 'Edited notes');
+
+    expect(fetchMock.mock.calls[0][0]).toBe(url);
+    expect(fetchMock.mock.calls[1][0]).toBe(url);
+    expect(fetchMock.mock.calls[1][1]).toMatchObject({
+      method: 'PUT',
+      body: JSON.stringify({ content: 'Edited notes' }),
+    });
+  });
+
   it('send the bearer and no CSRF header', async () => {
     setToken('session-one');
     fetchMock.mockResolvedValue(response(200));
