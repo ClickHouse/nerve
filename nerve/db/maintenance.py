@@ -29,6 +29,8 @@ from __future__ import annotations
 import logging
 from datetime import datetime, timedelta, timezone
 
+from nerve.skills.library_proposals import DECISION_CHANNEL
+
 logger = logging.getLogger(__name__)
 
 
@@ -48,8 +50,12 @@ _TELEMETRY_TABLES: dict[str, str] = {
 # Compaction predicate, shared by the count (dry-run) query and the UPDATE.
 # Single ``?`` param: the full-retention cutoff. ``datetime(...)`` normalizes
 # the mixed stored timestamp formats (space-separated vs ISO-8601) to UTC.
-_COMPACT_WHERE = """
+# A decision message of the skills library (its channel, which a copy of the
+# message in a fork keeps too) keeps its block: the block holds the
+# reviewer's comment, which the content does not have.
+_COMPACT_WHERE = f"""
     (m.blocks IS NOT NULL OR m.thinking IS NOT NULL)
+    AND (m.channel IS NULL OR m.channel != '{DECISION_CHANNEL}')
     AND datetime(m.created_at) < datetime(?)
     AND s.last_memorized_at IS NOT NULL
     AND datetime(m.created_at) < datetime(s.last_memorized_at)

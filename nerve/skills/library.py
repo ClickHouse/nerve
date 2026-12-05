@@ -46,6 +46,9 @@ instance does not read the library.
   organization. Such an item is not in ``items``, so Nerve does not serve it,
   also not to a session that holds it (:meth:`LibrarySource.withheld`); the
   Skills page shows the reason.
+- ``proposals`` lists the decisions of the people of the organization on
+  the proposals of the agent (``nerve/skills/library_proposals.py``). Nerve
+  puts each decision into the session that made the proposal, one time.
 
 docs/config.md, "Skills from the MCP gateway", has the protocol.
 """
@@ -66,6 +69,7 @@ import tempfile
 import time
 from collections.abc import Awaitable, Callable, Iterable, Mapping
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
@@ -221,6 +225,22 @@ MAX_TAGS = 5
 MAX_MANAGED_BY_NAME_BYTES = 256
 MAX_MANAGED_BY_URL_BYTES = 2048
 MAX_SUSPEND_REASON_BYTES = 512
+# The member ``proposals``: the decisions on the proposals of the agent.
+MAX_DOCUMENT_PROPOSALS = 50
+MAX_COMMENT_BYTES = 2000
+PROPOSAL_APPROVED = "approved"
+PROPOSAL_REJECTED = "rejected"
+PROPOSAL_CHANGES_REQUESTED = "changes_requested"
+PROPOSAL_DRAFTED = "drafted"
+# The states of a decision. A document has no other state.
+DECIDED_STATES = frozenset({
+    PROPOSAL_APPROVED, PROPOSAL_REJECTED, PROPOSAL_CHANGES_REQUESTED, PROPOSAL_DRAFTED,
+})
+# The states of a decision that has a comment of 1 or more bytes.
+COMMENTED_STATES = frozenset({PROPOSAL_REJECTED, PROPOSAL_CHANGES_REQUESTED})
+# The time of a decision: RFC 3339 in UTC, in whole seconds.
+DECIDED_AT_FORMAT = "%Y-%m-%dT%H:%M:%SZ"
+DECIDED_AT_RE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z")
 
 # Bounds of the content of one version.
 MAX_ARCHIVE_BYTES = 1024 * 1024
@@ -267,9 +287,21 @@ def is_library_item_id(value: object) -> bool:
     )
 
 
+def is_org_item_id(value: object) -> bool:
+    """Whether ``value`` is the id of an item of the organization:
+    ``@org/<slug>``, with the rules of :func:`is_library_item_id`."""
+    return is_library_item_id(value) and value.startswith(f"@{SCOPE_ORG}/")  # type: ignore[union-attr]
+
+
 def item_slug(item_id: str) -> str:
     """The slug of a library item id: ``@org/deck`` gives ``deck``."""
     return item_id.split("/", 1)[1]
+
+
+def is_proposal_id(value: object) -> bool:
+    """Whether ``value`` is the id of a proposal: a canonical lower-case
+    UUID other than the nil UUID."""
+    return is_principal(value)
 
 
 def is_principal(value: object) -> bool:
@@ -398,6 +430,21 @@ class SuspendedItem:
 
 
 @dataclass(frozen=True)
+class ProposalDecision:
+    """The decision of a person of the organization on a proposal of the
+    agent. It names no person. ``comment`` is the text of the reviewer
+    (``""`` for none), which Nerve gives only as quoted text. ``version``
+    is the version that an approval made, else ``None``."""
+
+    id: str
+    item: str
+    state: str
+    comment: str
+    version: str | None
+    decided_at: str
+
+
+@dataclass(frozen=True)
 class LibraryCatalog:
     """A valid document: the agent's items, in id order."""
 
@@ -410,6 +457,10 @@ class LibraryCatalog:
     # The items that the agent would get if the organization had not
     # suspended them, in id order. Nerve does not serve them.
     suspended: tuple[SuspendedItem, ...] = ()
+
+    # The decisions on the proposals of the agent of the last 14 days, the
+    # newest first.
+    proposals: tuple[ProposalDecision, ...] = ()
 
     def item(self, item_id: str) -> LibraryItem | None:
         return next((item for item in self.items if item.id == item_id), None)
@@ -655,12 +706,64 @@ def _suspended(value: Any) -> tuple[SuspendedItem, ...]:
     return tuple(suspended)
 
 
+def _decided_at(value: Any, field: str) -> str:
+    """A time in the format :data:`DECIDED_AT_FORMAT` that names a real time."""
+    if not isinstance(value, str) or not DECIDED_AT_RE.fullmatch(value):
+        raise LibraryError(f"library {field} is not a time YYYY-MM-DDTHH:MM:SSZ")
+    try:
+        datetime.strptime(value, DECIDED_AT_FORMAT)
+    except ValueError:
+        raise LibraryError(f"library {field} is not a time YYYY-MM-DDTHH:MM:SSZ") from None
+    return value
+
+
+def _decision(value: Any, field: str) -> ProposalDecision:
+    data = _object(value, field)
+    proposal_id = _member(data, "id", field)
+    if not is_proposal_id(proposal_id):
+        raise LibraryError(f"library {field}.id is not the id of a proposal")
+    item = _member(data, "item", field)
+    if not is_org_item_id(item):
+        raise LibraryError(f"library {field}.item is not the id of an item of the organization")
+    state = _member(data, "state", field)
+    if not isinstance(state, str) or state not in DECIDED_STATES:
+        raise LibraryError(f"library {field}.state is not the state of a decision")
+    comment = _text(
+        _member(data, "comment", field), f"{field}.comment",
+        min_bytes=1 if state in COMMENTED_STATES else 0, max_bytes=MAX_COMMENT_BYTES,
+    )
+    version = _member(data, "version", field)
+    if state == PROPOSAL_APPROVED:
+        version = _version(version, f"{field}.version")
+    elif version is not None:
+        raise LibraryError(f"library {field}.version is set for a decision that is not approved")
+    return ProposalDecision(
+        id=proposal_id, item=item, state=state, comment=comment, version=version,
+        decided_at=_decided_at(_member(data, "decidedAt", field), f"{field}.decidedAt"),
+    )
+
+
+def _proposals(value: Any) -> tuple[ProposalDecision, ...]:
+    """The member ``proposals``: at most :data:`MAX_DOCUMENT_PROPOSALS`
+    decisions, each proposal once, the newest ``decidedAt`` first, then
+    the ids in ascending order."""
+    entries = _list(value, "proposals", MAX_DOCUMENT_PROPOSALS)
+    decisions = tuple(_decision(raw, f"proposals[{index}]") for index, raw in enumerate(entries))
+    if len({decision.id for decision in decisions}) != len(decisions):
+        raise LibraryError("library proposals has a proposal more than once")
+    for earlier, later in zip(decisions, decisions[1:]):
+        if (earlier.decided_at, later.id) < (later.decided_at, earlier.id):
+            raise LibraryError("library proposals is not in the order newest first, then id")
+    return decisions
+
+
 def parse_library(payload: Any) -> LibraryCatalog:
     """Check a decoded document and return it.
 
     Raises :class:`LibraryError` for a document with a member that is missing
     or not valid, an id that repeats, or a value outside its bounds. The
-    member ``suspended`` can be absent. Unknown members are ignored.
+    members ``suspended`` and ``proposals`` can be absent. Unknown members
+    are ignored.
     """
     data = _object(payload, "document")
     schema = _member(data, "schemaVersion", "document")
@@ -686,9 +789,10 @@ def parse_library(payload: Any) -> LibraryCatalog:
     # Generation 0 is a tenant that never changed its library.
     if (generation == 0) != (managed_by is None):
         raise LibraryError("library generation is 0 exactly when managedBy is null")
+    proposals = _proposals(data["proposals"]) if "proposals" in data else ()
     return LibraryCatalog(
         revision=revision, managed_by=managed_by, items=items, generation=generation,
-        suspended=suspended,
+        suspended=suspended, proposals=proposals,
     )
 
 

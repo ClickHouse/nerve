@@ -130,6 +130,14 @@ from nerve.skills.library import (
     LibraryWriteError,
 )
 from nerve.skills.library_browse import LibraryBrowser
+from nerve.skills.library_proposals import (
+    DECISION_CHANNEL,
+    MAX_NOTED_DECISIONS,
+    decision_block,
+    decision_content,
+    decision_note,
+    library_tools_offered,
+)
 from nerve.skills.library_report import LibraryReporter
 from nerve.skills.manager import SessionSkillSet, SkillManager
 from nerve.utils.llm import response_text
@@ -600,6 +608,9 @@ class AgentEngine:
         # The report of the applied library skills; only the gateway process
         # sends it (initialize).
         self._library_reporter: LibraryReporter | None = None
+        # Whether this process puts the decisions on proposals into their
+        # sessions: the gateway process only (initialize).
+        self._deliver_decisions = False
         # The revision of the catalog in _mcp_servers_cache (external mode).
         self._mcp_catalog_revision: str | None = None
         # The periodic catalog read, started by initialize().
@@ -1041,6 +1052,92 @@ class AgentEngine:
             except Exception:  # noqa: BLE001 - the next read tries again
                 logger.exception("Periodic MCP gateway catalog read failed")
             await self._refresh_library()
+            try:
+                await self._deliver_library_decisions()
+            except Exception:  # noqa: BLE001 - the next read tries again
+                logger.exception("Library decisions not delivered")
+
+    async def _deliver_library_decisions(self) -> None:
+        """Put each decision of the library document on a proposal that
+        Nerve keeps (``library_proposals``) and did not deliver into the
+        transcript of the session that made the proposal, as one message of
+        Nerve (:func:`~nerve.skills.library_proposals.decision_block`). The
+        gateway process only. A decision for a proposal that Nerve does not
+        keep is ignored.
+
+        No turn starts and no client is built: the message also goes into an
+        archived session and into a session of an MCP client. A later turn
+        of the session that something else starts gives the decision to the
+        model as context (:meth:`_library_decision_note`). One message for
+        each proposal, also across a restart: the message is keyed on the
+        proposal id, and the same transaction marks the row delivered.
+        """
+        library = self._library
+        catalog = library.catalog if library is not None else None
+        if not self._deliver_decisions or catalog is None or not catalog.proposals:
+            return
+        decisions = {decision.id: decision for decision in catalog.proposals}
+        for row in await self.db.undelivered_library_proposals(list(decisions)):
+            decision = decisions[row["id"]]
+            session_id = row["session_id"]
+            content = decision_content(decision.id, row["item"], decision.state, decision.version)
+            blocks = [decision_block(decision, row["item"])]
+            delivered = await self.db.deliver_library_decision(
+                decision.id, session_id=session_id, decision=decision.state,
+                version=decision.version, comment=decision.comment,
+                decided_at=decision.decided_at, content=content, blocks=blocks,
+                channel=DECISION_CHANNEL,
+            )
+            if delivered is None:
+                continue
+            message_id, created_at, _ = delivered
+            logger.info(
+                "Library proposal %s: decision %s is in the transcript of session %s",
+                decision.id, decision.state, session_id,
+            )
+            # The people who watch the session see the message at once, with
+            # the id of its row, so that the live view and the history agree.
+            await broadcaster.broadcast(session_id, {
+                "type": "library_decision",
+                "session_id": session_id,
+                "message": {
+                    "id": message_id,
+                    "session_id": session_id,
+                    "role": "assistant",
+                    "content": content,
+                    "blocks": blocks,
+                    "channel": DECISION_CHANNEL,
+                    "created_at": created_at,
+                },
+            # Not part of a turn: a client that connects later reads the row
+            # from the history.
+            }, buffer=False)
+
+    async def _library_decision_note(self, session_id: str) -> tuple[str | None, list[str]]:
+        """The context of a turn for the decisions on the proposals of
+        ``session_id`` that the model did not get yet (at most
+        :data:`~nerve.skills.library_proposals.MAX_NOTED_DECISIONS`, the
+        oldest first), and their proposal ids. Writes nothing: the turn marks
+        them seen when the backend took it (:meth:`_library_decisions_seen`),
+        so a turn that fails before that gives them again. While the catalog
+        of the MCP gateway does not have the library server, no decision
+        goes to the model and the rows stay pending."""
+        if not library_tools_offered(self.config, self.current_mcp_servers()):
+            return None, []
+        try:
+            rows, waiting = await self.db.pending_library_decisions(session_id, MAX_NOTED_DECISIONS)
+        except Exception:  # noqa: BLE001 - a note never breaks a turn
+            logger.debug("library decision note failed for %s", session_id, exc_info=True)
+            return None, []
+        return decision_note(rows, waiting), [row["id"] for row in rows]
+
+    async def _library_decisions_seen(self, session_id: str, proposal_ids: list[str]) -> None:
+        """Mark the decisions of a note seen, after the backend took the turn
+        that has the note."""
+        try:
+            await self.db.mark_library_decisions_seen(session_id, proposal_ids)
+        except Exception:  # noqa: BLE001 - the next turn gives them again
+            logger.warning("Library decisions not marked seen for %s", session_id, exc_info=True)
 
     def _catalog_rebuild_due(
         self, session_id: str, client: AgentClient, backend: AgentBackend,
@@ -1212,6 +1309,7 @@ class AgentEngine:
         # No client exists yet: the first scan sets what clients take.
         self._library_served = self._library_signature()
         await self._refresh_library()
+        self._deliver_decisions = self._library is not None and report_library
         if self._library is not None and report_library:
             self._library_reporter = LibraryReporter(
                 self._library, self.db,
@@ -5103,6 +5201,17 @@ class AgentEngine:
                 query_text = (
                     f"{query_text}\n\n{_agent_notes}" if query_text else _agent_notes
                 )
+            # Decisions of the skills library on proposals of this session
+            # that went into its transcript and that no turn gave to the model
+            # yet: data from a reviewer, never persisted with the user
+            # message. Marked seen when the backend took this turn; an attempt
+            # after that (a retry with a fresh client) does not carry it.
+            _query_without_library_note = query_text
+            _library_note, _library_noted = await self._library_decision_note(session_id)
+            if _library_note:
+                query_text = (
+                    f"{query_text}\n\n{_library_note}" if query_text else _library_note
+                )
 
             # Backend-neutral turn input: attachments pass through raw;
             # each backend converts to its native shape (Anthropic content
@@ -5178,6 +5287,16 @@ class AgentEngine:
                             effort_override=effort_override,
                         )
                         continue  # retry the query
+                    if _library_noted:
+                        # The backend took the turn that has the note: mark
+                        # it seen, and drop it from the input of a retry.
+                        await self._library_decisions_seen(session_id, _library_noted)
+                        _library_noted = []
+                        query_text = _query_without_library_note
+                        _text = turn_input.text
+                        if _library_note and _text.endswith(_library_note):
+                            _text = _text[: -len(_library_note)].removesuffix("\n\n")
+                        turn_input = dc_replace(turn_input, text=_text)
 
                     # Read response — may raise if the runtime crashes
                     # mid-stream or hangs idle beyond the per-message idle

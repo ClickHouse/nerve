@@ -512,14 +512,13 @@ class TestParse:
         assert parse_library(_decode_json(text.encode())) == parse_library(_example())
 
     def test_suspended_and_proposals_can_be_absent(self):
-        """A reader takes a document without the two members; Nerve does
-        not read proposals."""
+        """A reader takes a document without the two members."""
         document = _example()
         del document["suspended"], document["proposals"]
         catalog = parse_library(document)
-        assert (catalog.items, catalog.suspended) == (parse_library(_example()).items, ())
-        document["proposals"] = "not read"
-        assert parse_library(document).suspended == ()
+        assert (catalog.items, catalog.suspended, catalog.proposals) == (
+            parse_library(_example()).items, (), (),
+        )
 
     def test_a_pin_and_a_latest_release_at_their_bounds(self):
         document = _example()

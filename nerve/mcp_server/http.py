@@ -253,7 +253,7 @@ def build_manager(
         # Codex session takes its nerve tools from this endpoint, and its
         # tool list has to agree with the system prompt the same config
         # builds. Satellite clients read one list per connection.
-        excluded=lambda: config_excluded_tools(engine.config),
+        excluded=lambda: config_excluded_tools(engine.config, engine.current_mcp_servers()),
     )
     return StreamableHTTPSessionManager(
         app=server,
