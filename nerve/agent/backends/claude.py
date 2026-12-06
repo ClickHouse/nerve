@@ -22,7 +22,9 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import json
 import logging
+import math
 import os
 import re
 import stat
@@ -60,6 +62,7 @@ from nerve.agent.backends.base import (
     TransportDiedError,
     TurnInput,
     config_excluded_tools,
+    runtime_only_catalog_tools,
 )
 from nerve.agent.backends.images import validate_image_data, validate_image_file
 from nerve.agent.cache_policy import cache_ttl_env
@@ -158,6 +161,63 @@ def _long_project_dir_names(projects: str, encoded: str) -> list[str]:
         return []
 
 
+# A CLI process that ends normally writes the total of its cost counter to
+# the session's history, as an entry of this type. A process that resumes
+# the session, or forks from it, starts its counter at the last such entry.
+_COST_STATE_TYPE = "cost-state"
+_COST_STATE_MARK = b'"' + _COST_STATE_TYPE.encode() + b'"'
+_HISTORY_CHUNK = 1 << 20
+
+
+def _saved_cost(line: bytes) -> float | None:
+    """Return the total of a cost entry of the history, or None when
+    *line* is any other entry."""
+    try:
+        entry = json.loads(line)
+    except ValueError:
+        return None
+    if not isinstance(entry, dict) or entry.get("type") != _COST_STATE_TYPE:
+        return None
+    total = entry.get("totalCostUSD")
+    if isinstance(total, bool) or not isinstance(total, (int, float)):
+        return None
+    if not math.isfinite(total) or total < 0:
+        return None
+    return float(total)
+
+
+def _last_saved_cost(path: str) -> float:
+    """Return the total of the last cost entry in the history file at
+    *path*, or 0.0 when the file has none.
+
+    Reads the file from its end, because a process that ended normally
+    wrote its entry last.
+    """
+    with open(path, "rb") as history:
+        pos = history.seek(0, os.SEEK_END)
+        # The end of a line whose start is in an earlier chunk.
+        rest = b""
+        while pos > 0:
+            size = min(_HISTORY_CHUNK, pos)
+            pos -= size
+            history.seek(pos)
+            data = history.read(size) + rest
+            if pos > 0:
+                first_end = data.find(b"\n")
+                if first_end < 0:
+                    rest = data
+                    continue
+                rest, data = data[:first_end], data[first_end + 1:]
+            if _COST_STATE_MARK not in data:
+                continue
+            for line in reversed(data.split(b"\n")):
+                if _COST_STATE_MARK in line:
+                    total = _saved_cost(line)
+                    if total is not None:
+                        return total
+    return 0.0
+
+
 # ------------------------------------------------------------------ #
 #  SDK message → normalized events                                     #
 # ------------------------------------------------------------------ #
@@ -177,7 +237,7 @@ def translate_message(message: Any) -> list[ev.AgentEvent]:
         # built-in agent defaults), which must not pollute turn cost
         # attribution or fire serving-model change events.
         msg_model = getattr(message, "model", None)
-        if msg_model and parent_id is None:
+        if msg_model and msg_model != ev.SYNTHETIC_MODEL and parent_id is None:
             out.append(ev.ModelObserved(model=msg_model))
 
         for block in message.content:
@@ -280,7 +340,8 @@ def translate_message(message: Any) -> list[ev.AgentEvent]:
             native_session_id=message.session_id,
             model=None,  # claude reports the model per AssistantMessage
             usage=usage,
-            # Cumulative per CLI process — the engine diffs it
+            # A running total, which a process that resumes a
+            # conversation continues — the engine diffs it
             # (cost_is_cumulative capability).
             total_cost_usd=getattr(message, "total_cost_usd", None),
             duration_ms=getattr(message, "duration_ms", None),
@@ -662,7 +723,7 @@ class ClaudeBackend:
         # ScheduleWakeup is a Claude CLI built-in (captured via the
         # PostToolUse hook) — the registry equivalent exists for backends
         # without built-ins and would be a confusing duplicate here.
-        return {"schedule_wakeup"} | config_excluded_tools(self.config)
+        return {"schedule_wakeup"} | config_excluded_tools(self.config, self._deps.library())
 
     def validate_resume_target(self, native_id: str, cwd: str) -> bool:
         """Check whether Claude Code still has the conversation .jsonl
@@ -684,27 +745,60 @@ class ClaudeBackend:
         attempt the resume and let the CLI surface the real error.
         """
         try:
-            projects = os.path.expanduser("~/.claude/projects")
-            bases = [os.path.realpath(cwd)]
-            if cwd not in bases:
-                bases.append(cwd)
-            for base in bases:
-                encoded = _encode_project_dir(base)
-                if len(encoded) <= _PROJECT_DIR_MAX_LEN:
-                    names = [encoded]
-                else:
-                    names = _long_project_dir_names(projects, encoded)
-                for name in names:
-                    jsonl = projects + "/" + name + "/" + native_id + ".jsonl"
-                    if os.path.isfile(jsonl):
-                        return True
-            return False
+            return self._history_file(native_id, cwd) is not None
         except Exception as e:
             logger.debug(
                 "Could not stat resume jsonl for %s: %s, assuming present",
                 native_id[:12], e,
             )
             return True
+
+    def _history_file(self, native_id: str, cwd: str) -> str | None:
+        """Return the path of the conversation .jsonl of *native_id*, or
+        None when this filesystem has none (see
+        :meth:`validate_resume_target` for where the CLI keeps it)."""
+        projects = os.path.expanduser("~/.claude/projects")
+        bases = [os.path.realpath(cwd)]
+        if cwd not in bases:
+            bases.append(cwd)
+        for base in bases:
+            encoded = _encode_project_dir(base)
+            if len(encoded) <= _PROJECT_DIR_MAX_LEN:
+                names = [encoded]
+            else:
+                names = _long_project_dir_names(projects, encoded)
+            for name in names:
+                jsonl = projects + "/" + name + "/" + native_id + ".jsonl"
+                if os.path.isfile(jsonl):
+                    return jsonl
+        return None
+
+    def cost_counter_start(self, native_id: str, cwd: str) -> float:
+        """Return the cost at which a new CLI process starts its counter
+        when it resumes the conversation *native_id* or forks from it.
+
+        A CLI process reports ``total_cost_usd`` as a running total. When
+        the process ends normally, it writes that total to the
+        conversation's history. The next process that resumes the
+        conversation, or forks from it, continues from the last total in
+        the history. A conversation whose history has no total starts at
+        zero. A process that is still running, or that was killed, wrote
+        no total for its own turns. :meth:`ClaudeClient.disconnect` kills
+        the process, so the history gets a total when the process ends by
+        itself: when its input closes or it gets SIGTERM, as at a stop of
+        the gateway.
+
+        Returns 0.0 when the history has no total or cannot be read.
+        """
+        try:
+            path = self._history_file(native_id, cwd)
+            return _last_saved_cost(path) if path else 0.0
+        except Exception as e:
+            logger.warning(
+                "Could not read the saved cost of %s: %s; the counter is "
+                "taken to start at zero", native_id[:12], e,
+            )
+            return 0.0
 
     # -- client construction ------------------------------------------- #
 
@@ -836,7 +930,10 @@ class ClaudeBackend:
             # wakeup harness (capture hook + cron-service sweep); the
             # CLI's own autonomous firing is suppressed via the
             # CLAUDE_CODE_DISABLE_CRON env var set in ``_build_env``.
-            disallowed_tools=["CronCreate", "CronList", "CronDelete"],
+            #
+            # Also remove the tools of the MCP gateway's catalog that only the
+            # runtime calls (``_runtime_only_tools``).
+            disallowed_tools=["CronCreate", "CronList", "CronDelete", *self._runtime_only_tools()],
             env=self._build_env(
                 cache_ttl=spec.cache_ttl,
                 inference_principal=spec.inference_principal,
@@ -1052,6 +1149,16 @@ class ClaudeBackend:
                 env["PATH"] = f"{bin_dir}{os.pathsep}{os.environ.get('PATH', '')}"
         return env
 
+    def _runtime_only_tools(self) -> list[str]:
+        """The CLI names (``mcp__<server>__<tool>``) of the catalog tools that
+        only the runtime calls, such as the upload tools of the artifacts
+        server (:func:`runtime_only_catalog_tools`). External mode only: the
+        catalog exists only there."""
+        if not self._deps.managed_mcp:
+            return []
+        hidden = runtime_only_catalog_tools(self._deps.external_mcp_servers())
+        return [f"mcp__{server}__{tool}" for server, tools in sorted(hidden.items()) for tool in tools]
+
     def _build_mcp_servers(
         self, session_id: str, excluded: frozenset[str] = frozenset(),
     ) -> dict[str, Any]:
@@ -1092,9 +1199,11 @@ class ClaudeBackend:
         """Build SDK hooks for this session.
 
         PreToolUse: file snapshots (Edit/Write/NotebookEdit) and image
-        validation (Read). PostToolUse: ScheduleWakeup capture, recorded
-        via ``spec.record_wakeup`` so the cron-service sweep can fire it
-        through ``engine.run(..., source="wakeup")``.
+        validation (Read), and on every tool the effort the main loop or a
+        sub-agent runs at, reported once per agent via
+        ``spec.observe_effort``. PostToolUse: ScheduleWakeup capture,
+        recorded via ``spec.record_wakeup`` so the cron-service sweep can
+        fire it through ``engine.run(..., source="wakeup")``.
         """
         session_id = spec.session_id
         captured_files: set[str] = set()
@@ -1165,6 +1274,57 @@ class ClaudeBackend:
                     )
             return {"hookSpecificOutput": {"hookEventName": "PostToolUse"}}
 
+        # Agents (and "" for the main loop) whose effort this client has
+        # recorded: once each, so a busy sub-agent doesn't write an event per
+        # tool call.
+        effort_seen: set[str] = set()
+
+        async def _note_effort(hook_input) -> None:
+            """Record the effort a turn or a sub-agent runs at (PreToolUse).
+
+            The CLI puts the level in effect into the hook input
+            (``effort.level``, after any cap for the model). Inside a
+            sub-agent the input also names it (``agent_id``,
+            ``agent_type``). Recording the first report per agent shows
+            whether sub-agents inherited the session's effort, which comes
+            from the CLI, not from Nerve. Never decides anything: a failure is
+            logged and the tool call goes ahead.
+            """
+            try:
+                effort = hook_input.get("effort")
+                level = effort.get("level") if isinstance(effort, dict) else None
+                agent_id = str(hook_input.get("agent_id") or "")
+                if level and agent_id not in effort_seen:
+                    effort_seen.add(agent_id)
+                    agent_type = hook_input.get("agent_type") or None
+                    logger.info(
+                        "Session %s %s runs at effort %s",
+                        session_id[:8],
+                        f"agent {agent_id} ({agent_type})" if agent_id else "main loop",
+                        level,
+                    )
+                    if spec.observe_effort:
+                        await spec.observe_effort(session_id, {
+                            "agent_id": agent_id or None,
+                            "agent_type": agent_type,
+                            "effort": level,
+                        })
+            except Exception as e:  # noqa: BLE001 — observation only
+                logger.warning(
+                    "Could not record the effort for session %s: %s",
+                    session_id[:8], e,
+                )
+
+        async def _observe_effort_hook(hook_input, tool_use_id, context):
+            """PreToolUse on every tool: :func:`_note_effort`, no decision.
+
+            Only registered when the permission hook below is off; otherwise
+            that hook notes the effort itself, which saves a hook round trip
+            per tool call.
+            """
+            await _note_effort(hook_input)
+            return {"hookSpecificOutput": {"hookEventName": "PreToolUse"}}
+
         async def _grant_permission_hook(hook_input, tool_use_id, context):
             """PreToolUse: pre-approve non-interactive tools.
 
@@ -1189,6 +1349,7 @@ class ClaudeBackend:
             It only ever refuses the path-naming write tools, so the Read
             parity above is unaffected by it.
             """
+            await _note_effort(hook_input)
             tool_name = hook_input.get("tool_name", "")
             if tool_name in INTERACTIVE_TOOLS:
                 return {"hookSpecificOutput": {"hookEventName": "PreToolUse"}}
@@ -1250,10 +1411,16 @@ class ClaudeBackend:
         # Catch-all permission grant so background sub-agents inherit the
         # foreground's tool permissions. Registered last so the snapshot/
         # validator hooks still run for their tools; a deny from the
-        # validator wins over this allow.
+        # validator wins over this allow. It also notes the effort (every
+        # tool call, main loop and sub-agents); without it a catch-all that
+        # only notes the effort and decides nothing takes its place.
         if self.config.agent.background_agent_permissions:
             pre_tool_use.append(
                 HookMatcher(matcher=None, hooks=[_grant_permission_hook])
+            )
+        else:
+            pre_tool_use.append(
+                HookMatcher(matcher=None, hooks=[_observe_effort_hook])
             )
 
         return {
@@ -1337,18 +1504,27 @@ class ClaudeBackend:
     _EFFORT_RANK: tuple[str, ...] = ("low", "medium", "high", "xhigh", "max")
 
     @staticmethod
-    def _effective_effort(value: str, model: str | None = None) -> str | None:
-        """Return ``value`` capped to the highest effort level ``model`` supports."""
-        if value not in ClaudeBackend._EFFORT_RANK:
-            return None
-        allowed: tuple[str, ...] | None = None
+    def supported_efforts(model: str | None) -> tuple[str, ...]:
+        """The effort levels ``model`` accepts, weakest first.
+
+        A model the table doesn't know gets every level (the CLI caps what
+        the model can't take). The composer's effort picker offers these
+        (GET /api/models ``effort_levels``).
+        """
         if model:
             m = model.lower()
             for key, levels in ClaudeBackend._MODEL_EFFORT_LEVELS.items():
                 if key in m:
-                    allowed = levels
-                    break
-        if not allowed or value in allowed:
+                    return levels
+        return ClaudeBackend._EFFORT_RANK
+
+    @staticmethod
+    def _effective_effort(value: str, model: str | None = None) -> str | None:
+        """Return ``value`` capped to the highest effort level ``model`` supports."""
+        if value not in ClaudeBackend._EFFORT_RANK:
+            return None
+        allowed = ClaudeBackend.supported_efforts(model)
+        if value in allowed:
             return value
         requested_rank = ClaudeBackend._EFFORT_RANK.index(value)
         for level in reversed(ClaudeBackend._EFFORT_RANK[: requested_rank + 1]):
@@ -1888,6 +2064,33 @@ class ClaudeClient(AgentClient):
                 }
             raise BackendError(detail or f"the tool call failed ({code})")
         return answer
+
+    async def reconnect_failed_mcp_servers(self) -> dict[str, str]:
+        """Reconnect the MCP servers this client's CLI reports as failed.
+
+        The CLI connects its MCP servers once, at start. A server that timed
+        out then stays failed for the life of the process, so a config reload
+        alone never revives it here. Returns ``{server: outcome}`` for each
+        failed server: ``"reconnected"`` or ``"failed: <reason>"``. Servers
+        that are connected, pending or disabled are left alone. A status
+        query that fails yields ``{}``.
+        """
+        try:
+            status = await self._sdk.get_mcp_status()
+        except Exception as e:
+            logger.warning("get_mcp_status failed: %s", e)
+            return {}
+        out: dict[str, str] = {}
+        for srv in status.get("mcpServers", []):
+            name = srv.get("name")
+            if not name or srv.get("status") != "failed":
+                continue
+            try:
+                await self._sdk.reconnect_mcp_server(name)
+                out[name] = "reconnected"
+            except Exception as e:
+                out[name] = f"failed: {e}"
+        return out
 
     def is_alive(self) -> bool:
         transport = getattr(self._sdk, "_transport", None)

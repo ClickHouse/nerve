@@ -162,11 +162,18 @@ class SubagentUsage:
     usage: dict[str, Any]
 
 
+# The model name on a message that the Claude CLI wrote itself (the text of
+# an API error, for one). No model answered it, so it is no observation of
+# the serving model.
+SYNTHETIC_MODEL = "<synthetic>"
+
+
 @dataclass
 class ModelObserved:
     """The serving model was observed/changed mid-stream.
 
-    Claude: ``AssistantMessage.model`` on main-agent messages.
+    Claude: ``AssistantMessage.model`` on main-agent messages, except the
+    CLI's own (``SYNTHETIC_MODEL``).
     Codex: resolved thread model at turn start + ``model/rerouted``.
     Feeds ``st.last_model`` / serving-model change detection.
     """
@@ -196,8 +203,8 @@ class TurnCompleted:
     """Terminal event of a turn — always emitted exactly once per turn.
 
     ``total_cost_usd`` semantics depend on the backend's
-    ``cost_is_cumulative`` capability: Claude reports a process-cumulative
-    figure (the engine diffs it); Codex reports THIS turn's nullable billed
+    ``cost_is_cumulative`` capability: Claude reports a cumulative figure
+    (the engine diffs it); Codex reports THIS turn's nullable billed
     cost plus a separate basis/API-equivalent estimate when applicable.
     """
 

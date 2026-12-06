@@ -6,10 +6,16 @@ import type {
   AgentDetail, AgentOutput, AgentSnapshot, AgentTranscriptPage, ForceStopResult, QueueEntryView,
   StopAgentResponse, StopAllResult, StopTurnResult,
 } from '../types/agents';
+import type { FileDiff } from '../types/chat';
 import type { PullRequestResult } from '../types/github';
 import type { McpAppResource, McpAppTool, McpAppsConfig, McpCallToolResult } from '../types/mcpApps';
+import type { PreviewBundle, ViewerPreview } from '../types/preview';
+import type { PublishedArtifact, ViewerArtifacts } from '../types/artifacts';
 import type { NotificationSettingValues, NotificationSettings, NotificationTestResult } from './settings';
-import type { PushDevice, PushDevices, PushSubscriptionBody } from './push';
+import {
+  gatewayDeletePushDevice, gatewayPushDevices, gatewaySavePushDevice,
+  type PushDevice, type PushDevices, type PushSubscriptionBody,
+} from './push';
 
 const API_BASE = '/api';
 
@@ -624,6 +630,12 @@ export interface ActorRef {
 export interface Viewer {
   actor: ActorRef;
   account: Account | null;
+  /** Only while the gateway serves the Preview tab. */
+  preview?: ViewerPreview;
+  /** Only in hosted mode. */
+  artifacts?: ViewerArtifacts;
+  /** Only when the hosting platform names the agent (`NERVE_DISPLAY_NAME`). */
+  agent_name?: string;
 }
 
 /** One page of a lazily-loaded sidebar group (Archived / System). */
@@ -1071,6 +1083,97 @@ async function request<T>(path: string, options: RequestInit = {}, authenticate 
   return res.json();
 }
 
+/** How a library item got on the agent. */
+export type LibraryInstalledBy = 'required' | 'default' | 'console' | 'agent';
+
+/** One result of the library browser. */
+export interface LibraryResult {
+  id: string;
+  kind: string;
+  name: string;
+  description: string;
+  tags: string[];
+  availability: string;
+  version: string;
+  digest: string;
+  size: number;
+  /** The number of agents of the organization that report the item on. */
+  agents: number;
+  /** How the item is in this agent's set; `null` when it is not. */
+  installed_by: LibraryInstalledBy | null;
+}
+
+export interface LibraryBrowseAnswer {
+  items: LibraryResult[];
+  tags: Array<{ tag: string; count: number }>;
+  total: number;
+  page: number;
+  pages: number;
+}
+
+export interface LibraryItemDetail {
+  id: string;
+  name: string;
+  description: string;
+  tags: string[];
+  version: string;
+  digest: string;
+  size: number;
+  /** `null` for an item of this agent's set. */
+  agents: number | null;
+  installed_by: LibraryInstalledBy | null;
+  /** `SKILL.md` first, then the files under `references/`. */
+  files: Array<{ path: string; content: string }>;
+}
+
+export interface LibraryChange {
+  id: string;
+  installed_by: LibraryInstalledBy | null;
+  /** Whether the item is on now; `null` when it is not in the agent's set. */
+  enabled: boolean | null;
+}
+
+/** Why the pin of a library item is not in effect: the pinned release is
+ * withdrawn, or the organization requires the item now. `''` while the pin
+ * is in effect. */
+export type LibraryPinReason = '' | 'withdrawn' | 'required';
+
+/** The pin of a library item on this agent. The organization decides at
+ * each read whether it is in effect. */
+export interface LibraryPin {
+  version: string;
+  in_effect: boolean;
+  reason: LibraryPinReason;
+}
+
+/** One release of a library item. */
+export interface LibraryRelease {
+  version: string;
+  digest: string;
+  name: string;
+  description: string;
+}
+
+/** The current release that a pinned item offers, with the diff of each
+ * file against the release that the agent has. */
+export interface LibraryOffer {
+  id: string;
+  served: LibraryRelease;
+  latest: LibraryRelease;
+  /** `SKILL.md` first, then the other paths. */
+  files: FileDiff[];
+}
+
+export interface LibraryCopy extends LibraryChange {
+  /** The id of the new skill of this agent. */
+  copy_id: string;
+}
+
+/** An item id in a path: `@nerve/x` as `@nerve/x`, each part encoded. */
+function libraryItemPath(id: string): string {
+  return id.split('/').map(encodeURIComponent).join('/');
+}
+
 /**
  * The machine-readable code of a failed request: `detail.code` of a body like
  * `{"detail": {"code": "no_runtime", "message": "..."}}`, read from the
@@ -1237,6 +1340,39 @@ async function healthGeneration(): Promise<string | null> {
   }
 }
 
+/** Why a workspace file opens read-only: not a memory file, or a locked instance. */
+export type ReadOnlyReason = 'not_memory' | 'lockdown' | null;
+
+export interface WorkspaceEntry {
+  name: string;
+  /** From the workspace root, e.g. `drafts/plan.md`. */
+  path: string;
+  type: 'file' | 'directory';
+  modified?: string;
+  size?: number;
+  read_only?: boolean;
+  read_only_reason?: ReadOnlyReason;
+}
+
+export interface WorkspaceListing {
+  path: string;
+  entries: WorkspaceEntry[];
+  total: number;
+  /** More than `files.max_entries` entries; only the first ones are listed. */
+  truncated: boolean;
+}
+
+export interface WorkspaceFile {
+  path: string;
+  name: string;
+  size: number;
+  content: string;
+  binary: boolean;
+  too_large: boolean;
+  read_only: boolean;
+  read_only_reason: ReadOnlyReason;
+}
+
 export const api = {
   // Auth
   /**
@@ -1369,12 +1505,18 @@ export const api = {
   testSettingsNotifications: () =>
     request<NotificationTestResult>('/settings/notifications/test', { method: 'POST', body: '{}' }),
 
-  // Web Push: the browsers of the signed-in person.
-  pushDevices: () => request<PushDevices>('/push/subscriptions'),
-  savePushDevice: (body: PushSubscriptionBody) =>
-    request<PushDevice>('/push/subscriptions', { method: 'POST', body: JSON.stringify(body) }),
-  deletePushDevice: (id: number) =>
-    request<{ deleted: boolean }>(`/push/subscriptions/${id}`, { method: 'DELETE' }),
+  // Web Push: the browsers of the signed-in person. In hosted mode the
+  // platform delivers Web Push and the gateway keeps the browsers.
+  pushDevices: (): Promise<PushDevices> => (isHosted()
+    ? gatewayPushDevices()
+    : request<PushDevices>('/push/subscriptions')),
+  savePushDevice: (body: PushSubscriptionBody): Promise<PushDevice> => (isHosted()
+    ? gatewaySavePushDevice(body)
+    : request<PushDevice>('/push/subscriptions', { method: 'POST', body: JSON.stringify(body) })),
+  deletePushDevice: async (id: number | string): Promise<void> => {
+    if (isHosted()) return gatewayDeletePushDevice(id);
+    await request<{ deleted: boolean }>(`/push/subscriptions/${id}`, { method: 'DELETE' });
+  },
 
   restartSystem: () =>
     request<RestartResponse>('/system/restart', { method: 'POST', body: '{}' }),
@@ -1433,6 +1575,13 @@ export const api = {
       };
       models: { id: string; provider: string; backend: string }[];
       ollama: { enabled: boolean; routable: boolean; available: boolean };
+      /** The server's interactive default effort (`agent.effort`). Absent
+          from an older backend. */
+      effort_default?: string;
+      /** Model id → the effort levels it accepts, low…max. `[]` = effort
+          doesn't apply (e.g. Ollama); a model absent from the map takes all
+          five. Absent from an older backend. */
+      effort_levels?: Record<string, string[]>;
     }>('/models'),
 
   // Sessions
@@ -1446,7 +1595,7 @@ export const api = {
   searchSessions: (q: string) =>
     request<{ sessions: any[] }>(`/sessions/search?q=${encodeURIComponent(q)}`),
   getSession: (id: string) => request<any>(`/sessions/${id}`),
-  createSession: (title?: string, backend?: string | null, cwd?: string | null, reviewLoop?: ReviewLoopCreatePayload | null, model?: string | null, daybreak?: boolean) =>
+  createSession: (title?: string, backend?: string | null, cwd?: string | null, reviewLoop?: ReviewLoopCreatePayload | null, model?: string | null, daybreak?: boolean, effort?: string | null) =>
     request<any>('/sessions', {
       method: 'POST',
       body: JSON.stringify({
@@ -1456,6 +1605,9 @@ export const api = {
         // so the header badge is right from the first render (omitted →
         // the backend's default model).
         ...(model ? { model } : {}),
+        // Composer's effort pick, kept on the session the same way
+        // (omitted → the server's default effort).
+        ...(effort ? { effort } : {}),
         ...(cwd ? { cwd } : {}),
         ...(reviewLoop ? { review_loop: reviewLoop } : {}),
         // The composer's Daybreak switch (Codex), sent only when it is on.
@@ -1505,7 +1657,8 @@ export const api = {
     ),
   deleteSession: (id: string) =>
     request<any>(`/sessions/${id}`, { method: 'DELETE' }),
-  updateSession: (id: string, data: { title?: string; starred?: boolean; model?: string; parent_session_id?: string | null; codex_daybreak?: boolean }) =>
+  /** `effort: null` puts the chat back on the server's default effort. */
+  updateSession: (id: string, data: { title?: string; starred?: boolean; model?: string; parent_session_id?: string | null; codex_daybreak?: boolean; effort?: string | null }) =>
     request<any>(`/sessions/${id}`, { method: 'PATCH', body: JSON.stringify(data) }),
   regenerateSessionTitle: (id: string) =>
     request<{ title: string }>(`/sessions/${id}/regenerate-title`, { method: 'POST' }),
@@ -1701,6 +1854,12 @@ export const api = {
       body: JSON.stringify({ content }),
     }),
 
+  // Workspace (read-only browsing for the Files page)
+  listWorkspaceDir: (path: string) =>
+    request<WorkspaceListing>(`/workspace/list?path=${encodeURIComponent(path)}`),
+  readWorkspaceFile: (path: string) =>
+    request<WorkspaceFile>(`/workspace/file?path=${encodeURIComponent(path)}`),
+
   // memU
   getMemuData: () => request<any>('/memory/memu'),
   createMemuCategory: (name: string, description: string) =>
@@ -1840,7 +1999,7 @@ export const api = {
     }),
 
   // Skills
-  listSkills: () => request<{ skills: any[] }>('/skills'),
+  listSkills: () => request<{ skills: any[]; library?: any }>('/skills'),
   getSkill: (id: string) => request<any>(`/skills/${encodeURIComponent(id)}`),
   createSkill: (data: { name: string; description: string; content?: string; version?: string }) =>
     request<any>('/skills', { method: 'POST', body: JSON.stringify(data) }),
@@ -1854,6 +2013,40 @@ export const api = {
     request<any>(`/skills/${encodeURIComponent(id)}/usage?limit=${limit}`),
   getSkillsStats: () => request<any>('/skills/stats'),
   syncSkills: () => request<any>('/skills/sync', { method: 'POST' }),
+  // The library of the MCP gateway (external mode). The path keeps the `@`
+  // and the `/` of an item id: the server takes it with a path converter.
+  browseLibrary: (query: { q?: string; tags?: string[]; page?: number }, signal?: AbortSignal) => {
+    const params = new URLSearchParams();
+    if (query.q) params.set('q', query.q);
+    if (query.tags && query.tags.length > 0) params.set('tags', query.tags.join(','));
+    if (query.page && query.page > 1) params.set('page', String(query.page));
+    const search = params.toString();
+    return request<LibraryBrowseAnswer>(`/skills/library/browse${search ? `?${search}` : ''}`, { signal });
+  },
+  getLibraryItem: (id: string) =>
+    request<LibraryItemDetail>(`/skills/library/items/${libraryItemPath(id)}`),
+  addLibraryItem: (id: string) =>
+    request<LibraryChange>(`/skills/library/installs/${libraryItemPath(id)}`, { method: 'PUT' }),
+  removeLibraryItem: (id: string) =>
+    request<LibraryChange>(`/skills/library/installs/${libraryItemPath(id)}`, { method: 'DELETE' }),
+  /** Pin an item to its current release, as the page showed it: "Pin this
+   * version", and "Update" of a pinned item. */
+  pinLibraryItem: (id: string, version: string, digest: string) =>
+    request<LibraryChange>(
+      `/skills/library/pins/${libraryItemPath(id)}?${new URLSearchParams({ version, digest })}`,
+      { method: 'PUT' },
+    ),
+  /** "Follow updates": remove the pin. */
+  followLibraryItem: (id: string) =>
+    request<LibraryChange>(`/skills/library/pins/${libraryItemPath(id)}`, { method: 'DELETE' }),
+  getLibraryOffer: (id: string) =>
+    request<LibraryOffer>(`/skills/library/offers/${libraryItemPath(id)}`),
+  /** Make an own copy of the release that the page showed. */
+  copyLibraryItem: (id: string, version: string, digest: string) =>
+    request<LibraryCopy>(
+      `/skills/library/copies/${libraryItemPath(id)}?${new URLSearchParams({ version, digest })}`,
+      { method: 'POST' },
+    ),
 
   // MCP Servers
   listMcpServers: () => request<{ servers: any[] }>('/mcp-servers'),
@@ -1869,6 +2062,35 @@ export const api = {
   // session, the document of a view, the tools of its server, and the result
   // of a tool call that a view makes. Each call takes a deadline (`signal`).
   getMcpAppsConfig: (signal?: AbortSignal) => request<McpAppsConfig>('/mcp-apps/config', { signal }),
+
+  // The Preview tab (on when `GET /api/auth/me` has `preview`): the
+  // description of the bundle of a workspace path, and the bytes of one
+  // file of that bundle.
+  getPreviewBundle: (path: string, signal?: AbortSignal) =>
+    request<PreviewBundle>(`/preview/bundle?path=${encodeURIComponent(path)}`, { signal }),
+  /**
+   * The bytes of `file` (relative to the root of the bundle of `path`).
+   * `fingerprint` names the description the file is read for: the server
+   * then does not describe the bundle again.
+   */
+  getPreviewFile: async (path: string, file: string, fingerprint: string, signal?: AbortSignal): Promise<ArrayBuffer> => {
+    const res = await send(
+      `/preview/file?path=${encodeURIComponent(path)}&file=${encodeURIComponent(file)}`
+        + `&fingerprint=${encodeURIComponent(fingerprint)}`,
+      { signal }, {},
+    );
+    return res.arrayBuffer();
+  },
+  /**
+   * Publish the bundle of `path` for the members of this agent (the Publish
+   * button; hosted mode with `artifacts.publish`). With `artifactId`, a new
+   * version of that artifact.
+   */
+  publishArtifact: (path: string, title: string, artifactId?: string | null) =>
+    request<PublishedArtifact>('/artifacts/publish', {
+      method: 'POST',
+      body: JSON.stringify({ path, title, ...(artifactId ? { artifact_id: artifactId } : {}) }),
+    }),
   /** The document of the view at a `ui://` address of `server`. */
   getMcpAppResource: (sessionId: string, server: string, uri: string, signal?: AbortSignal) =>
     request<McpAppResource>(

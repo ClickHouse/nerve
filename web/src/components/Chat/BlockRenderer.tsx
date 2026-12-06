@@ -3,6 +3,7 @@ import { Download, FileText, Clock, TrendingDown, TrendingUp } from '../ui/icons
 import type { MessageBlock } from '../../types/chat';
 import type { RenderItem } from '../../types/renderBlocks';
 import { AutoTurnDivider } from './agents/AutoTurnDivider';
+import { LibraryDecisionCard } from './LibraryDecisionCard';
 import { ThinkingBlock } from './ThinkingBlock';
 import { ToolCallBlock } from './ToolCallBlock';
 import { ToolCallGroupBlock } from './ToolCallGroupBlock';
@@ -13,6 +14,7 @@ import { groupToolCalls } from '../../utils/groupToolCalls';
 import { findRepeatWorkflowRunCalls } from '../../utils/workflowRunCards';
 import { authUrl } from '../../api/hosted';
 import { useMcpAppsStore } from '../../stores/mcpAppsStore';
+import { imageLinkProps } from '../../utils/imageLinks';
 
 interface BlockRendererProps {
   blocks: MessageBlock[];
@@ -86,6 +88,8 @@ export function BlockRenderer({
                 <span className="h-px flex-1 bg-border" />
               </div>
             );
+          case 'library_decision':
+            return <LibraryDecisionCard key={i} block={item} />;
           case 'thinking':
             return <ThinkingBlock key={i} content={item.content} streaming={isLast} />;
           case 'tool_call':
@@ -115,7 +119,7 @@ export function BlockRenderer({
             const imgUrl = authUrl(item.url);
             return (
               <div key={i} className="my-2">
-                <a href={imgUrl} target="_blank" rel="noopener noreferrer" className="inline-block rounded-lg overflow-hidden border border-border hover:border-accent/50 transition-colors">
+                <a {...imageLinkProps(item.url, item.filename)} className="inline-block rounded-lg overflow-hidden border border-border hover:border-accent/50 transition-colors">
                   <img src={imgUrl} alt={item.filename} className="max-w-[300px] max-h-[300px] object-contain" />
                 </a>
               </div>

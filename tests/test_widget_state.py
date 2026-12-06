@@ -803,6 +803,7 @@ def test_the_claude_backend_serves_what_the_session_is_offered(tmp_path: Path, m
         registry=build_default_registry(),
         tool_ctx_factory=lambda sid: ToolContext(session_id=sid),
         external_mcp_servers=lambda: [],
+        library=lambda: None,
         claude_plugins=lambda: [],
         managed_mcp=False,
     ))

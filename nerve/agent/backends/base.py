@@ -27,6 +27,8 @@ from nerve.widget_state import WIDGET_STATE_TOOL, widgets_drawn
 SnapshotFn = Callable[[str, str, "str | None"], Awaitable[None]]
 # async (session_id, tool_input) -> None
 WakeupFn = Callable[[str, dict], Awaitable[Any]]
+# async (session_id, {"agent_id", "agent_type", "effort"}) -> None
+ObserveEffortFn = Callable[[str, dict], Awaitable[None]]
 
 
 class BackendError(Exception):
@@ -92,6 +94,10 @@ class SessionSpec:
     interactive: Any = None          # InteractionHub (typed Any to avoid cycles)
     snapshot: SnapshotFn | None = None
     record_wakeup: WakeupFn | None = None
+    # Called with (session_id, details) the first time the runtime reports
+    # the effort a turn or a sub-agent runs at (details: agent_id, agent_type,
+    # effort). Optional: a backend that can't observe it never calls it.
+    observe_effort: ObserveEffortFn | None = None
     cache_ttl: str = "5m"
     max_turns: int = 1000            # 0 = no cap
     idle_timeout: float = 900.0
@@ -269,6 +275,16 @@ class AgentBackend(Protocol):
         """
         ...
 
+    def cost_counter_start(self, native_id: str, cwd: str) -> float:
+        """The value at which the cost counter of a new client starts when
+        the client resumes the conversation *native_id* or forks from it.
+
+        Optional, and only for backends with ``cost_is_cumulative``: the
+        engine takes a backend without it to start every counter at zero.
+        May read files, so the engine calls it in a thread.
+        """
+        ...
+
     def excluded_tools(self) -> set[str]:
         """Nerve-registry tool names NOT to expose for this backend.
 
@@ -282,7 +298,7 @@ class AgentBackend(Protocol):
         ...
 
 
-def config_excluded_tools(config: Any) -> set[str]:
+def config_excluded_tools(config: Any, library: Any = None) -> set[str]:
     """Registry tools the configuration leaves nothing to serve.
 
     Separate from a backend's own exclusions, which turn on the runtime
@@ -295,7 +311,12 @@ def config_excluded_tools(config: Any) -> set[str]:
     other: they serve memU, and with ``memory.backend: loom`` the agent
     uses Loom's own tools from the MCP gateway's catalog instead.
     ``widget_state`` reads what the web chat's widgets saved, and without
-    the sandbox that draws widgets there is no widget.
+    the sandbox that draws widgets there is no widget. ``publish_artifact``
+    exists only in external mode with ``artifacts.publish`` on. The tools
+    of the skills library (``library_search``, ``library_propose_change``,
+    ``library_proposals``) exist only where Nerve reads a library and
+    ``library`` (the engine's :class:`~nerve.skills.library.GatewayLibrary`)
+    has a library document; with no ``library`` they are left out.
     """
     excluded: set[str] = set()
     if not config.outbound_channels:
@@ -306,4 +327,27 @@ def config_excluded_tools(config: Any) -> set[str]:
         from nerve.agent.tools.handlers.memory import MEMORY_SPECS
 
         excluded.update(spec.name for spec in MEMORY_SPECS)
+    from nerve.artifacts.publish import PUBLISH_TOOL, publish_active
+
+    if not publish_active(config):
+        excluded.add(PUBLISH_TOOL)
+    from nerve.skills.library_proposals import excluded_library_tools
+
+    excluded.update(excluded_library_tools(config, library))
     return excluded
+
+
+def runtime_only_catalog_tools(servers: Any) -> dict[str, list[str]]:
+    """The tools of the MCP gateway's catalog servers in ``servers`` that the
+    model is not offered, by server name, sorted.
+
+    The runtime calls these tools itself: the upload tools of the
+    ``nerve-artifacts`` server, which ``publish_artifact`` uses
+    (:data:`nerve.artifacts.publish.RUNTIME_ONLY_TOOLS`). Each backend keeps
+    them out of the tool list of the model in its own form. Every other tool
+    of a server stays, also a tool that the runtime does not know.
+    """
+    from nerve.artifacts.publish import RUNTIME_ONLY_TOOLS
+
+    names = {getattr(server, "name", "") for server in servers if getattr(server, "enabled", True)}
+    return {name: sorted(tools) for name, tools in RUNTIME_ONLY_TOOLS.items() if name in names}

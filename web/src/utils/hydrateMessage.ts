@@ -1,5 +1,17 @@
 import type { ChatMessage, MessageBlock } from '../types/chat';
 import { mcpAppFields } from './mcpAppFields';
+import { parseTimestamp } from './dateGroups';
+
+/**
+ * The time of a stored row as ISO 8601 in UTC. A row of SQLite has
+ * "YYYY-MM-DD HH:MM:SS" in UTC with no zone, which `new Date` reads as local
+ * time. Another value stays as it is.
+ */
+function storedTime(value: unknown): string | undefined {
+  if (typeof value !== 'string' || value.includes('T')) return value as string | undefined;
+  const date = parseTimestamp(value);
+  return Number.isNaN(date.getTime()) ? value : date.toISOString();
+}
 
 export function hydrateMessage(raw: any): ChatMessage {
   // The chat the row belongs to: what a widget or a view in it is kept under.
@@ -22,7 +34,7 @@ export function hydrateMessage(raw: any): ChatMessage {
       role: 'user',
       blocks: userBlocks,
       channel: raw.channel,
-      created_at: raw.created_at,
+      created_at: storedTime(raw.created_at),
       native_turn_id: raw.native_turn_id,
       // Resolve the stable id at render time so renamed actors need no message
       // rewrite. Null rows remain unlabeled.
@@ -76,6 +88,17 @@ export function hydrateMessage(raw: any): ChatMessage {
         ...(typeof b.more === 'number' ? { more: b.more } : {}),
       };
     }
+    if (b.type === 'library_decision') {
+      return {
+        type: 'library_decision' as const,
+        proposal: String(b.proposal ?? ''),
+        item: String(b.item ?? ''),
+        state: String(b.state ?? ''),
+        version: typeof b.version === 'string' ? b.version : null,
+        comment: typeof b.comment === 'string' ? b.comment : '',
+        ...(typeof b.decided_at === 'string' ? { decided_at: b.decided_at } : {}),
+      };
+    }
     if (b.type === 'model_change') {
       return { type: 'model_change' as const, from: b.from, to: b.to || '', downgrade: b.downgrade };
     }
@@ -98,7 +121,7 @@ export function hydrateMessage(raw: any): ChatMessage {
     role: 'assistant',
     blocks,
     channel: raw.channel,
-    created_at: raw.created_at,
+    created_at: storedTime(raw.created_at),
     native_turn_id: raw.native_turn_id,
   };
 }

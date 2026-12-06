@@ -30,6 +30,7 @@ import subprocess
 import sys
 import time
 import uuid
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any, AsyncIterator
 
@@ -45,6 +46,7 @@ from nerve.agent.backends.base import (
     TurnInput,
     TurnRefusedError,
     config_excluded_tools,
+    runtime_only_catalog_tools,
 )
 from nerve.agent.backends.codex import daybreak
 from nerve.agent.backends.codex.appserver import (
@@ -63,12 +65,64 @@ from nerve.agent.backends.codex.ultracode import (
 from nerve.agent.backends.images import validate_image_data
 from nerve.agent.interactive import defer_idle_timeout
 from nerve.inference_principal import (
+    INFERENCE_ORIGIN_HEADER,
     INFERENCE_PRINCIPAL_HEADER,
-    inference_principal,
+    INFERENCE_TRIGGER_HEADER,
+    session_inference_headers,
     system_inference_headers,
 )
+from nerve.skills.library_proposals import LIBRARY_TOOLS
 
 logger = logging.getLogger(__name__)
+
+# The Codex CLI version of tests/fixtures/codex_schema_meta.json
+# (``codex_cli_version``; a test keeps the two equal). Nerve runs any CLI in
+# [codex.min_version, codex.max_version), but the model catalog depends on
+# the CLI version: the catalog of an older CLI can be without the models of
+# codex.models, and then the model menu shows only codex.model.
+TESTED_CLI_VERSION = "0.172.0"
+
+
+def _parse_version(value: str) -> tuple[int, ...] | None:
+    match = re.search(r"(\d+(?:\.\d+){1,3})", value)
+    if not match:
+        return None
+    return tuple(int(part) for part in match.group(1).split("."))
+
+
+def cli_version_problem(
+    version_output: str, min_version: str, max_version: str,
+) -> tuple[bool, str] | None:
+    """What is wrong with a Codex CLI, from its ``--version`` output.
+
+    ``None`` when nothing is wrong, else ``(fatal, message)``. Fatal: Nerve
+    does not run the CLI, because a version does not parse or the CLI is
+    outside ``[min_version, max_version)``. Not fatal: the CLI is older than
+    ``TESTED_CLI_VERSION``, and ``max_version`` admits that version.
+    """
+    parsed = []
+    for value in (version_output, min_version, max_version, TESTED_CLI_VERSION):
+        version = _parse_version(value)
+        if version is None:
+            return True, f"Could not parse Codex CLI version from {value!r}"
+        parsed.append(version)
+    current, minimum, maximum, tested = parsed
+    if not minimum <= current < maximum:
+        return True, (
+            f"Unsupported {version_output}; Nerve tested Codex versions "
+            f">={min_version}, <{max_version}"
+        )
+    if current < tested < maximum:
+        found = ".".join(map(str, current))
+        return False, (
+            f"Codex CLI {found} is older than {TESTED_CLI_VERSION}, the version "
+            "that Nerve is tested with. The model menu shows only the models "
+            "of codex.models that the catalog of this CLI serves, so some "
+            "models can be missing. To fix: install @openai/codex "
+            f"{TESTED_CLI_VERSION} or a newer version below {max_version}."
+        )
+    return None
+
 
 # Backend notes appended to the developer instructions so the model
 # knows how this runtime differs from the docs it may have absorbed.
@@ -134,6 +188,15 @@ def _is_missing_thread_error(error: CodexRpcError) -> bool:
     return bool(_MISSING_THREAD_RE.search(detail))
 
 
+def _disabled_tools_server(key: str) -> str | None:
+    """The server of a ``mcp_servers.<server>.disabled_tools`` config key
+    (quoted names too), else None."""
+    parts = [part.strip().strip('"').strip("'") for part in str(key).split(".")]
+    if len(parts) == 3 and parts[0] == "mcp_servers" and parts[2] == "disabled_tools":
+        return parts[1]
+    return None
+
+
 def _toml_str(value: str) -> str:
     """Quote a string as a TOML literal for ``-c key=value`` overrides."""
     return json.dumps(value, ensure_ascii=False)
@@ -141,22 +204,36 @@ def _toml_str(value: str) -> str:
 
 # The Codex model provider for ``codex.base_url``, the child environment
 # variable that holds its bearer key (Codex reads it through ``env_key``), and
-# the child environment variable that holds the inference principal (Codex
-# reads it through ``env_http_headers``).
+# the child environment variable of each inference header (Codex reads them
+# through ``env_http_headers``).
 _ENDPOINT_PROVIDER = "nerve-endpoint"
 _ENDPOINT_KEY_ENV = "NERVE_CODEX_ENDPOINT_KEY"
-_ENDPOINT_PRINCIPAL_ENV = "NERVE_CODEX_INFERENCE_PRINCIPAL"
+_ENDPOINT_HEADER_ENVS = {
+    INFERENCE_PRINCIPAL_HEADER: "NERVE_CODEX_INFERENCE_PRINCIPAL",
+    INFERENCE_TRIGGER_HEADER: "NERVE_CODEX_INFERENCE_TRIGGER",
+    INFERENCE_ORIGIN_HEADER: "NERVE_CODEX_INFERENCE_ORIGIN",
+}
 
 
 def _inherited_env() -> dict[str, str]:
-    """The environment of Nerve for a Codex process, without a principal.
+    """The environment of Nerve for a Codex process, without inference headers.
 
-    Only :meth:`CodexBackend.endpoint_env` sets the principal variable, so a
-    Codex process never names a principal that it inherits from Nerve.
+    Only :meth:`CodexBackend.endpoint_env` sets their variables, so a Codex
+    process never names a principal, a trigger or an origin that it inherits
+    from Nerve.
     """
     env = os.environ.copy()
-    env.pop(_ENDPOINT_PRINCIPAL_ENV, None)
+    for variable in _ENDPOINT_HEADER_ENVS.values():
+        env.pop(variable, None)
     return env
+
+
+def _session_headers(spec: SessionSpec) -> dict[str, str]:
+    """The inference headers of the model requests of the session of ``spec``."""
+    return session_inference_headers(
+        spec.inference_principal,
+        trigger=spec.inference_trigger, origin=spec.inference_origin,
+    )
 
 
 # Reasoning-effort vocabulary shared by nerve's effort_map values and the
@@ -251,6 +328,8 @@ class CodexBackend:
         # The version that the Codex CLI reported last (a client build and a
         # preflight both read it). ``None``: none was read yet.
         self._cli_version: tuple[int, ...] | None = None
+        # The not-fatal ``cli_version_problem`` of that version, if any.
+        self._cli_warning: str | None = None
 
     def catalog(self, entries: list[dict]) -> dict[str, Any]:
         """Digest a ``model/list`` (``includeHidden``) result.
@@ -355,8 +434,18 @@ class CodexBackend:
             return self.codex.cron_model
         return self.codex.model
 
+    def nerve_tools_served(self) -> bool:
+        """Whether a session reaches Nerve's tools: the loopback MCP
+        listener runs and Nerve mints session tokens. The same check
+        decides the ``nerve`` server of :meth:`build_config_overrides`."""
+        return bool(self._deps.gateway_port()) and self._deps.mint_session_token is not None
+
     def excluded_tools(self) -> set[str]:
-        return config_excluded_tools(self.config)
+        excluded = config_excluded_tools(self.config, self._deps.library())
+        if not self.nerve_tools_served():
+            # The guidance of the library in the prompt follows these tools.
+            excluded |= LIBRARY_TOOLS
+        return excluded
 
     async def validate_model(self, model: str) -> None:
         """Reject obvious cross-backend model leakage before spawning Codex.
@@ -412,13 +501,6 @@ class CodexBackend:
             await client.disconnect()
             raise
 
-    @staticmethod
-    def _version_tuple(value: str) -> tuple[int, ...]:
-        match = re.search(r"(\d+(?:\.\d+){1,3})", value)
-        if not match:
-            raise BackendError(f"Could not parse Codex CLI version from {value!r}")
-        return tuple(int(part) for part in match.group(1).split("."))
-
     async def _check_cli_version(self) -> str:
         def _read() -> str:
             try:
@@ -436,15 +518,18 @@ class CodexBackend:
             return (completed.stdout or completed.stderr).strip()
 
         output = await asyncio.to_thread(_read)
-        current = self._version_tuple(output)
-        self._cli_version = current
-        minimum = self._version_tuple(self.codex.min_version)
-        maximum = self._version_tuple(self.codex.max_version)
-        if current < minimum or current >= maximum:
-            raise BackendError(
-                f"Unsupported {output}; Nerve tested Codex versions "
-                f">={self.codex.min_version}, <{self.codex.max_version}"
-            )
+        current = _parse_version(output)
+        if current is not None:
+            self._cli_version = current
+        problem = cli_version_problem(
+            output, self.codex.min_version, self.codex.max_version,
+        )
+        if problem is not None and problem[0]:
+            raise BackendError(problem[1])
+        warning = problem[1] if problem is not None else None
+        if warning is not None and warning != self._cli_warning:
+            logger.warning("%s", warning)
+        self._cli_warning = warning
         return output
 
     async def preflight(self, *, force: bool = False) -> dict[str, Any]:
@@ -467,19 +552,18 @@ class CodexBackend:
 
                 # The same endpoint provider as sessions, so that the
                 # checks below see what sessions see. The checks are
-                # Nerve's own model calls: they name the system actor.
-                principal = system_inference_headers().get(
-                    INFERENCE_PRINCIPAL_HEADER,
-                )
+                # Nerve's own model calls: they name the system actor
+                # and the trigger ``system``.
+                headers = system_inference_headers()
                 transport = CodexAppServerClient(
                     bin_path=self.codex.bin_path,
                     cwd=str(self.config.workspace),
                     env={
                         **_inherited_env(), "CODEX_HOME": self._home_dir(),
-                        **self.endpoint_env(principal),
+                        **self.endpoint_env(headers),
                     },
                     server_request_handler=_decline,
-                    config_overrides=self.endpoint_overrides(principal),
+                    config_overrides=self.endpoint_overrides(headers),
                     request_timeout=10,
                 )
                 try:
@@ -530,6 +614,7 @@ class CodexBackend:
                 result = {
                     "available": True,
                     "version": version,
+                    "version_warning": self._cli_warning,
                     "auth": effective_auth,
                     "configured_auth": self.codex.auth,
                     "auth_mismatch": (
@@ -566,7 +651,7 @@ class CodexBackend:
     def build_env(self, spec: SessionSpec) -> dict[str, str]:
         env = _inherited_env()
         env["CODEX_HOME"] = self._home_dir()
-        env.update(self.endpoint_env(spec.inference_principal))
+        env.update(self.endpoint_env(_session_headers(spec)))
         # Session-bound bearer token for the nerve MCP endpoint —
         # referenced from the MCP config via bearer_token_env_var so the
         # token never lands in any file.
@@ -638,8 +723,8 @@ class CodexBackend:
             pass
 
         # Nerve tools over the gateway's Streamable HTTP MCP endpoint.
-        port = self._deps.gateway_port()
-        if port and self._deps.mint_session_token is not None:
+        if self.nerve_tools_served():
+            port = self._deps.gateway_port()
             base = "mcp_servers.nerve"
             # Requests to the mounted app's root must retain the trailing
             # slash.  Respect a customized endpoint path instead of silently
@@ -673,6 +758,10 @@ class CodexBackend:
                 "or token minter unavailable", spec.session_id,
             )
 
+        # The disabled tools of each server that has tools only the runtime
+        # calls: those tools, and the ones that ``extra_config`` disables.
+        protected: dict[str, set[str]] = {}
+
         # External MCP servers (grafana, langfuse, ...) — translate the
         # nerve config into codex's mcp_servers shape. Claude-plugin MCPs
         # have no codex equivalent and are skipped (docs plan §14).
@@ -688,6 +777,12 @@ class CodexBackend:
                     overrides.append(
                         f'mcp_servers.{srv.name}.default_tools_approval_mode="approve"'
                     )
+                    # The tools that only the runtime calls (the upload tools
+                    # of the artifacts server) are not offered to the model.
+                    # Their entry goes last (see below).
+                    hidden = runtime_only_catalog_tools([srv]).get(srv.name)
+                    if hidden:
+                        protected[srv.name] = set(hidden)
             except Exception as e:
                 logger.warning(
                     "Skipping MCP server %r for codex: %s", srv.name, e,
@@ -696,15 +791,33 @@ class CodexBackend:
         if not self.codex.web_search:
             overrides.append("tools.web_search=false")
 
-        overrides += self.endpoint_overrides(spec.inference_principal)
+        overrides += self.endpoint_overrides(_session_headers(spec))
 
         for key, value in (self.codex.extra_config or {}).items():
+            server = _disabled_tools_server(key)
+            if server in protected:
+                # An entry after Nerve's would give the model the tools that
+                # only the runtime calls: its tools are merged into Nerve's.
+                if isinstance(value, list) and all(isinstance(v, str) for v in value):
+                    protected[server].update(value)
+                    logger.info(
+                        "codex.extra_config %s is merged into the tools that Nerve disables", key,
+                    )
+                else:
+                    logger.warning(
+                        "codex.extra_config %s is not a list of tool names; it is not used", key,
+                    )
+                continue
             if isinstance(value, str):
                 overrides.append(f"{key}={_toml_str(value)}")
             elif isinstance(value, bool):
                 overrides.append(f"{key}={'true' if value else 'false'}")
             else:
                 overrides.append(f"{key}={value}")
+        # Last, so that no other override sets the key again. Workers get
+        # the same entries in the same order (CodexClient).
+        for name, tools in sorted(protected.items()):
+            overrides.append(f"mcp_servers.{name}.disabled_tools=" + json.dumps(sorted(tools)))
         return overrides
 
     _TOML_KEY_RE = re.compile(r"^[A-Za-z0-9_-]+$")
@@ -818,7 +931,7 @@ class CodexBackend:
             return os.environ.get(self.codex.api_key_env) or None
         return None
 
-    def endpoint_overrides(self, principal: str | None = None) -> list[str]:
+    def endpoint_overrides(self, headers: Mapping[str, str] | None = None) -> list[str]:
         """``--config`` overrides that send Codex to ``codex.base_url``.
 
         Codex sends ``POST <base_url>/responses``. The only key source is
@@ -828,10 +941,10 @@ class CodexBackend:
         so the key is never in argv. Without a key, Codex sends no
         credential.
 
-        ``principal``: the principal that each request of the process names
-        (see :meth:`_endpoint_principal`). The provider reads it from the
-        child environment (``env_http_headers``) and sends it in one
-        ``X-Nerve-Inference-Principal`` header, so the value is not in argv.
+        ``headers``: the inference headers that each request of the process
+        names, by header name (see :meth:`_endpoint_headers`). The provider
+        reads each value from the child environment (``env_http_headers``)
+        and sends it in one header, so the values are not in argv.
         """
         if not self.codex.base_url:
             return []
@@ -844,38 +957,39 @@ class CodexBackend:
         ]
         if self.codex.api_key:
             overrides.append(f"{base}.env_key={_toml_str(_ENDPOINT_KEY_ENV)}")
-        if self._endpoint_principal(principal):
+        named = self._endpoint_headers(headers)
+        if named:
             # A table value: for a header name in a quoted part of a dotted
             # key, Codex 0.164.0 sends no header.
-            overrides.append(
-                f"{base}.env_http_headers="
-                f"{{{_toml_str(INFERENCE_PRINCIPAL_HEADER)}="
-                f"{_toml_str(_ENDPOINT_PRINCIPAL_ENV)}}}"
+            table = ", ".join(
+                f"{_toml_str(name)}={_toml_str(_ENDPOINT_HEADER_ENVS[name])}"
+                for name in named
             )
+            overrides.append(f"{base}.env_http_headers={{{table}}}")
         return overrides
 
-    def endpoint_env(self, principal: str | None = None) -> dict[str, str]:
+    def endpoint_env(self, headers: Mapping[str, str] | None = None) -> dict[str, str]:
         """The child environment for :meth:`endpoint_overrides`."""
         env: dict[str, str] = {}
         if self.codex.base_url and self.codex.api_key:
             env[_ENDPOINT_KEY_ENV] = self.codex.api_key
-        principal = self._endpoint_principal(principal)
-        if principal:
-            env[_ENDPOINT_PRINCIPAL_ENV] = principal
+        for name, value in self._endpoint_headers(headers).items():
+            env[_ENDPOINT_HEADER_ENVS[name]] = value
         return env
 
-    def _endpoint_principal(self, principal: str | None) -> str | None:
-        """The principal that the endpoint provider names, or ``None``.
+    def _endpoint_headers(self, headers: Mapping[str, str] | None) -> dict[str, str]:
+        """The inference headers that the endpoint provider names.
 
-        Only with ``codex.base_url``: Codex's own provider sends no
-        principal. Checked again with
-        :func:`nerve.inference_principal.inference_principal`, because the
-        value goes into a header: ``None`` in local mode and for a value that
-        is not a canonical lower-case UUID.
+        Only with ``codex.base_url``: Codex's own provider sends none. Only
+        the principal, the trigger and the origin of ``headers``, which come
+        from :mod:`nerve.inference_principal` and are valid header values.
         """
-        if not self.codex.base_url:
-            return None
-        return inference_principal(principal)
+        if not self.codex.base_url or not headers:
+            return {}
+        return {
+            name: value for name, value in headers.items()
+            if name in _ENDPOINT_HEADER_ENVS and value
+        }
 
 
 class CodexClient(AgentClient):

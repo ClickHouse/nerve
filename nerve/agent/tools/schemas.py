@@ -614,7 +614,7 @@ SKILL_LIST_SCHEMA = {
 SKILL_GET_SCHEMA = {
     "type": "object",
     "properties": {
-        "name": {"type": "string", "description": "Skill ID (directory name)"},
+        "name": {"type": "string", "description": "Skill ID, as in the skill list: a name such as `deploy`, or `@scope/name`"},
     },
     "required": ["name"],
 }
@@ -622,7 +622,7 @@ SKILL_GET_SCHEMA = {
 SKILL_READ_REFERENCE_SCHEMA = {
     "type": "object",
     "properties": {
-        "name": {"type": "string", "description": "Skill ID (directory name)"},
+        "name": {"type": "string", "description": "Skill ID, as in the skill list: a name such as `deploy`, or `@scope/name`"},
         "path": {
             "type": "string",
             "description": "Relative path within the skill's references/ directory",
@@ -634,7 +634,7 @@ SKILL_READ_REFERENCE_SCHEMA = {
 SKILL_RUN_SCRIPT_SCHEMA = {
     "type": "object",
     "properties": {
-        "name": {"type": "string", "description": "Skill ID (directory name)"},
+        "name": {"type": "string", "description": "Skill ID, as in the skill list: a name such as `deploy`, or `@scope/name`"},
         "path": {
             "type": "string",
             "description": "Relative path within the skill's scripts/ directory",
@@ -1051,6 +1051,106 @@ SEND_FILE_SCHEMA = {
     "required": ["file_path"],
 }
 
+PUBLISH_ARTIFACT_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "path": {
+            "type": "string",
+            "description": (
+                "The workspace path to publish: a folder with an index.html, an index.html, "
+                "another .html file, a Markdown (.md) or CSV (.csv) file, or an image"
+            ),
+        },
+        "title": {
+            "type": "string",
+            "description": "The title that people see in the viewer, at most 200 characters",
+        },
+        "artifact_id": {
+            "type": "string",
+            "description": (
+                "Optional. The artifact ID of an earlier result of this tool: the publish "
+                "becomes a new version of that artifact, at the same address"
+            ),
+        },
+    },
+    "required": ["path", "title"],
+}
+
+LIBRARY_SEARCH_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "q": {
+            "type": "string",
+            "description": (
+                "Optional. The search words: a skill matches when each word starts a word of its "
+                "name, its slug, its description or a tag. At most 8 words and 128 bytes"
+            ),
+        },
+        "tags": {
+            "type": "array",
+            "items": {"type": "string"},
+            "maxItems": 5,
+            "description": "Optional. Only skills that have every one of these tags, at most 5",
+        },
+        "page": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 1000,
+            "description": "Optional. The page of the results, 50 on each page (default 1)",
+        },
+    },
+    "required": [],
+}
+
+LIBRARY_PROPOSE_CHANGE_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "folder": {
+            "type": "string",
+            "description": (
+                "The folder of the candidate, relative to the workspace, for example "
+                "library-proposals/<slug>: SKILL.md and .md files under references/ only. A folder "
+                "under skills/ is accepted too"
+            ),
+        },
+        "item": {
+            "type": "string",
+            "description": (
+                "The skill of the organization to change, @org/<slug>, or the @org/<slug> of a "
+                "new skill"
+            ),
+        },
+        "rationale": {
+            "type": "string",
+            "description": "Why the organization should take this change, 1 to 4000 bytes",
+        },
+        "inputs": {
+            "type": "array",
+            "items": {"type": "string"},
+            "description": (
+                "Optional. A short description of each request that led to the change, in your "
+                "words. Do not copy what people wrote, and put no secret, credential, customer "
+                "detail or personal data in it: people of the organization read it. At most 20, "
+                "each 1 to 500 bytes"
+            ),
+        },
+    },
+    "required": ["folder", "item", "rationale"],
+}
+
+LIBRARY_PROPOSALS_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 50,
+            "description": "The most proposals to list, the newest first (default 20)",
+        },
+    },
+    "required": [],
+}
+
 SEND_CHANNEL_MESSAGE_SCHEMA = {
     "type": "object",
     "properties": {
@@ -1066,7 +1166,8 @@ SEND_CHANNEL_MESSAGE_SCHEMA = {
             "description": (
                 "Conversation to post to, in that transport's own addressing. "
                 "Slack: a conversation id such as 'C0123ABCD', or "
-                "'C0123ABCD:1700000000.000100' to reply inside a thread."
+                "'C0123ABCD:1700000000.000100' to reply inside a thread. "
+                "A successful send names the target of its own thread."
             ),
         },
         "text": {

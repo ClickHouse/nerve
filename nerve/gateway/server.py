@@ -37,6 +37,8 @@ from nerve.agent.streaming import broadcaster
 from nerve.config import EXTERNAL_VERIFICATION_LOG, NerveConfig, get_config
 from nerve.db import Database, init_db, close_db
 from nerve.db.base import check_database_file
+from nerve.artifacts.publish import pin_publish_settings
+from nerve.channels.archives import MAX_TEXT_SIZE
 from nerve.gateway.actor_context import KeysUnavailable
 from nerve.gateway.auth import (
     ACTOR_CONTEXT_HEADER,
@@ -60,6 +62,7 @@ from nerve.gateway.mcp_apps_sandbox import (
     SANDBOX_DOCUMENT,
     SANDBOX_PATH,
     SandboxDocument,
+    serves_preview as _serves_preview_sandbox,
     serves_sandbox as _serves_mcp_apps_sandbox,
 )
 from nerve.gateway.routes import (
@@ -68,6 +71,7 @@ from nerve.gateway.routes import (
     set_external_agents_sync,
     set_mcp_apps_serving,
     set_notification_service,
+    set_preview_serving,
 )
 from nerve.mcp_server import build_manager as _build_mcp_manager, mount_deferred as _mount_mcp_deferred
 from nerve.mcp_server.loopback import McpLoopbackServer
@@ -296,6 +300,16 @@ async def _agent_snapshot(session_id: str) -> dict:
     return empty_snapshot(session_id)
 
 
+def _serving_model(session_record: dict | None) -> str | None:
+    """The model that answers the session in place of its own (None while
+    its own does, and when the engine cannot answer)."""
+    serving = getattr(_engine, "serving_model", None)
+    if session_record is None or serving is None:
+        return None
+    value = serving(session_record)
+    return value if isinstance(value, str) else None
+
+
 async def _send_session_status(
     websocket: WebSocket,
     session_id: str,
@@ -311,13 +325,16 @@ async def _send_session_status(
     roster (``agents``, the session's ``AgentSnapshot``) even when no turn
     runs. When the session is running, the accumulated stream buffer is
     attached so the client can rebuild ``streamingBlocks``, panels, todos,
-    and interaction state without waiting for new events.
+    and interaction state without waiting for new events. ``serving_model``
+    is the model that answers in place of the session's own: a client that
+    was not bound when it changed has missed the ``model_changed`` event.
     """
     status_msg: dict = {
         "type": "session_status",
         "session_id": session_id,
         "is_running": is_running,
         "status": session_record.get("status") if session_record else "unknown",
+        "serving_model": _serving_model(session_record),
     }
     if is_running:
         status_msg["buffered_events"] = broadcaster.get_buffer(session_id)
@@ -631,6 +648,11 @@ async def lifespan(app: FastAPI):
         # then, and without it, the routes take the feature as off.
         if _serves_mcp_apps_sandbox(config, WEB_DIST):
             set_mcp_apps_serving(True)
+        # The Preview tab shows a page of the workspace in the same sandbox
+        # document, in local and in external mode (artifacts.preview). It
+        # turns on no view and no widget.
+        if _serves_preview_sandbox(config, WEB_DIST):
+            set_preview_serving(True)
 
         # Start Telegram bot if enabled. A channel must never take the gateway
         # down: ``TelegramChannel.start()`` runs ``Application.initialize()``,
@@ -1181,6 +1203,9 @@ def create_app() -> FastAPI:
     startup.
     """
     pin_auth_mode(auth_mode_from_env())
+    # The publish of artifacts follows the mode and needs a restart, as the
+    # mode does: its route, GET /api/auth/me and the tool list read this.
+    pin_publish_settings(get_config())
     if is_external_mode():
         external = get_config().auth.external
         if external.gateway_jwks_file is None:
@@ -1241,6 +1266,20 @@ def create_app() -> FastAPI:
     @app.exception_handler(PlatformSkillError)
     async def _platform_skill_handler(request, exc: PlatformSkillError):  # noqa: ANN001
         return JSONResponse(status_code=403, content={"detail": str(exc)})
+
+    # A required skill stays on: the organization that provides it decides.
+    from nerve.skills.manager import RequiredSkillError
+
+    @app.exception_handler(RequiredSkillError)
+    async def _required_skill_handler(request, exc: RequiredSkillError):  # noqa: ANN001
+        return JSONResponse(status_code=409, content={"detail": str(exc)})
+
+    # A create never replaces a skill: the id's folder already exists.
+    from nerve.skills.manager import SkillExistsError
+
+    @app.exception_handler(SkillExistsError)
+    async def _skill_exists_handler(request, exc: SkillExistsError):  # noqa: ANN001
+        return JSONResponse(status_code=409, content={"detail": str(exc)})
 
     # Setup field errors render as ``{"detail", "field"}`` so the wizard can
     # attach the message to the input it is about.
@@ -1720,11 +1759,13 @@ def create_app() -> FastAPI:
             str(path), media_type=content_type, headers=FAVICON_RESPONSE_HEADERS,
         )
 
-    # The sandbox document of MCP Apps: third-party HTML runs in it, at a path
-    # of this address. Every answer for the path carries the policy that takes
-    # the document's origin away (see nerve/gateway/mcp_apps_sandbox.py), also
-    # the 404 while the feature is off and the answer to another method, so
-    # the path never holds a document with the origin of the web UI. No
+    # The sandbox document of MCP Apps and of the Preview tab: third-party
+    # HTML runs in it, at a path of this address. Every answer for the path
+    # carries the policy that takes the document's origin away (see
+    # nerve/gateway/mcp_apps_sandbox.py), also the 404 while both features are
+    # off and the answer to another method, so the path never holds a
+    # document with the origin of the web UI. The ``csp`` parameter of a view
+    # counts only while MCP Apps serves: a preview declares no origin. No
     # authentication, like the files of the web UI: the document is static
     # and holds nothing, and a frame's load carries no token. Registered ahead
     # of the SPA fallback, which never serves the file (see _bundle_file).
@@ -1737,7 +1778,10 @@ def create_app() -> FastAPI:
     )
     async def mcp_app_sandbox(request: Request):
         sandbox_document.host = get_config().gateway.host
-        return await sandbox_document.respond(request, serving=_mcp_apps_serving())
+        views = _mcp_apps_serving()
+        return await sandbox_document.respond(
+            request, serving=views or _preview_serving(), declared=views,
+        )
 
     # Every API path that no router claimed answers 404 JSON — registered
     # after all routers (route order decides) and ahead of the SPA fallback,
@@ -1808,7 +1852,8 @@ def _bundle_file(web_dist: Path, path: str) -> Path | None:
     return candidate
 
 
-# Sent with the documents of the web UI while MCP Apps is on.
+# Sent with the documents of the web UI while the sandbox document is served
+# (MCP Apps or the Preview tab).
 #
 # A view of an MCP App is third-party script in a frame of this address (the
 # sandbox document). If it could hold the web UI in a frame of its own, the
@@ -1817,10 +1862,11 @@ def _bundle_file(web_dist: Path, path: str) -> Path | None:
 # policy can be wrong; this header is the web UI's own word, and the browser
 # asks no one else: no page may frame it.
 #
-# Only with MCP Apps on. Nothing of Nerve's holds the web UI in a frame (the
-# one frame it uses, for an email's HTML, has its document written into it),
-# but a page of the person's own may, and without the feature that is none of
-# this header's business.
+# The same holds for a preview, which is a page that the agent wrote. Only
+# while the sandbox document is served. Nothing of Nerve's holds the web UI
+# in a frame (the one frame it uses, for an email's HTML, has its document
+# written into it), but a page of the person's own may, and without the
+# feature that is none of this header's business.
 WEB_UI_FRAMING_HEADERS: dict[str, str] = {
     "Content-Security-Policy": "frame-ancestors 'none'",
 }
@@ -1836,14 +1882,24 @@ def _mcp_apps_serving() -> bool:
         return False
 
 
+def _preview_serving() -> bool:
+    """True while this gateway serves the sandbox document for the Preview tab."""
+    from nerve.gateway.routes._deps import get_deps
+
+    try:
+        return bool(get_deps().preview_serving)
+    except RuntimeError:  # before startup: nothing is served to a preview yet
+        return False
+
+
 def _web_ui_headers(path: Path) -> dict[str, str] | None:
     """Headers for the file ``path`` of the web UI: ``WEB_UI_FRAMING_HEADERS``
-    for an HTML document while the gateway serves the sandbox document of
-    MCP Apps, else none. Only a document can be shown in a frame; the service
-    worker, the icons and the scripts get none."""
+    for an HTML document while the gateway serves the sandbox document (for
+    MCP Apps or for the Preview tab), else none. Only a document can be shown
+    in a frame; the service worker, the icons and the scripts get none."""
     if path.suffix.lower() not in (".html", ".htm"):
         return None
-    return WEB_UI_FRAMING_HEADERS if _mcp_apps_serving() else None
+    return WEB_UI_FRAMING_HEADERS if (_mcp_apps_serving() or _preview_serving()) else None
 
 
 def _serve_web_ui(app: FastAPI, web_dist: Path) -> None:
@@ -1884,10 +1940,35 @@ pre{padding:.75rem 1rem;overflow:auto}p{margin:.75rem 0}
 """
 
 
+def _uploaded_text(path: Path, filename: str, budget: int) -> str | None:
+    """The text that an uploaded file adds to the message.
+
+    Returns ``None`` when the file has more than *budget* bytes. The read
+    stops one byte past *budget*, so a large file is not read. A file that
+    is not UTF-8 gives one line with its size and its path.
+    """
+    with path.open("rb") as fh:
+        data = fh.read(budget + 1)
+    if len(data) > budget:
+        return None
+    try:
+        return data.decode("utf-8")
+    except UnicodeDecodeError:
+        return (
+            f"[Binary file: {filename}, {len(data)} bytes. "
+            f"The file is at {path.resolve()}.]"
+        )
+
+
 async def _load_uploaded_files(
     db: Database, file_ids: list[str],
 ) -> tuple[list[dict], list[dict]]:
     """Load uploaded files from DB/disk into the engine image format.
+
+    The text of the files goes into the message while all file text of the
+    message stays within ``MAX_TEXT_SIZE`` bytes. For a file that does not
+    fit, the message gets its size and its path on disk, so that the agent
+    can read the file with its tools.
 
     Returns:
         (images, image_refs) where images is the list for engine.run(images=...)
@@ -1898,6 +1979,7 @@ async def _load_uploaded_files(
     records = await db.get_uploaded_files_by_ids(file_ids)
     images: list[dict] = []
     image_refs: list[dict] = []
+    text_budget = MAX_TEXT_SIZE
 
     for rec in records:
         disk_path = Path(rec["disk_path"])
@@ -1905,14 +1987,14 @@ async def _load_uploaded_files(
             logger.warning("Uploaded file not found on disk: %s", disk_path)
             continue
 
-        # Multi-MB reads + base64 of uploads are blocking — off the loop.
-        data = await asyncio.to_thread(disk_path.read_bytes)
         file_type = rec["file_type"]
         media_type = rec["media_type"]
         file_id = rec["id"]
         filename = rec["filename"]
 
         if file_type in ("image", "pdf"):
+            # Multi-MB reads and base64 of uploads block: run them off the loop.
+            data = await asyncio.to_thread(disk_path.read_bytes)
             b64 = await asyncio.to_thread(
                 lambda d=data: base64.b64encode(d).decode("utf-8"),
             )
@@ -1929,10 +2011,19 @@ async def _load_uploaded_files(
             })
         else:
             # Text file — will be appended to user message by the engine
-            try:
-                text_content = data.decode("utf-8")
-            except UnicodeDecodeError:
-                text_content = f"[Binary file: {filename}, {len(data)} bytes]"
+            text_content = await asyncio.to_thread(
+                _uploaded_text, disk_path, filename, text_budget,
+            )
+            if text_content is None:
+                size = (await asyncio.to_thread(disk_path.stat)).st_size
+                text_content = (
+                    f"[Not in the message: the file has {size} bytes, and one "
+                    f"message carries at most {MAX_TEXT_SIZE // 1024} KB of "
+                    f"file text. The file is at {disk_path.resolve()}. Read "
+                    "the parts that you need from there.]"
+                )
+            else:
+                text_budget = max(0, text_budget - len(text_content.encode("utf-8")))
             images.append({
                 "type": "text_file",
                 "filename": filename,

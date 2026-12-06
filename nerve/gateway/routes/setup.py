@@ -60,6 +60,7 @@ from nerve.gateway.auth import (
     identity_store,
     is_external_mode,
     password_length_problem,
+    refuse_non_person,
     require_auth,
 )
 from nerve.gateway.routes._deps import get_deps
@@ -279,11 +280,7 @@ def _reject_control_chars(field: str, value: str | None, detail: str = _SINGLE_L
 
 async def require_person(actor: Actor = Depends(require_auth)) -> Actor:
     """Setup is driven by a person: a system or MCP token gets 403."""
-    if not actor.is_human:
-        raise HTTPException(
-            status_code=403,
-            detail="Setup is driven by a person, not by a system or MCP token.",
-        )
+    refuse_non_person(actor, "Setup is driven by a person, not by a system or MCP token.")
     return actor
 
 

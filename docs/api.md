@@ -101,6 +101,27 @@ Response: {
 the system principal's. The web UI compares message and session authors with
 `actor.id`.
 
+While the gateway serves the [Preview tab](#preview) (`artifacts.preview`),
+the answer also has `"preview": { "max_bytes": 10485760 }`: the most bytes
+that the files of one preview may have together. Without the switch the
+member is absent, and the web UI shows no preview.
+
+In external mode with `artifacts.publish` or `artifacts.viewer_origin`
+set, the answer also has
+`"artifacts": { "publish": true, "viewer_origin": "https://artifacts.example.test" }`:
+whether the Preview tab has the **Publish** button (`artifacts.publish`), and
+the origin of the artifact viewer (`artifacts.viewer_origin`, `null` when it
+is not set). In local mode, and in external mode with neither setting, the
+member is absent. See
+[Published artifacts](web-ui.md#published-artifacts).
+
+When `NERVE_DISPLAY_NAME` names the agent, the answer also has
+`"agent_name": "Ada"`: the variable without leading and trailing spaces. A
+hosting platform sets the variable from its own record of the agent. The
+member is absent when the variable is not set, is blank, or has a control
+character. The web UI puts the name in the browser tab title (see
+[Layout](web-ui.md#layout)).
+
 ### Accounts
 
 Every signed-in account can manage accounts. System credentials cannot. Account
@@ -854,7 +875,9 @@ Sends one `high` "Test notification" through the normal fan-out (so a
 channel at `important` gets it too) and answers
 `{notification_id, silenced, results: [{channel, delivered}]}`, one result
 for each channel in `notifications.channels`, and one for `webpush` when a
-browser has push on (`delivered`: a push service took it). `silenced` is true
+browser has push on (`delivered`: a push service took it). In external mode
+the `webpush` result is always there, and `delivered` says whether the
+platform took the notification for push. `silenced` is true
 when a silence rule matched, so only the panel shows it.
 
 ### Notifications
@@ -910,6 +933,19 @@ The installable panel and its push notifications (see
 [config.md](config.md#web-push)). The subscription routes need a signed-in
 person (a system or MCP token is `403`), and a person sees and removes only
 their own browsers.
+
+The subscription routes exist in local mode only. In external mode the
+platform delivers Web Push: Nerve registers only the manifest route, and the
+panel uses the gateway's routes below `/_nerve/push/`. Nerve does not create,
+read or use a VAPID key or push subscriptions for Web Push, and sends no push. For each notification that `notifications.levels.webpush`
+lets through, the fan-out sends the `platform_notify` operation on a hosted
+channel connection that advertises it. The operation holds the notification
+id, type, title (at most 120 characters), the first 3 lines of the body that
+are not blank (at most 180 characters), priority, the silent flag after quiet
+hours, and the agent name. The fan-out does not wait for a stream and does
+not retry. When the gateway takes the operation, the notification counts as
+delivered to `webpush`; with no such connection, or another outcome, it does
+not.
 
 #### `GET /api/manifest.webmanifest`
 
@@ -1043,9 +1079,19 @@ Response: { "unarchived": true }
 Create a new session.
 
 ```json
-Request:  { "title": "My Session" }
-Response: { "id": "a1b2c3d4", "title": "My Session", "source": "web", "created_by_actor_id": "…", "caused_by_actor_id": "…" }
+Request:  { "title": "My Session", "model": "claude-opus-5-5", "effort": "medium" }
+Response: { "id": "a1b2c3d4", "title": "My Session", "source": "web", "effort": "medium", "created_by_actor_id": "…", "caused_by_actor_id": "…" }
 ```
+
+`effort` is the session's reasoning effort: `low`, `medium`, `high`, `xhigh`
+or `max`. Omitted or `null` means Default: `agent.effort`, or
+`agent.cron_effort` for cron and hook turns. An unknown level answers `400`.
+Every session payload carries `effort` (`null` for Default). The runtime gets
+it when the session's client is built (Claude: `--effort`), and the
+sub-agents and workflow agents it starts inherit it unless a call or an agent
+definition asks for its own level (see
+[Sub-agents](agents.md#effort)). A per-run effort (a workflow run's, a cron
+job's `effort` in jobs.yaml) still wins over the session's.
 
 `created_by_actor_id` is an actor id for [`GET /api/actors`](#actors), not an
 account id. It is `null` for legacy rows and sessions caused by an unidentified
@@ -1138,8 +1184,11 @@ session's pending questions; the notification rows stay. A turn never creates
 a deleted session again: a run in it is refused.
 
 #### `PATCH /api/sessions/{id}`
-Update `title`, `starred`, `model`, `parent_session_id` or `codex_daybreak`.
-A `model` change recreates the session's runtime, which would end its live
+Update `title`, `starred`, `model`, `effort`, `parent_session_id` or
+`codex_daybreak`. `effort` takes a level, or `null` (or `""`) to go back to
+Default; an unknown level answers `400`. A `model` or `effort` change
+recreates the session's runtime on its next turn (the conversation resumes),
+which would end its live
 background agents: while any run it answers `409` with
 `{"detail": {"code": "live_background_agents", "message": "…", "live": 2}}`.
 A `title` sets the session's `title_source` to `manual`, so Nerve no longer
@@ -1328,6 +1377,14 @@ Response: {
 
 #### `GET /api/sessions/{id}/file-diff?path=...&context=4`
 Compute a unified diff for a single file against its session baseline snapshot. Returns structured hunks with line numbers for GitHub PR-style rendering. For markdown files (`.md`, `.markdown`) the response also carries `markdown_content` — the post-change file content (original content for deleted files) used by the UI's rendered-preview toggle — plus `markdown_truncated` when it was cut at the diff line limit. Both are `null`/`false` for other file types.
+
+Every diff of Nerve (this route, the counts of `modified-files`, and the
+changes of a library skill) has the same line rules. A line ends at `\n`,
+`\r\n` or `\r`; other characters (U+2028, U+0085, a form feed) stay in
+their line. A file that ends with a line end has no empty line after it. A
+hunk line that starts with `---` or `+++` (a removed `--` line, an added
+`++` line) is a line of the change. `stats` counts the whole change; only
+`hunks` and `patch` stop at 2000 lines, and then `truncated` is true.
 
 ```json
 Response: {
@@ -1802,13 +1859,84 @@ Response: {
     "version": "1.0.0", "enabled": true, "source": "workspace",
     "total_invocations": 5, "success_count": 5,
     "avg_duration_ms": 12, "last_used": "2026-03-06T21:00:00"
-  }]
+  }],
+  "library": null
 }
 ```
 
 `source` is `workspace` for a skill in `workspace/skills/` and `platform` for a
 read-only skill in `skills/` in the config directory
-([platform skills](architecture.md#platform-skills)).
+([platform skills](architecture.md#platform-skills)). Another read-only source
+has its own name ([sources and ids](architecture.md#sources-and-ids)).
+
+A skill of the source `library`
+([skills from the MCP gateway](config.md#skills-from-the-mcp-gateway)) has
+four more fields, from the last good library document:
+
+```json
+{
+  "id": "@nerve/release-notes", "source": "library", "version": "2.1.0",
+  "installed_by": "required", "locked": true,
+  "managed_by": {"name": "Example Corp", "url": "https://console.example.com/tenants/6b0c1d2e-3f40-4a51-8b62-7c83d94ea5f1/library"},
+  "failed": false
+}
+```
+
+`installed_by` is how the skill got on the agent: `required`, `default`,
+`console` (installed on this agent in the console) or `agent` (added on this
+agent in Nerve). `locked` is true for a `required` skill:
+`PATCH /api/skills/{id}/toggle` refuses it with HTTP 409. `managed_by` names
+the organization that manages the library and the page of its console
+(`null` when the document has none). `version`, `name`, `description` and
+`digest` are of the release that Nerve serves. `failed` is true for an item
+of the document whose archive Nerve could not get: the list has a row for it
+with no usage, and `GET /api/skills/{id}` answers 404. `GET /api/skills/{id}`
+gives the same fields for the other library skills, all of one document, and
+`changes_allowed` (false on a locked instance).
+
+A library skill also has `pin` and `latest`:
+
+```json
+{
+  "pin": {"version": "1.2.0", "in_effect": true, "reason": ""},
+  "latest": {"version": "1.3.0", "digest": "sha256:...", "name": "Code review", "description": "..."}
+}
+```
+
+`pin` is `null` when the skill follows updates. While the pin is in effect,
+Nerve serves the pinned release. When it is not in effect, `reason` is
+`withdrawn` (the library withdrew the pinned release) or `required` (the
+organization requires the skill now), and Nerve serves the current release.
+The organization keeps the pin until a person follows updates or removes the
+install. `latest` is the current release when the pin is in effect and the
+current release is higher; else `null`.
+
+The answer has `library` only while Nerve has a library document (external
+mode with `mcp_gateway_url`, and a gateway that offers a library):
+
+```json
+"library": {
+  "offered": true,
+  "managed_by": {"name": "Example Corp", "url": "https://console.example.com/tenants/6b0c1d2e-3f40-4a51-8b62-7c83d94ea5f1/library"},
+  "changes_allowed": true,
+  "suspended": [
+    {"id": "@org/escalation-guide", "name": "Escalation guide", "reason": "The on-call contacts are out of date."}
+  ]
+}
+```
+
+`offered` is true. `changes_allowed` is false on a locked instance, which
+refuses an add, a remove, a pin, a follow and an own copy. `suspended` lists
+the skills that the organization suspended, in id order, with the reason of
+the organization: the agent would get them otherwise, and Nerve does not
+serve them. They are not in `skills`. Without a library
+document, the answer is `{"skills": [...]}`, as in local mode.
+
+A skill id in a path is bare (`code-review`) or qualified
+(`@acme/code-review`). The routes take an id with a `/`, as is or encoded
+(`/api/skills/%40acme%2Fcode-review`). A string that is not a skill id gets
+HTTP 400. `GET /api/skills/@<scope>/usage` gives the skill `@<scope>/usage`;
+the usage of that skill is at `/api/skills/@<scope>/usage/usage`.
 
 #### `GET /api/skills/{id}`
 Get full skill content, metadata (including `source`), references, and usage stats.
@@ -1822,6 +1950,9 @@ Response: { "id": "code-review", "name": "code-review", "created": true }
 ```
 
 When a platform skill has the id that the name gives, the request gets HTTP 403.
+When `workspace/skills/` already has a folder for the id, the request gets HTTP
+409 with `{"detail": "A skill with the id 'code-review' exists. Choose another name."}`,
+and the existing skill does not change.
 
 #### `PUT /api/skills/{id}`
 Update a skill's SKILL.md content (full raw file including frontmatter).
@@ -1835,11 +1966,13 @@ A platform skill gets HTTP 403 with
 `{"detail": "This skill is provided by the platform and cannot be changed here."}`.
 
 #### `DELETE /api/skills/{id}`
-Delete a skill (removes directory and DB record). A platform skill gets HTTP 403,
-as for `PUT`.
+Delete a skill (removes the directory, the index row, the on or off choice and
+the usage records). A platform skill gets HTTP 403, as for `PUT`.
 
 #### `PATCH /api/skills/{id}/toggle`
-Enable or disable a skill.
+Turn a skill on or off. The choice holds across a restart, a reload and a sync,
+also when the skill is missing for one scan
+([on and off](architecture.md#on-and-off)).
 
 ```json
 Request:  { "enabled": false }
@@ -1847,13 +1980,160 @@ Response: { "id": "code-review", "enabled": false }
 ```
 
 #### `GET /api/skills/{id}/usage?limit=50`
-Get usage history and aggregate stats for a skill.
+Get usage history and aggregate stats for a skill. Each row has `session_id`,
+`source`, `version`, `digest` and `action` (`get`, `create` or `update`). The
+stats count only `get` rows.
 
 #### `GET /api/skills/stats`
 Aggregate usage stats across all skills.
 
 #### `POST /api/skills/sync`
-Re-scan the `workspace/skills/` directory and the platform skills directory, and sync to DB. Discovers new skills, removes deleted ones, preserves enabled state.
+Re-scan the `workspace/skills/` directory and the platform skills directory, and sync to DB. Discovers new skills and removes the index rows of deleted ones. The on or off choice and the usage records of a removed skill stay, so they apply again when it comes back.
+
+### Skills library
+
+External mode with an MCP gateway that offers a library
+([skills from the MCP gateway](config.md#skills-from-the-mcp-gateway)). The
+routes come before `/api/skills/{id}`. An item id in a path is
+`@nerve/<slug>` (a skill of the platform) or `@org/<slug>` (a skill of the
+organization), as is or encoded. An error has the body
+`{"detail": {"code": "<code>", "message": "<sentence>"}}`, except the
+lockdown refusal (HTTP 403, a string `detail`). Without a library, and while
+Nerve has no current or last good library document (the gateway offers no
+library, or no read succeeded), each route answers 404 `no_library` and
+reads and changes nothing.
+
+#### `GET /api/skills/library/browse?q=&tags=&page=`
+One page of the items that the organization offers. `q` is the search text,
+`tags` a filter of at most 5 tags joined by `,`, and `page` the page, 1 to
+1000. An empty `page`, or any parameter name that is in the request twice,
+is 400 `invalid_request`. Another parameter given once is ignored.
+Nerve passes the query to the gateway and maps each failure of the gateway to
+its own code: 400 `invalid_request`, 404 `no_library`, 429 `rate_limited`
+(with `Retry-After: 1`), 502 `library_unavailable`.
+
+```json
+Response: {
+  "items": [{
+    "id": "@nerve/meeting-notes", "kind": "skill", "name": "Meeting notes",
+    "description": "Write the notes of a meeting from its transcript.",
+    "tags": ["meetings", "writing"], "availability": "available", "version": "0.3.0",
+    "digest": "sha256:8282cea4282170c1d0c54fe855e5ccc149f5ab14d9d8d5b1dde1b1a038365bc5",
+    "size": 2048, "agents": 1, "installed_by": "agent"
+  }],
+  "tags": [{"tag": "writing", "count": 2}, {"tag": "meetings", "count": 1}],
+  "total": 2, "page": 1, "pages": 1
+}
+```
+
+`installed_by` says how the item is in this agent's set (`null` when it is
+not). `agents` is the number of agents of the organization whose last
+report has the item on.
+
+#### `GET /api/skills/library/items/{id}`
+One item with its files as text: `id`, `name`, `description`, `tags`,
+`version`, `digest`, `size`, `agents` (`null` for an item of the set, whose
+detail has no use count), `installed_by`, and `files`
+(`[{"path": "SKILL.md", "content": "..."}]`, `SKILL.md` first, then the
+files under `references/` in path order). For an item that is not in the
+set, Nerve asks the gateway at each request whether the organization offers
+it (`GET /library/browse?id=`), then fetches its archive by digest, checks
+it and keeps it in the cache. The cache holds bytes only: an item that the
+organization stops offering gets 404, also when its files are in the cache. 404 `not_found` when the library does not offer the item, 502
+`library_unavailable` when Nerve could not get or check its archive.
+
+#### `PUT /api/skills/library/installs/{id}`
+Add (install) an item on this agent and turn it on. Nerve sends the write
+through the MCP gateway to the control plane in the name of the person of
+the request, and takes the answer, the new document, before it answers. The
+organization must offer the item as `available`. A `PUT` again keeps the one
+install of the control plane and turns the skill on.
+
+```json
+Response: { "id": "@nerve/meeting-notes", "installed_by": "agent", "enabled": true }
+```
+
+`installed_by` comes from the document after the write, and `enabled`
+(whether the item is on now) from the on or off choice of the skill; both
+are `null` when the item is not in the agent's set. Errors: 400
+`invalid_item_id` for an id that is not `@nerve/<slug>` or `@org/<slug>`; 403 `not_a_person`
+for a system or MCP token; 403 on a locked instance; for a refusal of the
+gateway 403 `not_allowed`, 409 `not_offered`, 409 `too_many_skills`, 429
+`rate_limited` (with the `Retry-After` of the gateway), 404 `no_library`,
+or 502 `library_unavailable`; and 500 `installed_not_on` when the install
+is done and Nerve could not turn the skill on (a `PUT` again turns it on).
+See [adding and removing items](config.md#adding-and-removing-items).
+
+#### `DELETE /api/skills/library/installs/{id}`
+Remove the install of an item from this agent, from the console or from
+Nerve, in the same way. The on or off choice of the item stays. When the
+agent has no install of the item, the remove is done already: Nerve reads
+the document again and answers as for a done remove. Until the gateway reads
+the document of the control plane again (10 seconds by default), that
+document can still show the install. The answer and the errors have the form
+of `PUT`, without `installed_not_on`. The organization removes the pin of the
+item with the install.
+
+#### `PUT /api/skills/library/pins/{id}?version=&digest=`
+Pin an item to its current release ("Pin this version"), or move the pin of
+a pinned item to the current release ("Update"). `version` and `digest`
+name the release that the page showed. Nerve sends the write through the
+MCP gateway in the name of the person of the request, as for an install.
+The answer has the form of the install answer. Errors: as for an install
+(without `installed_not_on`), and 400 `invalid_release` when `version` or
+`digest` is missing or not valid, 409 `release_changed` when the current
+release is another one now (the page loads the skill again), 409
+`item_required` for a Required item.
+
+#### `DELETE /api/skills/library/pins/{id}`
+Remove the pin of an item ("Follow updates"): Nerve serves the current
+release. When the item has no pin, the change is done already: Nerve reads
+the document again. The answer and the errors have the form of the pin.
+
+#### `GET /api/skills/library/offers/{id}`
+The newer version of a pinned item (`latest` of the skill) and its changes:
+
+```json
+Response: {
+  "id": "@nerve/code-review",
+  "served": {"version": "1.2.0", "digest": "sha256:...", "name": "Code review", "description": "..."},
+  "latest": {"version": "1.3.0", "digest": "sha256:...", "name": "Code review", "description": "..."},
+  "files": [{"path": "SKILL.md", "status": "modified", "stats": {"additions": 3, "deletions": 1}, "hunks": [], "patch": "...", "truncated": false}]
+}
+```
+
+`files` has a diff of each file of the two releases, in the form of
+`file-diff` without `markdown_content`: `SKILL.md` first, then the other
+paths. Nerve fetches and checks the archive of each release when the cache
+does not have it. 404 `no_offer` when the item has no pin in effect with a
+higher current release; 502 `library_unavailable` when Nerve could not get
+an archive.
+
+#### `POST /api/skills/library/copies/{id}?version=&digest=`
+Make an own copy: a skill `<slug>` of this agent in `skills/<slug>/` (the
+slug of the item, for both scopes) with
+the files of the release that Nerve serves, which `version` and `digest`
+name as the page showed it. Then the library skill is off; its install
+stays, so the page offers Remove. Nerve writes the frontmatter of the copy
+from the name, the description and the version of the release, and takes
+the text of `SKILL.md` after its frontmatter block as it is, with its line
+ends. The copy has no link to
+the library, and the request sends nothing to the gateway.
+
+```json
+Response: { "id": "@nerve/code-review", "installed_by": "console", "enabled": false, "copy_id": "code-review" }
+```
+
+Errors: 400 `invalid_item_id`, 400 `invalid_release`, 403 `not_a_person`,
+403 on a locked instance, 404 `no_library`, 404 `not_on_agent` (the item is
+not on this agent), 409 `item_required` (a Required skill cannot be off),
+409 `release_changed` (Nerve serves another release now), 409 `no_files`
+(the files of the release are not in the cache), 409 `skill_exists`
+(`skills/<slug>/` exists, or a platform skill has the id; Nerve does not
+change it), 422 `copy_not_possible` (the name or the description cannot be
+written as frontmatter, the id is one that another route of
+`/api/skills/` answers, such as `stats`, or `skills/` is on another file
+system than the workspace).
 
 ### MCP Servers
 
@@ -1920,7 +2200,8 @@ The sandbox document: the page of every view's and widget's frame (see
 authentication, like the files of the web UI: a frame's load carries no
 token, and the document is static and holds nothing. `csp` is the
 `_meta.ui.csp` of the view's resource, as the web UI passes it on; it is
-optional.
+optional. The gateway answers for this path while MCP Apps or the Preview
+tab is on; `csp` counts only while MCP Apps is on (a preview sends none).
 
 Every answer for this path carries the header that takes the document's
 origin away, also the ones that are not the document:
@@ -1944,8 +2225,8 @@ and is not on Nerve's own host.
 
 | Status | When |
 |--------|------|
-| 200 | `GET` or `HEAD`, the feature on |
-| 404 | The feature is off |
+| 200 | `GET` or `HEAD`, MCP Apps or the Preview tab on |
+| 404 | Both are off |
 | 405 | Another method (`Allow: GET, HEAD`) |
 | 503 | The web UI is not built: the document is missing |
 
@@ -2093,6 +2374,188 @@ there was something. 400 `bad_widget_id`; 404 `session_not_found`,
 Response: { "deleted": true }
 Response: { "deleted": false }
 ```
+
+### Workspace Files
+
+Read-only browsing for the Files page. Paths are relative to the workspace root.
+Paths matched by `files.exclude` (see [config.md](config.md#files-page)), paths
+outside the workspace, and symlinks that lead to either get 404. There is no
+write route: saves go through `PUT /api/memory/file/{path}`.
+
+#### `GET /api/workspace/list?path=<dir>`
+One directory's visible children, directories first. `path` is empty for the root.
+
+```json
+Response: {
+  "path": "drafts",
+  "entries": [
+    { "name": "plan.md", "path": "drafts/plan.md", "type": "file", "size": 812,
+      "modified": "2026-11-10T01:00:00+00:00",
+      "read_only": true, "read_only_reason": "not_memory" }
+  ],
+  "total": 1,
+  "truncated": false
+}
+```
+
+`read_only_reason` is `not_memory` (only memory markdown is writable) or
+`lockdown` (a reviewed file on a locked instance), and `null` for a file that
+`PUT /api/memory/file` would save. Directories carry no write state. Past
+`files.max_entries`, `truncated` is true and `total` counts every entry.
+
+#### `GET /api/workspace/file?path=<file>`
+A file's text, as UTF-8. A binary or non-UTF-8 file comes back with
+`binary: true`, and a file over `files.max_file_bytes` with `too_large: true`.
+Either way `content` is empty.
+
+```json
+Response: { "path": "TOOLS.md", "name": "TOOLS.md", "size": 17325, "content": "...",
+            "binary": false, "too_large": false,
+            "read_only": false, "read_only_reason": null }
+```
+
+#### `GET /api/workspace/download?path=<file>`
+The file itself, as `application/octet-stream` with
+`Content-Disposition: attachment`, under the name the path asks for. The same
+404s as the read route apply, and `files.max_file_bytes` does not: this is how
+the Files page offers binary and oversized files. A link can't send a header,
+so the page passes the session token as `?token=`.
+
+With `?inline=1`, a raster image (by extension: `.png`, `.jpg`/`.jpeg`, `.gif`,
+`.webp`, `.avif`, `.bmp`) comes back under its own type with
+`Content-Disposition: inline`, `X-Content-Type-Options: nosniff` and
+`Content-Security-Policy: default-src 'none'; img-src 'self' data:; sandbox`, for
+the Files page preview. Any other file ignores the flag and stays an attachment.
+
+#### `GET /api/files/uploads/{id}`
+A file uploaded to a chat. A raster image (PNG, JPEG, GIF, WebP, AVIF, BMP, by
+its stored type) is sent inline with the headers above, so it opens in a tab
+instead of downloading. Any other type, SVG and HTML included, is an
+attachment, because opened as a page of the panel's origin a script in it could
+read the session token. `?download=1` makes an image an attachment too.
+
+### Preview
+
+What the Preview tab of the web UI reads (see
+[Preview](web-ui.md#preview)). `path` is the path of a bundle: relative to
+the workspace, or an absolute path below it. Errors are
+`{"detail": {"code": "<code>", "message": "<sentence>"}}`. The routes exist
+only with `artifacts.preview` on; the web UI learns of them from
+[`GET /api/auth/me`](#get-apiauthme).
+
+#### `GET /api/preview/bundle?path=<path>`
+The description of the bundle of `path`. `files[].path` is relative to the
+root of the bundle, `type` comes from the file extension. `fingerprint`
+changes when a file of the bundle is added, removed or written. `modified`
+is the newest modification time of a file, in milliseconds since the epoch.
+
+```json
+Response: {
+  "path": "decks/demo/index.html",
+  "root": "decks/demo",
+  "root_path": "/home/alice/workspace/decks/demo",
+  "kind": "folder",
+  "entry": "index.html",
+  "files": [
+    { "path": "index.html", "size": 2048, "type": "text/html" },
+    { "path": "style.css", "size": 512, "type": "text/css" }
+  ],
+  "size": 2560,
+  "fingerprint": "<64 hexadecimal digits>",
+  "modified": 1767225600000
+}
+```
+
+`kind` is `folder`, `page`, `image`, `markdown` or `csv`. The bundle of a
+Markdown or CSV file has a generated `index.html`, the source file as
+`source.md` or `data.csv`, and the kit files that the page names (see
+[the artifact kit](artifact-kit.md)); its `root` is the folder of the file.
+The entry page of any bundle that names a kit file (`nerve-kit/<name>`,
+found as text in its first 1 MiB) gets that file in `files`. A refused path: 403 `outside_workspace`; 404 `not_found`;
+422 `invalid_path`, `workspace_root`, `hidden`, `link`, `special_file`,
+`unsupported`, `no_entry`, `file_too_large`, `too_many_files`,
+`path_too_long`, `reserved_path` (a folder with its own `nerve-kit/`
+folder), `kit_missing` (the web UI is not built), `not_text` (a Markdown or
+CSV file that is not UTF-8 text), `source_too_large` (a Markdown or CSV file
+above 5 MiB, or a CSV file with more than 10,000 rows, 200 columns or
+200,000 cells). 409 `stale_description` when a file changed while it was
+described (the entry page or the Markdown or CSV file is opened again after
+the walk): read the description again.
+
+#### `GET /api/preview/file?path=<path>&file=<file>&fingerprint=<fingerprint>`
+The bytes of the file `file` (relative to the root of the bundle of `path`).
+Only a file of the description: any other is 404 `not_in_bundle`.
+`fingerprint` is the one of the description that the bundle route answered.
+The gateway keeps at most 64 descriptions (by path and fingerprint, so two
+states of one path can be kept). One goes when it was not used for one
+minute (a successful read here uses it), or when it is the one used least
+recently and a new one needs its place. This route never walks the bundle. 409 `stale_description` when the description is not
+kept (or `fingerprint` is missing), or when the opened file is not the
+described one (its size, modification time, status change time, inode or
+device differ, or it changes during the read): read the bundle again. Each
+read opens the file below the workspace without following a link on any
+name, and refuses a file that is not a regular file. A file
+above the limit of one preview is 413 `too_large`. The answer has the type
+of the description and these headers, so that it is never a page of this
+address:
+
+```
+Content-Disposition: attachment
+Content-Security-Policy: sandbox; default-src 'none'
+X-Content-Type-Options: nosniff
+Cache-Control: no-store
+```
+
+### Artifacts
+
+#### `POST /api/artifacts/publish`
+The **Publish** button of the Preview tab: publish the bundle of `path` (see
+[Preview](web-ui.md#preview)) to the platform as an artifact, for the
+members of this agent. The route runs the handler of the tool
+`publish_artifact` with the person of the request as the actor, and names
+that person to the platform as the publisher. With `artifact_id`, the
+publish is a new version of that artifact. It exists only in external mode
+with `artifacts.publish` on (see [Artifacts](config.md#artifacts)).
+
+```json
+Request: { "path": "decks/q3/index.html", "title": "Q3 review", "artifact_id": null }
+Response: {
+  "artifact_id": "7d1c2b3a-4e5f-4a6b-8c7d-9e0f1a2b3c4d",
+  "version": 1,
+  "viewer_url": "https://artifacts.example.test/t/<tenant>/a/7d1c2b3a-4e5f-4a6b-8c7d-9e0f1a2b3c4d",
+  "expires_at": "2026-12-25T10:00:00Z",
+  "title": "Q3 review",
+  "changed_after": false
+}
+```
+
+The version is exactly the bytes that the publish read and hashed.
+`changed_after` is `true` when a file of the bundle changed after the
+publish read it: the version has the earlier state, and the next publish
+sends the newer one.
+
+Errors are `{"detail": {"code": "<code>", "message": "<sentence>"}}`. The
+`message` is a sentence for a person. 400 `invalid_arguments`; 404
+`not_found` (no artifact `artifact_id` of this agent); 409 `server_missing`
+(the catalog of the MCP gateway has no `nerve-artifacts` server for this agent),
+`server_refused` (the gateway did not let the agent use the server: the
+policy of the tenant, or no working credential) and
+`upload_origins_missing` (`artifacts.upload_origins` is empty); 502
+`upload_failed` (an upload did not end: the message names the file and the
+HTTP status; also bytes that differ from the hashed ones when they are
+sent), `upload_origin_refused` (the platform returned an upload address
+outside `artifacts.upload_origins`; nothing was sent to any link of that
+answer) and `platform_error` (also an answer of the platform that is not
+valid: a field that is not of its type, an `artifact_id` that is not the
+one of the version; the message then has no text of the answer); 503
+`platform_unavailable` and `platform_busy`; 422 for every
+other code: a refusal of the bundle (the codes of
+[`GET /api/preview/bundle`](#get-apipreviewbundlepathpath), also its
+`not_found` for a path that does not exist, and `changed` for a file that
+is not the described file when it is opened for the upload) or a refusal
+reason of the platform (for example
+`restricted_egress` or `limit_tenant_storage`). No answer holds an upload
+link.
 
 ### Memory Files
 
@@ -2505,8 +2968,10 @@ those for another session. Events marked *global* go to every socket.
 { type: "user_message", session_id: "main", content: "Hello", blocks: null, actor_id: "…", client_msg_id: "4b6f…" | null }
 
 // Sent on every bind (connect and switch_session): running state, lifecycle
-// status, the agent snapshot, and the turn's buffered events when a turn runs
-{ type: "session_status", session_id: "abc123", is_running: true, status: "active", buffered_events?: [...], agents: AgentSnapshot }
+// status, the model that answers in place of the session's own (null while
+// its own does; the web UI names it in the chat header), the agent snapshot,
+// and the turn's buffered events when a turn runs
+{ type: "session_status", session_id: "abc123", is_running: true, status: "active", serving_model: null, buffered_events?: [...], agents: AgentSnapshot }
 { type: "session_switched", session_id: "abc123" }
 // The answer to a switch_session that names a session that does not exist: a
 // link that outlived its session, or a session deleted in another tab. The
@@ -2553,7 +3018,9 @@ those for another session. Events marked *global* go to every socket.
 // or $CLAUDE_CONFIG_DIR/plans/ — also by a sub-agent)
 { type: "plan_update", session_id: "main", content: "# Plan\n..." }
 
-// The serving model changed (a capacity fallback and back)
+// The serving model changed (a capacity fallback and back). downgrade: true
+// = another model answers in place of the session's own (to_model, what a
+// later session_status carries as serving_model), false = its own again
 { type: "model_changed", session_id: "main", from_model: "…", to_model: "…", downgrade: true }
 
 // Backend status (Codex rate limits, retryable errors)

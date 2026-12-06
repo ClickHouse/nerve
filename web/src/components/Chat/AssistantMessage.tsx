@@ -2,6 +2,7 @@ import type { ReactNode } from 'react';
 import { Repeat } from '../ui/icons';
 import type { ChatMessage } from '../../types/chat';
 import { BlockRenderer } from './BlockRenderer';
+import { AssistantAvatar } from './AssistantAvatar';
 import { PullRequestCards } from './PullRequestCards';
 import { formatMessageTime } from '../../utils/messageTime';
 
@@ -31,9 +32,7 @@ export function AssistantMessage({ message, actions }: {
       <div className="max-w-[var(--chat-width)] mx-auto relative">
         {actions}
         <div className="flex gap-3">
-          <div className="w-7 h-7 rounded-full flex items-center justify-center text-xs font-medium shrink-0 mt-0.5 bg-accent/20 text-accent">
-            N
-          </div>
+          <AssistantAvatar className="mt-0.5" />
           <div className="min-w-0 flex-1">
             <BlockRenderer blocks={message.blocks} rollUpTools />
             <PullRequestCards blocks={message.blocks} />

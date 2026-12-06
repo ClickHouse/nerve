@@ -1,7 +1,7 @@
 # MEMORY.md — HOT Memory
 
 ## How to Use This File
-1. Injected into every session (first 300 lines). Every byte is paid on every request.
+1. Injected whole into every session. Every byte is paid on every request.
 2. Admit only rules needed in most sessions, one-line current facts and stubs. Per-task detail goes in the task file, stable history to `memorize`; delete resolved items.
 3. Tag every entry: `[added YYYY-MM-DD]`, `[updated YYYY-MM-DD]` or provenance such as `[operator directive YYYY-MM-DD]`. Human directives are never evicted for age.
 4. Active Context entries are stubs of at most 5 lines: what it is, the one-line status or rule, and when to open the file (`→ Read memory/contexts/<slug>.md § <anchor>`).
