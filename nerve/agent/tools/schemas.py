@@ -1076,6 +1076,81 @@ PUBLISH_ARTIFACT_SCHEMA = {
     "required": ["path", "title"],
 }
 
+LIBRARY_SEARCH_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "q": {
+            "type": "string",
+            "description": (
+                "Optional. The search words: a skill matches when each word starts a word of its "
+                "name, its slug, its description or a tag. At most 8 words and 128 bytes"
+            ),
+        },
+        "tags": {
+            "type": "array",
+            "items": {"type": "string"},
+            "maxItems": 5,
+            "description": "Optional. Only skills that have every one of these tags, at most 5",
+        },
+        "page": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 1000,
+            "description": "Optional. The page of the results, 50 on each page (default 1)",
+        },
+    },
+    "required": [],
+}
+
+LIBRARY_PROPOSE_CHANGE_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "folder": {
+            "type": "string",
+            "description": (
+                "The folder of the candidate, relative to the workspace, for example "
+                "library-proposals/<slug>: SKILL.md and .md files under references/ only. A folder "
+                "under skills/ is accepted too"
+            ),
+        },
+        "item": {
+            "type": "string",
+            "description": (
+                "The skill of the organization to change, @org/<slug>, or the @org/<slug> of a "
+                "new skill"
+            ),
+        },
+        "rationale": {
+            "type": "string",
+            "description": "Why the organization should take this change, 1 to 4000 bytes",
+        },
+        "inputs": {
+            "type": "array",
+            "items": {"type": "string"},
+            "description": (
+                "Optional. A short description of each request that led to the change, in your "
+                "words. Do not copy what people wrote, and put no secret, credential, customer "
+                "detail or personal data in it: people of the organization read it. At most 20, "
+                "each 1 to 500 bytes"
+            ),
+        },
+    },
+    "required": ["folder", "item", "rationale"],
+}
+
+LIBRARY_PROPOSALS_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 50,
+            "description": "The most proposals to list, the newest first (default 20)",
+        },
+    },
+    "required": [],
+}
+
 SEND_CHANNEL_MESSAGE_SCHEMA = {
     "type": "object",
     "properties": {

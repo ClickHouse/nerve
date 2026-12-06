@@ -205,7 +205,9 @@ def test_the_codex_note_follows_the_catalog(tmp_path: Path) -> None:
 
     config = NerveConfig.from_dict({"workspace": str(tmp_path), "memory": {"backend": "loom"}})
     servers: list = []
-    deps = SimpleNamespace(config=lambda: config, managed_mcp=True, external_mcp_servers=lambda: servers)
+    deps = SimpleNamespace(
+        config=lambda: config, managed_mcp=True, external_mcp_servers=lambda: servers, library=lambda: None,
+    )
     spec = SessionSpec(
         session_id="s1", source="web", model=None, effort="", system_prompt="PROMPT", cwd=str(tmp_path),
     )

@@ -61,6 +61,7 @@ from nerve.agent.backends import (
 )
 from nerve.agent.backends.events import TurnStatus
 from nerve.agent.cache_policy import resolve_cache_ttl
+from nerve.agent.effort import session_effort
 from nerve.agent.interactive import (
     InteractiveToolHandler,
     defer_idle_timeout,
@@ -92,7 +93,7 @@ from nerve.agent.tools import (
 # keep working. The new runtime path uses ``self.registry`` + a
 # per-session ``ToolContext`` and ignores those globals.
 from nerve.agent.tools import init_tools
-from nerve.config import McpServerConfig, NerveConfig, RESUME_QUEUE_FILE, load_mcp_servers
+from nerve.config import McpServerConfig, NerveConfig, RESUME_QUEUE_FILE
 from nerve.db import Database
 from nerve.identity import (
     CAUSE_FROM_ACTOR,
@@ -119,7 +120,24 @@ from nerve.observability.langfuse import attributes as lf_attrs
 from nerve.paths import library_dir
 from nerve.platform.activity import LEASE_MEMORIZE, keep_awake
 from nerve.session_origin import cron_origin, session_origin
-from nerve.skills.library import SOURCE_LIBRARY, GatewayLibrary, LibrarySource
+from nerve.skills.library import (
+    REASON_NOT_INSTALLED,
+    REASON_NOT_PINNED,
+    REASON_NOT_TURNED_ON,
+    SOURCE_LIBRARY,
+    GatewayLibrary,
+    LibrarySource,
+    LibraryWriteError,
+)
+from nerve.skills.library_browse import LibraryBrowser
+from nerve.skills.library_proposals import (
+    DECISION_CHANNEL,
+    MAX_NOTED_DECISIONS,
+    decision_block,
+    decision_content,
+    decision_note,
+    library_tools_offered,
+)
 from nerve.skills.library_report import LibraryReporter
 from nerve.skills.manager import SessionSkillSet, SkillManager
 from nerve.utils.llm import response_text
@@ -547,6 +565,11 @@ class AgentEngine:
         self._metadata_locks: weakref.WeakValueDictionary[str, asyncio.Lock] = (
             weakref.WeakValueDictionary()
         )
+        # The session's effort pick (``metadata["effort"]``; None = Default)
+        # each live client was built with. The CLI fixes ``--effort`` at
+        # connect time like the model, so a changed pick recreates the
+        # client (see _get_or_create_client).
+        self._session_efforts: dict[str, str | None] = {}
         # Last model *observed* serving each session (from
         # AssistantMessage.model). The API may silently serve a different
         # model than requested — e.g. a capacity fallback from a frontier
@@ -574,20 +597,28 @@ class AgentEngine:
         # ``library``). Read with the catalog, before each client's
         # skill set is taken.
         self._library: GatewayLibrary | None = None
+        self._library_browser: LibraryBrowser | None = None
         if self._managed_mcp and config.mcp_gateway_url:
             self._library = GatewayLibrary(
                 config.mcp_gateway_url, library_dir(),
                 on_change=self._library_changed, held=self._held_library_digests,
+                scanned=self._library_scanned,
             )
+            self._library_browser = LibraryBrowser(self._library)
         # The report of the applied library skills; only the gateway process
         # sends it (initialize).
         self._library_reporter: LibraryReporter | None = None
+        # Whether this process puts the decisions on proposals into their
+        # sessions: the gateway process only (initialize).
+        self._deliver_decisions = False
         # The revision of the catalog in _mcp_servers_cache (external mode).
         self._mcp_catalog_revision: str | None = None
         # The periodic catalog read, started by initialize().
         self._mcp_catalog_task: asyncio.Task | None = None
-        # A library scan can make a previously missing archive available even
-        # when the document revision is unchanged.
+        # The library skills of the last scan, as _library_signature gives
+        # them. A scan can make a missing archive available while the
+        # document revision stays the same.
+        self._library_served: tuple = ()
         self._library_generation = 0
         self._client_catalogs: dict[str, tuple[str | None, int]] = {}
         # The read-only skills of each session with a client, taken when its
@@ -631,6 +662,7 @@ class AgentEngine:
                 gateway_port=self._gateway_port,
                 mint_session_token=self._mint_mcp_session_token,
                 managed_mcp=self._managed_mcp,
+                library=lambda: self._library,
             )
         )
         self._session_backends: dict[str, str] = {}
@@ -815,6 +847,17 @@ class AgentEngine:
         )
         await self._sync_mcp_servers_to_db()
 
+    @property
+    def library(self) -> GatewayLibrary | None:
+        """The library of the MCP gateway; ``None`` outside external mode or
+        without ``mcp_gateway_url``."""
+        return self._library
+
+    @property
+    def library_browser(self) -> LibraryBrowser | None:
+        """The browser of the library; ``None`` when there is no library."""
+        return self._library_browser
+
     async def _refresh_library(self) -> None:
         """External mode: read the gateway's library and fetch the content
         that the cache does not have. A change of the items runs a skill
@@ -824,10 +867,149 @@ class AgentEngine:
             await self._library.refresh()
             self._library_report_due()
 
-    async def _library_changed(self) -> None:
-        if self._skill_manager is not None:
-            await self._skill_manager.discover()
+    async def install_library_item(self, item_id: str, principal: str) -> None:
+        """Install a library item on this agent through the MCP gateway, in
+        the name of the person ``principal``, and turn it on. Nerve takes
+        the answer, the new document, as a read: the archives and the scan
+        follow. Raises :class:`LibraryWriteError`; with the reason
+        :data:`REASON_NOT_TURNED_ON` when the install is done and the skill
+        could not be turned on (an install again does it)."""
+        library = self._require_library()
+        await library.install(item_id, principal)
+        self._library_report_due()
+        if self._skill_manager is None:
+            return
+        try:
+            await self._skill_manager.turn_on(item_id)
+        except Exception:  # noqa: BLE001 - the page says what is left to do
+            logger.exception("Library skill %s is installed, but not turned on", item_id)
+            raise LibraryWriteError(REASON_NOT_TURNED_ON) from None
+
+    async def remove_library_item(self, item_id: str, principal: str) -> None:
+        """Remove the install of a library item from this agent through the
+        MCP gateway, in the name of the person ``principal``. The on or off
+        choice of the item stays. When the agent has no install of the item
+        (another person or the console removed it), the remove is done:
+        Nerve reads the document again. Raises :class:`LibraryWriteError`."""
+        library = self._require_library()
+        try:
+            await library.remove(item_id, principal)
+        except LibraryWriteError as e:
+            if e.reason != REASON_NOT_INSTALLED:
+                raise
+            await self._refresh_library()
+            return
+        self._library_report_due()
+
+    async def pin_library_item(
+        self, item_id: str, version: str, digest: str, principal: str,
+    ) -> None:
+        """Pin a library item to its current release, which ``version`` and
+        ``digest`` name as the person saw it, through the MCP gateway, in
+        the name of the person ``principal``. Nerve takes the answer as a
+        read. Raises :class:`LibraryWriteError`."""
+        await self._require_library().pin(item_id, version, digest, principal)
+        self._library_report_due()
+
+    async def follow_library_item(self, item_id: str, principal: str) -> None:
+        """Remove the pin of a library item through the MCP gateway, in the
+        name of the person ``principal``: the item follows updates. When
+        the item has no pin (another person removed it), the change is
+        done: Nerve reads the document again. Raises
+        :class:`LibraryWriteError`."""
+        library = self._require_library()
+        try:
+            await library.follow(item_id, principal)
+        except LibraryWriteError as e:
+            if e.reason != REASON_NOT_PINNED:
+                raise
+            await self._refresh_library()
+            return
+        self._library_report_due()
+
+    def _require_library(self) -> GatewayLibrary:
+        if self._library is None:
+            raise RuntimeError("this agent has no library of an MCP gateway")
+        return self._library
+
+    def _library_scanned(self) -> dict[str, str | None]:
+        """The library skills of the last skill scan: id to digest. No
+        skill when the last scan could not write the index row of a library
+        item, whatever started it (the start, Skills Sync, a read): then
+        each read scans again until a scan writes every row
+        (GatewayLibrary.scan_lacks_cached)."""
+        if self._skill_manager is None or not self._skill_manager.read_only_index_complete:
+            return {}
+        return {
+            skill.id: skill.digest
+            for skill in self._skill_manager.session_skill_set().skills.values()
+            if skill.source == SOURCE_LIBRARY
+        }
+
+    async def library_content_arrived(self, digest: str) -> None:
+        """The library browser has the archive ``digest`` in the cache. When
+        a served release is in the cache and the last skill scan does not
+        hold it (:meth:`GatewayLibrary.scan_lacks_cached`, the check that
+        each read makes too), scan again through the retryable scan of the
+        library (:meth:`GatewayLibrary.rescan`), under the lock of the
+        reads: a scan that fails stays due for the next read."""
+        library = self._library
+        if library is None or self._skill_manager is None:
+            return
+        if not await library.scan_lacks_cached():
+            return
+        await library.rescan()
+        self._library_report_due()
+
+    def _library_signature(self) -> tuple:
+        """What live clients take from the library: whether the tools of
+        the library exist (Nerve has a library document), and the id,
+        version, digest, name and description of each library skill of the
+        last scan, and whether the skill is on, which decides whether the
+        prompt lists it."""
+        if self._skill_manager is None:
+            return ()
+        skills = self._skill_manager.session_skill_set().skills.values()
+        index = self._skill_manager._cache
+        return (library_tools_offered(self.config, self._library), tuple(sorted(
+            (
+                skill.id, skill.version, skill.digest, skill.name, skill.description,
+                bool(index[skill.id].enabled) if skill.id in index else False,
+            )
+            for skill in skills if skill.source == SOURCE_LIBRARY
+        )))
+
+    async def _library_changed(self) -> bool:
+        """Scan the skills after a change of the document or of the cache.
+        Live clients build again only when the library skills that Nerve
+        serves, or the tools of the library, changed
+        (:meth:`_library_signature`): a change of tags, of
+        the generation or of the revision alone builds nothing again."""
+        if self._skill_manager is None:
+            return True
+        await self._skill_manager.discover()
+        # False keeps the scan due: the index of a library item was not
+        # written.
+        return self._skill_manager.read_only_index_complete
+
+    def _library_prompt_check(self) -> None:
+        """The one place that compares what live clients take from the
+        library (:meth:`_library_signature`) with what they took, stores it,
+        and makes live clients build again at their next safe turn when it
+        changed. It runs at the end of every skill scan, whoever starts it
+        (`SkillManager(on_scan=...)`: a read, a write of the library, Skills
+        Sync, a configuration reload), and after a person's on or off
+        choice of a library skill."""
+        signature = self._library_signature()
+        if signature != self._library_served:
+            self._library_served = signature
             self._library_generation += 1
+
+    def _skill_toggled(self, skill_id: str) -> None:
+        """A person turned a skill on or off: wake the report, and check
+        the library skills of the prompt."""
+        self._library_report_due()
+        self._library_prompt_check()
 
     def _library_report_due(self, *_: object) -> None:
         """Wake the library report after a read or a person's on or off
@@ -874,6 +1056,92 @@ class AgentEngine:
             except Exception:  # noqa: BLE001 - the next read tries again
                 logger.exception("Periodic MCP gateway catalog read failed")
             await self._refresh_library()
+            try:
+                await self._deliver_library_decisions()
+            except Exception:  # noqa: BLE001 - the next read tries again
+                logger.exception("Library decisions not delivered")
+
+    async def _deliver_library_decisions(self) -> None:
+        """Put each decision of the library document on a proposal that
+        Nerve keeps (``library_proposals``) and did not deliver into the
+        transcript of the session that made the proposal, as one message of
+        Nerve (:func:`~nerve.skills.library_proposals.decision_block`). The
+        gateway process only. A decision for a proposal that Nerve does not
+        keep is ignored.
+
+        No turn starts and no client is built: the message also goes into an
+        archived session and into a session of an MCP client. A later turn
+        of the session that something else starts gives the decision to the
+        model as context (:meth:`_library_decision_note`). One message for
+        each proposal, also across a restart: the message is keyed on the
+        proposal id, and the same transaction marks the row delivered.
+        """
+        library = self._library
+        catalog = library.catalog if library is not None else None
+        if not self._deliver_decisions or catalog is None or not catalog.proposals:
+            return
+        decisions = {decision.id: decision for decision in catalog.proposals}
+        for row in await self.db.undelivered_library_proposals(list(decisions)):
+            decision = decisions[row["id"]]
+            session_id = row["session_id"]
+            content = decision_content(decision.id, row["item"], decision.state, decision.version)
+            blocks = [decision_block(decision, row["item"])]
+            delivered = await self.db.deliver_library_decision(
+                decision.id, session_id=session_id, decision=decision.state,
+                version=decision.version, comment=decision.comment,
+                decided_at=decision.decided_at, content=content, blocks=blocks,
+                channel=DECISION_CHANNEL,
+            )
+            if delivered is None:
+                continue
+            message_id, created_at, _ = delivered
+            logger.info(
+                "Library proposal %s: decision %s is in the transcript of session %s",
+                decision.id, decision.state, session_id,
+            )
+            # The people who watch the session see the message at once, with
+            # the id of its row, so that the live view and the history agree.
+            await broadcaster.broadcast(session_id, {
+                "type": "library_decision",
+                "session_id": session_id,
+                "message": {
+                    "id": message_id,
+                    "session_id": session_id,
+                    "role": "assistant",
+                    "content": content,
+                    "blocks": blocks,
+                    "channel": DECISION_CHANNEL,
+                    "created_at": created_at,
+                },
+            # Not part of a turn: a client that connects later reads the row
+            # from the history.
+            }, buffer=False)
+
+    async def _library_decision_note(self, session_id: str) -> tuple[str | None, list[str]]:
+        """The context of a turn for the decisions on the proposals of
+        ``session_id`` that the model did not get yet (at most
+        :data:`~nerve.skills.library_proposals.MAX_NOTED_DECISIONS`, the
+        oldest first), and their proposal ids. Writes nothing: the turn marks
+        them seen when the backend took it (:meth:`_library_decisions_seen`),
+        so a turn that fails before that gives them again. While Nerve has
+        no library document, no decision goes to the model and the rows
+        stay pending."""
+        if not library_tools_offered(self.config, self._library):
+            return None, []
+        try:
+            rows, waiting = await self.db.pending_library_decisions(session_id, MAX_NOTED_DECISIONS)
+        except Exception:  # noqa: BLE001 - a note never breaks a turn
+            logger.debug("library decision note failed for %s", session_id, exc_info=True)
+            return None, []
+        return decision_note(rows, waiting), [row["id"] for row in rows]
+
+    async def _library_decisions_seen(self, session_id: str, proposal_ids: list[str]) -> None:
+        """Mark the decisions of a note seen, after the backend took the turn
+        that has the note."""
+        try:
+            await self.db.mark_library_decisions_seen(session_id, proposal_ids)
+        except Exception:  # noqa: BLE001 - the next turn gives them again
+            logger.warning("Library decisions not marked seen for %s", session_id, exc_info=True)
 
     def _catalog_rebuild_due(
         self, session_id: str, client: AgentClient, backend: AgentBackend,
@@ -1034,14 +1302,18 @@ class AgentEngine:
             library_sources.append(LibrarySource(self._library))
         self._skill_manager = SkillManager(
             self.config.workspace, self.db, config_dir=self.config.config_dir,
-            sources=library_sources, on_toggle=self._library_report_due,
+            sources=library_sources, on_toggle=self._skill_toggled,
+            on_scan=self._library_prompt_check,
         )
         try:
             skills = await self._skill_manager.discover()
             logger.info("Skills system initialized: %d skills discovered", len(skills))
         except Exception as e:
             logger.error("Skills discovery failed: %s", e)
+        # No client exists yet: the first scan sets what clients take.
+        self._library_served = self._library_signature()
         await self._refresh_library()
+        self._deliver_decisions = self._library is not None and report_library
         if self._library is not None and report_library:
             self._library_reporter = LibraryReporter(
                 self._library, self.db,
@@ -1736,11 +2008,23 @@ class AgentEngine:
                 or self.config.workspace
             )
 
+            # The session's own effort pick (None = Default). Read from the
+            # row each time, like the model, so a change made between turns
+            # (PATCH /api/sessions) reaches the next client build.
+            requested_effort = session_effort(session)
+
             if client is not None:
                 # The row is the truth for the chat's Daybreak switch: a live
                 # client that missed a change takes it before its next turn.
                 await self._apply_daybreak(client, session_meta)
                 bound_model = self._session_models.get(session_id)
+                model_switch = (
+                    bound_model is not None and bound_model != requested_model
+                )
+                effort_switch = (
+                    session_id in self._session_efforts
+                    and self._session_efforts[session_id] != requested_effort
+                )
                 # Health check: verify the underlying subprocess is alive
                 if not client.is_alive():
                     logger.warning(
@@ -1749,21 +2033,28 @@ class AgentEngine:
                     )
                     reason = "process_exit"
                 elif (
-                    bound_model is not None and bound_model != requested_model
+                    (model_switch or effort_switch)
                     and self.agents.has_live(session_id)
                 ):
-                    # A model switch recreates the runtime, and every
-                    # background agent dies with it: keep the bound client
-                    # (and its model) while agents run. The API refuses the
-                    # switch too (409 live_background_agents).
+                    # A model or effort switch recreates the runtime, and
+                    # every background agent dies with it: keep the bound
+                    # client (and its model and effort) while agents run.
+                    # The API refuses the switch too (409
+                    # live_background_agents).
                     logger.warning(
-                        "Session %s: model change %s → %s deferred: %d "
-                        "background agent(s) still running on this runtime",
-                        session_id, bound_model, requested_model,
+                        "Session %s: %s deferred: %d background agent(s) "
+                        "still running on this runtime",
+                        session_id,
+                        (
+                            f"model change {bound_model} → {requested_model}"
+                            if model_switch else
+                            f"effort change {self._session_efforts.get(session_id)}"
+                            f" → {requested_effort}"
+                        ),
                         self.agents.live_count(session_id),
                     )
                     return client
-                elif bound_model is not None and bound_model != requested_model:
+                elif model_switch:
                     # Model switched mid-session (e.g. the composer's picker
                     # moved to a different model). Clients bind their model
                     # at connect time, so tear down and recreate below.
@@ -1776,6 +2067,18 @@ class AgentEngine:
                     # the first message on the new model doesn't fire a
                     # model_change event for a change the user asked for.
                     self._observed_models.pop(session_id, None)
+                elif effort_switch:
+                    # The session's effort pick changed between turns. The
+                    # runtime takes its effort at connect time (Claude:
+                    # --effort; the SDK can't change it on a live CLI), so
+                    # tear down and recreate below; resume keeps the
+                    # conversation.
+                    logger.info(
+                        "Session %s effort changed (%s → %s), recreating client",
+                        session_id, self._session_efforts.get(session_id) or "default",
+                        requested_effort or "default",
+                    )
+                    reason = "effort_switch"
                 elif self._catalog_rebuild_due(
                     session_id, client, backend, sdk_resume_id, session_cwd,
                 ):
@@ -1786,6 +2089,7 @@ class AgentEngine:
                 self.sessions.remove_client(session_id, reason=reason)
                 self._session_backends.pop(session_id, None)
                 self._session_models.pop(session_id, None)
+                self._session_efforts.pop(session_id, None)
                 unregister_handler(session_id)
                 await self._safe_disconnect(client)
                 client = None
@@ -1793,9 +2097,8 @@ class AgentEngine:
             # Seed the serving-model baseline from the last persisted
             # observation so downgrade detection survives restarts without
             # re-firing an event on every resumed session.
-            if session and session_id not in self._observed_models:
-                if session_meta.get("observed_model"):
-                    self._observed_models[session_id] = session_meta["observed_model"]
+            if session:
+                self._restore_observed_model(session_id, session_meta, requested_model)
 
             # A fork keeps its source until its first completed turn
             # (_persist_turn clears it). The source is never the fork's own
@@ -2032,13 +2335,26 @@ class AgentEngine:
             # or a newer one (see _catalog_rebuild_due).
             catalogs = (self._mcp_catalog_revision, library_generation)
 
+            async def _observe_effort_cb(sid: str, details: dict) -> None:
+                # What the runtime reports a turn or a sub-agent runs at:
+                # recorded once per agent (and once for the main loop) per
+                # client, so the session's events show whether sub-agents
+                # inherited the session's effort. State of the runtime, so
+                # unattributed.
+                await self.db.log_session_event(sid, "effort_observed", details)
+
             spec = SessionSpec(
                 session_id=session_id,
                 source=source,
                 model=requested_model,
-                effort=effort_override or self._base_effort_for_source(
-                    source, self.config.agent.effort,
-                    self.config.agent.cron_effort,
+                # A per-run override (workflow runs, a cron job's own effort)
+                # first, then the session's pick, then the source default.
+                effort=(
+                    effort_override or requested_effort
+                    or self._base_effort_for_source(
+                        source, self.config.agent.effort,
+                        self.config.agent.cron_effort,
+                    )
                 ),
                 system_prompt=system_prompt,
                 cwd=session_cwd,
@@ -2048,6 +2364,7 @@ class AgentEngine:
                 interactive=handler,
                 snapshot=self._save_file_snapshot,
                 record_wakeup=_record_wakeup_cb,
+                observe_effort=_observe_effort_cb,
                 cache_ttl=cache_ttl,
                 max_turns=self.config.agent.max_turns,
                 idle_timeout=float(self.config.agent.cli_idle_timeout_seconds),
@@ -2162,6 +2479,7 @@ class AgentEngine:
             # Record connected_at and the resolved model
             resolved_model = getattr(client, "model", "") or requested_model
             self._session_models[session_id] = resolved_model
+            self._session_efforts[session_id] = requested_effort
             now = datetime.now(timezone.utc).isoformat()
             connected_at = session.get("connected_at") if session and sdk_resume_id else now
             await self.sessions.mark_active(
@@ -2377,6 +2695,7 @@ class AgentEngine:
         client = self.sessions.remove_client(session_id, reason=reason)
         self._session_backends.pop(session_id, None)
         self._session_models.pop(session_id, None)
+        self._session_efforts.pop(session_id, None)
         unregister_handler(session_id)
 
         if clear_resume:
@@ -3618,6 +3937,58 @@ class AgentEngine:
             downgrade=downgrade,
         )
 
+    def serving_model(self, session: dict) -> str | None:
+        """The model that answers a session in place of its own model.
+
+        None while the session's model (``sessions.model``) answers, and
+        for a session that has no reply yet. A value means that the last
+        reply came from another model family: the state that a
+        ``model_change`` block with ``downgrade`` announced.
+
+        Read from the observation that change detection keeps: the live
+        one, made under the model of the session's client, else the one
+        that the last turn stored (``observed_model`` under
+        ``observed_under``), so it survives a restart. An observation
+        counts only for the model it was made under: after the person
+        picks another model it says nothing, also when a turn that was
+        running at the pick stores it later.
+        """
+        session_id = session["id"]
+        own = session.get("model")
+        observed = self._observed_models.get(session_id)
+        under = self._session_models.get(session_id)
+        if not (observed and under):
+            meta = self._row_metadata(session)
+            observed, under = meta.get("observed_model"), meta.get("observed_under")
+        if (
+            not (own and observed and under)
+            or _model_family(under) != _model_family(own)
+            or _model_family(observed) == _model_family(own)
+        ):
+            return None
+        return observed
+
+    def _restore_observed_model(
+        self, session_id: str, session_meta: dict, model: str,
+    ) -> None:
+        """Set the baseline of serving-model changes for a client built on
+        ``model``.
+
+        The baseline is the session's last observation under this model:
+        the live one, else the one stored with the last turn, so that
+        change detection does not fire again on every resumed session. An
+        observation under another model is dropped (the person picked this
+        one since): the first reply is then compared with ``model`` itself,
+        so the pick is no serving-model change and a fallback of the new
+        model is one.
+        """
+        observed = session_meta.get("observed_model")
+        under = session_meta.get("observed_under")
+        if not (observed and under) or _model_family(under) != _model_family(model):
+            self._observed_models.pop(session_id, None)
+        else:
+            self._observed_models.setdefault(session_id, observed)
+
     async def _process_agent_event(
         self, session_id: str, event: Any, st: _TurnState,
     ) -> bool:
@@ -4190,10 +4561,13 @@ class AgentEngine:
             session_record = await self.db.get_session(session_id)
             meta = json.loads(session_record.get("metadata") or "{}") if session_record else {}
             meta["last_usage"] = usage_data
-            if st.last_model:
+            bound_model = self._session_models.get(session_id)
+            if st.last_model and bound_model:
                 # Baseline for serving-model change detection across
-                # restarts (see _track_serving_model).
+                # restarts (see _track_serving_model), with the model that
+                # the turn ran under: it counts only for that one.
                 meta["observed_model"] = st.last_model
+                meta["observed_under"] = bound_model
 
             # Extract server_tool_use counts
             server_tool = st.last_usage.get("server_tool_use") or {}
@@ -4258,7 +4632,10 @@ class AgentEngine:
                 current = self._row_metadata(await self.db.get_session(session_id))
                 current.update({
                     key: meta[key]
-                    for key in ("last_usage", "observed_model", "_sdk_cumulative_cost")
+                    for key in (
+                        "last_usage", "observed_model", "observed_under",
+                        "_sdk_cumulative_cost",
+                    )
                     if key in meta
                 })
                 await self.db.update_session_metadata(session_id, current)
@@ -4836,6 +5213,17 @@ class AgentEngine:
                 query_text = (
                     f"{query_text}\n\n{_agent_notes}" if query_text else _agent_notes
                 )
+            # Decisions of the skills library on proposals of this session
+            # that went into its transcript and that no turn gave to the model
+            # yet: data from a reviewer, never persisted with the user
+            # message. Marked seen when the backend took this turn; an attempt
+            # after that (a retry with a fresh client) does not carry it.
+            _query_without_library_note = query_text
+            _library_note, _library_noted = await self._library_decision_note(session_id)
+            if _library_note:
+                query_text = (
+                    f"{query_text}\n\n{_library_note}" if query_text else _library_note
+                )
 
             # Backend-neutral turn input: attachments pass through raw;
             # each backend converts to its native shape (Anthropic content
@@ -4911,6 +5299,16 @@ class AgentEngine:
                             effort_override=effort_override,
                         )
                         continue  # retry the query
+                    if _library_noted:
+                        # The backend took the turn that has the note: mark
+                        # it seen, and drop it from the input of a retry.
+                        await self._library_decisions_seen(session_id, _library_noted)
+                        _library_noted = []
+                        query_text = _query_without_library_note
+                        _text = turn_input.text
+                        if _library_note and _text.endswith(_library_note):
+                            _text = _text[: -len(_library_note)].removesuffix("\n\n")
+                        turn_input = dc_replace(turn_input, text=_text)
 
                     # Read response — may raise if the runtime crashes
                     # mid-stream or hangs idle beyond the per-message idle

@@ -1,6 +1,6 @@
-import { render, screen } from '@testing-library/react';
+import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { MemoryRouter, Route, Routes } from 'react-router-dom';
+import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { SkillDetail } from '../stores/skillsStore';
 
@@ -11,7 +11,28 @@ vi.mock('../api/client', () => ({
     updateSkill: vi.fn(),
     deleteSkill: vi.fn(),
     toggleSkill: vi.fn(),
+    pinLibraryItem: vi.fn(),
+    followLibraryItem: vi.fn(),
+    getLibraryOffer: vi.fn(),
+    copyLibraryItem: vi.fn(),
   },
+  apiErrorCode: (e: unknown) => detailOf(e)?.code ?? null,
+  apiErrorDetail: (e: unknown) => detailOf(e),
+}));
+
+/** The `detail` of an error of the form `HTTP <status>: <json body>`. */
+function detailOf(e: unknown): Record<string, string> | null {
+  const raw = e instanceof Error ? e.message : '';
+  try {
+    return JSON.parse(raw.slice(raw.indexOf(':') + 1)).detail ?? null;
+  } catch {
+    return null;
+  }
+}
+
+// The diff renderer is not under test here: the patch of each file.
+vi.mock('../components/Chat/DiffView', () => ({
+  DiffView: ({ diff }: { diff: { path: string; patch: string } }) => <pre>{diff.patch}</pre>,
 }));
 
 const { api } = await import('../api/client');
@@ -20,6 +41,23 @@ const { SkillDetailPage } = await import('./SkillDetailPage');
 
 const getSkill = vi.mocked(api.getSkill);
 const toggleSkill = vi.mocked(api.toggleSkill);
+const listSkills = vi.mocked(api.listSkills);
+const pinLibraryItem = vi.mocked(api.pinLibraryItem);
+const followLibraryItem = vi.mocked(api.followLibraryItem);
+const getLibraryOffer = vi.mocked(api.getLibraryOffer);
+const copyLibraryItem = vi.mocked(api.copyLibraryItem);
+
+const OLD = 'sha256:' + 'a'.repeat(64);
+const NEW = 'sha256:' + 'b'.repeat(64);
+const DECK_PATH = `/skills/${encodeURIComponent('@nerve/deck')}`;
+const CHANGE = { id: '@nerve/deck', installed_by: 'console' as const, enabled: true };
+const LIBRARY_SKILL: Partial<SkillDetail> = {
+  id: '@nerve/deck', name: 'Deck', source: 'library', installed_by: 'console', locked: false,
+  managed_by: { name: 'Example Corp', url: 'https://console.example.com/library' },
+  digest: OLD, pin: null, latest: null, changes_allowed: true,
+};
+const PINNED = { version: '1.0.0', in_effect: true, reason: '' as const };
+const LATEST = { version: '1.1.0', digest: NEW, name: 'Deck', description: 'New text.' };
 
 const RAW = '---\nname: beta\ndescription: A test skill.\n---\n\nDo the thing.\n';
 
@@ -52,14 +90,23 @@ function detail(overrides: Partial<SkillDetail>): SkillDetail {
   };
 }
 
+function LocationProbe() {
+  const location = useLocation();
+  return <div data-testid="location">{location.pathname}</div>;
+}
+
 function renderPage(path = '/skills/beta') {
   return render(
     <MemoryRouter initialEntries={[path]}>
       <Routes>
-        <Route path="/skills/:skillId" element={<SkillDetailPage />} />
+        <Route path="/skills/:skillId" element={<><SkillDetailPage /><LocationProbe /></>} />
       </Routes>
     </MemoryRouter>,
   );
+}
+
+function conflict(code: string, message: string): Error {
+  return new Error(`HTTP 409: ${JSON.stringify({ detail: { code, message } })}`);
 }
 
 beforeEach(() => {
@@ -99,6 +146,20 @@ describe('SkillDetailPage', () => {
       .toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Delete skill' })).not.toBeInTheDocument();
     expect(screen.getByRole('textbox')).toHaveAttribute('readonly');
+  });
+
+  it('names the organization as the publisher of an @org library skill', async () => {
+    getSkill.mockResolvedValue(detail({
+      id: '@org/deck', name: 'Our deck', source: 'library', installed_by: 'console',
+      managed_by: { name: 'Example Corp', url: 'https://console.example.com/library' },
+    }));
+    renderPage('/skills/%40org%2Fdeck');
+
+    expect(await screen.findByText('Your organization')).toBeInTheDocument();
+    expect(getSkill).toHaveBeenCalledWith('@org/deck');
+    expect(screen.getByText('Your organization publishes this skill. This published version is read-only.'))
+      .toBeInTheDocument();
+    expect(screen.queryByText('Published by Nerve')).not.toBeInTheDocument();
   });
 
   it('locks the switch of a required library skill', async () => {
@@ -146,5 +207,203 @@ describe('SkillDetailPage', () => {
     expect(editor).not.toHaveAttribute('readonly');
     await userEvent.type(editor, 'more');
     expect(screen.getByRole('button', { name: /Save/ })).toBeInTheDocument();
+  });
+});
+
+describe('SkillDetailPage library version', () => {
+  beforeEach(() => {
+    listSkills.mockResolvedValue({ skills: [], library: null });
+  });
+
+  it('pins the version that the page shows', async () => {
+    getSkill.mockResolvedValueOnce(detail(LIBRARY_SKILL));
+    getSkill.mockResolvedValue(detail({ ...LIBRARY_SKILL, pin: PINNED }));
+    pinLibraryItem.mockResolvedValue(CHANGE);
+    renderPage(DECK_PATH);
+    const panel = await screen.findByRole('region', { name: 'Library version' });
+    expect(within(panel).getByText(/Follows updates/)).toBeInTheDocument();
+    await userEvent.click(within(panel).getByRole('button', { name: 'Pin this version' }));
+    expect(pinLibraryItem).toHaveBeenCalledWith('@nerve/deck', '1.0.0', OLD);
+    expect(await within(panel).findByText(/Pinned to version 1.0.0/)).toBeInTheDocument();
+    expect(screen.getByText('Pinned')).toBeInTheDocument();
+  });
+
+  it('shows the changes of a newer version, and updates to it', async () => {
+    getSkill.mockResolvedValueOnce(detail({ ...LIBRARY_SKILL, pin: PINNED, latest: LATEST }));
+    getSkill.mockResolvedValue(detail({
+      ...LIBRARY_SKILL, version: '1.1.0', digest: NEW, pin: { ...PINNED, version: '1.1.0' },
+    }));
+    getLibraryOffer.mockResolvedValue({
+      id: '@nerve/deck',
+      served: { version: '1.0.0', digest: OLD, name: 'Deck', description: 'Old text.' },
+      latest: LATEST,
+      files: [
+        { path: 'SKILL.md', short_path: 'SKILL.md', status: 'modified', binary: false, stats: { additions: 1, deletions: 1 }, hunks: [], patch: '-Old body.\n+New body.', truncated: false },
+        { path: 'references/a.md', short_path: 'references/a.md', status: 'unchanged', binary: false, stats: { additions: 0, deletions: 0 }, hunks: [], patch: '', truncated: false },
+      ],
+    });
+    pinLibraryItem.mockResolvedValue(CHANGE);
+    renderPage(DECK_PATH);
+    const panel = await screen.findByRole('region', { name: 'Library version' });
+    expect(within(panel).getByText('Version 1.1.0 is available.')).toBeInTheDocument();
+    await userEvent.click(within(panel).getByRole('button', { name: 'Show changes' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Changes in version 1.1.0' });
+    expect(within(dialog).getByText('Old text.')).toBeInTheDocument();
+    expect(within(dialog).getByText('New text.')).toBeInTheDocument();
+    const skillFile = within(dialog).getByRole('region', { name: 'Changes in SKILL.md' });
+    expect(await within(skillFile).findByText(/\+New body\./)).toBeInTheDocument();
+    expect(within(dialog).queryByRole('region', { name: 'Changes in references/a.md' })).not.toBeInTheDocument();
+    expect(within(dialog).getByText('1 other file did not change.')).toBeInTheDocument();
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Update to 1.1.0' }));
+    expect(pinLibraryItem).toHaveBeenCalledWith('@nerve/deck', '1.1.0', NEW);
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+    expect(await within(panel).findByText(/Pinned to version 1.1.0/)).toBeInTheDocument();
+  });
+
+  it('shows release_changed and loads the skill again', async () => {
+    getSkill.mockResolvedValueOnce(detail({ ...LIBRARY_SKILL, pin: PINNED, latest: LATEST }));
+    getSkill.mockResolvedValue(detail({
+      ...LIBRARY_SKILL, pin: PINNED, latest: { ...LATEST, version: '1.2.0', digest: 'sha256:' + 'c'.repeat(64) },
+    }));
+    pinLibraryItem.mockRejectedValue(conflict('release_changed', 'The library has another version of this skill now.'));
+    renderPage(DECK_PATH);
+    const panel = await screen.findByRole('region', { name: 'Library version' });
+    await userEvent.click(within(panel).getByRole('button', { name: 'Update to 1.1.0' }));
+    expect(await within(panel).findByRole('alert')).toHaveTextContent('The library has another version of this skill now.');
+    expect(await within(panel).findByText('Version 1.2.0 is available.')).toBeInTheDocument();
+  });
+
+  it('closes the changes dialog when the library has another release, and shows it', async () => {
+    const newer = { ...LATEST, version: '1.2.0', digest: 'sha256:' + 'c'.repeat(64) };
+    getSkill.mockResolvedValueOnce(detail({ ...LIBRARY_SKILL, pin: PINNED, latest: LATEST }));
+    getSkill.mockResolvedValue(detail({ ...LIBRARY_SKILL, pin: PINNED, latest: newer }));
+    getLibraryOffer.mockResolvedValue({
+      id: '@nerve/deck',
+      served: { version: '1.0.0', digest: OLD, name: 'Deck', description: 'Old text.' },
+      latest: LATEST,
+      files: [],
+    });
+    pinLibraryItem.mockRejectedValue(conflict('release_changed', 'The library has another version of this skill now.'));
+    renderPage(DECK_PATH);
+    const panel = await screen.findByRole('region', { name: 'Library version' });
+    await userEvent.click(within(panel).getByRole('button', { name: 'Show changes' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Changes in version 1.1.0' });
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Update to 1.1.0' }));
+    expect(pinLibraryItem).toHaveBeenCalledTimes(1);
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+    expect(await within(panel).findByRole('alert')).toHaveTextContent('another version');
+    expect(await within(panel).findByText('Version 1.2.0 is available.')).toBeInTheDocument();
+    expect(within(panel).getByRole('button', { name: 'Update to 1.2.0' })).toBeInTheDocument();
+  });
+
+  it('follows updates', async () => {
+    getSkill.mockResolvedValueOnce(detail({ ...LIBRARY_SKILL, pin: PINNED }));
+    getSkill.mockResolvedValue(detail(LIBRARY_SKILL));
+    followLibraryItem.mockResolvedValue(CHANGE);
+    renderPage(DECK_PATH);
+    const panel = await screen.findByRole('region', { name: 'Library version' });
+    await userEvent.click(within(panel).getByRole('button', { name: 'Follow updates' }));
+    expect(followLibraryItem).toHaveBeenCalledWith('@nerve/deck');
+    expect(await within(panel).findByRole('button', { name: 'Pin this version' })).toBeInTheDocument();
+  });
+
+  it('says why a pin is not in effect, with Follow and Update', async () => {
+    getSkill.mockResolvedValue(detail({
+      ...LIBRARY_SKILL, version: '1.1.0', digest: NEW,
+      pin: { version: '1.0.0', in_effect: false, reason: 'withdrawn' },
+    }));
+    pinLibraryItem.mockResolvedValue(CHANGE);
+    renderPage(DECK_PATH);
+    const panel = await screen.findByRole('region', { name: 'Library version' });
+    expect(within(panel).getByText(
+      'Pin not in effect: the library withdrew version 1.0.0. This agent has version 1.1.0.',
+    )).toBeInTheDocument();
+    expect(screen.queryByText('Pinned')).not.toBeInTheDocument();
+    expect(within(panel).getByRole('button', { name: 'Follow updates' })).toBeInTheDocument();
+    await userEvent.click(within(panel).getByRole('button', { name: 'Update pin to 1.1.0' }));
+    expect(pinLibraryItem).toHaveBeenCalledWith('@nerve/deck', '1.1.0', NEW);
+  });
+
+  it('offers only Follow for the pin of a required skill', async () => {
+    getSkill.mockResolvedValue(detail({
+      ...LIBRARY_SKILL, installed_by: 'required', locked: true,
+      pin: { version: '1.0.0', in_effect: false, reason: 'required' },
+    }));
+    renderPage(DECK_PATH);
+    const panel = await screen.findByRole('region', { name: 'Library version' });
+    expect(within(panel).getByText(
+      'Pin not in effect: Example Corp requires this skill. It has the current version.',
+    )).toBeInTheDocument();
+    expect(within(panel).getAllByRole('button').map(b => b.textContent)).toEqual(['Follow updates']);
+  });
+
+  it('has no version panel for a required skill without a pin', async () => {
+    getSkill.mockResolvedValue(detail({ ...LIBRARY_SKILL, installed_by: 'required', locked: true }));
+    renderPage(DECK_PATH);
+    await screen.findByText('Required by Example Corp');
+    expect(screen.queryByRole('region', { name: 'Library version' })).not.toBeInTheDocument();
+  });
+
+  it('has no version panel on a locked instance', async () => {
+    getSkill.mockResolvedValue(detail({ ...LIBRARY_SKILL, pin: PINNED, changes_allowed: false }));
+    renderPage(DECK_PATH);
+    await screen.findByText('Pinned');
+    expect(screen.queryByRole('region', { name: 'Library version' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Make own copy' })).not.toBeInTheDocument();
+  });
+
+  it('makes an own copy and opens it', async () => {
+    getSkill.mockResolvedValue(detail(LIBRARY_SKILL));
+    copyLibraryItem.mockResolvedValue({ ...CHANGE, enabled: false, copy_id: 'deck' });
+    renderPage(DECK_PATH);
+    const panel = await screen.findByRole('region', { name: 'Library version' });
+    await userEvent.click(within(panel).getByRole('button', { name: 'Make own copy' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Make own copy' });
+    expect(within(dialog).getByText('skills/deck/')).toBeInTheDocument();
+    expect(within(dialog).getByText('Then Nerve turns the library skill off on this agent.')).toBeInTheDocument();
+    expect(within(dialog).getByText(/You can remove the library skill/)).toBeInTheDocument();
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Make copy' }));
+    expect(copyLibraryItem).toHaveBeenCalledWith('@nerve/deck', '1.0.0', OLD);
+    await waitFor(() => expect(screen.getByTestId('location')).toHaveTextContent(/^\/skills\/deck$/));
+  });
+
+  it('says nothing about Remove for a skill that is installed by default', async () => {
+    getSkill.mockResolvedValue(detail({ ...LIBRARY_SKILL, installed_by: 'default' }));
+    renderPage(DECK_PATH);
+    await userEvent.click(await screen.findByRole('button', { name: 'Make own copy' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Make own copy' });
+    expect(within(dialog).queryByText(/You can remove the library skill/)).not.toBeInTheDocument();
+  });
+
+  it('loads the skill again when the copy finds another release', async () => {
+    getSkill.mockResolvedValueOnce(detail(LIBRARY_SKILL));
+    getSkill.mockResolvedValue(detail({ ...LIBRARY_SKILL, version: '1.1.0', digest: NEW }));
+    copyLibraryItem.mockRejectedValue(conflict('release_changed', 'The library has another version of this skill now.'));
+    renderPage(DECK_PATH);
+    await userEvent.click(await screen.findByRole('button', { name: 'Make own copy' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Make own copy' });
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Make copy' }));
+    expect(await within(dialog).findByRole('alert')).toHaveTextContent('another version');
+    expect(await within(dialog).findByText(/the files of version\s+1\.1\.0/)).toBeInTheDocument();
+  });
+
+  it('shows the message of a refused copy', async () => {
+    getSkill.mockResolvedValue(detail(LIBRARY_SKILL));
+    copyLibraryItem.mockRejectedValue(conflict('skill_exists', 'This agent has a skill deck already. Nerve does not change it.'));
+    renderPage(DECK_PATH);
+    await userEvent.click(await screen.findByRole('button', { name: 'Make own copy' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Make own copy' });
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Make copy' }));
+    expect(await within(dialog).findByRole('alert')).toHaveTextContent('This agent has a skill deck already.');
+  });
+
+  it('shows that the skill is not found when its reload after a follow gives 404', async () => {
+    const { ApiError } = await import('../api/hosted');
+    getSkill.mockResolvedValueOnce(detail({ ...LIBRARY_SKILL, pin: PINNED }));
+    getSkill.mockRejectedValue(new ApiError(404, '{"detail": "Skill not found"}'));
+    followLibraryItem.mockResolvedValue({ ...CHANGE, installed_by: null, enabled: null });
+    renderPage(DECK_PATH);
+    await userEvent.click(await screen.findByRole('button', { name: 'Follow updates' }));
+    expect(await screen.findByText('Skill not found')).toBeInTheDocument();
   });
 });

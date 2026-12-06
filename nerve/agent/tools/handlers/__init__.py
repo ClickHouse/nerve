@@ -13,6 +13,7 @@ from nerve.agent.tools.handlers.artifacts import ARTIFACT_SPECS
 from nerve.agent.tools.handlers.config_pr import CONFIG_PR_SPECS
 from nerve.agent.tools.handlers.forms import FORM_SPECS
 from nerve.agent.tools.handlers.hoa import HOA_SPECS
+from nerve.agent.tools.handlers.library import LIBRARY_SPECS
 from nerve.agent.tools.handlers.mcp_admin import MCP_ADMIN_SPECS
 from nerve.agent.tools.handlers.memory import MEMORY_SPECS
 from nerve.agent.tools.handlers.notifications import NOTIFICATION_SPECS
@@ -52,6 +53,7 @@ def build_default_registry() -> ToolRegistry:
         *WAKEUP_SPECS,
         *WIDGET_SPECS,
         *ARTIFACT_SPECS,
+        *LIBRARY_SPECS,
         *WORKFLOW_RUN_SPECS,
         *REVIEW_LOOP_SPECS,
         *HOA_SPECS,

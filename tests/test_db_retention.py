@@ -77,6 +77,36 @@ class TestCompaction:
         assert thinking is None
         assert content == "hello"  # content is always kept
 
+    async def test_a_decision_message_of_the_skills_library_keeps_its_block(self, db: Database):
+        """Its block holds the reviewer's comment, which the content does
+        not have. Another old message of the session is compacted."""
+        await _make_session(db, "s1", last_memorized_at=_days_ago(1))
+        other = await _add_msg(db, "s1", created_at=_days_ago(100))
+        decision = await db.add_message(
+            "s1", role="assistant", content="Skills library: a decision.",
+            blocks=[{"type": "library_decision", "comment": "Keep the old phone list."}],
+            channel="library", external_id="library-decision:3d1f6a2b-8c4e-4f70-9a15-6b2e8d0c4f31",
+            created_at=_days_ago(100), actor=None,
+        )
+
+        # A fork of the session has a copy of the decision message.
+        await _make_session(db, "s2", last_memorized_at=_days_ago(1))
+        assert await db.copy_messages_to_session("s1", "s2") == 2
+
+        report = await db.compact_messages(full_days=30)
+
+        assert report["messages_compacted"] == 2
+        assert (await _blocks_thinking(db, other))[0] is None
+        blocks, _, _ = await _blocks_thinking(db, decision)
+        assert "Keep the old phone list." in blocks
+        async with db.db.execute(
+            "SELECT external_id, blocks FROM messages WHERE session_id = 's2' ORDER BY id",
+        ) as cur:
+            copied_other, copied_decision = await cur.fetchall()
+        assert copied_other["blocks"] is None
+        assert copied_decision["external_id"].startswith("forkcopy:")
+        assert "Keep the old phone list." in copied_decision["blocks"]
+
     async def test_recent_message_untouched(self, db: Database):
         """A message inside the full-retention window keeps its blocks."""
         await _make_session(db, "s1", last_memorized_at=_days_ago(1))

@@ -91,6 +91,7 @@ The browser tab title is the agent's name, and on the chat page the open session
 - **Resumable sessions** — Sessions persist across server restarts via SDK `--resume` flag; full conversation context is restored
 - **A session that does not exist**: the address of a session is `/chat/<session ID>`, and an address can outlive its session, as a bookmark or as a link in a message. So can the address of a new chat that was reloaded before its first message. The chat page then shows "This session does not exist" with a **New chat** button in place of the messages, and no composer; the header reads "Session not found". The rest of the page works as usual. A new chat, from the button, the sidebar or the shortcut, takes along what was typed for the session, after the text that an unsent chat holds already. A tab that was open on a session when another tab deleted it shows the same after it reloads or reconnects, with nothing of the session left in the view. When the session exists at a later connect, or starts to run, the page shows it again
 - **Stop button** — While a turn streams, a split red Stop replaces send. The button stops the orchestrator's turn only: background agents keep running. Its caret offers "Stop turn and send" (stop, then send the composer's text) and "Stop all agents…". If the turn does not end within 5 s while agents run, a banner offers "Force stop…" (it restarts the runtime and lists what ends); on a runtime that cannot spare background agents, the banner asks before stopping them. See [agents.md](agents.md#stopping)
+- **Model and effort**: The composer's model menu and effort picker set this chat's model and reasoning effort; other chats keep theirs. A new chat binds both when it is created; in a running chat a change applies from the next message and restarts the chat's runtime (the conversation resumes), so both pickers are disabled while agents run. Effort "Default" follows `agent.effort`; levels the chosen model can't take are greyed out. Sub-agents inherit the chat's effort unless a call asks for its own (see [agents.md](agents.md#effort)). The header badge shows the effort next to the model when it isn't Default
 - **Queued messages**: The composer always sends. While a turn streams, Enter queues the message: a row above the composer shows it (also in other tabs, with its source when it came from a channel or the API) until it runs, and its bubble shows at the end of the transcript when it starts, in every tab. The rows are in run order, the top one runs next; the arrows on a row move it up or down, for any queued message. Your own rows can be edited (✎: cancel it and continue editing its text in the composer) or cancelled (×); either way its text comes back into the composer, so nothing typed is lost
 - **Attached files**: the composer takes files of up to 20 MB each. An image (PNG, JPEG, GIF, WebP) or a PDF goes to the model as an image or a document. The text of any other file goes into the message, but all files of one message together add at most 512 KB of text. For a file that does not fit (for example a HAR capture of a few MB) or that is not UTF-8 text, the message gives the model only the file's name, size and path in the workspace's `.uploads/` folder, and the agent reads the parts that it needs with its tools. A message stays in the conversation, so text that is too long for the model's context window would make every later turn of the chat fail
 - **Daybreak**: in a Codex chat, when the signed-in Codex account has Daybreak on at least one model, the composer has a **Daybreak** toggle next to the model menu. It turns Codex's Daybreak cyber access program on or off for this chat, from the chat's next message. On a model without Daybreak the toggle is greyed out and names the models that offer it. See [Daybreak](config.md#daybreak-per-chat-switch).
@@ -894,20 +895,70 @@ Uses Zustand for lightweight state management:
   - The Skills page has two sections. **This agent's skills** holds the
     workspace skills: a person can create, change, delete and turn them on or
     off. **Provided** holds the read-only skills, in one group for each
-    source: first **From the platform**, then **From the Nerve skills library** (the
-    library of the MCP gateway in external mode), then the other sources by
-    name. A provided skill has a switch to turn it on or off, except a skill
+    source: first **From the platform**, then the two groups of the library
+    of the MCP gateway in external mode, **From your organization** (the
+    `@org/<slug>` skills) and **From the Nerve skills library** (the
+    `@nerve/<slug>` skills), then the other sources by name. A provided skill has a switch to turn it on or off, except a skill
     that the organization requires (below), and no edit or delete control.
     When a provided skill is required, the text under **Provided** says that
     such a skill stays on. The page hides **Provided** when no source
     provides a skill.
-  - The groups come from the `source` field of `GET /api/skills`, with the
-    headings in `PROVIDED_SOURCES` (`web/src/pages/skillSources.ts`). A source
-    that is not in it gets the heading "From <source>".
-  - A provided skill has a badge with its source (**Platform** for a platform
-    skill, **Published by Nerve** for a library skill). Its detail view is read
-    only, without Save or Delete.
+  - The groups come from the `source` field of `GET /api/skills` and, for a
+    library skill, the scope of its id (`providedGroup`), with the headings
+    in `PROVIDED_SOURCES` (`web/src/pages/skillSources.ts`). A source that is
+    not in it gets the heading "From <source>".
+  - A provided skill has a badge with its group (**Platform** for a platform
+    skill, **Your organization** for an `@org` library skill, **Published by
+    Nerve** for an `@nerve` library skill). Its detail view is read only,
+    without Save or Delete. The library browser has the badge **Your
+    organization** on each `@org` result and in its detail.
+  - **Suspended**, above the two sections, lists each library skill that the
+    organization suspended (`library.suspended` of `GET /api/skills`): its
+    name, its id and the reason of the organization as plain text, with no
+    switch and no detail view. The page hides it when no skill is
+    suspended. The first-use text "No skills yet" shows only when the agent
+    has no skill and no suspended skill.
   - A skill with `locked` (a library skill that the organization made
     required) has a switch that is disabled, on the card and on the detail
     view, the text "Required by ‹tenant name›", and a link to the
     console page of `managed_by` (only an `http` or `https` URL). Turning a default library skill on or off changes it for everyone using that agent.
+  - A library skill says how it got on the agent: "Installed by default",
+    "Installed from the console" (with the console link of `managed_by`), or
+    "Added on this agent". An install from the console or from this agent
+    has **Remove** (except on a locked instance); the on or off choice of
+    the skill stays. A required or default skill has no **Remove**. A
+    library skill whose files Nerve could not get (`failed`)
+    has the badge of its group and the badge **Failed**, no switch and no detail view; a required one
+    still says "Required by ‹tenant name›" with the console link.
+  - A library skill whose pin is in effect has the badge **Pinned**, and
+    "Version X is available" when the library has a newer version. A pin
+    that is not in effect says why: "Pin not in effect: the library
+    withdrew version X" or "...: ‹tenant name› requires this skill". A
+    failed pinned skill has **Update to X** and **Follow updates** on its
+    card.
+  - The detail view of a library skill has the panel **Library version**
+    (`LibraryReleasePanel`; not on a locked instance, and for a required
+    skill only while it has a pin). It says whether the skill follows
+    updates or is pinned, with **Pin this version**, **Follow updates**,
+    **Show changes** and **Update to X** for a newer version, **Update pin
+    to X** for a withdrawn pinned version, and **Make own copy**. **Show
+    changes** opens a dialog with the name and the description of both
+    versions as plain text and a `DiffView` of each changed file. **Make own
+    copy** opens a dialog that says what the copy is and that the library
+    skill goes off; after the copy the page opens the new skill. When the
+    library has another current release, the page shows the message and
+    loads the skill again.
+  - **Browse library** (shown when `library.offered` of `GET /api/skills` is
+    true) opens `/library` (`LibraryBrowserPage`). It has a search
+    field (the search runs 300 ms after the last key press), a tag filter
+    with the count of results of each tag (at most 5 tags), the results with
+    their tags, release and "Used by N agents", and pages of 50. A result
+    shows how it is on the agent ("Required", "Installed by default",
+    "Installed from the console", "Added") or has **Add** (disabled on a
+    locked instance, with the reason); an install has **Remove**, with the
+    same rule as on the Skills page. The page shows
+    the results of the current query only: while a new search runs, and
+    after a failed one, no earlier result is shown. The name of a
+    result opens a dialog with the files of the item in a read-only viewer,
+    and **Add** or **Remove**. Each error shows the `detail.message` of
+    Nerve.

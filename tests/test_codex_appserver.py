@@ -16,7 +16,6 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-import os
 from pathlib import Path
 
 import pytest
@@ -56,6 +55,7 @@ def _deps(cfg: NerveConfig, *, gateway_port: int = 8900) -> BackendDeps:
         registry=None,
         tool_ctx_factory=lambda sid: None,
         external_mcp_servers=lambda: [],
+        library=lambda: None,
         gateway_port=lambda: gateway_port,
         mint_session_token=lambda sid: f"tok-{sid}",
     )

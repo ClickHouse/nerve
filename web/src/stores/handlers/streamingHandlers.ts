@@ -158,7 +158,10 @@ export function handleModelChanged(
     to: msg.to_model,
     downgrade: msg.downgrade,
   });
-  set({ streamingBlocks: blocks });
+  // The header's model badge follows the marker: away from the session's
+  // model it names the model that answers now, and back on it, the session's
+  // own again.
+  set({ streamingBlocks: blocks, servingModel: msg.downgrade ? msg.to_model : null });
 }
 
 export function handleAutoTurn(

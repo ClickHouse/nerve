@@ -70,6 +70,10 @@ class BackendDeps:
     # External mode: every server in ``external_mcp_servers`` comes from the
     # MCP gateway's catalog (see nerve.mcp_gateway).
     managed_mcp: bool = False
+    # External mode: the library of the MCP gateway
+    # (nerve.skills.library.GatewayLibrary), None without one. Its tools
+    # exist only while it has a library document.
+    library: Callable[[], Any] = field(default=lambda: None)
 
 
 def build_backends(deps: BackendDeps) -> dict[str, AgentBackend]:

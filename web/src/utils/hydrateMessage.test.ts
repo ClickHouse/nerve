@@ -1,7 +1,27 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { hydrateMessage } from './hydrateMessage';
 
 describe('hydrateMessage', () => {
+  it('reads the stored SQLite time as UTC, also outside UTC', () => {
+    // Node reads TZ again when it changes.
+    vi.stubEnv('TZ', 'America/New_York');
+    try {
+      const decision = hydrateMessage({
+        id: 3, role: 'assistant', channel: 'library', created_at: '2024-12-04 10:00:00',
+        blocks: [{ type: 'library_decision', proposal: 'p', item: '@org/x', state: 'approved', version: '1.2.0', comment: '' }],
+      });
+      expect(decision.created_at).toBe('2024-12-04T10:00:00.000Z');
+      expect(new Date(decision.created_at!).getHours()).toBe(5);
+      const user = hydrateMessage({ id: 4, role: 'user', content: 'hi', created_at: '2024-12-04 10:00:00' });
+      expect(user.created_at).toBe('2024-12-04T10:00:00.000Z');
+      // An ISO time stays as it is.
+      expect(hydrateMessage({ id: 5, role: 'user', content: 'hi', created_at: '2024-12-04T10:00:00+01:00' }).created_at)
+        .toBe('2024-12-04T10:00:00+01:00');
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   it('keeps the session a stored row is part of, and names none where the row names none', () => {
     expect(hydrateMessage({ id: 1, role: 'assistant', session_id: 'chat-a', blocks: [] }).session_id).toBe('chat-a');
     expect(hydrateMessage({ id: 2, role: 'user', session_id: 'chat-a', content: 'hi' }).session_id).toBe('chat-a');

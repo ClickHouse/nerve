@@ -6,6 +6,8 @@ import json
 from datetime import datetime, timezone
 from typing import Any
 
+from nerve.agent.effort import METADATA_KEY as EFFORT_METADATA_KEY
+from nerve.agent.effort import effort_from_metadata
 from nerve.identity import (
     CAUSE_FROM_ACTOR,
     UNATTRIBUTED,
@@ -452,6 +454,9 @@ class SessionStore:
             await self.db.execute("DELETE FROM channel_sessions WHERE session_id = ?", (session_id,))
             # What the session's widgets saved goes with it.
             await self.db.execute("DELETE FROM widget_states WHERE session_id = ?", (session_id,))
+            # The proposals of the session to the skills library: their
+            # decisions go into this session only.
+            await self.db.execute("DELETE FROM library_proposals WHERE session_id = ?", (session_id,))
             await self.db.execute("DELETE FROM messages WHERE session_id = ?", (session_id,))
             await self.db.execute("DELETE FROM sessions WHERE id = ?", (session_id,))
             if row is not None:
@@ -498,6 +503,12 @@ class SessionStore:
         Both updates run in one transaction (the column sync is inlined —
         calling :meth:`update_session_fields` here would deadlock on the
         non-reentrant write lock).
+
+        The session's effort pick (``metadata["effort"]``) is not this
+        method's to change: :meth:`set_session_effort` owns it. The stored
+        value is kept whatever ``metadata`` says, so a caller that read the
+        metadata before an effort change and writes its copy back afterwards
+        cannot undo the change.
         """
         col_sync: dict[str, str | None] = {}
         if "sdk_session_id" in metadata:
@@ -510,9 +521,14 @@ class SessionStore:
                 "SELECT metadata FROM sessions WHERE id = ?", (session_id,),
             ) as cursor:
                 row = await cursor.fetchone()
-            out = {k: v for k, v in metadata.items() if k not in OWNED_METADATA_KEYS}
+            stored_raw = row["metadata"] if row else None
+            stored_effort = effort_from_metadata(stored_raw)
+            owned = (EFFORT_METADATA_KEY, *OWNED_METADATA_KEYS)
+            out = {k: v for k, v in metadata.items() if k not in owned}
+            if stored_effort is not None:
+                out[EFFORT_METADATA_KEY] = stored_effort
             try:
-                stored = json.loads((row["metadata"] if row else None) or "{}")
+                stored = json.loads(stored_raw or "{}")
             except (TypeError, ValueError):
                 stored = {}
             if isinstance(stored, dict):
@@ -685,6 +701,58 @@ class SessionStore:
             await self.db.execute(
                 "UPDATE sessions SET metadata = ? WHERE id = ?",
                 (json.dumps(meta), session_id),
+            )
+        return True
+
+    async def set_session_effort(
+        self,
+        session_id: str,
+        effort: str | None,
+        *,
+        attribution: Attribution = UNATTRIBUTED,
+    ) -> bool:
+        """Set the session's effort pick, or clear it with ``None`` (Default).
+
+        The only writer of ``metadata["effort"]`` (``update_session_metadata``
+        keeps the stored value). ``effort`` must already be a valid level or
+        ``None`` (see :func:`nerve.agent.effort.normalize_effort`). In the
+        same transaction a change records an ``effort_changed`` session event
+        with ``attribution``; its details hold the new value and the
+        ``previous`` one, ``None`` standing for Default.
+
+        Returns whether the stored value changed. An unknown session returns
+        ``False`` and writes nothing.
+        """
+        async with self._atomic():
+            async with self.db.execute(
+                "SELECT metadata FROM sessions WHERE id = ?", (session_id,),
+            ) as cursor:
+                row = await cursor.fetchone()
+            if row is None:
+                return False
+            try:
+                meta = json.loads(row["metadata"] or "{}")
+            except (TypeError, ValueError):
+                meta = {}
+            if not isinstance(meta, dict):
+                meta = {}
+            previous = effort_from_metadata(meta)
+            if previous == effort:
+                return False
+            if effort is None:
+                meta.pop(EFFORT_METADATA_KEY, None)
+            else:
+                meta[EFFORT_METADATA_KEY] = effort
+            await self.db.execute(
+                "UPDATE sessions SET metadata = ? WHERE id = ?",
+                (json.dumps(meta), session_id),
+            )
+            await self.db.execute(
+                _SESSION_EVENT_SQL,
+                _session_event_params(
+                    session_id, "effort_changed",
+                    {"effort": effort, "previous": previous}, attribution,
+                ),
             )
         return True
 
