@@ -28,11 +28,14 @@ PICKED = "claude-opus-5"
 
 
 def _engine() -> AgentEngine:
-    """An engine with only what serving-model tracking reads."""
+    """An engine with only what serving-model tracking and the session
+    status read."""
     engine = AgentEngine.__new__(AgentEngine)
     engine._session_models = {}
     engine._observed_models = {}
     engine._workflows = {}
+    engine._live_usage = {}
+    engine._agents_cost_base = {}
     return engine
 
 
