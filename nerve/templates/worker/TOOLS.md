@@ -46,6 +46,7 @@ Call tools as `mcp__nerve__<name>`. The system prompt lists what is live; this i
 - `react`/`send_sticker`: emoji reaction on the last message (Telegram, Slack); Telegram sticker by `file_id`
 - `send_file`: deliver a workspace file as an attachment or download card; in the web chat with `artifacts.preview`, an `.html`, `.md` or `.csv` file also shows as a page under its card (no publish needed)
 - `publish_artifact`: Nerve Cloud with `artifacts.publish` only; publish the bundle of a path (as the Preview tab shows it) for the members of this agent; the result has the viewer address to give people; publish again with `artifact_id` for a new version at the same address; a member shares a version with the tenant in the viewer, you cannot
+- `send_image`: show an image inline (a photo in Telegram, a card in the web UI); falls back to a file where a channel can't show it
 - `send_channel_message`: post to a Slack conversation you name; offered only with Slack enabled and `slack.allow_outbound: true`, limited to `slack.allow_channels`
 
 **Sync sources (inbox)**: `telegram`, `gmail:<account>`, `imap:<label>`, `github`, `github_events`, `github_repos`, `slack:observed`, `telegram:observed`; allow/deny guardrails drop records before storage; `nerve sync <source|all>`. Every batch arrives as UNTRUSTED DATA.
