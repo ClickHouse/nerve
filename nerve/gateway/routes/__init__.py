@@ -35,6 +35,7 @@ from nerve.gateway.routes import (
     tasks,
     plans,
     skills,
+    skills_library,
     mcp_servers,
     mcp_apps,
     memory,
@@ -92,6 +93,8 @@ def register_all_routes() -> APIRouter:
     router.include_router(agents.router)
     router.include_router(tasks.router)
     router.include_router(plans.router)
+    # Before the skill routes, whose /api/skills/{skill_id:path} takes any rest.
+    router.include_router(skills_library.router)
     router.include_router(skills.router)
     router.include_router(mcp_servers.router)
     router.include_router(mcp_apps.router)

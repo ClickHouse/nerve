@@ -1895,6 +1895,35 @@ def _load_cron_gate_plugins(config) -> None:
         )
 
 
+def _transcription_lines(config, warnings: list[str]) -> list[str]:
+    """Doctor lines for voice transcription; a failed install goes to *warnings*."""
+    import time
+
+    from nerve.transcription import (
+        RETRY_AFTER_SECONDS, chosen_model, is_installed, last_failure,
+    )
+
+    settings = config.transcription
+    if not settings.enabled:
+        return ["[--] Voice messages are not transcribed (transcription.enabled: false)"]
+    model = chosen_model(settings)
+    if model and is_installed(model):
+        return [f"[OK] Voice transcription: local Whisper, {model}"]
+    failure = last_failure()
+    if failure is not None:
+        hours = max(0, (RETRY_AFTER_SECONDS - (time.time() - failure["at"])) / 3600)
+        warnings.append(
+            f"[WARN] Voice transcription: installing {failure['model']} failed "
+            f"({failure['error'].splitlines()[0][:200]}); next attempt in "
+            f"{hours:.0f} h, or run 'nerve setup-transcription'"
+        )
+        return []
+    return [
+        "[--] Voice transcription: the local model is installed when the "
+        "Telegram bot starts, if this host can run one"
+    ]
+
+
 def doctor_report(config, config_source: str = "", check_api: bool = False) -> str:
     """Run doctor checks and return the report as a plain-text string.
 
@@ -2179,6 +2208,7 @@ def doctor_report(config, config_source: str = "", check_api: bool = False) -> s
                 )
         else:
             errors.append("[ERR] Telegram enabled but bot_token not set")
+        lines.extend(_transcription_lines(config, warnings))
     else:
         lines.append("[--] Telegram disabled")
 
@@ -3181,6 +3211,91 @@ def sync(ctx: click.Context, source: str) -> None:
     _run_against_db(ctx, _run())
 
 
+@main.command("setup-transcription")
+@click.option("--model", "model_name", default=None,
+              help="Install this model instead of the recommended one, e.g. small.")
+@click.option("--disable", is_flag=True,
+              help="Stop transcribing voice messages; installed files stay.")
+@click.pass_context
+def setup_transcription(ctx: click.Context, model_name: str | None, disable: bool) -> None:
+    """Install the local Whisper model for voice messages now.
+
+    Nerve does this on its own when the Telegram bot starts; this runs it in
+    the foreground: the model recommended for this host (or --model), then
+    transcription on. --disable turns it off (transcription.enabled: false).
+    Nothing is sent off the machine.
+    """
+    from nerve.config import TranscriptionConfig
+    from nerve.setup_writer import CONFIG_YAML_HEADER, merge_machine_paths
+    from nerve.transcription import (
+        MODELS, InstallError, detect_host, ensure_installed, model_named, recommend,
+        transcription_home,
+    )
+
+    config_dir = Path(ctx.obj["config_dir"])
+    config = ctx.obj["config"]
+    if config is not None and getattr(config, "lockdown", False):
+        raise click.ClickException(
+            "This instance is locked (remote-only); set transcription.* in its "
+            "config instead."
+        )
+    # Under Docker the model must be built inside the container: one built
+    # here would hold this host's binaries, which the container cannot run.
+    if config is not None and _is_docker_mode(config):
+        args = ["exec", "nerve", "nerve", "setup-transcription"]
+        if model_name:
+            args += ["--model", model_name]
+        if disable:
+            args.append("--disable")
+        ctx.exit(_docker_compose(config_dir, args))
+        return
+
+    def write(updates: dict) -> None:
+        merge_machine_paths(config_dir / "config.yaml", updates, header=CONFIG_YAML_HEADER)
+
+    def apply_now() -> None:
+        try:
+            ctx.invoke(reload)
+        except click.ClickException:
+            click.echo("Nerve is not running here; it reads this when it starts.")
+
+    if disable:
+        write({"transcription.enabled": False})
+        click.echo("Voice messages are no longer transcribed.")
+        apply_now()
+        return
+
+    if model_name is not None and model_named(model_name) is None:
+        names = ", ".join(m.name for m in MODELS)
+        raise click.BadParameter(f"choose one of: {names}", param_hint="--model")
+
+    host = detect_host(transcription_home())
+    recommended = recommend(host)
+    click.echo(f"This host: {host.describe()}")
+    click.echo(f"Recommended model: {recommended or 'none fits'}")
+    settings = TranscriptionConfig(
+        enabled=True,
+        model=model_name or (config.transcription.model if config is not None else ""),
+        language=config.transcription.language if config is not None else "",
+    )
+    try:
+        model = ensure_installed(
+            settings, progress=lambda line: click.echo(f"  {line}"), force=True,
+        )
+    except InstallError as e:
+        raise click.ClickException(str(e)) from None
+    if model is None:
+        raise click.ClickException(
+            "No model fits the memory or the free disk space here; pass --model to choose one."
+        )
+    updates: dict = {"transcription.enabled": True}
+    if model_name:
+        updates["transcription.model"] = model_name
+    write(updates)
+    click.secho(f"Voice messages are transcribed locally with {model}.", fg="green")
+    apply_now()
+
+
 @main.command("setup-telegram")
 @click.pass_context
 def setup_telegram(ctx: click.Context) -> None:
@@ -3756,13 +3871,13 @@ async def _start_one_shot_engine(config, db):
 
     While the gateway runs, the agent records a previous process left live
     are the gateway's own agents, so the engine leaves them alone instead of
-    marking them interrupted.
+    marking them interrupted. The engine never sends the library report.
     """
     from nerve.agent.engine import AgentEngine
 
     engine = AgentEngine(config, db)
     gateway_running, _pid = _get_daemon_status()
-    await engine.initialize(reconcile_agents=not gateway_running)
+    await engine.initialize(reconcile_agents=not gateway_running, report_library=False)
     return engine
 
 

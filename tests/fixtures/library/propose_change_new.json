@@ -1,0 +1,16 @@
+{
+  "item": "@org/shift-checklist",
+  "baseVersion": null,
+  "name": "Shift checklist",
+  "description": "Check the queues and the alerts at the start of a support shift.",
+  "files": [
+    {
+      "path": "SKILL.md",
+      "content": "# Shift checklist\n\nCheck the queues, then the alerts, then the handover notes.\n"
+    }
+  ],
+  "rationale": "The scheduled start-of-shift job repeats these steps each day.",
+  "sessions": [],
+  "inputs": [],
+  "requestedBy": null
+}

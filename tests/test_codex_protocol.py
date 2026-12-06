@@ -30,6 +30,7 @@ def _client(tmp_path, **codex_overrides) -> CodexClient:
     deps = SimpleNamespace(
         config=lambda: cfg,
         external_mcp_servers=lambda: [],
+        library=lambda: None,
         gateway_port=lambda: None,
         mint_session_token=None,
         tool_ctx_factory=lambda sid: None,

@@ -27,7 +27,7 @@ export type WSMessage =
   | { type: 'session_langfuse'; session_id: string; langfuse_trace: boolean }
   // `agents` is the roster snapshot, sent on every bind and switch (also when
   // the session is idle); `buffered_events` only while a turn runs.
-  | { type: 'session_status'; session_id: string; is_running: boolean; status?: string; buffered_events?: WSMessage[]; agents?: AgentSnapshot }
+  | { type: 'session_status'; session_id: string; is_running: boolean; status?: string; serving_model?: string | null; buffered_events?: WSMessage[]; agents?: AgentSnapshot }
   | { type: 'session_forked'; source_id: string; fork_id: string; title: string }
   | { type: 'session_resumed'; session_id: string }
   | { type: 'session_archived'; session_id: string }
@@ -59,6 +59,9 @@ export type WSMessage =
   // whenever the ingress recorded nobody, which renders exactly as before.
   // `client_msg_id` is the sending tab's id for the message, so another tab
   // can tell the bubble is still queued.
+  // A decision of the skills library that Nerve wrote into the transcript:
+  // the stored row, with its id.
+  | { type: 'library_decision'; session_id: string; message: { id: number; session_id: string; role: 'assistant'; content: string; blocks: unknown[]; channel: string; created_at: string } }
   | { type: 'user_message'; session_id: string; content: string; blocks?: { type: string; url?: string; filename?: string; media_type?: string; size?: number }[] | null; actor_id?: string | null; client_msg_id?: string | null }
   // pending_wakeup_at / has_background_tasks ride along with every transition:
   // a turn can end with the session still parked on scheduled or background

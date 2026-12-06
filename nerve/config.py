@@ -1666,6 +1666,14 @@ class TelegramConfig:
     # restores the old behaviour: a reply is context-only — it quotes the
     # replied-to message and lands in the active session, like a plain message.
     reply_routes_to_origin_session: bool = True
+    # On (the default), a file the user sends — a photo, a document of any
+    # type, a voice message, audio, a video, a video note or a GIF, on the
+    # message itself or on the message it replies to — is saved in the
+    # session's upload directory (<workspace>/.uploads/<session id>/), and
+    # the turn names the saved path, so the agent can open the file with its
+    # tools. False writes nothing to disk: the turn names the attachment and
+    # carries only what is read inline (photos, images, PDFs, text, ZIPs).
+    save_attachments: bool = True
     # Chats whose traffic feeds the inbox — see ChannelSourceConfig.
     source: ChannelSourceConfig = field(default_factory=ChannelSourceConfig)
 
@@ -1714,6 +1722,7 @@ class TelegramConfig:
             reply_routes_to_origin_session=d.get(
                 "reply_routes_to_origin_session", True,
             ),
+            save_attachments=d.get("save_attachments", True),
             source=ChannelSourceConfig.from_dict(
                 d.get("source", {}), subject="chats",
             ).outside_hosted_mode("chats"),
@@ -1875,6 +1884,37 @@ class SlackConfig:
             stream_mode=stream_mode,
             commands=_slack_commands(d.get("commands")),
             source=source,
+        )
+
+
+@dataclass
+class TranscriptionConfig:
+    """Local speech-to-text for voice messages (see nerve.transcription).
+
+    On by default and never asked about: when the Telegram bot starts, the
+    model recommended for this host is installed in the background, or
+    skipped when none fits. Nothing is sent off the machine. Machine-local,
+    as the model is installed on this box.
+    """
+
+    # False: no model is installed and voice messages stay files.
+    enabled: bool = True
+    # A faster-whisper model offered by nerve.transcription.MODELS; "" is
+    # the one recommended for this host.
+    model: str = ""
+    # An ISO 639-1 code such as "ru" to skip language detection; "" detects.
+    language: str = ""
+    # A transcription that runs longer is stopped and the file goes on alone.
+    timeout_seconds: int = 300
+
+    @classmethod
+    @_coerced
+    def from_dict(cls, d: dict) -> TranscriptionConfig:
+        return cls(
+            enabled=d.get("enabled", True),
+            model=d.get("model") or "",
+            language=d.get("language") or "",
+            timeout_seconds=d.get("timeout_seconds", 300),
         )
 
 
@@ -4622,6 +4662,7 @@ class NerveConfig:
     telegram: TelegramConfig = field(default_factory=TelegramConfig)
     slack: SlackConfig = field(default_factory=SlackConfig)
     email: EmailConfig = field(default_factory=EmailConfig)
+    transcription: TranscriptionConfig = field(default_factory=TranscriptionConfig)
     sync: SyncConfig = field(default_factory=SyncConfig)
     memory: MemoryConfig = field(default_factory=MemoryConfig)
     cron: CronConfig = field(default_factory=CronConfig)
@@ -5127,6 +5168,7 @@ class NerveConfig:
             telegram=TelegramConfig.from_dict(d.get("telegram", {}), locked=locked),
             slack=SlackConfig.from_dict(d.get("slack", {}), locked=locked),
             email=EmailConfig.from_dict(d.get("email") or {}),
+            transcription=TranscriptionConfig.from_dict(d.get("transcription") or {}),
             sync=SyncConfig.from_dict(d.get("sync", {})),
             memory=MemoryConfig.from_dict(d.get("memory", {})),
             cron=CronConfig.from_dict(d.get("cron", {}), workspace=workspace, locked=locked),

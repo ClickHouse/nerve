@@ -140,6 +140,16 @@ gateway:
   # 0 (the default) means no wait. See "Shutdown Sequence" in docs/architecture.md.
   # drain_timeout_seconds: 0
 
+# Voice transcription — local Whisper for Telegram voice messages and video
+# notes; nothing leaves the machine. On by default: when the bot starts, the
+# model recommended for this host is installed in the background (skipped when
+# none fits). `enabled: false` installs nothing.
+# transcription:
+#   enabled: true
+#   model: ""              # "" = recommended; or tiny | base | small | medium | large-v3-turbo | large-v3
+#   language: ""           # e.g. "ru" to skip detection
+#   timeout_seconds: 300
+
 # Channels
 telegram:
   enabled: true
@@ -152,6 +162,10 @@ telegram:
   dm_policy: pairing
   # allowed_users: [123456789]   # users allowed to use the bot (or pair instead)
   stream_mode: partial           # "partial" (edit messages) or "full" (wait for complete)
+  # Files and media users send (documents, voice, audio, video, ...) are saved
+  # under <workspace>/.uploads/<session id>/ and the agent gets the path.
+  # false writes nothing to disk; photos, PDFs and text are still read inline.
+  # save_attachments: true
   #
   # Feed the source inbox from watched group chats, reaching it as the source
   # "telegram:observed". This grant is independent of allowed_users: a sender

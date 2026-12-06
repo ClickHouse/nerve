@@ -124,7 +124,9 @@ class TestParse:
 
 
 class FakeGateway:
-    """``GET /catalog`` of an MCP gateway, as an httpx transport."""
+    """``GET /catalog`` of an MCP gateway, as an httpx transport. It offers
+    no library: ``/library`` answers 404 (tests/test_skill_library.py has a
+    gateway with a library)."""
 
     def __init__(self, document: dict | None = None):
         self.document = document if document is not None else _document("docs")
@@ -135,6 +137,8 @@ class FakeGateway:
         self.requests: list[httpx.Request] = []
 
     async def __call__(self, request: httpx.Request) -> httpx.Response:
+        if request.url.path.startswith("/library"):
+            return httpx.Response(404)
         self.requests.append(request)
         if self.delay:
             await asyncio.sleep(self.delay)

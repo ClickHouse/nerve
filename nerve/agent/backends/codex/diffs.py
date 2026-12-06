@@ -23,6 +23,8 @@ from __future__ import annotations
 
 import re
 
+from nerve.gateway.diff import split_lines
+
 _HUNK_RE = re.compile(
     r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@",
 )
@@ -38,15 +40,17 @@ def reverse_apply_unified_diff(diff: str, after_text: str) -> str | None:
     if not diff:
         return None
 
-    keepends = after_text.splitlines(keepends=True)
+    # The line rule of the session diffs: universal newlines only, so a
+    # line with U+2028 or U+0085 stays one line.
+    keepends = split_lines(after_text)
     # Removed lines are re-inserted with the file's dominant terminator so
-    # CRLF files round-trip (diff.splitlines() strips the \r from hunk
-    # body lines; comparisons go through _line(), which strips both).
+    # CRLF files round-trip (the hunk body lines below have no line end;
+    # comparisons go through _line(), which strips both).
     eol = "\r\n" if "\r\n" in after_text else "\n"
     before_parts: list[str] = []
     pos = 0  # cursor into keepends (0-based line index of after_text)
 
-    lines = diff.splitlines()
+    lines = [line.rstrip("\r\n") for line in split_lines(diff)]
     i = 0
     saw_hunk = False
     while i < len(lines):

@@ -108,7 +108,7 @@ Abstract communication layer with three components:
 - **Archives** (`archives.py`) — bounded one-level ZIP unpacking shared by Telegram and Slack. The download cap is on compressed bytes, so entry count, per-entry and aggregate uncompressed size, and compression ratio are all checked against the archive directory before an entry is read.
 
 Implementations:
-- **Telegram** — python-telegram-bot v21+ with partial message streaming (edit-in-place, 1.5s rate limit), inline keyboard buttons for notification questions, `/reply` command for free-text answers; a reply to a question card answers it too. With `telegram.reply_routes_to_origin_session`, a reply routes to the session that produced the replied-to message; the message→session map is the `channel_reply_routes` table (recorded whether or not the flag is on, pruned after 90 days by the maintenance tick), so it survives restarts
+- **Telegram** — python-telegram-bot v21+ with partial message streaming (edit-in-place, 1.5s rate limit), inline keyboard buttons for notification questions, `/reply` command for free-text answers; a reply to a question card answers it too. With `telegram.reply_routes_to_origin_session`, a reply routes to the session that produced the replied-to message; the message→session map is the `channel_reply_routes` table (recorded whether or not the flag is on, pruned after 90 days by the maintenance tick), so it survives restarts. Inbound files and media (photos, documents, voice, audio, video, video notes, GIFs, every part of an album) are saved under `<workspace>/.uploads/<session id>/` and recorded in `uploaded_files`, as web uploads are, so deleting the session deletes them; the turn names the path. `telegram.save_attachments: false` turns saving off. When the bot starts it installs, in the background, the local Whisper model recommended for the host (`nerve.transcription`: its own virtual environment under `NERVE_HOME/transcription/`, one child process per file; skipped when none fits or with `transcription.enabled: false`); voice messages and video notes are then transcribed, and one sent alone is answered with its transcript by the channel and the transcript is the turn's message
 - **Slack** — slack_sdk Socket Mode (outbound WebSocket, no public URL) with partial streaming via `chat.update`, Block Kit buttons, `/nerve` slash command, and per-thread sessions. `SlackAccessPolicy` (`slack_access.py`) composes user, channel, and DM guardrails; in channels the bot answers only on mention or in a thread it already owns. A reply in the thread under a notification card goes to the session that raised the notification, under the session key of that thread.
 - **Hosted** (`hosted/`): provider traffic that a shared channel gateway holds (`slack.mode: hosted`). Nerve has no provider tokens. Each gateway replica opens a WebSocket to `/_internal/channel/v1/stream`, authenticated with a token that the gateway signs (ES256, issuer `nerve-gateway`, audience `nerve-channel`, subject naming this exact tenant and agent, at most 300 seconds of lifetime). One inbox reader pulls admitted events over the preferred stream: read, process, acknowledge, and read again until a page is empty. The runtime builds one `HostedChannel` for each provider in the table of hosted chat providers (`hosted/providers.py`), which gives each provider its hosted mode, its switch, and its channel settings, with defaults for a provider whose config has none. The entries are Slack and email: usable `channels.hosted` settings give the email channel, `email.enabled` switches it per event, and the subscriptions frame names `email` while it is on, because the gateway takes member mail only for a subscribed agent. `HostedChannel` registers under the provider's name, so the router and tools see `slack` as with Socket Mode, and uses the same session keys. When the gateway names the provider in a connection's capabilities, a channel uses only the connections of its own provider. The connection's behaviour can tell the router to post nothing for a turn (`InboundMessage.post_answer`), so that the agent answers only with a tool, and can keep a conversation in its last session past the sticky period. The gateway decides which events invoke the agent: a direct message, a mention of the agent, a thread reply, a reaction, an interaction, or a command. A mention of the agent carries the `self` flag, so intake needs no capabilities. Each invoke event names the person that the gateway resolved from the provider user; in external mode, the router resolves it to a human actor (`ChannelRouter.actor_for_principal`), and the turn runs as that person. An observe event can name the person that the gateway linked to its author; the inbox record shows that person for attribution only, and no actor comes from it. Outbound messages are contract operations: `OperationRunner` (`hosted/operations.py`) sends each on a stream that advertised it for the connection, within the stream and connection in-flight limits, and never sends a side-effecting operation again after its result is lost. File uploads and attachment reads use transfers on the stream of their operation; a read is sent only while its length fits Nerve's stream memory limit. Notification cards carry buttons, and a press arrives as an `interaction` event that answers the notification. A card goes with `notify`, and the gateway posts it in the notification channel that the control plane set for the agent; the config does not choose this conversation. A message that replies to a card, in the card's thread or with a `reply_to` that names the card, goes to the session that raised the notification, with the session key and the target of its own thread. In external mode the platform delivers Web Push: the notification fan-out hands each notification over with `platform_notify`, on a connection of the provider `platform` that the gateway advertises (`nerve/notifications/platform_push.py`). `hosted/contract/` holds the version 1 channel contract frames that Nerve reads and sends. The gateway checks the contract; Nerve checks only the members and values that its code uses, and its size limits.
 - **Web** — Passive channel using gateway WebSocket
@@ -175,14 +175,15 @@ a read-only flag, a list of its skills, and a way to find the folder of one id.
 |---|---|---|---|
 | `workspace` | `workspace/skills/<id>/` | bare | `skill_create`, `skill_update`, the Skills page |
 | `platform` | `skills/<id>/` in the config directory ([platform skills](#platform-skills)) | bare | none: read only |
+| `library` | `<NERVE_HOME>/library/cache/<digest>/` ([library skills](#library-skills)) | qualified | none: read only |
 
 - A skill id is bare (`deploy`: letters, digits, `.`, `_`, `+` and `-`, not
   starting with a dot) or qualified (`@<scope>/<slug>`: a scope of lowercase
   letters, digits and `-`, and a bare slug). Every tool, API route and manager
   method checks the shape and refuses another string (HTTP 400 in the API).
-- Only a source that is not `workspace` can give a qualified id. No source of
-  this version gives one. The `workspace` source refuses a qualified id, and
-  `skill_create` refuses a name in the shape of one.
+- Only a source that is not `workspace` can give a qualified id. The
+  `library` source gives qualified ids. The `workspace` source refuses a
+  qualified id, and `skill_create` refuses a name in the shape of one.
 - A read-only source's skill is in effect for an id that is also in the
   workspace. A change to an id of a read-only source is refused with "This
   skill is provided by <source> and cannot be changed here." (HTTP 403).
@@ -202,7 +203,8 @@ tools that a backend-managed agent calls through the MCP endpoint.
 - `skill_get`, `skill_read_reference` and `skill_run_script` resolve a
   read-only skill through the set: they use the folder that the set names. A
   read-only skill that is not in the set is refused with "Skill <id> is not
-  available in this session. It is available in a new session."
+  available in this session." For library skills the reply suggests trying the
+  next turn; for other sources it suggests a new session.
 - Workspace skills are not in the set. The tools read them live, so a skill
   that the session creates or changes works at once.
 - `skill_list` and the skills part of `session_context` list the session's
@@ -215,8 +217,11 @@ tools that a backend-managed agent calls through the MCP endpoint.
 - A tool context that no session prompt made (an HTTP route, an external MCP
   client) has no set: the tools read every skill live.
 - The set is not stored. After a restart, a resumed session gets a new set
-  when its prompt is built again. A new client for a session (for example
-  after a model change) also builds the prompt and the set again.
+  when its prompt is built again.
+- Each client build takes a new set. A library change does not interrupt the
+  current turn; the next turn rebuilds the client with the updated prompt and
+  tools as soon as the conversation can safely resume. Discarding the client
+  releases the set, even if the conversation continues later.
 
 #### Usage records
 
@@ -247,6 +252,11 @@ A person turns a skill on or off on the Skills page
   change applies at once, also to a running session.
 - The API routes do not refuse a skill that is off: the Skills page shows it
   and can change it.
+- A source can mark a skill required (the `library` source, for an item with
+  `installedBy: required`, also while its current content is not in the
+  cache). A required skill is on, and its `skills.enabled` is 1. `PATCH /api/skills/{id}/toggle` refuses it with HTTP 409 "Required by
+  your organization" and does not change the preference, which applies again
+  when the source does not mark the skill required.
 
 #### Platform skills
 
@@ -275,6 +285,104 @@ an error and leaves those skills out. The workspace skills still load.
   the one in effect, and Nerve logs a warning.
 - A locked instance does not read them (see
   [lockdown](config.md#when-locked)).
+
+#### Library skills
+
+In external mode with `mcp_gateway_url` set, the `library` source
+(`nerve/skills/library.py`) gives the skills of the organization's library.
+`GatewayLibrary` reads `GET <mcp_gateway_url>/library` at startup, before each
+client build, and in the 30-second loop of the MCP
+catalog. It keeps the last good document in `<NERVE_HOME>/library/catalog.json`
+(a process does not replace it with a document of a lower generation),
+and the content of each version, checked against its SHA-256, in a read-only
+folder `<NERVE_HOME>/library/cache/<digest>/`.
+
+- The name, the description and the version of a library skill come from the
+  document. `SkillEntry` carries them from the source to the scan. The
+  source does not read frontmatter (`SkillSource.reads_frontmatter`): Nerve
+  does not parse the frontmatter of a library `SKILL.md`, uses none of its
+  keys, and takes the text after the frontmatter block as the content.
+- The control plane keeps the installs and the pins of the agent, and the
+  MCP gateway gives its document. Nerve stores no library state except the
+  on or off choice of each skill (`skill_preferences`). Each document has a
+  `generation` that only goes up: Nerve sends the generation that it holds
+  in `min`, and keeps the document that it holds when a read or a write
+  answer gives a lower generation (another replica of the gateway can hold
+  an older document).
+- An add or a remove on the Skills page (`nerve/gateway/routes/skills_library.py`)
+  calls `AgentEngine.install_library_item` or `remove_library_item`, which
+  send `PUT` or `DELETE <mcp_gateway_url>/library/installs/<id>` through
+  `GatewayLibrary.install` or `remove`, in the name of the person of the
+  request (`X-Nerve-Library-Principal`, the actor ID). The answer is the new
+  document. `GatewayLibrary` takes it under the lock of its reads, with the
+  steps of a read: the checks, the generation rule, the archives, the scan
+  and `catalog.json`. An add then turns the skill on (`SkillManager.turn_on`);
+  a remove keeps the choice. A refusal of the gateway is a
+  `LibraryWriteError` with a bounded reason, which the route maps to an
+  error of Nerve. A locked instance refuses both routes; the installs of the
+  control plane apply while it is locked.
+- Pin and Update on the detail page call `AgentEngine.pin_library_item`,
+  which sends the release that the page showed through the MCP gateway
+  (`GatewayLibrary.pin`), in the same way; Follow
+  (`AgentEngine.follow_library_item`, `GatewayLibrary.follow`) removes the
+  pin. The control plane
+  keeps each pin and decides at each read whether it is in effect, so the
+  document already names the release that Nerve serves (the pinned one
+  while the pin is in effect), and the current release that a pinned item
+  offers (`latest`). Nerve reads library skills like other skills; the
+  checks of the archive and of the unpack decide what is in the cache. A
+  route that answers with the text and the fields of a library skill takes
+  `GatewayLibrary.catalog` once (an immutable value), so one answer is of
+  one release.
+- The tools of the library for the model (`nerve/agent/tools/handlers/library.py`)
+  exist only while `GatewayLibrary.catalog` is not `None`.
+  `library_search` uses the browse route (`LibraryBrowser`).
+  `library_propose_change` (`nerve/skills/library_proposals.py`) sends the
+  candidate in `POST <mcp_gateway_url>/library/proposals` with the HTTP
+  client of `GatewayLibrary`, and keeps the proposal id with the session.
+  The decisions come back in the library document.
+- **Make own copy** (`SkillManager.make_own_copy`) is local: it writes the
+  files of the served release into a hidden folder beside `skills/`, with a
+  frontmatter that Nerve builds from the document, renames it to
+  `skills/<slug>`, and turns the library skill off. When the off step fails,
+  it removes the copy. The install in the control plane stays.
+- A change of the items or newly available files runs `discover()`. The
+  engine builds live clients again (at the next safe turn) only when the
+  library skills of the scan changed: an item that comes or goes, a new id,
+  version, digest, name or description, or a change of whether the skill is
+  on, which decides whether the prompt lists it. One method
+  (`AgentEngine._library_prompt_check`) compares and stores it. It runs at
+  the end of every skill scan, whoever starts it (`SkillManager(on_scan=...)`:
+  a read, a write, Skills Sync, a configuration reload), and after
+  a person's on or off choice of a library skill. A change of tags, of
+  `installedBy`, of the generation or of the revision alone builds nothing
+  again. The next
+  safe turn uses the applied release, even when it reuses the same files.
+- `LibraryBrowser` (`nerve/skills/library_browse.py`) sends the search of the
+  **Browse library** page to `GET <mcp_gateway_url>/library/browse`, checks
+  the answer, and maps each failure to an error of Nerve: no body of the
+  gateway reaches the browser. It keeps no item between requests: the
+  detail of an item that is not in the set asks `browse?id=` each time, so
+  an item shows only while the organization offers it. Its files come from
+  its archive, fetched by digest with the checks of an item of the document
+  (`GatewayLibrary.fetch_content`), into the same cache, which holds bytes
+  and no offer. Without a current or last good document the library routes
+  answer `no_library` and change nothing.
+- Each read marks (sets the modification time of) the cache folders that the
+  document, the session skill sets and the last scan of its process name,
+  and removes each cache entry that no process marked for 24 hours. Thus a
+  one-shot command beside the gateway keeps the folders of its sessions.
+- A locked instance reads the library skills.
+- `LibraryReporter` (`nerve/skills/library_report.py`) runs in the gateway
+  process only. It sends `POST <mcp_gateway_url>/library/applied` when the
+  applied set changes (the engine wakes it after each read and each on or off
+  choice, through `SkillManager(on_toggle=...)`), and every 15 minutes. The
+  versions in use come from live clients; a discarded client holds none. Each send counts library reads
+  from the local usage records for today and the six preceding UTC dates. The
+  console replaces its previous usage snapshot on receipt.
+
+The protocol, the limits and the behaviour are in
+[config.md](config.md#skills-from-the-mcp-gateway).
 
 ### House of Agents (retired)
 The houseofagents multi-agent runtime was retired in favor of **workflow runs** (`nerve/workflows/`, the `workflow_run_*` tools) — budget-capped multi-agent runs with journals, live spend tracking, and run-scoped kill. See [workflow-runs.md](workflow-runs.md). The `hoa_*` tool names remain registered as deprecation stubs (gated by `houseofagents.enabled`) that point callers at `workflow_run_start`.

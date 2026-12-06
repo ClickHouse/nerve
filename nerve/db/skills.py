@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 import json
-from datetime import datetime, timezone
+from collections.abc import Callable
+from datetime import date, datetime, timezone
 
 
 class SkillStore:
@@ -19,18 +20,21 @@ class SkillStore:
         model_invocable: bool = True,
         allowed_tools: list[str] | None = None,
         metadata: dict | None = None,
+        required: bool = False,
     ) -> None:
         """Insert or update a skill in the registry.
 
         ``enabled`` is a copy of the skill's preference: on when there is
-        none (``skill_preferences``, migration v074).
+        none (``skill_preferences``, migration v074). A ``required`` skill is
+        on, and its preference stays as it is.
         """
         now = datetime.now(timezone.utc).isoformat()
         await self._write(
             """INSERT INTO skills (id, name, description, version, enabled,
                user_invocable, model_invocable, allowed_tools, metadata, created_at, updated_at)
                VALUES (?, ?, ?, ?,
-                       COALESCE((SELECT enabled FROM skill_preferences WHERE skill_id = ?), 1),
+                       CASE WHEN ? THEN 1 ELSE COALESCE(
+                         (SELECT enabled FROM skill_preferences WHERE skill_id = ?), 1) END,
                        ?, ?, ?, ?, ?, ?)
                ON CONFLICT(id) DO UPDATE SET
                  name=excluded.name, description=excluded.description,
@@ -39,7 +43,7 @@ class SkillStore:
                  model_invocable=excluded.model_invocable,
                  allowed_tools=excluded.allowed_tools, metadata=excluded.metadata,
                  updated_at=excluded.updated_at""",
-            (skill_id, name, description, version, skill_id,
+            (skill_id, name, description, version, bool(required), skill_id,
              user_invocable, model_invocable,
              json.dumps(allowed_tools) if allowed_tools else None,
              json.dumps(metadata or {}), now, now),
@@ -135,6 +139,36 @@ class SkillStore:
             (skill_id, session_id, invoked_by, duration_ms, success, error,
              source, version, digest, action),
         )
+
+    async def skill_reads_in_window(
+        self, source: str, *, since: date, until: date, limit: int,
+        keep: Callable[[str, str, str], bool],
+    ) -> tuple[list[dict], bool]:
+        """Count reads by release during the half-open range of UTC dates.
+
+        Return at most ``limit`` reportable releases in a stable order. A
+        single SELECT sees a consistent window; no reporting state is written.
+        """
+        usage = []
+        async with self.db.execute(
+            """SELECT skill_id, digest, version, count(*) AS calls FROM skill_usage
+               WHERE source = ? AND action = 'get' AND digest IS NOT NULL AND version IS NOT NULL
+                 AND created_at >= ? AND created_at < ?
+               GROUP BY skill_id, digest, version ORDER BY skill_id, digest, version""",
+            (source, since.isoformat(), until.isoformat()),
+        ) as cursor:
+            async for row in cursor:
+                if not keep(row["skill_id"], row["digest"], row["version"]):
+                    continue
+                if len(usage) == limit:
+                    return usage, True
+                usage.append({
+                    "id": row["skill_id"],
+                    "digest": row["digest"],
+                    "version": row["version"],
+                    "calls": row["calls"],
+                })
+        return usage, False
 
     async def get_skill_usage(self, skill_id: str, limit: int = 50) -> list[dict]:
         """Get usage history for a skill."""

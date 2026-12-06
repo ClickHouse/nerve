@@ -1248,6 +1248,9 @@ class TestEngineWithCodex:
         metadata = await _metadata(db, "s-codex")
         assert metadata["codex_daybreak"] is True
         assert metadata["last_usage"]["num_turns"] == 1
+        # The model that answered, beside the model that the turn ran under.
+        assert metadata["observed_model"] == metadata["observed_under"]
+        assert metadata["observed_under"]
 
 
 # --------------------------------------------------------------------------- #

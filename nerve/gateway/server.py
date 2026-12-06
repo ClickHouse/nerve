@@ -301,6 +301,16 @@ async def _agent_snapshot(session_id: str) -> dict:
     return empty_snapshot(session_id)
 
 
+def _serving_model(session_record: dict | None) -> str | None:
+    """The model that answers the session in place of its own (None while
+    its own does, and when the engine cannot answer)."""
+    serving = getattr(_engine, "serving_model", None)
+    if session_record is None or serving is None:
+        return None
+    value = serving(session_record)
+    return value if isinstance(value, str) else None
+
+
 async def _send_session_status(
     websocket: WebSocket,
     session_id: str,
@@ -316,13 +326,16 @@ async def _send_session_status(
     roster (``agents``, the session's ``AgentSnapshot``) even when no turn
     runs. When the session is running, the accumulated stream buffer is
     attached so the client can rebuild ``streamingBlocks``, panels, todos,
-    and interaction state without waiting for new events.
+    and interaction state without waiting for new events. ``serving_model``
+    is the model that answers in place of the session's own: a client that
+    was not bound when it changed has missed the ``model_changed`` event.
     """
     status_msg: dict = {
         "type": "session_status",
         "session_id": session_id,
         "is_running": is_running,
         "status": session_record.get("status") if session_record else "unknown",
+        "serving_model": _serving_model(session_record),
     }
     if is_running:
         status_msg["buffered_events"] = broadcaster.get_buffer(session_id)
@@ -1257,6 +1270,13 @@ def create_app() -> FastAPI:
     @app.exception_handler(PlatformSkillError)
     async def _platform_skill_handler(request, exc: PlatformSkillError):  # noqa: ANN001
         return JSONResponse(status_code=403, content={"detail": str(exc)})
+
+    # A required skill stays on: the organization that provides it decides.
+    from nerve.skills.manager import RequiredSkillError
+
+    @app.exception_handler(RequiredSkillError)
+    async def _required_skill_handler(request, exc: RequiredSkillError):  # noqa: ANN001
+        return JSONResponse(status_code=409, content={"detail": str(exc)})
 
     # A create never replaces a skill: the id's folder already exists.
     from nerve.skills.manager import SkillExistsError

@@ -107,7 +107,21 @@ export interface ModelChangeBlockData {
   downgrade?: boolean;
 }
 
-export type MessageBlock = ThinkingBlockData | TextBlockData | ToolCallBlockData | ImageBlockData | FileBlockData | WakeupBlockData | AutoTurnBlockData | ModelChangeBlockData;
+/** A decision of the organization's skills library on a proposal of this
+ *  session, written into the transcript by Nerve. Every field is plain text:
+ *  the comment comes from a person who reviewed the proposal. */
+export interface LibraryDecisionBlockData {
+  type: 'library_decision';
+  proposal: string;
+  item: string;
+  /** approved | rejected | changes_requested | drafted */
+  state: string;
+  version?: string | null;
+  comment: string;
+  decided_at?: string;
+}
+
+export type MessageBlock = ThinkingBlockData | TextBlockData | ToolCallBlockData | ImageBlockData | FileBlockData | WakeupBlockData | AutoTurnBlockData | ModelChangeBlockData | LibraryDecisionBlockData;
 
 export interface ChatMessage {
   id?: number;
@@ -176,6 +190,9 @@ export interface Session {
   message_count?: number;
   total_cost_usd?: number;
   model?: string;
+  /** Reasoning effort picked for this chat (`low` … `max`); null/absent =
+      the server's default. Subagents the chat spawns inherit it. */
+  effort?: string | null;
   backend?: string;
   cwd?: string;
   /** The Daybreak switch of a Codex chat (the composer's toggle sets it).

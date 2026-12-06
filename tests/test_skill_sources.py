@@ -516,23 +516,23 @@ class TestUsage:
         assert row["total_invocations"] == 0 and row["last_used"] is None
 
     @pytest.mark.asyncio
-    async def test_v075_adds_the_columns(self, db):
-        from nerve.db.migrations.v075_skill_usage_fields import up
+    async def test_v075_adds_the_columns(self):
+        import aiosqlite
 
-        for column in ("source", "version", "digest", "action"):
-            await db.db.execute(f"ALTER TABLE skill_usage DROP COLUMN {column}")
-        await db.db.execute(
-            "INSERT INTO skill_usage (skill_id, session_id, invoked_by) VALUES ('old', 's', 'model')"
-        )
-        await db.db.commit()
+        from nerve.db.migrations import v013_skills, v075_skill_usage_fields
 
-        await up(db.db)
-        await up(db.db)
+        async with aiosqlite.connect(":memory:") as db:
+            await v013_skills.up(db)
+            await db.execute(
+                "INSERT INTO skill_usage (skill_id, session_id, invoked_by) VALUES ('old', 's', 'model')"
+            )
+            await v075_skill_usage_fields.up(db)
+            await v075_skill_usage_fields.up(db)
 
-        [old] = await db.get_skill_usage("old")
-        assert (old["source"], old["version"], old["digest"], old["action"]) == (
-            None, None, None, "get",
-        )
+            rows = await db.execute_fetchall(
+                "SELECT source, version, digest, action FROM skill_usage WHERE skill_id = 'old'"
+            )
+            assert rows == [(None, None, None, "get")]
 
 
 class _Client:

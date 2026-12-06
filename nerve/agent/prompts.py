@@ -15,6 +15,7 @@ from zoneinfo import ZoneInfo
 from nerve.agent.sessions import INTERACTIVE_SOURCES
 from nerve.agent.tools import build_default_registry
 from nerve.memory import loom_prompts
+from nerve.skills.library_proposals import LIBRARY_GUIDANCE, LIBRARY_TOOLS
 from nerve.widget_state import WIDGET_STATE_TOOL
 from nerve.onboarding_catalog import (
     CATALOG,
@@ -1267,6 +1268,10 @@ def build_system_prompt(
 
     The tool list leaves out ``excluded_tools`` and the tools of no use on
     the surface the session is read on (:func:`surface_excluded_tools`).
+    The guidance for the skills library (:data:`LIBRARY_GUIDANCE`) follows the
+    skills summary only while the tool list has the tools of the library:
+    ``excluded_tools`` of the engine leaves them out while Nerve has no
+    library document, and then the prompt has no text of the library.
     """
     excluded_tools = set(excluded_tools or ()) | surface_excluded_tools(rendering_source or source)
     parts: list[str] = []
@@ -1281,15 +1286,11 @@ def build_system_prompt(
     if platform_notes:
         parts.append(platform_notes)
 
-    # Load MEMORY.md (truncated to first 300 lines for context window)
+    # MEMORY.md is loaded whole, like the other workspace files: a cut by
+    # line count keeps the rules at the end of the file out of every session.
     memory_content = _read_if_exists(workspace / "MEMORY.md")
     if memory_content:
-        lines = memory_content.split("\n")
-        if len(lines) > 300:
-            truncated = "\n".join(lines[:300])
-            parts.append(f"# MEMORY.md (first 300 lines)\n\n{truncated}\n\n... (truncated, {len(lines)} total lines)")
-        else:
-            parts.append(memory_content)
+        parts.append(memory_content)
 
     # Session context. Deliberately date-resolution only: a minute-level
     # timestamp here changes the system-prompt bytes on every client
@@ -1348,6 +1349,9 @@ You have access to the following custom tools:
     skills_section = _format_skills_list(skill_summaries)
     if skills_section:
         parts.append(skills_section)
+
+    if not LIBRARY_TOOLS & excluded_tools:
+        parts.append(LIBRARY_GUIDANCE)
 
     # Recalled memories — legacy (non-static) shape only; the static prompt
     # delivers them via build_session_preamble.

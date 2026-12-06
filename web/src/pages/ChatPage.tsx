@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useLocation, useNavigate, useParams } from 'react-router-dom';
 import { useShallow } from 'zustand/react/shallow';
 import { TASKS_PANEL_ID, useChatStore } from '../stores/chatStore';
+import { setSessionTitle } from '../stores/titleStore';
 import { SessionSidebar } from '../components/Chat/SessionSidebar';
 import { MessageList } from '../components/Chat/MessageList';
 import { ChatInput } from '../components/Chat/ChatInput';
@@ -68,7 +69,7 @@ function ChatPageView() {
   const {
     sessions, archivedSessions, systemSessions, activeSession, virtualSession, messages,
     isStreaming, loading,
-    agentStatus, contextUsage, backendStatus, currentTodos, currentCCTasks,
+    agentStatus, contextUsage, backendStatus, servingModel, currentTodos, currentCCTasks,
     sidebarCollapsed, mobileSidebarOpen, panelVisible,
     modifiedFiles, modifiedFilesCount, sessionTasks,
     backendDefault, newChatBackend,
@@ -86,6 +87,7 @@ function ChatPageView() {
     agentStatus: s.agentStatus,
     contextUsage: s.contextUsage,
     backendStatus: s.backendStatus,
+    servingModel: s.servingModel,
     currentTodos: s.currentTodos,
     currentCCTasks: s.currentCCTasks,
     sidebarCollapsed: s.sidebarCollapsed,
@@ -274,19 +276,19 @@ function ChatPageView() {
     else navigate('/chat', { replace: true });
   }, [deleteSession, navigate]);
 
-  // Mirror the active session's title into the browser tab. Same cleaning
-  // rules as the sidebar (strip leading '#' and 'Implement:' prefix).
-  // Restored to plain "Nerve" when leaving the chat page or when there's
-  // no active session yet.
+  // Give the active session's title to the browser tab title (titleStore).
+  // Same cleaning rules as the sidebar (strip leading '#' and 'Implement:'
+  // prefix). No session title when leaving the chat page or when there's no
+  // active session yet.
   useEffect(() => {
     if (!activeSessionRow) {
-      document.title = 'Nerve';
+      setSessionTitle(null);
       return;
     }
     const raw = activeSessionRow.title || activeSessionRow.id;
     const clean = raw.replace(/^#+\s*/, '').replace(/^Implement:\s*/i, '');
-    document.title = clean;
-    return () => { document.title = 'Nerve'; };
+    setSessionTitle(clean);
+    return () => { setSessionTitle(null); };
   }, [activeSession, activeSessionRow]);
 
   // Langfuse status — fetched once. With observability enabled the header
@@ -410,9 +412,24 @@ function ChatPageView() {
               <SessionCreator actorId={activeSessionRow?.created_by_actor_id} />
               {(() => {
                 const model = activeSessionRow?.model;
-                return model ? (
-                  <span className="hidden md:inline shrink-0 text-xs text-text-faint bg-surface-raised px-1.5 py-0.5 rounded">
-                    {modelLabel(model)}
+                // The chat's own effort, when it has one (Default adds nothing).
+                const effort = activeSessionRow?.effort;
+                // The provider can answer with another model than the chat's
+                // own (a fallback under load). The badge then names the model
+                // that answers, in the tone of the chat's "Model downgraded"
+                // marker, and goes back with the "Model changed" one.
+                const serving = servingModel || null;
+                const shown = serving ?? model;
+                return shown ? (
+                  <span
+                    title={serving && model
+                      ? `Served by ${serving} in place of this chat's model, ${model}`
+                      : undefined}
+                    className={`hidden md:inline shrink-0 text-xs px-1.5 py-0.5 rounded ${
+                      serving ? 'text-warning bg-warning-bg' : 'text-text-faint bg-surface-raised'
+                    }`}
+                  >
+                    {modelLabel(shown)}{effort ? ` · ${effort}` : ''}
                   </span>
                 ) : null;
               })()}
