@@ -3,6 +3,7 @@ import { Download, FileText, Clock, TrendingDown, TrendingUp } from '../ui/icons
 import type { MessageBlock } from '../../types/chat';
 import type { RenderItem } from '../../types/renderBlocks';
 import { AutoTurnDivider } from './agents/AutoTurnDivider';
+import { LibraryDecisionCard } from './LibraryDecisionCard';
 import { ThinkingBlock } from './ThinkingBlock';
 import { ToolCallBlock } from './ToolCallBlock';
 import { ToolCallGroupBlock } from './ToolCallGroupBlock';
@@ -87,6 +88,8 @@ export function BlockRenderer({
                 <span className="h-px flex-1 bg-border" />
               </div>
             );
+          case 'library_decision':
+            return <LibraryDecisionCard key={i} block={item} />;
           case 'thinking':
             return <ThinkingBlock key={i} content={item.content} streaming={isLast} />;
           case 'tool_call':

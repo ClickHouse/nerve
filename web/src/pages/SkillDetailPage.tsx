@@ -3,8 +3,9 @@ import { useParams, useNavigate } from 'react-router-dom';
 import { ArrowLeft, Save, Trash2, Zap, CheckCircle, XCircle, Clock, FileText } from '../components/ui/icons';
 import { useSkillsStore } from '../stores/skillsStore';
 import { Badge, Button, IconButton, Modal, TextArea } from '../components/ui';
-import { isProvided, providedSource, skillSwitchNote } from './skillSources';
+import { isPinned, isProvided, providedOf, showsReleasePanel, skillSwitchNote } from './skillSources';
 import { SkillSwitchNote } from './SkillSwitchNote';
+import { LibraryReleasePanel } from './LibraryReleasePanel';
 
 function UsageBar({ total, success }: { total: number; success: number }) {
   if (total === 0) return null;
@@ -71,7 +72,7 @@ export function SkillDetailPage() {
   // A skill of any source but the workspace is read only: the server refuses
   // to change or delete it.
   const readOnly = isProvided(selectedSkill.source);
-  const provider = readOnly ? providedSource(selectedSkill.source) : null;
+  const provider = readOnly ? providedOf(selectedSkill) : null;
   // A skill that its source made required: on, and the switch is locked.
   const locked = !!selectedSkill.locked;
   const switchNote = skillSwitchNote(selectedSkill);
@@ -93,6 +94,7 @@ export function SkillDetailPage() {
               <h1 className="text-sm font-medium text-text">{selectedSkill.name}</h1>
               <Badge>v{selectedSkill.version}</Badge>
               {provider && <Badge tone="accent">{provider.badge}</Badge>}
+              {isPinned(selectedSkill) && <Badge>Pinned</Badge>}
             </div>
             <p className="text-2xs text-text-dim mt-0.5">{selectedSkill.id}</p>
             {switchNote && <SkillSwitchNote note={switchNote} skill={selectedSkill} id={switchNoteId} className="mt-1" />}
@@ -162,6 +164,7 @@ export function SkillDetailPage() {
 
         {/* Side Panel */}
         <div className="w-[300px] shrink-0 overflow-y-auto bg-surface">
+          {showsReleasePanel(selectedSkill) && <LibraryReleasePanel skill={selectedSkill} />}
           {/* Stats */}
           <div className="p-4 border-b border-border">
             <h3 className="text-xs font-medium text-text-muted mb-3">Usage Statistics</h3>

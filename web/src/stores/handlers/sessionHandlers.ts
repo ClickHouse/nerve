@@ -20,7 +20,7 @@ export function emptyChatView(): Partial<ChatState> {
   return {
     messages: [], streamingBlocks: [], isStreaming: false,
     agentStatus: { state: 'idle' }, contextUsage: null, liveUsage: null, agentsCostBase: null,
-    backendStatus: null,
+    backendStatus: null, servingModel: null,
     currentTodos: [], currentCCTasks: [], pendingInteraction: null,
     planSummaries: {}, planEditRequest: null,
     panels: [], activePanelId: null, panelVisible: false,
@@ -124,6 +124,10 @@ export function handleSessionStatus(
   // The server bound the socket to this session, so it has it: a session
   // that was missing a connect ago exists now.
   if (get().missingSession === msg.session_id) set({ missingSession: null });
+  // The model that answers in place of the session's own, for the header's
+  // badge. Its change events reach a session only while it is on screen, so
+  // every bind says where the session is now.
+  if (msg.serving_model !== undefined) set({ servingModel: msg.serving_model });
   // The roster snapshot rides on every bind and switch, idle sessions included.
   if (msg.agents) {
     useAgentStore.getState().hydrate(msg.agents);
@@ -472,6 +476,21 @@ export function handleAnswerInjected(
       }],
     }));
   }
+}
+
+export function handleLibraryDecision(
+  msg: Extract<WSMessage, { type: 'library_decision' }>,
+  get: Get,
+  set: Set,
+): void {
+  // Nerve wrote a decision of the skills library into the transcript of this
+  // session. The event carries the stored row with its id, so a history read
+  // that has it already keeps one card.
+  if (msg.session_id !== get().activeSession) return;
+  const id = msg.message?.id;
+  if (typeof id !== 'number' || get().messages.some(m => m.id === id)) return;
+  const hydrated = hydrateMessage(msg.message);
+  set(s => ({ messages: [...s.messages, hydrated] }));
 }
 
 export function handleUserMessage(

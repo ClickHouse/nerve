@@ -58,6 +58,7 @@ def _backend(
         registry=None,
         tool_ctx_factory=lambda sid: None,
         external_mcp_servers=lambda: list(external_mcp_servers or []),
+        library=lambda: None,
         gateway_port=lambda: 49152,
         mint_session_token=lambda sid: f"parent-{sid}",
     ))

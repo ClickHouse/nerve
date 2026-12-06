@@ -71,6 +71,7 @@ from nerve.inference_principal import (
     session_inference_headers,
     system_inference_headers,
 )
+from nerve.skills.library_proposals import LIBRARY_TOOLS
 
 logger = logging.getLogger(__name__)
 
@@ -433,8 +434,18 @@ class CodexBackend:
             return self.codex.cron_model
         return self.codex.model
 
+    def nerve_tools_served(self) -> bool:
+        """Whether a session reaches Nerve's tools: the loopback MCP
+        listener runs and Nerve mints session tokens. The same check
+        decides the ``nerve`` server of :meth:`build_config_overrides`."""
+        return bool(self._deps.gateway_port()) and self._deps.mint_session_token is not None
+
     def excluded_tools(self) -> set[str]:
-        return config_excluded_tools(self.config)
+        excluded = config_excluded_tools(self.config, self._deps.library())
+        if not self.nerve_tools_served():
+            # The guidance of the library in the prompt follows these tools.
+            excluded |= LIBRARY_TOOLS
+        return excluded
 
     async def validate_model(self, model: str) -> None:
         """Reject obvious cross-backend model leakage before spawning Codex.
@@ -712,8 +723,8 @@ class CodexBackend:
             pass
 
         # Nerve tools over the gateway's Streamable HTTP MCP endpoint.
-        port = self._deps.gateway_port()
-        if port and self._deps.mint_session_token is not None:
+        if self.nerve_tools_served():
+            port = self._deps.gateway_port()
             base = "mcp_servers.nerve"
             # Requests to the mounted app's root must retain the trailing
             # slash.  Respect a customized endpoint path instead of silently

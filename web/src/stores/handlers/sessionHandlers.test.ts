@@ -11,7 +11,7 @@ import type { WSMessage } from '../../api/websocket';
 vi.mock('../../api/client', () => ({ api: {}, apiErrorCode: () => null }));
 vi.mock('../../api/websocket', () => ({ ws: { subscribeAgent: vi.fn(), unsubscribeAgent: vi.fn() } }));
 
-const { handleAnswerInjected, handleSessionRunning, handleSessionStatus, handleUserMessage } = await import('./sessionHandlers');
+const { handleAnswerInjected, handleLibraryDecision, handleSessionRunning, handleSessionStatus, handleUserMessage } = await import('./sessionHandlers');
 const { useAgentStore } = await import('../agentStore');
 const fx = await import('../../test/agentFixtures');
 
@@ -360,5 +360,48 @@ describe('handleUserMessage — queued echoes', () => {
     handleUserMessage({ ...echo, client_msg_id: null }, store.get, store.set);
 
     expect(store.current().messages.map(m => m.client_msg_id)).toEqual(['c-1', null, null]);
+  });
+});
+
+describe('handleLibraryDecision — a decision of the skills library', () => {
+  const decision = (
+    extra: Partial<Extract<WSMessage, { type: 'library_decision' }>> = {},
+  ): Extract<WSMessage, { type: 'library_decision' }> => ({
+    type: 'library_decision',
+    session_id: 's1',
+    message: {
+      id: 41, session_id: 's1', role: 'assistant', channel: 'library',
+      content: 'Skills library: a decision on the proposal p1 for @org/handover-notes.',
+      created_at: '2026-01-01T00:00:00Z',
+      blocks: [{
+        type: 'library_decision', proposal: 'p1', item: '@org/handover-notes',
+        state: 'changes_requested', version: null, comment: 'Keep the phone list.',
+      }],
+    },
+    ...extra,
+  });
+
+  it('appends the stored row once, with its id and its block', () => {
+    const store = fakeStore([row('s1')], 's1');
+
+    handleLibraryDecision(decision(), store.get, store.set);
+    handleLibraryDecision(decision(), store.get, store.set);
+
+    const messages = store.current().messages;
+    expect(messages).toHaveLength(1);
+    expect(messages[0].id).toBe(41);
+    expect(messages[0].channel).toBe('library');
+    expect(messages[0].blocks).toEqual([{
+      type: 'library_decision', proposal: 'p1', item: '@org/handover-notes',
+      state: 'changes_requested', version: null, comment: 'Keep the phone list.',
+    }]);
+  });
+
+  it('leaves another chat on screen as it is', () => {
+    const store = fakeStore([row('s1'), row('s2')], 's2');
+
+    handleLibraryDecision(decision(), store.get, store.set);
+
+    expect(store.current().messages).toEqual([]);
   });
 });

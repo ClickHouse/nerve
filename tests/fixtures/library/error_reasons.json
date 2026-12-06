@@ -1,0 +1,77 @@
+[
+  {
+    "reason": "library_unavailable",
+    "status": 503,
+    "retryAfter": true
+  },
+  {
+    "reason": "blob_not_found",
+    "status": 404,
+    "retryAfter": false
+  },
+  {
+    "reason": "invalid_report",
+    "status": 400,
+    "retryAfter": false
+  },
+  {
+    "reason": "report_rate_limited",
+    "status": 429,
+    "retryAfter": true
+  },
+  {
+    "reason": "invalid_request",
+    "status": 400,
+    "retryAfter": false
+  },
+  {
+    "reason": "browse_rate_limited",
+    "status": 429,
+    "retryAfter": true
+  },
+  {
+    "reason": "principal_refused",
+    "status": 403,
+    "retryAfter": false
+  },
+  {
+    "reason": "item_not_available",
+    "status": 409,
+    "retryAfter": false
+  },
+  {
+    "reason": "item_required",
+    "status": 409,
+    "retryAfter": false
+  },
+  {
+    "reason": "release_changed",
+    "status": 409,
+    "retryAfter": false
+  },
+  {
+    "reason": "not_installed",
+    "status": 409,
+    "retryAfter": false
+  },
+  {
+    "reason": "not_pinned",
+    "status": 409,
+    "retryAfter": false
+  },
+  {
+    "reason": "library_limit_exceeded",
+    "status": 409,
+    "retryAfter": false
+  },
+  {
+    "reason": "write_rate_limited",
+    "status": 429,
+    "retryAfter": true
+  },
+  {
+    "reason": "agent_request_limit",
+    "status": 429,
+    "retryAfter": true
+  }
+]
