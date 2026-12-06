@@ -46,9 +46,12 @@ def _channel(
     router.handle_message = AsyncMock()
     router.get_session = AsyncMock(side_effect=lambda sid: (sessions or {}).get(sid))
     router.get_active_session = AsyncMock(return_value="sess-active")
+    router.capture_session_selection = AsyncMock(
+        return_value=SimpleNamespace(session_id="sess-active", revision=0),
+    )
     router.get_last_session = AsyncMock(return_value=_PREVIOUS)
     router.stop_session = AsyncMock(return_value=True)
-    router.create_session = AsyncMock(return_value=_NEW)
+    router.replace_active_session = AsyncMock(return_value=(_PREVIOUS, router.previous_turn, _NEW))
     ch = TelegramChannel(lambda: cfg, router)
     ch._extract_image = AsyncMock(return_value=None)
     ch._extract_sticker = AsyncMock(return_value=(None, ""))
@@ -107,14 +110,29 @@ async def test_new_without_text_switches_sessions_and_sends_nothing(db):
 
     await ch._handle_new_session(update, context)
 
-    ch.router.stop_session.assert_awaited_once_with(_PREVIOUS)
-    ch.router.create_session.assert_awaited_once_with(
-        f"telegram:{_CHAT}", source="telegram",
+    ch.router.stop_session.assert_awaited_once_with(_PREVIOUS, expected_turn=ch.router.previous_turn)
+    ch.router.replace_active_session.assert_awaited_once_with(
+        f"telegram:{_CHAT}", source="telegram", first_message=False,
     )
     ch.router.handle_message.assert_not_awaited()
     assert _replies(update) == [
         f"Stopped session `{_PREVIOUS}`.", f"New session: `{_NEW}`",
     ]
+
+
+@pytest.mark.asyncio
+async def test_new_delivers_its_message_when_the_previous_turn_cannot_be_stopped(db):
+    ch = _channel(db)
+    ch.router.stop_session.return_value = False
+    update, context = _text_update("/new hello world")
+
+    await ch._handle_new_session(update, context)
+
+    msg = _delivered(ch)
+    assert msg.session_id == _NEW
+    assert msg.text == "hello world"
+    assert _replies(update) == [f"New session: `{_NEW}`"]
+    ch.router.release_first_message.assert_called_once_with(_NEW)
 
 
 @pytest.mark.asyncio

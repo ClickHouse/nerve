@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -33,6 +34,7 @@ class _Client:
 
     native_session_id = "native-1"
     model = "claude-test"
+    supports_scoped_interrupt = True
 
     def __init__(
         self, *, spares: bool = True, supports: bool = True,
@@ -698,3 +700,171 @@ async def test_stop_spares_a_queued_run_while_the_lock_changes_hands(db, tmp_pat
         release.set()
         await _finish(queued)
         lock.release()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("capability", [False, object()], ids=["unsupported", "truthy"])
+async def test_guarded_stop_leaves_a_runtime_with_unscoped_interrupt_running(db, tmp_path, capability):
+    client = _Client()
+    client.supports_scoped_interrupt = capability
+    engine = await _engine(db, tmp_path, client)
+    listener = AsyncMock()
+    engine.add_stop_listener(listener)
+    running = await _start_turn(engine, client)
+    initial = engine.sessions.turn_identity(SID)
+    assert initial is not None
+
+    try:
+        assert not await engine.stop_session(SID, expected_turn=initial)
+        assert await engine.sessions.interrupt_turn(
+            SID, allow_hard_cancel=True, lock_held=True, expected_turn=initial,
+        ) == "not_stopped"
+        listener.assert_not_awaited()
+        assert client.calls == []
+        assert not running.done()
+        assert not client.disconnected
+
+        assert await engine.stop_session(SID)
+        listener.assert_awaited_once()
+        assert client.calls == [("interrupt", False)]
+    finally:
+        client.release()
+        await _finish(running)
+
+
+@pytest.mark.asyncio
+async def test_guarded_stop_does_not_hard_cancel_after_an_interrupt_times_out(db, tmp_path):
+    client = _Client(ends_on_interrupt=False)
+    engine = await _engine(db, tmp_path, client)
+    running = await _start_turn(engine, client)
+    initial = engine.sessions.turn_identity(SID)
+    assert initial is not None
+
+    try:
+        assert await engine.sessions.interrupt_turn(
+            SID, allow_hard_cancel=True, lock_held=True, wait_s=0.01, expected_turn=initial,
+        ) == "not_stopped"
+        assert client.calls == [("interrupt", False)]
+        assert not running.done()
+        assert not client.disconnected
+    finally:
+        client.release()
+        await _finish(running)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("replaced", [False, True])
+async def test_guarded_stop_tracks_the_turn_while_a_listener_awaits(db, tmp_path, replaced):
+    client = _Client()
+    engine = await _engine(db, tmp_path, client)
+    listener_started = asyncio.Event()
+    release_listener = asyncio.Event()
+    later = None
+
+    async def listener(session_id, attribution):
+        listener_started.set()
+        await release_listener.wait()
+
+    engine.add_stop_listener(listener)
+    initial = await _start_turn(engine, client)
+    initial_turn = engine.sessions.turn_identity(SID)
+    assert initial_turn is not None
+    stopping = asyncio.create_task(engine.stop_session(SID, expected_turn=initial_turn))
+    try:
+        await asyncio.wait_for(listener_started.wait(), 5)
+        if replaced:
+            client.release()
+            await asyncio.wait_for(initial, 5)
+            later = asyncio.create_task(engine.run(SID, "later", source="web", actor=None))
+            await client.wait_turns(2)
+            assert engine.sessions.turn_task(SID) is later
+        release_listener.set()
+        assert await asyncio.wait_for(stopping, 5) is not replaced
+        if replaced:
+            assert client.calls == []
+            assert not later.done()
+            assert engine.sessions.turn_task(SID) is later
+        else:
+            assert client.calls == [("interrupt", False)]
+    finally:
+        release_listener.set()
+        client.release()
+        for task in (stopping, initial, later):
+            if task is not None:
+                await _finish(task)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("reuse_task", [False, True])
+async def test_guarded_interrupt_checks_identity_after_it_is_scheduled(
+    db, tmp_path, monkeypatch, reuse_task,
+):
+    client = _Client()
+    engine = await _engine(db, tmp_path, client)
+    sessions = engine.sessions
+    finish_initial = asyncio.Event()
+    finish_later = asyncio.Event()
+    initial = asyncio.create_task(finish_initial.wait())
+    initial_turn = sessions.set_turn_task(SID, initial)
+    assert initial_turn is not None
+    later = None
+    wait_for = asyncio.wait_for
+    stopper = asyncio.current_task()
+
+    async def replace_before_interrupt(awaitable, timeout):
+        nonlocal later
+        if asyncio.current_task() is stopper:
+            if reuse_task:
+                later = initial
+            else:
+                finish_initial.set()
+                await initial
+                later = asyncio.create_task(finish_later.wait())
+            sessions.set_turn_task(SID, later)
+        return await wait_for(awaitable, timeout)
+
+    monkeypatch.setattr(asyncio, "wait_for", replace_before_interrupt)
+    try:
+        outcome = await sessions.interrupt_turn(
+            SID, allow_hard_cancel=True, lock_held=True, expected_turn=initial_turn,
+        )
+        assert outcome == "not_running"
+        assert client.calls == []
+        assert later is not None and not later.done()
+        assert sessions.turn_task(SID) is later
+    finally:
+        finish_initial.set()
+        finish_later.set()
+        await asyncio.gather(*(task for task in (initial, later) if task is not None))
+
+
+@pytest.mark.asyncio
+async def test_guarded_interrupt_ends_when_the_turn_finishes_in_a_live_task(db, tmp_path):
+    client = _Client()
+    engine = await _engine(db, tmp_path, client)
+    sessions = engine.sessions
+    finish_task = asyncio.Event()
+    running = asyncio.create_task(finish_task.wait())
+    initial = sessions.set_turn_task(SID, running)
+    assert initial is not None
+
+    async def advance_turn():
+        sessions.set_turn_task(SID, running)
+
+    client.interrupt = AsyncMock(side_effect=advance_turn)
+
+    try:
+        outcome = await asyncio.wait_for(
+            sessions.interrupt_turn(
+                SID, allow_hard_cancel=True, lock_held=True, wait_s=10, expected_turn=initial,
+            ),
+            1,
+        )
+        assert outcome == "stopped"
+        assert not running.done()
+        current = sessions.turn_identity(SID)
+        assert current is not None and current is not initial and current.task is running
+        client.interrupt.assert_awaited_once()
+    finally:
+        finish_task.set()
+        await running

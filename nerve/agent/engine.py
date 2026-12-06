@@ -80,7 +80,7 @@ from nerve.agent.prompts import (
     surface_excluded_tools,
 )
 from nerve.agent.session_titles import REPLACEABLE_SOURCES, STYLE_EXAMPLES, outcome_title
-from nerve.agent.sessions import SessionManager, SessionStatus, new_cron_run_id
+from nerve.agent.sessions import SessionManager, SessionStatus, TurnIdentity, new_cron_run_id
 from nerve.agent.streaming import broadcaster
 from nerve.agent.tools import (
     ToolContext,
@@ -2817,9 +2817,14 @@ class AgentEngine:
         return outcome
 
     async def _run_stop_listeners(
-        self, session_id: str, attribution: Attribution,
+        self, session_id: str, attribution: Attribution, *, expected_turn: TurnIdentity | None = None,
     ) -> None:
         for cb in self._stop_listeners:
+            if expected_turn is not None and (
+                self.sessions.turn_identity(session_id) is not expected_turn
+                or not self.sessions.supports_scoped_interrupt(session_id)
+            ):
+                return
             try:
                 await cb(session_id, attribution)
             except Exception:  # noqa: BLE001 — listeners never block a stop
@@ -2843,6 +2848,7 @@ class AgentEngine:
     async def stop_turn(
         self, session_id: str, *, attribution: Attribution = UNATTRIBUTED,
         force: bool = False, confirm_kill_background: bool = False,
+        expected_turn: TurnIdentity | None = None,
     ) -> dict:
         """Stop the orchestrator's current turn; background agents keep running.
 
@@ -2859,9 +2865,25 @@ class AgentEngine:
         A stop that reached work records ``stop_requested`` with
         ``attribution`` (who asked, for whom) and details ``{"scope",
         "outcome", "live_agents"}``; two people who ask at the same time are
-        two events.
+        two events. An expected turn only allows a native turn-scoped
+        interrupt. A runtime-wide interrupt could reach a later logical turn.
         """
+        def unavailable_target() -> dict | None:
+            if expected_turn is None:
+                return None
+            if self.sessions.turn_identity(session_id) is not expected_turn:
+                outcome = "not_running"
+            elif not self.sessions.supports_scoped_interrupt(session_id):
+                outcome = "not_stopped"
+            else:
+                return None
+            return {"scope": "turn", "turn": outcome, "would_end": [], "shell_count": 0}
+
+        if result := unavailable_target():
+            return result
         await self.agents.ensure_loaded(session_id)
+        if result := unavailable_target():
+            return result
 
         def _state() -> tuple[list, bool, bool, list]:
             live = self.agents.live(session_id)
@@ -2887,7 +2909,9 @@ class AgentEngine:
                 "would_end": [agent_brief(r) for r in killable],
                 "shell_count": self._shell_count(live),
             }
-        await self._run_stop_listeners(session_id, attribution)
+        await self._run_stop_listeners(session_id, attribution, expected_turn=expected_turn)
+        if result := unavailable_target():
+            return result
         live, has_turn, spares, killable = _state()
         had_work = self.sessions.has_running_work(session_id)
         if has_turn:
@@ -2906,6 +2930,7 @@ class AgentEngine:
             allow_hard_cancel=force or not live,
             lock_held=bool(lock is not None and lock.locked()),
             wait_s=self._STOP_WAIT_SECONDS,
+            expected_turn=expected_turn,
         )
         if had_work:
             await self._log_stop_event(
@@ -2923,13 +2948,14 @@ class AgentEngine:
 
     async def stop_session(
         self, session_id: str, *, attribution: Attribution = UNATTRIBUTED,
+        expected_turn: TurnIdentity | None = None,
     ) -> bool:
         """Stop the session's turn (legacy callers: the WebSocket ``stop``
         message, a channel's ``/new`` stopping the previous session, workflow
         kills). Background agents keep running:
         this is :meth:`stop_turn` without confirmation. Returns whether a
         turn was stopped or cancelled."""
-        result = await self.stop_turn(session_id, attribution=attribution)
+        result = await self.stop_turn(session_id, attribution=attribution, expected_turn=expected_turn)
         return result["turn"] in ("stopped", "killed")
 
     async def stop_agent(
@@ -5617,6 +5643,7 @@ class AgentEngine:
         framed = False                      # auto_turn was broadcast for st
         tentative_deadline: float | None = None
         session_framing = False
+        current_turn: TurnIdentity | None = None
         pending_model: ModelObserved | None = None
         idle_batches = 0                    # batches read while st is None
         deferred = False                    # an idle-timeout deferral was logged
@@ -5647,8 +5674,6 @@ class AgentEngine:
                 if not broadcaster.is_buffering(session_id):
                     broadcaster.start_buffering(session_id)
                 self.sessions.mark_running(session_id)
-                # The Stop target while this turn runs.
-                self.sessions.set_turn_task(session_id, asyncio.current_task())
                 await self._broadcast_session_running(session_id, True)
             broadcaster.mark_turn_open(session_id)
             auto_turn: dict[str, Any] = {
@@ -5663,6 +5688,8 @@ class AgentEngine:
 
         async def _close_turn() -> None:
             nonlocal st, framed, turns
+            if current_turn is not None:
+                current_turn.finish()
             if st is not None and framed:
                 visible = len(st.ordered_blocks) > 1 or bool(st.full_response_text)
                 if visible or st.last_usage is not None:
@@ -5799,13 +5826,20 @@ class AgentEngine:
                         )
                         st, pending_model = None, None
                         continue
-                    if not framed and isinstance(
+                    # SubagentStarted is deliberately excluded: the ToolUse
+                    # that precedes it frames the turn.
+                    starts_frame = not framed and isinstance(
                         event,
-                        (TextDelta, ThinkingDelta, ToolUse, ToolResult,
-                         TurnCompleted),
-                    ):
-                        # SubagentStarted is deliberately not here: its
-                        # ToolUse (which precedes it) frames the turn.
+                        (TextDelta, ThinkingDelta, ToolUse, ToolResult, TurnCompleted),
+                    )
+                    if starts_frame and manage_framing:
+                        current_turn = self.sessions.set_turn_task(
+                            session_id, asyncio.current_task(),
+                        )
+                    if isinstance(event, TurnCompleted) and current_turn is not None:
+                        # Retire before broadcasting or persisting the result.
+                        current_turn.finish()
+                    if starts_frame:
                         await _frame()
                     if st is not None and framed:
                         if await self._process_agent_event(session_id, event, st):
@@ -5846,8 +5880,9 @@ class AgentEngine:
                     })
             raise
         finally:
-            if manage_framing and session_framing:
+            if current_turn is not None or session_framing:
                 self.sessions.clear_turn_task(session_id, asyncio.current_task())
+            if session_framing:
                 self.sessions.mark_not_running(session_id)
                 # Backstop: ship a synthetic done if no terminal event was
                 # broadcast (mirrors run()'s finally).
@@ -5936,7 +5971,7 @@ class AgentEngine:
                     )
                     # Not registered for /stop here: the drain becomes the
                     # Stop target only once it frames a real main-chain turn
-                    # (set_turn_task in its _frame). A drain that only
+                    # (its first main-chain content). A drain that only
                     # ingests sub-agent traffic is no turn to stop.
                     try:
                         await drain

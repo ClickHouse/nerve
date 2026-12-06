@@ -33,6 +33,7 @@ from nerve.agent.backends.claude import (
     translate_message,
 )
 from nerve.agent.engine import AgentEngine, _TurnState
+from nerve.agent.sessions import SessionManager
 from nerve.agent.interactive import (
     InteractiveToolHandler,
     register_handler,
@@ -668,6 +669,80 @@ async def test_drain_multiple_turns_in_one_call():
 
     assert turns == 2
     assert [st.full_response_text for st in finalized] == ["turn one", "turn two"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("at_successor", [False, True])
+async def test_guarded_stop_spares_the_next_turn_in_the_same_claude_drain(db, at_successor):
+    engine = _make_engine()
+    engine.db = db
+    engine.sessions = SessionManager(db)
+    await engine.sessions.get_or_create("s1", actor=None)
+    engine._stop_listeners = []
+    engine._shutting_down = False
+    engine._STOP_WAIT_SECONDS = 0.01
+    engine._broadcast_session_running = AsyncMock()
+    stream = _FakeStream([
+        _assistant_text("turn one"), _result_msg(),
+        _assistant_text("turn two"), _result_msg(),
+    ])
+    client = _fake_client(stream)
+    client.interrupt = AsyncMock()
+    engine.sessions.set_client("s1", client)
+    first_framed = asyncio.Event()
+    finish_first = asyncio.Event()
+    first_finalizing = asyncio.Event()
+    continue_drain = asyncio.Event()
+    second_framed = asyncio.Event()
+    finish_second = asyncio.Event()
+    frames = iter([(first_framed, finish_first), (second_framed, finish_second)])
+
+    async def broadcast(session_id, event):
+        if event["type"] == "auto_turn":
+            started, release = next(frames)
+            started.set()
+            await release.wait()
+
+    async def finalize(session_id, state, channel, **kwargs):
+        if state.full_response_text == "turn one":
+            first_finalizing.set()
+            await continue_drain.wait()
+
+    engine._finalize_turn = finalize
+    with patch("nerve.agent.engine.broadcaster") as bc:
+        bc.is_buffering.return_value = False
+        bc.is_turn_open.return_value = False
+        bc.broadcast = AsyncMock(side_effect=broadcast)
+        bc.broadcast_token = AsyncMock()
+        drain = asyncio.create_task(
+            engine._drain_pending_messages("s1", client, "web", None, manage_framing=True),
+        )
+        try:
+            await asyncio.wait_for(first_framed.wait(), 5)
+            first = engine.sessions.turn_identity("s1")
+            assert first is not None and first.task is drain
+            finish_first.set()
+            await asyncio.wait_for(first_finalizing.wait(), 5)
+            if at_successor:
+                continue_drain.set()
+                await asyncio.wait_for(second_framed.wait(), 5)
+                successor = engine.sessions.turn_identity("s1")
+                assert successor is not None and successor.task is drain
+            else:
+                assert engine.sessions.turn_task("s1") is drain
+
+            stopped = await engine.stop_session("s1", expected_turn=first)
+
+            client.interrupt.assert_not_awaited()
+            assert not stopped
+            assert not drain.done()
+        finally:
+            finish_first.set()
+            continue_drain.set()
+            finish_second.set()
+            await asyncio.wait_for(asyncio.gather(drain, return_exceptions=True), 5)
+
+    assert drain.result() == 2
 
 
 # ---------------------------------------------------------------------------

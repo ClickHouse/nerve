@@ -40,7 +40,7 @@ class _FakeRouter:
     async def get_session(self, session_id: str):
         return self._sessions.get(session_id)
 
-    async def get_active_session(self, channel_key: str, source: str):
+    async def get_active_session(self, channel_key: str, source: str, *, arrival=None):
         return self._active
 
 
@@ -354,6 +354,9 @@ def _handler_channel(
     router.handle_message = AsyncMock()
     router.get_session = AsyncMock(side_effect=lambda sid: sessions.get(sid))
     router.get_active_session = AsyncMock(return_value=active)
+    router.capture_session_selection = AsyncMock(
+        return_value=SimpleNamespace(session_id=active, revision=0),
+    )
     ch = TelegramChannel(lambda: cfg, router)
     ch._extract_image = AsyncMock(return_value=None)
     ch._extract_sticker = AsyncMock(return_value=(None, None))
@@ -644,9 +647,9 @@ async def test_an_album_replying_to_a_question_is_not_an_answer(db):
         part.message.media_group_id = "album-1"
         part.message.text = None
     first.message.caption = "two screenshots"
-    ch._media_groups["album-1"] = [first, second]
+    ch._media_groups[_CHAT, "album-1"] = [(first, None), (second, None)]
 
-    await ch._process_media_group("album-1")
+    await ch._process_media_group((_CHAT, "album-1"))
 
     ch._notification_service.answer_delivered_notification.assert_not_awaited()
     ch.router.handle_message.assert_awaited_once()

@@ -17,6 +17,7 @@ import logging
 import secrets
 import uuid
 from collections.abc import Iterator
+from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from enum import StrEnum
 from typing import Any, Awaitable, Callable, Literal
@@ -43,6 +44,18 @@ from nerve.session_origin import (
 )
 
 logger = logging.getLogger(__name__)
+
+
+@dataclass(eq=False, frozen=True)
+class TurnIdentity:
+    """One logical turn within a task that may run several in succession."""
+
+    task: asyncio.Task
+    finished: asyncio.Future[None]
+
+    def finish(self) -> None:
+        if not self.finished.done():
+            self.finished.set_result(None)
 
 
 def new_cron_run_id() -> str:
@@ -156,10 +169,9 @@ class SessionManager:
         self._last_activity: dict[str, float] = {}
         # Running task tracking
         self._running_tasks: dict[str, asyncio.Task] = {}
-        # The task that runs the session's current orchestrator turn: a
-        # framed autonomous drain (and, later, run() once it holds the run
-        # lock). It is the Stop target; a registered task is the fallback.
-        self._turn_tasks: dict[str, asyncio.Task] = {}
+        # Stop targets: run() once it holds the run lock, or a framed
+        # autonomous drain. The same drain task may run multiple turns.
+        self._turn_tasks: dict[str, TurnIdentity] = {}
         self._running_sessions: set[str] = set()
         # Stop-requested flag: set when /stop arrives before the SDK client
         # is registered.  _run_inner() checks this after creating the client.
@@ -383,6 +395,15 @@ class SessionManager:
                 return row["session_id"]
         return None
 
+    async def find_active_session(self, channel_key: str) -> str | None:
+        """Read the usable channel session without creating or selecting one."""
+        row = await self.db.get_channel_session(channel_key)
+        if row:
+            session = await self.db.get_session(row["session_id"])
+            if session and self._is_within_sticky_period(session):
+                return row["session_id"]
+        return None
+
     async def get_active_session(
         self, channel_key: str, source: str = "web", *, actor: Actor | None,
         conversation_title: str = "",
@@ -401,19 +422,26 @@ class SessionManager:
         with ``conversation_title`` as the conversation's display name (see
         :func:`nerve.session_origin.channel_origin`).
         """
-        row = await self.db.get_channel_session(channel_key)
-        if row:
-            session = await self.db.get_session(row["session_id"])
-            if session and self._is_within_sticky_period(session):
-                return row["session_id"]
+        existing = await self.find_active_session(channel_key)
+        if existing is not None:
+            return existing
 
-        # Create a fresh session
+        return await self.create_channel_session(
+            channel_key, source, actor=actor, conversation_title=conversation_title,
+        )
+
+    async def create_channel_session(
+        self, channel_key: str, source: str, *, actor: Actor | None,
+        conversation_title: str = "", select: bool = True,
+    ) -> str:
+        """Create a fresh session with this channel as its origin."""
         session_id = self._generate_session_id()
         await self._create_session(
             session_id, source=source, actor=actor,
             origin=channel_origin(source, channel_key, conversation_title),
         )
-        await self.db.set_channel_session(channel_key, session_id)
+        if select:
+            await self.db.set_channel_session(channel_key, session_id)
         return session_id
 
     def _is_within_sticky_period(self, session: dict) -> bool:
@@ -466,20 +494,10 @@ class SessionManager:
         self, channel_key: str, session_id: str,
     ) -> None:
         """Switch the active session for a channel (persisted to DB)."""
-        session = await self.db.get_session(session_id)
-        if not session:
+        # Refresh sticky activity with the binding. Opening a chat does not
+        # change its last message time or reorder the session list.
+        if not await self.db.select_channel_session(channel_key, session_id):
             raise SessionNotFoundError(f"Session not found: {session_id}")
-        await self.db.set_channel_session(channel_key, session_id)
-        # An explicit switch is a deliberate choice: the next inbound message must
-        # route to this session regardless of how long it has been idle. Mark it
-        # freshly active so get_active_session's sticky-period check honours the
-        # switch instead of minting a new session. Only last_activity_at moves —
-        # updated_at means "last message activity", so merely opening a chat
-        # never reorders the session list.
-        await self.db.update_session_fields(
-            session_id,
-            {"last_activity_at": datetime.now(timezone.utc).isoformat()},
-        )
         logger.info("Channel %s -> session %s", channel_key, session_id)
 
     # ------------------------------------------------------------------ #
@@ -640,31 +658,43 @@ class SessionManager:
                     "running listener failed for %s (running=%s)", session_id, running,
                 )
 
-    def set_turn_task(self, session_id: str, task: asyncio.Task | None) -> None:
-        """Record the task that runs the session's current turn.
-
-        ``None`` clears it. Only a turn sets it: ``run()`` once it holds the
-        run lock, and an autonomous drain once it framed a real main-chain
-        turn (never one that only ingests sub-agent traffic), so Stop reaches
-        the turn rather than a queued message.
-        """
+    def set_turn_task(
+        self, session_id: str, task: asyncio.Task | None,
+    ) -> TurnIdentity | None:
+        """Register a new logical turn in the given task, or clear it with None."""
+        previous = self._turn_tasks.pop(session_id, None)
+        if previous is not None:
+            previous.finish()
         if task is None:
-            self._turn_tasks.pop(session_id, None)
-        else:
-            self._turn_tasks[session_id] = task
+            return None
+        turn = TurnIdentity(task, asyncio.get_running_loop().create_future())
+        self._turn_tasks[session_id] = turn
+        return turn
 
     def clear_turn_task(self, session_id: str, task: asyncio.Task | None) -> None:
-        """Clear the turn task if it is still ``task`` (identity-checked, so a
-        later turn's registration survives an earlier one finishing)."""
-        if self._turn_tasks.get(session_id) is task:
-            self._turn_tasks.pop(session_id, None)
+        """Clear the registration if the task still owns it."""
+        turn = self._turn_tasks.get(session_id)
+        if turn is not None and turn.task is task:
+            self._turn_tasks.pop(session_id).finish()
 
     def turn_task(self, session_id: str) -> asyncio.Task | None:
-        """The live turn task of the session, or ``None`` (missing or done)."""
-        task = self._turn_tasks.get(session_id)
-        if task is None or task.done():
+        """The live registered task, including an idle drain between turns."""
+        turn = self._turn_tasks.get(session_id)
+        return turn.task if turn is not None and not turn.task.done() else None
+
+    def turn_identity(self, session_id: str) -> TurnIdentity | None:
+        """The exact unfinished turn in the registered task, if any."""
+        turn = self._turn_tasks.get(session_id)
+        if turn is None or turn.finished.done() or turn.task.done():
             return None
-        return task
+        return turn
+
+    def turn_tasks_snapshot(self) -> dict[str, TurnIdentity]:
+        """Capture unfinished turns synchronously at command admission."""
+        return {
+            session_id: turn for session_id, turn in self._turn_tasks.items()
+            if not turn.finished.done() and not turn.task.done()
+        }
 
     def has_running_work(self, session_id: str) -> bool:
         """True while a turn of the session runs or its registered task lives."""
@@ -699,9 +729,13 @@ class SessionManager:
         except KeyError:
             return False
 
+    def supports_scoped_interrupt(self, session_id: str) -> bool:
+        """Whether the registered runtime can address an interrupt to one turn."""
+        return getattr(self._clients.get(session_id), "supports_scoped_interrupt", False) is True
+
     async def interrupt_turn(
         self, session_id: str, *, allow_hard_cancel: bool, lock_held: bool,
-        wait_s: float = 5.0,
+        wait_s: float = 5.0, expected_turn: TurnIdentity | None = None,
     ) -> InterruptOutcome:
         """Stop the session's current turn, and only the turn.
 
@@ -720,8 +754,15 @@ class SessionManager:
           itself counts against ``wait_s``: a wedged runtime that never
           answers it (the SDK would wait a minute) gets the same answer in
           time.
+        * An expected turn allows only an interrupt scoped by the backend.
+          Cancelling the Python task would discard the runtime.
         """
         task = self.turn_task(session_id)
+        if expected_turn is not None:
+            if task is None or self.turn_identity(session_id) is not expected_turn:
+                return "not_running"
+            if not self.supports_scoped_interrupt(session_id):
+                return "not_stopped"
         if task is None:
             legacy = self._running_tasks.get(session_id)
             if legacy is not None and not legacy.done() and not lock_held:
@@ -739,9 +780,19 @@ class SessionManager:
         loop = asyncio.get_running_loop()
         deadline = loop.time() + wait_s
         if client is not None:
+            async def send_interrupt() -> bool:
+                if expected_turn is not None and (
+                    self.turn_identity(session_id) is not expected_turn
+                    or self.get_client(session_id) is not client
+                ):
+                    return False
+                await client.interrupt()
+                return True
+
             try:
-                await asyncio.wait_for(client.interrupt(), timeout=wait_s)
-                interrupted = True
+                interrupted = await asyncio.wait_for(send_interrupt(), timeout=wait_s)
+                if not interrupted:
+                    return "not_running"
                 logger.info("Interrupted the turn of session %s", session_id)
             except asyncio.TimeoutError:
                 logger.warning(
@@ -750,23 +801,26 @@ class SessionManager:
             except Exception as e:  # noqa: BLE001
                 logger.warning("Interrupt failed for %s: %s", session_id, e)
         if interrupted:
-            # When the interrupt works the runtime ends the turn, its task
-            # exits through the normal path and the client stays alive.
+            # A guarded turn can end while its task keeps draining the client.
+            targets = {task} if expected_turn is None else {task, expected_turn.finished}
             done, _ = await asyncio.wait(
-                {task}, timeout=max(0.0, deadline - loop.time()),
+                targets, timeout=max(0.0, deadline - loop.time()),
+                return_when=asyncio.FIRST_COMPLETED,
             )
             if done:
                 logger.info("Session %s stopped gracefully via interrupt", session_id)
                 return "stopped"
-        if allow_hard_cancel:
+        if expected_turn is not None and self.turn_identity(session_id) is not expected_turn:
+            return "not_running"
+        if allow_hard_cancel and expected_turn is None:
             # The CancelledError path of the turn discards the client: its
             # state is inconsistent after a cancel mid-turn.
             task.cancel()
             logger.info("Cancelled the turn of session %s (interrupt did not end it)", session_id)
             return "killed"
         logger.info(
-            "Turn of session %s did not stop after %.0fs; not cancelling it "
-            "(background agents would die with the runtime)", session_id, wait_s,
+            "Turn of session %s did not stop after %.0fs; leaving the runtime active",
+            session_id, wait_s,
         )
         return "not_stopped"
 

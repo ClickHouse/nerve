@@ -514,14 +514,15 @@ def _tg_update(
     return update
 
 
-def _tg_command_application(channel, callback_name="_handle_new_session"):
+def _tg_command_application(channel, callback_name="_handle_sessions"):
     """Build the real PTB dispatch table with command callbacks isolated."""
     from telegram import User
 
     channel.config.telegram.bot_token = "123:ABC"
     command_callback = AsyncMock()
     generic_callback = AsyncMock(wraps=channel._handle_message)
-    setattr(channel, callback_name, command_callback)
+    if callback_name is not None:
+        setattr(channel, callback_name, command_callback)
     channel._handle_message = generic_callback
     app = channel._build_application()
     # process_update only needs the initialized flag for these blocking,
@@ -533,7 +534,7 @@ def _tg_command_application(channel, callback_name="_handle_new_session"):
     return app, command_callback, generic_callback
 
 
-def _tg_command_update(app, text="/new", user_id=42, *, missing_user=False):
+def _tg_command_update(app, text="/sessions", user_id=42, *, missing_user=False):
     """A real Telegram command update, so PTB chooses the production handler."""
     from telegram import Update
 
@@ -678,6 +679,59 @@ class TestTelegramCommandRouting:
         command_callback.assert_awaited_once()
         generic_callback.assert_not_awaited()
         channel.router.observe.assert_awaited_once()
+
+    @pytest.mark.parametrize(("user_id", "include_handled", "observed"), [
+        (42, False, True),
+        (999, False, False),
+        (999, True, True),
+    ])
+    @pytest.mark.parametrize("command", ["/new", "/session target"])
+    async def test_selection_commands_preserve_the_independent_source_grant(
+        self, monkeypatch, user_id, include_handled, observed, command,
+    ):
+        from telegram import Message
+
+        channel = _tg_channel(
+            enabled=True, allow_conversations=["-100123"],
+            include_handled_messages=include_handled,
+        )
+
+        async def replace(*args, **kwargs):
+            channel.router.observe.assert_not_awaited()
+            return None, None, "new-session"
+
+        channel.router.replace_active_session = AsyncMock(side_effect=replace)
+        channel.router.switch_session = AsyncMock(side_effect=replace)
+        monkeypatch.setattr(Message, "reply_text", AsyncMock())
+        app, _, generic_callback = _tg_command_application(channel, callback_name=None)
+
+        await app.process_update(_tg_command_update(app, text=command, user_id=user_id))
+
+        generic_callback.assert_not_awaited()
+        assert channel.router.observe.await_count == int(observed)
+        assert channel.router.replace_active_session.await_count == int(user_id == 999 and command == "/new")
+        assert channel.router.switch_session.await_count == int(user_id == 999 and command != "/new")
+
+    async def test_an_invalid_session_selection_is_observed_before_reporting(self, monkeypatch):
+        from telegram import Message
+
+        channel = _tg_channel(
+            enabled=True, allow_conversations=["-100123"], include_handled_messages=True,
+        )
+        channel.router.switch_session = AsyncMock(side_effect=ValueError("session gone"))
+
+        async def reply(text):
+            channel.router.observe.assert_awaited_once()
+            assert text == "session gone"
+
+        notification = AsyncMock(side_effect=reply)
+        monkeypatch.setattr(Message, "reply_text", notification)
+        app, _, generic_callback = _tg_command_application(channel, callback_name=None)
+
+        await app.process_update(_tg_command_update(app, text="/session target", user_id=999))
+
+        generic_callback.assert_not_awaited()
+        notification.assert_awaited_once_with("session gone")
 
     async def test_a_pairing_code_is_never_collected(self):
         channel = _tg_channel(

@@ -2480,6 +2480,10 @@ class CodexClient(AgentClient):
             except (CodexRpcError, TransportDiedError) as e:
                 logger.debug("codex interrupt failed: %s", e)
 
+    @property
+    def supports_scoped_interrupt(self) -> bool:
+        return True
+
     async def stop_task(self, task_id: str) -> None:
         # The app-server has no per-agent stop: collab agents end with the
         # turn (interrupt).
