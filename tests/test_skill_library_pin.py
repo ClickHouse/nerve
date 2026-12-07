@@ -259,7 +259,6 @@ class TestWriteClient:
     @pytest.mark.asyncio
     @pytest.mark.parametrize(("version", "digest"), [
         ("1", "sha256:" + "a" * 64),
-        ("1.0.0", "sha256:" + "a" * 64),
         (True, "sha256:" + "a" * 64),
         (1.0, "sha256:" + "a" * 64),
         (0, "sha256:" + "a" * 64),
@@ -427,7 +426,7 @@ class TestPinRoutes:
                 _api(engine, db, monkeypatch, bypass_auth) as http:
             # The version is the number in decimal digits, without a sign
             # or a leading zero, from 1 to 2147483647.
-            bad_versions = ["1.0.0", "01", "+1", "-1", "0", "2147483648", "1e3", " 1", "%EF%BC%91", ""]
+            bad_versions = ["1.0", "01", "+1", "-1", "0", "2147483648", "1e3", " 1", "%EF%BC%91", ""]
             answers = [
                 await http.put(f"/api/skills/library/pins/{DECK}?version=1"),
                 *[
@@ -579,7 +578,6 @@ class TestOwnCopy:
                 await http.post(f"/api/skills/library/copies/@nerve/plan?version=1&digest={required}"),
                 await http.post(f"/api/skills/library/copies/@nerve/other?version=1&digest={old}"),
                 await http.post(f"/api/skills/library/copies/{DECK}?version=2"),
-                await http.post(f"/api/skills/library/copies/{DECK}?version=2.0.0&digest={new}"),
             ]
             monkeypatch.setattr(cfg, "_config", NerveConfig(lockdown=True))
             locked = await http.post(f"/api/skills/library/copies/{DECK}?version=2&digest={new}")
@@ -589,7 +587,7 @@ class TestOwnCopy:
         assert [(a.status_code, a.json()["detail"]["code"]) for a in answers] == [
             # GET /api/skills/stats is the route of the usage stats.
             (422, "copy_not_possible"),
-            (409, "item_required"), (404, "not_on_agent"), (400, "invalid_release"), (400, "invalid_release"),
+            (409, "item_required"), (404, "not_on_agent"), (400, "invalid_release"),
         ]
         assert locked.status_code == 403
         assert enabled == [True, True]

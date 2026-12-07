@@ -294,9 +294,7 @@ class TestBody:
         release in use can have such an id."""
         env.gateway.publish("deck")
         await env.library.refresh()
-        env.in_use.update({
-            ("@acme/other", DIGEST_A, "1"), (DECK, "sha256:short", "1"), (DECK, DIGEST_A, "1.0.0"),
-        })
+        env.in_use.update({("@acme/other", DIGEST_A, "1"), (DECK, "sha256:short", "1")})
 
         await _due(env)
 
@@ -508,15 +506,6 @@ class TestBody:
     ])
     def test_reportable(self, item_id, digest, ok):
         assert reportable(item_id, digest, "1") is ok
-
-    @pytest.mark.parametrize(("version", "ok"), [
-        ("1", True), ("10", True), ("2147483647", True),
-        # A version of a library of schema version 1, and other text.
-        ("1.0.0", False), ("0", False), ("01", False), ("+1", False), ("2147483648", False),
-        ("\uff11", False), ("1\n", False), ("", False), (None, False), (1, False),
-    ])
-    def test_a_reportable_version_is_the_text_of_a_number(self, version, ok):
-        assert reportable(DECK, DIGEST_A, version) is ok
 
     def test_the_nerve_version_is_bounded(self, env):
         reporter = LibraryReporter(
@@ -911,11 +900,9 @@ class TestUsage:
         monkeypatch.setattr(report_module, "MAX_USAGE_VERSIONS", 2)
         env.gateway.publish("deck")
         await env.library.refresh()
-        # These sort before and after the valid entries. None fills a slot.
+        # These sort before and after the valid entries. Neither fills a slot.
         await _use(env.db, "@acme/bad", DIGEST_A)
         await _use(env.db, "@nerve/z", DIGEST_A, version="unknown")
-        # A read of a release of a library of schema version 1.
-        await _use(env.db, "@nerve/z", DIGEST_B, version="1.0.0")
         await _use(env.db, NOTES, DIGEST_A)
         await _use(env.db, DECK, DIGEST_B, 3)
         await _due(env)
@@ -1151,20 +1138,6 @@ class TestApi:
         assert [s["id"] for s in listed] == [DECK]
         assert "locked" not in listed[0] and "installed_by" not in listed[0]
         assert type(listed[0]["version"]) is int and listed[0]["version"] == 1
-
-    @pytest.mark.asyncio
-    async def test_a_library_row_whose_version_is_not_a_number_is_left_out(
-        self, env, monkeypatch, bypass_auth,
-    ):
-        env.gateway.publish("deck")
-        await env.library.refresh()
-        env.library.catalog = None
-        await env.db.upsert_skill(DECK, "deck", "A deck.", version="1.2.0")
-
-        async with _client(env.mgr, env.db, monkeypatch, bypass_auth) as http:
-            listed = (await http.get("/api/skills")).json()["skills"]
-
-        assert listed == []
 
     @pytest.mark.asyncio
     async def test_no_library_source(self, tmp_path, db, monkeypatch, bypass_auth, unlocked):

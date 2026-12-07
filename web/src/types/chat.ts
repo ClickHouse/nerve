@@ -116,9 +116,8 @@ export interface LibraryDecisionBlockData {
   item: string;
   /** approved | rejected | changes_requested | drafted */
   state: string;
-  /** The version number that an approval made. A message of a library of
-   *  schema version 1 holds the version as text. */
-  version?: number | string | null;
+  /** The version number that an approval made. */
+  version?: number | null;
   comment: string;
   decided_at?: string;
 }

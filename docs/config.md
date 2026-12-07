@@ -2957,8 +2957,8 @@ days.
   It names only items of the scopes `nerve` and `org`
   (`@nerve/<slug>`, `@org/<slug>`). Nerve leaves an item, a version in use
   or a usage entry with another id out of the report, and also a read that
-  Nerve recorded with a version that is not a number (a release of a
-  library of schema version 1). Each report is at most 256 KiB (262144 bytes).
+  Nerve recorded with a version that is not a number. Each report is at
+  most 256 KiB (262144 bytes).
 - Nerve sends a report when the applied set changes: the items of the
   report, their states, or the `status` and `reason`. A read or a write of
   the library and an on or off choice on the Skills page start this check. Nerve also
@@ -3128,9 +3128,7 @@ Nerve then does these steps:
   `reviewUrl`; at most 4 KiB), or a status with `{"reason": ...}`.
 - It keeps the proposal id with the session in the database (table
   `library_proposals`), with the base version, and later the new version of
-  an approval, as decimal text. A proposal that Nerve kept from a library of
-  schema version 1 keeps the text of its old version, which
-  `library_proposals` shows as it is. The result of the tool has the
+  an approval, as decimal text. The result of the tool has the
   proposal id and the address of the proposal's page in the console. When the library took the
   proposal and Nerve could not keep it with this session, the result says
   that the decision will not arrive in this session.

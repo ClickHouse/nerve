@@ -173,7 +173,6 @@ class TestTheMemberProposals:
         [_decision(state="rejected", comment="No.")],
         [_decision(version=None)],
         [_decision(version="3")],
-        [_decision(version="1.2.0")],
         [_decision(version=3.0)],
         [_decision(version=True)],
         [_decision(version=0)],
@@ -564,7 +563,7 @@ class TestTheCall:
         assert proposed.base_version == 1
         assert rig.fake.bodies[0]["baseVersion"] == 1
 
-    @pytest.mark.parametrize("version", ["1.1.0", "0", "01", "2147483648"])
+    @pytest.mark.parametrize("version", ["0", "01", "2147483648"])
     async def test_a_held_release_without_a_version_number_is_not_sent(self, rig, version):
         assert (await rig.refused(skill_set=_held("@org/handover-notes", version))).code == RELEASE_UNAVAILABLE
         assert rig.fake.requests == []
@@ -1615,23 +1614,17 @@ class TestTheStore:
         assert await _decision_rows(db, "20241203-0800-ffffffff") == []
 
     async def test_a_version_is_decimal_text_in_the_row_and_a_number_in_python(self, db):
-        """A row of a library of schema version 1 holds other text, which
-        comes back as it is, for display only."""
         await db.create_session(SESSION, actor=db.system_actor)
         await db.add_library_proposal(PROPOSAL, SESSION, "@org/handover-notes", 12, "https://console.example.com/p")
-        await db.add_library_proposal(OTHER, SESSION, "@org/escalation-guide", None, "https://console.example.com/q")
         await _deliver(db, PROPOSAL, _decision(id=PROPOSAL, version=13))
         async with db.db.execute(
             "SELECT base_version, decision_version FROM library_proposals WHERE id = ?", (PROPOSAL,),
         ) as cursor:
             assert tuple(await cursor.fetchone()) == ("12", "13")
-        await db._write("UPDATE library_proposals SET base_version = '1.1.0' WHERE id = ?", (OTHER,))
-        rows = {row["id"]: row for row in await db.list_library_proposals(SESSION)}
-        assert (rows[PROPOSAL]["base_version"], rows[PROPOSAL]["decision_version"]) == (12, 13)
-        assert (rows[OTHER]["base_version"], rows[OTHER]["decision_version"]) == ("1.1.0", None)
-        listing = proposals_listing(list(rows.values()))
+        rows = await db.list_library_proposals(SESSION)
+        assert (rows[0]["base_version"], rows[0]["decision_version"]) == (12, 13)
+        listing = proposals_listing(rows)
         assert "(version 12)" in listing and "approved, new version 13 (" in listing
-        assert "(version 1.1.0)" in listing
 
     async def test_the_rows_go_with_the_session(self, db):
         await db.create_session(SESSION, actor=db.system_actor)

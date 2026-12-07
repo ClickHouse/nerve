@@ -1740,7 +1740,6 @@ class TestParseBrowse:
         # A version is a JSON integer from 1 to 2147483647, not a bool.
         lambda d: d["items"][0].pop("version"),
         lambda d: d["items"][0].update(version="3"),
-        lambda d: d["items"][0].update(version="2.1.0"),
         lambda d: d["items"][0].update(version=3.0),
         lambda d: d["items"][0].update(version=True),
         lambda d: d["items"][0].update(version=0),

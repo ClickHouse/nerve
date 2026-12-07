@@ -25,16 +25,6 @@ describe('LibraryDecisionCard', () => {
     expect(card.querySelector('b, a, h1')).toBeNull();
   });
 
-  it('shows the version text of a decision of a library of schema version 1', () => {
-    render(
-      <LibraryDecisionCard block={{
-        type: 'library_decision', proposal: 'p4', item: '@org/handover-notes',
-        state: 'approved', version: '1.2.0', comment: '',
-      }} />,
-    );
-    expect(screen.getByText(', version 1.2.0')).toBeTruthy();
-  });
-
   it('has no comment part when the reviewer wrote none', () => {
     render(
       <LibraryDecisionCard block={{

@@ -22,7 +22,7 @@ describe('hydrateMessage', () => {
     }
   });
 
-  it('keeps the version number of a library decision, and the text of a schema version 1 decision', () => {
+  it('keeps the version number of a library decision', () => {
     const version = (value: unknown) => {
       const [block] = hydrateMessage({
         role: 'assistant',
@@ -33,8 +33,7 @@ describe('hydrateMessage', () => {
     expect(version(3)).toBe(3);
     expect(version(1)).toBe(1);
     expect(version(2147483647)).toBe(2147483647);
-    expect(version('1.2.0')).toBe('1.2.0');
-    for (const other of [0, -1, 2147483648, 1.5, true, null, undefined]) {
+    for (const other of ['3', 0, -1, 2147483648, 1.5, true, null, undefined]) {
       expect(version(other)).toBeNull();
     }
   });

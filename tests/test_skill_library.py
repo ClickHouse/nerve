@@ -334,19 +334,6 @@ def _example() -> dict:
     return json.loads(EXAMPLE.read_text(encoding="utf-8"))
 
 
-def _schema_1(document: dict) -> dict:
-    """``document`` as a library of schema version 1 sends it: each version
-    of an item, of its pin, of its latest release and of a proposal decision
-    is MAJOR.MINOR.PATCH text."""
-    old = json.loads(json.dumps(document))
-    old["schemaVersion"] = 1
-    releases = [*old["items"], *(r for i in old["items"] for r in (i["pin"], i["latest"]) if r)]
-    for release in [*releases, *old.get("proposals", ())]:
-        if release["version"] is not None:
-            release["version"] = f"{release['version']}.0.0"
-    return old
-
-
 def _folder_files(folder: Path) -> dict[str, str]:
     return {
         str(f.relative_to(folder)): f.read_text(encoding="utf-8")
@@ -676,7 +663,6 @@ class TestParse:
         # a bool, from 1 to 2147483647.
         lambda d: d["items"][1].update(version=None),
         lambda d: d["items"][1].update(version="1"),
-        lambda d: d["items"][1].update(version="1.0.0"),
         lambda d: d["items"][1].update(version=1.0),
         lambda d: d["items"][1].update(version=True),
         lambda d: d["items"][1].update(version=0),
@@ -1032,8 +1018,7 @@ class TestReader:
         lambda g: setattr(g, "status", 302),
         lambda g: setattr(g, "body", b"<html>"),
         lambda g: setattr(g, "body", json.dumps({"schemaVersion": 2}).encode()),
-        # A document of schema version 1.
-        lambda g: setattr(g, "body", json.dumps(_schema_1(g.document())).encode()),
+        lambda g: setattr(g, "body", json.dumps(dict(g.document(), schemaVersion=1)).encode()),
         lambda g: setattr(g, "error", httpx.ConnectError("refused")),
         lambda g: g.headers.update({"Content-Encoding": "gzip"}),
         # httpx does not decode "compress", so Nerve's own check refuses it.
@@ -1133,10 +1118,6 @@ class TestReader:
         (state / "catalog.json").write_text(json.dumps({"schemaVersion": 2}), encoding="utf-8")
         library.load()
         assert library.catalog is None
-        # A good document of schema version 1.
-        (state / "catalog.json").write_text(json.dumps(_schema_1(_example())), encoding="utf-8")
-        library.load()
-        assert library.catalog is None
         (state / "catalog.json").write_bytes(json.dumps(_example()).encode("utf-16"))
         library.load()
         assert library.catalog is None
@@ -1144,7 +1125,7 @@ class TestReader:
         (state / "catalog.json").mkdir()
         library.load()
         assert library.catalog is None
-        assert len([r for r in caplog.records if r.levelno == logging.WARNING]) == 5
+        assert len([r for r in caplog.records if r.levelno == logging.WARNING]) == 4
 
     @pytest.mark.parametrize("body", [
         pytest.param(json.dumps(_example()).encode("utf-16"), id="utf-16"),

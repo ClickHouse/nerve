@@ -12,9 +12,8 @@ row is marked seen when the backend took that turn
 (:meth:`LibraryProposalStore.mark_library_decisions_seen`).
 
 The columns ``base_version`` and ``decision_version`` hold a version number
-as decimal text. A row gives such a value back as an ``int``. Another text
-(a version that a library of schema version 1 gave) comes back as it is,
-for display only.
+as decimal text. A row gives such a value back as an ``int``, and another
+value as ``None``.
 """
 
 from __future__ import annotations
@@ -50,9 +49,7 @@ def _text(version: int | None) -> str | None:
 def _row(row) -> dict:
     values = dict(zip(_PROPOSAL_COLUMNS, row))
     for column in _VERSION_COLUMNS:
-        number = parse_version(values[column])
-        if number is not None:
-            values[column] = number
+        values[column] = parse_version(values[column])
     return values
 
 

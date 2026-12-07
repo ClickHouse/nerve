@@ -18,11 +18,9 @@ const MAX_LIBRARY_VERSION = 2147483647;
 
 /**
  * The version of a stored skills library decision: a release number from 1
- * to MAX_LIBRARY_VERSION, or the text that a library of schema version 1
- * stored. Another value is no version.
+ * to MAX_LIBRARY_VERSION. Another value is no version.
  */
-function decisionVersion(value: unknown): number | string | null {
-  if (typeof value === 'string') return value;
+function decisionVersion(value: unknown): number | null {
   if (typeof value === 'number' && Number.isInteger(value) && value >= 1 && value <= MAX_LIBRARY_VERSION) return value;
   return null;
 }
