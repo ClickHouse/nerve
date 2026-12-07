@@ -98,7 +98,7 @@ CACHE_DIR = "cache"
 # The prefix of a folder that an unpack writes before it is in place.
 UNPACK_PREFIX = ".unpack-"
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 KIND_SKILL = "skill"
 AVAILABILITY_REQUIRED = "required"
 AVAILABILITY_DEFAULT = "default"
@@ -262,8 +262,12 @@ HEX_RE = re.compile(r"[0-9a-f]{64}")
 SLUG_RE = re.compile(r"[a-z0-9]+(-[a-z0-9]+)*")
 # ``@<scope>/<slug>``: the scope of a qualified skill id and a library slug.
 ITEM_ID_RE = re.compile(r"@(?P<scope>[a-z0-9][a-z0-9-]{0,62})/(?P<slug>[a-z0-9]+(-[a-z0-9]+)*)")
-# MAJOR.MINOR.PATCH: digits, no leading zero except "0", at most 9 digits each.
-VERSION_RE = re.compile(r"(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})")
+# The highest version number: the highest PostgreSQL integer. The control
+# plane gives each version of an item the next number, from 1.
+MAX_VERSION = 2**31 - 1
+# The text form of a version number, as a query parameter holds it: decimal
+# digits without a sign or a leading zero.
+VERSION_TEXT_RE = re.compile(r"[1-9][0-9]{0,9}")
 # One segment of an archive path: no leading dot, so never "." or "..".
 SEGMENT_RE = re.compile(r"[A-Za-z0-9_][A-Za-z0-9._-]*")
 
@@ -315,10 +319,19 @@ def is_principal(value: object) -> bool:
         return False
 
 
-def version_key(version: str) -> tuple[int, int, int]:
-    """The order of two ``MAJOR.MINOR.PATCH`` versions."""
-    major, minor, patch = version.split(".")
-    return int(major), int(minor), int(patch)
+def is_version(value: object) -> bool:
+    """Whether ``value`` is a version number: an ``int`` (not a ``bool``)
+    from 1 to :data:`MAX_VERSION`."""
+    return type(value) is int and 1 <= value <= MAX_VERSION
+
+
+def parse_version(value: object) -> int | None:
+    """The version number of its text form ``value`` (:data:`VERSION_TEXT_RE`),
+    ``None`` for any other value."""
+    if not isinstance(value, str) or not VERSION_TEXT_RE.fullmatch(value):
+        return None
+    number = int(value)
+    return number if number <= MAX_VERSION else None
 
 
 class LibraryError(Exception):
@@ -359,7 +372,7 @@ class Pin:
     (:data:`PIN_REASON_WITHDRAWN`, :data:`PIN_REASON_REQUIRED`), ``""``
     while it is."""
 
-    version: str
+    version: int
     in_effect: bool
     reason: str
 
@@ -369,7 +382,7 @@ class Release:
     """A release of an item: the current release that a pinned item offers
     (``latest``)."""
 
-    version: str
+    version: int
     digest: str
     size: int
     name: str
@@ -388,7 +401,7 @@ class LibraryItem:
     tags: tuple[str, ...]
     availability: str
     installed_by: str
-    version: str
+    version: int
     digest: str
     size: int
     pin: Pin | None = None
@@ -442,7 +455,7 @@ class ProposalDecision:
     item: str
     state: str
     comment: str
-    version: str | None
+    version: int | None
     decided_at: str
 
 
@@ -571,9 +584,9 @@ def _tags(value: Any, field: str) -> tuple[str, ...]:
     return tuple(tags)
 
 
-def _version(value: Any, field: str) -> str:
-    if not isinstance(value, str) or not VERSION_RE.fullmatch(value):
-        raise LibraryError(f"library {field} is not MAJOR.MINOR.PATCH")
+def _version(value: Any, field: str) -> int:
+    if not is_version(value):
+        raise LibraryError(f"library {field} is not a version number 1 to {MAX_VERSION}")
     return value
 
 
@@ -594,7 +607,7 @@ def _description(data: dict, field: str) -> str:
     )
 
 
-def _pin(value: Any, version: str, availability: str, field: str) -> Pin | None:
+def _pin(value: Any, version: int, availability: str, field: str) -> Pin | None:
     """``null``, or a pin with the rules of the contract: in effect without
     a reason and at the served ``version``; not in effect with the reason
     ``required`` exactly when the item is Required, or ``withdrawn`` at
@@ -620,7 +633,7 @@ def _pin(value: Any, version: str, availability: str, field: str) -> Pin | None:
     return Pin(version=pin_version, in_effect=in_effect, reason=reason)
 
 
-def _latest(value: Any, version: str, pin: Pin | None, field: str) -> Release | None:
+def _latest(value: Any, version: int, pin: Pin | None, field: str) -> Release | None:
     """``null``, or the current release of an item whose pin is in effect,
     higher than the served ``version``."""
     if value is None:
@@ -629,7 +642,7 @@ def _latest(value: Any, version: str, pin: Pin | None, field: str) -> Release | 
         raise LibraryError(f"library {field} is set without a pin in effect")
     data = _object(value, field)
     latest_version = _version(_member(data, "version", field), f"{field}.version")
-    if version_key(latest_version) <= version_key(version):
+    if latest_version <= version:
         raise LibraryError(f"library {field}.version is not higher than the version")
     return Release(
         version=latest_version,
@@ -1417,22 +1430,20 @@ class GatewayLibrary:
         return await self._write("DELETE", INSTALLS_PATH, item_id, principal)
 
     async def pin(
-        self, item_id: str, version: str, digest: str, principal: str,
+        self, item_id: str, version: int, digest: str, principal: str,
     ) -> LibraryCatalog | None:
-        """Pin the item ``item_id`` to its current release, which
-        ``version`` and ``digest`` name as the person saw it, in the name of
-        the person ``principal``: "Pin this version", and "Update" of a
-        pinned item. The gateway refuses another release with
+        """Pin the item ``item_id`` to its current release, which the
+        version number ``version`` and ``digest`` name as the person saw
+        it, in the name of the person ``principal``: "Pin this version", and
+        "Update" of a pinned item. The query holds the version in its text
+        form. The gateway refuses another release with
         :data:`REASON_RELEASE_CHANGED`. Gives the catalog after the write
         answer. Raises :class:`LibraryWriteError`."""
-        if not (
-            isinstance(version, str) and VERSION_RE.fullmatch(version)
-            and isinstance(digest, str) and DIGEST_RE.fullmatch(digest)
-        ):
+        if not (is_version(version) and isinstance(digest, str) and DIGEST_RE.fullmatch(digest)):
             raise LibraryWriteError(REASON_INVALID_REQUEST)
         return await self._write(
             "PUT", PINS_PATH, item_id, principal,
-            {PIN_DIGEST_PARAM: digest, PIN_VERSION_PARAM: version},
+            {PIN_DIGEST_PARAM: digest, PIN_VERSION_PARAM: str(version)},
         )
 
     async def follow(self, item_id: str, principal: str) -> LibraryCatalog | None:
@@ -1515,14 +1526,14 @@ class GatewayLibrary:
                 )
                 repeated = self._blob_errors.get(item.digest) == error
                 log = logger.debug if repeated else logger.warning
-                log("Library item %s %s not fetched: %s", item.id, item.version, error)
+                log("Library item %s version %d not fetched: %s", item.id, item.version, error)
                 self._blob_errors[item.digest] = error
                 if not isinstance(e, LibraryError) or (isinstance(e, _BlobError) and e.stop):
                     # The gateway did not answer: the next read tries again.
                     break
                 continue
             self._blob_errors.pop(item.digest, None)
-            logger.info("Library item %s %s is in the cache", item.id, item.version)
+            logger.info("Library item %s version %d is in the cache", item.id, item.version)
             fetched = True
         return fetched
 
@@ -1628,8 +1639,9 @@ class LibrarySource(SkillSource):
     label = "your organization"
     unavailable_hint = "Try again on the next turn after the library updates."
     read_only = True
-    # The catalog gives the name, the description and the version; Nerve
-    # does not parse the frontmatter of a library SKILL.md.
+    # The catalog gives the name, the description and the version (the
+    # text form of the number, as a skill holds a version); Nerve does not
+    # parse the frontmatter of a library SKILL.md.
     reads_frontmatter = False
 
     def __init__(self, library: GatewayLibrary):
@@ -1655,7 +1667,7 @@ class LibrarySource(SkillSource):
             return None
         return SkillEntry(
             item.id, self.name, self.library.folder(item.digest), item.digest,
-            name=item.name, description=item.description, version=item.version,
+            name=item.name, description=item.description, version=str(item.version),
             required=item.required,
         )
 

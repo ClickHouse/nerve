@@ -2674,6 +2674,12 @@ does with them.
   the archives that the cache does not have, one after the other, each in at
   most 5 seconds, so a new session can wait for the sum of these fetches
   (for example after a new release of many items).
+- The document has schema version `2`. Each version of an item is a
+  number from 1 to 2147483647, a JSON integer, that the control plane sets:
+  1 for the first version of an item, then the highest number of the item
+  plus 1. A higher number is a later version. Nerve refuses a document of
+  another schema version, as a document that breaks a rule, and does not
+  use a saved `catalog.json` of another schema version.
 - Each document has a generation that only goes up. Each read sends the
   generation of the document that Nerve holds. When a read or a write
   answer has a lower generation (for example from another replica of the
@@ -2751,6 +2757,8 @@ gives the content of one version: an uncompressed POSIX tar archive.
 - The name, the description and the version come from the document: the
   values that the organization approved. They are used in the system prompt's
   skill index, `skill_list`, `skill_get`, the API and the usage records.
+  `skill_get` shows the version number as `v3`; the usage records hold it
+  as decimal text.
 - Nerve does not parse the frontmatter of a library `SKILL.md` and uses none
   of its keys (for example `disable-model-invocation` or `allowed-tools`).
   The content of `skill_get` is the text after the frontmatter block. The
@@ -2865,9 +2873,10 @@ that the document gives (`pin` and `latest` of each skill in
   organization does not require, **Pin this version** pins the item to the
   release that the page shows, and **Update to X** moves the pin of a
   pinned item to the newer version. Nerve sends the write through the MCP
-  gateway, as for an install, with the version and the digest that the
-  page showed. When the library has another current release now, the page
-  says so and loads the skill again.
+  gateway, as for an install, with the version number (decimal digits,
+  without a sign or a leading zero) and the digest that the page showed.
+  When the library has another current release now, the page says so and
+  loads the skill again.
 - **Follow updates** removes the pin. When the item has no pin now, the
   change is done already: Nerve reads the document again.
 - **A pin that is not in effect.** When the library withdraws the pinned
@@ -2881,8 +2890,9 @@ that the document gives (`pin` and `latest` of each skill in
   Nerve.
 - **Make own copy** writes the files of the release that Nerve serves into
   `skills/<slug>/` as a skill of this agent, then turns the library skill
-  off. Nerve writes the frontmatter of the copy (name, description,
-  version) from the document, with the line ends of the file, and copies
+  off. Nerve writes the frontmatter of the copy (name, description, and
+  the version number as a quoted string, such as `version: "3"`) from the
+  document, with the line ends of the file, and copies
   the text of `SKILL.md` after its frontmatter block as it is (each space,
   line and line end), and the files under `references/`, so no frontmatter
   key of the library file applies to the copy. The copy is
@@ -2938,9 +2948,12 @@ accepted the last document (with the reason of a refusal), the releases
 that live clients use, and the reads of each release in the last seven UTC
 days.
 
-- The report names only items of the scopes `nerve` and `org`
+- The report has schema version `2`, and each version in it is a number.
+  It names only items of the scopes `nerve` and `org`
   (`@nerve/<slug>`, `@org/<slug>`). Nerve leaves an item, a version in use
-  or a usage entry with another id out of the report. Each report is at most 256 KiB (262144 bytes).
+  or a usage entry with another id out of the report, and also a read that
+  Nerve recorded with a version that is not a number (a release of a
+  library of schema version 1). Each report is at most 256 KiB (262144 bytes).
 - Nerve sends a report when the applied set changes: the items of the
   report, their states, or the `status` and `reason`. A read or a write of
   the library and an on or off choice on the Skills page start this check. Nerve also
@@ -3079,7 +3092,8 @@ Nerve then does these steps:
   folder name when the frontmatter has none): 1 to 256 bytes and at most
   1024 bytes. A frontmatter with a YAML alias (`*name`, also in a merge
   key) refuses the proposal before Nerve loads the YAML.
-- The base version is the release of the item that the session holds: the
+- The base version (`baseVersion`, a version number, or `null` for a new
+  skill) is the release of the item that the session holds: the
   release that its prompt and tools started with. When the session does not
   hold the item, it is the release that Nerve serves (the pinned release
   while a pin is in effect). When the library document has the item and
@@ -3108,8 +3122,11 @@ Nerve then does these steps:
   gateway answers `201` with the proposal (`id`, `state` `open`,
   `reviewUrl`; at most 4 KiB), or a status with `{"reason": ...}`.
 - It keeps the proposal id with the session in the database (table
-  `library_proposals`). The result of the tool has the proposal id and the
-  address of the proposal's page in the console. When the library took the
+  `library_proposals`), with the base version, and later the new version of
+  an approval, as decimal text. A proposal that Nerve kept from a library of
+  schema version 1 keeps the text of its old version, which
+  `library_proposals` shows as it is. The result of the tool has the
+  proposal id and the address of the proposal's page in the console. When the library took the
   proposal and Nerve could not keep it with this session, the result says
   that the decision will not arrive in this session.
 

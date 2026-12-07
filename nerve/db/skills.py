@@ -146,15 +146,19 @@ class SkillStore:
     ) -> tuple[list[dict], bool]:
         """Count reads by release during the half-open range of UTC dates.
 
-        Return at most ``limit`` reportable releases in a stable order. A
-        single SELECT sees a consistent window; no reporting state is written.
+        Return at most ``limit`` reportable releases in a stable order: by
+        skill, digest and version. A version of the library is a number as
+        decimal text without a leading zero, so the order of its length,
+        then of its text, is the order of the numbers. A single SELECT sees
+        a consistent window; no reporting state is written.
         """
         usage = []
         async with self.db.execute(
             """SELECT skill_id, digest, version, count(*) AS calls FROM skill_usage
                WHERE source = ? AND action = 'get' AND digest IS NOT NULL AND version IS NOT NULL
                  AND created_at >= ? AND created_at < ?
-               GROUP BY skill_id, digest, version ORDER BY skill_id, digest, version""",
+               GROUP BY skill_id, digest, version
+               ORDER BY skill_id, digest, length(version), version""",
             (source, since.isoformat(), until.isoformat()),
         ) as cursor:
             async for row in cursor:

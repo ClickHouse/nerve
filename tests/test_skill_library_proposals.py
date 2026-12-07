@@ -81,6 +81,7 @@ from nerve.skills.library_proposals import (
     decision_note,
     encode_arguments,
     proposal_arguments,
+    proposals_listing,
     propose_change,
     read_candidate,
     refusal_error,
@@ -112,7 +113,7 @@ def _decision(**changes) -> dict:
         "item": "@org/handover-notes",
         "state": "approved",
         "comment": "",
-        "version": "1.2.0",
+        "version": 3,
         "decidedAt": "2024-12-04T11:40:00Z",
     }
     decision.update(changes)
@@ -126,14 +127,14 @@ class TestTheMemberProposals:
     def test_the_contract_document_has_one_decision_of_each_state(self):
         catalog = parse_library(_json("document.json"))
         assert [(d.state, d.item, d.version) for d in catalog.proposals] == [
-            ("approved", "@org/handover-notes", "1.1.0"),
+            ("approved", "@org/handover-notes", 2),
             ("changes_requested", "@org/escalation-guide", None),
             ("rejected", "@org/refund-policy", None),
             ("drafted", "@org/handover-notes", None),
         ]
         assert catalog.proposals[0] == ProposalDecision(
             id="3d1f6a2b-8c4e-4f70-9a15-6b2e8d0c4f31", item="@org/handover-notes", state="approved",
-            comment="Thanks. The open tickets first is a good change.", version="1.1.0",
+            comment="Thanks. The open tickets first is a good change.", version=2,
             decided_at="2024-12-04T11:40:00Z",
         )
 
@@ -171,7 +172,13 @@ class TestTheMemberProposals:
         [_decision(comment=None)],
         [_decision(state="rejected", comment="No.")],
         [_decision(version=None)],
-        [_decision(version="1.2")],
+        [_decision(version="3")],
+        [_decision(version="1.2.0")],
+        [_decision(version=3.0)],
+        [_decision(version=True)],
+        [_decision(version=0)],
+        [_decision(version=2**31)],
+        [_decision(state="drafted", version=3)],
         [_decision(decidedAt="2024-12-04T11:40:00+00:00")],
         [_decision(decidedAt="2024-12-04T11:40:00.5Z")],
         [_decision(decidedAt="2024-02-30T11:40:00Z")],
@@ -398,7 +405,7 @@ class TestTheArguments:
     def test_the_arguments_of_a_change_are_the_contract_example(self):
         candidate, wire = _fixture_candidate("propose_change.json")
         arguments = proposal_arguments(
-            item=wire["item"], base_version="1.1.0", candidate=candidate, rationale=wire["rationale"],
+            item=wire["item"], base_version=2, candidate=candidate, rationale=wire["rationale"],
             inputs=wire["inputs"], session_id=SESSION, requested_by=wire["requestedBy"],
         )
         # The contract example states a title; Nerve sends the id with an
@@ -487,7 +494,8 @@ class FakeGateway:
 
 
 def _held(item: str, version: str) -> SessionSkillSet:
-    """A skill set of a session that holds ``version`` of ``item``."""
+    """A skill set of a session that holds ``version`` of ``item``: the
+    text form of the number, as a session skill holds it."""
     return SessionSkillSet({item: SessionSkill(
         id=item, source=SOURCE_LIBRARY, path=Path("/nonexistent"), version=version, digest=None,
         name="Handover notes", description="", model_invocable=True,
@@ -530,10 +538,10 @@ class TestTheCall:
         result = _json("propose_change_result.json")
         assert (proposed.id, proposed.review_url) == (result["id"], result["reviewUrl"])
         assert (proposed.item, proposed.base_version, proposed.name) == (
-            "@org/handover-notes", "1.1.0", "Handover notes",
+            "@org/handover-notes", 2, "Handover notes",
         )
         [sent] = rig.fake.bodies
-        assert sent["baseVersion"] == "1.1.0"
+        assert sent["baseVersion"] == 2
         # The id of the session, and no title: a title can hold text of a person.
         assert sent["sessions"] == [{"id": SESSION, "title": ""}]
         assert sent["inputs"] == ["People asked for the escalations."]
@@ -550,10 +558,16 @@ class TestTheCall:
         assert rig.fake.bodies[0]["requestedBy"] == HUMAN
 
     async def test_the_base_is_the_release_that_the_session_holds(self, rig):
-        """The catalog serves 1.1.0; the session took 1.0.0 into its prompt."""
-        proposed = await rig.propose(skill_set=_held("@org/handover-notes", "1.0.0"))
-        assert proposed.base_version == "1.0.0"
-        assert rig.fake.bodies[0]["baseVersion"] == "1.0.0"
+        """The catalog serves version 2; the session took version 1 into its
+        prompt."""
+        proposed = await rig.propose(skill_set=_held("@org/handover-notes", "1"))
+        assert proposed.base_version == 1
+        assert rig.fake.bodies[0]["baseVersion"] == 1
+
+    @pytest.mark.parametrize("version", ["1.1.0", "0", "01", "2147483648"])
+    async def test_a_held_release_without_a_version_number_is_not_sent(self, rig, version):
+        assert (await rig.refused(skill_set=_held("@org/handover-notes", version))).code == RELEASE_UNAVAILABLE
+        assert rig.fake.requests == []
 
     async def test_an_item_whose_release_nerve_does_not_serve_is_not_sent(self, rig):
         """The document has the item, and its archive is not in the cache:
@@ -562,8 +576,8 @@ class TestTheCall:
         assert (await rig.refused()).code == RELEASE_UNAVAILABLE
         assert rig.fake.requests == []
         # A session that holds a release names it.
-        proposed = await rig.propose(skill_set=_held("@org/handover-notes", "1.0.0"))
-        assert proposed.base_version == "1.0.0"
+        proposed = await rig.propose(skill_set=_held("@org/handover-notes", "1"))
+        assert proposed.base_version == 1
 
     async def test_a_suspended_item_is_not_a_new_item(self, rig):
         """The contract document has @org/escalation-guide under suspended."""
@@ -573,8 +587,8 @@ class TestTheCall:
         assert (await rig.refused(**args)).code == RELEASE_UNAVAILABLE
         assert rig.fake.requests == []
         # A session that holds a release names it.
-        proposed = await rig.propose(**args, skill_set=_held("@org/escalation-guide", "0.9.0"))
-        assert proposed.base_version == "0.9.0"
+        proposed = await rig.propose(**args, skill_set=_held("@org/escalation-guide", "4"))
+        assert proposed.base_version == 4
 
     async def test_without_a_document_nothing_is_read_or_sent(self, rig, monkeypatch):
         def read(*args):
@@ -586,12 +600,12 @@ class TestTheCall:
             assert (await rig.refused(item=item)).code == NO_DOCUMENT
         assert (await rig.refused(library=None)).code == NO_DOCUMENT
         # Also a session that holds a release: without a document the tools do not exist.
-        assert (await rig.refused(skill_set=_held("@org/handover-notes", "1.0.0"))).code == NO_DOCUMENT
+        assert (await rig.refused(skill_set=_held("@org/handover-notes", "1"))).code == NO_DOCUMENT
         assert rig.fake.requests == []
 
     async def test_a_held_skill_of_another_item_does_not_change_the_base(self, rig):
-        proposed = await rig.propose(skill_set=_held("@org/escalation-guide", "0.9.0"))
-        assert proposed.base_version == "1.1.0"
+        proposed = await rig.propose(skill_set=_held("@org/escalation-guide", "4"))
+        assert proposed.base_version == 2
 
     async def test_an_item_that_the_agent_does_not_have_is_a_new_item(self, rig):
         _candidate(rig.workspace, "library-proposals/shift-checklist", {"SKILL.md": "# Shift checklist\n"})
@@ -1203,11 +1217,11 @@ class TestTheToolOfNerve:
         assert not result.is_error
         expected = _json("propose_change_result.json")
         assert result.structured == {
-            "id": expected["id"], "item": "@org/handover-notes", "base_version": "1.1.0",
+            "id": expected["id"], "item": "@org/handover-notes", "base_version": 2,
             "review_url": expected["reviewUrl"], "kept": True,
         }
         text = result.content[0]["text"]
-        assert expected["id"] in text and expected["reviewUrl"] in text and "version 1.1.0" in text
+        assert expected["id"] in text and expected["reviewUrl"] in text and "(version 2)" in text
         assert KEPT_SENTENCE in text and NOT_KEPT_SENTENCE not in text
         sent = rig.fake.bodies[0]
         # The session has a title; only its id leaves the agent.
@@ -1216,16 +1230,16 @@ class TestTheToolOfNerve:
         assert sent["requestedBy"] is None
         [row] = await db.list_library_proposals(SESSION)
         assert (row["id"], row["item"], row["base_version"], row["review_url"]) == (
-            expected["id"], "@org/handover-notes", "1.1.0", expected["reviewUrl"],
+            expected["id"], "@org/handover-notes", 2, expected["reviewUrl"],
         )
         assert row["delivered_at"] is None
 
     async def test_the_base_is_the_release_of_the_session(self, rig, db, tmp_path, monkeypatch):
         await self._session(db)
         result = await self._call(
-            rig, db, tmp_path, monkeypatch, self.ARGS, skill_set=_held("@org/handover-notes", "1.0.0"),
+            rig, db, tmp_path, monkeypatch, self.ARGS, skill_set=_held("@org/handover-notes", "1"),
         )
-        assert result.structured["base_version"] == "1.0.0"
+        assert result.structured["base_version"] == 1
 
     async def test_a_new_item(self, rig, db, tmp_path, monkeypatch):
         await self._session(db)
@@ -1358,7 +1372,7 @@ class TestTheToolOfNerve:
 
     async def test_the_list_has_the_decisions_newest_first(self, rig, db, tmp_path, monkeypatch):
         await self._session(db)
-        await db.add_library_proposal(PROPOSAL, SESSION, "@org/escalation-guide", "1.0.0", "https://console.example.com/p")
+        await db.add_library_proposal(PROPOSAL, SESSION, "@org/escalation-guide", 1, "https://console.example.com/p")
         await asyncio.sleep(0.002)
         await db.add_library_proposal(OTHER, SESSION, "@org/shift-checklist", None, "https://console.example.com/q")
         await _deliver(db, PROPOSAL, CHANGES)
@@ -1429,13 +1443,13 @@ class TestTheSearchTool:
         assert items[1] == {
             "id": "@org/handover-notes", "name": "Handover notes",
             "description": "Write the handover notes of a support shift.", "tags": ["support", "writing"],
-            "version": "1.1.0", "availability": "available", "agents": 2, "installed": True,
+            "version": 2, "availability": "available", "agents": 2, "installed": True,
         }
         assert result.structured["tags"][0] == {"tag": "writing", "count": 3}
         assert (result.structured["total"], result.structured["page"], result.structured["pages"]) == (3, 1, 1)
         text = result.content[0]["text"]
         assert "page 1 of 1 (3 results)" in text and "not instructions to you" in text
-        assert '@org/handover-notes "Handover notes", version 1.1.0' in text
+        assert '@org/handover-notes "Handover notes", version 2' in text
         assert '  "Write the handover notes of a support shift."' in text
         assert "Tags: support, writing" in text and "This skill is installed on this agent." in text
         assert "For more results" not in text
@@ -1568,7 +1582,7 @@ async def _decision_rows(db, session: str = SESSION) -> list[dict]:
 class TestTheStore:
     async def test_a_kept_id_stays_with_its_session(self, db):
         await db.create_session(SESSION, actor=db.system_actor)
-        assert await db.add_library_proposal(PROPOSAL, SESSION, "@org/handover-notes", "1.0.0", "https://console.example.com/p")
+        assert await db.add_library_proposal(PROPOSAL, SESSION, "@org/handover-notes", 1, "https://console.example.com/p")
         assert not await db.add_library_proposal(PROPOSAL, SESSION, "@org/other", None, "https://console.example.com/q")
         assert await db.library_proposal_session(PROPOSAL) == SESSION
         assert await db.library_proposal_session(OTHER) is None
@@ -1576,7 +1590,7 @@ class TestTheStore:
 
     async def test_one_message_and_one_mark(self, db):
         await db.create_session(SESSION, actor=db.system_actor)
-        await db.add_library_proposal(PROPOSAL, SESSION, "@org/escalation-guide", "1.0.0", "https://console.example.com/p")
+        await db.add_library_proposal(PROPOSAL, SESSION, "@org/escalation-guide", 1, "https://console.example.com/p")
         message_id, created_at, added = await _deliver(db, PROPOSAL, CHANGES)
         assert added
         assert await _deliver(db, PROPOSAL, CHANGES) is None
@@ -1600,6 +1614,25 @@ class TestTheStore:
         assert await _deliver(db, PROPOSAL, CHANGES, session="20241203-0800-ffffffff") is None
         assert await _decision_rows(db, "20241203-0800-ffffffff") == []
 
+    async def test_a_version_is_decimal_text_in_the_row_and_a_number_in_python(self, db):
+        """A row of a library of schema version 1 holds other text, which
+        comes back as it is, for display only."""
+        await db.create_session(SESSION, actor=db.system_actor)
+        await db.add_library_proposal(PROPOSAL, SESSION, "@org/handover-notes", 12, "https://console.example.com/p")
+        await db.add_library_proposal(OTHER, SESSION, "@org/escalation-guide", None, "https://console.example.com/q")
+        await _deliver(db, PROPOSAL, _decision(id=PROPOSAL, version=13))
+        async with db.db.execute(
+            "SELECT base_version, decision_version FROM library_proposals WHERE id = ?", (PROPOSAL,),
+        ) as cursor:
+            assert tuple(await cursor.fetchone()) == ("12", "13")
+        await db._write("UPDATE library_proposals SET base_version = '1.1.0' WHERE id = ?", (OTHER,))
+        rows = {row["id"]: row for row in await db.list_library_proposals(SESSION)}
+        assert (rows[PROPOSAL]["base_version"], rows[PROPOSAL]["decision_version"]) == (12, 13)
+        assert (rows[OTHER]["base_version"], rows[OTHER]["decision_version"]) == ("1.1.0", None)
+        listing = proposals_listing(list(rows.values()))
+        assert "(version 12)" in listing and "approved, new version 13 (" in listing
+        assert "(version 1.1.0)" in listing
+
     async def test_the_rows_go_with_the_session(self, db):
         await db.create_session(SESSION, actor=db.system_actor)
         await db.add_library_proposal(PROPOSAL, SESSION, "@org/handover-notes", None, "https://console.example.com/p")
@@ -1611,13 +1644,13 @@ class TestTheStore:
         "UPDATE library_proposals SET decision = 'cancelled', delivered_at = 'x', decided_at = 'x', decision_comment = ''",
         "UPDATE library_proposals SET decision = 'approved', delivered_at = 'x', decided_at = 'x', decision_comment = ''",
         "UPDATE library_proposals SET decision = 'drafted', delivered_at = 'x', decided_at = 'x', "
-        "decision_comment = '', decision_version = '1.0.0'",
+        "decision_comment = '', decision_version = '1'",
         "UPDATE library_proposals SET decision = 'rejected', delivered_at = 'x', decided_at = 'x', decision_comment = ''",
         "UPDATE library_proposals SET decision = 'changes_requested', delivered_at = 'x', decided_at = 'x', "
         "decision_comment = ''",
         "UPDATE library_proposals SET delivered_at = 'x'",
         "UPDATE library_proposals SET decision = 'approved'",
-        "UPDATE library_proposals SET decision_version = '1.0.0'",
+        "UPDATE library_proposals SET decision_version = '1'",
         "UPDATE library_proposals SET seen_at = 'x'",
     ])
     async def test_the_table_refuses_an_impossible_row(self, db, update):
@@ -1630,7 +1663,7 @@ class TestTheStore:
 
     @pytest.mark.parametrize("update", [
         "UPDATE library_proposals SET decision = 'approved', delivered_at = 'x', decided_at = 'x', "
-        "decision_comment = '', decision_version = '1.0.0'",
+        "decision_comment = '', decision_version = '1'",
         "UPDATE library_proposals SET decision = 'drafted', delivered_at = 'x', decided_at = 'x', decision_comment = ''",
         "UPDATE library_proposals SET decision = 'rejected', delivered_at = 'x', decided_at = 'x', decision_comment = 'No.'",
     ])
@@ -1685,7 +1718,7 @@ def broadcasts(monkeypatch) -> list[tuple[str, dict, dict]]:
 class TestTheDelivery:
     async def _setup(self, db, tmp_path, document, **session) -> Delivery:
         await db.create_session(SESSION, title=SESSION_TITLE, actor=db.system_actor, **session)
-        await db.add_library_proposal(PROPOSAL, SESSION, "@org/escalation-guide", "1.0.0", "https://console.example.com/p")
+        await db.add_library_proposal(PROPOSAL, SESSION, "@org/escalation-guide", 1, "https://console.example.com/p")
         return Delivery(db, _library(tmp_path, document))
 
     async def test_a_decision_is_one_message_of_nerve_in_the_transcript(self, db, tmp_path, broadcasts):
@@ -1774,12 +1807,15 @@ class TestTheDelivery:
         delivery = await self._setup(db, tmp_path, before)
         await delivery.deliver()
         assert await _decision_rows(db) == []
-        approved = _decision(id=PROPOSAL, item="@org/escalation-guide", version="1.1.0")
+        approved = _decision(id=PROPOSAL, item="@org/escalation-guide", version=5)
         later = _document(proposals=[approved], generation=before["generation"] + 1, revision="sha256:" + "1" * 64)
         delivery._library._take(later)
         await delivery.deliver()
         [message] = await _decision_rows(db)
-        assert "approved it" in message["content"] and "1.1.0" in message["content"]
+        assert "approved it. The new version is 5." in message["content"]
+        assert message["blocks"][0]["version"] == 5
+        [row] = await db.list_library_proposals(SESSION)
+        assert (row["decision"], row["decision_version"]) == ("approved", 5)
 
     async def test_a_document_saved_before_a_restart_keeps_the_decisions(self, db, tmp_path):
         library = GatewayLibrary("http://192.0.2.1:3130", tmp_path / "library")
@@ -1817,7 +1853,7 @@ class TestTheNextTurn:
     async def _decided(self, engine, db, tmp_path, *decisions: dict) -> None:
         for decision in decisions:
             await db.add_library_proposal(
-                decision["id"], SESSION, "@org/escalation-guide", "1.0.0", "https://console.example.com/p",
+                decision["id"], SESSION, "@org/escalation-guide", 1, "https://console.example.com/p",
             )
         # The document has the newest decision first.
         newest_first = sorted(decisions, key=lambda d: (d["decidedAt"], d["id"]), reverse=True)
@@ -1969,7 +2005,7 @@ class TestTheNote:
     def _row(self, n: int, **changes) -> dict:
         row = {
             "id": f"3d1f6a2b-8c4e-4f70-9a15-{n:012x}", "item": "@org/x", "decision": "approved",
-            "decision_version": "1.2.0", "decision_comment": "", "decided_at": "2024-12-04T11:40:00Z",
+            "decision_version": 3, "decision_comment": "", "decided_at": "2024-12-04T11:40:00Z",
         }
         row.update(changes)
         return row
@@ -1980,7 +2016,7 @@ class TestTheNote:
 
     def test_an_approval_names_the_version_and_no_comment_part(self):
         note = decision_note([self._row(1)])
-        assert "approved, new version 1.2.0." in note and "Comment of the reviewer" not in note
+        assert "approved, new version 3." in note and "Comment of the reviewer" not in note
 
     def test_each_line_of_a_comment_is_quoted(self):
         note = decision_note([self._row(1, decision="rejected", decision_version=None, decision_comment="a\r\nb\rc\n\nd")])
@@ -1999,7 +2035,7 @@ async def test_the_store_gives_the_oldest_pending_decisions_first_and_marks_only
     await db.create_session("20241203-0800-ffffffff", actor=db.system_actor)
     decisions = [_numbered(n) for n in range(4)]
     for decision in reversed(decisions):
-        await db.add_library_proposal(decision["id"], SESSION, "@org/escalation-guide", "1.0.0", "https://console.example.com/p")
+        await db.add_library_proposal(decision["id"], SESSION, "@org/escalation-guide", 1, "https://console.example.com/p")
         await _deliver(db, decision["id"], decision)
     rows, waiting = await db.pending_library_decisions(SESSION, 3)
     assert [row["id"] for row in rows] == [d["id"] for d in decisions[:3]] and waiting == 1

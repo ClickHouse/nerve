@@ -39,10 +39,11 @@ from nerve.skills.library import (
     DIGEST_RE,
     FETCH_TIMEOUT_SECONDS,
     MAX_ITEMS,
-    VERSION_RE,
+    SCHEMA_VERSION,
     SOURCE_LIBRARY,
     GatewayLibrary,
     is_library_item_id,
+    parse_version,
 )
 
 if TYPE_CHECKING:
@@ -68,7 +69,6 @@ MIN_REPORT_INTERVAL_SECONDS = 10.0
 MAX_REPORT_ITEMS = MAX_ITEMS
 MAX_IN_USE = 400
 MAX_USAGE_VERSIONS = 400
-REPORT_SCHEMA_VERSION = 1
 USAGE_DAYS = 7
 MAX_REASON_BYTES = 512
 MAX_NERVE_VERSION_BYTES = 64
@@ -79,13 +79,15 @@ NOT_FOUND = 404
 
 
 def reportable(item_id: str, digest: str, version: str | None) -> bool:
-    """Whether the report can name this release."""
-    if not isinstance(item_id, str) or not isinstance(digest, str) or not isinstance(version, str):
+    """Whether the report can name this release. ``version`` is the text
+    form of the version number, as a skill of a session and a recorded read
+    hold it; the report sends the number."""
+    if not isinstance(item_id, str) or not isinstance(digest, str):
         return False
     return (
         is_library_item_id(item_id)
         and DIGEST_RE.fullmatch(digest) is not None
-        and VERSION_RE.fullmatch(version) is not None
+        and parse_version(version) is not None
     )
 
 
@@ -126,8 +128,8 @@ class _Applied:
 class LibraryReporter:
     """Send the report of the library skills to the MCP gateway.
 
-    ``in_use`` gives the (id, digest, version) of each release loaded by a live
-    client at report time. :meth:`start` runs the reports in a task;
+    ``in_use`` gives the (id, digest, version text) of each release loaded by
+    a live client at report time. :meth:`start` runs the reports in a task;
     :meth:`poke` wakes it after a change.
     """
 
@@ -226,7 +228,7 @@ class LibraryReporter:
         # or an installedBy that Nerve does not serve is not in the report.
         listed = [
             item for item in (catalog.items if catalog is not None else ())
-            if item.usable and reportable(item.id, item.digest, item.version)
+            if item.usable and reportable(item.id, item.digest, str(item.version))
         ][:MAX_REPORT_ITEMS]
         cached = await asyncio.to_thread(
             lambda: {item.digest for item in listed if library.cached(item.digest)},
@@ -245,11 +247,14 @@ class LibraryReporter:
                 "version": item.version, "digest": item.digest,
                 "pinned": item.pin is not None and item.pin.in_effect,
             })
-        in_use = sorted({pair for pair in self._in_use() if reportable(*pair)})[:MAX_IN_USE]
+        in_use = sorted({
+            (item_id, digest, int(version))
+            for item_id, digest, version in self._in_use() if reportable(item_id, digest, version)
+        })[:MAX_IN_USE]
         status = STATUS_REFUSED if refusal else STATUS_ACCEPTED
         reason = _cut(refusal, MAX_REASON_BYTES)
         report = {
-            "schemaVersion": REPORT_SCHEMA_VERSION,
+            "schemaVersion": SCHEMA_VERSION,
             "revision": revision if DIGEST_RE.fullmatch(revision) else "",
             "status": status,
             "reason": reason,
@@ -273,7 +278,7 @@ class LibraryReporter:
             **applied.report,
             "usageSince": since.isoformat(),
             "usageTruncated": truncated,
-            "usage": usage,
+            "usage": [{**entry, "version": int(entry["version"])} for entry in usage],
         }
         body = json.dumps(report, separators=(",", ":")).encode("utf-8")
         self._not_before = now + MIN_REPORT_INTERVAL_SECONDS

@@ -902,12 +902,12 @@ class AgentEngine:
         self._library_report_due()
 
     async def pin_library_item(
-        self, item_id: str, version: str, digest: str, principal: str,
+        self, item_id: str, version: int, digest: str, principal: str,
     ) -> None:
-        """Pin a library item to its current release, which ``version`` and
-        ``digest`` name as the person saw it, through the MCP gateway, in
-        the name of the person ``principal``. Nerve takes the answer as a
-        read. Raises :class:`LibraryWriteError`."""
+        """Pin a library item to its current release, which the version
+        number ``version`` and ``digest`` name as the person saw it, through
+        the MCP gateway, in the name of the person ``principal``. Nerve
+        takes the answer as a read. Raises :class:`LibraryWriteError`."""
         await self._require_library().pin(item_id, version, digest, principal)
         self._library_report_due()
 

@@ -60,10 +60,10 @@ def _library_fields(catalog: LibraryCatalog | None, skill_id: str, *, failed: bo
     how it got on the agent (``required``, ``default``, ``console`` or
     ``agent``), whether a person cannot turn it off, who manages the library
     and where, whether Nerve could not get its content (``failed``), the
-    release that Nerve serves (``version``, ``name``, ``description`` and
-    ``digest``), its ``pin`` (``null``, or the pinned version, whether the
-    pin is in effect, and the reason when it is not), and the current
-    release that a pinned item offers (``latest``)."""
+    release that Nerve serves (``version``, its number, ``name``,
+    ``description`` and ``digest``), its ``pin`` (``null``, or the pinned
+    version, whether the pin is in effect, and the reason when it is not),
+    and the current release that a pinned item offers (``latest``)."""
     item = catalog.item(skill_id) if catalog is not None else None
     if item is None or not item.usable:
         return {}
@@ -103,7 +103,7 @@ def _library_skill_set(
         return None
     return SessionSkillSet({skill_id: SessionSkill(
         id=skill_id, source=SOURCE_LIBRARY, path=library.folder(item.digest),
-        version=item.version, digest=item.digest, name=item.name,
+        version=str(item.version), digest=item.digest, name=item.name,
         description=item.description, model_invocable=True,
     )})
 

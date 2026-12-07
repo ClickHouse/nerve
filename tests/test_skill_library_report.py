@@ -2,7 +2,7 @@
 
 The gateway is the fake of ``tests/test_skill_library.py`` with the report
 route ``POST /library/applied``. Each report that it takes is checked against
-the rules of the report of schema version 1 (``_check_contract``).
+the rules of the report of schema version 2 (``_check_contract``).
 """
 
 from __future__ import annotations
@@ -49,18 +49,21 @@ NOTES = "@nerve/notes"
 DIGEST_A = "sha256:" + "a" * 64
 DIGEST_B = "sha256:" + "b" * 64
 DIGEST_RE = re.compile(r"sha256:[0-9a-f]{64}")
-VERSION_RE = re.compile(r"(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})")
 ITEM_ID_RE = re.compile(r"@(nerve|org)/[a-z0-9]+(-[a-z0-9]+)*")
 
 
+def _is_version(value) -> bool:
+    return type(value) is int and 1 <= value <= 2**31 - 1
+
+
 def _check_contract(report: dict) -> None:
-    """The rules of the report of schema version 1: the members, their
+    """The rules of the report of schema version 2: the members, their
     types and their bounds."""
     assert list(report) == [
         "schemaVersion", "revision", "status", "reason", "nerveVersion", "items",
         "inUse", "usageSince", "usageTruncated", "usage",
     ]
-    assert report["schemaVersion"] == 1
+    assert report["schemaVersion"] == 2
     assert report["revision"] == "" or DIGEST_RE.fullmatch(report["revision"])
     assert report["status"] in ("accepted", "refused")
     assert len(report["reason"].encode()) <= 512
@@ -74,13 +77,13 @@ def _check_contract(report: dict) -> None:
         assert item["installedBy"] in ("required", "default", "console", "agent")
         assert isinstance(item["pinned"], bool)
         assert item["state"] in ("on", "off", "failed")
-        assert VERSION_RE.fullmatch(item["version"])
+        assert _is_version(item["version"])
         assert DIGEST_RE.fullmatch(item["digest"])
     for key, bound in (("inUse", 400), ("usage", 400)):
         pairs = [(entry["id"], entry["digest"], entry["version"]) for entry in report[key]]
         assert len(pairs) <= bound and len(set(pairs)) == len(pairs)
         for item_id, digest, version in pairs:
-            assert VERSION_RE.fullmatch(version)
+            assert _is_version(version)
             assert ITEM_ID_RE.fullmatch(item_id) and DIGEST_RE.fullmatch(digest)
     for entry in report["inUse"]:
         assert list(entry) == ["id", "digest", "version"]
@@ -176,7 +179,7 @@ async def _use(db, skill_id: str, digest: str, times: int = 1, **fields) -> None
     for _ in range(times):
         await db.record_skill_usage(
             skill_id=skill_id, source=fields.get("source", SOURCE_LIBRARY),
-            version=fields.get("version", "1.0.0"), digest=digest, action=fields.get("action", "get"),
+            version=fields.get("version", "1"), digest=digest, action=fields.get("action", "get"),
         )
 
 
@@ -199,9 +202,11 @@ class TestBody:
         for item in env.library.catalog.items:
             env.library.folder(item.digest).mkdir(parents=True)
             (env.library.folder(item.digest) / "SKILL.md").write_text("Use it.\n")
-        env.in_use.update((ref["id"], ref["digest"], ref["version"]) for ref in example["inUse"])
+        # A session skill and a recorded read hold the text form of the
+        # version.
+        env.in_use.update((ref["id"], ref["digest"], str(ref["version"])) for ref in example["inUse"])
         for entry in example["usage"]:
-            await _use(env.db, entry["id"], entry["digest"], entry["calls"], version=entry["version"])
+            await _use(env.db, entry["id"], entry["digest"], entry["calls"], version=str(entry["version"]))
         for item in example["items"]:
             if item["state"] == "off":
                 await env.db.update_skill_enabled(item["id"], False)
@@ -273,7 +278,7 @@ class TestBody:
         }
         assert items["@nerve/on"] == {
             "id": "@nerve/on", "installedBy": "default", "state": "on",
-            "version": "1.0.0", "digest": on, "pinned": False,
+            "version": 1, "digest": on, "pinned": False,
         }
         assert items["@nerve/console"]["installedBy"] == "console"
         assert items["@nerve/added"]["installedBy"] == "agent"
@@ -289,7 +294,9 @@ class TestBody:
         release in use can have such an id."""
         env.gateway.publish("deck")
         await env.library.refresh()
-        env.in_use.update({("@acme/other", DIGEST_A, "1.0.0"), (DECK, "sha256:short", "1.0.0")})
+        env.in_use.update({
+            ("@acme/other", DIGEST_A, "1"), (DECK, "sha256:short", "1"), (DECK, DIGEST_A, "1.0.0"),
+        })
 
         await _due(env)
 
@@ -301,13 +308,13 @@ class TestBody:
     async def test_in_use(self, env, monkeypatch):
         env.gateway.publish("deck")
         await env.library.refresh()
-        env.in_use.update({(NOTES, DIGEST_B, "1.0.0"), (DECK, DIGEST_B, "1.0.0"), (DECK, DIGEST_A, "1.0.0")})
+        env.in_use.update({(NOTES, DIGEST_B, "1"), (DECK, DIGEST_B, "1"), (DECK, DIGEST_A, "1")})
 
         await _due(env)
 
         assert env.gateway.reports[0]["inUse"] == [
-            {"id": DECK, "version": "1.0.0", "digest": DIGEST_A}, {"id": DECK, "version": "1.0.0", "digest": DIGEST_B},
-            {"id": NOTES, "version": "1.0.0", "digest": DIGEST_B},
+            {"id": DECK, "version": 1, "digest": DIGEST_A}, {"id": DECK, "version": 1, "digest": DIGEST_B},
+            {"id": NOTES, "version": 1, "digest": DIGEST_B},
         ]
 
     @pytest.mark.asyncio
@@ -315,7 +322,7 @@ class TestBody:
         monkeypatch.setattr(report_module, "MAX_IN_USE", 2)
         env.gateway.publish("deck")
         await env.library.refresh()
-        env.in_use.update({(NOTES, DIGEST_B, "1.0.0"), (DECK, DIGEST_B, "1.0.0"), (DECK, DIGEST_A, "1.0.0")})
+        env.in_use.update({(NOTES, DIGEST_B, "1"), (DECK, DIGEST_B, "1"), (DECK, DIGEST_A, "1")})
 
         await _due(env)
 
@@ -334,7 +341,7 @@ class TestBody:
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize(("change", "word"), [
-        (lambda item: item.update(version="1.0"), "version"),
+        (lambda item: item.update(version="1"), "version"),
         # Only the scopes nerve and org, and never a suspended item in items.
         (lambda item: item.update(id="@acme/deck"), "id"),
         (lambda item: item.update(availability="suspended"), "suspended"),
@@ -419,7 +426,7 @@ class TestBody:
 
     @pytest.mark.asyncio
     async def test_a_refused_document_before_any_good_one(self, env):
-        env.gateway.body = b'{"schemaVersion": 2, "revision": "x"}'
+        env.gateway.body = b'{"schemaVersion": 1, "revision": "x"}'
         await env.library.refresh()
         assert env.library.catalog is None
 
@@ -433,7 +440,7 @@ class TestBody:
     @pytest.mark.parametrize("body", [
         b"not json",
         # A repeated member, and five levels.
-        b'{"schemaVersion": 1, "schemaVersion": 1, "revision": "sha256:x"}',
+        b'{"schemaVersion": 2, "schemaVersion": 2, "revision": "sha256:x"}',
         b'{"revision": "sha256:x", "items": [{"pin": {"x": []}}]}',
     ])
     async def test_a_body_that_is_not_valid_json_is_refused(self, env, body):
@@ -500,7 +507,16 @@ class TestBody:
         (DECK, DIGEST_A + "0", False),
     ])
     def test_reportable(self, item_id, digest, ok):
-        assert reportable(item_id, digest, "1.0.0") is ok
+        assert reportable(item_id, digest, "1") is ok
+
+    @pytest.mark.parametrize(("version", "ok"), [
+        ("1", True), ("10", True), ("2147483647", True),
+        # A version of a library of schema version 1, and other text.
+        ("1.0.0", False), ("0", False), ("01", False), ("+1", False), ("2147483648", False),
+        ("\uff11", False), ("1\n", False), ("", False), (None, False), (1, False),
+    ])
+    def test_a_reportable_version_is_the_text_of_a_number(self, version, ok):
+        assert reportable(DECK, DIGEST_A, version) is ok
 
     def test_the_nerve_version_is_bounded(self, env):
         reporter = LibraryReporter(
@@ -532,11 +548,11 @@ class TestWhen:
         await env.library.refresh()
         await _due(env, 0)
 
-        env.gateway.publish("deck", version="1.0.1")
+        env.gateway.publish("deck", version=2)
         await env.library.refresh()
         await _due(env, MIN_REPORT_INTERVAL_SECONDS)
 
-        assert [r["items"][0]["version"] for r in env.gateway.reports] == ["1.0.0", "1.0.1"]
+        assert [r["items"][0]["version"] for r in env.gateway.reports] == [1, 2]
 
     @pytest.mark.asyncio
     async def test_a_toggle_sends_at_once(self, env):
@@ -567,7 +583,7 @@ class TestWhen:
         env.gateway.publish("deck")
         await env.library.refresh()
         await _due(env)
-        env.in_use.add((DECK, DIGEST_A, "1.0.0"))
+        env.in_use.add((DECK, DIGEST_A, "1"))
         await env.library.refresh()
         await env.mgr.toggle_skill(DECK, True)
 
@@ -737,11 +753,11 @@ class TestWhen:
         assert await _due(env, REPORT_INTERVAL_SECONDS) == REPORT_INTERVAL_SECONDS
         assert len(env.gateway.reports) == 1
 
-        env.gateway.publish("deck", version="1.0.1")
+        env.gateway.publish("deck", version=2)
         await env.library.refresh()
         await _due(env)
 
-        assert [r["items"][0]["version"] for r in env.gateway.reports] == ["1.0.0", "1.0.1"]
+        assert [r["items"][0]["version"] for r in env.gateway.reports] == [1, 2]
 
     @pytest.mark.asyncio
     async def test_after_a_404_another_revision_with_the_same_items(self, env):
@@ -831,15 +847,16 @@ class TestWhen:
 class TestUsage:
     @pytest.mark.asyncio
     async def test_reads_and_held_sessions_distinguish_releases_of_one_archive(self, env):
+        """In the order of the numbers, not of their text."""
         digest = env.gateway.publish("deck")
         await env.library.refresh()
-        for version, count in [("1.0.0", 3), ("1.0.1", 2)]:
+        for version, count in [("10", 2), ("9", 3)]:
             env.in_use.add((DECK, digest, version))
             await _use(env.db, DECK, digest, count, version=version)
         await _due(env)
         [report] = env.gateway.reports
-        assert [ref["version"] for ref in report["inUse"]] == ["1.0.0", "1.0.1"]
-        assert [(u["version"], u["calls"]) for u in report["usage"]] == [("1.0.0", 3), ("1.0.1", 2)]
+        assert [ref["version"] for ref in report["inUse"]] == [9, 10]
+        assert [(u["version"], u["calls"]) for u in report["usage"]] == [(9, 3), (10, 2)]
 
     @pytest.mark.asyncio
     async def test_retries_replace_the_window_and_include_new_reads(self, env):
@@ -862,7 +879,7 @@ class TestUsage:
             for _ in range(count):
                 await env.db._write("""INSERT INTO skill_usage
                     (skill_id, source, version, digest, invoked_by, created_at)
-                    VALUES (?, 'library', '1.0.0', ?, 'model', ?)""", (DECK, DIGEST_A, timestamp))
+                    VALUES (?, 'library', '1', ?, 'model', ?)""", (DECK, DIGEST_A, timestamp))
         today = date(2026, 12, 3)
         monkeypatch.setattr(report_module, "_utc_today", lambda: today)
         await _due(env)
@@ -887,16 +904,18 @@ class TestUsage:
 
         await _due(env)
 
-        assert env.gateway.reports[0]["usage"] == [{"id": DECK, "version": "1.0.0", "digest": DIGEST_B, "calls": 1}]
+        assert env.gateway.reports[0]["usage"] == [{"id": DECK, "version": 1, "digest": DIGEST_B, "calls": 1}]
 
     @pytest.mark.asyncio
     async def test_truncation_counts_only_distinct_reportable_releases(self, env, monkeypatch):
         monkeypatch.setattr(report_module, "MAX_USAGE_VERSIONS", 2)
         env.gateway.publish("deck")
         await env.library.refresh()
-        # These sort before and after the valid entries. Neither fills a slot.
+        # These sort before and after the valid entries. None fills a slot.
         await _use(env.db, "@acme/bad", DIGEST_A)
         await _use(env.db, "@nerve/z", DIGEST_A, version="unknown")
+        # A read of a release of a library of schema version 1.
+        await _use(env.db, "@nerve/z", DIGEST_B, version="1.0.0")
         await _use(env.db, NOTES, DIGEST_A)
         await _use(env.db, DECK, DIGEST_B, 3)
         await _due(env)
@@ -1018,21 +1037,21 @@ class TestEngine:
         try:
             assert engine._library_in_use() == set()
             await _session(engine, db, "s1")
-            new = gateway.publish("deck", version="1.0.1")
+            new = gateway.publish("deck", version=2)
             await _session(engine, db, "s2")
-            assert engine._library_in_use() == {(DECK, old, "1.0.0"), (DECK, new, "1.0.1")}
+            assert engine._library_in_use() == {(DECK, old, "1"), (DECK, new, "2")}
             # Closing a client releases its snapshot without ending the chat.
             await engine._discard_client("s1")
             applied = await engine._library_reporter._applied()
-            assert applied.report["inUse"] == [{"id": DECK, "version": "1.0.1", "digest": new}]
+            assert applied.report["inUse"] == [{"id": DECK, "version": 2, "digest": new}]
             # Another source's skill with a digest is not a library version.
             other = SessionSkill(
-                id="@acme/other", source="acme", path=tmp_path, version="1.0.0",
+                id="@acme/other", source="acme", path=tmp_path, version="1",
                 digest=DIGEST_A, name="other", description="", model_invocable=True,
             )
             current = engine.session_skill_set("s2").skills
             engine._session_skill_sets["s2"] = SessionSkillSet({**current, other.id: other})
-            assert engine._library_in_use() == {(DECK, new, "1.0.1")}
+            assert engine._library_in_use() == {(DECK, new, "2")}
         finally:
             await engine.shutdown()
 
@@ -1070,7 +1089,7 @@ async def _client(mgr, db, monkeypatch, bypass_auth):
 class TestApi:
     @pytest.mark.asyncio
     async def test_library_skills_get_the_library_fields(self, env, monkeypatch, bypass_auth):
-        env.gateway.publish("deck", installed_by="required", version="2.1.0")
+        env.gateway.publish("deck", installed_by="required", version=3)
         env.gateway.publish("notes")
         (env.mgr.skills_dir / "own").mkdir()
         (env.mgr.skills_dir / "own" / "SKILL.md").write_text("---\nname: own\n---\nBody.\n")
@@ -1085,7 +1104,7 @@ class TestApi:
         managed_by = {"name": "Example Corp", "url": CONSOLE_URL}
         deck = listed[DECK]
         assert (deck["installed_by"], deck["locked"], deck["managed_by"], deck["version"]) == (
-            "required", True, managed_by, "2.1.0",
+            "required", True, managed_by, 3,
         )
         notes = listed[NOTES]
         assert (notes["installed_by"], notes["locked"], notes["managed_by"]) == (
@@ -1097,7 +1116,7 @@ class TestApi:
         assert (detail["installed_by"], detail["locked"], detail["managed_by"]) == (
             "required", True, managed_by,
         )
-        assert detail["version"] == "2.1.0"
+        assert detail["version"] == 3
 
     @pytest.mark.asyncio
     async def test_a_library_skill_that_left_the_catalog(self, env, monkeypatch, bypass_auth):

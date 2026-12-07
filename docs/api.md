@@ -1875,7 +1875,7 @@ four more fields, from the last good library document:
 
 ```json
 {
-  "id": "@nerve/release-notes", "source": "library", "version": "2.1.0",
+  "id": "@nerve/release-notes", "source": "library", "version": 3,
   "installed_by": "required", "locked": true,
   "managed_by": {"name": "Example Corp", "url": "https://console.example.com/tenants/6b0c1d2e-3f40-4a51-8b62-7c83d94ea5f1/library"},
   "failed": false
@@ -1888,7 +1888,9 @@ agent in Nerve). `locked` is true for a `required` skill:
 `PATCH /api/skills/{id}/toggle` refuses it with HTTP 409. `managed_by` names
 the organization that manages the library and the page of its console
 (`null` when the document has none). `version`, `name`, `description` and
-`digest` are of the release that Nerve serves. `failed` is true for an item
+`digest` are of the release that Nerve serves; `version` of a library skill
+is its version number (a JSON integer), and of another skill the text of
+its frontmatter. `failed` is true for an item
 of the document whose archive Nerve could not get: the list has a row for it
 with no usage, and `GET /api/skills/{id}` answers 404. `GET /api/skills/{id}`
 gives the same fields for the other library skills, all of one document, and
@@ -1898,8 +1900,8 @@ A library skill also has `pin` and `latest`:
 
 ```json
 {
-  "pin": {"version": "1.2.0", "in_effect": true, "reason": ""},
-  "latest": {"version": "1.3.0", "digest": "sha256:...", "name": "Code review", "description": "..."}
+  "pin": {"version": 2, "in_effect": true, "reason": ""},
+  "latest": {"version": 3, "digest": "sha256:...", "name": "Code review", "description": "..."}
 }
 ```
 
@@ -1909,7 +1911,7 @@ Nerve serves the pinned release. When it is not in effect, `reason` is
 organization requires the skill now), and Nerve serves the current release.
 The organization keeps the pin until a person follows updates or removes the
 install. `latest` is the current release when the pin is in effect and the
-current release is higher; else `null`.
+current release is higher; else `null`. Each `version` is a number.
 
 The answer has `library` only while Nerve has a library document (external
 mode with `mcp_gateway_url`, and a gateway that offers a library):
@@ -2017,7 +2019,7 @@ Response: {
   "items": [{
     "id": "@nerve/meeting-notes", "kind": "skill", "name": "Meeting notes",
     "description": "Write the notes of a meeting from its transcript.",
-    "tags": ["meetings", "writing"], "availability": "available", "version": "0.3.0",
+    "tags": ["meetings", "writing"], "availability": "available", "version": 1,
     "digest": "sha256:8282cea4282170c1d0c54fe855e5ccc149f5ab14d9d8d5b1dde1b1a038365bc5",
     "size": 2048, "agents": 1, "installed_by": "agent"
   }],
@@ -2076,7 +2078,8 @@ item with the install.
 
 #### `PUT /api/skills/library/pins/{id}?version=&digest=`
 Pin an item to its current release ("Pin this version"), or move the pin of
-a pinned item to the current release ("Update"). `version` and `digest`
+a pinned item to the current release ("Update"). `version` (the version
+number in decimal digits, without a sign or a leading zero) and `digest`
 name the release that the page showed. Nerve sends the write through the
 MCP gateway in the name of the person of the request, as for an install.
 The answer has the form of the install answer. Errors: as for an install
@@ -2096,8 +2099,8 @@ The newer version of a pinned item (`latest` of the skill) and its changes:
 ```json
 Response: {
   "id": "@nerve/code-review",
-  "served": {"version": "1.2.0", "digest": "sha256:...", "name": "Code review", "description": "..."},
-  "latest": {"version": "1.3.0", "digest": "sha256:...", "name": "Code review", "description": "..."},
+  "served": {"version": 2, "digest": "sha256:...", "name": "Code review", "description": "..."},
+  "latest": {"version": 3, "digest": "sha256:...", "name": "Code review", "description": "..."},
   "files": [{"path": "SKILL.md", "status": "modified", "stats": {"additions": 3, "deletions": 1}, "hunks": [], "patch": "...", "truncated": false}]
 }
 ```
@@ -2113,9 +2116,10 @@ an archive.
 Make an own copy: a skill `<slug>` of this agent in `skills/<slug>/` (the
 slug of the item, for both scopes) with
 the files of the release that Nerve serves, which `version` and `digest`
-name as the page showed it. Then the library skill is off; its install
+name as the page showed it (`version` as for a pin). Then the library skill is off; its install
 stays, so the library browser offers Remove. Nerve writes the frontmatter of the copy
-from the name, the description and the version of the release, and takes
+from the name, the description and the version of the release (the number
+as a quoted string, such as `version: "3"`), and takes
 the text of `SKILL.md` after its frontmatter block as it is, with its line
 ends. The copy has no link to
 the library, and the request sends nothing to the gateway.

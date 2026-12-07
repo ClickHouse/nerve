@@ -40,7 +40,6 @@ from nerve.skills.library import (
     SCHEMA_VERSION,
     SKILL_FILE,
     SLUG_RE,
-    VERSION_RE,
     GatewayLibrary,
     LibraryError,
     is_library_item_id,
@@ -52,6 +51,7 @@ from nerve.skills.library import (
     _read_body,
     _tags,
     _text,
+    _version,
 )
 
 logger = logging.getLogger(__name__)
@@ -153,7 +153,7 @@ class BrowseItem:
     description: str
     tags: tuple[str, ...]
     availability: str
-    version: str
+    version: int
     digest: str
     size: int
     agents: int
@@ -257,9 +257,7 @@ def _browse_item(value: Any, field: str) -> BrowseItem:
     availability = _member(data, "availability", field)
     if not isinstance(availability, str):
         raise LibraryError(f"library {field}.availability is not a string")
-    version = _member(data, "version", field)
-    if not isinstance(version, str) or not VERSION_RE.fullmatch(version):
-        raise LibraryError(f"library {field}.version is not MAJOR.MINOR.PATCH")
+    version = _version(_member(data, "version", field), f"{field}.version")
     size = _member(data, "size", field)
     if type(size) is not int or not 1 <= size <= MAX_ARCHIVE_BYTES:
         raise LibraryError(f"library {field}.size is not 1 to {MAX_ARCHIVE_BYTES}")

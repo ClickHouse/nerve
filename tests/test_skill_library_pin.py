@@ -25,7 +25,6 @@ from nerve.skills.library import (
     REASON_INVALID_REQUEST,
     LibraryWriteError,
     parse_library,
-    version_key,
 )
 from nerve.skills.manager import SkillCopyError, SkillManager
 from tests.conftest import TEST_ACTOR
@@ -45,7 +44,7 @@ SYSTEM_ACTOR = Actor(actor_id="00000000-0000-4000-8000-0000000005e5", kind="syst
 class PinningGateway(BrowsingGateway):
     """The fake gateway with ``PUT`` and ``DELETE /library/pins/<id>``.
 
-    ``releases`` holds each release of an item (id to version to the
+    ``releases`` holds each release of an item (id to version number to the
     release), ``withdrawn`` the withdrawn (id, version) pairs, and ``pins``
     the pins of the agent (id to version). A remove of the install removes
     the pin too. A publish and a withdrawal raise the generation, as each
@@ -53,9 +52,9 @@ class PinningGateway(BrowsingGateway):
 
     def __init__(self):
         super().__init__()
-        self.releases: dict[str, dict[str, dict]] = {}
-        self.withdrawn: set[tuple[str, str]] = set()
-        self.pins: dict[str, str] = {}
+        self.releases: dict[str, dict[int, dict]] = {}
+        self.withdrawn: set[tuple[str, int]] = set()
+        self.pins: dict[str, int] = {}
 
     def publish(self, slug, files=None, *, description=None, **kwargs) -> str:
         digest = super().publish(slug, files, **kwargs)
@@ -68,7 +67,7 @@ class PinningGateway(BrowsingGateway):
         self.generation += 1
         return digest
 
-    def withdraw(self, item_id: str, version: str) -> None:
+    def withdraw(self, item_id: str, version: int) -> None:
         self.withdrawn.add((item_id, version))
         self.generation += 1
 
@@ -84,7 +83,7 @@ class PinningGateway(BrowsingGateway):
         pin = {"version": version, "inEffect": not reason, "reason": reason}
         if reason:
             return {**item, "pin": pin}
-        higher = version_key(item["version"]) > version_key(version)
+        higher = item["version"] > version
         return {
             **item, **self.releases[item["id"]][version], "pin": pin,
             "latest": {key: item[key] for key in RELEASE_FIELDS} if higher else None,
@@ -133,7 +132,7 @@ class PinningGateway(BrowsingGateway):
             if item["availability"] == "required":
                 return httpx.Response(409, json={"reason": "item_required"})
             query = parse_qs(request.url.query.decode())
-            if query != {"digest": [item["digest"]], "version": [item["version"]]}:
+            if query != {"digest": [item["digest"]], "version": [str(item["version"])]}:
                 return httpx.Response(409, json={"reason": "release_changed"})
             if self.pins.get(item_id) != item["version"]:
                 self.pins[item_id] = item["version"]
@@ -172,7 +171,7 @@ def external(monkeypatch):
     monkeypatch.setenv(AUTH_MODE_ENV, "external")
 
 
-def _pin_path(item_id: str, version: str, digest: str) -> str:
+def _pin_path(item_id: str, version: int, digest: str) -> str:
     return f"/api/skills/library/pins/{item_id}?version={version}&digest={digest}"
 
 
@@ -194,25 +193,23 @@ class TestWriteClient:
         library = gateway.library(tmp_path / "library")
         try:
             await library.refresh()
-            pinned = await library.pin(DECK, "1.0.0", old, PRINCIPAL)
+            pinned = await library.pin(DECK, 1, old, PRINCIPAL)
             item = pinned.item(DECK)
-            assert (item.version, item.pin.version, item.pin.in_effect, item.latest) == (
-                "1.0.0", "1.0.0", True, None,
-            )
-            new = gateway.publish("deck", {"SKILL.md": "New.\n"}, version="1.1.0", installed_by="available")
+            assert (item.version, item.pin.version, item.pin.in_effect, item.latest) == (1, 1, True, None)
+            new = gateway.publish("deck", {"SKILL.md": "New.\n"}, version=2, installed_by="available")
             await library.refresh()
             item = library.catalog.item(DECK)
-            assert (item.version, item.digest) == ("1.0.0", old)
-            assert (item.latest.version, item.latest.digest) == ("1.1.0", new)
+            assert (item.version, item.digest) == (1, old)
+            assert (item.latest.version, item.latest.digest) == (2, new)
             followed = await library.follow(DECK, PRINCIPAL)
-            assert (followed.item(DECK).version, followed.item(DECK).pin) == ("1.1.0", None)
+            assert (followed.item(DECK).version, followed.item(DECK).pin) == (2, None)
             assert library.cached(new)
         finally:
             await library.close()
         put, delete = gateway.pin_writes()
         assert put.method == "PUT" and delete.method == "DELETE"
         assert put.url.raw_path.decode() == (
-            f"/library/pins/{DECK}?digest={old.replace(':', '%3A')}&version=1.0.0"
+            f"/library/pins/{DECK}?digest={old.replace(':', '%3A')}&version=1"
         )
         assert delete.url.raw_path == f"/library/pins/{DECK}".encode()
         for request in (put, delete):
@@ -234,7 +231,8 @@ class TestWriteClient:
         item_id = path.removeprefix(PINS)
         if write["method"] == "PUT":
             release = {k: v[0] for k, v in parse_qs(query).items()}
-            action = lambda: library.pin(item_id, release["version"], release["digest"], write["principal"])  # noqa: E731
+            version = int(release["version"])
+            action = lambda: library.pin(item_id, version, release["digest"], write["principal"])  # noqa: E731
         else:
             action = lambda: library.follow(item_id, write["principal"])  # noqa: E731
         if write["status"] == 200:
@@ -260,10 +258,15 @@ class TestWriteClient:
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize(("version", "digest"), [
-        ("1.0", "sha256:" + "a" * 64),
-        ("1.0.0", "a" * 64),
-        ("1.0.0", "sha256:" + "A" * 64),
-        ("1.0.0&x=1", "sha256:" + "a" * 64),
+        ("1", "sha256:" + "a" * 64),
+        ("1.0.0", "sha256:" + "a" * 64),
+        (True, "sha256:" + "a" * 64),
+        (1.0, "sha256:" + "a" * 64),
+        (0, "sha256:" + "a" * 64),
+        (2**31, "sha256:" + "a" * 64),
+        (1, "a" * 64),
+        (1, "sha256:" + "A" * 64),
+        (1, "sha256:" + "a" * 64 + "&x=1"),
         (None, None),
     ])
     async def test_nerve_sends_no_pin_of_a_release_that_is_not_valid(
@@ -296,32 +299,32 @@ class TestPinRoutes:
         gateway.installs[DECK] = "agent"
         async with _running(tmp_path, db, gateway) as (engine, backend), \
                 _api(engine, db, monkeypatch, bypass_auth) as http:
-            pinned = await http.put(_pin_path(DECK, "1.0.0", old))
+            pinned = await http.put(_pin_path(DECK, 1, old))
             assert pinned.status_code == 200, pinned.text
             assert pinned.json() == {"id": DECK, "installed_by": "agent", "enabled": True}
-            assert gateway.pins == {DECK: "1.0.0"}
+            assert gateway.pins == {DECK: 1}
 
             before = gateway.generation
             new = gateway.publish(
                 "deck", {"SKILL.md": "Use it.\n\n++ more\n", "references/a.md": "# A\n"},
-                version="1.1.0", installed_by="available", description="The new text.",
+                version=2, installed_by="available", description="The new text.",
             )
             assert gateway.generation > before
             await engine._refresh_library()
             assert engine.library.catalog.generation == gateway.generation
             [row] = [s for s in (await http.get("/api/skills")).json()["skills"] if s["id"] == DECK]
-            assert (row["version"], row["digest"]) == ("1.0.0", old)
-            assert row["pin"] == {"version": "1.0.0", "in_effect": True, "reason": ""}
+            assert (row["version"], row["digest"]) == (1, old)
+            assert row["pin"] == {"version": 1, "in_effect": True, "reason": ""}
             assert row["latest"] == {
-                "version": "1.1.0", "digest": new, "name": "Catalog deck", "description": "The new text.",
+                "version": 2, "digest": new, "name": "Catalog deck", "description": "The new text.",
             }
             detail = (await http.get(f"/api/skills/{DECK}")).json()
-            assert (detail["version"], detail["digest"], detail["changes_allowed"]) == ("1.0.0", old, True)
+            assert (detail["version"], detail["digest"], detail["changes_allowed"]) == (1, old, True)
             assert detail["content"].startswith("Use it.")
             assert engine._skill_manager.session_skill_set().get(DECK).digest == old
 
             offer = (await http.get(f"/api/skills/library/offers/{DECK}")).json()
-            assert offer["served"]["version"] == "1.0.0" and offer["latest"]["version"] == "1.1.0"
+            assert offer["served"]["version"] == 1 and offer["latest"]["version"] == 2
             assert offer["latest"]["description"] == "The new text."
             skill_md, reference = offer["files"]
             assert (skill_md["path"], reference["path"]) == ("SKILL.md", "references/a.md")
@@ -335,9 +338,9 @@ class TestPinRoutes:
             assert skill_md["stats"] == {"additions": 1, "deletions": 5}
             assert "markdown_content" not in skill_md
 
-            updated = await http.put(_pin_path(DECK, "1.1.0", new))
+            updated = await http.put(_pin_path(DECK, 2, new))
             assert updated.status_code == 200, updated.text
-            assert gateway.pins == {DECK: "1.1.0"}
+            assert gateway.pins == {DECK: 2}
             assert engine.library.catalog.item(DECK).latest is None
             assert engine._skill_manager.session_skill_set().get(DECK).digest == new
             assert (await http.get(f"/api/skills/library/offers/{DECK}")).status_code == 404
@@ -357,8 +360,8 @@ class TestPinRoutes:
         gateway.installs[DECK] = "console"
         async with _running(tmp_path, db, gateway) as (engine, _), \
                 _api(engine, db, monkeypatch, bypass_auth) as http:
-            gateway.publish("deck", version="1.1.0", installed_by="available")
-            answer = await http.put(_pin_path(DECK, "1.0.0", old))
+            gateway.publish("deck", version=2, installed_by="available")
+            answer = await http.put(_pin_path(DECK, 1, old))
         assert answer.status_code == 409
         assert answer.json()["detail"]["code"] == "release_changed"
         assert gateway.pins == {}
@@ -371,7 +374,7 @@ class TestPinRoutes:
         the document again, and the page gets no error."""
         digest = gateway.publish("deck", installed_by="available")
         gateway.installs[DECK] = "agent"
-        gateway.pins[DECK] = "1.0.0"
+        gateway.pins[DECK] = 1
         async with _running(tmp_path, db, gateway) as (engine, _), \
                 _api(engine, db, monkeypatch, bypass_auth) as http:
             assert engine.library.catalog.item(DECK).pin is not None
@@ -392,26 +395,26 @@ class TestPinRoutes:
         current release and says why the pin is not in effect."""
         gateway.publish("deck", installed_by="available")
         gateway.installs[DECK] = "agent"
-        gateway.pins[DECK] = "1.0.0"
+        gateway.pins[DECK] = 1
         before = gateway.generation
-        current = gateway.publish("deck", version="1.1.0", installed_by="available")
+        current = gateway.publish("deck", version=2, installed_by="available")
         assert gateway.generation > before
         before = gateway.generation
-        gateway.withdraw(DECK, "1.0.0")
+        gateway.withdraw(DECK, 1)
         assert gateway.generation > before
         async with _running(tmp_path, db, gateway) as (engine, _), \
                 _api(engine, db, monkeypatch, bypass_auth) as http:
             assert engine.library.catalog.generation == gateway.generation
             [row] = [s for s in (await http.get("/api/skills")).json()["skills"] if s["id"] == DECK]
-            assert (row["version"], row["digest"], row["latest"]) == ("1.1.0", current, None)
-            assert row["pin"] == {"version": "1.0.0", "in_effect": False, "reason": "withdrawn"}
+            assert (row["version"], row["digest"], row["latest"]) == (2, current, None)
+            assert row["pin"] == {"version": 1, "in_effect": False, "reason": "withdrawn"}
             before = engine.library.catalog.generation
             gateway.items[DECK]["availability"] = "required"
             gateway.generation += 1
             await engine._refresh_library()
             assert engine.library.catalog.generation == gateway.generation > before
             [row] = [s for s in (await http.get("/api/skills")).json()["skills"] if s["id"] == DECK]
-        assert row["pin"] == {"version": "1.0.0", "in_effect": False, "reason": "required"}
+        assert row["pin"] == {"version": 1, "in_effect": False, "reason": "required"}
         assert row["locked"] is True
 
     @pytest.mark.asyncio
@@ -422,18 +425,24 @@ class TestPinRoutes:
         gateway.installs[DECK] = "agent"
         async with _running(tmp_path, db, gateway) as (engine, _), \
                 _api(engine, db, monkeypatch, bypass_auth) as http:
+            # The version is the number in decimal digits, without a sign
+            # or a leading zero, from 1 to 2147483647.
+            bad_versions = ["1.0.0", "01", "+1", "-1", "0", "2147483648", "1e3", " 1", "%EF%BC%91", ""]
             answers = [
-                await http.put(f"/api/skills/library/pins/{DECK}?version=1.0.0"),
-                await http.put(f"/api/skills/library/pins/{DECK}?version=1.0&digest={digest}"),
-                await http.put(_pin_path("@other/deck", "1.0.0", digest)),
+                await http.put(f"/api/skills/library/pins/{DECK}?version=1"),
+                *[
+                    await http.put(f"/api/skills/library/pins/{DECK}?version={version}&digest={digest}")
+                    for version in bad_versions
+                ],
+                await http.put(_pin_path("@other/deck", 1, digest)),
             ]
             monkeypatch.setattr(cfg, "_config", NerveConfig(lockdown=True))
             locked = [
-                await http.put(_pin_path(DECK, "1.0.0", digest)),
+                await http.put(_pin_path(DECK, 1, digest)),
                 await http.delete(f"/api/skills/library/pins/{DECK}"),
             ]
         assert [(a.status_code, a.json()["detail"]["code"]) for a in answers] == [
-            (400, "invalid_release"), (400, "invalid_release"), (400, "invalid_item_id"),
+            *[(400, "invalid_release")] * (1 + len(bad_versions)), (400, "invalid_item_id"),
         ]
         assert [a.status_code for a in locked] == [403, 403]
         assert gateway.pin_writes() == []
@@ -451,9 +460,9 @@ class TestPinRoutes:
         async with _running(tmp_path, db, gateway) as (engine, _), \
                 _api(engine, db, monkeypatch, as_system) as http:
             answers = [
-                await http.put(_pin_path(DECK, "1.0.0", digest)),
+                await http.put(_pin_path(DECK, 1, digest)),
                 await http.delete(f"/api/skills/library/pins/{DECK}"),
-                await http.post(f"/api/skills/library/copies/{DECK}?version=1.0.0&digest={digest}"),
+                await http.post(f"/api/skills/library/copies/{DECK}?version=1&digest={digest}"),
             ]
         assert [(a.status_code, a.json()["detail"]["code"]) for a in answers] == [(403, "not_a_person")] * 3
         assert gateway.pin_writes() == []
@@ -488,12 +497,12 @@ class TestOwnCopy:
             "references/sub/b.md": "# B\n",
         }, installed_by="available", description="Build a deck.")
         gateway.installs[DECK] = "agent"
-        gateway.pins[DECK] = "1.0.0"
-        gateway.publish("deck", {"SKILL.md": "Newer text.\n"}, version="1.1.0", installed_by="available")
+        gateway.pins[DECK] = 1
+        gateway.publish("deck", {"SKILL.md": "Newer text.\n"}, version=2, installed_by="available")
         async with _running(tmp_path, db, gateway) as (engine, backend), \
                 _api(engine, db, monkeypatch, bypass_auth) as http:
             gateway.requests.clear()
-            answer = await http.post(f"/api/skills/library/copies/{DECK}?version=1.0.0&digest={digest}")
+            answer = await http.post(f"/api/skills/library/copies/{DECK}?version=1&digest={digest}")
             assert answer.status_code == 200, answer.text
             assert answer.json() == {"id": DECK, "installed_by": "agent", "enabled": False, "copy_id": "deck"}
             # No write and no read. The report of the applied skills says
@@ -505,7 +514,9 @@ class TestOwnCopy:
         copy = workspace / "skills" / "deck"
         text = (copy / "SKILL.md").read_text(encoding="utf-8")
         frontmatter = yaml.safe_load(text.split("---\n")[1])
-        assert frontmatter == {"name": "Catalog deck", "description": "Build a deck.", "version": "1.0.0"}
+        # The version number as a quoted string, as a workspace skill has it.
+        assert frontmatter == {"name": "Catalog deck", "description": "Build a deck.", "version": "1"}
+        assert '\nversion: "1"\n' in text
         # The text after the frontmatter as it is, with its indented line.
         assert text.endswith("\n---\n\n    indented code\n\nUse the deck.\n")
         assert (copy / "references" / "a.md").read_text() == "# A\n"
@@ -541,7 +552,7 @@ class TestOwnCopy:
 
             monkeypatch.setattr(library, "cached", required_now)
             choices = await db.get_skill_preferences()
-            answer = await http.post(f"/api/skills/library/copies/{DECK}?version=1.0.0&digest={digest}")
+            answer = await http.post(f"/api/skills/library/copies/{DECK}?version=1&digest={digest}")
             assert await db.get_skill_preferences() == choices
         assert (answer.status_code, answer.json()["detail"]["code"]) == (409, "item_required")
         assert not (tmp_path / "ws" / "skills" / "deck").exists()
@@ -556,28 +567,29 @@ class TestOwnCopy:
         async with _running(tmp_path, db, gateway) as (engine, _), \
                 _api(engine, db, monkeypatch, bypass_auth) as http:
             (skills / "deck").mkdir(parents=True)
-            exists = await http.post(f"/api/skills/library/copies/{DECK}?version=1.0.0&digest={old}")
+            exists = await http.post(f"/api/skills/library/copies/{DECK}?version=1&digest={old}")
             (skills / "deck").rmdir()
-            new = gateway.publish("deck", version="1.1.0", installed_by="available")
+            new = gateway.publish("deck", version=2, installed_by="available")
             await engine._refresh_library()
-            changed = await http.post(f"/api/skills/library/copies/{DECK}?version=1.0.0&digest={old}")
+            changed = await http.post(f"/api/skills/library/copies/{DECK}?version=1&digest={old}")
             stats = gateway.publish("stats", installed_by="default")
             await engine._refresh_library()
             answers = [
-                await http.post(f"/api/skills/library/copies/@nerve/stats?version=1.0.0&digest={stats}"),
-                await http.post(f"/api/skills/library/copies/@nerve/plan?version=1.0.0&digest={required}"),
-                await http.post(f"/api/skills/library/copies/@nerve/other?version=1.0.0&digest={old}"),
-                await http.post(f"/api/skills/library/copies/{DECK}?version=1.1.0"),
+                await http.post(f"/api/skills/library/copies/@nerve/stats?version=1&digest={stats}"),
+                await http.post(f"/api/skills/library/copies/@nerve/plan?version=1&digest={required}"),
+                await http.post(f"/api/skills/library/copies/@nerve/other?version=1&digest={old}"),
+                await http.post(f"/api/skills/library/copies/{DECK}?version=2"),
+                await http.post(f"/api/skills/library/copies/{DECK}?version=2.0.0&digest={new}"),
             ]
             monkeypatch.setattr(cfg, "_config", NerveConfig(lockdown=True))
-            locked = await http.post(f"/api/skills/library/copies/{DECK}?version=1.1.0&digest={new}")
+            locked = await http.post(f"/api/skills/library/copies/{DECK}?version=2&digest={new}")
             enabled = [await engine._skill_manager.is_enabled(i) for i in (DECK, "@nerve/stats")]
         assert (exists.status_code, exists.json()["detail"]["code"]) == (409, "skill_exists")
         assert (changed.status_code, changed.json()["detail"]["code"]) == (409, "release_changed")
         assert [(a.status_code, a.json()["detail"]["code"]) for a in answers] == [
             # GET /api/skills/stats is the route of the usage stats.
             (422, "copy_not_possible"),
-            (409, "item_required"), (404, "not_on_agent"), (400, "invalid_release"),
+            (409, "item_required"), (404, "not_on_agent"), (400, "invalid_release"), (400, "invalid_release"),
         ]
         assert locked.status_code == 403
         assert enabled == [True, True]
@@ -604,13 +616,13 @@ class TestOrganizationItems:
             detail = await http.get(f"/api/skills/library/items/{org}")
             installed = await http.put(f"/api/skills/library/installs/{org}")
             rows = {s["id"]: s for s in (await http.get("/api/skills")).json()["skills"]}
-            pinned = await http.put(_pin_path(org, "1.0.0", digest))
+            pinned = await http.put(_pin_path(org, 1, digest))
             new = gateway.publish(
-                "handover", {"SKILL.md": "Newer.\n"}, version="1.1.0", installed_by="available", scope="org",
+                "handover", {"SKILL.md": "Newer.\n"}, version=2, installed_by="available", scope="org",
             )
             await engine._refresh_library()
             offer = (await http.get(f"/api/skills/library/offers/{org}")).json()
-            copied = await http.post(f"/api/skills/library/copies/{org}?version=1.0.0&digest={digest}")
+            copied = await http.post(f"/api/skills/library/copies/{org}?version=1&digest={digest}")
             followed = await http.delete(f"/api/skills/library/pins/{org}")
             served = engine._skill_manager.session_skill_set().get(org)
             removed = await http.delete(f"/api/skills/library/installs/{org}")
@@ -622,7 +634,7 @@ class TestOrganizationItems:
             "library", "agent", digest,
         )
         assert pinned.status_code == 200, pinned.text
-        assert (offer["served"]["version"], offer["latest"]["digest"]) == ("1.0.0", new)
+        assert (offer["served"]["version"], offer["latest"]["digest"]) == (1, new)
         assert copied.status_code == 200, copied.text
         assert copied.json() == {"id": org, "installed_by": "agent", "enabled": False, "copy_id": "handover"}
         assert (tmp_path / "ws" / "skills" / "handover" / "references" / "a.md").read_text() == "# A\n"
@@ -675,10 +687,10 @@ class TestOrganizationItems:
         org = "@org/handover"
         gateway.publish("handover", installed_by="available", scope="org")
         gateway.installs[org] = "agent"
-        gateway.pins[org] = "1.0.0"
-        gateway.publish("handover", version="1.1.0", installed_by="available", scope="org")
+        gateway.pins[org] = 1
+        gateway.publish("handover", version=2, installed_by="available", scope="org")
         gateway.items[org]["name"] = "Handover two"
-        gateway.releases[org]["1.1.0"]["name"] = "Handover two"
+        gateway.releases[org][2]["name"] = "Handover two"
         async with _running(tmp_path, db, gateway) as (engine, backend), \
                 _api(engine, db, monkeypatch, bypass_auth) as http:
             [row] = [s for s in (await http.get("/api/skills")).json()["skills"] if s["id"] == org]
@@ -731,7 +743,7 @@ class TestMakeOwnCopy:
 
         monkeypatch.setattr(db, "update_skill_enabled", broken)
         with pytest.raises(OSError):
-            await mgr.make_own_copy(DECK, "deck", source, name="Deck", description="D.", version="1.0.0")
+            await mgr.make_own_copy(DECK, "deck", source, name="Deck", description="D.", version="1")
         assert list((tmp_path / "ws").iterdir()) == [tmp_path / "ws" / "skills"]
         assert list((tmp_path / "ws" / "skills").iterdir()) == []
 
@@ -747,13 +759,13 @@ class TestMakeOwnCopy:
         mgr = SkillManager(tmp_path / "ws", db)
         await mgr.make_own_copy(
             DECK, "deck", self._release(tmp_path), name="Deck - code---review", description=description,
-            version="1.0.0",
+            version="1",
         )
         text = (tmp_path / "ws" / "skills" / "deck" / "SKILL.md").read_text(encoding="utf-8")
         assert text.count("---") == 2
         skills = await mgr.discover()
         [copy] = [skill for skill in skills if skill.id == "deck"]
-        assert (copy.name, copy.description, copy.version) == ("Deck - code---review", description, "1.0.0")
+        assert (copy.name, copy.description, copy.version) == ("Deck - code---review", description, "1")
 
     @pytest.mark.asyncio
     async def test_the_workspace_reader_is_unchanged(self, tmp_path, db, unlocked):
@@ -778,7 +790,7 @@ class TestMakeOwnCopy:
         monkeypatch.setattr(manager_module, "_parse_skill_md", lambda raw: ({}, raw))
         with pytest.raises(SkillCopyError):
             await mgr.make_own_copy(
-                DECK, "deck", self._release(tmp_path), name="Deck", description="D.", version="1.0.0",
+                DECK, "deck", self._release(tmp_path), name="Deck", description="D.", version="1",
             )
         assert not (tmp_path / "ws" / "skills" / "deck").exists()
         assert [p for p in (tmp_path / "ws").iterdir() if p.name.startswith(".")] == []
@@ -797,7 +809,7 @@ class TestMakeOwnCopy:
         monkeypatch.setattr(os, "rename", cross_device)
         with pytest.raises(SkillCopyError, match="another file system"):
             await mgr.make_own_copy(
-                DECK, "deck", self._release(tmp_path), name="Deck", description="D.", version="1.0.0",
+                DECK, "deck", self._release(tmp_path), name="Deck", description="D.", version="1",
             )
         assert list((tmp_path / "ws").iterdir()) == [tmp_path / "ws" / "skills"]
         assert list((tmp_path / "ws" / "skills").iterdir()) == []
@@ -809,7 +821,7 @@ class TestMakeOwnCopy:
         mgr = SkillManager(tmp_path / "ws", db)
         with pytest.raises(LockdownError):
             await mgr.make_own_copy(
-                DECK, "deck", self._release(tmp_path), name="Deck", description="D.", version="1.0.0",
+                DECK, "deck", self._release(tmp_path), name="Deck", description="D.", version="1",
             )
         assert not (tmp_path / "ws" / "skills" / "deck").exists()
 
@@ -817,16 +829,16 @@ class TestMakeOwnCopy:
     @pytest.mark.parametrize(("source_text", "copy_text"), [
         # No frontmatter, CRLF: the frontmatter gets the line end of the file.
         (b"First line.\r\nSecond line.\r\n",
-         b'---\r\nname: "Deck"\r\ndescription: "D."\r\nversion: "2.0.0"\r\n---\r\n\r\nFirst line.\r\nSecond line.\r\n'),
+         b'---\r\nname: "Deck"\r\ndescription: "D."\r\nversion: "2"\r\n---\r\n\r\nFirst line.\r\nSecond line.\r\n'),
         # A frontmatter with CRLF: the text after it as it is.
         (b"---\r\nname: Other\r\n---\r\n\r\n    code\r\n",
-         b'---\r\nname: "Deck"\r\ndescription: "D."\r\nversion: "2.0.0"\r\n---\r\n\r\n    code\r\n'),
+         b'---\r\nname: "Deck"\r\ndescription: "D."\r\nversion: "2"\r\n---\r\n\r\n    code\r\n'),
         (b"---\nname: Other\n---\nBody.",
-         b'---\nname: "Deck"\ndescription: "D."\nversion: "2.0.0"\n---\nBody.'),
+         b'---\nname: "Deck"\ndescription: "D."\nversion: "2"\n---\nBody.'),
     ])
     async def test_the_copy_keeps_the_line_ends(self, tmp_path, db, unlocked, source_text, copy_text):
         mgr = SkillManager(tmp_path / "ws", db)
         source = self._release(tmp_path)
         (source / "SKILL.md").write_bytes(source_text)
-        await mgr.make_own_copy(DECK, "deck", source, name="Deck", description="D.", version="2.0.0")
+        await mgr.make_own_copy(DECK, "deck", source, name="Deck", description="D.", version="2")
         assert (tmp_path / "ws" / "skills" / "deck" / "SKILL.md").read_bytes() == copy_text
