@@ -780,6 +780,39 @@ async def test_an_album_waits_for_the_voice_message_before_it(db, tmp_path, monk
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("second_thread, waits", [(8, False), (7, True)])
+async def test_a_topic_keeps_its_own_order(db, tmp_path, second_thread, waits):
+    # Topics that are sessions of their own: a message in one topic does not
+    # wait behind a slow one in another, and still waits in the same topic.
+    import asyncio
+
+    ch = _channel(db, tmp_path)
+    gate, delivered = asyncio.Event(), []
+
+    async def in_turn(update, turn):
+        if update.message.message_id == 1:
+            await gate.wait()  # a voice message being transcribed, say
+        await turn.wait()
+        delivered.append(update.message.message_id)
+
+    ch._handle_message_in_turn = in_turn
+    first = _update(_message(1, text="a", is_topic_message=True, message_thread_id=7))
+    second = _update(_message(2, text="b", is_topic_message=True, message_thread_id=second_thread))
+    first.effective_chat.type = second.effective_chat.type = "supergroup"
+
+    a = asyncio.create_task(ch._handle_message(first, None))
+    await asyncio.sleep(0.05)
+    b = asyncio.create_task(ch._handle_message(second, None))
+    await asyncio.sleep(0.05)
+    assert delivered == ([] if waits else [2])
+
+    gate.set()
+    await asyncio.gather(a, b)
+    assert delivered == ([1, 2] if waits else [2, 1])
+    assert ch._order._last == {}
+
+
+@pytest.mark.asyncio
 async def test_a_text_waits_for_the_album_before_it(db, tmp_path):
     import asyncio
 

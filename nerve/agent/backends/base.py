@@ -317,12 +317,18 @@ def config_excluded_tools(config: Any, library: Any = None) -> set[str]:
     ``library_proposals``) exist only where Nerve reads a library and
     ``library`` (the engine's :class:`~nerve.skills.library.GatewayLibrary`)
     has a library document; with no ``library`` they are left out.
+    The topic tools need a Telegram bot with ``telegram.topics.enabled`` on.
     """
     excluded: set[str] = set()
     if not config.outbound_channels:
         excluded.add("send_channel_message")
     if not widgets_drawn(config):
         excluded.add(WIDGET_STATE_TOOL)
+    telegram = config.telegram
+    if not (telegram.enabled and telegram.bot_token and telegram.topics.enabled):
+        from nerve.agent.tools.handlers.session_topics import SESSION_TOPIC_SPECS
+
+        excluded.update(spec.name for spec in SESSION_TOPIC_SPECS)
     if config.memory.backend == "loom":
         from nerve.agent.tools.handlers.memory import MEMORY_SPECS
 
