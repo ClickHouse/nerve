@@ -49,14 +49,14 @@ def safe_file_name(name: str | None, default: str) -> str:
 def label_text(value: Any) -> str:
     """Sender-given text (a file name, a title) fit for one line of the turn.
 
-    Line breaks and control characters become spaces and invisible
-    characters go, so the text cannot start a line of its own, such as a
-    forged ``[Saved to …]``.
+    Line breaks and control characters (C0 and C1) become spaces and
+    invisible characters go, so the text cannot start a line of its own,
+    such as a forged ``[Saved to …]``.
     """
     if not isinstance(value, str):
         return ""
     value = INVISIBLE_CHARS.sub("", value)
-    return " ".join(re.sub(r"[\x00-\x1f\x7f]", " ", value).split())
+    return " ".join(re.sub(r"[\x00-\x1f\x7f-\x9f]", " ", value).split())
 
 
 def write_saved_file(path: Path, data: bytes) -> None:

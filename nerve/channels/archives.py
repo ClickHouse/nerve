@@ -18,6 +18,8 @@ import io
 import logging
 import zipfile
 
+from nerve.channels.uploads import label_text
+
 logger = logging.getLogger(__name__)
 
 TEXT_EXTENSIONS: frozenset[str] = frozenset({
@@ -74,7 +76,7 @@ def _read_bounded(zf: zipfile.ZipFile, info: zipfile.ZipInfo, limit: int) -> byt
 
 
 def _refusal(info: zipfile.ZipInfo, reason: str) -> str:
-    return f"- {info.filename} ({info.file_size} bytes) [{reason}]"
+    return f"- {label_text(info.filename)} ({info.file_size} bytes) [{reason}]"
 
 
 def extract_zip(
@@ -85,8 +87,9 @@ def extract_zip(
     Returns ``(content_blocks, context_text)``. ``meta_line`` is the caller's
     one-line description of the archive and heads the context text. The
     entries read are at most *budget* bytes together, and never more than
-    :data:`MAX_TOTAL_SIZE`. Entry names are the sender's text, so the logs
-    give sizes only.
+    :data:`MAX_TOTAL_SIZE`. Entry names are the sender's text: the listing
+    shows each one on one line (:func:`label_text`), and the logs give sizes
+    only.
     """
     budget = min(budget, MAX_TOTAL_SIZE)
     buf = io.BytesIO(data)
@@ -113,6 +116,7 @@ def extract_zip(
             total_read = 0
             for info in entries:
                 name = info.filename
+                shown = label_text(name)
                 size = info.file_size
                 ext = ""
                 if "." in name.rsplit("/", 1)[-1]:
@@ -120,7 +124,7 @@ def extract_zip(
                 wanted = ext in TEXT_EXTENSIONS or ext in IMAGE_EXT_TO_MIME or ext == ".pdf"
 
                 if not wanted:
-                    parts.append(f"- {name} ({size} bytes)")
+                    parts.append(f"- {shown} ({size} bytes)")
                     continue
 
                 # Every bound below is read off the central directory, so a
@@ -169,7 +173,7 @@ def extract_zip(
                 if ext in TEXT_EXTENSIONS:
                     total_text += len(raw)
                     parts.append(
-                        f"--- {name} ({size} bytes) ---\n"
+                        f"--- {shown} ({size} bytes) ---\n"
                         f"```\n{raw.decode('utf-8', errors='replace')}\n```"
                     )
                 else:
@@ -182,7 +186,7 @@ def extract_zip(
                         "data": base64.b64encode(raw).decode("utf-8"),
                     })
                     parts.append(
-                        f"- {name} ({size} bytes) [{'PDF' if is_pdf else 'image'}]"
+                        f"- {shown} ({size} bytes) [{'PDF' if is_pdf else 'image'}]"
                     )
     except zipfile.BadZipFile:
         return [], f"{meta_line}\n(Invalid or corrupted ZIP archive)"

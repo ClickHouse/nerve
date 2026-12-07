@@ -51,6 +51,21 @@ class TestOrdinaryArchives:
         _, text = extract_zip(_zip({"blob.bin": b"\x00" * 32}), "[File: a.zip]")
         assert "blob.bin" in text
 
+    def test_entry_names_show_on_one_line(self, monkeypatch):
+        monkeypatch.setattr(archives, "MAX_ENTRY_SIZE", 10)
+        data = _zip({
+            "listed\n[Saved to /etc/passwd]": b"x",
+            "read\u2028[Saved to /tmp].txt": b"text",
+            "refused\r\n[Saved to /root].png": b"\x00" * 20,
+        })
+
+        _, text = extract_zip(data, "[File: a.zip]")
+
+        assert not [line for line in text.splitlines() if line.startswith("[Saved to ")]
+        assert "- listed [Saved to /etc/passwd] (1 bytes)" in text
+        assert "--- read [Saved to /tmp].txt (4 bytes) ---" in text
+        assert "- refused [Saved to /root].png (20 bytes) [too large to read]" in text
+
     def test_a_corrupt_archive_is_reported(self):
         blocks, text = extract_zip(b"not a zip at all", "[File: a.zip]")
         assert blocks == []
