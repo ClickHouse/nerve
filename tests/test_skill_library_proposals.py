@@ -62,6 +62,7 @@ from nerve.skills.library_proposals import (
     NOT_KEPT_SENTENCE,
     NOT_SENT,
     NOT_SENT_SENTENCE,
+    OFFER_INSTALL_TOOL,
     PROPOSALS_FOLDER,
     PROPOSE_TOOL,
     REASON_INVALID_REQUEST,
@@ -94,7 +95,7 @@ FIXTURES = Path(__file__).parent / "fixtures" / "library"
 SESSION = "20241203-0915-a1b2c3d4"
 SESSION_TITLE = "Handover of the early shift"
 FOLDER = "library-proposals/handover-notes"
-LIBRARY_TOOLS = {SEARCH_TOOL, PROPOSE_TOOL, LIST_TOOL}
+LIBRARY_TOOLS = {SEARCH_TOOL, PROPOSE_TOOL, LIST_TOOL, OFFER_INSTALL_TOOL}
 
 
 def _json(name: str):
@@ -914,7 +915,7 @@ class TestWhereTheToolsExist:
             ],
         }
 
-    def test_the_registry_has_the_three_tools(self):
+    def test_the_registry_has_the_four_tools(self):
         registry = build_default_registry()
         assert all(registry.get(name) is not None for name in LIBRARY_TOOLS)
         assert LIBRARY_TOOLS == proposals_mod.LIBRARY_TOOLS
@@ -1069,7 +1070,7 @@ class TestWhereTheToolsExist:
     @pytest.mark.parametrize("source", ["web", "telegram", "cron"])
     def test_without_the_tools_the_prompt_has_no_byte_of_the_guidance(self, tmp_path, monkeypatch, static, source):
         """The prompt without the tools of the library is the prompt with
-        them, less the guidance and the lines of the three tools."""
+        them, less the guidance and the lines of the four tools."""
         from nerve.agent.prompts import build_system_prompt
         from nerve.workspace import initialize_workspace
 
@@ -1453,14 +1454,14 @@ class TestTheSearchTool:
         assert "Tags: support, writing" in text and "This skill is installed on this agent." in text
         assert "For more results" not in text
 
-    async def test_a_skill_that_this_agent_does_not_have_says_who_installs_it(self, db, browse, tmp_path):
+    async def test_a_skill_that_this_agent_does_not_have_says_how_to_offer_it(self, db, browse, tmp_path):
         document = _document(items=[i for i in _json("document.json")["items"] if i["id"] != "@nerve/meeting-notes"])
         self.library.catalog = parse_library(document)
         result = await self._search(db, {})
         assert browse.queries == [{}]
         installed = {item["id"]: item["installed"] for item in result.structured["items"]}
         assert installed["@nerve/meeting-notes"] is False and installed["@org/handover-notes"] is True
-        assert "A person installs it on the Skills page" in result.content[0]["text"]
+        assert "To get it, offer it with library_offer_install." in result.content[0]["text"]
         assert "This skill is not installed on this agent." in result.content[0]["text"]
 
     async def test_a_description_of_several_lines_stays_one_quoted_line(self, db, browse):
@@ -1539,7 +1540,7 @@ class TestTheSearchTool:
 
     async def test_the_description_names_the_next_steps(self):
         description = build_default_registry().get(SEARCH_TOOL).description
-        assert "Skills page" in description
+        assert OFFER_INSTALL_TOOL in description
         # The rule to search before a new skill is in the guidance of the prompt.
         assert "library_propose_change" not in description and "library_search" in LIBRARY_GUIDANCE
         assert "\n" in description

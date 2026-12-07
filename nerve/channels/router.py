@@ -552,8 +552,12 @@ class ChannelRouter:
         result: dict[str, Any] | None = None,
         denied: bool = False,
         deny_message: str = "",
+        actor: Actor | None = None,
     ) -> bool:
         """Route an interactive tool response to the correct handler.
+
+        ``actor`` is the person of the connection that answered; the outcome
+        of an answer carries it.
 
         Returns True if the response was delivered, False if no handler found.
         """
@@ -565,7 +569,7 @@ class ChannelRouter:
         if denied:
             handler.deny(interaction_id, deny_message)
         else:
-            handler.resolve(interaction_id, result)
+            handler.resolve(interaction_id, result, answered_by=actor)
         return True
 
     # ------------------------------------------------------------------ #

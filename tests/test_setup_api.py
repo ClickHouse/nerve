@@ -2426,10 +2426,13 @@ class TestFinish:
             finally:
                 unregister_handler(session_id)
 
-    async def test_a_form_waits_as_a_question(self, claimed, monkeypatch):
-        """An ``ask_form`` form (the ``form`` interaction) is a question for
-        ``onboarding.awaiting``, so the banner says the agent has one; a plan
-        still wins."""
+    @pytest.mark.parametrize("tool, interaction", [
+        ("ask_form", "form"), ("library_offer_install", "library_install"),
+    ])
+    async def test_a_form_waits_as_a_question(self, claimed, monkeypatch, tool, interaction):
+        """An ``ask_form`` form (the ``form`` interaction) and a library
+        install card are a question for ``onboarding.awaiting``, so the
+        banner says the agent has one; a plan still wins."""
         from nerve.agent.interactive import InteractiveToolHandler, register_handler, unregister_handler
 
         choose(claimed, "personal")
@@ -2456,8 +2459,8 @@ class TestFinish:
             handler = InteractiveToolHandler(session_id, _quiet, interactive_capable=True)
             register_handler(session_id, handler)
             try:
-                form = await _pause(handler, "ask_form", 1)
-                assert handler.pending_interaction_types() == ["form"]
+                form = await _pause(handler, tool, 1)
+                assert handler.pending_interaction_types() == [interaction]
                 assert await _awaiting(http) == "question"
                 plan = await _pause(handler, "ExitPlanMode", 2)
                 assert await _awaiting(http) == "plan"

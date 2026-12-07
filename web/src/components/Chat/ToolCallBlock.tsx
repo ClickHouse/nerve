@@ -19,6 +19,8 @@ import { WorkflowToolBlock } from './tools/WorkflowToolBlock';
 import { QuestionBlock } from './tools/QuestionBlock';
 import { FormBlock } from './tools/FormBlock';
 import { isAskFormTool } from './tools/formQuestions';
+import { LibraryInstallBlock } from './tools/LibraryInstallBlock';
+import { isLibraryOfferTool } from './tools/libraryInstall';
 import { PlanApprovalBlock } from './tools/PlanApprovalBlock';
 import { PlanToolBlock } from './tools/PlanToolBlock';
 import { SkillToolBlock } from './tools/SkillToolBlock';
@@ -102,6 +104,11 @@ export function ToolCallBlock({
   // no question to show stays a plain tool call.
   if (isAskFormTool(block.tool)) {
     return <FormBlock block={block} fallback={<GenericToolBlock block={block} />} />;
+  }
+  // Nerve's library_offer_install: the card that offers library skills; a
+  // call that shows no card stays a plain tool call.
+  if (isLibraryOfferTool(block.tool)) {
+    return <LibraryInstallBlock block={block} fallback={<GenericToolBlock block={block} />} />;
   }
 
   // Nerve's send_file (`mcp__nerve__send_file`): the image or a download card, no tool chrome.
