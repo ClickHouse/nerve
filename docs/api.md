@@ -2427,6 +2427,15 @@ With `?inline=1`, a raster image (by extension: `.png`, `.jpg`/`.jpeg`, `.gif`,
 `Content-Security-Policy: default-src 'none'; img-src 'self' data:; sandbox`, for
 the Files page preview. Any other file ignores the flag and stays an attachment.
 
+#### `GET /api/files/download?path=<absolute-file-path>`
+Downloads a workspace file as an attachment. The chat uses this route for files
+sent by `send_file`. The path is absolute. Paths outside the workspace return
+403. Excluded and missing files return 404.
+
+With `inline=1`, raster images use the same extensions and inline response
+headers as the workspace download above. Other file types still download as
+attachments.
+
 #### `GET /api/files/uploads/{id}`
 A file uploaded to a chat. A raster image (PNG, JPEG, GIF, WebP, AVIF, BMP, by
 its stored type) is sent inline with the headers above, so it opens in a tab

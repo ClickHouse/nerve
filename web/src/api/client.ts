@@ -1169,9 +1169,9 @@ export interface LibraryCopy extends LibraryChange {
   copy_id: string;
 }
 
-/** An item id in a path: `@nerve/x` as `@nerve/x`, each part encoded. */
-function libraryItemPath(id: string): string {
-  return id.split('/').map(encodeURIComponent).join('/');
+/** Encode the literal parts of a path while retaining its separators. */
+function encodePathSegments(path: string): string {
+  return path.split('/').map(encodeURIComponent).join('/');
 }
 
 /**
@@ -1847,9 +1847,9 @@ export const api = {
   // Memory
   listMemoryFiles: () => request<{ files: any[] }>('/memory/files'),
   readMemoryFile: (path: string) =>
-    request<{ path: string; content: string; read_only?: boolean }>(`/memory/file/${path}`),
+    request<{ path: string; content: string; read_only?: boolean }>(`/memory/file/${encodePathSegments(path)}`),
   writeMemoryFile: (path: string, content: string) =>
-    request<any>(`/memory/file/${path}`, {
+    request<any>(`/memory/file/${encodePathSegments(path)}`, {
       method: 'PUT',
       body: JSON.stringify({ content }),
     }),
@@ -2024,27 +2024,27 @@ export const api = {
     return request<LibraryBrowseAnswer>(`/skills/library/browse${search ? `?${search}` : ''}`, { signal });
   },
   getLibraryItem: (id: string) =>
-    request<LibraryItemDetail>(`/skills/library/items/${libraryItemPath(id)}`),
+    request<LibraryItemDetail>(`/skills/library/items/${encodePathSegments(id)}`),
   addLibraryItem: (id: string) =>
-    request<LibraryChange>(`/skills/library/installs/${libraryItemPath(id)}`, { method: 'PUT' }),
+    request<LibraryChange>(`/skills/library/installs/${encodePathSegments(id)}`, { method: 'PUT' }),
   removeLibraryItem: (id: string) =>
-    request<LibraryChange>(`/skills/library/installs/${libraryItemPath(id)}`, { method: 'DELETE' }),
+    request<LibraryChange>(`/skills/library/installs/${encodePathSegments(id)}`, { method: 'DELETE' }),
   /** Pin an item to its current release, as the page showed it: "Pin this
    * version", and "Update" of a pinned item. */
   pinLibraryItem: (id: string, version: string, digest: string) =>
     request<LibraryChange>(
-      `/skills/library/pins/${libraryItemPath(id)}?${new URLSearchParams({ version, digest })}`,
+      `/skills/library/pins/${encodePathSegments(id)}?${new URLSearchParams({ version, digest })}`,
       { method: 'PUT' },
     ),
   /** "Follow updates": remove the pin. */
   followLibraryItem: (id: string) =>
-    request<LibraryChange>(`/skills/library/pins/${libraryItemPath(id)}`, { method: 'DELETE' }),
+    request<LibraryChange>(`/skills/library/pins/${encodePathSegments(id)}`, { method: 'DELETE' }),
   getLibraryOffer: (id: string) =>
-    request<LibraryOffer>(`/skills/library/offers/${libraryItemPath(id)}`),
+    request<LibraryOffer>(`/skills/library/offers/${encodePathSegments(id)}`),
   /** Make an own copy of the release that the page showed. */
   copyLibraryItem: (id: string, version: string, digest: string) =>
     request<LibraryCopy>(
-      `/skills/library/copies/${libraryItemPath(id)}?${new URLSearchParams({ version, digest })}`,
+      `/skills/library/copies/${encodePathSegments(id)}?${new URLSearchParams({ version, digest })}`,
       { method: 'POST' },
     ),
 

@@ -21,10 +21,11 @@ function lockTitle(node: FileNode): string {
 
 /** The children of `path`: loaded entries, or a placeholder row. */
 function Children({ path, depth, ...props }: TreeProps & { path: string; depth: number }) {
-  const listing = props.dirs[path];
+  const { dirs, dirErrors } = props;
+  const listing = Object.hasOwn(dirs, path) ? dirs[path] : undefined;
   const pad = { paddingLeft: depth * 16 + 20 };
   if (!listing) {
-    const error = props.dirErrors?.[path];
+    const error = dirErrors && Object.hasOwn(dirErrors, path) ? dirErrors[path] : undefined;
     return (
       <div className="px-2 py-1 text-xs text-text-faint" style={pad}>
         {error ?? 'Loading…'}

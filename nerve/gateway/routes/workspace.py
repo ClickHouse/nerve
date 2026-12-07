@@ -23,7 +23,9 @@ symlink cannot reach an excluded file or anything outside the workspace.
 from __future__ import annotations
 
 import asyncio
+import heapq
 import os
+from collections.abc import Iterator
 from datetime import datetime, timezone
 from fnmatch import fnmatchcase
 from pathlib import Path
@@ -73,7 +75,6 @@ def resolve_workspace_path(workspace: Path, rel: str, patterns: list[str]) -> Pa
     asked or the path it resolves to is excluded.
     """
     root = workspace.resolve()
-    rel = (rel or "").strip()
     if rel.startswith("/"):
         return None
     try:
@@ -100,11 +101,11 @@ def resolve_workspace_path(workspace: Path, rel: str, patterns: list[str]) -> Pa
     return resolved
 
 
-def _write_state(workspace: Path, rel: str, path: Path) -> tuple[bool, str | None]:
+def _write_state(workspace: Path, rel: str) -> tuple[bool, str | None]:
     """(read_only, reason) for a file: would PUT /api/memory/file save it?"""
     if memory_file_path(workspace, rel) is None:
         return True, "not_memory"
-    if tracked_config_write_refusal(path) is not None:
+    if tracked_config_write_refusal(workspace / rel) is not None:
         return True, "lockdown"
     return False, None
 
@@ -117,51 +118,59 @@ def _list_dir_sync(workspace: Path, rel: str, files_cfg: FilesConfig) -> dict:
         raise HTTPException(status_code=404, detail="Directory not found")
     # Children are named under the path as asked, so a symlinked directory
     # lists as itself rather than as its target.
-    base = Path(rel.strip().strip("/")) if rel.strip().strip("/") else Path()
+    base = Path(rel)
+    limit = max(1, files_cfg.max_entries)
+    total = 0
 
-    entries: list[dict] = []
+    def visible(scan: Iterator[os.DirEntry]) -> Iterator[tuple[bool, str, os.stat_result]]:
+        nonlocal total
+        for entry in scan:
+            try:
+                path = Path(entry.path)
+                target = path.resolve() if entry.is_symlink() else path
+                if not target.is_relative_to(root):
+                    continue
+                is_dir = entry.is_dir()
+                asked_parts = Path(os.path.normpath(base / entry.name)).parts
+                if is_excluded(asked_parts, is_dir, patterns) or is_excluded(
+                    target.relative_to(root).parts, is_dir, patterns,
+                ):
+                    continue
+                metadata = entry.stat()
+            except (OSError, RuntimeError):
+                continue
+
+            total += 1
+            yield is_dir, entry.name, metadata
+
+    # Count all visible children, but retain and format only the sorted prefix.
     try:
-        scan = list(os.scandir(directory))
+        with os.scandir(directory) as scan:
+            first = heapq.nsmallest(limit, visible(scan), key=lambda entry: (
+                not entry[0], entry[1].lower(), entry[1],
+            ))
     except OSError as exc:
         raise HTTPException(status_code=403, detail=f"Cannot read directory: {exc.strerror}")
 
-    for entry in scan:
-        child_rel = (base / entry.name).as_posix()
-        try:
-            is_dir = entry.is_dir()  # follows a symlink
-            target = Path(entry.path).resolve() if entry.is_symlink() else None
-        except OSError:
-            continue
-        if target is not None and not target.is_relative_to(root):
-            continue  # a symlink out of the workspace is not shown
-        if is_excluded(Path(child_rel).parts, is_dir, patterns):
-            continue
-        if target is not None and target != root and is_excluded(
-            target.relative_to(root).parts, is_dir, patterns,
-        ):
-            continue
-        try:
-            st = entry.stat()
-        except OSError:
-            continue
+    entries = []
+    for is_dir, name, metadata in first:
+        child_rel = (base / name).as_posix()
         item = {
-            "name": entry.name,
+            "name": name,
             "path": child_rel,
             "type": "directory" if is_dir else "file",
-            "modified": datetime.fromtimestamp(st.st_mtime, timezone.utc).isoformat(),
+            "modified": datetime.fromtimestamp(metadata.st_mtime, timezone.utc).isoformat(),
         }
         if not is_dir:
-            read_only, reason = _write_state(workspace, child_rel, Path(entry.path))
-            item.update(size=st.st_size, read_only=read_only, read_only_reason=reason)
+            read_only, reason = _write_state(workspace, child_rel)
+            item.update(size=metadata.st_size, read_only=read_only, read_only_reason=reason)
         entries.append(item)
 
-    entries.sort(key=lambda e: (e["type"] != "directory", e["name"].lower(), e["name"]))
-    limit = max(1, files_cfg.max_entries)
     return {
         "path": base.as_posix() if base.parts else "",
-        "entries": entries[:limit],
-        "total": len(entries),
-        "truncated": len(entries) > limit,
+        "entries": entries,
+        "total": total,
+        "truncated": total > limit,
     }
 
 
@@ -169,9 +178,8 @@ def _read_file_sync(workspace: Path, rel: str, files_cfg: FilesConfig) -> dict:
     path = resolve_workspace_path(workspace, rel, files_cfg.patterns)
     if path is None or not path.is_file():
         raise HTTPException(status_code=404, detail="File not found")
-    rel = rel.strip().strip("/")
     size = path.stat().st_size
-    read_only, reason = _write_state(workspace, rel, path)
+    read_only, reason = _write_state(workspace, rel)
     result = {
         "path": rel,
         "name": Path(rel).name or path.name,
@@ -232,7 +240,7 @@ async def download_workspace_file(path: str, inline: bool = False):
     config = get_config()
     resolved = await asyncio.to_thread(_download_path_sync, config.workspace, path, config.files)
     # The name as asked, not the symlink target's.
-    name = Path(path.strip().strip("/")).name or resolved.name
+    name = Path(path).name or resolved.name
     if inline:
         media_type = INLINE_IMAGE_EXTENSIONS.get(Path(name).suffix.lower())
         if media_type:

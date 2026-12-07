@@ -61,7 +61,7 @@ function attached(filename: string): ChatMessage {
   };
 }
 
-const ONE = `/api/files/download?path=${encodeURIComponent('/ws/one.png')}`;
+const ONE = `/api/files/download?path=${encodeURIComponent('/ws/one.png')}&inline=1`;
 
 /** Three images in one chat, each in a message of its own: sent, attached, an image block. */
 function renderChat() {

@@ -1,4 +1,4 @@
-"""``GET /api/files/download`` sends a workspace file as an attachment.
+"""``GET /api/files/download`` keeps files attached unless a raster preview is requested.
 
 The chat shows an image that the agent sends in an ``<img>`` element, where
 an SVG file runs no script. The same URL opened in a browser tab must not
@@ -37,11 +37,14 @@ def client(ws, bypass_auth):
     return TestClient(app)
 
 
-def test_an_svg_file_is_an_attachment(client, ws):
+@pytest.mark.parametrize("inline", [False, True])
+def test_an_svg_file_is_an_attachment(client, ws, inline):
     (ws / "shots").mkdir()
     (ws / "shots" / "chart.svg").write_text(_SVG)
 
-    r = client.get("/api/files/download", params={"path": str(ws / "shots" / "chart.svg")})
+    r = client.get(
+        "/api/files/download", params={"path": str(ws / "shots" / "chart.svg"), "inline": inline},
+    )
 
     assert r.status_code == 200
     assert r.headers["content-type"].startswith("image/svg+xml")
@@ -49,6 +52,35 @@ def test_an_svg_file_is_an_attachment(client, ws):
     assert disposition.split(";")[0].strip() == "attachment"
     assert 'filename="chart.svg"' in disposition
     assert r.text == _SVG
+
+
+def test_an_image_can_be_opened_inline_or_downloaded_as_an_attachment(client, ws):
+    image = ws / "chart.png"
+    image.write_bytes(b"\x89PNG\r\n\x1a\n")
+    params = {"path": str(image)}
+
+    preview = client.get("/api/files/download", params={**params, "inline": "1"})
+    assert preview.status_code == 200 and preview.content == image.read_bytes()
+    assert preview.headers["content-type"] == "image/png"
+    assert preview.headers["content-disposition"] == 'inline; filename="chart.png"'
+    assert preview.headers["x-content-type-options"] == "nosniff"
+    assert "sandbox" in preview.headers["content-security-policy"]
+
+    download = client.get("/api/files/download", params=params)
+    assert download.headers["content-disposition"] == 'attachment; filename="chart.png"'
+
+
+def test_an_image_alias_uses_its_visible_name_for_inline_preview(client, ws):
+    image = ws / "asset"
+    image.write_bytes(b"\x89PNG\r\n\x1a\n")
+    alias = ws / "chart.png"
+    alias.symlink_to(image)
+
+    response = client.get("/api/files/download", params={"path": str(alias), "inline": "1"})
+    assert response.status_code == 200 and response.content == image.read_bytes()
+    assert response.headers["content-type"] == "image/png"
+    assert response.headers["content-disposition"] == 'inline; filename="chart.png"'
+    assert response.headers["x-content-type-options"] == "nosniff"
 
 
 def test_an_excluded_file_is_not_found(client, ws, monkeypatch):

@@ -196,11 +196,13 @@ async def get_uploaded_file(
 @router.get("/api/files/download")
 async def download_file(
     path: str,
+    inline: bool = False,
 ):
     """Download a workspace file by absolute path.
 
     ``files.exclude`` applies here as on the Files page's routes: an
-    excluded path, or a path that resolves to one, is not found.
+    excluded path, or a path that resolves to one, is not found. Inline
+    display is opt-in and limited to raster images.
     """
     import os
 
@@ -228,12 +230,15 @@ async def download_file(
     if not resolved.exists() or not resolved.is_file():
         raise HTTPException(status_code=404, detail="File not found")
 
+    if inline:
+        # The client asks to preview the visible filename, which may be an alias.
+        raster_type = INLINE_IMAGE_EXTENSIONS.get(asked.suffix.lower())
+        if raster_type:
+            return file_response(resolved, raster_type, asked.name)
+
     import mimetypes
     media_type, _ = mimetypes.guess_type(str(resolved))
 
-    return FileResponse(
-        path=str(resolved),
-        media_type=media_type or "application/octet-stream",
-        filename=resolved.name,
-        headers={"Content-Disposition": f'attachment; filename="{resolved.name}"'},
+    return file_response(
+        resolved, media_type or "application/octet-stream", resolved.name, download=True,
     )

@@ -50,7 +50,7 @@ export const useFilesStore = create<FilesState>((set, get) => ({
   },
 
   loadDir: async (path: string, force = false) => {
-    if (!force && get().dirs[path]) return;
+    if (!force && Object.hasOwn(get().dirs, path)) return;
     try {
       const listing = await api.listWorkspaceDir(path);
       set(s => {
