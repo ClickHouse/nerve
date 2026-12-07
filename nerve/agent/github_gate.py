@@ -85,6 +85,10 @@ _GIT_VALUE_OPTS = frozenset({"-C", "-c", "--git-dir", "--work-tree", "--namespac
                              "--exec-path", "--config-env", "--super-prefix"})
 _GIT_DESTRUCTIVE_FLAGS = frozenset({"--force", "--delete", "--mirror", "--prune",
                                     "--force-if-includes"})
+# Config that changes what a push sends or where: a mirror, a "+" refspec, a
+# rewritten push URL. Set for one command (``-c``, ``--config-env``, the
+# ``GIT_CONFIG_*`` variables), the gate can't tell a force push from a plain one.
+_GIT_PUSH_CONFIG_PREFIXES = ("remote.", "push.", "url.", "branch.")
 
 # gh: what each command group's subcommands do.
 _GH_GROUPS: dict[str, dict[str, str]] = {
@@ -209,7 +213,8 @@ def _classify_simple(argv: list[str], depth: int) -> list[Write]:
     writes: list[Write] = []
     for i, token in enumerate(argv):
         if _is_named(token, "git"):
-            write = classify_git(argv[i + 1:])
+            env_config = any(t.startswith("GIT_CONFIG") and "=" in t for t in argv[:i])
+            write = classify_git(argv[i + 1:], env_config)
             if write:
                 writes.append(write)
         elif _is_named(token, "gh"):
@@ -241,11 +246,21 @@ def _classify_script(script: str, depth: int) -> list[Write]:
     return writes
 
 
-def classify_git(args: list[str]) -> Write | None:
-    """``git <args>``: a push, or None."""
+def _push_config(key: str) -> bool:
+    return key.strip().lower().startswith(_GIT_PUSH_CONFIG_PREFIXES)
+
+
+def classify_git(args: list[str], env_config: bool = False) -> Write | None:
+    """``git <args>``: a push, or None. *env_config*: the command sets git
+    config through ``GIT_CONFIG_*`` variables."""
     i = 0
+    config_keys: list[str] = []
     while i < len(args):
         arg = args[i]
+        if arg in ("-c", "--config-env"):
+            config_keys.append(args[i + 1].split("=", 1)[0] if i + 1 < len(args) else "")
+        elif arg.startswith("--config-env="):
+            config_keys.append(arg.split("=", 2)[1])
         if arg in _GIT_VALUE_OPTS:
             i += 2
             continue
@@ -256,9 +271,11 @@ def classify_git(args: list[str]) -> Write | None:
     if i >= len(args) or args[i] not in ("push", "send-pack"):
         return None
     rest = args[i + 1:]
-    what = "git " + " ".join(args[i:])[:200]
+    what = "git " + " ".join(args)[:200]
     if any(a in ("-n", "--dry-run") for a in rest):
         return None
+    if env_config or any(_push_config(k) for k in config_keys):
+        return Write(DESTRUCTIVE, what)
     for arg in rest:
         if arg in _GIT_DESTRUCTIVE_FLAGS or arg.startswith("--force-with-lease"):
             return Write(DESTRUCTIVE, what)
@@ -390,6 +407,12 @@ def _input_query(body: str) -> str | None:
     return query if isinstance(query, str) else None
 
 
+def _forces(field: str) -> bool:
+    """A ``force`` field that isn't plainly false."""
+    key, _, value = field.partition("=")
+    return key.strip() == "force" and value.strip().lower() not in ("false", "0")
+
+
 def _classify_gh_api(
     args: list[str], load: Callable[[str], str | None] | None = None,
 ) -> Write | None:
@@ -460,7 +483,12 @@ def _classify_gh_api(
     if method == "DELETE" or _MERGE_ENDPOINT.match(endpoint):
         return Write(DESTRUCTIVE, what)
     if _REF_ENDPOINT.match(endpoint):
-        if any(re.match(r"force=(?:true|1)\b", f) for f in fields):
+        # A forced update rewrites history. A body from a file or stdin
+        # (--input) or a force value from a file (force=@path) can't be read
+        # here, so it asks too.
+        if has_input:
+            return Write(DESTRUCTIVE, what + " (body from a file)")
+        if any(_forces(f) for f in fields):
             return Write(DESTRUCTIVE, what + " (force)")
         return Write(PUSH, what)
     if _GIT_OBJECT_ENDPOINT.match(endpoint):
