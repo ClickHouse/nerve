@@ -83,6 +83,19 @@ async def test_open_tool_defaults_to_this_session():
 
 
 @pytest.mark.asyncio
+async def test_open_tool_says_when_the_new_topic_has_no_card():
+    channel = _telegram(opened=SessionTopic(KEY, opened=True, card_error="Timed out"))
+    ctx = ToolContext(session_id="cron0001", engine=_engine(channel))
+
+    result = await session_open_topic_handler(ctx, {})
+
+    assert not result.is_error
+    assert "card couldn't be posted (Timed out)" in result.text_content
+    assert "call this tool again" in result.text_content
+    assert result.structured == {"channel_key": KEY, "opened": True, "card_error": "Timed out"}
+
+
+@pytest.mark.asyncio
 async def test_open_tool_passes_a_session_and_a_title_but_never_a_chat():
     channel = _telegram(opened=SessionTopic(KEY, opened=False))
     ctx = ToolContext(session_id="cron0001", engine=_engine(channel))
@@ -209,6 +222,16 @@ class TestTopicRoutes:
         setup.channel.open_session_topic.assert_awaited_once_with(
             "web00001", title=None, chat_id=None,
         )
+
+    async def test_open_without_its_card(self, setup):
+        setup.channel.open_session_topic.return_value = SessionTopic(
+            KEY, opened=True, card_error="Timed out",
+        )
+
+        r = setup.client.post("/api/sessions/web00001/telegram-topic", json={})
+
+        assert r.status_code == 200
+        assert r.json() == {"channel_key": KEY, "opened": True, "card_error": "Timed out"}
 
     async def test_open_refused(self, setup):
         setup.channel.open_session_topic.return_value = SessionTopic(

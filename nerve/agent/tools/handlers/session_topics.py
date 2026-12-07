@@ -92,10 +92,16 @@ async def session_open_topic_handler(ctx: ToolContext, args: dict) -> ToolResult
         "Opened a new topic" if result.opened
         else "The session has a topic already; posted its card there"
     )
-    return ToolResult.text(
-        f"{what}: {result.channel_key} (session {session_id}).",
-        structured={"channel_key": result.channel_key, "opened": result.opened},
-    )
+    text = f"{what}: {result.channel_key} (session {session_id})."
+    structured: dict[str, Any] = {"channel_key": result.channel_key, "opened": result.opened}
+    if result.card_error:
+        # The topic exists and is bound; calling the tool again posts the card.
+        text += (
+            f" Its catch-up card couldn't be posted ({result.card_error});"
+            " call this tool again to post it."
+        )
+        structured["card_error"] = result.card_error
+    return ToolResult.text(text, structured=structured)
 
 
 async def session_close_topic_handler(ctx: ToolContext, args: dict) -> ToolResult:

@@ -528,6 +528,24 @@ async def test_reaction_follows_the_cached_message_into_its_topic():
 
 
 @pytest.mark.asyncio
+async def test_reaction_to_a_spoken_voice_message_stays_in_its_topic():
+    # A voice message has no text, so its transcript is the only snippet
+    # cached for it, and it must carry the topic.
+    router = _Router()
+    ch = _channel(router)
+    ch._transcribe = AsyncMock(return_value="buy milk on the way home")
+    ch._echo_transcript = AsyncMock()
+    await ch._handle_message(_update(thread=TOPIC, topic=True, text="", message_id=41), None)
+    router.handled.clear()
+
+    await ch._handle_reaction(_reaction(message_id=41), None)
+
+    (msg,) = router.handled
+    assert msg.channel_key == f"telegram:{CHAT}:{TOPIC}"
+    assert "buy milk" in msg.text
+
+
+@pytest.mark.asyncio
 async def test_reaction_to_an_unknown_message_in_a_forum_is_dropped():
     router = _Router()
     ch = _channel(router)
@@ -1291,8 +1309,32 @@ async def test_a_new_topic_opens_even_when_its_card_is_rate_limited():
 
     result = await ch.open_session_topic(sid)
 
-    assert result == SessionTopic(f"telegram:{OWNER}:501", opened=True)
+    assert result == SessionTopic(
+        f"telegram:{OWNER}:501", opened=True,
+        card_error="Telegram is rate limiting this chat",
+    )
     assert router.bound == {f"telegram:{OWNER}:501": sid}
+
+
+@pytest.mark.asyncio
+async def test_a_new_topic_whose_card_is_refused_says_so():
+    # The topic is open and bound, so the call succeeds, but not silently:
+    # opening it again posts the card into that topic.
+    router = _Router()
+    sid = _web_session(router)
+    ch = _channel(router)
+    ch._app.bot.fail_next = [BadRequest("Can't parse entities")]
+
+    result = await ch.open_session_topic(sid)
+
+    assert result.channel_key == f"telegram:{OWNER}:501" and result.opened
+    assert "Can't parse entities" in result.card_error
+    assert router.bound == {f"telegram:{OWNER}:501": sid}
+
+    again = await ch.open_session_topic(sid)
+
+    assert again == SessionTopic(f"telegram:{OWNER}:501")
+    assert len(ch._app.bot.named("create_forum_topic")) == 1
 
 
 @pytest.mark.asyncio

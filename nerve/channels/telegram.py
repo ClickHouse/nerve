@@ -205,6 +205,9 @@ class SessionTopic(NamedTuple):
     opened: bool = False     # a topic opened now, not the one the session had
     error: str = ""          # why it failed, in words a person can read
     retry_after: float | None = None  # seconds Telegram asked to wait, if rate limited
+    # The topic opened, but its catch-up card was not posted: why. Opening
+    # it again posts the card into the same topic.
+    card_error: str = ""
 
 
 class ClosedTopic(NamedTuple):
@@ -2733,16 +2736,25 @@ class TelegramChannel(BaseChannel):
         if await self.router.get_last_session(root_key) == session_id:
             await self.router.forget_channel(root_key)
         try:
-            await self._post_session_card(topic, session)
+            failed = await self._post_session_card(topic, session)
         except RetryAfter:  # the topic is open and bound; only its card is missing
-            logger.info("Rate limited: %s opened without its card", topic.channel_key)
-        return SessionTopic(topic.channel_key, opened=True)
+            failed = "Telegram is rate limiting this chat"
+        if failed == _CARD_TOPIC_GONE:
+            failed = "Telegram says the topic is gone"
+        if failed:
+            logger.info("%s opened without its card: %s", topic.channel_key, failed)
+        return SessionTopic(topic.channel_key, opened=True, card_error=failed)
 
     async def _open_in_topic(self, query: Any, session_id: str) -> None:
         """The ``↗ Topic`` button: :meth:`open_session_topic` in the chat it was tapped in."""
         result = await self.open_session_topic(session_id, chat_id=query.message.chat.id)
         if result.channel_key is None:
             await query.answer(_fit_text(result.error, _TOAST_MAX_LEN), show_alert=True)
+        elif result.card_error:
+            await query.answer(_fit_text(
+                f"Opened in a new topic, but its card couldn't be posted: {result.card_error}",
+                _TOAST_MAX_LEN,
+            ), show_alert=True)
         elif result.opened:
             await query.answer("Opened in a new topic")
         else:
@@ -4423,7 +4435,9 @@ class TelegramChannel(BaseChannel):
         # sees it first, then the agent's answer. With text, it is context.
         transcript = await self._transcribe(update.message, landing_session)
         if transcript and spoken:
-            self._cache_message(update.message.message_id, chat_id, transcript)
+            self._cache_message(
+                update.message.message_id, chat_id, transcript, address.thread_id,
+            )
             await self._echo_transcript(update.message, transcript, chat_id, landing_session)
             heard = f"{_TRANSCRIPT_NOTE}\n{transcript}"
             text = f"{text}\n\n{heard}" if text else heard

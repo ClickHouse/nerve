@@ -1211,7 +1211,10 @@ async def open_telegram_topic(
         )
     if result.channel_key is None:
         raise HTTPException(status_code=400, detail=result.error)
-    return {"channel_key": result.channel_key, "opened": result.opened}
+    body: dict[str, Any] = {"channel_key": result.channel_key, "opened": result.opened}
+    if result.card_error:
+        body["card_error"] = result.card_error
+    return body
 
 
 @router.delete("/api/sessions/{session_id}/telegram-topic")
