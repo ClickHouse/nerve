@@ -1023,6 +1023,10 @@ class CodexClient(AgentClient):
                 prefix = f"mcp_servers.{name}.default_tools_approval_mode="
                 if not any(v.startswith(prefix) for v in child_overrides):
                     child_overrides.append(prefix + '"approve"')
+            # With codex.base_url, workers use the same endpoint provider.
+            # The key and the inference headers stay in the inherited
+            # environment (env_key / env_http_headers), never in argv.
+            child_overrides += backend.endpoint_overrides(_session_headers(spec))
             env["NERVE_CODEX_CHILD_CONFIG"] = json.dumps(child_overrides)
             port = backend._deps.gateway_port()
             if port:

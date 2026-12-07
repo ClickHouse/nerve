@@ -1150,10 +1150,9 @@ codex:
 - Turn costs are estimates from `codex.pricing`, with
   `cost_basis: api_billed`. A model that the Codex catalog does not list
   must be in `codex.models`.
-- Ultracode is not available in this mode, because the Ultracode workers
-  do not use the endpoint. When `codex.ultracode.enabled` is also set, Nerve
-  logs a config warning and keeps Ultracode off: it does not install the
-  plugin and does not give sessions the worker environment.
+- Ultracode works in this mode. Its workers get the same endpoint
+  provider as the parent session, with the key and the inference headers
+  in their environment, not in their arguments.
 
 Ultracode is installed only into the isolated Nerve Codex home at the exact
 configured revision. A hash-verified Nerve policy overlay hard-enforces the
