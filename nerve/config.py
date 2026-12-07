@@ -3791,19 +3791,6 @@ def _viewer_origin(value: Any) -> str:
     return ""
 
 
-def _is_loopback_host(host: str) -> bool:
-    """A name or an address of this machine only: ``localhost``, a name
-    below ``.localhost``, or a loopback IP address."""
-    import ipaddress
-
-    if host == "localhost" or host.endswith(".localhost"):
-        return True
-    try:
-        return ipaddress.ip_address(host).is_loopback
-    except ValueError:
-        return False
-
-
 def upload_origin(value: str) -> tuple[str, str, int] | None:
     """The origin of an absolute ``http`` or ``https`` address as
     ``(scheme, host, port)``, or None.
@@ -3832,9 +3819,11 @@ def upload_origin(value: str) -> tuple[str, str, int] | None:
 
 def _upload_origins(value: Any) -> tuple[str, ...]:
     """``artifacts.upload_origins``: a list, or one text with the origins
-    separated by commas (the ``${VAR}`` form). Each entry is an origin and
-    nothing more. ``https`` only; ``http`` only for a loopback host (a local
-    stack). Any other entry stops the start with :class:`ConfigError`."""
+    separated by commas (the ``${VAR}`` form). Each entry is an ``https`` or
+    an ``http`` origin and nothing more, for any host. The platform sets the
+    list, and its upload service can be on a private address that the
+    machine reaches in plain ``http``. Any other entry stops the start with
+    :class:`ConfigError`."""
     if value is None or value == "":
         return ()
     items = value.split(",") if isinstance(value, str) else value
@@ -3848,14 +3837,10 @@ def _upload_origins(value: Any) -> tuple[str, ...]:
         origin = upload_origin(text)
         if origin is None or text.count("/") != 2 or "?" in text or "#" in text:
             raise ConfigError(
-                f"artifacts.upload_origins: {text!r} is not an origin (https://host[:port], nothing after it)",
+                f"artifacts.upload_origins: {text!r} is not an origin "
+                "(https://host[:port] or http://host[:port], nothing after it)",
             )
         scheme, host, port = origin
-        if scheme == "http" and not _is_loopback_host(host):
-            raise ConfigError(
-                f"artifacts.upload_origins: {text!r} is http; only https is allowed, "
-                "except for a loopback host of a local stack",
-            )
         origins.append(f"{scheme}://{f'[{host}]' if ':' in host else host}:{port}")
     return tuple(dict.fromkeys(origins))
 
