@@ -2180,9 +2180,14 @@ def doctor_report(config, config_source: str = "", check_api: bool = False) -> s
             lines.append(f"[OK] Memory backend: Loom, through the MCP gateway at {config.mcp_gateway_url}")
         else:
             errors.append("[ERR] Memory backend: Loom, but mcp_gateway_url is not set, so Loom cannot be reached")
-    elif config.openai_api_key:
+    elif config.memory.embed_base_url and config.embedding_api_key:
         lines.append(
-            f"[OK] OpenAI API key: ...{config.openai_api_key[-4:]}"
+            f"[OK] Embeddings: {config.memory.embed_base_url}, key "
+            f"...{config.embedding_api_key[-4:]} (vector embeddings enabled)"
+        )
+    elif config.embedding_api_key:
+        lines.append(
+            f"[OK] OpenAI API key: ...{config.embedding_api_key[-4:]}"
             f"{_source_suffix(config, 'openai_api_key')} (vector embeddings enabled)"
         )
     else:

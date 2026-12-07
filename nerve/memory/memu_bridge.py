@@ -1713,10 +1713,10 @@ class MemUBridge:
                 },
             }
 
-            if self.config.openai_api_key:
+            if self.config.embedding_api_key:
                 llm_profiles["embedding"] = {
-                    "base_url": "https://api.openai.com/v1",
-                    "api_key": self.config.openai_api_key,
+                    "base_url": self.config.embedding_base_url,
+                    "api_key": self.config.embedding_api_key,
                     "embed_model": self.config.memory.embed_model,
                     "client_backend": "sdk",
                 }
@@ -1771,7 +1771,7 @@ class MemUBridge:
                     # work goes through Anthropic — use Haiku for extraction
                     # too to avoid saturating the rate-limit budget.
                     "memory_extract_llm_profile": (
-                        fast_profile if not self.config.openai_api_key
+                        fast_profile if not self.config.embedding_api_key
                         else memorize_profile
                     ),
                     "category_update_llm_profile": fast_profile,
@@ -1799,14 +1799,14 @@ class MemUBridge:
                     },
                 },
                 retrieve_config={
-                    "method": "llm" if not self.config.openai_api_key else "rag",
+                    "method": "llm" if not self.config.embedding_api_key else "rag",
                     "route_intention": False,
                     "sufficiency_check": False,
                     "resource": {"enabled": False},
                     # Use Haiku for LLM-based ranking — cheaper and avoids
                     # sharing Sonnet's rate-limit budget with the main agent.
                     **({"llm_ranking_llm_profile": fast_profile}
-                       if not self.config.openai_api_key else {}),
+                       if not self.config.embedding_api_key else {}),
                 },
             )
             self._available = True
@@ -1868,7 +1868,7 @@ class MemUBridge:
             # memorize pipeline's "categorize_items" step with one that
             # stores items and resources with embedding=None.  This
             # avoids KeyError on the missing "embedding" LLM profile.
-            if not self.config.openai_api_key:
+            if not self.config.embedding_api_key:
                 from memu.workflow.step import WorkflowStep as _WfStep
 
                 _svc = self._service
@@ -3702,4 +3702,4 @@ class MemUBridge:
     @property
     def _has_embeddings(self) -> bool:
         """Whether an embedding provider (e.g. OpenAI) is configured."""
-        return bool(self.config.openai_api_key)
+        return bool(self.config.embedding_api_key)

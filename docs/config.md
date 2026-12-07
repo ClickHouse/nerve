@@ -2283,7 +2283,9 @@ vision use it too.
 | `memory.recall_model` | string | `claude-sonnet-5-5` | Model for recall routing |
 | `memory.memorize_model` | string | `claude-sonnet-5-5` | Model for extraction & preprocessing |
 | `memory.fast_model` | string | `claude-haiku-5-5` | Model for categorization, date resolution, knowledge filtering |
-| `memory.embed_model` | string | *(empty)* | Embedding model (only used when `openai_api_key` is set, e.g. `text-embedding-3-small`) |
+| `memory.embed_model` | string | *(empty)* | Embedding model (only used when an embeddings key is set, e.g. `text-embedding-3-small`) |
+| `memory.embed_base_url` | string | *(empty)* | OpenAI-compatible embeddings endpoint, with the version path (Nerve sends `POST <url>/embeddings`), for example an LLM gateway. Empty means `https://api.openai.com/v1`. Needs a restart |
+| `memory.embed_api_key` | string | *(empty)* | Key for the embeddings endpoint, sent as `Authorization: Bearer <key>`. Empty means `openai_api_key`. With neither key, memU uses LLM-based recall. Needs a restart |
 | `memory.semantic_dedup_threshold` | float | `0.85` | Cosine similarity threshold for semantic deduplication (0 to disable) |
 | `memory.knowledge_filter` | bool | `false` | Post-extraction LLM filter that deletes generic knowledge items (extra Haiku API call per memorize) |
 | `memory.categories` | list | `[]` | Seed categories — each entry has `name` and `description` fields. Used for semantic routing when memorizing and recalling facts. `nerve init` populates mode-appropriate defaults (personal: relationships, finances, health, etc.; worker: patterns, procedures, approvals, etc.). The Loom backend does not use them. |

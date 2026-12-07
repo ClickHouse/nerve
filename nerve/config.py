@@ -2773,6 +2773,11 @@ class LoomMemoryConfig:
         )
 
 
+def _checked_embed_base_url(value: Any) -> str:
+    """``memory.embed_base_url``, checked and normalized like ``codex.base_url``."""
+    return _checked_http_url(value, "memory.embed_base_url")
+
+
 @dataclass
 class MemoryConfig:
     # Which backend keeps the agent's memory: "memu" or "loom".
@@ -2781,6 +2786,10 @@ class MemoryConfig:
     memorize_model: str = DEFAULT_MEMORIZE_MODEL  # Extraction & preprocessing
     fast_model: str = DEFAULT_FAST_MODEL  # Category summaries, date resolution
     embed_model: str = ""
+    # OpenAI-compatible embeddings endpoint (with the version path) and its
+    # key. Empty: https://api.openai.com/v1 and the top-level openai_api_key.
+    embed_base_url: str = ""
+    embed_api_key: str = ""
     sqlite_dsn: str = ""
     semantic_dedup_threshold: float = 0.85  # Cosine similarity threshold for semantic dedup
     knowledge_filter: bool = False  # Post-extraction LLM filter for generic knowledge (extra API call)
@@ -2806,6 +2815,8 @@ class MemoryConfig:
             memorize_model=d.get("memorize_model", DEFAULT_MEMORIZE_MODEL),
             fast_model=d.get("fast_model", DEFAULT_FAST_MODEL),
             embed_model=d.get("embed_model", ""),
+            embed_base_url=_checked_embed_base_url(d.get("embed_base_url")),
+            embed_api_key=str(d.get("embed_api_key") or ""),
             sqlite_dsn=d.get("sqlite_dsn", default_dsn),
             semantic_dedup_threshold=d.get("semantic_dedup_threshold", 0.85),
             knowledge_filter=d.get("knowledge_filter", False),
@@ -4717,6 +4728,16 @@ class NerveConfig:
         if self.anthropic_base_url:
             return f"{self.anthropic_base_url}/v1/"
         return "https://api.anthropic.com/v1/"
+
+    @property
+    def embedding_api_key(self) -> str:
+        """Key for memU embeddings: ``memory.embed_api_key``, else ``openai_api_key``."""
+        return self.memory.embed_api_key or self.openai_api_key
+
+    @property
+    def embedding_base_url(self) -> str:
+        """Endpoint for memU embeddings: ``memory.embed_base_url``, else OpenAI."""
+        return self.memory.embed_base_url or "https://api.openai.com/v1"
 
     @property
     def effective_api_key(self) -> str:
