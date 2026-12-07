@@ -77,12 +77,18 @@ def _refusal(info: zipfile.ZipInfo, reason: str) -> str:
     return f"- {info.filename} ({info.file_size} bytes) [{reason}]"
 
 
-def extract_zip(data: bytes, meta_line: str) -> tuple[list[dict[str, str]], str]:
+def extract_zip(
+    data: bytes, meta_line: str, budget: int = MAX_TOTAL_SIZE,
+) -> tuple[list[dict[str, str]], str]:
     """Unpack a ZIP one level — text inline, images and PDFs as blocks.
 
     Returns ``(content_blocks, context_text)``. ``meta_line`` is the caller's
-    one-line description of the archive and heads the context text.
+    one-line description of the archive and heads the context text. The
+    entries read are at most *budget* bytes together, and never more than
+    :data:`MAX_TOTAL_SIZE`. Entry names are the sender's text, so the logs
+    give sizes only.
     """
+    budget = min(budget, MAX_TOTAL_SIZE)
     buf = io.BytesIO(data)
     if not zipfile.is_zipfile(buf):
         return [], f"{meta_line}\n(Invalid or corrupted ZIP archive)"
@@ -128,8 +134,8 @@ def extract_zip(data: bytes, meta_line: str) -> tuple[list[dict[str, str]], str]
                     and size / info.compress_size > MAX_RATIO
                 ):
                     logger.warning(
-                        "Refusing ZIP entry %s: %d bytes from %d compressed",
-                        name, size, info.compress_size,
+                        "Refusing a ZIP entry: %d bytes from %d compressed",
+                        size, info.compress_size,
                     )
                     parts.append(_refusal(info, "compression ratio too high"))
                     continue
@@ -138,7 +144,7 @@ def extract_zip(data: bytes, meta_line: str) -> tuple[list[dict[str, str]], str]
                 if ext in TEXT_EXTENSIONS and total_text + size > MAX_TEXT_SIZE:
                     parts.append(_refusal(info, "text, too large to inline"))
                     continue
-                if total_read + size > MAX_TOTAL_SIZE:
+                if total_read + size > budget:
                     parts.append(_refusal(info, "archive size budget spent"))
                     continue
 
@@ -146,8 +152,8 @@ def extract_zip(data: bytes, meta_line: str) -> tuple[list[dict[str, str]], str]
                     raw = _read_bounded(zf, info, size)
                 except _EntryTooLarge:
                     logger.warning(
-                        "Refusing ZIP entry %s: it expands past the %d bytes "
-                        "its header declares", name, size,
+                        "Refusing a ZIP entry: it expands past the %d bytes "
+                        "its header declares", size,
                     )
                     parts.append(_refusal(info, "larger than it declares"))
                     continue

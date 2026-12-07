@@ -85,9 +85,16 @@ def session_upload_dir(session_id: str, workspace: Path | None = None) -> Path |
     the disk. The directory must resolve inside the uploads root.
 
     *workspace* lets a channel that holds its own config (Telegram) name the
-    same directory without the global config.
+    same directory without the global config. The uploads root must also
+    resolve inside the workspace: when ``.uploads`` is a link to another
+    directory, no id names a directory.
     """
+    if workspace is None:
+        workspace = get_config().workspace
+    base = workspace.resolve()
     root = _uploads_dir(workspace).resolve()
+    if root == base or not root.is_relative_to(base):
+        return None
     try:
         candidate = (root / session_id).resolve()
     except (OSError, RuntimeError, ValueError):

@@ -48,7 +48,7 @@ from nerve.channels.base import (
 )
 from nerve.channels.observation import ObservationPolicy
 from nerve.channels.router import turn_stop_note
-from nerve.channels.uploads import INVISIBLE_CHARS as _INVISIBLE_CHARS
+from nerve.channels.uploads import label_text as _label_text
 from nerve.channels.uploads import safe_file_name as _safe_file_name
 from nerve.channels.uploads import write_saved_file as _write_saved_file
 from nerve.config import NerveConfig
@@ -343,19 +343,6 @@ def _utf16_chunks(text: str, limit: int) -> list[str]:
     if current:
         chunks.append("".join(current))
     return chunks
-
-
-def _label_text(value: Any) -> str:
-    """Sender-given text (a file name, a title) fit for one line of the turn.
-
-    Line breaks and control characters become spaces and invisible
-    characters go, so the text cannot start a line of its own, such as a
-    forged ``[Saved to …]``.
-    """
-    if not isinstance(value, str):
-        return ""
-    value = _INVISIBLE_CHARS.sub("", value)
-    return " ".join(re.sub(r"[\x00-\x1f\x7f]", " ", value).split())
 
 
 def _saved_file(message: Any) -> tuple[Any, str, str] | None:

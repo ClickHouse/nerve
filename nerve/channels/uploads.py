@@ -13,11 +13,14 @@ import os
 import re
 import uuid
 from pathlib import Path
+from typing import Any
 
 # Room for a saved file's name in bytes: with the 17-byte id prefix and the
 # 14-byte suffix of its temporary file it fits the common 255-byte limit.
 MAX_SAVED_NAME_BYTES = 180
-_UNSAFE_NAME_CHARS = re.compile(r"[\x00-\x1f\x7f/\\]")
+# Separators, control characters (C0 and C1), and the line and paragraph
+# separators, which would break the line that names the saved path.
+_UNSAFE_NAME_CHARS = re.compile(r"[\x00-\x1f\x7f-\x9f\u2028\u2029/\\]")
 # Invisible characters that make a name read as something else: zero-width
 # and direction marks, bidi embeddings, overrides and isolates, the BOM.
 INVISIBLE_CHARS = re.compile("[\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]")
@@ -43,6 +46,19 @@ def safe_file_name(name: str | None, default: str) -> str:
     return stem + ext
 
 
+def label_text(value: Any) -> str:
+    """Sender-given text (a file name, a title) fit for one line of the turn.
+
+    Line breaks and control characters become spaces and invisible
+    characters go, so the text cannot start a line of its own, such as a
+    forged ``[Saved to …]``.
+    """
+    if not isinstance(value, str):
+        return ""
+    value = INVISIBLE_CHARS.sub("", value)
+    return " ".join(re.sub(r"[\x00-\x1f\x7f]", " ", value).split())
+
+
 def write_saved_file(path: Path, data: bytes) -> None:
     """Write *data* to *path* whole: through a temporary file, then renamed."""
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -58,6 +74,7 @@ def write_saved_file(path: Path, data: bytes) -> None:
 __all__ = [
     "INVISIBLE_CHARS",
     "MAX_SAVED_NAME_BYTES",
+    "label_text",
     "safe_file_name",
     "write_saved_file",
 ]
