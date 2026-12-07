@@ -1833,13 +1833,12 @@ class MemUBridge:
 
             # ── Bedrock client injection ──
             # Replace the placeholder OpenAISDKClient instances with real
-            # Bedrock-backed clients, or give the OpenAI clients the
-            # principal header.  Must happen before any LLM call
+            # Bedrock-backed clients, and give the remaining OpenAI clients
+            # the principal header.  Must happen before any LLM call
             # (warmup, category sync, etc.).
             if is_bedrock:
                 self._inject_bedrock_clients()
-            else:
-                self._name_system_principal()
+            self._name_system_principal(bedrock=is_bedrock)
 
             await self._ensure_categories()
 
@@ -2256,19 +2255,24 @@ class MemUBridge:
             self._service._llm_clients[name] = self._make_bedrock_client(model)
             logger.info("Injected Bedrock LLM client for profile '%s' (model=%s)", name, model)
 
-    def _name_system_principal(self) -> None:
-        """Make memU's OpenAI chat clients name the system actor.
+    def _name_system_principal(self, *, bedrock: bool = False) -> None:
+        """Make memU's OpenAI clients name the system actor.
 
         memU makes these clients and gives them no headers. In external mode
         their requests name the system actor as principal, as the Bedrock
         clients do. The embedding profile names it too when it goes to
         ``memory.embed_base_url``; sent to the OpenAI API it gets no header.
+        With ``bedrock`` the chat profiles are Bedrock clients, and only the
+        embedding profile is an OpenAI client.
         """
         headers = system_inference_headers()
         if not headers:
             return
         for name in self._service.llm_profiles.profiles:
-            if name == "embedding" and not self.config.memory.embed_base_url:
+            if name == "embedding":
+                if not self.config.memory.embed_base_url:
+                    continue
+            elif bedrock:
                 continue
             client = self._service._get_llm_base_client(name)
             inner = getattr(client, "client", None)  # OpenAISDKClient.client = AsyncOpenAI
@@ -2539,8 +2543,7 @@ class MemUBridge:
         # memU recreates the OpenAI clients without the principal header.
         if is_bedrock:
             self._inject_bedrock_clients()
-        else:
-            self._name_system_principal()
+        self._name_system_principal(bedrock=is_bedrock)
 
         # Re-apply per-call timeouts on the fresh clients
         self._instrument_llm_timeouts()

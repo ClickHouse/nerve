@@ -779,6 +779,36 @@ async def test_memory_embeddings_to_an_endpoint_name_the_system_actor(external, 
 
 
 @pytest.mark.asyncio
+async def test_memory_embeddings_to_an_endpoint_name_the_system_actor_with_bedrock(
+    external, global_db,
+):
+    """With Bedrock the chat profiles are Bedrock clients and are left alone;
+    the embedding client to ``memory.embed_base_url`` still gets the headers."""
+    sent: list = []
+    config = NerveConfig.from_dict({"memory": {
+        "embed_base_url": "https://gw.example.com/v1", "embed_api_key": "gw-key",
+    }})
+    bridge = _memory_bridge(sent, config)
+    fast = bridge._service._get_llm_base_client("fast")
+    fast_inner = fast.client
+    bridge._name_system_principal(bedrock=True)
+    headers = bridge._service._get_llm_base_client("embedding").client.default_headers
+
+    assert headers[INFERENCE_PRINCIPAL_HEADER] == global_db.system_actor_id
+    assert fast.client is fast_inner
+
+
+def test_memory_bedrock_paths_name_the_embedding_principal():
+    """Startup and client reset call ``_name_system_principal`` on Bedrock too."""
+    import inspect
+
+    from nerve.memory.memu_bridge import MemUBridge
+
+    for method in (MemUBridge._initialize_impl, MemUBridge._reset_llm_clients_impl):
+        assert "self._name_system_principal(bedrock=is_bedrock)" in inspect.getsource(method)
+
+
+@pytest.mark.asyncio
 async def test_memory_openai_clients_name_no_principal_in_local_mode(global_db):
     sent: list = []
     bridge = _memory_bridge(sent)
