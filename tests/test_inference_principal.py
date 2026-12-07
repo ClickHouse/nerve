@@ -738,10 +738,10 @@ class _MemoryService:
         return client
 
 
-def _memory_bridge(sent: list):
+def _memory_bridge(sent: list, config: NerveConfig | None = None):
     from nerve.memory.memu_bridge import MemUBridge
 
-    bridge = MemUBridge(NerveConfig())
+    bridge = MemUBridge(config or NerveConfig())
     bridge._service = _MemoryService(sent)
     return bridge
 
@@ -760,6 +760,22 @@ async def test_memory_openai_clients_name_the_system_actor(external, global_db):
     )
     assert [r.headers.get(INFERENCE_TRIGGER_HEADER) for r in sent] == ["system"] * 2
     assert INFERENCE_PRINCIPAL_HEADER not in embedding.client.default_headers
+
+
+@pytest.mark.asyncio
+async def test_memory_embeddings_to_an_endpoint_name_the_system_actor(external, global_db):
+    """Embeddings sent to ``memory.embed_base_url`` carry the headers of the
+    other memU clients; the endpoint is usually the same gateway."""
+    sent: list = []
+    config = NerveConfig.from_dict({"memory": {
+        "embed_base_url": "https://gw.example.com/v1", "embed_api_key": "gw-key",
+    }})
+    bridge = _memory_bridge(sent, config)
+    bridge._name_system_principal()
+    headers = bridge._service._get_llm_base_client("embedding").client.default_headers
+
+    assert headers[INFERENCE_PRINCIPAL_HEADER] == global_db.system_actor_id
+    assert headers[INFERENCE_TRIGGER_HEADER] == "system"
 
 
 @pytest.mark.asyncio

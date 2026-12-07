@@ -92,6 +92,8 @@ memU uses two or three LLM profiles depending on configuration:
 
 Without an embeddings key, memU uses **LLM-based recall** instead of vector search — the Chat profile ranks memories directly, requiring no embeddings. This uses more Anthropic API tokens per recall but removes the OpenAI dependency entirely.
 
+Memories are embedded when they are stored, and nothing embeds them later. Memories stored without an embeddings key have no vector, so vector search does not find them after embeddings are turned on. Vectors from another embedding model with a different dimension are skipped too. Keep the same `memory.embed_model` when you move to another endpoint.
+
 Config in `<workspace>/config/settings.yaml`:
 ```yaml
 memory:

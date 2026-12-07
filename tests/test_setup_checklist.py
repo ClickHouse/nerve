@@ -252,6 +252,17 @@ class TestDoneRules:
         chosen = step(facts(personal, state=SetupState(answered={"memory"})), "memory")
         assert chosen["status"] == "done" and chosen["summary"] == "LLM-ranked recall (chosen)"
 
+    def test_memory_with_an_embeddings_key_alone(self, personal):
+        """memory.embed_api_key without openai_api_key: embeddings are on, and
+        the summary names that key, not an OpenAI one."""
+        endpoint_key = cfg(personal, memory={"embed_api_key": "gw-key"})
+        s = step(facts(personal, endpoint_key), "memory")
+        assert s["status"] == "done" and s["detail"]["embed_key_set"] is True
+        assert s["summary"] == "Embeddings key (memory.embed_api_key) · vector search on"
+        assert s["detail"]["openai_api_key"]["configured"] is False
+        for field in ("embed_base_url", "embed_key_set"):
+            assert field in checklist.ETAG_FIELDS["memory"]
+
     def test_channels(self, personal):
         assert statuses(facts(personal))["channels"] == "pending"
         tg = cfg(personal, telegram={"bot_token": "123456:REPLACEabcdefghijklmnopqrstuvwxyz"})

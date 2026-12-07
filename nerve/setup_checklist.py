@@ -215,7 +215,10 @@ ETAG_FIELDS: dict[str, tuple[str, ...]] = {
         "language", "agent_name", "agent_emoji", "about_set", "user_md_pristine",
         "identity_md_pristine",
     ),
-    STEP_MEMORY: ("backend", "openai_api_key", "embeddings_chosen", "embed_model"),
+    STEP_MEMORY: (
+        "backend", "openai_api_key", "embeddings_chosen", "embed_base_url", "embed_key_set",
+        "embed_model",
+    ),
     STEP_CHANNELS: (
         "telegram.enabled", "telegram.bot_token", "telegram.dm_policy",
         "slack.enabled", "slack.mode", "slack.bot_token", "slack.app_token",
@@ -1147,6 +1150,9 @@ def derive(facts: Facts) -> list[Step]:
                 "openai_api_key": key,
                 "embeddings_chosen": bool(config.embedding_api_key),
                 "embed_base_url": config.memory.embed_base_url,
+                # memory.embed_api_key wins over openai_api_key: the form
+                # then has no key to take and no choice to make.
+                "embed_key_set": bool(config.memory.embed_api_key),
                 "embed_model": config.memory.embed_model or "text-embedding-3-small",
             }
             # Loom embeds and recalls on its side: nothing to set up here.
@@ -1155,6 +1161,8 @@ def derive(facts: Facts) -> list[Step]:
                 summary = "Kept in Loom"
             elif config.memory.embed_base_url and config.embedding_api_key:
                 summary = f"Embeddings via {urlsplit(config.memory.embed_base_url).hostname} · vector search on"
+            elif config.memory.embed_api_key:
+                summary = "Embeddings key (memory.embed_api_key) · vector search on"
             elif config.embedding_api_key:
                 summary = f"OpenAI key (…{key['last4']}) · vector search on" if key["last4"] else "OpenAI key · vector search on"
             elif STEP_MEMORY in answered:

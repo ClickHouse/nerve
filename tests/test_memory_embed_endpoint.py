@@ -113,6 +113,8 @@ def test_onboarding_text_names_the_embeddings_endpoint():
     cfg = _config({"embed_base_url": "https://gw.example.com/v1", "embed_api_key": "gw-key"})
     assert _memory_text(cfg, {}).startswith("memU; embeddings on (through gw.example.com)")
     assert "embeddings off" in _memory_text(_config({"embed_base_url": "https://gw.example.com/v1"}), {})
+    key_alone = _config({"embed_api_key": "gw-key"}, openai_api_key="sk-openai")
+    assert _memory_text(key_alone, {}).startswith("memU; embeddings on (key memory.embed_api_key)")
 
 
 def test_doctor_reports_the_endpoint_and_warns_on_a_half_configuration(tmp_path):

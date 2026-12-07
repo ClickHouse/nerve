@@ -2261,14 +2261,14 @@ class MemUBridge:
 
         memU makes these clients and gives them no headers. In external mode
         their requests name the system actor as principal, as the Bedrock
-        clients do. The embedding profile calls the OpenAI API directly and
-        gets no header.
+        clients do. The embedding profile names it too when it goes to
+        ``memory.embed_base_url``; sent to the OpenAI API it gets no header.
         """
         headers = system_inference_headers()
         if not headers:
             return
         for name in self._service.llm_profiles.profiles:
-            if name == "embedding":
+            if name == "embedding" and not self.config.memory.embed_base_url:
                 continue
             client = self._service._get_llm_base_client(name)
             inner = getattr(client, "client", None)  # OpenAISDKClient.client = AsyncOpenAI

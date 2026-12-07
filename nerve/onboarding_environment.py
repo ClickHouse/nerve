@@ -212,6 +212,8 @@ def _memory_text(config: Any, sources: dict[str, str | None] | None) -> str:
         text = "Loom"
     elif config.memory.embed_base_url and config.embedding_api_key:
         text = f"memU; embeddings on (through {urlsplit(config.memory.embed_base_url).hostname})"
+    elif config.memory.embed_api_key:
+        text = "memU; embeddings on (key memory.embed_api_key)"
     elif config.embedding_api_key:
         text = f"memU; embeddings on (OpenAI key {_origin(sources, 'openai_api_key')})"
     else:
