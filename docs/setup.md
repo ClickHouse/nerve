@@ -400,6 +400,16 @@ Then:
    from that source rather than by a timer that polls the service; on a
    hosted instance the `nerve-cloud` skill says how each source reaches the
    agent, and the agent reads it first.
+   **With the skills library of the organization** (a hosted agent whose
+   library is on; the same check that gives a session the
+   [library tools](config.md#skills-from-the-mcp-gateway)), the agent also
+   searches the library as soon as it knows the work, while the explorer
+   runs. Before the plan, it offers the skills that fit on one install card
+   (`library_offer_install`): each skill as the library describes it, with a
+   tick box, and **Install** or **Not now**. You install on the card; the
+   agent installs nothing. The plan then lists the library skills you
+   installed, and a new skill only for work that no library skill covers.
+   Without the library, the hidden instruction has no text about it.
 3. **It proposes the setup as a plan** once the findings and your answers
    are in, in Claude Code's plan mode. The plan has fixed headings: what it
    understood, what it found, the `TASK.md` sections (a worker), the cron

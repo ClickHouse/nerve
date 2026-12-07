@@ -1676,6 +1676,7 @@ def create_app() -> FastAPI:
                         result=data.get("result"),
                         denied=data.get("denied", False),
                         deny_message=data.get("message", ""),
+                        actor=connection.actor,
                     )
 
                 elif msg_type == "ping":
