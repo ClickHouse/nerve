@@ -52,8 +52,14 @@ def kinds(command: str) -> list[str]:
     # The push of 2026-11-10 that this gate exists for.
     ("timeout 120 git push fork fork/x:refs/heads/fork/x 2>&1 | tail -4", ["push"]),
     ("cd /x && git -C repo push origin HEAD", ["push"]),
-    ("git -c user.name=x push origin main", ["push"]),
-    # Config set for the command can turn a push into a force push.
+    # Config set for the command can turn a push into a force push, and its
+    # keys can be expansions or includes: a push with any of it asks.
+    ("git -c user.name=x push origin main", ["destructive"]),
+    ('git -c "$K=true" push origin', ["destructive"]),
+    ("git -c include.path=/tmp/x push origin", ["destructive"]),
+    ("export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=remote.origin.mirror GIT_CONFIG_VALUE_0=true; git push origin", ["destructive"]),
+    ("declare -x GIT_CONFIG_PARAMETERS=x && git push origin", ["destructive"]),
+    ("bash -c 'export GIT_CONFIG_COUNT=1; git push origin'", ["destructive"]),
     ("git -c remote.origin.mirror=true push origin", ["destructive"]),
     ("git -c remote.origin.push=+refs/heads/*:refs/heads/* push origin", ["destructive"]),
     ("git -c Push.Default=matching push", ["destructive"]),

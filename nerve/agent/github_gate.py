@@ -85,10 +85,11 @@ _GIT_VALUE_OPTS = frozenset({"-C", "-c", "--git-dir", "--work-tree", "--namespac
                              "--exec-path", "--config-env", "--super-prefix"})
 _GIT_DESTRUCTIVE_FLAGS = frozenset({"--force", "--delete", "--mirror", "--prune",
                                     "--force-if-includes"})
-# Config that changes what a push sends or where: a mirror, a "+" refspec, a
-# rewritten push URL. Set for one command (``-c``, ``--config-env``, the
-# ``GIT_CONFIG_*`` variables), the gate can't tell a force push from a plain one.
-_GIT_PUSH_CONFIG_PREFIXES = ("remote.", "push.", "url.", "branch.")
+# Git config set for a command (``-c``, ``--config-env``, ``GIT_CONFIG*``
+# variables) can make a plain push a forced one: a mirror, a "+" refspec, a
+# rewritten URL, an include of another file. Its keys can be shell
+# expansions, so a push with any of it always asks.
+_GIT_CONFIG_ENV_RE = re.compile(r"GIT_CONFIG")
 
 # gh: what each command group's subcommands do.
 _GH_GROUPS: dict[str, dict[str, str]] = {
@@ -202,18 +203,18 @@ def classify_command(command: str) -> list[Write]:
         if re.search(r"\bgit\b[^\n]*\bpush\b|\bgh\s+(?:api|pr|issue|release|repo|run|workflow)\b", text):
             writes.append(Write(UNPARSED, "a command Nerve could not parse"))
         return writes
+    env_config = bool(_GIT_CONFIG_ENV_RE.search(text))
     for argv in commands:
-        writes.extend(_classify_simple(argv, depth=0))
+        writes.extend(_classify_simple(argv, depth=0, env_config=env_config))
     return writes
 
 
-def _classify_simple(argv: list[str], depth: int) -> list[Write]:
+def _classify_simple(argv: list[str], depth: int, env_config: bool = False) -> list[Write]:
     """Writes in one simple command. Tools are found by name anywhere in it,
     so ``timeout 60 git push`` and ``env X=1 git push`` count."""
     writes: list[Write] = []
     for i, token in enumerate(argv):
         if _is_named(token, "git"):
-            env_config = any(t.startswith("GIT_CONFIG") and "=" in t for t in argv[:i])
             write = classify_git(argv[i + 1:], env_config)
             if write:
                 writes.append(write)
@@ -227,40 +228,34 @@ def _classify_simple(argv: list[str], depth: int) -> list[Write]:
             for j, arg in enumerate(rest):
                 if arg == "-c" or (arg.startswith("-") and "c" in arg[1:] and not arg.startswith("--")):
                     if j + 1 < len(rest):
-                        writes.extend(_classify_script(rest[j + 1], depth + 1))
+                        writes.extend(_classify_script(rest[j + 1], depth + 1, env_config))
                     break
         elif token == "eval" and depth < 2:
-            writes.extend(_classify_script(" ".join(argv[i + 1:]), depth + 1))
+            writes.extend(_classify_script(" ".join(argv[i + 1:]), depth + 1, env_config))
             break
     return writes
 
 
-def _classify_script(script: str, depth: int) -> list[Write]:
+def _classify_script(script: str, depth: int, env_config: bool = False) -> list[Write]:
     try:
         commands = _simple_commands(_tokens(_strip_heredocs(script)))
     except ValueError:
         return [Write(UNPARSED, "a command Nerve could not parse")]
     writes: list[Write] = []
     for argv in commands:
-        writes.extend(_classify_simple(argv, depth))
+        writes.extend(_classify_simple(argv, depth, env_config))
     return writes
 
 
-def _push_config(key: str) -> bool:
-    return key.strip().lower().startswith(_GIT_PUSH_CONFIG_PREFIXES)
-
-
 def classify_git(args: list[str], env_config: bool = False) -> Write | None:
-    """``git <args>``: a push, or None. *env_config*: the command sets git
-    config through ``GIT_CONFIG_*`` variables."""
+    """``git <args>``: a push, or None. *env_config*: the command mentions
+    ``GIT_CONFIG`` (an assignment, an export), so git config may be set."""
     i = 0
-    config_keys: list[str] = []
+    config_given = env_config
     while i < len(args):
         arg = args[i]
-        if arg in ("-c", "--config-env"):
-            config_keys.append(args[i + 1].split("=", 1)[0] if i + 1 < len(args) else "")
-        elif arg.startswith("--config-env="):
-            config_keys.append(arg.split("=", 2)[1])
+        if arg in ("-c", "--config-env") or arg.startswith("--config-env="):
+            config_given = True
         if arg in _GIT_VALUE_OPTS:
             i += 2
             continue
@@ -274,8 +269,8 @@ def classify_git(args: list[str], env_config: bool = False) -> Write | None:
     what = "git " + " ".join(args)[:200]
     if any(a in ("-n", "--dry-run") for a in rest):
         return None
-    if env_config or any(_push_config(k) for k in config_keys):
-        return Write(DESTRUCTIVE, what)
+    if config_given:
+        return Write(DESTRUCTIVE, what + " (with git config set for it)")
     for arg in rest:
         if arg in _GIT_DESTRUCTIVE_FLAGS or arg.startswith("--force-with-lease"):
             return Write(DESTRUCTIVE, what)

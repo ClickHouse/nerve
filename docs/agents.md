@@ -202,10 +202,10 @@ It runs without a card when:
   reruns failed CI does.
 
 Force pushes, branch and ref deletions, merges, closes, repository and
-settings changes always ask. So does a push with git config set for that
-command that can change what it sends or where (`-c` or `--config-env` with a
-`remote.`, `push.`, `url.` or `branch.` key, or `GIT_CONFIG_*` variables), and
-an API ref update whose body or `force` value comes from a file or stdin. Sessions without a person (cron, hooks,
+settings changes always ask. So does a push with git config set for it
+(`-c`, `--config-env`, or `GIT_CONFIG` anywhere in the command, an export
+included), since config can make it a forced one, and an API ref update
+whose body or `force` value comes from a file or stdin. Sessions without a person (cron, hooks,
 workflow runs) are refused; background sub-agents too, since the CLI never
 asks for them.
 
