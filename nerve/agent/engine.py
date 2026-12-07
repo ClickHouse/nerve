@@ -4712,6 +4712,10 @@ class AgentEngine:
                 for k in ("input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens")
             ) or context_tokens
         session_cost_usd: float | None = None
+        # Whether the runtime reported the turn's cost. Usage alone isn't
+        # that: a compact stores its measured context without any, and a
+        # usage of zeros is still a dict.
+        billed = False
         if st.last_usage:
             usage_data = {
                 **st.last_usage,
@@ -4751,6 +4755,7 @@ class AgentEngine:
             #   API-equivalent estimate. Cumulative bookkeeping stays untouched.
             from nerve.db.usage import compute_turn_cost, extract_cache_ttl_split
             sdk_cost = (st.result_meta or {}).get("total_cost_usd")
+            billed = sdk_cost is not None
             current_session_cost = (
                 session_record.get("total_cost_usd", 0) if session_record else 0
             ) or 0
@@ -4853,7 +4858,7 @@ class AgentEngine:
 
         self._live_usage.pop(session_id, None)
         agents_base: float | None
-        if st.last_usage:
+        if billed:
             # The billed total now covers the agents' spend so far: estimates
             # from here count the agents' cost since this point.
             agents_base = self._agents_cost_now(session_id)

@@ -333,13 +333,14 @@ async def test_a_call_without_an_id_is_counted_once(db, tmp_path, heard):
 
 
 @pytest.mark.asyncio
-async def test_a_turn_with_no_billed_usage_keeps_the_agents_base(db, tmp_path, heard):
+@pytest.mark.parametrize("usage", [None, _usage(0)])  # none, or zeros (still a dict)
+async def test_a_turn_with_no_billed_cost_keeps_the_agents_base(db, tmp_path, heard, usage):
     client = _Client([
         [ev.SystemEvent("init", {}), ev.ModelObserved(model="claude-opus-5-5"),
          ev.TextDelta(text="a"),
          ev.TurnCompleted(native_session_id="native-l", usage=_usage(1), total_cost_usd=0.1)],
         [ev.SystemEvent("init", {}), ev.TextDelta(text="b"),
-         ev.TurnCompleted(native_session_id="native-l", usage=None, total_cost_usd=None)],
+         ev.TurnCompleted(native_session_id="native-l", usage=usage, total_cost_usd=None)],
     ])
     engine = await _engine(db, tmp_path, client)
     agents = {"cost": 1.0}
