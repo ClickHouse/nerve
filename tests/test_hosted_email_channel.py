@@ -6,7 +6,10 @@ the ``email_message`` event as the gateway delivers member mail, the
 ``capabilities_behaviour`` frame that announces the email connection, and the
 ``subscriptions_email`` frame. Nerve must send that frame exactly, and must
 take that event into a turn of the session of its conversation without
-posting anything.
+posting anything. The ``email_message_attachments`` event carries the files
+that the gateway delivers from a mail, and the ``capabilities_email`` frame
+announces the email connection with ``file_read``: Nerve reads those files
+and saves them in the session of the mail's conversation.
 
 The end-to-end tests run the fake gateway against the real stream endpoint,
 with a real router, session manager, and database; only the agent turn is a
@@ -36,8 +39,10 @@ from nerve.channels.hosted.contract import (
     SourceFilters,
     SourceSubscription,
     Subscriptions,
+    decode_envelope,
     encode_envelope,
 )
+from nerve.channels.hosted.contract.model import MAX_TRANSFER_BYTES
 from nerve.channels.hosted.contract.wire import decode_record, dumps
 from nerve.channels.hosted.providers import (
     EMAIL,
@@ -71,6 +76,8 @@ def fixture(name: str) -> dict[str, Any]:
 EVENT = fixture("email_message.json")
 FRAME = fixture("subscriptions_email.json")
 ANNOUNCEMENT = fixture("capabilities_behaviour.json")
+FILES_EVENT = fixture("email_message_attachments.json")
+FILES_ANNOUNCEMENT = fixture("capabilities_email.json")
 EMAIL_CONNECTION = uuid.UUID(ANNOUNCEMENT["connection_id"])
 CONVERSATION = EVENT["conversation"]["id"]
 CHANNEL_KEY = f"email:{CONVERSATION}"
@@ -106,13 +113,13 @@ def hosted_config(**email: Any) -> NerveConfig:
     return config
 
 
-async def announce(hosted: Hosted, stream) -> None:
+async def announce(hosted: Hosted, stream, announcement: dict[str, Any] = ANNOUNCEMENT) -> None:
     """Announce the Slack connection, then the email connection with the contract's frame."""
     await stream.advertise(
         connection_id=CONNECTION_ID, provider="slack", behaviour={"answer": "post", "session": "rotate"},
     )
     await stream.send(
-        "capabilities", ANNOUNCEMENT["payload"]["capabilities"], connection_id=ANNOUNCEMENT["connection_id"],
+        "capabilities", announcement["payload"]["capabilities"], connection_id=announcement["connection_id"],
     )
     await hosted.gateway.wait_for(
         lambda: hosted.runtime.streams.capabilities_for(EMAIL_CONNECTION) is not None,
@@ -148,10 +155,14 @@ async def hosted(tmp_path, db, monkeypatch):
 
 
 # The SHA-256 of the contract's samples, which the copies must match byte
-# for byte: testdata/events/email_message.json and
+# for byte: testdata/events/email_message.json,
+# testdata/events/email_message_attachments.json,
+# testdata/frames/gateway/capabilities_email.json and
 # testdata/frames/nerve/subscriptions_email.json.
 SAMPLE_SHA256 = {
     "email_message.json": "3c03f271d08846824f3842f67b9b10bc68b5ca4c3ed49d24f825571d2fd5ddb1",
+    "email_message_attachments.json": "1972873ac446b9d6da6160d89a4815efa37df000d86b7ea5d9087c8c783b28e6",
+    "capabilities_email.json": "37c05d0aaff8d7a28fb9d1481e35a54caf38f6fea96bcb8869044c0b28d8e50b",
     "subscriptions_email.json": "e3a1b26391acc2785d127a0b9e275be9c1395f316478dfd6c1998adccc36e1b9",
 }
 
@@ -172,6 +183,24 @@ class TestContractSamples:
         assert event.attachments == ()
         assert [part.text.format for part in event.content] == ["plain"]
         assert not {"issuer", "installation_id", "attachments", "extensions"} & set(EVENT)
+
+    def test_the_email_event_with_files_carries_one_reference_for_each_delivered_file(self):
+        event = decode_record(Event, FILES_EVENT)
+        event.validate()
+
+        assert (event.provider, event.conversation.id) == ("email", CONVERSATION)
+        record = FILES_EVENT["message_revision_id"]
+        assert [(file.id, file.name, file.media_type, file.size_bytes) for file in event.attachments] == [
+            (f"{record}:1", "report-q3.pdf", "application/pdf", 18_874_368),
+            (f"{record}:2", "figures.csv", "text/csv", 2048),
+        ]
+
+    def test_the_email_connection_with_file_read_serves_email_and_keeps_its_session(self):
+        body = decode_envelope(json.dumps(FILES_ANNOUNCEMENT)).body
+
+        assert (body.provider, body.operations) == ("email", ("file_read",))
+        assert (body.behaviour.posts_answer, body.behaviour.keeps_session) == (False, True)
+        assert uuid.UUID(FILES_ANNOUNCEMENT["connection_id"]) == EMAIL_CONNECTION
 
 
 # ---------------------------------------------------------------------- #
@@ -336,6 +365,48 @@ class TestMemberMail:
         await hosted.turns.wait_for(1)
         assert [run["channel"] for run in hosted.turns.runs] == ["email"]
         assert hosted.runtime.channels["slack"].can_accept()
+
+    async def test_the_files_of_a_mail_are_read_in_ranges_and_saved_in_its_kept_session(self, hosted):
+        old = await idle_session(hosted)
+        stream = await hosted.stream(advertise=False)
+        await announce(hosted, stream, FILES_ANNOUNCEMENT)
+        report_ref, figures_ref = FILES_EVENT["attachments"]
+        report = b"%PDF-1.7\n" + bytes(report_ref["size_bytes"] - 9)
+        figures = b"quarter,revenue\n" * (figures_ref["size_bytes"] // 16)
+        hosted.gateway.files = {report_ref["id"]: report, figures_ref["id"]: figures}
+        event = copy.deepcopy(FILES_EVENT)
+        del event["delivery"]
+
+        run = await turn_of(hosted, stream, event, StreamingTurns())
+
+        assert run["session_id"] == old
+        uploads = (hosted.config.workspace / ".uploads" / old).resolve()
+        lines = run["user_message"].split("\n")
+        report_path, figures_path = (
+            Path(line.removeprefix("[Saved to ").removesuffix("]")) for line in (lines[3], lines[6])
+        )
+        assert lines[:7] == [
+            NOTE, "",
+            "[File: report-q3.pdf (18.9 MB, application/pdf)]", f"[Saved to {report_path}]",
+            "(PDF too large to inline: 18.9 MB)",
+            "[File: figures.csv (2 KB, text/csv)]", f"[Saved to {figures_path}]",
+        ]
+        assert f"```\n{figures.decode()}\n```" in run["user_message"]
+        assert run["user_message"].endswith(FILES_EVENT["content"][0]["text"]["body"])
+        assert (report_path.parent, report_path.name.endswith("_report-q3.pdf")) == (uploads, True)
+        assert (figures_path.parent, figures_path.name.endswith("_figures.csv")) == (uploads, True)
+        assert (report_path.read_bytes(), figures_path.read_bytes()) == (report, figures)
+        assert run["images"] is None
+        # A file of 18 MiB is two ranges: one transfer, and the rest.
+        reads = hosted.gateway.sent_operations("file_read")
+        assert [
+            (read["target"]["attachment"]["id"], read["offset_bytes"], read["length_bytes"]) for read in reads
+        ] == [
+            (report_ref["id"], 0, MAX_TRANSFER_BYTES),
+            (report_ref["id"], MAX_TRANSFER_BYTES, report_ref["size_bytes"] - MAX_TRANSFER_BYTES),
+            (figures_ref["id"], 0, figures_ref["size_bytes"]),
+        ]
+        assert kinds(hosted) == ["file_read", "file_read", "file_read"]
 
     async def test_the_agent_cannot_post_through_the_email_channel(self, hosted):
         verdict = await hosted.runtime.channels["email"].authorize_outbound(CONVERSATION)

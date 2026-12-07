@@ -423,6 +423,10 @@ class TestOperationResults:
 BEHAVIOUR_SAMPLE = Path(__file__).parent / "fixtures" / "channel_contract" / "capabilities_behaviour.json"
 # The SHA-256 of the contract's sample, which the copy must match.
 BEHAVIOUR_SAMPLE_SHA256 = "62b4e7b2549cbe19e41bf44699f621db0db8685b35c612f6387b0b28a61f83ed"
+# A copy of the contract's sample of the email connection that reads the
+# files of a mail: ``testdata/frames/gateway/capabilities_email.json``.
+EMAIL_SAMPLE = Path(__file__).parent / "fixtures" / "channel_contract" / "capabilities_email.json"
+EMAIL_SAMPLE_SHA256 = "37c05d0aaff8d7a28fb9d1481e35a54caf38f6fea96bcb8869044c0b28d8e50b"
 
 
 def behaviour_frame(**behaviour: Any) -> dict[str, Any]:
@@ -444,6 +448,20 @@ class TestConnectionBehaviour:
         assert (body.provider, body.operations, body.limits.text_characters) == ("email", (), 4000)
         assert body.behaviour == ConnectionBehaviour(answer="tool", reply_tool="mcp__email__send", session="keep")
         assert (body.behaviour.posts_answer, body.behaviour.keeps_session) == (False, True)
+        assert body.serves("email") and not body.serves("slack")
+
+    def test_the_copy_of_the_email_sample_has_its_exact_bytes(self):
+        assert hashlib.sha256(EMAIL_SAMPLE.read_bytes()).hexdigest() == EMAIL_SAMPLE_SHA256
+
+    def test_the_email_sample_with_its_self_decodes_into_file_read_and_its_behaviour(self):
+        """Nerve reads no ``self``: the member is ignored, as in a Slack frame."""
+        envelope = decode(EMAIL_SAMPLE.read_text(encoding="utf-8"))
+        body = envelope.body
+
+        assert json.loads(EMAIL_SAMPLE.read_text(encoding="utf-8"))["payload"]["capabilities"]["self"]["kind"] == "app"
+        assert envelope.connection_id == uuid.UUID("8c82bd61-913c-40f2-b7cb-c50ba5c56a07")
+        assert (body.provider, body.operations, body.limits.file_bytes) == ("email", ("file_read",), 16777216)
+        assert body.behaviour == ConnectionBehaviour(answer="tool", reply_tool="mcp__email__send", session="keep")
         assert body.serves("email") and not body.serves("slack")
 
     def test_without_provider_and_behaviour_the_defaults_apply(self):
