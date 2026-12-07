@@ -2800,11 +2800,10 @@ gives the content of one version: an uncompressed POSIX tar archive.
 - The Skills page shows the library skills in two groups: **From your
   organization** for the `@org` skills, and **From the Nerve skills
   library** for the `@nerve` skills. Each card has the version of the
-  document and how the skill got on the agent. A
-  `required` skill has a locked switch, the text "Required by ‹tenant name›"
-  and a link to `managedBy.url`. A console install has the text "Installed
-  from the console" and the same link, and an item added in Nerve has "Added
-  on this agent". Both installs have **Remove**. Turning a
+  document. A `required` skill has a locked switch, the text "Required by
+  ‹tenant name›" and a link to `managedBy.url`. Another library skill has no
+  text about how it got on the agent. A person removes an install in the
+  Skills library (the library browser), not on the Skills page. Turning a
   library skill on or off changes it for everyone using that agent. An item
   whose archive Nerve could not get is shown as failed, with no switch.
 - The Skills page shows each suspended skill under **Suspended**, with its
@@ -2892,7 +2891,8 @@ that the document gives (`pin` and `latest` of each skill in
   `skills/<slug>/` is never changed. When the off step fails, Nerve removes
   the copy. A crash can leave a hidden `.skill-copy-*` folder in the
   workspace, which a person can remove. The copy sends nothing to the
-  gateway: the install stays, and the Skills page offers **Remove** for it.
+  gateway: the install stays, and the library browser offers **Remove** for
+  it.
 - A locked instance refuses each of these changes. A pin applies on a
   locked instance too, because the control plane keeps it.
 

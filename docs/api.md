@@ -2114,7 +2114,7 @@ Make an own copy: a skill `<slug>` of this agent in `skills/<slug>/` (the
 slug of the item, for both scopes) with
 the files of the release that Nerve serves, which `version` and `digest`
 name as the page showed it. Then the library skill is off; its install
-stays, so the page offers Remove. Nerve writes the frontmatter of the copy
+stays, so the library browser offers Remove. Nerve writes the frontmatter of the copy
 from the name, the description and the version of the release, and takes
 the text of `SKILL.md` after its frontmatter block as it is, with its line
 ends. The copy has no link to

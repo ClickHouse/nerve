@@ -190,7 +190,7 @@ describe('SkillDetailPage', () => {
     renderPage('/skills/%40nerve%2Fdeck');
 
     const toggle = await screen.findByRole('button', { name: 'Enabled' });
-    expect(toggle).toHaveAccessibleDescription('Turning this skill on or off affects everyone who uses this agent.');
+    expect(toggle).not.toHaveAttribute('aria-describedby');
     await userEvent.click(toggle);
     expect(toggleSkill).toHaveBeenCalledWith('@nerve/deck', false);
     expect(screen.queryByText('Required by Example Corp')).not.toBeInTheDocument();

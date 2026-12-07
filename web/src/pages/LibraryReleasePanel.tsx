@@ -204,7 +204,7 @@ export function LibraryReleasePanel({ skill }: { skill: SkillDetail }) {
           </p>
           <p>Then Nerve turns the library skill off on this agent.</p>
           {isRemovable(skill.installed_by) && (
-            <p>You can remove the library skill from this agent on the Skills page.</p>
+            <p>You can remove the library skill from this agent in the Skills library.</p>
           )}
           {error && copyOpen && <p role="alert" className="text-error">{error}</p>}
         </div>

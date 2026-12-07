@@ -123,25 +123,11 @@ export function groupProvided(skills: Skill[]): ProvidedGroup[] {
   }));
 }
 
-/** How a library skill got on this agent, for every way but `required`
- * (the switch note says that one). `undefined` for another skill. */
-export function libraryOriginNote(skill: Skill): string | undefined {
-  if (skill.source !== 'library') return undefined;
-  switch (skill.installed_by) {
-    case 'default': return 'Installed by default';
-    case 'console': return 'Installed from the console';
-    case 'agent': return 'Added on this agent';
-    default: return undefined;
-  }
-}
-
-/** What the switch changes for this agent, or who requires it to stay on. */
+/** Who requires a skill to stay on, `undefined` for a skill that is not
+ * required. */
 export function skillSwitchNote(skill: Skill): string | undefined {
-  if (skill.source === 'library') {
-    if (skill.locked) return `Required by ${skill.managed_by?.name || 'your organization'}`;
-    return 'Turning this skill on or off affects everyone who uses this agent.';
-  }
-  return skill.locked ? 'Required' : undefined;
+  if (!skill.locked) return undefined;
+  return skill.source === 'library' ? `Required by ${skill.managed_by?.name || 'your organization'}` : 'Required';
 }
 
 /** Whether a person can remove the install of a library skill on this
