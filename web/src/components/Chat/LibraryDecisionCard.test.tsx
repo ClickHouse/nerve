@@ -58,4 +58,18 @@ describe('LibraryDecisionCard', () => {
     expect(within(card).getByText('Rejected')).toBeTruthy();
     expect(within(card).getByText('Out of scope.')).toBeTruthy();
   });
+
+  it('shows the version number of a stored approval', () => {
+    const message = hydrateMessage({
+      id: 8, role: 'assistant', channel: 'library', content: 'Skills library: a decision.',
+      blocks: [{
+        type: 'library_decision', proposal: 'p5', item: '@org/z', state: 'approved',
+        version: 3, comment: '',
+      }],
+    });
+    render(<BlockRenderer blocks={message.blocks} />);
+    const card = screen.getByRole('region', { name: 'Skills library decision on @org/z' });
+    expect(within(card).getByText('Approved')).toBeTruthy();
+    expect(within(card).getByText(', version 3')).toBeTruthy();
+  });
 });

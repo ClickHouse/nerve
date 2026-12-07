@@ -1120,15 +1120,22 @@ class TestApi:
 
     @pytest.mark.asyncio
     async def test_a_library_skill_that_left_the_catalog(self, env, monkeypatch, bypass_auth):
-        env.gateway.publish("deck")
+        env.gateway.publish("deck", version=3)
+        (env.mgr.skills_dir / "own").mkdir()
+        (env.mgr.skills_dir / "own" / "SKILL.md").write_text('---\nname: own\nversion: "2"\n---\nBody.\n')
         await env.library.refresh()
+        await env.mgr.discover()
         env.library.catalog = None
 
         async with _client(env.mgr, env.db, monkeypatch, bypass_auth) as http:
-            listed = (await http.get("/api/skills")).json()["skills"]
+            listed = {s["id"]: s for s in (await http.get("/api/skills")).json()["skills"]}
 
-        assert [s["id"] for s in listed] == [DECK]
-        assert "locked" not in listed[0]
+        assert set(listed) == {DECK, "own"}
+        assert "locked" not in listed[DECK]
+        # The version of the library skill is a JSON number; a workspace
+        # skill keeps the text of its frontmatter.
+        assert type(listed[DECK]["version"]) is int and listed[DECK]["version"] == 3
+        assert listed["own"]["version"] == "2"
 
     @pytest.mark.asyncio
     async def test_an_item_that_nerve_leaves_out_gets_no_fields(self, env, monkeypatch, bypass_auth):
@@ -1143,6 +1150,21 @@ class TestApi:
 
         assert [s["id"] for s in listed] == [DECK]
         assert "locked" not in listed[0] and "installed_by" not in listed[0]
+        assert type(listed[0]["version"]) is int and listed[0]["version"] == 1
+
+    @pytest.mark.asyncio
+    async def test_a_library_row_whose_version_is_not_a_number_is_left_out(
+        self, env, monkeypatch, bypass_auth,
+    ):
+        env.gateway.publish("deck")
+        await env.library.refresh()
+        env.library.catalog = None
+        await env.db.upsert_skill(DECK, "deck", "A deck.", version="1.2.0")
+
+        async with _client(env.mgr, env.db, monkeypatch, bypass_auth) as http:
+            listed = (await http.get("/api/skills")).json()["skills"]
+
+        assert listed == []
 
     @pytest.mark.asyncio
     async def test_no_library_source(self, tmp_path, db, monkeypatch, bypass_auth, unlocked):

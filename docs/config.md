@@ -2667,7 +2667,7 @@ does with them.
 
 - Nerve reads the document (`GET <mcp_gateway_url>/library`) when it
   starts, before each client build, and every 30 seconds after the catalog.
-  The answer of a write (an add or a remove on the Skills page) is the new
+  The answer of a write (an add or a remove in the Skills library) is the new
   document too. The request rules are those of the catalog: no credential,
   no proxy, at most 5 seconds, one read at a time. A new session that waits
   while another read runs uses the result of that read. A read also fetches
@@ -2810,8 +2810,10 @@ gives the content of one version: an uncompressed POSIX tar archive.
   library** for the `@nerve` skills. Each card has the version of the
   document. A `required` skill has a locked switch, the text "Required by
   ‹tenant name›" and a link to `managedBy.url`. Another library skill has no
-  text about how it got on the agent. A person removes an install in the
-  Skills library (the library browser), not on the Skills page. Turning a
+  text about how it got on the agent. A person removes an install from the
+  console or from this agent in the Skills library (the library browser),
+  not on the Skills page (see [Adding and removing
+  items](#adding-and-removing-items)). Turning a
   library skill on or off changes it for everyone using that agent. An item
   whose archive Nerve could not get is shown as failed, with no switch.
 - The Skills page shows each suspended skill under **Suspended**, with its
@@ -2821,10 +2823,13 @@ gives the content of one version: an uncompressed POSIX tar archive.
 
 #### Adding and removing items
 
-A person adds an item that the organization offers as Available on the
-**Browse library** page (`/library`), and removes an install, from the
-console or from Nerve, on the Skills page or in the browser (`PUT` and
-`DELETE /api/skills/library/installs/{id}`, see [api.md](api.md)).
+A person adds an item that the organization offers as Available, and
+removes an install from the console or from this agent, in the Skills
+library, the **Browse library** page (`/library`) (`PUT` and `DELETE
+/api/skills/library/installs/{id}`, see [api.md](api.md)). The page offers
+**Remove** only for such an install, and only when changes are allowed
+(not on a [locked instance](#when-locked)). A Required item and an item
+that the organization installs by default have no install to remove.
 
 - Nerve sends each change through the MCP gateway to the control plane, in
   the name of the person of the request (the actor ID, as for the
@@ -2901,8 +2906,8 @@ that the document gives (`pin` and `latest` of each skill in
   `skills/<slug>/` is never changed. When the off step fails, Nerve removes
   the copy. A crash can leave a hidden `.skill-copy-*` folder in the
   workspace, which a person can remove. The copy sends nothing to the
-  gateway: the install stays, and the library browser offers **Remove** for
-  it.
+  gateway: the install stays. The Skills library offers **Remove** for an
+  install from the console or from this agent, when changes are allowed.
 - A locked instance refuses each of these changes. A pin applies on a
   locked instance too, because the control plane keeps it.
 

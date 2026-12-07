@@ -13,6 +13,20 @@ function storedTime(value: unknown): string | undefined {
   return Number.isNaN(date.getTime()) ? value : date.toISOString();
 }
 
+/** The highest version number of a skills library release. */
+const MAX_LIBRARY_VERSION = 2147483647;
+
+/**
+ * The version of a stored skills library decision: a release number from 1
+ * to MAX_LIBRARY_VERSION, or the text that a library of schema version 1
+ * stored. Another value is no version.
+ */
+function decisionVersion(value: unknown): number | string | null {
+  if (typeof value === 'string') return value;
+  if (typeof value === 'number' && Number.isInteger(value) && value >= 1 && value <= MAX_LIBRARY_VERSION) return value;
+  return null;
+}
+
 export function hydrateMessage(raw: any): ChatMessage {
   // The chat the row belongs to: what a widget or a view in it is kept under.
   const session = typeof raw.session_id === 'string' && raw.session_id ? { session_id: raw.session_id } : {};
@@ -94,7 +108,7 @@ export function hydrateMessage(raw: any): ChatMessage {
         proposal: String(b.proposal ?? ''),
         item: String(b.item ?? ''),
         state: String(b.state ?? ''),
-        version: typeof b.version === 'string' ? b.version : null,
+        version: decisionVersion(b.version),
         comment: typeof b.comment === 'string' ? b.comment : '',
         ...(typeof b.decided_at === 'string' ? { decided_at: b.decided_at } : {}),
       };

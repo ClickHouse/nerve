@@ -22,6 +22,23 @@ describe('hydrateMessage', () => {
     }
   });
 
+  it('keeps the version number of a library decision, and the text of a schema version 1 decision', () => {
+    const version = (value: unknown) => {
+      const [block] = hydrateMessage({
+        role: 'assistant',
+        blocks: [{ type: 'library_decision', proposal: 'p', item: '@org/x', state: 'approved', version: value, comment: '' }],
+      }).blocks;
+      return block.type === 'library_decision' ? block.version : undefined;
+    };
+    expect(version(3)).toBe(3);
+    expect(version(1)).toBe(1);
+    expect(version(2147483647)).toBe(2147483647);
+    expect(version('1.2.0')).toBe('1.2.0');
+    for (const other of [0, -1, 2147483648, 1.5, true, null, undefined]) {
+      expect(version(other)).toBeNull();
+    }
+  });
+
   it('keeps the session a stored row is part of, and names none where the row names none', () => {
     expect(hydrateMessage({ id: 1, role: 'assistant', session_id: 'chat-a', blocks: [] }).session_id).toBe('chat-a');
     expect(hydrateMessage({ id: 2, role: 'user', session_id: 'chat-a', content: 'hi' }).session_id).toBe('chat-a');

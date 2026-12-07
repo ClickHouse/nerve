@@ -8,7 +8,13 @@ from pydantic import BaseModel
 from nerve.config import is_locked
 from nerve.gateway.auth import require_auth
 from nerve.gateway.routes._deps import get_deps
-from nerve.skills.library import SOURCE_LIBRARY, GatewayLibrary, LibraryCatalog, LibrarySource
+from nerve.skills.library import (
+    SOURCE_LIBRARY,
+    GatewayLibrary,
+    LibraryCatalog,
+    LibrarySource,
+    parse_version,
+)
 from nerve.skills.manager import (
     SOURCE_WORKSPACE,
     SessionSkill,
@@ -155,10 +161,21 @@ async def list_skills():
     mgr = getattr(deps.engine, "_skill_manager", None) if deps.engine else None
     source = _library_source(mgr)
     catalog = source.library.catalog if source is not None else None
+    rows = []
     for skill in skills:
         skill["source"] = mgr.source(skill["id"]) if mgr else SOURCE_WORKSPACE
         if skill["source"] == SOURCE_LIBRARY:
-            skill.update(_library_fields(catalog, skill["id"]))
+            # A row of an earlier scan can have no fields in this document.
+            # The answer gives a library version as a number: the number of
+            # the stored text, and no row when that text is not a number.
+            fields = _library_fields(catalog, skill["id"]) or {
+                "version": parse_version(skill.get("version")),
+            }
+            if fields["version"] is None:
+                continue
+            skill.update(fields)
+        rows.append(skill)
+    skills = rows
     if catalog is None:
         # No library document (local mode, no mcp_gateway_url, or the
         # gateway offers no library): the answer has no library member.

@@ -309,8 +309,10 @@ folder `<NERVE_HOME>/library/cache/<digest>/`.
   in `min`, and keeps the document that it holds when a read or a write
   answer gives a lower generation (another replica of the gateway can hold
   an older document).
-- An add or a remove on the Skills page (`nerve/gateway/routes/skills_library.py`)
-  calls `AgentEngine.install_library_item` or `remove_library_item`, which
+- An add in the Skills library (the library browser), or a remove there of an
+  install from the console or from this agent when changes are allowed
+  (`nerve/gateway/routes/skills_library.py`), calls
+  `AgentEngine.install_library_item` or `remove_library_item`, which
   send `PUT` or `DELETE <mcp_gateway_url>/library/installs/<id>` through
   `GatewayLibrary.install` or `remove`, in the name of the person of the
   request (`X-Nerve-Library-Principal`, the actor ID). The answer is the new

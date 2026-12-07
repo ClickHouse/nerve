@@ -470,8 +470,9 @@ async def copy_library_item(
     frontmatter of the copy from the name, the description and the version
     of the release, the number as a quoted string (``version: "3"``). The
     copy has no link to the library, and the request makes no request to
-    the gateway. The install of the item stays: the page offers Remove for
-    it.
+    the gateway. The install of the item stays. The Skills library offers
+    Remove for an install from the console or from this agent, when changes
+    are allowed.
 
     ``409 release_changed`` when Nerve serves another release now, ``409
     item_required`` for a Required item, ``409 skill_exists`` when
