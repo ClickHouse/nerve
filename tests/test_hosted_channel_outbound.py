@@ -21,6 +21,7 @@ import asyncio
 import base64
 import json
 import logging
+import re
 import threading
 import uuid
 from datetime import datetime, timedelta, timezone
@@ -31,6 +32,7 @@ import pytest
 import pytest_asyncio
 
 import nerve.config as config_module
+from nerve import cli
 from nerve.agent.backends.images import MAX_IMAGE_BYTES
 from nerve.agent.streaming import broadcaster
 from nerve.agent.tools.handlers.notifications import send_channel_message_handler
@@ -816,8 +818,11 @@ async def saved_files(hosted: Hosted, session_id: str) -> dict[str, bytes]:
 
 
 def saved_line(text: str, name: str) -> Path:
-    """The path that the line of the file *name* names."""
-    [line] = [line for line in text.splitlines() if line.startswith("[Saved to ") and line.endswith(f"_{name}]")]
+    """The path that the line after the line of the file *name* names."""
+    lines = text.splitlines()
+    [index] = [n for n, line in enumerate(lines) if line.startswith(f"[File: {name} (")]
+    line = lines[index + 1]
+    assert line.startswith("[Saved to ") and line.endswith("]")
     return Path(line.removeprefix("[Saved to ").removesuffix("]"))
 
 
@@ -954,6 +959,26 @@ class TestAttachments:
         assert "Hosted slack message in D0DIRECT: 13 characters, 1 attachments" in caplog.text
         assert "secret-plan" not in caplog.text
         assert "see the files" not in caplog.text
+        # Tools and their logs name the saved path: it has the extension only.
+        assert re.fullmatch(r"[0-9a-f]{16}\.bin", saved_line(run["user_message"], "secret-plan.bin").name)
+        assert await saved_files(hosted, run["session_id"]) == {"secret-plan.bin": b"0" * 10}
+
+    async def test_a_verbose_daemon_logs_no_file_name_of_a_delivered_message(self, hosted, caplog, monkeypatch):
+        quieted = ("httpx", "httpx2", "httpcore", "telegram", "aiosqlite")
+        levels = {name: logging.getLogger(name).level for name in quieted}
+        monkeypatch.setattr(logging, "basicConfig", lambda **_: None)
+        hosted.gateway.files = {"F_DATA": b"0" * 10}
+        try:
+            # The logger levels of ``nerve -v start``.
+            cli.setup_logging(verbose=True)
+            with caplog.at_level(logging.DEBUG):
+                run = await turn_with(hosted, [{"id": "F_DATA", "name": "secret-plan.bin", "size_bytes": 10}])
+        finally:
+            for name, level in levels.items():
+                logging.getLogger(name).setLevel(level)
+
+        assert await saved_files(hosted, run["session_id"]) == {"secret-plan.bin": b"0" * 10}
+        assert "secret-plan" not in caplog.text
 
     async def test_a_file_that_cannot_be_saved_keeps_its_metadata_line(self, hosted, monkeypatch, caplog):
         def full(path: Path, data: bytes) -> None:
@@ -988,14 +1013,12 @@ class TestAttachments:
         await asyncio.to_thread(writing.wait, 5)
 
         save.cancel()
+        await asyncio.sleep(0.1)
+        # The cancelled save waits for its write, so a join of the turn waits too.
+        assert not save.done()
         release.set()
         with pytest.raises(asyncio.CancelledError):
             await save
-        # The shielded write and record go on after the cancel.
-        for _ in range(100):
-            if await saved_files(hosted, "s-cancelled"):
-                break
-            await asyncio.sleep(0.02)
 
         assert await saved_files(hosted, "s-cancelled") == {"data.bin": b"data"}
 

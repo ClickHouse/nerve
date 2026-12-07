@@ -28,12 +28,19 @@ MAX_FILE_BYTES = 20_000_000
 # The bytes that Nerve reads for the files of one message together: room
 # for two files of the largest size.
 MAX_MESSAGE_BYTES = 48_000_000
-# What the files of one message put into the prompt together: inline text,
-# the bytes of image and PDF blocks, and the content unpacked from ZIP files.
-# The base64 text of the blocks, 4/3 of the bytes, must fit the model's
-# request of 32 MB with the rest of the session. A file that does not fit
-# keeps its metadata line and its saved path.
+# What the files of one message put into the prompt together: the UTF-8
+# bytes of inline text, the bytes of image and PDF blocks, and what a ZIP
+# file shows. The base64 text of the blocks is 4/3 of the bytes, so one
+# message gives at most about 22.4 MB, below the model's request limit of
+# 32 MB. A turn that joins several messages, and the earlier turns of the
+# session, add to the request. A file that does not fit keeps its metadata
+# line and its saved path.
 MAX_INLINE_BYTES = 16 * 1024 * 1024
+# What a ZIP file shows besides the bytes of its entries: its listing, and
+# the text of entries that are not UTF-8. The entries get the rest of the
+# budget less this room, so that a usual archive still shows when the budget
+# is nearly spent.
+ZIP_LISTING_ROOM = 64 * 1024
 _ZIP_TYPES = ("application/zip", "application/x-zip-compressed")
 
 # Reads up to the given number of bytes of an attachment; ``None`` on failure.
@@ -82,7 +89,8 @@ async def extract_attachments(
     :data:`MAX_MESSAGE_BYTES`: a read takes its whole length before it starts
     and gives back what it did not bring, so the ranges of a read that fails
     still count. The prompt takes at most :data:`MAX_INLINE_BYTES` from the
-    files, in their order.
+    files, in their order, counted as they show: text after its decode, a
+    ZIP file with its listing and its content.
     """
     parts: list[str] = []
     blocks: list[dict[str, str]] = []
@@ -115,22 +123,31 @@ async def extract_attachments(
         saved = await save(attachment, data)
         head = f"{meta}\n[Saved to {saved}]" if saved is not None else meta
         kind = _kind(name, media_type)
+        too_large = f"{head}\n(Too large to inline: {_size_text(len(data))})"
         if kind == "zip":
-            zip_blocks, zip_text = extract_zip(data, head, inline)
-            inline -= len(zip_text.encode("utf-8")) + sum(
-                len(block["data"]) * 3 // 4 for block in zip_blocks
-            )
-            blocks.extend(zip_blocks)
-            parts.append(zip_text)
+            zip_blocks, zip_text = extract_zip(data, head, inline - ZIP_LISTING_ROOM)
+            cost = len(zip_text.encode("utf-8")) + sum(len(block["data"]) * 3 // 4 for block in zip_blocks)
+            if cost > inline:
+                parts.append(too_large)
+            else:
+                inline -= cost
+                blocks.extend(zip_blocks)
+                parts.append(zip_text)
         elif kind == "text" and len(data) > MAX_TEXT_SIZE:
             parts.append(f"{head}\n(Text file too large to inline: {_size_text(len(data))})")
         elif not kind:
             parts.append(head)
-        elif len(data) > inline or (kind == "image" and len(data) > MAX_IMAGE_BYTES):
-            parts.append(f"{head}\n(Too large to inline: {_size_text(len(data))})")
         elif kind == "text":
-            inline -= len(data)
-            parts.append(f"{head}\n```\n{data.decode('utf-8', errors='replace')}\n```")
+            # A byte that is not UTF-8 shows as U+FFFD, three bytes.
+            content = data.decode("utf-8", errors="replace")
+            cost = len(content.encode("utf-8"))
+            if cost > inline:
+                parts.append(too_large)
+            else:
+                inline -= cost
+                parts.append(f"{head}\n```\n{content}\n```")
+        elif len(data) > inline or (kind == "image" and len(data) > MAX_IMAGE_BYTES):
+            parts.append(too_large)
         else:
             inline -= len(data)
             block = {
@@ -147,5 +164,6 @@ async def extract_attachments(
 
 
 __all__ = [
-    "MAX_FILE_BYTES", "MAX_INLINE_BYTES", "MAX_MESSAGE_BYTES", "Reader", "Saver", "extract_attachments",
+    "MAX_FILE_BYTES", "MAX_INLINE_BYTES", "MAX_MESSAGE_BYTES", "ZIP_LISTING_ROOM", "Reader", "Saver",
+    "extract_attachments",
 ]

@@ -57,6 +57,9 @@ def setup_logging(verbose: bool = False) -> None:
     logging.getLogger("httpx2").setLevel(logging.WARNING)
     logging.getLogger("httpcore").setLevel(logging.WARNING)
     logging.getLogger("telegram").setLevel(logging.WARNING)
+    # Its debug lines repeat each statement with its values, such as message
+    # text and file names.
+    logging.getLogger("aiosqlite").setLevel(logging.INFO)
 
 
 # --- PID file helpers ---

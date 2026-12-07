@@ -393,8 +393,9 @@ class TestMemberMail:
         ]
         assert f"```\n{figures.decode()}\n```" in run["user_message"]
         assert run["user_message"].endswith(FILES_EVENT["content"][0]["text"]["body"])
-        assert (report_path.parent, report_path.name.endswith("_report-q3.pdf")) == (uploads, True)
-        assert (figures_path.parent, figures_path.name.endswith("_figures.csv")) == (uploads, True)
+        # The disk name keeps the extension of the sender's name, nothing else of it.
+        assert (report_path.parent, report_path.suffix, len(report_path.stem)) == (uploads, ".pdf", 16)
+        assert (figures_path.parent, figures_path.suffix, len(figures_path.stem)) == (uploads, ".csv", 16)
         assert (report_path.read_bytes(), figures_path.read_bytes()) == (report, figures)
         assert run["images"] is None
         # A file of 18 MiB is two ranges: one transfer, and the rest.

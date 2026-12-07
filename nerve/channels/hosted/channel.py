@@ -80,9 +80,12 @@ from __future__ import annotations
 
 import asyncio
 import collections
+import contextlib
 import functools
 import logging
 import mimetypes
+import os
+import re
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
@@ -172,6 +175,10 @@ REFUSAL_REASON = "the channel gateway does not allow a message to this destinati
 _STATUS_ROOM = 256
 # The name of a saved attachment whose own name gives no file name.
 _SAVED_FILE_NAME = "attachment"
+# The extension that the disk name of a saved attachment keeps, so that tools
+# know its type. The rest of the sender's name stays out of the path, because
+# tools and their logs name the path.
+_SAVED_EXTENSION = re.compile(r"\.[0-9A-Za-z]{1,10}")
 
 
 def _remember(cache: collections.OrderedDict, key: Any, value: Any, maximum: int) -> None:
@@ -217,7 +224,7 @@ def render_content(parts: tuple[ContentPart, ...]) -> str:
 def describe_attachments(event: Event) -> str:
     """Name an event's attachments without reading them."""
     return " ".join(
-        f"[File: {attachment.name or 'unnamed'}]" for attachment in event.attachments
+        f"[File: {label_text(attachment.name) or 'unnamed'}]" for attachment in event.attachments
     )
 
 
@@ -1066,15 +1073,24 @@ class HostedChannel(BaseChannel):
         if blocks:
             message.metadata["images"] = blocks
 
-    async def _landing_session(self, message: InboundMessage, behaviour: ConnectionBehaviour) -> str:
+    async def _landing_session(
+        self, message: InboundMessage, event: Event, behaviour: ConnectionBehaviour,
+    ) -> str:
         """The one session of the files and the turn of a message with attachments.
 
-        It is the session of the notification that the message replies to.
-        Else, when the connection keeps sessions, it is the conversation's
-        last session. Else it is the session that the router gives the
-        message now.
+        It is the session of the notification that the message replies to,
+        while that session is open. When it closed while the message waited
+        for its acknowledgement, the message goes on without it
+        (:meth:`_retarget`). Else, when the connection keeps sessions, it is
+        the conversation's last session. Else it is the session that the
+        router gives the message now.
         """
-        if message.session_id is None and behaviour.keeps_session:
+        if message.session_id is not None:
+            session = await self.router.get_session(message.session_id)
+            if session is not None and session.get("status") != "archived":
+                return message.session_id
+            self._retarget(message, event)
+        if behaviour.keeps_session:
             last = await self.router.get_last_session(message.channel_key)
             if last is not None:
                 return last
@@ -1123,9 +1139,12 @@ class HostedChannel(BaseChannel):
         As Telegram saves a file, it goes to
         ``<workspace>/.uploads/<session id>/`` and into ``uploaded_files``, so
         deleting the session deletes it. Archiving the session does not.
-        Returns the path, or ``None`` when the save fails. A cancelled turn
-        lets the write and its record finish, so that no file stays on disk
-        without the record that deletes it.
+        The disk name is a random ID and the extension of the file's name:
+        tools and their logs name the path, and the name is the sender's
+        text. The record keeps the safe name. Returns the path, or ``None``
+        when the save fails. A cancelled turn waits until the write and its
+        record finish, so that no file stays on disk without the record that
+        deletes it, and the channel's stop waits for them too.
         """
         from nerve.gateway.routes.files import session_upload_dir
 
@@ -1135,7 +1154,8 @@ class HostedChannel(BaseChannel):
             return None
         file_id = uuid.uuid4().hex[:16]
         name = safe_file_name(attachment.name, _SAVED_FILE_NAME)
-        path = directory / f"{file_id}_{name}"
+        extension = os.path.splitext(name)[1]
+        path = directory / (file_id + (extension if _SAVED_EXTENSION.fullmatch(extension) else ""))
         media_type = (
             label_text(attachment.media_type) or mimetypes.guess_type(name)[0] or "application/octet-stream"
         )
@@ -1161,10 +1181,15 @@ class HostedChannel(BaseChannel):
                 path.unlink(missing_ok=True)
                 raise
 
+        saving = asyncio.ensure_future(store())
         try:
-            await asyncio.shield(store())
+            await asyncio.shield(saving)
+        except asyncio.CancelledError:
+            with contextlib.suppress(Exception):
+                await asyncio.shield(saving)
+            raise
         except Exception as error:  # noqa: BLE001 - the file keeps its metadata line
-            # An OSError text names the path, which holds the file name.
+            # An OSError text can name the path.
             logger.warning(
                 "Hosted %s attachment %s was not saved: %s",
                 self._provider, attachment.id, getattr(error, "strerror", None) or type(error).__name__,
@@ -1336,7 +1361,7 @@ class HostedChannel(BaseChannel):
             )
             if acknowledged is not None:
                 await acknowledged.wait()
-                message.session_id = await self._landing_session(message, behaviour)
+                message.session_id = await self._landing_session(message, event, behaviour)
                 await self._add_attachments(message, event, message.session_id)
             if not behaviour.posts_answer:
                 note = answer_note(self._provider, behaviour.reply_tool)
@@ -1350,11 +1375,6 @@ class HostedChannel(BaseChannel):
                     await self.router.handle_message(message)
                     return
                 except SessionClosedError:
-                    logger.info(
-                        "Hosted %s: session %s closed before the turn of its message ran; "
-                        "the message goes to %s without it",
-                        self._provider, message.session_id, self._target(event),
-                    )
                     self._retarget(message, event)
             if behaviour.keeps_session:
                 message.session_id = await self.router.get_last_session(message.channel_key)
@@ -1378,12 +1398,17 @@ class HostedChannel(BaseChannel):
         _remember(self._last_inbound, target, key, _TARGET_CACHE_MAX)
 
     def _retarget(self, message: InboundMessage, event: Event) -> None:
-        """Move a reply to a notification to where a message without one goes.
+        """Move a message whose session closed to where a message without a notification goes.
 
         The message gets the session key and the target of its conversation
         or thread, and no session. A later reaction to it goes there too.
         """
         target = self._target(event)
+        logger.info(
+            "Hosted %s: session %s closed before the turn of its message ran; "
+            "the message goes to %s without it",
+            self._provider, message.session_id, target,
+        )
         key = (event.conversation.id, event.message.id)
         message.channel_key, message.sender_id, message.session_id = f"{self._provider}:{target}", target, None
         if key in self._message_cache:

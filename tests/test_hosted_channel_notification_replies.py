@@ -29,7 +29,13 @@ from tests.fake_channel_gateway import NOTIFICATION_CONVERSATION, message_event
 from tests.test_hosted_channel import Hosted, Turns, start_hosted, stop_hosted
 from tests.test_hosted_channel_actor import BOB, invoked_by, person
 from tests.test_hosted_channel_behaviour import LONG_AGO, StreamingTurns, turn_of
-from tests.test_hosted_channel_outbound import FIRST_MESSAGE_ID, NOTIFY_OPERATIONS, body, notify_stream
+from tests.test_hosted_channel_outbound import (
+    FIRST_MESSAGE_ID,
+    NOTIFY_OPERATIONS,
+    body,
+    notify_stream,
+    saved_files,
+)
 
 pytestmark = pytest.mark.asyncio
 
@@ -423,6 +429,30 @@ class TestSessionClosesBeforeTheTurn:
         assert run["user_message"] == "roll it back"
         assert run["session_id"] == await session_of(hosted, f"slack:{MEMBER_DM}") != RAISED
         assert await session_of(hosted, f"slack:{MEMBER_DM}:{COPY_THREAD}") is None
+
+    async def test_the_files_of_a_reply_whose_session_is_deleted_go_with_its_turn(self, hosted, monkeypatch):
+        stream = await notify_stream(hosted)
+        _, card_id = await card(hosted, copies=True)
+        resolve = hosted.router.actor_for_principal
+        hosted.gateway.files = {"F_LOG": b"rollback log"}
+
+        async def deleting(*args: Any, **kwargs: Any) -> Any:
+            # While the reply waits for its acknowledgement, before its files are saved.
+            await hosted.db.delete_session(RAISED)
+            return await resolve(*args, **kwargs)
+
+        monkeypatch.setattr(hosted.router, "actor_for_principal", deleting)
+        reply = copy_reply(card_id)
+        reply["attachments"] = [{"id": "F_LOG", "name": "rollback.log", "media_type": "text/plain", "size_bytes": 12}]
+
+        run = await deliver(hosted, stream, reply)
+
+        assert run["session_id"] == await session_of(hosted, f"slack:{MEMBER_DM}") != RAISED
+        assert await saved_files(hosted, run["session_id"]) == {"rollback.log": b"rollback log"}
+        [saved] = list((hosted.config.workspace / ".uploads" / run["session_id"]).resolve().iterdir())
+        assert f"[Saved to {saved}]" in run["user_message"]
+        assert await saved_files(hosted, RAISED) == {}
+        assert not (hosted.config.workspace / ".uploads" / RAISED).exists()
 
     async def test_a_reply_under_a_card_starts_a_session_for_its_thread(self, hosted):
         stream = await notify_stream(hosted)

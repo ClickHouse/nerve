@@ -1653,18 +1653,21 @@ directory of the turn's session, `<workspace>/.uploads/<session id>/`, and
 recorded as a web UI upload is: deleting the session in the web UI or the
 API deletes the files, archiving it does not, and nothing else prunes them.
 Thus the files stay on disk until their session is deleted, and an email
-conversation keeps one session. The turn names each saved path
-(`[Saved to …]`), so the agent can open the file with its tools. The Socket
-Mode rules then apply: text files go into the prompt, images and PDFs are
-attached, ZIP files are unpacked one level, and any other file is a line
-with its name, size and type. What the files of one message put into the
-prompt is at most 16 MiB together: inline text, the bytes of images and
-PDFs, and the content unpacked from ZIP files. A text file over 512 KB, an
-image over the model's 5 MB image limit, and a file that does not fit the
-16 MiB are not put in the prompt: the turn gives their line and the saved
-path. A file that is not read or not saved is a line without a path. File
-names and types show on one line each, without line breaks or control
-characters.
+conversation keeps one session. A saved file's name on disk is a random ID
+and the extension of its name, so that tool logs do not show the sender's
+file name; the turn gives the name, and the upload record keeps it. The
+turn names each saved path (`[Saved to …]`), so the agent can open the file
+with its tools. The Socket Mode rules then apply: text files go into the
+prompt, images and PDFs are attached, ZIP files are unpacked one level, and
+any other file is a line with its name, size and type. What the files of
+one message put into the prompt is at most 16 MiB together: inline text as
+UTF-8, the bytes of images and PDFs, and what a ZIP file shows, its listing
+and its content. A text file over 512 KB, an image over the model's 5 MB
+image limit, and a file that does not fit the 16 MiB are not put in the
+prompt: the turn gives their line and the saved path. A file that is not
+read or not saved is a line without a path. File names and types, also the
+names in a ZIP listing, show on one line each, without line breaks or
+control characters.
 
 A notification card has one button for each answer. Nerve sends it through
 the gateway's `notify` operation, and the gateway posts it in the agent's
