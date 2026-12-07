@@ -48,7 +48,7 @@ from nerve.channels.base import (
     OutboundMessage,
 )
 from nerve.channels.observation import ObservationPolicy
-from nerve.channels.router import turn_stop_note
+from nerve.channels.router import SessionSelection, turn_stop_note
 from nerve.config import NerveConfig
 
 if TYPE_CHECKING:
@@ -424,49 +424,77 @@ def _write_saved_file(path: Path, data: bytes) -> None:
         raise
 
 
+_MediaGroupKey = tuple[int, str]
+
+
 class _ChatOrder:
     """Hands each chat's messages to the router in the order they arrived.
 
     Updates are handled concurrently, and a voice message waits for its
     transcription (seconds, on a CPU), so a text sent right after it would
     otherwise reach the agent first. Each message takes a turn as it
-    arrives and, before it reaches the router, waits until the message
-    before it has, for at most :data:`WAIT` seconds, so nothing can stall a
+    arrives and waits to resolve its session until the preceding message
+    reaches the router, for at most :data:`WAIT` seconds, so nothing can stall a
     chat for good. A message that never reaches the router (dropped,
     answering a question, a later part of an album) passes its turn on only
     once the one before it did, so the chain holds across it; an album's
-    first part keeps its turn until the album is delivered.
+    first part keeps its turn until the album is delivered. A delivered
+    turn also passes its session to the next turn from the same explicit
+    selection, even if the person has since selected another session.
     """
 
     WAIT = 30 * 60
 
     def __init__(self) -> None:
-        self._last: dict[int, asyncio.Future] = {}
+        self._last: dict[int, asyncio.Future[SessionSelection | None]] = {}
+        self._sequence = 0
 
-    def take(self, chat_id: int) -> _Turn:
+    def take(self, chat_id: int, reply_routing: bool) -> _Turn:
         previous = self._last.get(chat_id)
         mine = asyncio.get_running_loop().create_future()
         self._last[chat_id] = mine
-        return _Turn(self, chat_id, previous, mine)
+        self._sequence += 1
+        return _Turn(self, chat_id, previous, mine, reply_routing, self._sequence)
 
 
 class _Turn:
-    def __init__(self, order: _ChatOrder, chat_id: int, previous: asyncio.Future | None,
-                 mine: asyncio.Future) -> None:
+    def __init__(
+        self, order: _ChatOrder, chat_id: int,
+        previous: asyncio.Future[SessionSelection | None] | None,
+        mine: asyncio.Future[SessionSelection | None], reply_routing: bool, sequence: int,
+    ) -> None:
+        self.reply_routing = reply_routing
+        self.sequence = sequence
+        self.album_admission: tuple[_MediaGroupKey, asyncio.Future[None]] | None = None
+        self.arrival: SessionSelection | None = None
+        self._selection: SessionSelection | None = None
         self._order, self._chat_id = order, chat_id
         self._previous, self._mine = previous, mine
         self._waited = False
         self._held = False
         self._deadline: asyncio.TimerHandle | None = None
 
-    async def wait(self) -> None:
-        """Until the message before this one reached the router, or WAIT passed."""
+    async def wait(self) -> SessionSelection | None:
+        """Wait for the preceding turn and inherit within this selection."""
         try:
             if self._previous is not None and not self._previous.done():
                 await asyncio.wait_for(asyncio.shield(self._previous), timeout=_ChatOrder.WAIT)
         except (TimeoutError, asyncio.TimeoutError):
             logger.warning("Chat %s: the message before waited too long; going on", self._chat_id)
         self._waited = True
+        preceding = self._preceding_selection()
+        if self.arrival is not None and preceding is not None and preceding.revision == self.arrival.revision:
+            return preceding
+        return self.arrival
+
+    def select(self, session_id: str | None) -> None:
+        if self.arrival is not None and session_id is not None:
+            self._selection = SessionSelection(session_id, self.arrival.revision)
+
+    def _preceding_selection(self) -> SessionSelection | None:
+        if self._previous is not None and self._previous.done():
+            return self._previous.result()
+        return None
 
     def hold(self) -> None:
         """Keep the turn past the handler: the album's delivery gives it up."""
@@ -495,7 +523,7 @@ class _Turn:
             self._deadline.cancel()
             self._deadline = None
         if not self._mine.done():
-            self._mine.set_result(None)
+            self._mine.set_result(self._selection or self._preceding_selection())
         if self._order._last.get(self._chat_id) is self._mine:
             del self._order._last[self._chat_id]
 
@@ -570,10 +598,9 @@ def build_sessions_view(
 
     rows.append([InlineKeyboardButton("➕ New session", callback_data="sess:new")])
 
-    # The New-session button switches routing to a fresh session WITHOUT
-    # stopping the current one (unlike /new). A session switched away from
-    # keeps running any in-flight turn and still delivers its result to the
-    # chat (output is bound per-session, not to the channel's current map).
+    # The New-session button changes routing without interrupting any turn.
+    # In-flight turns still deliver their results to the chat because output
+    # is bound to the session that started the turn.
     if shown:
         current_title = next(
             (
@@ -977,18 +1004,23 @@ class TelegramChannel(BaseChannel):
         self._notification_service = None  # Set after service is created
         self._watchdog_task: asyncio.Task | None = None
         self._transcription_task: asyncio.Task | None = None
+        self._transcription_retry: asyncio.TimerHandle | None = None
+        self._transcription_recheck = False
         # Stops an install in progress when the bot stops (see stop()).
         self._transcription_stop = threading.Event()
         # Arrival order per chat: a message reaches the router only after
         # the ones before it did (see _ChatOrder).
         self._order = _ChatOrder()
         # An album's first part keeps its turn until the album is delivered.
-        self._media_group_turns: dict[str, _Turn] = {}
+        self._media_group_turns: dict[_MediaGroupKey, _Turn] = {}
         self._stopping = False
         self._last_update_time: float = 0.0  # monotonic, set on any incoming update
-        # Media group (album) collection: group_id -> list of updates
-        self._media_groups: dict[str, list[Update]] = {}
-        self._media_group_tasks: dict[str, asyncio.Task] = {}
+        # Album parts can still be passing the inbox and interceptors.
+        self._media_group_admissions: dict[_MediaGroupKey, set[asyncio.Future[None]]] = {}
+        self._media_groups: dict[_MediaGroupKey, list[tuple[Update, _Turn | None]]] = {}
+        self._media_group_tasks: dict[_MediaGroupKey, asyncio.Task] = {}
+        # A /new body can still be preparing when a reply to its command arrives.
+        self._pending_new_reply_routes: dict[tuple[int, int], str] = {}
         # Message cache for reaction context: message_id -> (chat_id, text_snippet)
         self._message_cache: collections.OrderedDict[int, tuple[int, str]] = (
             collections.OrderedDict()
@@ -1103,7 +1135,7 @@ class TelegramChannel(BaseChannel):
             "pair", self._source_routed_command(self._handle_pair, collect=False),
         ))
         app.add_handler(CommandHandler(
-            "session", self._source_routed_command(self._handle_session),
+            "session", self._handle_session,
         ))
         app.add_handler(CommandHandler(
             "sessions", self._source_routed_command(self._handle_sessions),
@@ -1118,7 +1150,7 @@ class TelegramChannel(BaseChannel):
             "unstar", self._source_routed_command(self._handle_unstar),
         ))
         app.add_handler(CommandHandler(
-            "new", self._source_routed_command(self._handle_new_session),
+            "new", self._handle_new_session,
         ))
         app.add_handler(CommandHandler(
             "stop", self._source_routed_command(self._handle_stop),
@@ -1183,27 +1215,37 @@ class TelegramChannel(BaseChannel):
         self._watchdog_task = asyncio.create_task(
             self._run_watchdog(), name="telegram-polling-watchdog",
         )
-        self._transcription_stop = threading.Event()
+        self._start_transcription()
+
+    def _start_transcription(self, *, force: bool = False) -> None:
+        if self._transcription_retry is not None:
+            self._transcription_retry.cancel()
+            self._transcription_retry = None
+        if self._stopping:
+            return
         self._transcription_task = asyncio.create_task(
-            self._prepare_transcription(), name="telegram-transcription-setup",
+            self._prepare_transcription(force=force), name="telegram-transcription-setup",
         )
 
     def reconsider_transcription(self) -> str | None:
         """Try the voice model again now: transcription was turned on, or its model changed.
 
         Called by the config reload. Starts :meth:`_prepare_transcription`
-        in the background, past the day's wait after a failure, unless one
-        is running already. Returns a line for the reload summary, or None
-        when the bot is not running or transcription is off.
+        in the background, past the day's wait after a failure. If an
+        install is running, stop it and check the new settings once it exits.
+        Returns a line for the reload summary, or None when the bot is not
+        running or transcription is off.
         """
         settings = getattr(self.config, "transcription", None)
         if self._app is None or settings is None or not settings.enabled:
             return None
         if self._transcription_task is not None and not self._transcription_task.done():
-            return "the voice model is being installed already"
-        self._transcription_task = asyncio.create_task(
-            self._prepare_transcription(force=True), name="telegram-transcription-setup",
-        )
+            from nerve.transcription import cancel
+
+            self._transcription_recheck = True
+            cancel(self._transcription_stop)
+        else:
+            self._start_transcription(force=True)
         return "checking the voice model in the background"
 
     async def _prepare_transcription(self, *, force: bool = False) -> None:
@@ -1217,31 +1259,62 @@ class TelegramChannel(BaseChannel):
         unless *force* (turning transcription on again, see
         :meth:`reconsider_transcription`).
         """
-        settings = getattr(self.config, "transcription", None)
-        if settings is None or not settings.enabled:
-            return
-        from nerve.transcription import InstallError, ensure_installed
+        from nerve.transcription import (
+            RETRY_AFTER_SECONDS, InstallError, ensure_installed, environment_retry_delay, last_failure,
+        )
 
-        try:
-            model = await asyncio.to_thread(
-                ensure_installed, settings,
-                progress=lambda line: logger.info("Voice transcription: %s", line),
-                stop=self._transcription_stop,
-                force=force,
-            )
-        except InstallError as e:
-            if e.cancelled:
+        while not self._stopping:
+            force = force or self._transcription_recheck
+            self._transcription_recheck = False
+            settings = getattr(self.config, "transcription", None)
+            if settings is None or not settings.enabled:
                 return
-            logger.warning(
-                "Voice transcription: installing the model failed; voice messages "
-                "stay files, next attempt in a day (or: nerve setup-transcription): %s", e,
-            )
+            self._transcription_stop = threading.Event()
+            model = None
+            delay = None
+            started_at = time.time()
+            try:
+                model = await asyncio.to_thread(
+                    ensure_installed, settings,
+                    progress=lambda line: logger.info("Voice transcription: %s", line),
+                    stop=self._transcription_stop,
+                    force=force,
+                )
+            except InstallError as error:
+                if not error.cancelled:
+                    delay = RETRY_AFTER_SECONDS
+                    logger.warning(
+                        "Voice transcription: installing the model failed; voice messages "
+                        "stay files, next attempt in a day (or: nerve setup-transcription): %s", error,
+                    )
+            except OSError as error:
+                # A full disk can prevent writing both the environment and its
+                # failure marker. The running bot can still schedule a retry.
+                delay = RETRY_AFTER_SECONDS
+                logger.warning("Voice transcription: filesystem update failed; retrying in a day: %s", error)
+            except Exception:  # noqa: BLE001 - never the bot's problem
+                logger.exception("Voice transcription: preparing the model failed")
+
+            if self._transcription_recheck:
+                continue
+            if model:
+                logger.info("Voice transcription: voice messages are transcribed locally with %s", model)
+                remaining = environment_retry_delay()
+                # The installer may have skipped a refresh just before its
+                # retry window opened. Do not lose the retry on that edge.
+                if remaining is not None and remaining + (time.time() - started_at) > 0:
+                    delay = max(0.0, remaining)
+            else:
+                failure = last_failure()
+                if failure and (not settings.model or failure["model"] == settings.model):
+                    retry_at = failure["at"] + RETRY_AFTER_SECONDS
+                    if retry_at > started_at:
+                        delay = max(0.0, retry_at - time.time())
+            if delay is not None and self._app is not None and not self._stopping:
+                self._transcription_retry = asyncio.get_running_loop().call_later(
+                    delay, self._start_transcription,
+                )
             return
-        except Exception:  # noqa: BLE001 - never the bot's problem
-            logger.exception("Voice transcription: preparing the model failed")
-            return
-        if model:
-            logger.info("Voice transcription: voice messages are transcribed locally with %s", model)
 
     def _announce_auth_state(self) -> None:
         """Log how DM authorization is configured — loudly when it matters.
@@ -1277,6 +1350,9 @@ class TelegramChannel(BaseChannel):
         from nerve.transcription import cancel as cancel_transcription_install
 
         cancel_transcription_install(self._transcription_stop)
+        if self._transcription_retry is not None:
+            self._transcription_retry.cancel()
+            self._transcription_retry = None
         if self._transcription_task and not self._transcription_task.done():
             self._transcription_task.cancel()
         if self._watchdog_task and not self._watchdog_task.done():
@@ -1675,6 +1751,9 @@ class TelegramChannel(BaseChannel):
         lookup is logged and resolves to None, which the caller turns into
         the nudge rather than a dropped message.
         """
+        pending = self._pending_new_reply_routes.get((chat_id, message_id))
+        if pending is not None:
+            return pending
         db = self.router.engine.db
         target, provider_id = str(chat_id), str(message_id)
         try:
@@ -1724,6 +1803,7 @@ class TelegramChannel(BaseChannel):
 
     async def _delivery_session(
         self, routed_session: str | None, channel_key: str,
+        arrival: SessionSelection | None = None,
     ) -> str:
         """The session an inbound message will actually be delivered to:
         the explicit reply target if one resolved, else the chat's active
@@ -1733,7 +1813,7 @@ class TelegramChannel(BaseChannel):
         """
         if routed_session:
             return routed_session
-        return await self.router.get_active_session(channel_key, source="telegram")
+        return await self.router.get_active_session(channel_key, source="telegram", arrival=arrival)
 
     # ------------------------------------------------------------------ #
     #  Auth                                                                #
@@ -1800,6 +1880,11 @@ class TelegramChannel(BaseChannel):
             await callback(update, context)
 
         return wrapped
+
+    async def _observe_selection_command(self, update: Update, *, handled: bool) -> None:
+        source = self.config.telegram.source
+        if source.enabled and source.allow_conversations:
+            await self._observe(update, handled=handled)
 
     async def _handle_start(self, update: Update, context: Any) -> None:
         """Handle /start command."""
@@ -1937,28 +2022,36 @@ class TelegramChannel(BaseChannel):
     async def _handle_session(self, update: Update, context: Any) -> None:
         """Handle /session <id> — switch active session."""
         self._touch()
-        if not self._is_authorized(update.effective_user.id):
+        chat, user, message = update.effective_chat, update.effective_user, update.message
+        if chat is None or user is None or message is None:
             return
-        chat_id = update.effective_chat.id
-        channel_key = f"telegram:{chat_id}"
+        if not self._is_authorized(user.id):
+            await self._observe_selection_command(update, handled=False)
+            return
+        channel_key = f"telegram:{chat.id}"
 
         args = context.args
         if not args:
-            # Show current session
+            await self._observe_selection_command(update, handled=True)
             current = await self.router.get_active_session(channel_key, source="telegram")
-            await update.message.reply_text(
+            await message.reply_text(
                 f"Current session: `{current}`", parse_mode=ParseMode.MARKDOWN,
             )
             return
 
         session_id = args[0]
+        error = None
         try:
             await self.router.switch_session(channel_key, session_id)
-            await update.message.reply_text(
+        except ValueError as exc:
+            error = str(exc)
+        await self._observe_selection_command(update, handled=True)
+        if error is not None:
+            await message.reply_text(error)
+        else:
+            await message.reply_text(
                 f"Switched to session: `{session_id}`", parse_mode=ParseMode.MARKDOWN,
             )
-        except ValueError as e:
-            await update.message.reply_text(str(e))
 
     async def _sessions_view_for(
         self, channel_key: str, offset: int = 0,
@@ -2303,7 +2396,9 @@ class TelegramChannel(BaseChannel):
             )
 
     async def _handle_new_session(self, update: Update, context: Any) -> None:
-        """Handle /new [message] — stop the current session, switch to a new one.
+        """Handle /new [message] and switch to a fresh session.
+
+        Stop the previous turn only if the backend can address that turn.
 
         Text after the command is the new session's first message, delivered
         through the same pipeline as a plain message but with the new session
@@ -2311,32 +2406,40 @@ class TelegramChannel(BaseChannel):
         answer a message without continuing the session it came from.
         """
         self._touch()
-        if not self._is_authorized(update.effective_user.id):
+        chat, user, message = update.effective_chat, update.effective_user, update.message
+        if chat is None or user is None or message is None:
             return
-        chat_id = update.effective_chat.id
-        channel_key = f"telegram:{chat_id}"
+        if not self._is_authorized(user.id):
+            await self._observe_selection_command(update, handled=False)
+            return
 
-        # Stop the current session before creating a new one
-        prev = await self.router.get_last_session(channel_key)
-        if prev:
-            stopped = await self.router.stop_session(prev)
-            if stopped:
-                await update.message.reply_text(
-                    f"Stopped session `{prev}`.",
-                    parse_mode=ParseMode.MARKDOWN,
-                )
-
-        # Taken from the raw text rather than ``context.args``, which is
-        # whitespace-split and would flatten a multi-line message. No title:
-        # the engine names the session from its first exchange.
-        parts = (update.message.text or "").split(maxsplit=1)
+        # Keep the command text intact, including multi-line prompts.
+        parts = (message.text or "").split(maxsplit=1)
         first_message = parts[1] if len(parts) > 1 else ""
-        session_id = await self.router.create_session(channel_key, source="telegram")
-        await update.message.reply_text(
-            f"New session: `{session_id}`", parse_mode=ParseMode.MARKDOWN,
+        previous, previous_turn, session_id = await self.router.replace_active_session(
+            f"telegram:{chat.id}", source="telegram", first_message=bool(first_message),
         )
+        reply_key = chat.id, message.message_id
         if first_message:
-            await self._deliver_message(update, first_message, session_id=session_id)
+            self._pending_new_reply_routes[reply_key] = session_id
+        try:
+            await self._observe_selection_command(update, handled=True)
+            if previous and previous_turn is not None and await self.router.stop_session(
+                previous, expected_turn=previous_turn,
+            ):
+                await message.reply_text(
+                    f"Stopped session `{previous}`.", parse_mode=ParseMode.MARKDOWN,
+                )
+            await message.reply_text(
+                f"New session: `{session_id}`", parse_mode=ParseMode.MARKDOWN,
+            )
+            if first_message:
+                await self._deliver_message(update, first_message, session_id=session_id)
+        finally:
+            if first_message:
+                if self._pending_new_reply_routes.get(reply_key) == session_id:
+                    del self._pending_new_reply_routes[reply_key]
+                self.router.release_first_message(session_id)
 
     async def _handle_stop(self, update: Update, context: Any) -> None:
         """Handle /stop — stop the currently running session."""
@@ -2552,11 +2655,22 @@ class TelegramChannel(BaseChannel):
             )
             return result.text if result else ""
         temporary = transcription_home() / "tmp" / f"{uuid.uuid4().hex}.audio"
+        abandoned = threading.Event()
+
+        def write_temporary(data: bytes) -> None:
+            try:
+                _write_saved_file(temporary, data)
+            finally:
+                # A cancelled await does not stop the writer thread.
+                if abandoned.is_set():
+                    temporary.unlink(missing_ok=True)
+
         try:
             data = await self._file_bytes(media)
-            await asyncio.to_thread(_write_saved_file, temporary, data)
+            await asyncio.to_thread(write_temporary, data)
             result = await transcribe(settings, temporary, duration=length)
         finally:
+            abandoned.set()
             temporary.unlink(missing_ok=True)
         return result.text if result else ""
 
@@ -2998,12 +3112,21 @@ class TelegramChannel(BaseChannel):
         """
         chat = getattr(update, "effective_chat", None)
         order: _ChatOrder | None = getattr(self, "_order", None)
-        turn = order.take(chat.id) if order is not None and chat is not None else None
+        turn = None
+        if order is not None and chat is not None:
+            turn = order.take(chat.id, self._reply_routing_enabled())
         try:
             await self._handle_message_in_turn(update, turn)
         finally:
             if turn is not None:
                 turn.release()
+                if turn.album_admission is not None:
+                    key, ready = turn.album_admission
+                    ready.set_result(None)
+                    pending = self._media_group_admissions[key]
+                    pending.remove(ready)
+                    if not pending:
+                        del self._media_group_admissions[key]
 
     async def _handle_message_in_turn(self, update: Update, turn: _Turn | None) -> None:
         self._touch()
@@ -3017,6 +3140,14 @@ class TelegramChannel(BaseChannel):
         # group can feed the inbox whether or not its members may also drive
         # the agent.
         handled = self._is_authorized(user.id)
+        if turn is not None and handled:
+            if group_id := message.media_group_id:
+                ready = asyncio.get_running_loop().create_future()
+                key = chat.id, group_id
+                turn.album_admission = key, ready
+                self._media_group_admissions.setdefault(key, set()).add(ready)
+            if turn.reply_routing:
+                turn.arrival = await self.router.capture_session_selection(f"telegram:{chat.id}")
         await self._observe(update, handled=handled)
         if not handled:
             return
@@ -3093,9 +3224,11 @@ class TelegramChannel(BaseChannel):
         # target skips the lookup altogether: a reply the user sent as
         # /new <text> must never be refused on its way to the session they
         # just asked for.
+        reply_routing = turn.reply_routing if turn is not None else self._reply_routing_enabled()
+        arrival = await turn.wait() if turn is not None else None
         channel_key = f"telegram:{chat_id}"
         target_session: str | None = session_id
-        if target_session is None and self._reply_routing_enabled():
+        if target_session is None and reply_routing:
             # Route a reply to the session that produced the replied-to message
             # (and make it active). An unresolvable reply is rejected with a
             # no-LLM nudge rather than mis-routed into the active session.
@@ -3114,7 +3247,7 @@ class TelegramChannel(BaseChannel):
                 return
             if routed_session:
                 logger.info("Telegram reply routed to session %s", routed_session)
-            target_session = await self._delivery_session(routed_session, channel_key)
+            target_session = await self._delivery_session(routed_session, channel_key, arrival)
         # With routing off the router resolves the active session again after
         # the downloads and may, rarely, pick another one (a /new meanwhile).
         # The saved path stays valid; the target is not forced, so the
@@ -3185,16 +3318,21 @@ class TelegramChannel(BaseChannel):
             text=text,
             session_id=target_session,
             metadata=metadata,
+            session_selection_revision=arrival.revision if arrival is not None else None,
+            activate_session=session_id is None,
         )
 
         # In arrival order: a text sent right after a voice message must not
         # reach the agent while the voice message is still being transcribed.
         if turn is not None:
-            await turn.wait()
+            turn.select(target_session)
             turn.release()
 
         try:
-            await self.router.handle_message(msg)
+            if session_id is None:
+                await self.router.handle_message(msg)
+            else:
+                await self.router.handle_message(msg, first_message=True)
         except NotAcceptingTurnsError:
             # The stream adapter already sent the engine's error event.
             logger.info("Draining: refused a message from chat %s", chat_id)
@@ -3293,34 +3431,43 @@ class TelegramChannel(BaseChannel):
     async def _collect_media_group(self, update: Update, turn: _Turn | None = None) -> None:
         """Buffer a media-group message; schedule processing after a short delay.
 
-        The first part's *turn* is held for the album's delivery, so the
-        album keeps its place in the chat's order (see _ChatOrder).
+        The earliest accepted part owns the album's turn, even when
+        later parts finish their observation first.
         """
-        group_id = update.message.media_group_id
-        if group_id not in self._media_groups:
-            self._media_groups[group_id] = []
-            turns: dict[str, _Turn] | None = getattr(self, "_media_group_turns", None)
-            if turn is not None and turns is not None:
+        key = update.effective_chat.id, update.message.media_group_id
+        turns: dict[_MediaGroupKey, _Turn] | None = getattr(self, "_media_group_turns", None)
+        if turn is not None and turns is not None:
+            owner = turns.get(key)
+            if owner is None or turn.sequence < owner.sequence:
                 turn.hold()
-                turns[group_id] = turn
-        self._media_groups[group_id].append(update)
+                turns[key] = turn
+                if owner is not None:
+                    owner.release(owner=True)
+        self._media_groups.setdefault(key, []).append((update, turn))
 
         # Reset the timer — wait for remaining album parts
-        task = self._media_group_tasks.get(group_id)
+        task = self._media_group_tasks.get(key)
         if task:
             task.cancel()
-        self._media_group_tasks[group_id] = asyncio.create_task(
-            self._process_media_group(group_id),
+        self._media_group_tasks[key] = asyncio.create_task(
+            self._process_media_group(key),
         )
 
-    async def _process_media_group(self, group_id: str) -> None:
+    async def _process_media_group(self, key: _MediaGroupKey) -> None:
         """Wait briefly for all album parts, then send as one message."""
         await asyncio.sleep(0.5)
 
-        updates = self._media_groups.pop(group_id, [])
-        self._media_group_tasks.pop(group_id, None)
-        turns: dict[str, _Turn] | None = getattr(self, "_media_group_turns", None)
-        turn = turns.pop(group_id, None) if turns is not None else None
+        # Wait only for parts already admitted, not for their delivery
+        # turns. An accepted part resets this timer when it joins.
+        pending = self._media_group_admissions.get(key)
+        if pending:
+            await asyncio.wait(tuple(pending), timeout=_ChatOrder.WAIT)
+        parts = self._media_groups.pop(key, [])
+        parts.sort(key=lambda part: part[1].sequence if part[1] is not None else 0)
+        updates = [update for update, _ in parts]
+        self._media_group_tasks.pop(key, None)
+        turns: dict[_MediaGroupKey, _Turn] | None = getattr(self, "_media_group_turns", None)
+        turn = turns.pop(key, None) if turns is not None else None
         try:
             await self._deliver_media_group(updates, turn)
         finally:
@@ -3355,9 +3502,11 @@ class TelegramChannel(BaseChannel):
         # Reply routing (telegram.reply_routes_to_origin_session, on by default).
         # When off, a reply is context-only and lands in the active session
         # (session_id stays None), exactly like a plain message.
+        reply_routing = turn.reply_routing if turn is not None else self._reply_routing_enabled()
+        arrival = await turn.wait() if turn is not None else None
         channel_key = f"telegram:{chat_id}"
         target_session: str | None = None
-        if self._reply_routing_enabled():
+        if reply_routing:
             # Route a reply to the session that produced the replied-to message
             # (and make it active). An unresolvable reply is rejected with a
             # no-LLM nudge rather than mis-routed into the active session.
@@ -3376,7 +3525,7 @@ class TelegramChannel(BaseChannel):
                 return
             if routed_session:
                 logger.info("Telegram reply routed to session %s", routed_session)
-            target_session = await self._delivery_session(routed_session, channel_key)
+            target_session = await self._delivery_session(routed_session, channel_key, arrival)
         landing_session = target_session or await self._delivery_session(None, channel_key)
 
         # Every part of the album — photos, videos, documents or audio — then
@@ -3440,11 +3589,12 @@ class TelegramChannel(BaseChannel):
             text=text,
             session_id=target_session,
             metadata=metadata,
+            session_selection_revision=arrival.revision if arrival is not None else None,
         )
 
         # In arrival order (see _ChatOrder): after what was sent before it.
         if turn is not None:
-            await turn.wait()
+            turn.select(target_session)
             turn.release(owner=True)
 
         try:

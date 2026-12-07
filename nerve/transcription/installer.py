@@ -186,7 +186,10 @@ def ensure_installed(
             return None
         model = recommended
     if is_installed(model):
-        return _refreshed(model, progress, stop, force)
+        ready = _refreshed(model, progress, stop, force)
+        if not settings.model:
+            _auto_model_file().write_text(model + "\n", encoding="utf-8")
+        return ready
     failure = last_failure()
     if (
         not force and failure is not None and failure["model"] == model
@@ -266,6 +269,17 @@ def _update_failure_file() -> Path:
     return transcription_home() / "update-failed.json"
 
 
+def environment_retry_delay() -> float | None:
+    """Seconds until a failed update for this lock should be tried again."""
+    try:
+        failed = json.loads(_update_failure_file().read_text(encoding="utf-8"))
+        if failed["lock"] == _lock_digest():
+            return RETRY_AFTER_SECONDS - (time.time() - float(failed["at"]))
+    except (OSError, ValueError, KeyError, TypeError):
+        pass
+    return None
+
+
 def _refreshed(
     model: str, progress: Callable[[str], None], stop: threading.Event | None,
     force: bool = False,
@@ -282,12 +296,8 @@ def _refreshed(
     if environment_current():
         return model
     digest = _lock_digest()
-    try:
-        failed = json.loads(_update_failure_file().read_text(encoding="utf-8"))
-        recent = failed.get("lock") == digest and time.time() - float(failed["at"]) < RETRY_AFTER_SECONDS
-    except (OSError, ValueError, KeyError, TypeError, AttributeError):
-        recent = False
-    if recent and not force:
+    delay = environment_retry_delay()
+    if delay is not None and delay > 0 and not force:
         return model
     progress("Updating the environment to the locked versions")
     try:
@@ -375,8 +385,12 @@ def _run(
     except OSError as e:
         raise InstallError(f"{what} could not start: {e}") from None
     with _running_lock:
-        _running[proc] = stop
+        stopped = stop.is_set()
+        if not stopped:
+            _running[proc] = stop
     try:
+        if stopped:
+            proc.kill()
         stdout, stderr = proc.communicate(timeout=timeout)
     except subprocess.TimeoutExpired:
         proc.kill()
@@ -461,16 +475,20 @@ def _install_environment(
     previous = venv_dir()
     _envs_dir().mkdir(parents=True, exist_ok=True)
     _remove_unfinished_builds(keep=previous)
+    pointer = _pointer()
+    partial = pointer.with_suffix(f".{target.name}.part")
     try:
         _build_environment(target, digest, base_python, progress, stop)
+        partial.write_text(target.name + "\n", encoding="utf-8")
+        os.replace(partial, pointer)
     except BaseException:
-        # A failed or stopped build leaves nothing behind.
-        shutil.rmtree(target, ignore_errors=True)
+        # An interruption can arrive just after the pointer switched.
+        if venv_dir() != target:
+            shutil.rmtree(target, ignore_errors=True)
+        with contextlib.suppress(OSError):
+            partial.unlink(missing_ok=True)
         raise
 
-    partial = _pointer().with_name("env.part")
-    partial.write_text(target.name + "\n", encoding="utf-8")
-    os.replace(partial, _pointer())
     _remove_old_environments(keep={target, previous if _python_in(previous).is_file() else target})
 
 

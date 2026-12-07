@@ -15,7 +15,7 @@ import itertools
 import logging
 import sqlite3
 import uuid
-from dataclasses import asdict, replace
+from dataclasses import asdict, dataclass, replace
 from typing import Any, TYPE_CHECKING
 
 from nerve.agent.engine import SessionClosedError
@@ -38,6 +38,7 @@ from nerve.session_origin import channel_origin
 
 if TYPE_CHECKING:
     from nerve.agent.engine import AgentEngine
+    from nerve.agent.sessions import TurnIdentity
 
 logger = logging.getLogger(__name__)
 
@@ -78,6 +79,12 @@ def _turns_by_actor(
     return [list(run) for _, run in runs]
 
 
+@dataclass(frozen=True)
+class SessionSelection:
+    session_id: str | None
+    revision: int
+
+
 class ChannelRouter:
     """Central message router between channels and the agent engine.
 
@@ -102,12 +109,17 @@ class ChannelRouter:
         # Messages arriving while a session is busy are queued and
         # processed as a single combined turn once the current run ends.
         self._session_locks: dict[str, asyncio.Lock] = {}
+        self._batch_debounces: dict[str, asyncio.Future[None]] = {}
         self._pending_batches: dict[
             str, list[tuple[InboundMessage, asyncio.Future[str]]]
         ] = {}
         # Per-channel-key locks: the messages of one conversation resolve
         # their session and join its queue one at a time.
         self._resolution_locks: dict[str, asyncio.Lock] = {}
+        self._selection_revisions: dict[str, int] = {}
+        # A session explicitly opened with a first message waits for that
+        # message to be queued before dispatching later input to the same session.
+        self._first_messages: dict[str, asyncio.Future[None]] = {}
 
     # ------------------------------------------------------------------ #
     #  Channel registry                                                    #
@@ -190,7 +202,7 @@ class ChannelRouter:
     # (e.g. forwarded messages, rapid-fire sends) into a single batch.
     BATCH_DEBOUNCE = 0.60
 
-    async def handle_message(self, msg: InboundMessage) -> str:
+    async def handle_message(self, msg: InboundMessage, *, first_message: bool = False) -> str:
         """Process an inbound user message.
 
         Messages for the same session are always queued first.  A short
@@ -212,11 +224,15 @@ class ChannelRouter:
         conversation thus share the session that the first one creates.
 
         Called by channel implementations when they receive a user message.
+        The first message of an explicitly opened session releases its
+        reservation once it has been added to the session queue.
 
         A message that the channel's session takes, but that run() refuses
         because the session was archived meanwhile, is sent again once: the
         channel then gets a new session, as after the sticky period.
         """
+        if first_message:
+            return await self._handle_message(msg, first_message=True)
         try:
             return await self._handle_message(msg)
         except SessionClosedError as exc:
@@ -228,7 +244,7 @@ class ChannelRouter:
             )
             return await self._handle_message(msg)
 
-    async def _handle_message(self, msg: InboundMessage) -> str:
+    async def _handle_message(self, msg: InboundMessage, *, first_message: bool = False) -> str:
         """:meth:`handle_message` for one session resolution."""
         channel = self._channels.get(msg.channel_name)
         if not channel:
@@ -236,36 +252,60 @@ class ChannelRouter:
 
         future: asyncio.Future[str] = asyncio.get_running_loop().create_future()
         async with self._resolution_locks.setdefault(msg.channel_key, asyncio.Lock()):
-            # Resolve session
-            if msg.session_id:
-                session_id = msg.session_id
-                await self.engine.sessions.set_active_session(
-                    msg.channel_key, session_id,
-                )
-            else:
-                session_id = await self.engine.sessions.get_active_session(
-                    msg.channel_key, source=msg.channel_name, actor=msg.actor,
-                    conversation_title=msg.conversation_title,
-                )
-
-            # Store message context for reaction support
-            self._note_message_context(session_id, msg)
-
-            # Queue the message; a Future carries the result back to the caller.
-            self._pending_batches.setdefault(session_id, []).append(
-                (msg, future),
+            session_id = msg.session_id or await self.engine.sessions.get_active_session(
+                msg.channel_key, source=msg.channel_name, actor=msg.actor,
+                conversation_title=msg.conversation_title,
             )
+            if msg.session_id and msg.activate_session:
+                revision = self._selection_revisions.get(msg.channel_key, 0)
+                if msg.session_selection_revision in (None, revision):
+                    await self.engine.sessions.set_active_session(msg.channel_key, session_id)
+            first = self._first_messages.get(session_id)
+            self._note_message_context(session_id, msg)
+            pending = self._pending_batches.setdefault(session_id, [])
+            if first is not None and first_message:
+                pending.insert(0, (msg, future))
+                self.release_first_message(session_id)
+            else:
+                pending.append((msg, future))
+
+        if first is not None and not first_message:
+            # The message already has its position. Wait outside the channel
+            # lock so selection updates and input to other sessions proceed.
+            try:
+                await asyncio.shield(first)
+            except asyncio.CancelledError:
+                self._withdraw_before_batch(session_id, future)
+                raise
 
         # If the session is already busy, the message is queued —
         # the driver coroutine will include it in the next batch.
         lock = self._session_locks.setdefault(session_id, asyncio.Lock())
-        if lock.locked():
+        while lock.locked() and not future.done():
+            debounce = self._batch_debounces.get(session_id)
+            if debounce is None:
+                return await future
+            try:
+                await asyncio.shield(debounce)
+            except asyncio.CancelledError:
+                self._withdraw_before_batch(session_id, future)
+                raise
+        if future.done():
             return await future
 
-        # We're the driver — acquire the lock and process batches.
+        # While the first batch is being collected, queued callers can
+        # take over if this driver disappears before starting any work.
         async with lock:
-            # Short debounce to collect simultaneous messages.
-            await asyncio.sleep(self.BATCH_DEBOUNCE)
+            debounce = asyncio.get_running_loop().create_future()
+            self._batch_debounces[session_id] = debounce
+            try:
+                await asyncio.sleep(self.BATCH_DEBOUNCE)
+            except asyncio.CancelledError:
+                self._withdraw_before_batch(session_id, future)
+                raise
+            finally:
+                del self._batch_debounces[session_id]
+                debounce.set_result(None)
 
             while pending := self._pending_batches.pop(session_id, None):
                 for turn in _turns_by_actor(pending):
@@ -418,6 +458,21 @@ class ChannelRouter:
                 "target": msg.sender_id,
                 "message_id": msg_id,
             }
+
+    def _withdraw_before_batch(self, session_id: str, future: asyncio.Future[str]) -> None:
+        """Drop a canceled request that has not been taken by the driver."""
+        remaining = [
+            entry for entry in self._pending_batches.get(session_id, ())
+            if entry[1] is not future
+        ]
+        if remaining:
+            self._pending_batches[session_id] = remaining
+        else:
+            self._pending_batches.pop(session_id, None)
+        if not future.cancel() and not future.cancelled():
+            # The driver may have already finished before cancellation
+            # reached this caller. Consume its result if no caller remains.
+            future.exception()
 
     def _cancel_pending(self, session_id: str) -> None:
         """Cancel all pending futures for a session."""
@@ -578,13 +633,31 @@ class ChannelRouter:
     #  instead of touching engine.sessions directly.                       #
     # ------------------------------------------------------------------ #
 
+    async def capture_session_selection(self, channel_key: str) -> SessionSelection:
+        """Read the current target and explicit selection revision together."""
+        async with self._resolution_locks.setdefault(channel_key, asyncio.Lock()):
+            session_id = await self.engine.sessions.find_active_session(channel_key)
+            return SessionSelection(session_id, self._selection_revisions.get(channel_key, 0))
+
     async def get_active_session(
-        self, channel_key: str, source: str,
+        self, channel_key: str, source: str, *, arrival: SessionSelection | None = None,
     ) -> str:
-        """Get or create the active session for an unidentified channel user."""
-        return await self.engine.sessions.get_active_session(
-            channel_key, source=source, actor=None,
-        )
+        """Resolve the target of the incoming message within its selection revision."""
+        async with self._resolution_locks.setdefault(channel_key, asyncio.Lock()):
+            if arrival is not None:
+                if arrival.session_id is not None:
+                    session = await self.get_session(arrival.session_id)
+                    if session and session.get("status") != "archived":
+                        return arrival.session_id
+                if arrival.revision != self._selection_revisions.get(channel_key, 0):
+                    # Start the earlier conversation without selecting it over
+                    # the one the user chose while this message was queued.
+                    return await self.engine.sessions.create_channel_session(
+                        channel_key, source, actor=None, select=False,
+                    )
+            return await self.engine.sessions.get_active_session(
+                channel_key, source=source, actor=None,
+            )
 
     async def get_last_session(self, channel_key: str) -> str | None:
         """Get the last used session for a channel without auto-creating."""
@@ -594,9 +667,29 @@ class ChannelRouter:
         self, channel_key: str, session_id: str,
     ) -> None:
         """Switch the active session for a channel."""
-        await self.engine.sessions.set_active_session(
-            channel_key, session_id,
-        )
+        async with self._resolution_locks.setdefault(channel_key, asyncio.Lock()):
+            await self._switch_session_locked(channel_key, session_id)
+
+    async def _switch_session_locked(self, channel_key: str, session_id: str) -> None:
+        async def apply_selection() -> None:
+            await self.engine.sessions.set_active_session(channel_key, session_id)
+            self._selection_revisions[channel_key] = self._selection_revisions.get(channel_key, 0) + 1
+
+        selection = asyncio.create_task(apply_selection())
+        try:
+            await asyncio.shield(selection)
+        except asyncio.CancelledError:
+            # The database commit may already be in flight. Keep the channel
+            # lock until its result and the in-memory revision agree, even
+            # if the caller cancels again while waiting.
+            while not selection.done():
+                try:
+                    await asyncio.wait((selection,))
+                except asyncio.CancelledError:
+                    continue
+            if not selection.cancelled():
+                selection.exception()
+            raise
 
     async def create_session(
         self,
@@ -605,15 +698,36 @@ class ChannelRouter:
         source: str = "web",
     ) -> str:
         """Create a new session and map it to a channel."""
+        async with self._resolution_locks.setdefault(channel_key, asyncio.Lock()):
+            return await self._create_session_locked(channel_key, title, source)
+
+    async def replace_active_session(
+        self, channel_key: str, *, source: str, first_message: bool,
+    ) -> tuple[str | None, TurnIdentity | None, str]:
+        """Select a new session and return the previous session and its admitted turn."""
+        turns = self.engine.sessions.turn_tasks_snapshot()
+        async with self._resolution_locks.setdefault(channel_key, asyncio.Lock()):
+            previous = await self.engine.sessions.get_last_session(channel_key)
+            previous_turn = turns.get(previous) if previous is not None else None
+            session_id = await self._create_session_locked(channel_key, None, source)
+            if first_message:
+                self._first_messages[session_id] = asyncio.get_running_loop().create_future()
+            return previous, previous_turn, session_id
+
+    async def _create_session_locked(self, channel_key: str, title: str | None, source: str) -> str:
         session_id = str(uuid.uuid4())[:8]
         await self.engine.sessions.get_or_create(
             session_id, title=title, source=source,
             actor=None, origin=channel_origin(source, channel_key),
         )
-        await self.engine.sessions.set_active_session(
-            channel_key, session_id,
-        )
+        await self._switch_session_locked(channel_key, session_id)
         return session_id
+
+    def release_first_message(self, session_id: str) -> None:
+        """Let other input continue when the reserved message is queued or abandoned."""
+        first = self._first_messages.pop(session_id, None)
+        if first is not None:
+            first.set_result(None)
 
     async def list_sessions(self, limit: int = 20) -> list[dict[str, Any]]:
         """List sessions, most recently updated first."""
@@ -643,8 +757,12 @@ class ChannelRouter:
     # Channel commands come from a channel user that names no person, so
     # the session changes that they make are unattributed.
 
-    async def stop_session(self, session_id: str) -> bool:
+    async def stop_session(self, session_id: str, *, expected_turn: TurnIdentity | None = None) -> bool:
         """Stop a session through the engine lifecycle boundary."""
+        if expected_turn is not None:
+            return await self.engine.stop_session(
+                session_id, attribution=UNATTRIBUTED, expected_turn=expected_turn,
+            )
         return await self.engine.stop_session(session_id, attribution=UNATTRIBUTED)
 
     async def stop_turn(self, session_id: str) -> dict[str, Any]:

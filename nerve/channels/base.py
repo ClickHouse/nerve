@@ -59,6 +59,11 @@ class InboundMessage:
     is ``False``, the router sends nothing to the channel for the turn: no
     typing indicator, no streamed or final answer, and no error message. The
     answer stays in the session, and the agent can answer with a tool.
+
+    With ``session_selection_revision``, an explicit target still receives
+    the turn, but becomes active only if no newer session was selected
+    while the channel was preparing the message. Set ``activate_session``
+    to false to deliver to an explicit target without switching.
     """
 
     channel_name: str                               # "telegram", "web", "discord"
@@ -70,6 +75,8 @@ class InboundMessage:
     actor: Actor | None = None
     conversation_title: str = ""                    # "general"; "" when unknown or direct
     post_answer: bool = True
+    session_selection_revision: int | None = None
+    activate_session: bool = True
 
 
 @dataclass

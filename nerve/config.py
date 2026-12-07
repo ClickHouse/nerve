@@ -1671,8 +1671,8 @@ class TelegramConfig:
     # message itself or on the message it replies to — is saved in the
     # session's upload directory (<workspace>/.uploads/<session id>/), and
     # the turn names the saved path, so the agent can open the file with its
-    # tools. False writes nothing to disk: the turn names the attachment and
-    # carries only what is read inline (photos, images, PDFs, text, ZIPs).
+    # tools. False keeps no attachment in session uploads. Inline reading
+    # remains available, and enabled transcription may use a temporary file.
     save_attachments: bool = True
     # Chats whose traffic feeds the inbox — see ChannelSourceConfig.
     source: ChannelSourceConfig = field(default_factory=ChannelSourceConfig)

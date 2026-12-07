@@ -5,6 +5,7 @@ commands are recorded, and the worker is a small script standing in for the
 transcription environment's python.
 """
 
+import errno
 import json
 import stat
 import sys
@@ -350,6 +351,14 @@ def test_a_named_model_is_installed_instead(fake_install):
     settings = TranscriptionConfig(model="large-v3-turbo")
     assert transcription.ensure_installed(settings) == "large-v3-turbo"
     assert transcription.chosen_model(settings) == "large-v3-turbo"
+
+
+def test_switching_to_auto_remembers_an_already_installed_recommendation(fake_install):
+    assert transcription.ensure_installed(TranscriptionConfig(model="small")) == "small"
+    automatic = TranscriptionConfig()
+    assert transcription.ensure_installed(automatic) == "small"
+    assert transcription.chosen_model(automatic) == "small"
+    assert fake_install == ["small"]
 
 
 def test_off_installs_nothing(fake_install):
@@ -715,6 +724,130 @@ async def test_turning_it_on_retries_past_the_day_wait(monkeypatch, fake_install
     assert transcription.last_failure() is None
 
 
+@pytest.mark.asyncio
+async def test_reload_checks_the_new_model_after_an_install_is_cancelled(monkeypatch):
+    import asyncio
+
+    loop = asyncio.get_running_loop()
+    started = asyncio.Event()
+    seen = []
+
+    def ensure(settings, *, stop, **kwargs):
+        seen.append(settings.model)
+        if settings.model == "small":
+            loop.call_soon_threadsafe(started.set)
+            assert stop.wait(5)
+            raise transcription.InstallError("stopped", cancelled=True)
+        return settings.model
+
+    monkeypatch.setattr(transcription, "ensure_installed", ensure)
+    channel = _bot_channel(TranscriptionConfig(model="small"))
+    channel._app = SimpleNamespace()
+    channel._start_transcription()
+
+    await asyncio.wait_for(started.wait(), 5)
+    channel.config.transcription = TranscriptionConfig(model="base")
+    channel.reconsider_transcription()
+    await asyncio.wait_for(channel._transcription_task, 5)
+    assert seen == ["small", "base"]
+
+
+@pytest.mark.asyncio
+async def test_running_bot_retries_a_failed_install_after_backoff(monkeypatch):
+    import asyncio
+    import time
+
+    loop = asyncio.get_running_loop()
+    retry = asyncio.Event()
+    calls = []
+    failure = {}
+
+    def ensure(settings, **kwargs):
+        calls.append(settings.model)
+        if len(calls) == 1:
+            failure.update(model=settings.model, at=time.time())
+            raise transcription.InstallError("temporarily unavailable")
+        loop.call_soon_threadsafe(retry.set)
+        return settings.model
+
+    monkeypatch.setattr(transcription, "ensure_installed", ensure)
+    monkeypatch.setattr(transcription, "last_failure", lambda: failure)
+    monkeypatch.setattr(transcription, "RETRY_AFTER_SECONDS", 0.05)
+    channel = _bot_channel(TranscriptionConfig(model="small"))
+    channel._app = SimpleNamespace()
+
+    channel._start_transcription()
+    await asyncio.wait_for(retry.wait(), 5)
+    await asyncio.wait_for(channel._transcription_task, 5)
+    assert calls == ["small", "small"]
+
+
+@pytest.mark.asyncio
+async def test_running_bot_retries_an_environment_update_while_the_model_still_works(
+    fake_install, monkeypatch,
+):
+    import asyncio
+
+    settings = TranscriptionConfig(model="small")
+    assert transcription.ensure_installed(settings) == "small"
+    installer._environment_stamp().write_text("older lock")
+    loop = asyncio.get_running_loop()
+    updated = asyncio.Event()
+    attempts = []
+
+    def update_environment(**kwargs):
+        attempts.append(True)
+        if len(attempts) == 1:
+            raise transcription.InstallError("temporary download failure")
+        installer._environment_stamp().write_text(installer._lock_digest())
+        loop.call_soon_threadsafe(updated.set)
+
+    monkeypatch.setattr(installer, "_install_environment", update_environment)
+    monkeypatch.setattr(installer, "RETRY_AFTER_SECONDS", 0.05)
+    channel = _bot_channel(settings)
+    channel._app = SimpleNamespace()
+    channel._start_transcription()
+    await asyncio.wait_for(updated.wait(), 5)
+    await asyncio.wait_for(channel._transcription_task, 5)
+
+    assert installer.environment_current()
+    assert len(attempts) == 2
+    assert fake_install == ["small"]
+
+
+@pytest.mark.asyncio
+async def test_disk_write_failure_schedules_retry_without_a_failure_marker(fake_install, monkeypatch):
+    import asyncio
+    import errno
+
+    settings = TranscriptionConfig(model="small")
+    assert transcription.ensure_installed(settings) == "small"
+    installer._environment_stamp().write_text("older lock")
+    loop = asyncio.get_running_loop()
+    updated = asyncio.Event()
+    attempts = []
+
+    def update_environment(**kwargs):
+        attempts.append(True)
+        if len(attempts) == 1:
+            raise OSError(errno.ENOSPC, "environment stamp could not be written")
+        installer._environment_stamp().write_text(installer._lock_digest())
+        loop.call_soon_threadsafe(updated.set)
+
+    monkeypatch.setattr(installer, "_install_environment", update_environment)
+    monkeypatch.setattr(transcription, "RETRY_AFTER_SECONDS", 0.05)
+    channel = _bot_channel(settings)
+    channel._app = SimpleNamespace()
+    channel._start_transcription()
+    await asyncio.wait_for(updated.wait(), 5)
+    await asyncio.wait_for(channel._transcription_task, 5)
+
+    assert installer.environment_current()
+    assert not installer._update_failure_file().exists()
+    assert len(attempts) == 2
+    assert fake_install == ["small"]
+
+
 def test_reconsider_does_nothing_without_a_running_bot_or_when_off():
     assert _bot_channel(TranscriptionConfig()).reconsider_transcription() is None
     channel = _bot_channel(TranscriptionConfig(enabled=False))
@@ -864,6 +997,69 @@ def test_a_failed_build_leaves_no_directory(monkeypatch):
     with pytest.raises(transcription.InstallError):
         installer._install_environment(python="/usr/bin/python3")
     assert _built_environments() == []
+
+
+@pytest.mark.parametrize("operation", ["write", "replace"])
+def test_a_failed_environment_publication_discards_the_new_build(monkeypatch, operation):
+    monkeypatch.setattr(installer.shutil, "which", lambda name: "/usr/bin/uv" if name == "uv" else None)
+    monkeypatch.setattr(installer.subprocess, "Popen", _Recorder())
+    transcription.install("tiny", python="/usr/bin/python3")
+    in_use = installer.venv_dir()
+    installer._environment_stamp().write_text("an older lock")
+    pointer = installer._pointer()
+    write_text = Path.write_text
+    replace = installer.os.replace
+
+    def fail_partial_write(path, data, **kwargs):
+        if path.parent == pointer.parent and path.suffix == ".part":
+            write_text(path, data[:2], **kwargs)
+            raise OSError(errno.ENOSPC, "temporary disk shortage")
+        return write_text(path, data, **kwargs)
+
+    def fail_pointer_replace(src, dst):
+        if dst == pointer:
+            raise OSError(errno.ENOSPC, "temporary disk shortage")
+        return replace(src, dst)
+
+    if operation == "write":
+        monkeypatch.setattr(Path, "write_text", fail_partial_write)
+    else:
+        monkeypatch.setattr(installer.os, "replace", fail_pointer_replace)
+
+    for _ in range(2):
+        with pytest.raises(OSError, match="temporary disk shortage"):
+            installer._install_environment(python="/usr/bin/python3")
+        assert installer.venv_dir() == in_use and transcription.is_installed("tiny")
+        assert _built_environments() == [in_use.name]
+        assert not list(pointer.parent.glob("*.part"))
+
+
+def test_cancel_after_launch_kills_the_downloader_before_waiting(monkeypatch):
+    import threading
+
+    stop = threading.Event()
+    calls = []
+
+    def launch(*args, **kwargs):
+        installer.cancel(stop)
+        return proc
+
+    class Process:
+        def kill(self):
+            calls.append("kill")
+
+        def communicate(self, timeout=None):
+            calls.append("communicate")
+            return "", ""
+
+    proc = Process()
+    monkeypatch.setattr(installer.subprocess, "Popen", launch)
+    with pytest.raises(transcription.InstallError) as raised:
+        installer._run(["download"], timeout=5, what="Downloading", stop=stop)
+
+    assert raised.value.cancelled
+    assert calls == ["kill", "communicate"]
+    assert proc not in installer._running
 
 
 def test_a_stopped_build_leaves_no_directory(monkeypatch):

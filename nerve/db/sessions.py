@@ -853,6 +853,10 @@ class SessionStore:
 
     # --- Channel session mapping (V3) ---
 
+    _SET_CHANNEL_SESSION_SQL = (
+        "INSERT OR REPLACE INTO channel_sessions (channel_key, session_id, updated_at) VALUES (?, ?, ?)"
+    )
+
     async def get_channel_session(self, channel_key: str) -> dict | None:
         """Get the persisted session for a channel."""
         async with self.db.execute(
@@ -898,10 +902,19 @@ class SessionStore:
     async def set_channel_session(self, channel_key: str, session_id: str) -> None:
         """Persist a channel-to-session mapping."""
         now = datetime.now(timezone.utc).isoformat()
-        await self._write(
-            "INSERT OR REPLACE INTO channel_sessions (channel_key, session_id, updated_at) VALUES (?, ?, ?)",
-            (channel_key, session_id, now),
-        )
+        await self._write(self._SET_CHANNEL_SESSION_SQL, (channel_key, session_id, now))
+
+    async def select_channel_session(self, channel_key: str, session_id: str) -> bool:
+        """Map an existing session to a channel and refresh its activity together."""
+        async with self._atomic():
+            now = datetime.now(timezone.utc).isoformat()
+            async with self.db.execute(
+                "UPDATE sessions SET last_activity_at = ? WHERE id = ?", (now, session_id),
+            ) as cursor:
+                if cursor.rowcount == 0:
+                    return False
+            await self.db.execute(self._SET_CHANNEL_SESSION_SQL, (channel_key, session_id, now))
+        return True
 
     # --- Session cleanup queries (V3) ---
 

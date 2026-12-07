@@ -164,7 +164,8 @@ telegram:
   stream_mode: partial           # "partial" (edit messages) or "full" (wait for complete)
   # Files and media users send (documents, voice, audio, video, ...) are saved
   # under <workspace>/.uploads/<session id>/ and the agent gets the path.
-  # false writes nothing to disk; photos, PDFs and text are still read inline.
+  # false leaves attachments out of session uploads. Inline reading still
+  # works, and enabled transcription removes its temporary media afterward.
   # save_attachments: true
   #
   # Feed the source inbox from watched group chats, reaching it as the source

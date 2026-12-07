@@ -176,6 +176,11 @@ class AgentClient(Protocol):
         """
         ...
 
+    @property
+    def supports_scoped_interrupt(self) -> bool:
+        """Whether an interrupt addresses a native turn rather than the current one."""
+        return False
+
     async def stop_task(self, task_id: str) -> None:
         """Stop one background task (sub-agent, shell, workflow) of the
         runtime without touching the turn. The default: unsupported."""
