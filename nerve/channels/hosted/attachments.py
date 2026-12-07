@@ -5,9 +5,10 @@ workspace, and the file's line in the prompt names the saved path. The
 prompt rules follow the self-hosted Slack channel. Text files are put in the
 prompt text, images and PDFs become base64 blocks, ZIP files are unpacked
 one level by :func:`extract_zip`, and any other file gets a metadata line
-only. An image or a PDF that is too large for the model is a metadata line,
+only. A file that is too large for the prompt keeps its line and its path,
 and the agent can open the saved file with its tools. Nerve never reads more
-than the limits below, also when the event does not give the size.
+than the limits below, also when the event does not give the size. File
+names and media types are the sender's text: each shows on one line.
 """
 
 from __future__ import annotations
@@ -19,17 +20,20 @@ from typing import Awaitable, Callable
 from nerve.agent.backends.images import MAX_IMAGE_BYTES
 from nerve.channels.archives import IMAGE_EXT_TO_MIME, MAX_TEXT_SIZE, TEXT_EXTENSIONS, extract_zip
 from nerve.channels.hosted.contract.model import AttachmentReference
+from nerve.channels.uploads import label_text
 
 # The self-hosted per-file limit, and the largest file that the gateway
 # delivers from a mail. A file larger than one transfer is read in ranges.
 MAX_FILE_BYTES = 20_000_000
-# All files of one message together, with the content unpacked from ZIP
-# files: room for two files of the largest size and for that content.
+# The bytes that Nerve reads for the files of one message together: room
+# for two files of the largest size.
 MAX_MESSAGE_BYTES = 48_000_000
-# The largest PDF that goes into the prompt as a block. Its base64 text, 4/3
-# of the bytes, must fit the model's request of 32 MB with the rest of the
-# session. A larger PDF is a saved file with its metadata line.
-MAX_PDF_BYTES = 16 * 1024 * 1024
+# What the files of one message put into the prompt together: inline text,
+# the bytes of image and PDF blocks, and the content unpacked from ZIP files.
+# The base64 text of the blocks, 4/3 of the bytes, must fit the model's
+# request of 32 MB with the rest of the session. A file that does not fit
+# keeps its metadata line and its saved path.
+MAX_INLINE_BYTES = 16 * 1024 * 1024
 _ZIP_TYPES = ("application/zip", "application/x-zip-compressed")
 
 # Reads up to the given number of bytes of an attachment; ``None`` on failure.
@@ -70,17 +74,23 @@ async def extract_attachments(
 
     Each file is read up to :data:`MAX_FILE_BYTES`, or up to one byte past
     it when the event does not give the size, so a file that is too large is
-    refused, not cut. Each file that is read is saved, and its line names the
-    saved path. When a read fails, the file gets its metadata line only. The
-    message budget counts the bytes read and also the content unpacked from
-    a ZIP file.
+    refused, not cut. A file that ends before the size that the event gives
+    is not complete. Each complete file is saved, and its line names the
+    saved path. When a read fails, the file gets its metadata line only.
+
+    Two budgets bound one message. The reads take at most
+    :data:`MAX_MESSAGE_BYTES`: a read takes its whole length before it starts
+    and gives back what it did not bring, so the ranges of a read that fails
+    still count. The prompt takes at most :data:`MAX_INLINE_BYTES` from the
+    files, in their order.
     """
     parts: list[str] = []
     blocks: list[dict[str, str]] = []
     budget = MAX_MESSAGE_BYTES
+    inline = MAX_INLINE_BYTES
     for attachment in attachments:
-        name = attachment.name or "unnamed"
-        media_type = attachment.media_type
+        name = label_text(attachment.name) or "unnamed"
+        media_type = label_text(attachment.media_type)
         size = attachment.size_bytes
         meta = f"[File: {name} ({_size_text(size)}, {media_type or 'unknown type'})]"
         if size > MAX_FILE_BYTES:
@@ -92,45 +102,50 @@ async def extract_attachments(
         if length > budget:
             parts.append(f"{meta}\n(Skipped: the message's files are too large together)")
             continue
+        budget -= length
         data = await read(attachment, length)
-        if data is None:
+        if data is not None:
+            budget += length - len(data)
+        if data is None or (size and len(data) != size):
             parts.append(meta)
             continue
-        budget -= len(data)
         if len(data) > MAX_FILE_BYTES:
             parts.append(f"{meta}\n(Too large or not downloadable)")
             continue
         saved = await save(attachment, data)
         head = f"{meta}\n[Saved to {saved}]" if saved is not None else meta
         kind = _kind(name, media_type)
-        if kind == "text":
-            if len(data) > MAX_TEXT_SIZE:
-                parts.append(f"{head}\n(Text file too large to inline: {_size_text(len(data))})")
-            else:
-                parts.append(f"{head}\n```\n{data.decode('utf-8', errors='replace')}\n```")
-        elif kind == "zip":
-            zip_blocks, zip_text = extract_zip(data, head)
-            budget -= len(zip_text.encode("utf-8")) + sum(
+        if kind == "zip":
+            zip_blocks, zip_text = extract_zip(data, head, inline)
+            inline -= len(zip_text.encode("utf-8")) + sum(
                 len(block["data"]) * 3 // 4 for block in zip_blocks
             )
             blocks.extend(zip_blocks)
             parts.append(zip_text)
-        elif kind == "image" and len(data) > MAX_IMAGE_BYTES:
-            parts.append(f"{head}\n(Image too large to inline: {_size_text(len(data))})")
-        elif kind == "pdf" and len(data) > MAX_PDF_BYTES:
-            parts.append(f"{head}\n(PDF too large to inline: {_size_text(len(data))})")
-        elif kind:
-            blocks.append({
+        elif kind == "text" and len(data) > MAX_TEXT_SIZE:
+            parts.append(f"{head}\n(Text file too large to inline: {_size_text(len(data))})")
+        elif not kind:
+            parts.append(head)
+        elif len(data) > inline or (kind == "image" and len(data) > MAX_IMAGE_BYTES):
+            parts.append(f"{head}\n(Too large to inline: {_size_text(len(data))})")
+        elif kind == "text":
+            inline -= len(data)
+            parts.append(f"{head}\n```\n{data.decode('utf-8', errors='replace')}\n```")
+        else:
+            inline -= len(data)
+            block = {
                 "type": "base64",
                 "media_type": "application/pdf" if kind == "pdf" else _image_type(name, media_type),
                 "data": base64.b64encode(data).decode("utf-8"),
-            })
-            parts.append(head)
-        else:
+            }
+            if kind == "pdf" and saved is not None:
+                # A backend without PDF input names the saved copy instead.
+                block["path"] = str(saved)
+            blocks.append(block)
             parts.append(head)
     return "\n".join(parts), blocks
 
 
 __all__ = [
-    "MAX_FILE_BYTES", "MAX_MESSAGE_BYTES", "MAX_PDF_BYTES", "Reader", "Saver", "extract_attachments",
+    "MAX_FILE_BYTES", "MAX_INLINE_BYTES", "MAX_MESSAGE_BYTES", "Reader", "Saver", "extract_attachments",
 ]

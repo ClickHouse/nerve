@@ -388,7 +388,7 @@ class TestMemberMail:
         assert lines[:7] == [
             NOTE, "",
             "[File: report-q3.pdf (18.9 MB, application/pdf)]", f"[Saved to {report_path}]",
-            "(PDF too large to inline: 18.9 MB)",
+            "(Too large to inline: 18.9 MB)",
             "[File: figures.csv (2 KB, text/csv)]", f"[Saved to {figures_path}]",
         ]
         assert f"```\n{figures.decode()}\n```" in run["user_message"]

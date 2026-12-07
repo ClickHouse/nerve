@@ -1644,20 +1644,27 @@ already be in Slack.
 
 `send_file` uploads a file of up to the connection's advertised file limit
 in chunks after its operation. The attachments of a message that starts a
-turn are read through the gateway before the turn, in ranges of at most
-16 MiB. One file is read up to 20 MB (20,000,000 bytes). The files of one
-message are read up to 48 MB together, and the content unpacked from ZIP
-files counts against the same limit. Each file that is read is saved in the
-upload directory of the turn's session, `<workspace>/.uploads/<session id>/`,
-and recorded as a web UI upload is: deleting the session in the web UI or the
+turn are read through the gateway before the turn, after the gateway has
+the acknowledgement of the event, in ranges of at most 16 MiB. One file is
+read up to 20 MB (20,000,000 bytes), and the files of one message up to
+48 MB together. A file that ends before the size that the event gives is
+not complete and is not saved. Each complete file is saved in the upload
+directory of the turn's session, `<workspace>/.uploads/<session id>/`, and
+recorded as a web UI upload is: deleting the session in the web UI or the
 API deletes the files, archiving it does not, and nothing else prunes them.
-The turn names each saved path (`[Saved to …]`), so the agent can open the
-file with its tools. The Socket Mode rules then apply: text files go into
-the prompt, images and PDFs are attached, ZIP files are unpacked one level,
-and any other file is a line with its name, size and type. A text file over
-512 KB, an image over the model's 5 MB image limit, and a PDF over 16 MiB
-are not put in the prompt: the turn gives their line and the saved path. A
-file that is not read or not saved is a line without a path.
+Thus the files stay on disk until their session is deleted, and an email
+conversation keeps one session. The turn names each saved path
+(`[Saved to …]`), so the agent can open the file with its tools. The Socket
+Mode rules then apply: text files go into the prompt, images and PDFs are
+attached, ZIP files are unpacked one level, and any other file is a line
+with its name, size and type. What the files of one message put into the
+prompt is at most 16 MiB together: inline text, the bytes of images and
+PDFs, and the content unpacked from ZIP files. A text file over 512 KB, an
+image over the model's 5 MB image limit, and a file that does not fit the
+16 MiB are not put in the prompt: the turn gives their line and the saved
+path. A file that is not read or not saved is a line without a path. File
+names and types show on one line each, without line breaks or control
+characters.
 
 A notification card has one button for each answer. Nerve sends it through
 the gateway's `notify` operation, and the gateway posts it in the agent's

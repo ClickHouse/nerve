@@ -21,6 +21,7 @@ import asyncio
 import base64
 import json
 import logging
+import threading
 import uuid
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -851,6 +852,35 @@ class TestAttachments:
             (read["target"]["attachment"]["id"], read["offset_bytes"], read["length_bytes"]) for read in reads
         ] == [("F_NOTES", 0, len(notes)), ("F_IMAGE", 0, len(image)), ("F_BINARY", 0, 10)]
         assert reads[0]["target"]["origin"]["message"] == {"id": "1700000400.000300"}
+        # A read names the file by its ID only: the sender's text stays in Nerve.
+        assert [read["target"]["attachment"] for read in reads] == [
+            {"id": "F_NOTES"}, {"id": "F_IMAGE"}, {"id": "F_BINARY"},
+        ]
+
+    async def test_the_files_are_read_only_after_the_gateway_has_the_acknowledgement(self, hosted):
+        stream = await hosted.stream()
+        hosted.gateway.files = {"F_DATA": b"0" * 10}
+        hosted.gateway.unavailable_acks = 1000
+        inbox_id = hosted.gateway.store(attachment_event([{"id": "F_DATA", "name": "data.bin", "size_bytes": 10}]))
+
+        await stream.nudge("invoke")
+        await hosted.gateway.wait_for(lambda: len(hosted.gateway.acks) >= 3)
+        assert hosted.gateway.sent_operations("file_read") == []
+        assert hosted.turns.runs == []
+        hosted.gateway.unavailable_acks = 0
+        await hosted.acknowledged(inbox_id)
+        await hosted.turns.wait_for(1)
+
+        assert len(hosted.gateway.sent_operations("file_read")) == 1
+
+    async def test_without_a_sticky_period_the_files_and_the_turn_share_one_session(self, hosted):
+        hosted.router.engine.sessions.sticky_period_minutes = 0
+        hosted.gateway.files = {"F_DATA": b"0" * 10}
+
+        run = await turn_with(hosted, [{"id": "F_DATA", "name": "data.bin", "size_bytes": 10}])
+
+        assert await saved_files(hosted, run["session_id"]) == {"data.bin": b"0" * 10}
+        assert [path.name for path in (hosted.config.workspace / ".uploads").iterdir()] == [run["session_id"]]
 
     async def test_a_file_larger_than_one_transfer_is_read_in_ranges(self, hosted):
         archive = bytes(range(256)) * ((MAX_TRANSFER_BYTES + 1000) // 256)
@@ -879,7 +909,7 @@ class TestAttachments:
         path = saved_line(run["user_message"], "photo.png")
         assert run["user_message"] == (
             f"[File: photo.png (5.2 MB, image/png)]\n[Saved to {path}]\n"
-            "(Image too large to inline: 5.2 MB)\n\nsee the files"
+            "(Too large to inline: 5.2 MB)\n\nsee the files"
         )
         assert run["images"] is None
         assert await saved_files(hosted, run["session_id"]) == {"photo.png": photo}
@@ -914,6 +944,17 @@ class TestAttachments:
         assert await saved_files(hosted, run["session_id"]) == {}
         assert not (hosted.config.workspace / ".uploads").exists()
 
+    async def test_no_log_names_a_file_of_a_delivered_message(self, hosted, caplog):
+        hosted.gateway.files = {"F_DATA": b"0" * 10}
+
+        with caplog.at_level(logging.INFO):
+            run = await turn_with(hosted, [{"id": "F_DATA", "name": "secret-plan.bin", "size_bytes": 10}])
+
+        assert "secret-plan" in run["user_message"]
+        assert "Hosted slack message in D0DIRECT: 13 characters, 1 attachments" in caplog.text
+        assert "secret-plan" not in caplog.text
+        assert "see the files" not in caplog.text
+
     async def test_a_file_that_cannot_be_saved_keeps_its_metadata_line(self, hosted, monkeypatch, caplog):
         def full(path: Path, data: bytes) -> None:
             raise OSError(28, "No space left on device", str(path))
@@ -921,7 +962,7 @@ class TestAttachments:
         monkeypatch.setattr(hosted_channel_module, "write_saved_file", full)
         hosted.gateway.files = {"F_DATA": b"0" * 10}
 
-        with caplog.at_level(logging.WARNING, logger="nerve.channels.hosted.channel"):
+        with caplog.at_level(logging.INFO):
             run = await turn_with(hosted, [{"id": "F_DATA", "name": "secret-plan.bin", "size_bytes": 10}])
 
         assert run["user_message"] == "[File: secret-plan.bin (0 KB, unknown type)]\n\nsee the files"
@@ -929,6 +970,34 @@ class TestAttachments:
         # The log names the attachment ID and the reason, never the sender's file name.
         assert "attachment F_DATA was not saved: No space left on device" in caplog.text
         assert "secret-plan" not in caplog.text
+
+    async def test_a_save_that_is_cancelled_finishes_its_write_and_its_record(self, hosted, monkeypatch):
+        writing, release = threading.Event(), threading.Event()
+        write = hosted_channel_module.write_saved_file
+
+        def slow(path: Path, data: bytes) -> None:
+            writing.set()
+            release.wait(5)
+            write(path, data)
+
+        monkeypatch.setattr(hosted_channel_module, "write_saved_file", slow)
+        channel = hosted.runtime.channels["slack"]
+        save = asyncio.create_task(
+            channel._save_attachment("s-cancelled", AttachmentReference(id="F1", name="data.bin"), b"data"),
+        )
+        await asyncio.to_thread(writing.wait, 5)
+
+        save.cancel()
+        release.set()
+        with pytest.raises(asyncio.CancelledError):
+            await save
+        # The shielded write and record go on after the cancel.
+        for _ in range(100):
+            if await saved_files(hosted, "s-cancelled"):
+                break
+            await asyncio.sleep(0.02)
+
+        assert await saved_files(hosted, "s-cancelled") == {"data.bin": b"data"}
 
     async def test_a_save_that_is_not_recorded_leaves_no_file(self, hosted, monkeypatch):
         async def refuse(**_: Any) -> None:
