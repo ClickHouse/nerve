@@ -1,4 +1,4 @@
-import { useId, useMemo, useState, type KeyboardEvent, type ReactNode } from 'react';
+import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
 import { BookOpen, Check, ExternalLink, Loader2, Minus, Tag, X } from '../../ui/icons';
 import type { ToolCallBlockData } from '../../../types/chat';
 import { useChatStore } from '../../../stores/chatStore';
@@ -56,6 +56,12 @@ export function LibraryInstallBlock({ block, fallback = null }: {
   const [unticked, setUnticked] = useState<ReadonlySet<string>>(() => new Set());
   /** The ids sent from this card ([] for Not now); null until a click. */
   const [sent, setSent] = useState<string[] | null>(null);
+  // After a click the buttons go, and the status line takes the focus, so
+  // that Escape stays in the card while the installs run.
+  const statusRef = useRef<HTMLParagraphElement>(null);
+  useEffect(() => {
+    if (sent !== null) statusRef.current?.focus();
+  }, [sent]);
   const result = useMemo(() => parseInstallResult(block.result, !!block.isError), [block.result, block.isError]);
 
   const reasonText = offerReason(block.input) || (mine ? offerReason(pendingInput) : '');
@@ -125,8 +131,9 @@ export function LibraryInstallBlock({ block, fallback = null }: {
   });
 
   const onKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
-    if (e.key === 'Escape' && !locked) {
-      // Kept in the card, whatever has the focus: the turn waits for it.
+    if (e.key === 'Escape') {
+      // Kept in the card, whatever has the focus: the turn waits for the
+      // answer, then for the installs that the answer starts.
       e.preventDefault();
       e.stopPropagation();
     }
@@ -165,7 +172,12 @@ export function LibraryInstallBlock({ block, fallback = null }: {
               </Button>
             </>
           ) : (
-            <p role="status" className="px-1 py-2 flex items-center gap-2 text-sm text-text-muted">
+            <p
+              ref={statusRef}
+              role="status"
+              tabIndex={-1}
+              className="px-1 py-2 flex items-center gap-2 text-sm text-text-muted focus:outline-none"
+            >
               {sent.length > 0 && <Loader2 size={13} className="animate-spin text-accent" aria-hidden="true" />}
               {sent.length > 0 ? 'Installing…' : 'Not installed'}
             </p>
@@ -262,6 +274,8 @@ function StateBadge({ state }: { state: ItemState }) {
   switch (state.kind) {
     case 'installed':
       return <Badge tone="success"><Check size={10} aria-hidden="true" />Installed</Badge>;
+    case 'installed_off':
+      return <Badge tone="warning"><Check size={10} aria-hidden="true" />Installed, off</Badge>;
     case 'failed':
       return <Badge tone="danger"><X size={10} aria-hidden="true" />Failed</Badge>;
     default:
@@ -297,6 +311,9 @@ function ResolvedCard({ items, stateFor, leftOut = [], footer }: {
                 </div>
                 {state?.kind === 'failed' && state.message && (
                   <p className="mt-1 text-xs text-error leading-relaxed break-words">{state.message}</p>
+                )}
+                {state?.kind === 'installed_off' && state.message && (
+                  <p className="mt-1 text-xs text-text-muted leading-relaxed break-words">{state.message}</p>
                 )}
               </li>
             );

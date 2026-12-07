@@ -3028,8 +3028,9 @@ the buttons **Install** and **Not now**. On **Install**, Nerve installs the
 ticked skills in the name of the person who clicked (the person of the web
 chat's connection), with the same write as the Skills page; the control
 plane checks that person's rights. It never uses the session's cause. The
-result says, for each skill, installed, not ticked, failed (with a sentence)
-or left out, and ends with one line of JSON that the card reads. The tool
+result says, for each skill, installed, installed but not on (Nerve could
+not turn it on), not ticked, failed (with a sentence) or left out, and ends
+with one line of JSON that the card reads. The tool
 refuses (`no_card`) in a session without the web chat (Telegram, a cron job,
 the autonomous onboarding), and on a locked instance (`locked`), where the
 Skills page refuses an install too. In those cases the agent gives the

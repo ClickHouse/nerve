@@ -183,7 +183,7 @@ class TestTheCard:
         assert payload == result.structured
         assert payload == {
             "outcome": "installed", "items": event["tool_input"]["items"],
-            "installed": [DECK], "failed": [], "not_chosen": [MEETING],
+            "installed": [DECK], "not_on": [], "failed": [], "not_chosen": [MEETING],
             "left_out": [
                 {"id": HANDOVER, "why": "installed"},
                 {"id": RELEASE, "why": "installed"},
@@ -244,7 +244,7 @@ class TestTheCard:
         ]
 
     @pytest.mark.parametrize("reason", [
-        REASON_PRINCIPAL_REFUSED, REASON_ITEM_NOT_AVAILABLE, REASON_NOT_TURNED_ON, "a_later_reason",
+        REASON_PRINCIPAL_REFUSED, REASON_ITEM_NOT_AVAILABLE, "a_later_reason",
     ])
     async def test_a_write_refusal_has_a_sentence(self, hub, rig, reason):
         rig.engine.install_library_item.side_effect = LibraryWriteError(reason)
@@ -253,11 +253,25 @@ class TestTheCard:
         payload = _payload(await task)
         assert payload["failed"] == [{"id": MEETING, "message": INSTALL_SENTENCES.get(reason, INSTALL_FAILED_SENTENCE)}]
 
+    async def test_an_install_that_nerve_cannot_turn_on_is_installed_and_off(self, hub, rig):
+        """The write is done: the agent must not offer the skill again or say
+        that it is not installed."""
+        rig.engine.install_library_item.side_effect = LibraryWriteError(REASON_NOT_TURNED_ON)
+        task, event = await _offer(hub, rig, {"items": [MEETING], "reason": "It fits."})
+        hub.resolve(event["interaction_id"], {"install": [MEETING]}, answered_by=CLICKER)
+        result = await task
+        payload = _payload(result)
+        assert payload["installed"] == [] and payload["failed"] == []
+        assert payload["not_on"] == [{"id": MEETING, "message": INSTALL_SENTENCES[REASON_NOT_TURNED_ON]}]
+        assert f"Installed, but not on: {MEETING}." in result.text_content
+        assert "Not installed" not in result.text_content
+
     async def test_nothing_to_offer_shows_no_card(self, hub, rig):
         result = await library_offer_install_handler(_ctx(rig), {"items": [HANDOVER, UNKNOWN], "reason": "x"})
         assert not result.is_error and not hub.messages
         assert _payload(result) == {
-            "outcome": "nothing_to_offer", "items": [], "installed": [], "failed": [], "not_chosen": [],
+            "outcome": "nothing_to_offer", "items": [], "installed": [], "not_on": [], "failed": [],
+            "not_chosen": [],
             "left_out": [{"id": HANDOVER, "why": "installed"}, {"id": UNKNOWN, "why": "not_offered"}],
         }
         assert rig.browse.queries == [{"id": [UNKNOWN]}]

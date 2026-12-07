@@ -224,6 +224,38 @@ describe('library_offer_install: the live card', () => {
     }
   });
 
+  it('keeps Escape in the card after Install, while the installs run', async () => {
+    const onDocumentKey = vi.fn();
+    document.addEventListener('keydown', onDocumentKey);
+    try {
+      show(ALL);
+      await userEvent.click(installButton());
+      answered(ALL.map(i => i.id));
+      // The buttons are gone: the status line holds the focus.
+      expect(screen.getByRole('status')).toHaveFocus();
+      await userEvent.keyboard('{Escape}');
+      expect(onDocumentKey.mock.calls.some(([e]) => (e as KeyboardEvent).key === 'Escape')).toBe(false);
+    } finally {
+      document.removeEventListener('keydown', onDocumentKey);
+    }
+  });
+
+  it('shows a skill that Nerve installed and could not turn on as installed and off', () => {
+    const offMessage = 'The skill is installed, but Nerve could not turn it on.';
+    render(<LibraryInstallBlock block={offer([PR_REVIEW.id, DECK.id], {
+      status: 'complete',
+      result: resultOf({
+        outcome: 'installed', items: [PR_REVIEW, DECK], installed: [PR_REVIEW.id],
+        not_on: [{ id: DECK.id, message: offMessage }], failed: [], not_chosen: [], left_out: [],
+      }),
+    })} />);
+    expect(within(rowOf('PR review')).getByText('Installed')).toBeInTheDocument();
+    const deck = within(rowOf('Deck'));
+    expect(deck.getByText('Installed, off')).toBeInTheDocument();
+    expect(deck.getByText(offMessage)).toBeInTheDocument();
+    expect(deck.queryByText('Failed')).not.toBeInTheDocument();
+  });
+
   it('locks when the wait ends elsewhere, and shows the outcome once the result is in', () => {
     const block = offer([PR_REVIEW.id, DECK.id]);
     pause([PR_REVIEW, DECK]);

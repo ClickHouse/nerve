@@ -466,6 +466,7 @@ def _left_out_text(left_out: list[dict]) -> list[str]:
 def _offer_result(
     outcome: str, offered: list[dict], left_out: list[dict], *,
     installed: tuple[str, ...] | list[str] = (),
+    not_on: tuple[dict, ...] | list[dict] = (),
     failed: tuple[dict, ...] | list[dict] = (),
     not_chosen: tuple[str, ...] | list[str] = (),
 ) -> ToolResult:
@@ -475,6 +476,7 @@ def _offer_result(
         "outcome": outcome,
         "items": offered,
         "installed": list(installed),
+        "not_on": list(not_on),
         "failed": list(failed),
         "not_chosen": list(not_chosen),
         "left_out": left_out,
@@ -492,6 +494,12 @@ def _offer_result(
             lines.append(
                 f"Installed and on, in the name of the person: {', '.join(installed)}. They reach this "
                 "session at a later turn, and every new session."
+            )
+        if not_on:
+            lines.append(
+                f"Installed, but not on: {', '.join(entry['id'] for entry in not_on)}. Nerve could not "
+                "turn them on: a person turns them on with their switch on the Skills page. Do not "
+                "offer them again."
             )
         if not_chosen:
             lines.append(
@@ -571,11 +579,16 @@ async def library_offer_install_handler(ctx: ToolContext, args: dict) -> ToolRes
     if principal is None:
         return _refused(NOT_PERSON, NOT_PERSON_SENTENCE)
     installed: list[str] = []
+    not_on: list[dict] = []
     failed: list[dict] = []
     for item_id in chosen:
         try:
             await engine.install_library_item(item_id, principal)
         except LibraryWriteError as e:
+            if e.reason == REASON_NOT_TURNED_ON:
+                # The install is done; only the switch of the skill is off.
+                not_on.append({"id": item_id, "message": INSTALL_SENTENCES[REASON_NOT_TURNED_ON]})
+                continue
             logger.info("Library install of %s from the card refused (%s)", item_id, e.reason)
             failed.append({"id": item_id, "message": INSTALL_SENTENCES.get(e.reason, INSTALL_FAILED_SENTENCE)})
             continue
@@ -585,12 +598,13 @@ async def library_offer_install_handler(ctx: ToolContext, args: dict) -> ToolRes
             continue
         installed.append(item_id)
     logger.info(
-        "Library card in session %s: installed %s, failed %s, not ticked %s",
-        ctx.session_id, installed, [entry["id"] for entry in failed], not_chosen,
+        "Library card in session %s: installed %s, not on %s, failed %s, not ticked %s",
+        ctx.session_id, installed, [entry["id"] for entry in not_on],
+        [entry["id"] for entry in failed], not_chosen,
     )
     return _offer_result(
         OUTCOME_INSTALLED, offered, left_out,
-        installed=installed, failed=failed, not_chosen=not_chosen,
+        installed=installed, not_on=not_on, failed=failed, not_chosen=not_chosen,
     )
 
 
@@ -660,7 +674,8 @@ LIBRARY_OFFER_INSTALL_SPEC = ToolSpec(
         "The card shows each skill as the library describes it, with a tick box, and the buttons "
         "Install and Not now. Skills that are on this agent already, or that the organization does "
         "not offer to it, are left out. On Install, Nerve installs the ticked skills in the name of "
-        "the person who clicked. The result says, for each skill, installed, not ticked or failed. "
+        "the person who clicked. The result says, for each skill, installed, installed but not on, "
+        "not ticked or failed. "
         "Say that a skill is installed only when the result says so. Do not offer a skill again in "
         "this session after the person did not install it, unless the person asks.\n"
         "Only the web chat shows the card: in other channels (Telegram, cron) the call fails; then "

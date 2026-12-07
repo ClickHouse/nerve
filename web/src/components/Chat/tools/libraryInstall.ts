@@ -39,6 +39,8 @@ export interface LibraryInstallResult {
   /** The items of the card, with the library's data. */
   items: LibraryOfferItem[];
   installed: string[];
+  /** Installed, but Nerve could not turn the skill on: its switch is off. */
+  notOn: Array<{ id: string; message: string }>;
   failed: Array<{ id: string; message: string }>;
   notChosen: string[];
   /** Items the server took off the card before it was shown. */
@@ -48,6 +50,7 @@ export interface LibraryInstallResult {
 /** What became of one item of the card. */
 export type ItemState =
   | { kind: 'installed' }
+  | { kind: 'installed_off'; message: string }
   | { kind: 'failed'; message: string }
   | { kind: 'not_installed' };
 
@@ -129,9 +132,7 @@ function resultFrom(raw: string): LibraryInstallResult | null {
     return null;
   }
   if (!isRecord(value) || !OUTCOMES.has(str(value.outcome))) return null;
-  const failed = Array.isArray(value.failed)
-    ? value.failed.flatMap(f => (isRecord(f) && str(f.id) ? [{ id: str(f.id), message: str(f.message).trim() }] : []))
-    : [];
+  const failed = messages(value.failed);
   const leftOut = Array.isArray(value.left_out)
     ? value.left_out.flatMap(l => (isRecord(l) && str(l.id)
       ? [{ id: str(l.id), why: (LEFT_OUT_WHY.has(str(l.why)) ? l.why : 'not_offered') as LeftOutWhy }]
@@ -141,10 +142,17 @@ function resultFrom(raw: string): LibraryInstallResult | null {
     outcome: value.outcome as LibraryInstallResult['outcome'],
     items: offerItems(value.items),
     installed: strings(value.installed),
+    notOn: messages(value.not_on),
     failed,
     notChosen: strings(value.not_chosen),
     leftOut,
   };
+}
+
+/** `[{id, message}]` entries of a result, with an id each. */
+function messages(value: unknown): Array<{ id: string; message: string }> {
+  if (!Array.isArray(value)) return [];
+  return value.flatMap(f => (isRecord(f) && str(f.id) ? [{ id: str(f.id), message: str(f.message).trim() }] : []));
 }
 
 /**
@@ -166,6 +174,8 @@ export function parseInstallResult(result: string | undefined, isError = false):
 /** The state of an item of the card in a result; null when the result does not name it. */
 export function stateOf(result: LibraryInstallResult, id: string): ItemState | null {
   if (result.installed.includes(id)) return { kind: 'installed' };
+  const off = result.notOn.find(f => f.id === id);
+  if (off) return { kind: 'installed_off', message: off.message };
   const failure = result.failed.find(f => f.id === id);
   if (failure) return { kind: 'failed', message: failure.message };
   if (result.notChosen.includes(id)) return { kind: 'not_installed' };
@@ -179,7 +189,9 @@ export function stateOf(result: LibraryInstallResult, id: string): ItemState | n
  */
 export function resultItems(result: LibraryInstallResult, seen: LibraryOfferItem[] | null): LibraryOfferItem[] {
   const items = [...result.items];
-  const named = [...result.installed, ...result.failed.map(f => f.id), ...result.notChosen];
+  const named = [
+    ...result.installed, ...result.notOn.map(f => f.id), ...result.failed.map(f => f.id), ...result.notChosen,
+  ];
   for (const id of named) {
     if (items.some(i => i.id === id)) continue;
     items.push(seen?.find(i => i.id === id) ?? { id, name: id, description: '', version: '', tags: [] });
