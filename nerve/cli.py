@@ -2180,10 +2180,25 @@ def doctor_report(config, config_source: str = "", check_api: bool = False) -> s
             lines.append(f"[OK] Memory backend: Loom, through the MCP gateway at {config.mcp_gateway_url}")
         else:
             errors.append("[ERR] Memory backend: Loom, but mcp_gateway_url is not set, so Loom cannot be reached")
-    elif config.memory.embed_base_url and config.embedding_api_key:
+    elif config.memory.embed_api_key:
         lines.append(
-            f"[OK] Embeddings: {config.memory.embed_base_url}, key "
-            f"...{config.embedding_api_key[-4:]} (vector embeddings enabled)"
+            f"[OK] Embeddings: {config.embedding_base_url}, memory.embed_api_key "
+            f"...{config.memory.embed_api_key[-4:]} (vector embeddings enabled)"
+        )
+        if not config.memory.embed_base_url:
+            warnings.append(
+                "[WARN] memory.embed_api_key is set without memory.embed_base_url: "
+                "it is sent to api.openai.com"
+            )
+    elif config.memory.embed_base_url and config.openai_api_key:
+        lines.append(
+            f"[OK] Embeddings: {config.memory.embed_base_url}, openai_api_key "
+            f"...{config.openai_api_key[-4:]} (vector embeddings enabled)"
+        )
+    elif config.memory.embed_base_url:
+        warnings.append(
+            "[WARN] memory.embed_base_url is set but no embeddings key "
+            "(memory.embed_api_key or openai_api_key): using LLM-based memory recall"
         )
     elif config.embedding_api_key:
         lines.append(

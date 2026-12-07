@@ -23,6 +23,8 @@ its status comes from the configuration and the workspace files.
 
 from __future__ import annotations
 
+from urllib.parse import urlsplit
+
 import hashlib
 import json
 import os
@@ -1143,20 +1145,23 @@ def derive(facts: Facts) -> list[Step]:
             detail = {
                 "backend": config.memory.backend,
                 "openai_api_key": key,
-                "embeddings_chosen": bool(config.openai_api_key),
+                "embeddings_chosen": bool(config.embedding_api_key),
+                "embed_base_url": config.memory.embed_base_url,
                 "embed_model": config.memory.embed_model or "text-embedding-3-small",
             }
             # Loom embeds and recalls on its side: nothing to set up here.
             loom = config.memory.backend == "loom"
             if loom:
                 summary = "Kept in Loom"
-            elif config.openai_api_key:
+            elif config.memory.embed_base_url and config.embedding_api_key:
+                summary = f"Embeddings via {urlsplit(config.memory.embed_base_url).hostname} · vector search on"
+            elif config.embedding_api_key:
                 summary = f"OpenAI key (…{key['last4']}) · vector search on" if key["last4"] else "OpenAI key · vector search on"
             elif STEP_MEMORY in answered:
                 summary = "LLM-ranked recall (chosen)"
             else:
                 summary = ""
-            done = bool(loom or config.openai_api_key or STEP_MEMORY in answered)
+            done = bool(loom or config.embedding_api_key or STEP_MEMORY in answered)
             if done:
                 status = STATUS_DONE
             elif locked:
