@@ -2027,6 +2027,7 @@ Three differences from the inbound policy:
 | Key | Type | Default | Description |
 |-----|------|---------|-------------|
 | `email.enabled` | bool | `false` | Take the mail that members of the agent send to its address. Hosted mode only |
+| `email.upload_origins` | list | `[]` | External mode only. The origins of the object store to which Nerve may send the bytes of a file that the agent attaches to the email that it sends: `https://host[:port]` each, nothing after it (a list, or one text with commas), with the rules of `artifacts.upload_origins`. While it is empty, the agent has no `attach_email_file` (see [Sending files by email](#sending-files-by-email)). `email.enabled` does not change it |
 
 ```yaml
 email:
@@ -2086,6 +2087,66 @@ email channel, because the settings became usable after startup or the
 hosted channels did not start, it says that a restart is needed.
 
 `send_channel_message` cannot post through the email channel.
+
+### Sending files by email
+
+In external mode, the platform gives the agent its email tools through the
+server `email` of the MCP gateway's catalog (see
+[MCP servers in external mode](#mcp-servers-in-external-mode)). Its tool
+`send` takes the IDs of attached files in `attachments`. The agent gets such
+an ID with the tool `attach_email_file(path)`. The tool exists while
+`email.upload_origins` is set and the catalog has the server `email`. Nerve
+reads the key for each session and for each call, so a reload needs no
+restart. Under lockdown, and where the platform sets it, state it in the
+tracked settings with a `${VAR}` reference (a list separated by commas):
+
+```yaml
+# workspace/config/settings.yaml
+email:
+  upload_origins: ${NERVE_EMAIL_UPLOAD_ORIGINS:-}
+```
+
+The tool:
+
+1. Describes the file by the path rules of a published bundle: a regular
+   file below the workspace, with no symbolic link and no hidden name on the
+   way. A file under `.uploads/` must be copied to another path first. The
+   name must be one that a file of an email can have: an extension after
+   its last dot, at most 255 bytes, no white space at its start or end, and
+   no control or format character. Nerve does not change a name.
+2. Checks the size: 1 byte to 20 MB (20,000,000 bytes). One email can carry
+   about 29 MB of files in total, so two files of 20 MB do not fit in one
+   email.
+3. Reads the file once for its SHA-256, and calls `begin_attachment` of the
+   server `email` with the name, the media type (from the extension), the
+   size and the SHA-256. The platform checks its rules and answers with the
+   attachment ID and an upload link.
+4. Sends the file to the link: one `PUT` with exactly the headers of the
+   link and the bytes of the file. The origin of the link must be one of
+   `email.upload_origins`, compared as for `artifacts.upload_origins`. The
+   headers must sign the size, the checksum and `If-None-Match: *`, and must
+   name no header of the connection (`Host`, `Transfer-Encoding`, `Proxy-*`
+   and the like). Otherwise Nerve sends nothing.
+5. Gives the model the attachment ID to give in `attachments` of
+   `mcp__email__send`. An ID is for one email of this agent. An ID that is
+   not sent expires.
+
+The model does not get `begin_attachment`: Nerve keeps it out of the tool
+list as it keeps the upload tools of `nerve-artifacts` (Claude:
+`--disallowedTools`; Codex and its workers:
+`mcp_servers.email.disabled_tools`). The other tools of `email` stay tools of
+the model. As for a published artifact (see
+[Publishing artifacts](#publishing-artifacts)), the upload link is in no
+tool result, error text or log line, the upload follows no redirect and goes
+out through the proxy environment variables of the Nerve service, and the
+records of the `httpx` and `httpcore` loggers are emptied while it runs. A
+file that changes between its hash and its upload fails the attachment.
+
+Each refusal of the platform is a sentence in the result, for example for a
+type of file that the mail service does not send (such as `.exe`). An email
+server of a release without attachments, and a platform with attachments
+off, give the same result: "Files cannot be attached to the email of this
+agent now. Send the email without files."
 
 ## Notification delivery
 
@@ -2592,7 +2653,9 @@ environment variables for this request. One request takes at most 5 seconds.
 - The model does not get the three upload tools of the server `nerve-artifacts`
   (`begin_artifact_version`, `get_artifact_upload_links`,
   `complete_artifact_version`): Nerve calls them itself (see
-  [Publishing artifacts](#publishing-artifacts)).
+  [Publishing artifacts](#publishing-artifacts)). The same is true of
+  `begin_attachment` of the server `email` (see
+  [Sending files by email](#sending-files-by-email)).
 
 The clients get each gateway server as an HTTP MCP server at its URL, without
 headers:

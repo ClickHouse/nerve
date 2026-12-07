@@ -1076,6 +1076,21 @@ PUBLISH_ARTIFACT_SCHEMA = {
     "required": ["path", "title"],
 }
 
+ATTACH_EMAIL_FILE_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "path": {
+            "type": "string",
+            "description": (
+                "The workspace path of the file to attach, relative to the workspace or absolute "
+                "below it: one regular file, not a folder, with no hidden name and no symbolic link "
+                "on the way"
+            ),
+        },
+    },
+    "required": ["path"],
+}
+
 LIBRARY_SEARCH_SCHEMA = {
     "type": "object",
     "properties": {

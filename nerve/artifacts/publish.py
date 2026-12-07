@@ -45,6 +45,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import contextlib
 import contextvars
 import hashlib
 import json
@@ -53,7 +54,7 @@ import re
 import time
 import uuid
 from collections import deque
-from collections.abc import AsyncIterator, Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -236,7 +237,7 @@ _UPLOADING: contextvars.ContextVar[bool] = contextvars.ContextVar("nerve_artifac
 # Their records name the address of a request and the headers of an
 # answer, and the store can repeat the link in a header (``Location``).
 HIDDEN_LOGGERS = ("httpx", "httpcore")
-HIDDEN_RECORD_TEXT = "artifact upload: the details of this HTTP record are not logged"
+HIDDEN_RECORD_TEXT = "upload: the details of this HTTP record are not logged"
 
 
 def _hidden_logger(name: str) -> bool:
@@ -262,6 +263,18 @@ def _upload_record_factory(previous: Callable[..., logging.LogRecord]) -> Callab
 
 if not getattr(logging.getLogRecordFactory(), "nerve_artifact_uploads", False):
     logging.setLogRecordFactory(_upload_record_factory(logging.getLogRecordFactory()))
+
+
+@contextlib.contextmanager
+def uploading() -> Iterator[None]:
+    """Empty the records of ``HIDDEN_LOGGERS`` that this task makes while the
+    block runs, as during the ``PUT`` of an artifact file. For another
+    upload to a link of the object store (an email attachment)."""
+    token = _UPLOADING.set(True)
+    try:
+        yield
+    finally:
+        _UPLOADING.reset(token)
 
 
 # --- When and where it exists ----------------------------------------------

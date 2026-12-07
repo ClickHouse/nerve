@@ -441,7 +441,7 @@ class CodexBackend:
         return bool(self._deps.gateway_port()) and self._deps.mint_session_token is not None
 
     def excluded_tools(self) -> set[str]:
-        excluded = config_excluded_tools(self.config, self._deps.library())
+        excluded = config_excluded_tools(self.config, self._deps.library(), self._deps.external_mcp_servers())
         if not self.nerve_tools_served():
             # The guidance of the library in the prompt follows these tools.
             excluded |= LIBRARY_TOOLS
@@ -778,8 +778,9 @@ class CodexBackend:
                         f'mcp_servers.{srv.name}.default_tools_approval_mode="approve"'
                     )
                     # The tools that only the runtime calls (the upload tools
-                    # of the artifacts server) are not offered to the model.
-                    # Their entry goes last (see below).
+                    # of the artifacts server, begin_attachment of the email
+                    # server) are not offered to the model. Their entry goes
+                    # last (see below).
                     hidden = runtime_only_catalog_tools([srv]).get(srv.name)
                     if hidden:
                         protected[srv.name] = set(hidden)

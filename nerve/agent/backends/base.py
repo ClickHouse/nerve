@@ -298,7 +298,7 @@ class AgentBackend(Protocol):
         ...
 
 
-def config_excluded_tools(config: Any, library: Any = None) -> set[str]:
+def config_excluded_tools(config: Any, library: Any = None, servers: Any = None) -> set[str]:
     """Registry tools the configuration leaves nothing to serve.
 
     Separate from a backend's own exclusions, which turn on the runtime
@@ -317,6 +317,9 @@ def config_excluded_tools(config: Any, library: Any = None) -> set[str]:
     ``library_proposals``) exist only where Nerve reads a library and
     ``library`` (the engine's :class:`~nerve.skills.library.GatewayLibrary`)
     has a library document; with no ``library`` they are left out.
+    ``attach_email_file`` exists only in external mode with
+    ``email.upload_origins`` set and the ``email`` server among ``servers``
+    (the MCP servers of the engine); with no ``servers`` it is left out.
     """
     excluded: set[str] = set()
     if not config.outbound_channels:
@@ -331,23 +334,36 @@ def config_excluded_tools(config: Any, library: Any = None) -> set[str]:
 
     if not publish_active(config):
         excluded.add(PUBLISH_TOOL)
+    from nerve.email_attachments import ATTACH_TOOL, attach_offered
+
+    if not attach_offered(config, servers):
+        excluded.add(ATTACH_TOOL)
     from nerve.skills.library_proposals import excluded_library_tools
 
     excluded.update(excluded_library_tools(config, library))
     return excluded
 
 
+def runtime_only_tools() -> dict[str, frozenset[str]]:
+    """The tools of catalog servers that only the runtime calls, by server
+    name: the upload tools of the ``nerve-artifacts`` server, which
+    ``publish_artifact`` uses (:data:`nerve.artifacts.publish.RUNTIME_ONLY_TOOLS`),
+    and ``begin_attachment`` of the ``email`` server, which
+    ``attach_email_file`` uses (:data:`nerve.email_attachments.RUNTIME_ONLY_TOOLS`)."""
+    from nerve.artifacts.publish import RUNTIME_ONLY_TOOLS as ARTIFACT_TOOLS
+    from nerve.email_attachments import RUNTIME_ONLY_TOOLS as EMAIL_TOOLS
+
+    return {**ARTIFACT_TOOLS, **EMAIL_TOOLS}
+
+
 def runtime_only_catalog_tools(servers: Any) -> dict[str, list[str]]:
     """The tools of the MCP gateway's catalog servers in ``servers`` that the
     model is not offered, by server name, sorted.
 
-    The runtime calls these tools itself: the upload tools of the
-    ``nerve-artifacts`` server, which ``publish_artifact`` uses
-    (:data:`nerve.artifacts.publish.RUNTIME_ONLY_TOOLS`). Each backend keeps
-    them out of the tool list of the model in its own form. Every other tool
-    of a server stays, also a tool that the runtime does not know.
+    The runtime calls these tools itself (:func:`runtime_only_tools`). Each
+    backend keeps them out of the tool list of the model in its own form.
+    Every other tool of a server stays, also a tool that the runtime does
+    not know.
     """
-    from nerve.artifacts.publish import RUNTIME_ONLY_TOOLS
-
     names = {getattr(server, "name", "") for server in servers if getattr(server, "enabled", True)}
-    return {name: sorted(tools) for name, tools in RUNTIME_ONLY_TOOLS.items() if name in names}
+    return {name: sorted(tools) for name, tools in runtime_only_tools().items() if name in names}

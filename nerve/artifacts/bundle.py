@@ -36,6 +36,10 @@ The description holds no file content. :func:`open_bundle_file` opens one
 file of a description for reading: a workspace file below the workspace,
 without following a link, and a generated page made again from its source
 file. A file that changed on disk changes the fingerprint.
+
+:func:`describe_workspace_file` and :func:`open_workspace_file` apply the
+same path rules to one regular file of any type, for a file that is sent
+alone (an email attachment).
 """
 
 from __future__ import annotations
@@ -832,3 +836,54 @@ def read_bundle_file(bundle: Bundle, path: str, max_bytes: int = MAX_FILE_BYTES)
     """The bytes of the file ``path`` of ``bundle`` (see :func:`open_bundle_file`).
     Raises :class:`BundleError` when the file has more than ``max_bytes``."""
     return _read_limited(open_bundle_file(bundle, path), path, max_bytes)
+
+
+@dataclass(frozen=True)
+class WorkspaceFile:
+    """The description of one regular file of the workspace."""
+
+    # The workspace, with its links resolved.
+    workspace: Path
+    # ``file.path`` is relative to the workspace, with "/" between the names.
+    file: BundleFile
+
+    @property
+    def name(self) -> str:
+        return PurePosixPath(self.file.path).name
+
+
+def describe_workspace_file(workspace: Path | str, path: str) -> WorkspaceFile:
+    """The description of the file ``path`` (relative to ``workspace``, or
+    absolute below it), by the path rules of a bundle: no ``..`` out of the
+    workspace, no symbolic link and no hidden name on the way, and a regular
+    file. Any type and any size: the caller applies its own limits. Raises
+    :class:`BundleError`."""
+    workspace = Path(os.path.abspath(workspace))
+    try:
+        workspace_real = workspace.resolve(strict=True)
+    except (OSError, RuntimeError):
+        raise BundleError(BundleRefusal.NOT_FOUND, "The workspace does not exist.") from None
+    parts = _relative_parts(workspace, workspace_real, path)
+    st = _lstat_below(workspace_real, parts)
+    if st is None:
+        raise BundleError(BundleRefusal.WORKSPACE_ROOT, "The workspace itself is not a file.")
+    if stat.S_ISDIR(st.st_mode):
+        raise BundleError(BundleRefusal.UNSUPPORTED, "The path is a folder, not a file.")
+    if not stat.S_ISREG(st.st_mode):
+        raise BundleError(BundleRefusal.SPECIAL_FILE, "The path is not a regular file.")
+    relative = _bundle_path(parts)
+    return WorkspaceFile(
+        workspace=workspace_real,
+        file=BundleFile(
+            path=relative, size=st.st_size, media_type=media_type(parts[-1]), mtime_ns=st.st_mtime_ns,
+            ctime_ns=st.st_ctime_ns, inode=st.st_ino, device=st.st_dev,
+        ),
+    )
+
+
+def open_workspace_file(described: WorkspaceFile) -> BinaryIO:
+    """Open the file of ``described`` for reading in binary mode, as
+    :func:`open_bundle_file` opens a workspace file: no link is followed on
+    the way, and the opened file must be the described file (otherwise
+    ``BundleRefusal.CHANGED``). Raises :class:`BundleError`."""
+    return _open_below(described.workspace, described.file.path.split("/"), described.file.path, described.file)

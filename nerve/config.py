@@ -1930,14 +1930,26 @@ class EmailConfig:
     ``enabled`` is read for each event, so a reload switches it on or off.
     Without usable ``channels.hosted`` settings, Nerve logs a warning and
     registers no email channel. See docs/config.md "Email".
+
+    ``upload_origins`` is for the mail that the agent sends, in external
+    mode: the origins of the object store to which the runtime may send
+    the bytes of a file that ``attach_email_file`` attaches
+    (``nerve/email_attachments.py``). While it is empty, the agent has no
+    ``attach_email_file``. ``enabled`` does not change it.
     """
 
     enabled: bool = False
+    # The origins of the object store of email attachments, each as
+    # ``scheme://host:port`` (``upload_origin``).
+    upload_origins: tuple[str, ...] = ()
 
     @classmethod
     @_coerced
     def from_dict(cls, d: dict) -> EmailConfig:
-        return cls(enabled=d.get("enabled", False))
+        return cls(
+            enabled=d.get("enabled", False),
+            upload_origins=_upload_origins(d.get("upload_origins"), "email.upload_origins"),
+        )
 
 
 @dataclass
@@ -3830,16 +3842,17 @@ def upload_origin(value: str) -> tuple[str, str, int] | None:
     return scheme, host.lower(), port if port is not None else (443 if scheme == "https" else 80)
 
 
-def _upload_origins(value: Any) -> tuple[str, ...]:
-    """``artifacts.upload_origins``: a list, or one text with the origins
-    separated by commas (the ``${VAR}`` form). Each entry is an origin and
-    nothing more. ``https`` only; ``http`` only for a loopback host (a local
-    stack). Any other entry stops the start with :class:`ConfigError`."""
+def _upload_origins(value: Any, key: str = "artifacts.upload_origins") -> tuple[str, ...]:
+    """The upload origins of the setting ``key`` (``artifacts.upload_origins``,
+    ``email.upload_origins``): a list, or one text with the origins separated
+    by commas (the ``${VAR}`` form). Each entry is an origin and nothing
+    more. ``https`` only; ``http`` only for a loopback host (a local stack).
+    Any other entry stops the start with :class:`ConfigError`."""
     if value is None or value == "":
         return ()
     items = value.split(",") if isinstance(value, str) else value
     if not isinstance(items, (list, tuple)):
-        raise ConfigError("artifacts.upload_origins must be a list of origins")
+        raise ConfigError(f"{key} must be a list of origins")
     origins: list[str] = []
     for item in items:
         text = str(item).strip().rstrip("/") if item is not None else ""
@@ -3848,12 +3861,12 @@ def _upload_origins(value: Any) -> tuple[str, ...]:
         origin = upload_origin(text)
         if origin is None or text.count("/") != 2 or "?" in text or "#" in text:
             raise ConfigError(
-                f"artifacts.upload_origins: {text!r} is not an origin (https://host[:port], nothing after it)",
+                f"{key}: {text!r} is not an origin (https://host[:port], nothing after it)",
             )
         scheme, host, port = origin
         if scheme == "http" and not _is_loopback_host(host):
             raise ConfigError(
-                f"artifacts.upload_origins: {text!r} is http; only https is allowed, "
+                f"{key}: {text!r} is http; only https is allowed, "
                 "except for a loopback host of a local stack",
             )
         origins.append(f"{scheme}://{f'[{host}]' if ':' in host else host}:{port}")
