@@ -26,21 +26,21 @@ interface Item {
   id: string;
   name: string;
   description: string;
-  version: string;
+  version: number;
   tags: string[];
 }
 
 const PR_REVIEW: Item = {
-  id: '@org/pr-review', name: 'PR review', version: '1.1.0', tags: ['github', 'review'],
+  id: '@org/pr-review', name: 'PR review', version: 3, tags: ['github', 'review'],
   // Library data: shown as it is, not as Markdown.
   description: 'Reviews pull requests and **leaves** comments.',
 };
 const RELEASE_NOTES: Item = {
-  id: '@org/release-notes', name: 'Release notes', version: '0.4.2', tags: [],
+  id: '@org/release-notes', name: 'Release notes', version: 1, tags: [],
   description: 'Writes release notes from merged changes.',
 };
 const DECK: Item = {
-  id: '@nerve/deck', name: 'Deck', version: '2.0.0', tags: ['slides'],
+  id: '@nerve/deck', name: 'Deck', version: 2, tags: ['slides'],
   description: 'Builds a slide deck from an outline.',
 };
 const ALL = [PR_REVIEW, RELEASE_NOTES, DECK];
@@ -111,7 +111,7 @@ describe('library_offer_install: the live card', () => {
     expect(tick('PR review')).toHaveAccessibleDescription('Reviews pull requests and **leaves** comments.');
     expect(form.queryByText('leaves', { selector: 'strong' })).not.toBeInTheDocument();
     expect(form.getByText('@org/pr-review')).toBeInTheDocument();
-    expect(form.getByText('v1.1.0')).toBeInTheDocument();
+    expect(form.getByText('v3')).toBeInTheDocument();
     expect(form.getByText('github')).toBeInTheDocument();
     expect(form.getByText('review')).toBeInTheDocument();
     expect(form.getByText('slides')).toBeInTheDocument();
@@ -298,7 +298,7 @@ describe('library_offer_install: the outcome', () => {
 
     const review = within(rowOf('PR review'));
     expect(review.getByText('Installed')).toBeInTheDocument();
-    expect(review.getByText('v1.1.0')).toBeInTheDocument();
+    expect(review.getByText('v3')).toBeInTheDocument();
     expect(review.getByText('@org/pr-review')).toBeInTheDocument();
     expect(review.getByRole('link', { name: /^View PR review/ })).toHaveAttribute('href', '/library?item=%40org%2Fpr-review');
     const notes = within(rowOf('Release notes'));

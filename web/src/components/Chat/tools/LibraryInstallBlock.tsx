@@ -220,7 +220,7 @@ function ItemTitle({ item, nameId }: { item: LibraryOfferItem; nameId?: string }
     <>
       <span className="flex flex-wrap items-center gap-x-2 gap-y-1">
         <span id={nameId} className="text-sm font-medium text-text break-words">{item.name}</span>
-        {item.version && <Badge>v{item.version}</Badge>}
+        {item.version !== null && <Badge>v{item.version}</Badge>}
       </span>
       <span className="block mt-0.5 text-2xs text-text-dim font-mono break-all">{item.id}</span>
     </>
