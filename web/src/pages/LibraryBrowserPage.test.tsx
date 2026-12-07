@@ -46,7 +46,7 @@ function result(overrides: Partial<LibraryResult>): LibraryResult {
     description: 'Write a test plan for a change.',
     tags: ['testing'],
     availability: 'available',
-    version: '0.3.0',
+    version: 3,
     digest: 'sha256:' + '1'.repeat(64),
     size: 1536,
     agents: 4,
@@ -95,7 +95,7 @@ describe('LibraryBrowserPage', () => {
     expect(items).toHaveLength(4);
     const plan = items[0];
     expect(within(plan).getByRole('heading', { name: 'Test plan' })).toBeInTheDocument();
-    expect(within(plan).getByText('v0.3.0')).toBeInTheDocument();
+    expect(within(plan).getByText('v3')).toBeInTheDocument();
     expect(within(within(plan).getByRole('list', { name: 'Tags' })).getByText('testing')).toBeInTheDocument();
     expect(within(plan).getByText('Used by 4 agents')).toBeInTheDocument();
     expect(within(plan).getByRole('button', { name: 'Add Test plan' })).toBeEnabled();

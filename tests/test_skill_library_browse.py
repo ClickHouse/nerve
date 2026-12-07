@@ -110,7 +110,7 @@ class BrowsingGateway(FakeLibraryGateway):
                 counts[tag] = counts.get(tag, 0) + 1
         size = browse_module.BROWSE_PAGE_SIZE
         return {
-            "schemaVersion": 1,
+            "schemaVersion": 2,
             "items": [
                 {
                     **{k: item[k] for k in (
@@ -1090,7 +1090,7 @@ class TestInstallRemove:
                 # An id of the organization gets the same answer.
                 await http.get("/api/skills/library/items/@org/deck"),
                 await http.put("/api/skills/library/installs/@org/deck"),
-                await http.put("/api/skills/library/pins/@org/deck?version=1.0.0&digest=sha256:" + "a" * 64),
+                await http.put("/api/skills/library/pins/@org/deck?version=1&digest=sha256:" + "a" * 64),
             ]
         # The answer of a Nerve without a library.
         assert listed == {"skills": []}
@@ -1319,7 +1319,7 @@ class TestDetail:
             assert engine._library.cached(digest)
         body = answer.json()
         assert (body["id"], body["name"], body["version"], body["digest"], body["tags"]) == (
-            PLAN, "Catalog plan", "1.0.0", digest, ["testing"],
+            PLAN, "Catalog plan", 1, digest, ["testing"],
         )
         assert (body["installed_by"], body["agents"]) == (None, 2)
         assert body["files"] == [
@@ -1699,7 +1699,7 @@ class TestParseBrowse:
         result = parse_browse(json.loads(EXAMPLE_BROWSE.read_bytes()))
         notes, handover, meetings = result.items
         assert (notes.id, notes.name, notes.tags, notes.version, notes.size, notes.agents) == (
-            "@nerve/release-notes", "Release notes", ("engineering", "writing"), "2.1.0", 2048, 3,
+            "@nerve/release-notes", "Release notes", ("engineering", "writing"), 3, 2048, 3,
         )
         assert notes.availability == "required"
         # An item of the organization, in the search order of the gateway.
@@ -1714,7 +1714,7 @@ class TestParseBrowse:
 
     def test_an_organization_offers_at_most_2000_items(self):
         """1000 items of the platform and 1000 of the organization."""
-        answer = {"schemaVersion": 1, "items": [], "tags": [], "total": 2000, "page": 41, "pages": 40}
+        answer = {"schemaVersion": 2, "items": [], "tags": [], "total": 2000, "page": 41, "pages": 40}
         assert parse_browse(answer).total == 2000
         from nerve.skills.library import LibraryError
 
@@ -1723,7 +1723,8 @@ class TestParseBrowse:
             parse_browse(answer)
 
     @pytest.mark.parametrize("change", [
-        lambda d: d.update(schemaVersion=2),
+        lambda d: d.update(schemaVersion=1),
+        lambda d: d.update(schemaVersion=3),
         lambda d: d.pop("items"),
         lambda d: d.update(items=[d["items"][0]] * 2),
         lambda d: d.update(items=[dict(d["items"][0], id=f"@nerve/s{i}") for i in range(51)]),
@@ -1736,6 +1737,13 @@ class TestParseBrowse:
         lambda d: d["items"][0].update(tags=["b", "a"]),
         lambda d: d["items"][0].update(digest="sha256:x"),
         lambda d: d["items"][0].update(size=0),
+        # A version is a JSON integer from 1 to 2147483647, not a bool.
+        lambda d: d["items"][0].pop("version"),
+        lambda d: d["items"][0].update(version="3"),
+        lambda d: d["items"][0].update(version=3.0),
+        lambda d: d["items"][0].update(version=True),
+        lambda d: d["items"][0].update(version=0),
+        lambda d: d["items"][0].update(version=2**31),
         lambda d: d["tags"][0].update(count=0),
         lambda d: d["tags"][0].update(tag="Bad"),
         lambda d: d.update(tags=[d["tags"][0]] * 2),

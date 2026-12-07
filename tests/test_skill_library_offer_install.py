@@ -105,7 +105,7 @@ class IdBrowse:
         found = [self.items[i] for i in query.get("id", []) if i in self.items]
         tags = sorted({tag for item in found for tag in item["tags"]})
         return httpx.Response(200, json={
-            "schemaVersion": 1, "items": found, "tags": [{"tag": tag, "count": 1} for tag in tags],
+            "schemaVersion": 2, "items": found, "tags": [{"tag": tag, "count": 1} for tag in tags],
             "total": len(found), "page": 1, "pages": 1,
         })
 
@@ -116,7 +116,7 @@ async def rig(tmp_path, external):
     route with an extra Available item, and an engine whose install is a
     mock."""
     browse = IdBrowse()
-    browse.add(DECK, name="Slide deck", description="", tags=[], version="4.0.0")
+    browse.add(DECK, name="Slide deck", description="", tags=[], version=4)
     browse.add(TEAM, availability="default")
     library = _library(tmp_path, transport=httpx.MockTransport(browse))
     library.catalog = parse_library(
@@ -169,9 +169,9 @@ class TestTheCard:
                 {
                     "id": MEETING, "name": "Meeting notes",
                     "description": "Write the notes of a meeting from its transcript.",
-                    "version": "1.0.0", "tags": ["meetings", "writing"],
+                    "version": 1, "tags": ["meetings", "writing"],
                 },
-                {"id": DECK, "name": "Slide deck", "description": "", "version": "4.0.0", "tags": []},
+                {"id": DECK, "name": "Slide deck", "description": "", "version": 4, "tags": []},
             ],
         }
         assert hub.pending_interaction_types() == ["library_install"]

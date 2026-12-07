@@ -1,6 +1,6 @@
 {
   "item": "@org/handover-notes",
-  "baseVersion": "1.1.0",
+  "baseVersion": 2,
   "name": "Handover notes",
   "description": "Write the handover notes of a support shift, with the open tickets first.",
   "files": [

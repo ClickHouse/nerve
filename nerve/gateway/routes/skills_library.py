@@ -43,13 +43,13 @@ from nerve.skills.library import (
     REASON_UNAVAILABLE,
     REASON_WRITE_RATE_LIMITED,
     SKILL_FILE,
-    VERSION_RE,
     LibraryCatalog,
     LibraryItem,
     LibraryWriteError,
     Release,
     is_library_item_id,
     item_slug,
+    parse_version,
 )
 from nerve.skills.library_browse import (
     CODE_INVALID_REQUEST,
@@ -353,24 +353,23 @@ async def remove_library_item(item_id: str, actor: Actor = Depends(require_auth)
     return await _change_answer(engine, item_id)
 
 
-def _release_query(version: str | None, digest: str | None) -> tuple[str, str]:
-    """The release that the page showed, from the query: ``version``
-    (``MAJOR.MINOR.PATCH``) and ``digest`` (``sha256:<64 hex>``)."""
-    if (
-        version is None or not VERSION_RE.fullmatch(version)
-        or digest is None or not DIGEST_RE.fullmatch(digest)
-    ):
+def _release_query(version: str | None, digest: str | None) -> tuple[int, str]:
+    """The release that the page showed, from the query: ``version`` (the
+    version number in decimal digits, without a sign or a leading zero) and
+    ``digest`` (``sha256:<64 hex>``)."""
+    number = parse_version(version)
+    if number is None or digest is None or not DIGEST_RE.fullmatch(digest):
         raise _error(
             STATUS_INVALID_RELEASE, CODE_INVALID_RELEASE,
             "The request does not name a valid version and digest.",
         )
-    return version, digest
+    return number, digest
 
 
 @router.put(f"{PREFIX}/pins/{{item_id:path}}")
 async def pin_library_item(
     item_id: str,
-    version: str | None = Query(default=None, description="The version that the page showed."),
+    version: str | None = Query(default=None, description="The version number that the page showed."),
     digest: str | None = Query(default=None, description="The digest that the page showed."),
     actor: Actor = Depends(require_auth),
 ):
@@ -461,7 +460,7 @@ async def library_offer(item_id: str):
 @router.post(f"{PREFIX}/copies/{{item_id:path}}")
 async def copy_library_item(
     item_id: str,
-    version: str | None = Query(default=None, description="The version that the page showed."),
+    version: str | None = Query(default=None, description="The version number that the page showed."),
     digest: str | None = Query(default=None, description="The digest that the page showed."),
     actor: Actor = Depends(require_auth),
 ):
@@ -469,9 +468,11 @@ async def copy_library_item(
     release that Nerve serves, which ``version`` and ``digest`` name as the
     page showed it; then the library skill is off. Nerve writes the
     frontmatter of the copy from the name, the description and the version
-    of the release. The copy has no link to the library, and the request
-    makes no request to the gateway. The install of the item stays: the
-    page offers Remove for it.
+    of the release, the number as a quoted string (``version: "3"``). The
+    copy has no link to the library, and the request makes no request to
+    the gateway. The install of the item stays. The Skills library offers
+    Remove for an install from the console or from this agent, when changes
+    are allowed.
 
     ``409 release_changed`` when Nerve serves another release now, ``409
     item_required`` for a Required item, ``409 skill_exists`` when
@@ -507,7 +508,7 @@ async def copy_library_item(
     try:
         await mgr.make_own_copy(
             item_id, copy_id, library.folder(item.digest),
-            name=item.name, description=item.description, version=item.version,
+            name=item.name, description=item.description, version=str(item.version),
         )
     except (SkillExistsError, ReadOnlySkillError):
         raise _error(

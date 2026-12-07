@@ -921,12 +921,9 @@ Uses Zustand for lightweight state management:
   - A skill with `locked` (a library skill that the organization made
     required) has a switch that is disabled, on the card and on the detail
     view, the text "Required by ‹tenant name›", and a link to the
-    console page of `managed_by` (only an `http` or `https` URL). Turning a default library skill on or off changes it for everyone using that agent.
-  - A library skill says how it got on the agent: "Installed by default",
-    "Installed from the console" (with the console link of `managed_by`), or
-    "Added on this agent". An install from the console or from this agent
-    has **Remove** (except on a locked instance); the on or off choice of
-    the skill stays. A required or default skill has no **Remove**. A
+    console page of `managed_by` (only an `http` or `https` URL). Another
+    library skill has no note on its card and on its detail view. A person
+    removes an install in the library browser, not on the Skills page. A
     library skill whose files Nerve could not get (`failed`)
     has the badge of its group and the badge **Failed**, no switch and no detail view; a required one
     still says "Required by ‹tenant name›" with the console link.
@@ -955,8 +952,10 @@ Uses Zustand for lightweight state management:
     their tags, release and "Used by N agents", and pages of 50. A result
     shows how it is on the agent ("Required", "Installed by default",
     "Installed from the console", "Added") or has **Add** (disabled on a
-    locked instance, with the reason); an install has **Remove**, with the
-    same rule as on the Skills page. The page shows
+    locked instance, with the reason); an install from the console or from
+    this agent has **Remove** (except on a locked instance; the on or off
+    choice of the skill stays), and a required or default skill has no
+    **Remove**. The page shows
     the results of the current query only: while a new search runs, and
     after a failed one, no earlier result is shown. The name of a
     result opens a dialog with the files of the item in a read-only viewer,

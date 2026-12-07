@@ -2667,13 +2667,19 @@ does with them.
 
 - Nerve reads the document (`GET <mcp_gateway_url>/library`) when it
   starts, before each client build, and every 30 seconds after the catalog.
-  The answer of a write (an add or a remove on the Skills page) is the new
+  The answer of a write (an add or a remove in the Skills library) is the new
   document too. The request rules are those of the catalog: no credential,
   no proxy, at most 5 seconds, one read at a time. A new session that waits
   while another read runs uses the result of that read. A read also fetches
   the archives that the cache does not have, one after the other, each in at
   most 5 seconds, so a new session can wait for the sum of these fetches
   (for example after a new release of many items).
+- The document has schema version `2`. Each version of an item is a
+  number from 1 to 2147483647, a JSON integer, that the control plane sets:
+  1 for the first version of an item, then the highest number of the item
+  plus 1. A higher number is a later version. Nerve refuses a document of
+  another schema version, as a document that breaks a rule, and does not
+  use a saved `catalog.json` of another schema version.
 - Each document has a generation that only goes up. Each read sends the
   generation of the document that Nerve holds. When a read or a write
   answer has a lower generation (for example from another replica of the
@@ -2751,6 +2757,8 @@ gives the content of one version: an uncompressed POSIX tar archive.
 - The name, the description and the version come from the document: the
   values that the organization approved. They are used in the system prompt's
   skill index, `skill_list`, `skill_get`, the API and the usage records.
+  `skill_get` shows the version number as `v3`; the usage records hold it
+  as decimal text.
 - Nerve does not parse the frontmatter of a library `SKILL.md` and uses none
   of its keys (for example `disable-model-invocation` or `allowed-tools`).
   The content of `skill_get` is the text after the frontmatter block. The
@@ -2800,11 +2808,12 @@ gives the content of one version: an uncompressed POSIX tar archive.
 - The Skills page shows the library skills in two groups: **From your
   organization** for the `@org` skills, and **From the Nerve skills
   library** for the `@nerve` skills. Each card has the version of the
-  document and how the skill got on the agent. A
-  `required` skill has a locked switch, the text "Required by ‹tenant name›"
-  and a link to `managedBy.url`. A console install has the text "Installed
-  from the console" and the same link, and an item added in Nerve has "Added
-  on this agent". Both installs have **Remove**. Turning a
+  document. A `required` skill has a locked switch, the text "Required by
+  ‹tenant name›" and a link to `managedBy.url`. Another library skill has no
+  text about how it got on the agent. A person removes an install from the
+  console or from this agent in the Skills library (the library browser),
+  not on the Skills page (see [Adding and removing
+  items](#adding-and-removing-items)). Turning a
   library skill on or off changes it for everyone using that agent. An item
   whose archive Nerve could not get is shown as failed, with no switch.
 - The Skills page shows each suspended skill under **Suspended**, with its
@@ -2814,10 +2823,13 @@ gives the content of one version: an uncompressed POSIX tar archive.
 
 #### Adding and removing items
 
-A person adds an item that the organization offers as Available on the
-**Browse library** page (`/library`), and removes an install, from the
-console or from Nerve, on the Skills page or in the browser (`PUT` and
-`DELETE /api/skills/library/installs/{id}`, see [api.md](api.md)).
+A person adds an item that the organization offers as Available, and
+removes an install from the console or from this agent, in the Skills
+library, the **Browse library** page (`/library`) (`PUT` and `DELETE
+/api/skills/library/installs/{id}`, see [api.md](api.md)). The page offers
+**Remove** only for such an install, and only when changes are allowed
+(not on a [locked instance](#when-locked)). A Required item and an item
+that the organization installs by default have no install to remove.
 
 - Nerve sends each change through the MCP gateway to the control plane, in
   the name of the person of the request (the actor ID, as for the
@@ -2866,9 +2878,10 @@ that the document gives (`pin` and `latest` of each skill in
   organization does not require, **Pin this version** pins the item to the
   release that the page shows, and **Update to X** moves the pin of a
   pinned item to the newer version. Nerve sends the write through the MCP
-  gateway, as for an install, with the version and the digest that the
-  page showed. When the library has another current release now, the page
-  says so and loads the skill again.
+  gateway, as for an install, with the version number (decimal digits,
+  without a sign or a leading zero) and the digest that the page showed.
+  When the library has another current release now, the page says so and
+  loads the skill again.
 - **Follow updates** removes the pin. When the item has no pin now, the
   change is done already: Nerve reads the document again.
 - **A pin that is not in effect.** When the library withdraws the pinned
@@ -2882,8 +2895,9 @@ that the document gives (`pin` and `latest` of each skill in
   Nerve.
 - **Make own copy** writes the files of the release that Nerve serves into
   `skills/<slug>/` as a skill of this agent, then turns the library skill
-  off. Nerve writes the frontmatter of the copy (name, description,
-  version) from the document, with the line ends of the file, and copies
+  off. Nerve writes the frontmatter of the copy (name, description, and
+  the version number as a quoted string, such as `version: "3"`) from the
+  document, with the line ends of the file, and copies
   the text of `SKILL.md` after its frontmatter block as it is (each space,
   line and line end), and the files under `references/`, so no frontmatter
   key of the library file applies to the copy. The copy is
@@ -2892,7 +2906,8 @@ that the document gives (`pin` and `latest` of each skill in
   `skills/<slug>/` is never changed. When the off step fails, Nerve removes
   the copy. A crash can leave a hidden `.skill-copy-*` folder in the
   workspace, which a person can remove. The copy sends nothing to the
-  gateway: the install stays, and the Skills page offers **Remove** for it.
+  gateway: the install stays. The Skills library offers **Remove** for an
+  install from the console or from this agent, when changes are allowed.
 - A locked instance refuses each of these changes. A pin applies on a
   locked instance too, because the control plane keeps it.
 
@@ -2938,9 +2953,12 @@ accepted the last document (with the reason of a refusal), the releases
 that live clients use, and the reads of each release in the last seven UTC
 days.
 
-- The report names only items of the scopes `nerve` and `org`
+- The report has schema version `2`, and each version in it is a number.
+  It names only items of the scopes `nerve` and `org`
   (`@nerve/<slug>`, `@org/<slug>`). Nerve leaves an item, a version in use
-  or a usage entry with another id out of the report. Each report is at most 256 KiB (262144 bytes).
+  or a usage entry with another id out of the report, and also a read that
+  Nerve recorded with a version that is not a number. Each report is at
+  most 256 KiB (262144 bytes).
 - Nerve sends a report when the applied set changes: the items of the
   report, their states, or the `status` and `reason`. A read or a write of
   the library and an on or off choice on the Skills page start this check. Nerve also
@@ -3105,7 +3123,8 @@ Nerve then does these steps:
   folder name when the frontmatter has none): 1 to 256 bytes and at most
   1024 bytes. A frontmatter with a YAML alias (`*name`, also in a merge
   key) refuses the proposal before Nerve loads the YAML.
-- The base version is the release of the item that the session holds: the
+- The base version (`baseVersion`, a version number, or `null` for a new
+  skill) is the release of the item that the session holds: the
   release that its prompt and tools started with. When the session does not
   hold the item, it is the release that Nerve serves (the pinned release
   while a pin is in effect). When the library document has the item and
@@ -3134,8 +3153,9 @@ Nerve then does these steps:
   gateway answers `201` with the proposal (`id`, `state` `open`,
   `reviewUrl`; at most 4 KiB), or a status with `{"reason": ...}`.
 - It keeps the proposal id with the session in the database (table
-  `library_proposals`). The result of the tool has the proposal id and the
-  address of the proposal's page in the console. When the library took the
+  `library_proposals`), with the base version, and later the new version of
+  an approval, as decimal text. The result of the tool has the
+  proposal id and the address of the proposal's page in the console. When the library took the
   proposal and Nerve could not keep it with this session, the result says
   that the decision will not arrive in this session.
 

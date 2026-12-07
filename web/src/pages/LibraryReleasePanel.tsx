@@ -35,6 +35,8 @@ export function LibraryReleasePanel({ skill }: { skill: SkillDetail }) {
   const pin = skill.pin ?? null;
   const latest = skill.latest ?? null;
   const digest = skill.digest ?? '';
+  // The release that the agent has: a library skill has a version number.
+  const version = Number(skill.version);
 
   const run = async (action: () => Promise<void>, fallback: string) => {
     setBusy(true);
@@ -48,13 +50,13 @@ export function LibraryReleasePanel({ skill }: { skill: SkillDetail }) {
     }
   };
 
-  /** Pin the release `version`, `digest`. When the library has another
+  /** Pin the release `releaseVersion`, `releaseDigest`. When the library has another
    * release now, the store loads the skill again, and the changes dialog
    * closes with the release that it showed: the person sees the new
    * release before a new pin. */
-  const pinRelease = (version: string, releaseDigest: string, fallback: string) => run(async () => {
+  const pinRelease = (releaseVersion: number, releaseDigest: string, fallback: string) => run(async () => {
     try {
-      await pinLibraryItem(skill.id, version, releaseDigest);
+      await pinLibraryItem(skill.id, releaseVersion, releaseDigest);
     } catch (e) {
       if (apiErrorCode(e) === 'release_changed') {
         setOfferOpen(false);
@@ -80,7 +82,7 @@ export function LibraryReleasePanel({ skill }: { skill: SkillDetail }) {
     let id: string;
     try {
       // The release that the dialog shows.
-      id = await copyLibraryItem(skill.id, skill.version, digest);
+      id = await copyLibraryItem(skill.id, version, digest);
     } catch (e) {
       // Another release, or a required skill now: load it again, so the
       // page shows what a copy takes now, and the person confirms again.
@@ -126,7 +128,7 @@ export function LibraryReleasePanel({ skill }: { skill: SkillDetail }) {
             variant="secondary"
             disabled={busy || !digest}
             // The release that the agent has now: the current one.
-            onClick={() => void pinRelease(skill.version, digest, 'The pin was not updated.')}
+            onClick={() => void pinRelease(version, digest, 'The pin was not updated.')}
           >
             Update pin to {skill.version}
           </Button>
@@ -140,7 +142,7 @@ export function LibraryReleasePanel({ skill }: { skill: SkillDetail }) {
             size="xs"
             variant="secondary"
             disabled={busy || !digest}
-            onClick={() => void pinRelease(skill.version, digest, 'The skill was not pinned.')}
+            onClick={() => void pinRelease(version, digest, 'The skill was not pinned.')}
           >
             Pin this version
           </Button>
@@ -204,7 +206,7 @@ export function LibraryReleasePanel({ skill }: { skill: SkillDetail }) {
           </p>
           <p>Then Nerve turns the library skill off on this agent.</p>
           {isRemovable(skill.installed_by) && (
-            <p>You can remove the library skill from this agent on the Skills page.</p>
+            <p>You can remove the library skill from this agent in the Skills library.</p>
           )}
           {error && copyOpen && <p role="alert" className="text-error">{error}</p>}
         </div>

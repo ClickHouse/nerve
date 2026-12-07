@@ -22,8 +22,8 @@ export interface LibraryOfferItem {
   name: string;
   /** Plain text: library data, not Markdown ('' for none). */
   description: string;
-  /** Shown as it is, never parsed ("1.1.0", later "3"); '' for none. */
-  version: string;
+  /** The library's version number of the item; null for none. */
+  version: number | null;
   tags: string[];
 }
 
@@ -70,6 +70,11 @@ function str(value: unknown): string {
   return typeof value === 'string' ? value : '';
 }
 
+/** A version number of the library (1 to 2147483647), else null. */
+function versionOf(value: unknown): number | null {
+  return typeof value === 'number' && Number.isInteger(value) && value >= 1 && value <= 2147483647 ? value : null;
+}
+
 function strings(value: unknown): string[] {
   return Array.isArray(value) ? value.filter((v): v is string => typeof v === 'string') : [];
 }
@@ -109,7 +114,7 @@ function itemOf(raw: unknown): LibraryOfferItem | null {
     id,
     name: str(raw.name).trim() || id,
     description: str(raw.description).trim(),
-    version: str(raw.version).trim(),
+    version: versionOf(raw.version),
     tags: strings(raw.tags).map(t => t.trim()).filter(Boolean),
   };
 }
@@ -194,7 +199,7 @@ export function resultItems(result: LibraryInstallResult, seen: LibraryOfferItem
   ];
   for (const id of named) {
     if (items.some(i => i.id === id)) continue;
-    items.push(seen?.find(i => i.id === id) ?? { id, name: id, description: '', version: '', tags: [] });
+    items.push(seen?.find(i => i.id === id) ?? { id, name: id, description: '', version: null, tags: [] });
   }
   return items;
 }

@@ -1094,7 +1094,8 @@ export interface LibraryResult {
   description: string;
   tags: string[];
   availability: string;
-  version: string;
+  /** The version number of the current release. */
+  version: number;
   digest: string;
   size: number;
   /** The number of agents of the organization that report the item on. */
@@ -1116,7 +1117,8 @@ export interface LibraryItemDetail {
   name: string;
   description: string;
   tags: string[];
-  version: string;
+  /** The version number of the release. */
+  version: number;
   digest: string;
   size: number;
   /** `null` for an item of this agent's set. */
@@ -1141,14 +1143,16 @@ export type LibraryPinReason = '' | 'withdrawn' | 'required';
 /** The pin of a library item on this agent. The organization decides at
  * each read whether it is in effect. */
 export interface LibraryPin {
-  version: string;
+  /** The version number of the pinned release. */
+  version: number;
   in_effect: boolean;
   reason: LibraryPinReason;
 }
 
 /** One release of a library item. */
 export interface LibraryRelease {
-  version: string;
+  /** The version number of the release. */
+  version: number;
   digest: string;
   name: string;
   description: string;
@@ -1172,6 +1176,12 @@ export interface LibraryCopy extends LibraryChange {
 /** An item id in a path: `@nerve/x` as `@nerve/x`, each part encoded. */
 function libraryItemPath(id: string): string {
   return id.split('/').map(encodeURIComponent).join('/');
+}
+
+/** The query of a release that the page showed: the version number in
+ * decimal digits, and the digest. */
+function releaseQuery(version: number, digest: string): URLSearchParams {
+  return new URLSearchParams({ version: String(version), digest });
 }
 
 /**
@@ -2031,9 +2041,9 @@ export const api = {
     request<LibraryChange>(`/skills/library/installs/${libraryItemPath(id)}`, { method: 'DELETE' }),
   /** Pin an item to its current release, as the page showed it: "Pin this
    * version", and "Update" of a pinned item. */
-  pinLibraryItem: (id: string, version: string, digest: string) =>
+  pinLibraryItem: (id: string, version: number, digest: string) =>
     request<LibraryChange>(
-      `/skills/library/pins/${libraryItemPath(id)}?${new URLSearchParams({ version, digest })}`,
+      `/skills/library/pins/${libraryItemPath(id)}?${releaseQuery(version, digest)}`,
       { method: 'PUT' },
     ),
   /** "Follow updates": remove the pin. */
@@ -2042,9 +2052,9 @@ export const api = {
   getLibraryOffer: (id: string) =>
     request<LibraryOffer>(`/skills/library/offers/${libraryItemPath(id)}`),
   /** Make an own copy of the release that the page showed. */
-  copyLibraryItem: (id: string, version: string, digest: string) =>
+  copyLibraryItem: (id: string, version: number, digest: string) =>
     request<LibraryCopy>(
-      `/skills/library/copies/${libraryItemPath(id)}?${new URLSearchParams({ version, digest })}`,
+      `/skills/library/copies/${libraryItemPath(id)}?${releaseQuery(version, digest)}`,
       { method: 'POST' },
     ),
 

@@ -88,6 +88,7 @@ from nerve.skills.library import (
     is_org_item_id,
     is_principal,
     is_proposal_id,
+    parse_version,
 )
 
 logger = logging.getLogger(__name__)
@@ -320,7 +321,7 @@ class Proposed:
     id: str
     review_url: str
     item: str
-    base_version: str | None
+    base_version: int | None
     name: str
 
 
@@ -639,7 +640,7 @@ def check_inputs(inputs: Any) -> list[str]:
 def proposal_arguments(
     *,
     item: str,
-    base_version: str | None,
+    base_version: int | None,
     candidate: Candidate,
     rationale: str,
     inputs: list[str],
@@ -830,13 +831,23 @@ def excluded_library_tools(config: Any, library: GatewayLibrary | None) -> set[s
     return set() if library_tools_offered(config, library) else set(LIBRARY_TOOLS)
 
 
-def base_version(skill_set: Any, library: GatewayLibrary | None, item: str) -> str | None:
-    """The version of ``item`` that the candidate changes: the release that
-    the session holds (its skill set, taken when its system prompt was
-    built); when the session does not hold the item, the release that Nerve
-    serves (:class:`~nerve.skills.library.LibrarySource`); ``None`` only
-    when a library document does not have the item: a new item. Blocking
-    (a look at the cache).
+def _release_number(version: str | None) -> int:
+    """The number of a release of a skill, from the text form of its
+    version. Raises :class:`ProposalError` :data:`RELEASE_UNAVAILABLE` for
+    a skill without the text form of a number."""
+    number = parse_version(version)
+    if number is None:
+        raise ProposalError(RELEASE_UNAVAILABLE, RELEASE_UNAVAILABLE_SENTENCE)
+    return number
+
+
+def base_version(skill_set: Any, library: GatewayLibrary | None, item: str) -> int | None:
+    """The version number of ``item`` that the candidate changes: the
+    release that the session holds (its skill set, taken when its system
+    prompt was built); when the session does not hold the item, the release
+    that Nerve serves (:class:`~nerve.skills.library.LibrarySource`);
+    ``None`` only when a library document does not have the item: a new
+    item. Blocking (a look at the cache).
 
     Raises :class:`ProposalError`: :data:`NO_DOCUMENT` when Nerve has no
     library document; :data:`RELEASE_UNAVAILABLE` when the organization
@@ -845,7 +856,7 @@ def base_version(skill_set: Any, library: GatewayLibrary | None, item: str) -> s
     cache."""
     held = skill_set.get(item) if skill_set is not None else None
     if held is not None and held.source == SOURCE_LIBRARY and held.version:
-        return held.version
+        return _release_number(held.version)
     catalog = library.catalog if library is not None else None
     if catalog is None:
         raise ProposalError(NO_DOCUMENT, NO_DOCUMENT_SENTENCE)
@@ -855,9 +866,9 @@ def base_version(skill_set: Any, library: GatewayLibrary | None, item: str) -> s
     if catalog.item(item) is None:
         return None
     served = source.resolve(item)
-    if served is None or not served.version:
+    if served is None:
         raise ProposalError(RELEASE_UNAVAILABLE, RELEASE_UNAVAILABLE_SENTENCE)
-    return served.version
+    return _release_number(served.version)
 
 
 async def propose_change(
@@ -908,7 +919,7 @@ NOT_KEPT_SENTENCE = (
 def result_text(proposed: Proposed, kept: bool) -> str:
     """The text of the tool result for the model, with one sentence about
     the delivery of the decision, chosen by ``kept``. No id of a person."""
-    base = f"version {proposed.base_version}" if proposed.base_version else "a new skill"
+    base = f"version {proposed.base_version}" if proposed.base_version is not None else "a new skill"
     return (
         f"Proposed {json.dumps(proposed.name, ensure_ascii=False)} for {proposed.item} ({base}).\n"
         f"Proposal ID: {proposed.id}\n"
@@ -941,12 +952,12 @@ DECISION_SENTENCES: dict[str, str] = {
 }
 
 
-def decision_content(proposal_id: str, item: str, state: str, version: str | None) -> str:
+def decision_content(proposal_id: str, item: str, state: str, version: int | None) -> str:
     """The text of the decision message: Nerve's own sentences, with no
     text of the reviewer. ``item`` is the item that Nerve stored with the
     proposal."""
     text = f"Skills library: a decision on the proposal {proposal_id} for {item}. {DECISION_SENTENCES[state]}"
-    if state == PROPOSAL_APPROVED and version:
+    if state == PROPOSAL_APPROVED and version is not None:
         text += f" The new version is {version}."
     return text
 
@@ -976,7 +987,7 @@ def _decision_lines(row: dict[str, Any]) -> list[str]:
     """The lines of one decided proposal (a row of ``library_proposals``)."""
     state = row["decision"]
     line = f"- Proposal {row['id']} for {row['item']}: {state.replace('_', ' ')}"
-    if state == PROPOSAL_APPROVED and row.get("decision_version"):
+    if state == PROPOSAL_APPROVED and row.get("decision_version") is not None:
         line += f", new version {row['decision_version']}"
     lines = [line + "."]
     if row.get("decision_comment"):
@@ -1028,11 +1039,11 @@ def proposals_listing(rows: list[dict[str, Any]]) -> str:
     ]
     for row in rows:
         lines.append("")
-        base = f"version {row['base_version']}" if row.get("base_version") else "a new skill"
+        base = f"version {row['base_version']}" if row.get("base_version") is not None else "a new skill"
         lines.append(f"Proposal {row['id']} for {row['item']} ({base}), proposed {row['created_at']}")
         if row.get("decision"):
             state = row["decision"].replace("_", " ")
-            if row["decision"] == PROPOSAL_APPROVED and row.get("decision_version"):
+            if row["decision"] == PROPOSAL_APPROVED and row.get("decision_version") is not None:
                 state += f", new version {row['decision_version']}"
             lines.append(f"  Decision: {state} ({row['decided_at']})")
             lines.extend(_decision_lines(row)[1:])

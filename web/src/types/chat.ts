@@ -116,7 +116,8 @@ export interface LibraryDecisionBlockData {
   item: string;
   /** approved | rejected | changes_requested | drafted */
   state: string;
-  version?: string | null;
+  /** The version number that an approval made. */
+  version?: number | null;
   comment: string;
   decided_at?: string;
 }
