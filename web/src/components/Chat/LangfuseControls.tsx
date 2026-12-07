@@ -31,9 +31,12 @@ export function LangfuseControls({ status, sessionId, traced, onToggle }: {
   // The state shown while a change is in flight, or after one that only this
   // view has seen, for the row it was made on. The component stays mounted when
   // the chat changes: another chat, or a new row value (another tab, a reload),
-  // does not match, so a late answer for an earlier chat moves nothing.
+  // does not match, so a late answer for an earlier chat moves nothing. Once the
+  // row moves on, the row is right again and the change is dropped: a row that
+  // later goes back to the old value (another tab turned it back) shows that.
   const rowKey = `${sessionId}:${traced}`;
   const [shown, setShown] = useState<{ rowKey: string; on: boolean } | null>(null);
+  if (shown && shown.rowKey !== rowKey) setShown(null);
 
   if (!status?.enabled) return null;
   const url = langfuseSessionUrl(status, sessionId);

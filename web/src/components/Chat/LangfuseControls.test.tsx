@@ -124,6 +124,23 @@ describe('LangfuseControls', () => {
     expect(screen.getByRole('switch', { name: 'Langfuse' })).toHaveAttribute('aria-checked', 'true');
   });
 
+  it('follows the row after a stored change, also back to the old value', async () => {
+    const answer = deferred<boolean>();
+    const { rerender } = render(
+      <LangfuseControls status={OPT_IN} sessionId="s1" traced={false} onToggle={() => answer.promise} />,
+    );
+    await userEvent.click(screen.getByRole('switch', { name: 'Langfuse' }));
+    await act(async () => { answer.resolve(true); await answer.promise; });
+
+    // The store patches the row with the server's answer, then another tab
+    // turns tracing off again.
+    rerender(<LangfuseControls status={OPT_IN} sessionId="s1" traced onToggle={vi.fn()} />);
+    rerender(<LangfuseControls status={OPT_IN} sessionId="s1" traced={false} onToggle={vi.fn()} />);
+
+    expect(screen.getByRole('switch', { name: 'Langfuse' })).toHaveAttribute('aria-checked', 'false');
+    expect(screen.queryByRole('link')).toBeNull();
+  });
+
   it('follows a change of the row, from another tab or a command', () => {
     const { rerender } = render(
       <LangfuseControls status={OPT_IN} sessionId="s1" traced={false} onToggle={vi.fn()} />,
