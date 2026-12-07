@@ -148,12 +148,17 @@ class ToolSpec:
     ``input_schema`` is a JSON Schema object stored at module level (not
     rebuilt per call) so we avoid the closure-allocation overhead the old
     decorator suffered from.
+
+    ``audit_payload`` False keeps the arguments and the result text of a
+    call out of the audit trail of the HTTP endpoint
+    (``external_tool_call``): it records the outcome and the duration only.
     """
 
     name: str
     description: str
     input_schema: dict
     handler: ToolHandler
+    audit_payload: bool = True
 
 
 class ToolRegistry:

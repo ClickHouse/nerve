@@ -2096,9 +2096,11 @@ server `email` of the MCP gateway's catalog (see
 `send` takes the IDs of attached files in `attachments`. The agent gets such
 an ID with the tool `attach_email_file(path)`. The tool exists while
 `email.upload_origins` is set and the catalog has the server `email`. Nerve
-reads the key for each session and for each call, so a reload needs no
-restart. Under lockdown, and where the platform sets it, state it in the
-tracked settings with a `${VAR}` reference (a list separated by commas):
+reads the key for each session and, from the live configuration, for each
+call: after a reload that removes an origin, no upload goes to it, also in a
+session that was running. Under lockdown, and where the platform sets it,
+state the key in the tracked settings with a `${VAR}` reference (a list
+separated by commas):
 
 ```yaml
 # workspace/config/settings.yaml
@@ -2106,27 +2108,37 @@ email:
   upload_origins: ${NERVE_EMAIL_UPLOAD_ORIGINS:-}
 ```
 
+The upload goes out through the general egress relay: the `https` proxy of
+the environment of the Nerve service (`HTTPS_PROXY`, else `ALL_PROXY`).
+`NO_PROXY` and the other proxy settings of the environment are not used for
+it. Without such a proxy, the tool refuses before it calls the platform,
+unless every origin of `email.upload_origins` is a loopback host (a local
+stack, which Nerve reaches directly).
+
 The tool:
 
 1. Describes the file by the path rules of a published bundle: a regular
-   file below the workspace, with no symbolic link and no hidden name on the
-   way. A file under `.uploads/` must be copied to another path first. The
-   name must be one that a file of an email can have: an extension after
-   its last dot, at most 255 bytes, no white space at its start or end, and
-   no control or format character. Nerve does not change a name.
+   file below the workspace, with no `..` name, and no symbolic link and no
+   hidden name on the way. A file under `.uploads/` must be copied to
+   another path first. The name must be one that a file of an email can
+   have: an extension after its last dot, at most 255 bytes, no white space
+   at its start or end, and no control or format character. Nerve does not
+   change a name.
 2. Checks the size: 1 byte to 20 MB (20,000,000 bytes). One email can carry
    about 29 MB of files in total, so two files of 20 MB do not fit in one
    email.
 3. Reads the file once for its SHA-256, and calls `begin_attachment` of the
    server `email` with the name, the media type (from the extension), the
    size and the SHA-256. The platform checks its rules and answers with the
-   attachment ID and an upload link.
-4. Sends the file to the link: one `PUT` with exactly the headers of the
-   link and the bytes of the file. The origin of the link must be one of
+   attachment ID and an upload link. The call must end in 60 seconds.
+4. Sends the file to the link. The origin of the link must be one of
    `email.upload_origins`, compared as for `artifacts.upload_origins`. The
-   headers must sign the size, the checksum and `If-None-Match: *`, and must
-   name no header of the connection (`Host`, `Transfer-Encoding`, `Proxy-*`
-   and the like). Otherwise Nerve sends nothing.
+   link must have exactly three headers: `Content-Length` with the size,
+   `x-amz-checksum-sha256` with the checksum and `If-None-Match: *`.
+   Otherwise Nerve sends nothing. The `PUT` has these three headers, `Host`
+   and the bytes of the file, and no other header. Nerve reads only the
+   status of the answer. The platform signs the lifetime of the link;
+   Nerve checks only that its `expiresAt` (RFC 3339) has not passed.
 5. Gives the model the attachment ID to give in `attachments` of
    `mcp__email__send`. An ID is for one email of this agent. An ID that is
    not sent expires.
@@ -2137,10 +2149,16 @@ list as it keeps the upload tools of `nerve-artifacts` (Claude:
 `mcp_servers.email.disabled_tools`). The other tools of `email` stay tools of
 the model. As for a published artifact (see
 [Publishing artifacts](#publishing-artifacts)), the upload link is in no
-tool result, error text or log line, the upload follows no redirect and goes
-out through the proxy environment variables of the Nerve service, and the
-records of the `httpx` and `httpcore` loggers are emptied while it runs. A
-file that changes between its hash and its upload fails the attachment.
+tool result, error text or log line, the upload follows no redirect, and the
+records of the `httpx` and `httpcore` loggers are emptied while Nerve calls
+`begin_attachment` and while it uploads. A file that changes between its
+hash and its upload fails the attachment.
+
+The tool result names neither the file nor its path. The audit trail of the
+HTTP MCP endpoint (`external_tool_call`) records no argument and no result
+of `attach_email_file`, only the outcome and the duration. A log line names
+only the code of a refusal, and `other_refusal` for a code of the platform
+that Nerve does not know.
 
 Each refusal of the platform is a sentence in the result, for example for a
 type of file that the mail service does not send (such as `.exe`). An email

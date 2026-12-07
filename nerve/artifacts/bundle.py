@@ -854,10 +854,13 @@ class WorkspaceFile:
 
 def describe_workspace_file(workspace: Path | str, path: str) -> WorkspaceFile:
     """The description of the file ``path`` (relative to ``workspace``, or
-    absolute below it), by the path rules of a bundle: no ``..`` out of the
-    workspace, no symbolic link and no hidden name on the way, and a regular
-    file. Any type and any size: the caller applies its own limits. Raises
-    :class:`BundleError`."""
+    absolute below it), by the path rules of a bundle: no symbolic link and
+    no hidden name on the way, and a regular file. Also no ``..`` name at
+    all: after a link, ``..`` names a folder that the link decides, so the
+    path is not normalized to another file. Any type and any size: the
+    caller applies its own limits. Raises :class:`BundleError`."""
+    if isinstance(path, str) and ".." in path.split("/"):
+        raise BundleError(BundleRefusal.INVALID_PATH, "The path has a '..' name.")
     workspace = Path(os.path.abspath(workspace))
     try:
         workspace_real = workspace.resolve(strict=True)

@@ -3803,7 +3803,7 @@ def _viewer_origin(value: Any) -> str:
     return ""
 
 
-def _is_loopback_host(host: str) -> bool:
+def is_loopback_host(host: str) -> bool:
     """A name or an address of this machine only: ``localhost``, a name
     below ``.localhost``, or a loopback IP address."""
     import ipaddress
@@ -3847,26 +3847,28 @@ def _upload_origins(value: Any, key: str = "artifacts.upload_origins") -> tuple[
     ``email.upload_origins``): a list, or one text with the origins separated
     by commas (the ``${VAR}`` form). Each entry is an origin and nothing
     more. ``https`` only; ``http`` only for a loopback host (a local stack).
-    Any other entry stops the start with :class:`ConfigError`."""
+    Any other entry stops the start with :class:`ConfigError`. The error
+    names the entry by its number, never by its value: a pasted upload link
+    or an address with user information holds a credential."""
     if value is None or value == "":
         return ()
     items = value.split(",") if isinstance(value, str) else value
     if not isinstance(items, (list, tuple)):
         raise ConfigError(f"{key} must be a list of origins")
     origins: list[str] = []
-    for item in items:
+    for number, item in enumerate(items, start=1):
         text = str(item).strip().rstrip("/") if item is not None else ""
         if not text:
             continue
         origin = upload_origin(text)
         if origin is None or text.count("/") != 2 or "?" in text or "#" in text:
             raise ConfigError(
-                f"{key}: {text!r} is not an origin (https://host[:port], nothing after it)",
+                f"{key}: entry {number} is not an origin (https://host[:port], nothing after it)",
             )
         scheme, host, port = origin
-        if scheme == "http" and not _is_loopback_host(host):
+        if scheme == "http" and not is_loopback_host(host):
             raise ConfigError(
-                f"{key}: {text!r} is http; only https is allowed, "
+                f"{key}: entry {number} is http; only https is allowed, "
                 "except for a loopback host of a local stack",
             )
         origins.append(f"{scheme}://{f'[{host}]' if ':' in host else host}:{port}")

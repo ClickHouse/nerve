@@ -2,14 +2,13 @@
 
 In external mode the platform gives the agent its email tools through the
 server ``email`` of the MCP gateway's catalog: ``send`` sends a message to
-people of the agent. A tool call cannot carry the bytes of a file (the MCP
-gateway and the email server take request bodies of at most 1 MiB), so a
-file goes to the object store of the platform first, as the files of an
+people of the agent. The MCP calls carry only the metadata of a file; its
+bytes go to the object store of the platform first, as the files of an
 artifact do (:mod:`nerve.artifacts.publish`):
 
 1. The model calls ``attach_email_file(path)``. The runtime describes the
-   file by the path rules of a bundle (below the workspace, no symbolic
-   link, no hidden name, a regular file;
+   file by the path rules of a bundle (below the workspace, no ``..``, no
+   symbolic link, no hidden name, a regular file;
    :func:`~nerve.artifacts.bundle.describe_workspace_file`), checks its
    size and its name (the rules of the mail service, :func:`valid_name`),
    and reads it once for its SHA-256.
@@ -26,11 +25,18 @@ The model never sees ``begin_attachment`` (``RUNTIME_ONLY_TOOLS``; the
 backends keep it out of its tool list). The upload link goes to the
 ``PUT`` and nowhere else: not into a result, an error text, a log line or
 an exception that leaves this module. Before any byte goes to it, its
-origin must be one of ``email.upload_origins``. The client follows no
-redirect and goes out through the proxy of the environment of the machine
-(:func:`~nerve.artifacts.publish.upload_client`), and while it sends, the
-records of the HTTP loggers are emptied
+origin must be one of ``email.upload_origins``, and the link must have
+exactly the three headers of the tool contract. The ``PUT`` carries these
+headers and ``Host`` only, follows no redirect, goes out through the
+general egress relay (the ``https`` proxy of the environment, also for a
+host that ``NO_PROXY`` names; :func:`upload_client`), and reads no byte of
+the answer. While the runtime calls ``begin_attachment`` and while it
+uploads, the records of the HTTP loggers are emptied
 (:func:`~nerve.artifacts.publish.uploading`).
+
+The tool result names neither the file nor its path, and the audit trail of
+the HTTP endpoint records no argument and no result of the tool
+(``ToolSpec.audit_payload``).
 
 The file is read for the hash and again for the upload, and the opened file
 must be the described file. Bytes that differ from the hashed ones when they
@@ -45,6 +51,7 @@ import json
 import logging
 import re
 import unicodedata
+import urllib.request
 import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass
@@ -71,6 +78,7 @@ from nerve.artifacts.publish import (
     PLATFORM_UNAVAILABLE,
     SERVER_MISSING,
     SERVER_REFUSED,
+    UPLOAD_CONNECT_TIMEOUT_SECONDS,
     UPLOAD_FAILED,
     UPLOAD_ORIGIN_REFUSED,
     UPLOAD_ORIGINS_MISSING,
@@ -78,10 +86,9 @@ from nerve.artifacts.publish import (
     ToolCaller,
     allowed_upload_origins,
     checksum_header,
-    upload_client,
     uploading,
 )
-from nerve.config import upload_origin
+from nerve.config import is_loopback_host, upload_origin
 
 logger = logging.getLogger(__name__)
 
@@ -112,7 +119,8 @@ TOTAL_LIMIT_SENTENCE = (
     f"{MAX_ATTACHMENT_BYTES // MB} MB do not fit in one email."
 )
 
-#: The time of one call of ``begin_attachment`` through the MCP gateway.
+#: The time of one call of ``begin_attachment`` through the MCP gateway,
+#: from the request to the end of the answer.
 CALL_TIMEOUT_SECONDS = 60.0
 
 #: The media type of a file, from the extension of its name: the types of a
@@ -171,7 +179,12 @@ REFUSAL_SENTENCES: dict[str, str] = {
         "This agent has too many attached files that no email has sent yet. Send the emails of "
         "those files first, or try again later: a file that is not sent expires."
     ),
+    "invalid_arguments": (
+        "The platform did not take the arguments of the attachment. Update Nerve or the platform."
+    ),
 }
+#: The fixed text of a failure of the email server that is not a refusal.
+SERVER_UNAVAILABLE_TEXT = "Email is not available now. Try again later."
 
 # The JSON-RPC errors of an MCP server for a tool that it does not have:
 # "method not found", and "invalid params" (the MCP SDK of the platform).
@@ -181,7 +194,12 @@ UNKNOWN_TOOL_CODES = frozenset({-32601, -32602})
 #: and the codes of :class:`~nerve.artifacts.bundle.BundleRefusal` are codes too.
 FILE_EMPTY = "file_empty"
 FILE_TOO_LARGE = "file_too_large"
+FILE_UNREADABLE = "file_unreadable"
 NO_WORKSPACE = "no_workspace"
+RELAY_MISSING = "relay_missing"
+#: The code in a log line for a refusal reason that this runtime does not
+#: know: the reason itself is a text of the platform.
+OTHER_REFUSAL = "other_refusal"
 #: The code of the platform for a file name that a file of an email cannot
 #: have. The runtime checks the same rules before it calls.
 NAME_INVALID = "attachment_name_invalid"
@@ -212,9 +230,20 @@ UPLOAD_ORIGIN_SENTENCE = (
     "The platform returned an upload address outside the configured object store "
     "(email.upload_origins). Nothing was uploaded to it."
 )
+RELAY_MISSING_SENTENCE = (
+    "Attaching files to email is not configured on this agent: the environment of Nerve names no "
+    "egress proxy (HTTPS_PROXY) for the upload."
+)
+UNREADABLE_SENTENCE = "The file cannot be read. The file was not attached."
+CLIENT_SENTENCE = (
+    "The upload could not be prepared on this machine. The file was not attached."
+)
 # Bundle sentences that name a bundle, in the words of an attachment.
 _FILE_SENTENCES: dict[BundleRefusal, str] = {
-    BundleRefusal.INVALID_PATH: "The path is empty or has a character that a workspace path cannot have.",
+    BundleRefusal.INVALID_PATH: (
+        "The path is not valid: it is empty, it has a '..' name, or it has a character that a "
+        "workspace path cannot have. Give the path from the workspace down to the file."
+    ),
     BundleRefusal.HIDDEN: (
         "A path through a hidden file or folder cannot be attached. Copy the file to a path without "
         "a name that starts with a dot first (for example, a file under .uploads/)."
@@ -224,12 +253,15 @@ _FILE_SENTENCES: dict[BundleRefusal, str] = {
 
 class AttachmentError(Exception):
     """An attachment that did not end. ``message`` is a sentence for the
-    model and for a person; it never holds an upload link."""
+    model and for a person; it never holds an upload link. ``log_code`` is
+    the code for a log line: ``code``, or ``OTHER_REFUSAL`` for a reason of
+    the platform that this runtime does not know."""
 
-    def __init__(self, code: str, message: str) -> None:
+    def __init__(self, code: str, message: str, *, log_code: str | None = None) -> None:
         super().__init__(message)
         self.code = code
         self.message = message
+        self.log_code = code if log_code is None else log_code
 
 
 @dataclass(frozen=True)
@@ -308,30 +340,19 @@ def media_type_of(name: str) -> str:
 
 # A reason code of a later platform: lower-case words with ``_``.
 _REASON_CODE = re.compile(r"[a-z][a-z0-9_]{0,63}")
-# A header name: an HTTP token.
-_HEADER_NAME = re.compile(r"[!#$%&'*+.^_`|~0-9A-Za-z-]{1,128}")
-# The headers that the link must sign, with the value of the file.
+# The headers of the link, exactly these three (names in any case), with
+# the values of the file.
 HEADER_CONTENT_LENGTH = "content-length"
 HEADER_CHECKSUM = "x-amz-checksum-sha256"
 HEADER_IF_NONE_MATCH = "if-none-match"
 IF_NONE_MATCH_ANY = "*"
-# Headers that would change where or how the request goes: a ``Host`` other
-# than the host of the link would name another bucket on the same endpoint.
-_REFUSED_HEADERS = frozenset(
-    {
-        "host",
-        "connection",
-        "keep-alive",
-        "te",
-        "trailer",
-        "transfer-encoding",
-        "upgrade",
-    }
+# An RFC 3339 date and time with a zone, as the platform writes one.
+_RFC3339 = re.compile(
+    r"(?P<date>\d{4}-\d{2}-\d{2})[Tt](?P<time>\d{2}:\d{2}:\d{2})(?:\.(?P<fraction>\d{1,9}))?"
+    r"(?P<zone>[Zz]|[+-]\d{2}:\d{2})"
 )
-_REFUSED_HEADER_PREFIX = "proxy-"
-MAX_HEADERS = 16
-MAX_HEADER_VALUE_CHARS = 1024
-MAX_TIMESTAMP_CHARS = 40
+# The digits of a fraction of a second that Python reads.
+_FRACTION_DIGITS = 6
 
 
 def _invalid_answer(field: str) -> AttachmentError:
@@ -346,7 +367,8 @@ def _invalid_answer(field: str) -> AttachmentError:
 def _refusal(text: str) -> AttachmentError:
     """The error of a tool result with ``isError``: a refusal with a reason
     of the platform, or a fixed sentence. No other text of the answer goes
-    into the error: a reason only when it is a code."""
+    into the error: a reason only when it is a code, and a log line names a
+    reason only when this runtime knows it."""
     try:
         data = json.loads(text)
     except ValueError:
@@ -354,23 +376,31 @@ def _refusal(text: str) -> AttachmentError:
     if isinstance(data, dict) and isinstance(data.get("reason"), str):
         reason = data["reason"]
         sentence = REFUSAL_SENTENCES.get(reason)
-        if sentence is None:
-            if not _REASON_CODE.fullmatch(reason):
-                return AttachmentError(PLATFORM_ERROR, INVALID_ANSWER_SENTENCE)
-            sentence = f"The platform refused the file ({reason})."
-        return AttachmentError(reason, sentence)
+        if sentence is not None:
+            return AttachmentError(reason, sentence)
+        if not _REASON_CODE.fullmatch(reason):
+            return AttachmentError(PLATFORM_ERROR, INVALID_ANSWER_SENTENCE)
+        return AttachmentError(
+            reason, f"The platform refused the file ({reason}).", log_code=OTHER_REFUSAL
+        )
+    if text.strip() == SERVER_UNAVAILABLE_TEXT:
+        return AttachmentError(PLATFORM_UNAVAILABLE, UNAVAILABLE_SENTENCE)
     return AttachmentError(PLATFORM_ERROR, OTHER_ERROR_SENTENCE)
 
 
 async def _begin(server: ToolCaller, arguments: dict[str, Any]) -> dict[str, Any]:
     """Call ``begin_attachment`` and return its result object, from the JSON
-    of its text."""
+    of its text. The whole call has ``CALL_TIMEOUT_SECONDS``, and the records
+    of the HTTP loggers are emptied while it runs: the answer holds the
+    upload link."""
     from nerve.mcp_gateway import POLICY_REFUSED, GatewayCallError
 
     try:
-        result = await server.call_tool(
-            TOOL_BEGIN_ATTACHMENT, arguments, timeout=CALL_TIMEOUT_SECONDS
-        )
+        with uploading():
+            async with asyncio.timeout(CALL_TIMEOUT_SECONDS):
+                result = await server.call_tool(
+                    TOOL_BEGIN_ATTACHMENT, arguments, timeout=CALL_TIMEOUT_SECONDS
+                )
     except GatewayCallError as e:
         if e.code == POLICY_REFUSED:
             raise AttachmentError(SERVER_REFUSED, SERVER_REFUSED_SENTENCE) from None
@@ -381,6 +411,11 @@ async def _begin(server: ToolCaller, arguments: dict[str, Any]) -> dict[str, Any
             "Email attachment: %s did not answer (%s)",
             TOOL_BEGIN_ATTACHMENT,
             type(e).__name__,
+        )
+        raise AttachmentError(PLATFORM_UNAVAILABLE, UNAVAILABLE_SENTENCE) from None
+    except TimeoutError:
+        logger.warning(
+            "Email attachment: %s did not answer in time", TOOL_BEGIN_ATTACHMENT
         )
         raise AttachmentError(PLATFORM_UNAVAILABLE, UNAVAILABLE_SENTENCE) from None
     if result.is_error:
@@ -394,11 +429,10 @@ async def _begin(server: ToolCaller, arguments: dict[str, Any]) -> dict[str, Any
     return data
 
 
-def _printable(value: str, space: bool = False) -> bool:
-    """Only printable ASCII (0x21 to 0x7E, and 0x20 with ``space``): no
-    control character, no DEL, nothing outside ASCII."""
-    low = 0x20 if space else 0x21
-    return all(low <= ord(c) <= 0x7E for c in value)
+def _printable(value: str) -> bool:
+    """Only printable ASCII without a space (0x21 to 0x7E): no control
+    character, no DEL, nothing outside ASCII."""
+    return all(0x21 <= ord(c) <= 0x7E for c in value)
 
 
 @dataclass(frozen=True)
@@ -439,53 +473,39 @@ def _link_url(data: dict[str, Any], origins: frozenset[tuple[str, str, int]]) ->
 
 
 def _link_headers(data: dict[str, Any], size: int, sha256: str) -> dict[str, str]:
-    """The headers of the link. They must sign the size and the checksum of
-    the file and "no second write", with the values of the file, and name no
-    header of the connection (``_REFUSED_HEADERS``)."""
+    """The headers of the link: exactly ``Content-Length`` with the size,
+    ``x-amz-checksum-sha256`` with the checksum and ``If-None-Match: *``
+    (names in any case, values exactly), as the ``PUT`` sends them."""
     headers = data.get("headers")
-    if not isinstance(headers, dict) or len(headers) > MAX_HEADERS:
-        raise _invalid_answer("headers")
-    by_name: dict[str, str] = {}
-    for name, value in headers.items():
-        if (
-            not isinstance(name, str)
-            or not _HEADER_NAME.fullmatch(name)
-            or not isinstance(value, str)
-            or len(value) > MAX_HEADER_VALUE_CHARS
-            or not _printable(value, space=True)
-        ):
-            raise _invalid_answer("headers")
-        lower = name.lower()
-        if (
-            lower in by_name
-            or lower in _REFUSED_HEADERS
-            or lower.startswith(_REFUSED_HEADER_PREFIX)
-        ):
-            raise _invalid_answer("headers")
-        by_name[lower] = value
     required = {
         HEADER_CONTENT_LENGTH: str(size),
         HEADER_CHECKSUM: checksum_header(sha256),
         HEADER_IF_NONE_MATCH: IF_NONE_MATCH_ANY,
     }
-    if any(by_name.get(name, "").strip() != value for name, value in required.items()):
+    if (
+        not isinstance(headers, dict)
+        or not all(isinstance(name, str) for name in headers)
+        or {name.lower(): value for name, value in headers.items()} != required
+        or len(headers) != len(required)
+    ):
         raise _invalid_answer("headers")
     return dict(headers)
 
 
 def _expiry(data: dict[str, Any]) -> None:
-    """The end of the link: RFC 3339 with a time zone, not passed."""
+    """The end of the link: an RFC 3339 date and time with a zone, not
+    passed. The platform signs the lifetime of the link; this check only
+    keeps a link that has ended from being used."""
     value = data.get("expiresAt")
-    if (
-        isinstance(value, str)
-        and len(value) <= MAX_TIMESTAMP_CHARS
-        and _printable(value)
-    ):
+    match = _RFC3339.fullmatch(value) if isinstance(value, str) else None
+    if match is not None:
+        fraction = (match["fraction"] or "")[:_FRACTION_DIGITS]
+        text = f"{match['date']}T{match['time']}{'.' + fraction if fraction else ''}{match['zone']}"
         try:
-            when = datetime.fromisoformat(value)
+            when = datetime.fromisoformat(text.replace("z", "Z"))
         except ValueError:
             when = None
-        if when is not None and when.tzinfo is not None and when > datetime.now(UTC):
+        if when is not None and when > datetime.now(UTC):
             return
     raise _invalid_answer("expiresAt")
 
@@ -543,13 +563,16 @@ def _hash(described: WorkspaceFile) -> str:
     size = described.file.size
     digest = hashlib.sha256()
     count = 0
-    with _open(described) as handle:
-        while count <= size:
-            chunk = handle.read(CHUNK_BYTES)
-            if not chunk:
-                break
-            digest.update(chunk)
-            count += len(chunk)
+    try:
+        with _open(described) as handle:
+            while count <= size:
+                chunk = handle.read(CHUNK_BYTES)
+                if not chunk:
+                    break
+                digest.update(chunk)
+                count += len(chunk)
+    except OSError:
+        raise AttachmentError(FILE_UNREADABLE, UNREADABLE_SENTENCE) from None
     if count != size:
         raise _changed()
     return digest.hexdigest()
@@ -575,18 +598,72 @@ async def _chunks(handle: BinaryIO, size: int) -> AsyncIterator[bytes]:
         yield chunk
 
 
+# --- The upload ------------------------------------------------------------
+
+
+def relay_for(origins: frozenset[tuple[str, str, int]]) -> str | None:
+    """The general egress relay of the upload: the ``https`` proxy of the
+    environment (``HTTPS_PROXY``, else ``ALL_PROXY``, in either case). None
+    when every origin is a loopback host (a local stack), which needs no
+    relay. ``NO_PROXY`` is not read: no origin of the object store goes out
+    directly. Raises :class:`AttachmentError` when a relay is needed and the
+    environment names none."""
+    if all(is_loopback_host(host) for _, host, _ in origins):
+        return None
+    proxies = urllib.request.getproxies_environment()
+    relay = proxies.get("https") or proxies.get("all")
+    if not relay:
+        raise AttachmentError(RELAY_MISSING, RELAY_MISSING_SENTENCE)
+    return relay
+
+
+def upload_client(origins: frozenset[tuple[str, str, int]]) -> httpx.AsyncClient:
+    """The HTTP client of the upload: through :func:`relay_for` only, with no
+    setting of the environment else, no redirect, and the timeouts of an
+    artifact upload. Raises :class:`AttachmentError`."""
+    relay = relay_for(origins)
+    try:
+        return httpx.AsyncClient(
+            trust_env=False,
+            proxy=relay,
+            follow_redirects=False,
+            timeout=httpx.Timeout(
+                UPLOAD_TIMEOUT_SECONDS, connect=UPLOAD_CONNECT_TIMEOUT_SECONDS
+            ),
+        )
+    except Exception as e:  # noqa: BLE001 - the text of an error can hold the relay address
+        logger.warning(
+            "Email attachment: the upload client cannot be made (%s)", type(e).__name__
+        )
+        raise AttachmentError(UPLOAD_FAILED, CLIENT_SENTENCE) from None
+
+
+async def _close(client: httpx.AsyncClient) -> None:
+    try:
+        await client.aclose()
+    except Exception as e:  # noqa: BLE001 - a failed close changes nothing of the upload
+        logger.warning(
+            "Email attachment: the upload client did not close (%s)", type(e).__name__
+        )
+
+
 async def _put(http: httpx.AsyncClient, link: _Link, described: WorkspaceFile) -> None:
-    """Send the file to its link: a ``PUT`` with exactly the headers of the
-    link and the bytes of the file."""
+    """Send the file to its link: a ``PUT`` with the headers of the link,
+    ``Host`` and the bytes of the file, and no other header. Only the status
+    of the answer is read."""
     handle = await asyncio.to_thread(_open, described)
     try:
         with uploading():
             async with asyncio.timeout(UPLOAD_TIMEOUT_SECONDS):
-                response = await http.put(
+                request = httpx.Request(
+                    "PUT",
                     link.url,
                     headers=link.headers,
                     content=_chunks(handle, described.file.size),
                 )
+                response = await http.send(request, stream=True)
+                status = response.status_code
+                await response.aclose()
     except AttachmentError:
         raise
     except TimeoutError:
@@ -600,10 +677,10 @@ async def _put(http: httpx.AsyncClient, link: _Link, described: WorkspaceFile) -
         ) from None
     finally:
         handle.close()
-    if not 200 <= response.status_code < 300:
+    if not 200 <= status < 300:
         raise AttachmentError(
             UPLOAD_FAILED,
-            f"The upload of the file was refused with HTTP {response.status_code}. "
+            f"The upload of the file was refused with HTTP {status}. "
             "If the file changed while it was attached, attach it again.",
         )
 
@@ -620,8 +697,8 @@ async def attach_file(
     http: httpx.AsyncClient | None = None,
 ) -> Attached:
     """Attach the file ``path`` (relative to ``workspace``, or absolute below
-    it) for one email: describe and hash it, ``begin_attachment``, and the
-    upload. Raises :class:`AttachmentError`."""
+    it) for one email: describe and hash it, make the upload client,
+    ``begin_attachment``, and the upload. Raises :class:`AttachmentError`."""
     if not isinstance(path, str) or not path.strip():
         raise AttachmentError(
             INVALID_ARGUMENTS, "Give the workspace path of the file to attach."
@@ -645,19 +722,24 @@ async def attach_file(
         raise AttachmentError(NAME_INVALID, REFUSAL_SENTENCES[NAME_INVALID])
     sha256 = await asyncio.to_thread(_hash, described)
     media_type = media_type_of(name)
-    data = await _begin(
-        server,
-        {"name": name, "mediaType": media_type, "sizeBytes": size, "sha256": sha256},
-    )
-    attachment_id, link = _answer(data, size, sha256, upload_origins)
 
-    own_client = http is None
-    client = upload_client() if http is None else http
+    # The client before the platform keeps a pending attachment.
+    client = upload_client(upload_origins) if http is None else http
     try:
+        data = await _begin(
+            server,
+            {
+                "name": name,
+                "mediaType": media_type,
+                "sizeBytes": size,
+                "sha256": sha256,
+            },
+        )
+        attachment_id, link = _answer(data, size, sha256, upload_origins)
         await _put(client, link, described)
     finally:
-        if own_client:
-            await client.aclose()
+        if http is None:
+            await _close(client)
     return Attached(
         attachment_id=attachment_id, name=name, media_type=media_type, size=size
     )
@@ -707,14 +789,14 @@ async def attach_email_file(
 
 def result_text(attached: Attached) -> str:
     """The text of the tool result: the attachment ID and how to send it. No
-    upload link."""
+    upload link, and no name or path of the file: the model gave the path,
+    and the result also goes to logs and audit trails of the transports."""
     return (
-        f"Attached {json.dumps(attached.name, ensure_ascii=False)} ({_size_text(attached.size)}) "
-        "for one email.\n"
+        f"Attached the file ({_size_text(attached.size)}) for one email.\n"
         f"Attachment ID: {attached.attachment_id}\n"
         f"To send the file, give this ID in attachments of {SEND_TOOL}, for example "
-        f'attachments: ["{attached.attachment_id}"], with the IDs of the other files of the same email. '
-        "Each ID is for one email of this agent. An ID that is not sent soon expires: then attach the "
-        "file again.\n"
+        f'attachments: ["{attached.attachment_id}"], with the IDs of the other files of the same '
+        "email. Each ID is for one email of this agent. An ID that is not sent soon expires: then "
+        "attach the file again.\n"
         f"{TOTAL_LIMIT_SENTENCE}"
     )

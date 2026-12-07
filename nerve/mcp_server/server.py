@@ -50,6 +50,17 @@ logger = logging.getLogger(__name__)
 CtxResolver = Callable[[ServerRequestContext], Awaitable[ToolContext]]
 AuditWriter = Callable[[ToolContext, str, dict, ToolResult, float, bool], Awaitable[None]]
 
+# The audit text of a call whose tool keeps its payload out of the audit
+# trail (``ToolSpec.audit_payload``).
+PAYLOAD_NOT_RECORDED = "(the arguments and the result of this tool are not recorded)"
+
+
+def _audited(spec: Any, arguments: dict, result: ToolResult) -> tuple[dict, ToolResult]:
+    """The arguments and the result that the audit writer gets for a call."""
+    if spec.audit_payload:
+        return arguments, result
+    return {}, ToolResult.text(PAYLOAD_NOT_RECORDED, is_error=result.is_error)
+
 
 def build_mcp_server(
     registry: ToolRegistry,
@@ -180,7 +191,7 @@ def build_mcp_server(
                         else ctx.session_id
                     )
                     await audit_writer(
-                        audit_subject, name, arguments, err_result,
+                        audit_subject, name, *_audited(spec, arguments, err_result),
                         duration_ms, True,
                     )
                 except Exception:
@@ -195,7 +206,7 @@ def build_mcp_server(
                     else ctx.session_id
                 )
                 await audit_writer(
-                    audit_subject, name, arguments, result,
+                    audit_subject, name, *_audited(spec, arguments, result),
                     duration_ms, result.is_error,
                 )
             except Exception:

@@ -7,7 +7,14 @@ agent sends with the tools of the ``email`` server of the MCP gateway
 (``config_excluded_tools``).
 
 The result text has the attachment ID and how to give it to the send tool.
-Neither the text nor ``structured`` has the upload link.
+Neither the text nor ``structured`` has the upload link or the name of the
+file, and the audit trail of the HTTP endpoint records no argument and no
+result of the tool (``audit_payload=False``). A log line names only the code
+of a refusal.
+
+The configuration is read from the engine at each call: a context that a
+running session holds keeps the configuration of its start, and a reload
+that removes an origin must stop the next upload to it.
 """
 
 from __future__ import annotations
@@ -35,7 +42,7 @@ logger = logging.getLogger(__name__)
 async def attach_email_file_handler(ctx: ToolContext, args: dict) -> ToolResult:
     """Attach ``args["path"]`` for one email."""
     servers = ctx.engine.current_mcp_servers() if ctx.engine is not None else []
-    config = ctx.config if ctx.config is not None else get_config()
+    config = getattr(ctx.engine, "config", None) or ctx.config or get_config()
     try:
         attached = await attach_email_file(
             workspace=ctx.workspace,
@@ -44,7 +51,7 @@ async def attach_email_file_handler(ctx: ToolContext, args: dict) -> ToolResult:
             upload_origins=upload_origins_of(config),
         )
     except AttachmentError as e:
-        logger.info("Email attachment refused (%s)", e.code)
+        logger.info("Email attachment refused (%s)", e.log_code)
         return ToolResult.text(
             f"Not attached: {e.message}",
             is_error=True,
@@ -54,7 +61,6 @@ async def attach_email_file_handler(ctx: ToolContext, args: dict) -> ToolResult:
         result_text(attached),
         structured={
             "attachment_id": attached.attachment_id,
-            "name": attached.name,
             "media_type": attached.media_type,
             "size": attached.size,
         },
@@ -72,6 +78,7 @@ ATTACH_EMAIL_FILE_SPEC = ToolSpec(
     ),
     input_schema=ATTACH_EMAIL_FILE_SCHEMA,
     handler=attach_email_file_handler,
+    audit_payload=False,
 )
 
 EMAIL_SPECS = [ATTACH_EMAIL_FILE_SPEC]

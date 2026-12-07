@@ -71,12 +71,15 @@ SERVER = "email"
 BEGIN = "begin_attachment"
 SEND = "mcp__email__send"
 EMAIL_URL = f"http://192.0.2.1:3130/s/{SERVER}/mcp"
-STORE = "https://outbound-0123456789ab.s3-accesspoint.example.test"
+# An invented object store. The object path of a link is opaque to Nerve.
+STORE = "https://upload.store.example.test"
 ORIGINS = email_mod.allowed_upload_origins([STORE])
-TENANT = "0b9d6c1e-5c3f-4e43-9f0a-1d2c3b4a5f60"
-AGENT = "7e6d5c4b-3a29-4817-a6b5-c4d3e2f1a0b9"
+RELAY = "http://relay.example.test:3128"
+# The three headers of a link, and Host: the whole header set of the PUT.
+PUT_HEADERS = {"host", "content-length", "x-amz-checksum-sha256", "if-none-match"}
 # The refusal codes of begin_attachment that have a sentence of their own.
 CONTRACT_REASONS = (
+    "invalid_arguments",
     "attachments_off",
     "attachment_too_large",
     "attachment_type_blocked",
@@ -169,14 +172,14 @@ class FakeEmailServer:
 
     def answer(self, args: dict) -> dict:
         attachment_id = str(uuid.uuid4())
-        key = f"/outbound/t/{TENANT}/a/{AGENT}/{attachment_id}"
+        key = f"/objects/{secrets.token_hex(8)}"
         signature = secrets.token_hex(16)
         self.links[signature] = Link(
             key=key, size=args["sizeBytes"], sha256=args["sha256"]
         )
         answer = {
             "attachmentId": attachment_id,
-            "url": f"{STORE}{key}?X-Amz-Expires=900&X-Amz-Signature={signature}",
+            "url": f"{STORE}{key}?expires=900&sig={signature}",
             "headers": {
                 "Content-Length": str(args["sizeBytes"]),
                 "x-amz-checksum-sha256": base64.b64encode(
@@ -199,7 +202,7 @@ class FakeEmailServer:
             answer = self.store_hook(request)
             if answer is not None:
                 return answer
-        link = self.links.get(request.url.params.get("X-Amz-Signature", ""))
+        link = self.links.get(request.url.params.get("sig", ""))
         if request.method != "PUT" or link is None or request.url.path != link.key:
             return httpx.Response(403, text="SignatureDoesNotMatch")
         expected = base64.b64encode(bytes.fromhex(link.sha256)).decode()
@@ -241,9 +244,12 @@ class Rig:
             workspace=self.workspace,
             servers=self.servers,
             path=path,
-            server_factory=self.fake.server,
-            http=self.http,
-            **{"upload_origins": ORIGINS, **extra},
+            **{
+                "upload_origins": ORIGINS,
+                "server_factory": self.fake.server,
+                "http": self.http,
+                **extra,
+            },
         )
 
     async def refused(self, path: str = "report.pdf", **extra) -> AttachmentError:
@@ -293,7 +299,7 @@ class TestSettings:
         "entry",
         [
             "http://store.example.test",
-            f"{STORE}/outbound",
+            f"{STORE}/objects",
             f"{STORE}?x=1",
             "store.example.test",
             "https://user@store.example.test",
@@ -302,6 +308,19 @@ class TestSettings:
     def test_a_wrong_entry_stops_the_start_and_names_the_key(self, entry):
         with pytest.raises(ConfigError, match=r"^email\.upload_origins"):
             NerveConfig.from_dict({"email": {"upload_origins": [entry]}})
+
+    @pytest.mark.parametrize("key", ["email", "artifacts"])
+    def test_the_error_names_the_entry_and_not_its_value(self, key):
+        entry = "https://user:hunter2@store.example.test/objects/x?sig=0123abcd"
+        with pytest.raises(ConfigError) as raised:
+            NerveConfig.from_dict({key: {"upload_origins": [STORE, entry]}})
+        message = str(raised.value)
+        assert message.startswith(f"{key}.upload_origins: entry 2 is not an origin")
+        assert (
+            "hunter2" not in message
+            and "0123abcd" not in message
+            and "store.example" not in message
+        )
 
     def test_the_documented_environment_form(self, tmp_path, monkeypatch):
         (tmp_path / "config.yaml").write_text(
@@ -528,22 +547,17 @@ class TestAttach:
     @pytest.mark.asyncio
     async def test_the_upload_has_exactly_the_headers_of_the_link(self, rig):
         rig.write("report.pdf", b"x" * 10)
-
-        def extra(answer):
-            answer["headers"]["Content-Type"] = "application/pdf"
-
-        rig.fake.change = extra
         await rig.attach()
         (upload,) = rig.fake.uploads
         sent = {k.lower(): v for k, v in upload.headers.items()}
-        assert sent["content-length"] == "10"
-        assert sent["if-none-match"] == "*"
-        assert sent["content-type"] == "application/pdf"
-        assert (
-            sent["x-amz-checksum-sha256"]
-            == base64.b64encode(hashlib.sha256(b"x" * 10).digest()).decode()
-        )
-        assert "transfer-encoding" not in sent
+        assert sent == {
+            "host": "upload.store.example.test",
+            "content-length": "10",
+            "x-amz-checksum-sha256": base64.b64encode(
+                hashlib.sha256(b"x" * 10).digest()
+            ).decode(),
+            "if-none-match": "*",
+        }
 
     @pytest.mark.asyncio
     async def test_an_absolute_path_below_the_workspace(self, rig):
@@ -635,10 +649,10 @@ class TestAttach:
             size=2_500_000,
         )
         text = result_text(attached)
-        assert '"a \\"b\\".pdf" (2.5 MB)' in text
+        assert "the file (2.5 MB)" in text
         assert f'attachments: ["{attached.attachment_id}"]' in text
         assert SEND in text and TOTAL_LIMIT_SENTENCE in text
-        assert "http" not in text
+        assert "http" not in text and ".pdf" not in text
 
 
 class TestBeforeAnyCall:
@@ -646,7 +660,7 @@ class TestBeforeAnyCall:
     @pytest.mark.parametrize(
         "path,code",
         [
-            ("../outside.pdf", "outside_workspace"),
+            ("../outside.pdf", "invalid_path"),
             ("/etc/hostname", "outside_workspace"),
             ("missing.pdf", "not_found"),
             (".uploads/s1/report.pdf", "hidden"),
@@ -661,6 +675,43 @@ class TestBeforeAnyCall:
         error = await rig.refused(path)
         assert error.code == code
         assert rig.fake.calls == [] and rig.fake.uploads == []
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "path", ["dir-link/../report.pdf", "a/../report.pdf", "a/b/../../report.pdf"]
+    )
+    async def test_a_parent_name_is_refused_and_not_normalized(self, rig, path):
+        """``dir-link/..`` names the parent of the target of the link, which
+        normalization would turn into another file."""
+        rig.write("report.pdf", "this one")
+        rig.write("a/b/inner.txt", "x")
+        rig.write("elsewhere/deep/report.pdf", "other")
+        (rig.workspace / "dir-link").symlink_to(rig.workspace / "elsewhere" / "deep")
+        error = await rig.refused(path)
+        assert error.code == "invalid_path" and "'..'" in error.message
+        assert rig.fake.calls == []
+
+    @pytest.mark.asyncio
+    async def test_a_file_that_cannot_be_read_is_a_fixed_error(self, rig, monkeypatch):
+        rig.write("report.pdf", "x")
+
+        class Broken:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc):
+                return False
+
+            def read(self, size):
+                raise OSError(5, "Input/output error: /secret/place")
+
+        monkeypatch.setattr(email_mod, "_open", lambda described: Broken())
+        error = await rig.refused()
+        assert (error.code, error.message) == (
+            "file_unreadable",
+            email_mod.UNREADABLE_SENTENCE,
+        )
+        assert rig.fake.calls == []
 
     @pytest.mark.asyncio
     async def test_a_hidden_path_says_to_copy_the_file(self, rig):
@@ -816,6 +867,31 @@ class TestRefusals:
         assert (await rig.refused()).code == "platform_unavailable"
 
     @pytest.mark.asyncio
+    async def test_the_fixed_failure_text_of_the_server_is_unavailable(self, rig):
+        rig.write("report.pdf", "x")
+        rig.fake.hook = lambda args: "Email is not available now. Try again later."
+        error = await rig.refused()
+        assert (error.code, error.message) == (
+            "platform_unavailable",
+            email_mod.UNAVAILABLE_SENTENCE,
+        )
+
+    @pytest.mark.asyncio
+    async def test_the_whole_call_has_a_deadline(self, rig, monkeypatch):
+        import asyncio
+
+        rig.write("report.pdf", "x")
+        monkeypatch.setattr(email_mod, "CALL_TIMEOUT_SECONDS", 0.05)
+
+        class Slow:
+            async def call_tool(self, name, arguments, *, timeout=None):
+                await asyncio.sleep(5)
+
+        error = await rig.refused(server_factory=lambda url: Slow())
+        assert error.code == "platform_unavailable"
+        assert rig.fake.uploads == []
+
+    @pytest.mark.asyncio
     async def test_a_gateway_that_does_not_answer_in_time(self, rig):
         rig.write("report.pdf", "x")
 
@@ -837,8 +913,8 @@ class TestAnswerFields:
             lambda a: a.update(attachmentId="not-a-uuid"),
             lambda a: a.update(attachmentId=a["attachmentId"].upper()),
             lambda a: a.pop("attachmentId"),
-            lambda a: a.update(url="/outbound/relative"),
-            lambda a: a.update(url="ftp://outbound.example.test/x"),
+            lambda a: a.update(url="/objects/relative"),
+            lambda a: a.update(url="ftp://upload.store.example.test/x"),
             lambda a: a.update(url=a["url"] + " x"),
             lambda a: a.update(url=a["url"] + "&pad=" + "a" * 9000),
             lambda a: a.pop("url"),
@@ -847,6 +923,8 @@ class TestAnswerFields:
             lambda a: a["headers"].update({"If-None-Match": "etag"}),
             lambda a: a["headers"].pop("Content-Length"),
             lambda a: a["headers"].update({"Content-Length": "999"}),
+            lambda a: a["headers"].update({"Content-Length": " 1"}),
+            lambda a: a["headers"].update({"Content-Type": "application/pdf"}),
             lambda a: a["headers"].pop("x-amz-checksum-sha256"),
             lambda a: a["headers"].update(
                 {"x-amz-checksum-sha256": base64.b64encode(b"0" * 32).decode()}
@@ -864,6 +942,12 @@ class TestAnswerFields:
             lambda a: a.update(expiresAt="2020-01-01T00:00:00Z"),
             lambda a: a.update(expiresAt="2099-01-01T00:00:00"),
             lambda a: a.update(expiresAt="tomorrow"),
+            lambda a: a.update(expiresAt="20991231T000000Z"),
+            lambda a: a.update(expiresAt="2099-W01-1T00:00:00Z"),
+            lambda a: a.update(expiresAt="2099-02-30T00:00:00Z"),
+            lambda a: a.update(expiresAt="2099-01-01 00:00:00Z"),
+            lambda a: a.update(expiresAt="2099-01-01T00:00Z"),
+            lambda a: a.update(expiresAt=4102444800),
             lambda a: a.pop("expiresAt"),
         ],
     )
@@ -879,10 +963,10 @@ class TestAnswerFields:
     @pytest.mark.parametrize(
         "url",
         [
-            "https://s3.us-east-2.example.test/bucket/outbound/x",
-            "http://outbound-0123456789ab.s3-accesspoint.example.test/x",
-            "https://outbound-0123456789ab.s3-accesspoint.example.test:8443/x",
-            "https://outbound-0123456789ab.s3-accesspoint.example.test.evil.example.test/x",
+            "https://shared.store.example.test/bucket/objects/x",
+            "http://upload.store.example.test/x",
+            "https://upload.store.example.test:8443/x",
+            "https://upload.store.example.test.evil.example.test/x",
         ],
     )
     async def test_a_link_outside_the_upload_origins_sends_nothing(self, rig, url):
@@ -910,11 +994,25 @@ class TestAnswerFields:
         assert len(rig.fake.uploads) == 1
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "expires_at",
+        [
+            "2099-01-01T00:00:00Z",
+            "2099-01-01t00:00:00z",
+            "2099-01-01T00:00:00.123456789Z",
+            "2099-01-01T01:00:00+01:00",
+        ],
+    )
+    async def test_an_rfc_3339_expiry_is_accepted(self, rig, expires_at):
+        rig.write("report.pdf", "x")
+        rig.fake.change = lambda a: a.update(expiresAt=expires_at)
+        await rig.attach()
+        assert len(rig.fake.objects) == 1
+
+    @pytest.mark.asyncio
     async def test_a_link_of_a_temporary_credential_is_long(self, rig):
         rig.write("report.pdf", "x")
-        rig.fake.change = lambda a: a.update(
-            url=a["url"] + "&X-Amz-Security-Token=" + "t" * 3000
-        )
+        rig.fake.change = lambda a: a.update(url=a["url"] + "&token=" + "t" * 3000)
         await rig.attach()
         assert len(rig.fake.objects) == 1
 
@@ -931,7 +1029,7 @@ class TestUploads:
         )
         error = await rig.refused()
         assert error.code == "upload_failed" and f"HTTP {status}" in error.message
-        assert "X-Amz" not in error.message and STORE not in error.message
+        assert "sig=" not in error.message and STORE not in error.message
 
     @pytest.mark.asyncio
     async def test_a_redirect_is_not_followed(self, rig):
@@ -976,10 +1074,94 @@ class TestUploads:
         assert error.code == "upload_failed" and "took longer" in error.message
 
     @pytest.mark.asyncio
-    async def test_the_default_client_is_the_upload_client_of_the_artifacts(self, rig):
+    async def test_only_the_status_of_the_answer_is_read(self, rig):
+        """A large answer of the store costs no memory: the body is not read."""
+
+        class Unread(httpx.AsyncByteStream):
+            def __init__(self):
+                self.read = False
+                self.closed = False
+
+            async def __aiter__(self):
+                self.read = True
+                yield b"x" * 1024
+
+            async def aclose(self):
+                self.closed = True
+
+        body = Unread()
         rig.write("report.pdf", "x")
-        client = httpx.AsyncClient(transport=httpx.MockTransport(rig.fake.store))
-        with patch.object(email_mod, "upload_client", return_value=client) as made:
+        rig.fake.store_hook = lambda request: httpx.Response(403, stream=body)
+        error = await rig.refused()
+        assert error.code == "upload_failed" and "HTTP 403" in error.message
+        assert body.closed and not body.read
+
+
+_PROXY_VARIABLES = (
+    "HTTPS_PROXY",
+    "https_proxy",
+    "ALL_PROXY",
+    "all_proxy",
+    "NO_PROXY",
+    "no_proxy",
+)
+
+
+@pytest.fixture
+def no_proxy_env(monkeypatch):
+    for name in (*_PROXY_VARIABLES, "HTTP_PROXY", "http_proxy"):
+        monkeypatch.delenv(name, raising=False)
+    return monkeypatch
+
+
+class TestTheRelay:
+    """The upload goes out through the general egress relay, never directly."""
+
+    @pytest.mark.parametrize(
+        "variable", ["HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy"]
+    )
+    def test_the_https_proxy_of_the_environment_is_the_relay(
+        self, no_proxy_env, variable
+    ):
+        no_proxy_env.setenv(variable, RELAY)
+        assert email_mod.relay_for(ORIGINS) == RELAY
+
+    def test_no_proxy_does_not_bypass_the_relay(self, no_proxy_env):
+        no_proxy_env.setenv("HTTPS_PROXY", RELAY)
+        no_proxy_env.setenv("NO_PROXY", "*")
+        assert email_mod.relay_for(ORIGINS) == RELAY
+
+    def test_without_a_relay_the_upload_is_refused(self, no_proxy_env):
+        no_proxy_env.setenv("HTTP_PROXY", RELAY)
+        with pytest.raises(AttachmentError) as raised:
+            email_mod.relay_for(ORIGINS)
+        assert (
+            raised.value.code == "relay_missing"
+            and "HTTPS_PROXY" in raised.value.message
+        )
+
+    def test_a_local_stack_needs_no_relay(self, no_proxy_env):
+        assert (
+            email_mod.relay_for(
+                email_mod.allowed_upload_origins(["http://127.0.0.1:9000"])
+            )
+            is None
+        )
+
+    def test_the_client_uses_only_the_relay(self, no_proxy_env):
+        no_proxy_env.setenv("HTTPS_PROXY", RELAY)
+        with patch.object(email_mod.httpx, "AsyncClient") as made:
+            email_mod.upload_client(ORIGINS)
+        kwargs = made.call_args.kwargs
+        assert kwargs["proxy"] == RELAY and kwargs["trust_env"] is False
+        assert kwargs["follow_redirects"] is False
+
+    @pytest.mark.asyncio
+    async def test_without_a_relay_nothing_is_asked_of_the_platform(
+        self, rig, no_proxy_env
+    ):
+        rig.write("report.pdf", "x")
+        with pytest.raises(AttachmentError) as raised:
             await attach_email_file(
                 workspace=rig.workspace,
                 servers=rig.servers,
@@ -987,11 +1169,58 @@ class TestUploads:
                 server_factory=rig.fake.server,
                 upload_origins=ORIGINS,
             )
-        made.assert_called_once_with()
-        assert client.is_closed
-        from nerve.artifacts.publish import upload_client
+        assert raised.value.code == "relay_missing"
+        assert rig.fake.calls == []
 
-        assert email_mod.upload_client is upload_client
+    @pytest.mark.asyncio
+    async def test_a_client_that_cannot_be_made_is_a_fixed_error_before_any_call(
+        self, rig, no_proxy_env
+    ):
+        rig.write("report.pdf", "x")
+        no_proxy_env.setenv("HTTPS_PROXY", "ftp://user:secret@relay.example.test")
+        with pytest.raises(AttachmentError) as raised:
+            await attach_email_file(
+                workspace=rig.workspace,
+                servers=rig.servers,
+                path="report.pdf",
+                server_factory=rig.fake.server,
+                upload_origins=ORIGINS,
+            )
+        assert (raised.value.code, raised.value.message) == (
+            "upload_failed",
+            email_mod.CLIENT_SENTENCE,
+        )
+        assert rig.fake.calls == []
+
+    @pytest.mark.asyncio
+    async def test_the_own_client_is_closed(self, rig, no_proxy_env):
+        rig.write("report.pdf", "x")
+        clients = []
+
+        def made(origins):
+            clients.append(
+                httpx.AsyncClient(transport=httpx.MockTransport(rig.fake.store))
+            )
+            return clients[-1]
+
+        with patch.object(email_mod, "upload_client", side_effect=made):
+            await attach_email_file(
+                workspace=rig.workspace,
+                servers=rig.servers,
+                path="report.pdf",
+                server_factory=rig.fake.server,
+                upload_origins=ORIGINS,
+            )
+            rig.fake.hook = lambda args: {"reason": "attachments_off"}
+            with pytest.raises(AttachmentError):
+                await attach_email_file(
+                    workspace=rig.workspace,
+                    servers=rig.servers,
+                    path="report.pdf",
+                    server_factory=rig.fake.server,
+                    upload_origins=ORIGINS,
+                )
+        assert len(clients) == 2 and all(client.is_closed for client in clients)
 
 
 class TestChangedFiles:
@@ -1031,25 +1260,39 @@ class TestChangedFiles:
         assert rig.fake.objects == {}
 
 
+def _fresh_clients(rig):
+    """An upload client of the fake store for each attachment (the
+    attachment closes its own client)."""
+    return lambda origins: httpx.AsyncClient(
+        transport=httpx.MockTransport(rig.fake.store)
+    )
+
+
+def _handler_context(rig, config=None, engine_config=None):
+    engine = SimpleNamespace(
+        current_mcp_servers=lambda: rig.servers, config=engine_config
+    )
+    return ToolContext(
+        session_id="s1", workspace=rig.workspace, config=config, engine=engine
+    )
+
+
 class TestTheHandler:
     @pytest.mark.asyncio
     async def test_the_tool_attaches_and_gives_the_id(self, rig, external):
         rig.write("report.pdf", "x")
-        engine = SimpleNamespace(current_mcp_servers=lambda: rig.servers)
-        ctx = ToolContext(
-            session_id="s1", workspace=rig.workspace, config=_config(), engine=engine
-        )
+        ctx = _handler_context(rig, engine_config=_config())
         with (
             patch.object(email_mod, "_gateway_server", rig.fake.server),
-            patch.object(email_mod, "upload_client", return_value=rig.http),
+            patch.object(email_mod, "upload_client", side_effect=_fresh_clients(rig)),
         ):
             result = await ATTACH_EMAIL_FILE_SPEC.handler(ctx, {"path": "report.pdf"})
         assert not result.is_error
         attachment_id = result.structured["attachment_id"]
         assert f"Attachment ID: {attachment_id}" in result.text_content
+        assert "report" not in result.text_content
         assert result.structured == {
             "attachment_id": attachment_id,
-            "name": "report.pdf",
             "media_type": "application/pdf",
             "size": 1,
         }
@@ -1060,16 +1303,125 @@ class TestTheHandler:
     ):
         monkeypatch.setenv(AUTH_MODE_ENV, "local")
         rig.write("report.pdf", "x")
-        engine = SimpleNamespace(current_mcp_servers=lambda: rig.servers)
-        ctx = ToolContext(
-            session_id="s1", workspace=rig.workspace, config=_config(), engine=engine
+        result = await ATTACH_EMAIL_FILE_SPEC.handler(
+            _handler_context(rig, engine_config=_config()), {"path": "report.pdf"}
         )
-        result = await ATTACH_EMAIL_FILE_SPEC.handler(ctx, {"path": "report.pdf"})
         assert (
             result.is_error
             and result.structured["error"]["code"] == "upload_origins_missing"
         )
         assert result.text_content.startswith("Not attached: ")
+
+    @pytest.mark.asyncio
+    async def test_a_reload_that_removes_the_origins_stops_a_running_session(
+        self, rig, external
+    ):
+        """The context of a running session keeps the configuration of its
+        start; the handler reads the configuration of the engine."""
+        rig.write("report.pdf", "x")
+        ctx = _handler_context(rig, config=_config(), engine_config=_config(()))
+        with patch.object(email_mod, "_gateway_server", rig.fake.server):
+            result = await ATTACH_EMAIL_FILE_SPEC.handler(ctx, {"path": "report.pdf"})
+        assert (
+            result.is_error
+            and result.structured["error"]["code"] == "upload_origins_missing"
+        )
+        assert rig.fake.calls == []
+
+    @pytest.mark.asyncio
+    async def test_a_reload_that_moves_the_origin_refuses_the_old_one(
+        self, rig, external
+    ):
+        rig.write("report.pdf", "x")
+        ctx = _handler_context(
+            rig,
+            config=_config(),
+            engine_config=_config(("https://new.store.example.test",)),
+        )
+        with (
+            patch.object(email_mod, "_gateway_server", rig.fake.server),
+            patch.object(email_mod, "upload_client", side_effect=_fresh_clients(rig)),
+        ):
+            result = await ATTACH_EMAIL_FILE_SPEC.handler(ctx, {"path": "report.pdf"})
+        assert result.structured["error"]["code"] == "upload_origin_refused"
+        assert rig.fake.uploads == []
+
+    @pytest.mark.asyncio
+    async def test_a_log_line_names_only_a_known_code(self, rig, external, caplog):
+        caplog.set_level(logging.INFO)
+        rig.write("report.pdf", "x")
+        rig.fake.hook = lambda args: {"reason": "attachment_from_a_later_platform"}
+        ctx = _handler_context(rig, engine_config=_config())
+        with (
+            patch.object(email_mod, "_gateway_server", rig.fake.server),
+            patch.object(email_mod, "upload_client", side_effect=_fresh_clients(rig)),
+        ):
+            result = await ATTACH_EMAIL_FILE_SPEC.handler(ctx, {"path": "report.pdf"})
+        assert result.structured["error"]["code"] == "attachment_from_a_later_platform"
+        logged = "\n".join(r.getMessage() for r in caplog.records)
+        assert "Email attachment refused (other_refusal)" in logged
+        assert "later_platform" not in logged
+
+
+class TestTheAuditTrail:
+    """The HTTP MCP endpoint records the call of attach_email_file with no
+    argument and no result text."""
+
+    @staticmethod
+    async def _call(rig, tool: str, args: dict, ctx: ToolContext) -> tuple[list, Any]:
+        from nerve.mcp_server.audit import build_audit_writer
+        from nerve.mcp_server.server import build_mcp_server
+        from tests.test_mcp_server import _invoke_call_tool
+
+        events: list = []
+
+        async def log_session_event(**kwargs):
+            events.append(kwargs)
+
+        async def resolver(rctx=None):
+            return ctx
+
+        server = build_mcp_server(
+            build_default_registry(),
+            ctx_resolver=resolver,
+            audit_writer=build_audit_writer(
+                SimpleNamespace(log_session_event=log_session_event)
+            ),
+        )
+        with (
+            patch.object(email_mod, "_gateway_server", rig.fake.server),
+            patch.object(email_mod, "upload_client", side_effect=_fresh_clients(rig)),
+        ):
+            result = await _invoke_call_tool(server, tool, args)
+        return events, result
+
+    @pytest.mark.asyncio
+    async def test_no_path_and_no_result_text_in_the_event(self, rig, external):
+        from nerve.mcp_server.server import PAYLOAD_NOT_RECORDED
+
+        rig.write("out/report.pdf", "x")
+        ctx = _handler_context(rig, engine_config=_config())
+        for hook in (None, lambda args: {"reason": "attachment_type_blocked"}):
+            rig.fake.hook = hook
+            events, result = await self._call(
+                rig, ATTACH_TOOL, {"path": "out/report.pdf"}, ctx
+            )
+            (event,) = events
+            details = event["details"]
+            assert details["args"] == "{}" and details["result"] == PAYLOAD_NOT_RECORDED
+            assert details["is_error"] is (hook is not None)
+            assert "report" not in json.dumps(event, default=str)
+            assert "report" not in json.dumps([block.text for block in result.content])
+
+    @pytest.mark.asyncio
+    async def test_other_tools_keep_their_payload_in_the_event(self, rig):
+        ctx = _handler_context(rig, engine_config=_config())
+        events, _ = await self._call(rig, "list_sources", {}, ctx)
+        (event,) = events
+        assert (
+            event["details"]["result"]
+            != "(the arguments and the result of this tool are not recorded)"
+        )
 
 
 class TestNoLinkInAnyOutput:
@@ -1077,15 +1429,10 @@ class TestNoLinkInAnyOutput:
     async def test_an_attachment_and_two_failures(self, rig, caplog, external):
         caplog.set_level(logging.DEBUG)
         rig.write("report.pdf", "x")
-        engine = SimpleNamespace(current_mcp_servers=lambda: rig.servers)
-        ctx = ToolContext(
-            session_id="s1", workspace=rig.workspace, config=_config(), engine=engine
-        )
+        ctx = _handler_context(rig, engine_config=_config())
         texts = []
-        with (
-            patch.object(email_mod, "_gateway_server", rig.fake.server),
-            patch.object(email_mod, "upload_client", return_value=rig.http),
-        ):
+
+        async def run():
             texts.append(
                 json.dumps(
                     (
@@ -1095,31 +1442,21 @@ class TestNoLinkInAnyOutput:
                     ).content
                 )
             )
+
+        with (
+            patch.object(email_mod, "_gateway_server", rig.fake.server),
+            patch.object(email_mod, "upload_client", side_effect=_fresh_clients(rig)),
+        ):
+            await run()
             rig.fake.store_hook = lambda request: httpx.Response(
                 403, text=str(request.url)
             )
-            texts.append(
-                json.dumps(
-                    (
-                        await ATTACH_EMAIL_FILE_SPEC.handler(
-                            ctx, {"path": "report.pdf"}
-                        )
-                    ).content
-                )
-            )
+            await run()
             rig.fake.store_hook = None
             rig.fake.change = lambda a: a.update(
                 url="https://other.example.test" + a["url"][len(STORE) :]
             )
-            texts.append(
-                json.dumps(
-                    (
-                        await ATTACH_EMAIL_FILE_SPEC.handler(
-                            ctx, {"path": "report.pdf"}
-                        )
-                    ).content
-                )
-            )
+            await run()
         logged = "\n".join(
             f"{r.name} {r.getMessage()} {r.exc_text or ''}" for r in caplog.records
         )
@@ -1127,22 +1464,32 @@ class TestNoLinkInAnyOutput:
             for text in (*texts, logged):
                 assert signature not in text
         for text in (*texts, logged):
-            assert "X-Amz" not in text and "/outbound/" not in text
+            assert "sig=" not in text and "/objects/" not in text
         # No file name in a log line.
         assert "report.pdf" not in logged
+        # The records of the HTTP client, for the call of begin_attachment
+        # and for the uploads, are emptied.
+        from nerve.artifacts.publish import HIDDEN_RECORD_TEXT
 
-    @pytest.mark.asyncio
-    async def test_no_record_of_httpx_or_httpcore_holds_the_link(self, rig, caplog):
-        """A real HTTP target on a free port of this machine, so that the
-        transport (httpcore) runs and logs, not a mock."""
+        records = [
+            r for r in caplog.records if r.name.split(".")[0] in ("httpx", "httpcore")
+        ]
+        assert len(records) >= 5
+        assert all(r.getMessage() == HIDDEN_RECORD_TEXT for r in records)
+
+    @staticmethod
+    def _store(status: int, seen: list):
         import threading
         from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
         class Store(BaseHTTPRequestHandler):
             def do_PUT(self):
+                seen.append(
+                    {name.lower(): value for name, value in self.headers.items()}
+                )
                 self.rfile.read(int(self.headers.get("Content-Length") or 0))
                 body = f"<Error>denied {self.path} {self.headers}</Error>".encode()
-                self.send_response(403)
+                self.send_response(status)
                 self.send_header("Content-Length", str(len(body)))
                 self.end_headers()
                 self.wfile.write(body)
@@ -1152,7 +1499,40 @@ class TestNoLinkInAnyOutput:
 
         server = ThreadingHTTPServer(("127.0.0.1", 0), Store)
         threading.Thread(target=server.serve_forever, daemon=True).start()
-        store = f"http://127.0.0.1:{server.server_address[1]}"
+        return server, f"http://127.0.0.1:{server.server_address[1]}"
+
+    @pytest.mark.asyncio
+    async def test_the_put_on_the_wire_has_exactly_the_headers_of_the_link(
+        self, rig, no_proxy_env
+    ):
+        """A real HTTP target on a free port of this machine (a loopback
+        origin needs no relay): the transport adds no header but Host."""
+        seen: list = []
+        server, store = self._store(200, seen)
+        rig.write("report.pdf", "x")
+        rig.fake.change = lambda a: a.update(url=a["url"].replace(STORE, store, 1))
+        try:
+            await attach_email_file(
+                workspace=rig.workspace,
+                servers=rig.servers,
+                path="report.pdf",
+                server_factory=rig.fake.server,
+                upload_origins=email_mod.allowed_upload_origins([store]),
+            )
+        finally:
+            server.shutdown()
+        (headers,) = seen
+        assert set(headers) == PUT_HEADERS
+        assert headers["host"] == store.removeprefix("http://")
+
+    @pytest.mark.asyncio
+    async def test_no_record_of_httpx_or_httpcore_holds_the_link(
+        self, rig, caplog, no_proxy_env
+    ):
+        """A real HTTP target, so that the transport (httpcore) runs and logs,
+        not a mock."""
+        seen: list = []
+        server, store = self._store(403, seen)
         rig.write("report.pdf", "x")
         rig.fake.change = lambda a: a.update(url=a["url"].replace(STORE, store, 1))
         for name in ("", "httpx", "httpcore", "httpcore.http11", "httpcore.connection"):
@@ -1174,10 +1554,10 @@ class TestNoLinkInAnyOutput:
         )
         for signature in rig.fake.links:
             assert signature not in logged
-        assert "X-Amz" not in logged and "/outbound/" not in logged
+        assert "sig=" not in logged and "/objects/" not in logged
         records = [
             r for r in caplog.records if r.name.split(".")[0] in ("httpx", "httpcore")
         ]
         from nerve.artifacts.publish import HIDDEN_RECORD_TEXT
 
-        assert any(r.getMessage() == HIDDEN_RECORD_TEXT for r in records)
+        assert records and all(r.getMessage() == HIDDEN_RECORD_TEXT for r in records)
