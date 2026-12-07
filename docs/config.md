@@ -1152,7 +1152,12 @@ codex:
   must be in `codex.models`.
 - Ultracode works in this mode. Its workers get the same endpoint
   provider as the parent session, with the key and the inference headers
-  in their environment, not in their arguments.
+  in their environment, not in their arguments. A worker runs the model its
+  workflow names, or the Ultracode plugin's default model, not the
+  session's: each of those models must be served by the endpoint and
+  priced in `codex.pricing`. A Codex profile (`-p`) that sets its own
+  `model_provider` would take a worker off the endpoint; the Nerve Codex
+  home defines none.
 
 Ultracode is installed only into the isolated Nerve Codex home at the exact
 configured revision. A hash-verified Nerve policy overlay hard-enforces the

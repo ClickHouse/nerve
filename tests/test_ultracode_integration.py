@@ -750,3 +750,26 @@ def test_dashboard_routes_are_feature_gated(monkeypatch, tmp_path, bypass_auth):
 
     cfg.codex.ultracode.dashboard = False
     assert client.get("/api/codex/ultracode/dashboard").status_code == 404
+
+
+@pytest.mark.parametrize("argv", [
+    ["exec", "--json", "-c", 'approval_policy="never"', "task"],
+    ["exec", "resume", "--json", "thread-1", "next"],
+    ["app-server", "--listen", "stdio://"],
+])
+def test_endpoint_overrides_land_where_the_worker_command_reads_them(argv):
+    """Root-level overrides are ignored once exec/app-server get their own -c,
+    so the endpoint provider must follow the command name."""
+    from nerve.agent.backends.codex.worker_wrapper import _inject_config_overrides
+
+    endpoint = [
+        'model_provider="nerve-endpoint"',
+        'model_providers.nerve-endpoint.base_url="http://127.0.0.1:4000/v1"',
+        'model_providers.nerve-endpoint.env_key="NERVE_CODEX_ENDPOINT_KEY"',
+    ]
+    out = _inject_config_overrides(argv, endpoint)
+    assert out[0] == argv[0]
+    assert out[1:1 + 2 * len(endpoint)] == [
+        part for value in endpoint for part in ("--config", value)
+    ]
+    assert out[1 + 2 * len(endpoint):] == argv[1:]
