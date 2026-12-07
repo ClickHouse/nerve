@@ -44,6 +44,8 @@ from nerve.agent.backends.base import (
 from nerve.agent.tools.handlers import build_default_registry
 from nerve.agent.tools.handlers.email import ATTACH_EMAIL_FILE_SPEC
 from nerve.agent.tools.registry import ToolContext
+from nerve.artifacts import bundle
+from nerve.artifacts.bundle import BundleRefusal
 from nerve.config import (
     ConfigError,
     EmailConfig,
@@ -675,6 +677,28 @@ class TestBeforeAnyCall:
         error = await rig.refused(path)
         assert error.code == code
         assert rig.fake.calls == [] and rig.fake.uploads == []
+        if code != "invalid_arguments":
+            # A fixed sentence: the text of the path rules can name the path.
+            assert error.message == email_mod._FILE_SENTENCES[BundleRefusal(code)]
+
+    @pytest.mark.asyncio
+    async def test_no_error_text_names_the_path(self, rig, tmp_path):
+        """Each refusal of the path rules is a fixed sentence, also for a
+        name with a character that a path cannot have."""
+        rig.write("secret-name.pdf/inner.txt", "x")
+        (rig.workspace / "secret-link.pdf").symlink_to(tmp_path)
+        for path in (
+            "secret-name\x01.pdf",
+            f"secret-name/{'x' * 5000}.pdf",
+            "/elsewhere/secret-name.pdf",
+            "secret-name.pdf",
+            "secret-link.pdf",
+            "secret-missing.pdf",
+            "a/secret-name/../x.pdf",
+        ):
+            error = await rig.refused(path)
+            assert "secret" not in error.message, path
+        assert rig.fake.calls == []
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize(
@@ -781,22 +805,20 @@ class TestRefusals:
         assert rig.fake.uploads == []
 
     @pytest.mark.asyncio
-    async def test_an_unknown_reason_is_said_with_its_code(self, rig):
+    @pytest.mark.parametrize(
+        "reason", ["attachment_checksum_invalid", "see https://evil.example.test/now"]
+    )
+    async def test_an_unknown_reason_is_a_fixed_sentence(self, rig, reason):
+        """The text of the platform goes into no result: a later code is
+        ``other_refusal``."""
         rig.write("report.pdf", "x")
-        rig.fake.hook = lambda args: {"reason": "attachment_checksum_invalid"}
+        rig.fake.hook = lambda args: {"reason": reason}
         error = await rig.refused()
-        assert error.code == "attachment_checksum_invalid"
-        assert (
-            error.message
-            == "The platform refused the file (attachment_checksum_invalid)."
+        assert (error.code, error.message) == (
+            "other_refusal",
+            "The platform refused the file. The file was not attached.",
         )
-
-    @pytest.mark.asyncio
-    async def test_a_reason_that_is_not_a_code_is_not_shown(self, rig):
-        rig.write("report.pdf", "x")
-        rig.fake.hook = lambda args: {"reason": "see https://evil.example.test/now"}
-        error = await rig.refused()
-        assert error.code == "platform_error" and "evil" not in error.message
+        assert rig.fake.uploads == []
 
     @pytest.mark.asyncio
     async def test_a_plain_text_error_is_a_fixed_sentence(self, rig):
@@ -947,6 +969,9 @@ class TestAnswerFields:
             lambda a: a.update(expiresAt="2099-02-30T00:00:00Z"),
             lambda a: a.update(expiresAt="2099-01-01 00:00:00Z"),
             lambda a: a.update(expiresAt="2099-01-01T00:00Z"),
+            lambda a: a.update(expiresAt="2099-01-01T00:00:00+01:60"),
+            lambda a: a.update(expiresAt="2099-01-01T00:00:00+24:00"),
+            lambda a: a.update(expiresAt="2099-01-01T00:00:00.Z"),
             lambda a: a.update(expiresAt=4102444800),
             lambda a: a.pop("expiresAt"),
         ],
@@ -1000,7 +1025,9 @@ class TestAnswerFields:
             "2099-01-01T00:00:00Z",
             "2099-01-01t00:00:00z",
             "2099-01-01T00:00:00.123456789Z",
+            "2099-01-01T00:00:00.1234567891234Z",
             "2099-01-01T01:00:00+01:00",
+            "2099-01-01T01:00:00-23:59",
         ],
     )
     async def test_an_rfc_3339_expiry_is_accepted(self, rig, expires_at):
@@ -1149,12 +1176,47 @@ class TestTheRelay:
         )
 
     def test_the_client_uses_only_the_relay(self, no_proxy_env):
+        import ssl
+
         no_proxy_env.setenv("HTTPS_PROXY", RELAY)
         with patch.object(email_mod.httpx, "AsyncClient") as made:
             email_mod.upload_client(ORIGINS)
         kwargs = made.call_args.kwargs
         assert kwargs["proxy"] == RELAY and kwargs["trust_env"] is False
         assert kwargs["follow_redirects"] is False
+        assert isinstance(kwargs["verify"], ssl.SSLContext)
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("variable", ["HTTPS_PROXY", "ALL_PROXY"])
+    async def test_a_relay_without_a_scheme_is_an_http_proxy(
+        self, no_proxy_env, variable
+    ):
+        """As httpx reads a proxy of the environment for the artifact upload."""
+        no_proxy_env.setenv(variable, "relay.example.test:3128")
+        assert email_mod.relay_for(ORIGINS) == RELAY
+        client = email_mod.upload_client(ORIGINS)
+        await client.aclose()
+
+    @pytest.mark.asyncio
+    async def test_the_certificate_authorities_of_the_environment(
+        self, no_proxy_env, tmp_path
+    ):
+        """``SSL_CERT_FILE`` applies to the upload as to the other clients
+        of Nerve: a file that does not exist fails the client."""
+        import certifi
+
+        no_proxy_env.setenv("HTTPS_PROXY", RELAY)
+        no_proxy_env.delenv("SSL_CERT_DIR", raising=False)
+        no_proxy_env.setenv("SSL_CERT_FILE", certifi.where())
+        client = email_mod.upload_client(ORIGINS)
+        await client.aclose()
+        no_proxy_env.setenv("SSL_CERT_FILE", str(tmp_path / "missing.pem"))
+        with pytest.raises(AttachmentError) as raised:
+            email_mod.upload_client(ORIGINS)
+        assert (raised.value.code, raised.value.message) == (
+            "upload_failed",
+            email_mod.CLIENT_SENTENCE,
+        )
 
     @pytest.mark.asyncio
     async def test_without_a_relay_nothing_is_asked_of_the_platform(
@@ -1222,6 +1284,41 @@ class TestTheRelay:
                 )
         assert len(clients) == 2 and all(client.is_closed for client in clients)
 
+    @pytest.mark.asyncio
+    async def test_a_close_that_fails_keeps_the_outcome(self, rig, caplog):
+        """An error when a client closes is logged by its type only: the ID
+        of an uploaded file and the code of a refusal stay."""
+        caplog.set_level(logging.WARNING)
+        rig.write("report.pdf", "x")
+
+        class FailingClose(httpx.AsyncClient):
+            async def aclose(self):
+                await super().aclose()
+                raise RuntimeError("teardown of secret-host")
+
+        def server(url):
+            inner = rig.fake.server(url)
+
+            async def close():
+                await McpGatewayServer.close(inner)
+                raise RuntimeError("teardown of secret-host")
+
+            inner.close = close
+            return inner
+
+        def made(origins):
+            return FailingClose(transport=httpx.MockTransport(rig.fake.store))
+
+        with patch.object(email_mod, "upload_client", side_effect=made):
+            attached = await rig.attach(server_factory=server, http=None)
+            assert len(rig.fake.objects) == 1
+            assert str(uuid.UUID(attached.attachment_id)) == attached.attachment_id
+            rig.fake.hook = lambda args: {"reason": "attachment_type_blocked"}
+            error = await rig.refused(server_factory=server, http=None)
+        assert error.code == "attachment_type_blocked"
+        logged = "\n".join(r.getMessage() for r in caplog.records)
+        assert "did not close (RuntimeError)" in logged and "secret" not in logged
+
 
 class TestChangedFiles:
     @pytest.mark.asyncio
@@ -1234,6 +1331,20 @@ class TestChangedFiles:
         rig.fake.hook = rewrite
         error = await rig.refused()
         assert error.code == "changed"
+        assert rig.fake.uploads == []
+
+    @pytest.mark.asyncio
+    async def test_a_file_that_grows_over_the_bundle_limit_is_changed(self, rig):
+        """The reopen checks the limit of a bundle file before it compares
+        the file: the error is still a fixed sentence without the path."""
+        target = rig.write("secret-name.pdf", "first")
+
+        def grow(args):
+            os.truncate(target, bundle.MAX_FILE_BYTES + 1)
+
+        rig.fake.hook = grow
+        error = await rig.refused("secret-name.pdf")
+        assert error.code == "changed" and "secret" not in error.message
         assert rig.fake.uploads == []
 
     @pytest.mark.asyncio
@@ -1357,10 +1468,11 @@ class TestTheHandler:
             patch.object(email_mod, "upload_client", side_effect=_fresh_clients(rig)),
         ):
             result = await ATTACH_EMAIL_FILE_SPEC.handler(ctx, {"path": "report.pdf"})
-        assert result.structured["error"]["code"] == "attachment_from_a_later_platform"
+        assert result.structured["error"]["code"] == "other_refusal"
         logged = "\n".join(r.getMessage() for r in caplog.records)
         assert "Email attachment refused (other_refusal)" in logged
-        assert "later_platform" not in logged
+        for text in (logged, result.text_content, json.dumps(result.structured)):
+            assert "later_platform" not in text
 
 
 class TestTheAuditTrail:
@@ -1412,6 +1524,28 @@ class TestTheAuditTrail:
             assert details["is_error"] is (hook is not None)
             assert "report" not in json.dumps(event, default=str)
             assert "report" not in json.dumps([block.text for block in result.content])
+
+    @pytest.mark.asyncio
+    async def test_a_schema_error_names_the_rule_and_not_the_value(
+        self, rig, external, caplog
+    ):
+        """The message of the validator repeats the value; for this tool the
+        error and the log line name only the rule. Other tools keep it."""
+        caplog.set_level(logging.INFO)
+        ctx = _handler_context(rig, engine_config=_config())
+        _, result = await self._call(
+            rig, ATTACH_TOOL, {"path": ["secret-name.pdf"]}, ctx
+        )
+        text = result.content[0].text
+        assert result.is_error and "properties/path/type" in text
+        logged = "\n".join(r.getMessage() for r in caplog.records)
+        assert f"Invalid arguments for {ATTACH_TOOL}" in logged
+        assert "secret" not in text and "secret" not in logged
+        assert rig.fake.calls == []
+        _, other = await self._call(
+            rig, "publish_artifact", {"path": ["visible-name"], "title": "t"}, ctx
+        )
+        assert other.is_error and "visible-name" in other.content[0].text
 
     @pytest.mark.asyncio
     async def test_other_tools_keep_their_payload_in_the_event(self, rig):

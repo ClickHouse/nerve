@@ -2097,8 +2097,9 @@ server `email` of the MCP gateway's catalog (see
 an ID with the tool `attach_email_file(path)`. The tool exists while
 `email.upload_origins` is set and the catalog has the server `email`. Nerve
 reads the key for each session and, from the live configuration, for each
-call: after a reload that removes an origin, no upload goes to it, also in a
-session that was running. Under lockdown, and where the platform sets it,
+call. Each attachment call uses the origins configured when it starts,
+including calls made by sessions that were already running. Under lockdown,
+and where the platform sets it,
 state the key in the tracked settings with a `${VAR}` reference (a list
 separated by commas):
 
@@ -2109,11 +2110,14 @@ email:
 ```
 
 The upload goes out through the general egress relay: the `https` proxy of
-the environment of the Nerve service (`HTTPS_PROXY`, else `ALL_PROXY`).
-`NO_PROXY` and the other proxy settings of the environment are not used for
-it. Without such a proxy, the tool refuses before it calls the platform,
-unless every origin of `email.upload_origins` is a loopback host (a local
-stack, which Nerve reaches directly).
+the environment of the Nerve service (`HTTPS_PROXY`, else `ALL_PROXY`; a
+value without a scheme is an `http://` proxy). `NO_PROXY` and the other
+proxy settings of the environment are not used for it. Without such a
+proxy, the tool refuses before it calls the platform, unless every origin
+of `email.upload_origins` is a loopback host (a local stack, which Nerve
+reaches directly). The upload trusts the certificate authorities of
+`SSL_CERT_FILE` or `SSL_CERT_DIR` when the environment sets one, as the
+other HTTP clients of Nerve do.
 
 The tool:
 
@@ -2154,14 +2158,19 @@ records of the `httpx` and `httpcore` loggers are emptied while Nerve calls
 `begin_attachment` and while it uploads. A file that changes between its
 hash and its upload fails the attachment.
 
-The tool result names neither the file nor its path. The audit trail of the
-HTTP MCP endpoint (`external_tool_call`) records no argument and no result
-of `attach_email_file`, only the outcome and the duration. A log line names
-only the code of a refusal, and `other_refusal` for a code of the platform
-that Nerve does not know.
+No tool result and no error text names the file or its path. The audit
+trail of the HTTP MCP endpoint (`external_tool_call`) records no argument
+and no result of `attach_email_file`, only the outcome and the duration.
+When the arguments do not match the input schema, the error and the log
+line of the endpoint name the rule of the schema, not the value. A log line
+names only the code of a refusal. The path is part of the tool call of the
+model, so the session transcript and what exports it (for example the
+tracing of [Langfuse](observability.md)) have it, as for every tool call.
 
-Each refusal of the platform is a sentence in the result, for example for a
-type of file that the mail service does not send (such as `.exe`). An email
+Each refusal of the platform is a fixed sentence in the result, for example
+for a type of file that the mail service does not send (such as `.exe`). A
+code of the platform that Nerve does not know is `other_refusal`, with the
+sentence "The platform refused the file. The file was not attached." An email
 server of a release without attachments, and a platform with attachments
 off, give the same result: "Files cannot be attached to the email of this
 agent now. Send the email without files."

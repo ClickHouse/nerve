@@ -152,6 +152,8 @@ class ToolSpec:
     ``audit_payload`` False keeps the arguments and the result text of a
     call out of the audit trail of the HTTP endpoint
     (``external_tool_call``): it records the outcome and the duration only.
+    The endpoint then also names no argument value when the arguments do
+    not match ``input_schema``: its error and its log line name the rule.
     """
 
     name: str

@@ -62,6 +62,17 @@ def _audited(spec: Any, arguments: dict, result: ToolResult) -> tuple[dict, Tool
     return {}, ToolResult.text(PAYLOAD_NOT_RECORDED, is_error=result.is_error)
 
 
+def _schema_error(spec: Any, error: jsonschema.ValidationError) -> str:
+    """The text of arguments that do not match the input schema. The
+    message of the validator can repeat the value of an argument; for a tool
+    that keeps its payload out of the records, the text names only the rule
+    of the schema."""
+    if spec.audit_payload:
+        return error.message
+    rule = "/".join(str(part) for part in error.schema_path)
+    return f"the arguments do not match the rule {rule} of the input schema"
+
+
 def build_mcp_server(
     registry: ToolRegistry,
     *,
@@ -163,8 +174,9 @@ def build_mcp_server(
             try:
                 jsonschema.validate(instance=arguments, schema=spec.input_schema)
             except jsonschema.ValidationError as e:
-                logger.info("Invalid arguments for %s: %s", name, e.message)
-                return _error(f"Invalid arguments for {name!r}: {e.message}")
+                detail = _schema_error(spec, e)
+                logger.info("Invalid arguments for %s: %s", name, detail)
+                return _error(f"Invalid arguments for {name!r}: {detail}")
             except jsonschema.SchemaError:
                 # A malformed schema is our bug, not the caller's. Refuse the
                 # call rather than dispatching unvalidated arguments.

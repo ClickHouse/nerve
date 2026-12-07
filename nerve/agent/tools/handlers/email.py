@@ -7,14 +7,14 @@ agent sends with the tools of the ``email`` server of the MCP gateway
 (``config_excluded_tools``).
 
 The result text has the attachment ID and how to give it to the send tool.
-Neither the text nor ``structured`` has the upload link or the name of the
-file, and the audit trail of the HTTP endpoint records no argument and no
-result of the tool (``audit_payload=False``). A log line names only the code
-of a refusal.
+Neither a result nor an error has the upload link or the name or the path
+of the file, and the HTTP endpoint records no argument and no result of the
+tool (``audit_payload=False``). A log line names only the code of a
+refusal.
 
 The configuration is read from the engine at each call: a context that a
 running session holds keeps the configuration of its start, and a reload
-that removes an origin must stop the next upload to it.
+that removes an origin must stop the next call from uploading to it.
 """
 
 from __future__ import annotations
@@ -51,7 +51,7 @@ async def attach_email_file_handler(ctx: ToolContext, args: dict) -> ToolResult:
             upload_origins=upload_origins_of(config),
         )
     except AttachmentError as e:
-        logger.info("Email attachment refused (%s)", e.log_code)
+        logger.info("Email attachment refused (%s)", e.code)
         return ToolResult.text(
             f"Not attached: {e.message}",
             is_error=True,

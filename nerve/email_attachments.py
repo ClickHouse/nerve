@@ -34,8 +34,9 @@ the answer. While the runtime calls ``begin_attachment`` and while it
 uploads, the records of the HTTP loggers are emptied
 (:func:`~nerve.artifacts.publish.uploading`).
 
-The tool result names neither the file nor its path, and the audit trail of
-the HTTP endpoint records no argument and no result of the tool
+No tool result and no error text names the file or its path: each error is
+a fixed sentence. The HTTP endpoint records no argument and no result of
+the tool, and names no argument value in its schema errors
 (``ToolSpec.audit_payload``).
 
 The file is read for the hash and again for the upload, and the opened file
@@ -197,9 +198,11 @@ FILE_TOO_LARGE = "file_too_large"
 FILE_UNREADABLE = "file_unreadable"
 NO_WORKSPACE = "no_workspace"
 RELAY_MISSING = "relay_missing"
-#: The code in a log line for a refusal reason that this runtime does not
-#: know: the reason itself is a text of the platform.
+#: The code of a refusal reason that this runtime does not know. The
+#: reason itself is a text of the platform, so it goes into no result and
+#: no log line.
 OTHER_REFUSAL = "other_refusal"
+OTHER_REFUSAL_SENTENCE = "The platform refused the file. The file was not attached."
 #: The code of the platform for a file name that a file of an email cannot
 #: have. The runtime checks the same rules before it calls.
 NAME_INVALID = "attachment_name_invalid"
@@ -238,30 +241,41 @@ UNREADABLE_SENTENCE = "The file cannot be read. The file was not attached."
 CLIENT_SENTENCE = (
     "The upload could not be prepared on this machine. The file was not attached."
 )
-# Bundle sentences that name a bundle, in the words of an attachment.
+# The sentence of each refusal of the path rules. The texts of a
+# :class:`~nerve.artifacts.bundle.BundleError` can name the path.
 _FILE_SENTENCES: dict[BundleRefusal, str] = {
     BundleRefusal.INVALID_PATH: (
         "The path is not valid: it is empty, it has a '..' name, or it has a character that a "
         "workspace path cannot have. Give the path from the workspace down to the file."
     ),
+    BundleRefusal.PATH_TOO_LONG: "The path is too long.",
+    BundleRefusal.OUTSIDE_WORKSPACE: (
+        "The path is outside the workspace. Give the path from the workspace down to the file."
+    ),
+    BundleRefusal.WORKSPACE_ROOT: "The path is the workspace itself, not a file.",
+    BundleRefusal.NOT_FOUND: "The file does not exist, or it cannot be read.",
     BundleRefusal.HIDDEN: (
         "A path through a hidden file or folder cannot be attached. Copy the file to a path without "
         "a name that starts with a dot first (for example, a file under .uploads/)."
     ),
+    BundleRefusal.LINK: (
+        "The path goes through a symbolic link. Give the path of the file itself, without a link."
+    ),
+    BundleRefusal.UNSUPPORTED: "The path is a folder, not a file.",
+    BundleRefusal.SPECIAL_FILE: "The path is not a regular file.",
 }
+FILE_REFUSED_SENTENCE = "The file cannot be attached."
 
 
 class AttachmentError(Exception):
-    """An attachment that did not end. ``message`` is a sentence for the
-    model and for a person; it never holds an upload link. ``log_code`` is
-    the code for a log line: ``code``, or ``OTHER_REFUSAL`` for a reason of
-    the platform that this runtime does not know."""
+    """An attachment that did not end. ``message`` is a fixed sentence for
+    the model and for a person: it never holds an upload link, a text of the
+    platform, or the name or the path of the file."""
 
-    def __init__(self, code: str, message: str, *, log_code: str | None = None) -> None:
+    def __init__(self, code: str, message: str) -> None:
         super().__init__(message)
         self.code = code
         self.message = message
-        self.log_code = code if log_code is None else log_code
 
 
 @dataclass(frozen=True)
@@ -338,20 +352,21 @@ def media_type_of(name: str) -> str:
 # --- Answers of the server -------------------------------------------------
 
 
-# A reason code of a later platform: lower-case words with ``_``.
-_REASON_CODE = re.compile(r"[a-z][a-z0-9_]{0,63}")
 # The headers of the link, exactly these three (names in any case), with
 # the values of the file.
 HEADER_CONTENT_LENGTH = "content-length"
 HEADER_CHECKSUM = "x-amz-checksum-sha256"
 HEADER_IF_NONE_MATCH = "if-none-match"
 IF_NONE_MATCH_ANY = "*"
-# An RFC 3339 date and time with a zone, as the platform writes one.
+# An RFC 3339 date and time with a zone, as the platform writes one. The
+# date and the time are checked when they are read; the offset of the zone
+# here (hours 00 to 23, minutes 00 to 59).
 _RFC3339 = re.compile(
-    r"(?P<date>\d{4}-\d{2}-\d{2})[Tt](?P<time>\d{2}:\d{2}:\d{2})(?:\.(?P<fraction>\d{1,9}))?"
-    r"(?P<zone>[Zz]|[+-]\d{2}:\d{2})"
+    r"(?P<date>\d{4}-\d{2}-\d{2})[Tt](?P<time>\d{2}:\d{2}:\d{2})(?:\.(?P<fraction>\d+))?"
+    r"(?P<zone>[Zz]|[+-](?:[01]\d|2[0-3]):[0-5]\d)"
 )
-# The digits of a fraction of a second that Python reads.
+# The digits of a fraction of a second that Python reads. More digits are
+# cut, which changes the time by less than a microsecond.
 _FRACTION_DIGITS = 6
 
 
@@ -365,10 +380,9 @@ def _invalid_answer(field: str) -> AttachmentError:
 
 
 def _refusal(text: str) -> AttachmentError:
-    """The error of a tool result with ``isError``: a refusal with a reason
-    of the platform, or a fixed sentence. No other text of the answer goes
-    into the error: a reason only when it is a code, and a log line names a
-    reason only when this runtime knows it."""
+    """The error of a tool result with ``isError``: the fixed sentence of a
+    refusal reason that this runtime knows, else a fixed sentence. No text
+    of the answer goes into the error."""
     try:
         data = json.loads(text)
     except ValueError:
@@ -378,11 +392,7 @@ def _refusal(text: str) -> AttachmentError:
         sentence = REFUSAL_SENTENCES.get(reason)
         if sentence is not None:
             return AttachmentError(reason, sentence)
-        if not _REASON_CODE.fullmatch(reason):
-            return AttachmentError(PLATFORM_ERROR, INVALID_ANSWER_SENTENCE)
-        return AttachmentError(
-            reason, f"The platform refused the file ({reason}).", log_code=OTHER_REFUSAL
-        )
+        return AttachmentError(OTHER_REFUSAL, OTHER_REFUSAL_SENTENCE)
     if text.strip() == SERVER_UNAVAILABLE_TEXT:
         return AttachmentError(PLATFORM_UNAVAILABLE, UNAVAILABLE_SENTENCE)
     return AttachmentError(PLATFORM_ERROR, OTHER_ERROR_SENTENCE)
@@ -530,7 +540,7 @@ def _answer(
 
 def _file_error(error: BundleError) -> AttachmentError:
     return AttachmentError(
-        error.code.value, _FILE_SENTENCES.get(error.code, error.message)
+        error.code.value, _FILE_SENTENCES.get(error.code, FILE_REFUSED_SENTENCE)
     )
 
 
@@ -552,7 +562,9 @@ def _open(described: WorkspaceFile) -> BinaryIO:
     try:
         return open_workspace_file(described)
     except BundleError as e:
-        if e.code is BundleRefusal.CHANGED:
+        # The described file has at most MAX_ATTACHMENT_BYTES: a file over
+        # the limit of a bundle file is another file.
+        if e.code in (BundleRefusal.CHANGED, BundleRefusal.FILE_TOO_LARGE):
             raise _changed() from None
         raise _file_error(e) from None
 
@@ -603,28 +615,32 @@ async def _chunks(handle: BinaryIO, size: int) -> AsyncIterator[bytes]:
 
 def relay_for(origins: frozenset[tuple[str, str, int]]) -> str | None:
     """The general egress relay of the upload: the ``https`` proxy of the
-    environment (``HTTPS_PROXY``, else ``ALL_PROXY``, in either case). None
-    when every origin is a loopback host (a local stack), which needs no
-    relay. ``NO_PROXY`` is not read: no origin of the object store goes out
-    directly. Raises :class:`AttachmentError` when a relay is needed and the
-    environment names none."""
+    environment (``HTTPS_PROXY``, else ``ALL_PROXY``, in either case), with
+    ``http://`` before a value without a scheme, as httpx reads a proxy of
+    the environment. None when every origin is a loopback host (a local
+    stack), which needs no relay. ``NO_PROXY`` is not read: no origin of the
+    object store goes out directly. Raises :class:`AttachmentError` when a
+    relay is needed and the environment names none."""
     if all(is_loopback_host(host) for _, host, _ in origins):
         return None
     proxies = urllib.request.getproxies_environment()
     relay = proxies.get("https") or proxies.get("all")
     if not relay:
         raise AttachmentError(RELAY_MISSING, RELAY_MISSING_SENTENCE)
-    return relay
+    return relay if "://" in relay else f"http://{relay}"
 
 
 def upload_client(origins: frozenset[tuple[str, str, int]]) -> httpx.AsyncClient:
-    """The HTTP client of the upload: through :func:`relay_for` only, with no
-    setting of the environment else, no redirect, and the timeouts of an
-    artifact upload. Raises :class:`AttachmentError`."""
+    """The HTTP client of the upload: through :func:`relay_for` only, no
+    redirect, and the timeouts of an artifact upload. Of the other settings
+    of the environment, it uses only the certificate authorities
+    (``SSL_CERT_FILE``, ``SSL_CERT_DIR``), as the other HTTP clients of
+    Nerve do. Raises :class:`AttachmentError`."""
     relay = relay_for(origins)
     try:
         return httpx.AsyncClient(
             trust_env=False,
+            verify=httpx.create_ssl_context(trust_env=True),
             proxy=relay,
             follow_redirects=False,
             timeout=httpx.Timeout(
@@ -638,12 +654,14 @@ def upload_client(origins: frozenset[tuple[str, str, int]]) -> httpx.AsyncClient
         raise AttachmentError(UPLOAD_FAILED, CLIENT_SENTENCE) from None
 
 
-async def _close(client: httpx.AsyncClient) -> None:
+async def _close(close: Callable[[], Awaitable[None]], what: str) -> None:
+    """Close a client after the attachment. An error of the close changes
+    nothing of the attachment: it is logged by its type only."""
     try:
-        await client.aclose()
-    except Exception as e:  # noqa: BLE001 - a failed close changes nothing of the upload
+        await close()
+    except Exception as e:  # noqa: BLE001 - the text of an error can hold an address
         logger.warning(
-            "Email attachment: the upload client did not close (%s)", type(e).__name__
+            "Email attachment: the %s did not close (%s)", what, type(e).__name__
         )
 
 
@@ -739,7 +757,7 @@ async def attach_file(
         await _put(client, link, described)
     finally:
         if http is None:
-            await _close(client)
+            await _close(client.aclose, "upload client")
     return Attached(
         attachment_id=attachment_id, name=name, media_type=media_type, size=size
     )
@@ -784,7 +802,7 @@ async def attach_email_file(
     finally:
         close: Callable[[], Awaitable[None]] | None = getattr(server, "close", None)
         if close is not None:
-            await close()
+            await _close(close, "client of the email server")
 
 
 def result_text(attached: Attached) -> str:
