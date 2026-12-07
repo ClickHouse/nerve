@@ -174,6 +174,23 @@ class TestReplyUnderACard:
 
         assert run["session_id"] == RAISED != kept
 
+    async def test_a_file_of_the_reply_is_saved_for_the_session_that_raised_the_notification(self, hosted):
+        stream = await notify_stream(hosted)
+        conversation, card_id = await card(hosted)
+        hosted.gateway.files = {"F_LOG": b"rollback log"}
+        reply = thread_reply(conversation, card_id)
+        reply["attachments"] = [{"id": "F_LOG", "name": "rollback.log", "media_type": "text/plain", "size_bytes": 12}]
+
+        run = await deliver(hosted, stream, reply)
+
+        uploads = (hosted.config.workspace / ".uploads" / RAISED).resolve()
+        [saved] = list(uploads.iterdir())
+        assert run["session_id"] == RAISED
+        assert run["user_message"].startswith(
+            f"[File: rollback.log (0 KB, text/plain)]\n[Saved to {saved}]\n```\nrollback log\n```",
+        )
+        assert saved.read_bytes() == b"rollback log"
+
     async def test_the_turn_runs_as_the_person_who_replied(self, external, hosted):
         stream = await notify_stream(hosted)
         conversation, card_id = await card(hosted)

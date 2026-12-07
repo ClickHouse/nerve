@@ -5,14 +5,18 @@ extraction of attachments."""
 from __future__ import annotations
 
 import asyncio
+import base64
 import dataclasses
 import io
 import uuid
 import zipfile
+from pathlib import Path
 from typing import Any
 
 import pytest
 
+from nerve.agent.backends.images import MAX_IMAGE_BYTES
+from nerve.channels.archives import MAX_TEXT_SIZE
 from nerve.channels.hosted import attachments as hosted_attachments
 from nerve.channels.hosted.attachments import extract_attachments
 from nerve.channels.hosted.channel import render_content
@@ -354,35 +358,76 @@ def _reader(files: dict[str, bytes], reads: list[tuple[str, int]]):
     return read
 
 
+UPLOADS = Path("/workspace/.uploads/s1")
+
+
+def _saver(saved: dict[str, bytes], *, works: bool = True):
+    """Records each save, and gives the path that a save in session ``s1`` gives."""
+    async def save(attachment: AttachmentReference, data: bytes) -> Path | None:
+        if not works:
+            return None
+        saved[attachment.id] = data
+        return UPLOADS / f"0123456789abcdef_{attachment.name}"
+    return save
+
+
+PNG = b"\x89PNG\r\n\x1a\n"
+
+
 @pytest.mark.asyncio
 class TestAttachmentExtraction:
-    async def test_a_zip_is_unpacked_and_an_unknown_type_is_not_read(self):
+    async def test_every_file_is_read_and_saved_and_its_line_names_the_path(self):
         archive = io.BytesIO()
         with zipfile.ZipFile(archive, "w") as zipped:
             zipped.writestr("inside.txt", "packed text")
         reads: list[tuple[str, int]] = []
+        saved: dict[str, bytes] = {}
+        files = {"F_ZIP": archive.getvalue(), "F_BIN": b"0" * 10, "F_TXT": b"notes"}
 
         text, blocks = await extract_attachments((
             AttachmentReference(id="F_ZIP", name="bundle.zip", size_bytes=len(archive.getvalue())),
             AttachmentReference(id="F_BIN", name="data.bin", size_bytes=10),
-        ), _reader({"F_ZIP": archive.getvalue(), "F_BIN": b"0" * 10}, reads))
+            AttachmentReference(id="F_TXT", name="notes.txt", size_bytes=5),
+        ), _reader(files, reads), _saver(saved))
 
+        assert f"[Saved to {UPLOADS}/0123456789abcdef_bundle.zip]\nArchive contains 1 file(s):" in text
         assert "packed text" in text
-        assert "[File: data.bin (0 KB, unknown type)]" in text
+        assert text.endswith(
+            f"[File: data.bin (0 KB, unknown type)]\n[Saved to {UPLOADS}/0123456789abcdef_data.bin]\n"
+            f"[File: notes.txt (0 KB, unknown type)]\n[Saved to {UPLOADS}/0123456789abcdef_notes.txt]\n"
+            "```\nnotes\n```"
+        )
         assert blocks == []
-        assert [read[0] for read in reads] == ["F_ZIP"]
+        assert reads == [("F_ZIP", len(files["F_ZIP"])), ("F_BIN", 10), ("F_TXT", 5)]
+        assert saved == files
 
     async def test_a_file_above_the_limit_is_refused_without_a_read(self):
         reads: list[tuple[str, int]] = []
+        saved: dict[str, bytes] = {}
 
         text, _ = await extract_attachments((
             AttachmentReference(
                 id="F_PDF", name="big.pdf", size_bytes=hosted_attachments.MAX_FILE_BYTES + 1,
             ),
-        ), _reader({}, reads))
+        ), _reader({}, reads), _saver(saved))
 
+        assert hosted_attachments.MAX_FILE_BYTES == 20_000_000
         assert text.endswith("(Too large or not downloadable)")
-        assert reads == []
+        assert reads == [] and saved == {}
+
+    async def test_a_file_of_unknown_size_past_the_limit_is_refused_and_not_saved(self, monkeypatch):
+        monkeypatch.setattr(hosted_attachments, "MAX_FILE_BYTES", 10)
+        reads: list[tuple[str, int]] = []
+        saved: dict[str, bytes] = {}
+
+        text, _ = await extract_attachments((
+            AttachmentReference(id="F_BIG", name="big.bin"),
+            AttachmentReference(id="F_FIT", name="fit.bin"),
+        ), _reader({"F_BIG": b"b" * 20, "F_FIT": b"f" * 10}, reads), _saver(saved))
+
+        assert reads == [("F_BIG", 11), ("F_FIT", 11)]
+        assert saved == {"F_FIT": b"f" * 10}
+        assert "[File: big.bin (0 KB, unknown type)]\n(Too large or not downloadable)" in text
 
     async def test_later_files_are_skipped_past_the_message_budget(self, monkeypatch):
         monkeypatch.setattr(hosted_attachments, "MAX_MESSAGE_BYTES", 15)
@@ -391,10 +436,74 @@ class TestAttachmentExtraction:
         text, _ = await extract_attachments((
             AttachmentReference(id="F1", name="one.txt", size_bytes=10),
             AttachmentReference(id="F2", name="two.txt", size_bytes=10),
-        ), _reader({"F1": b"1" * 10, "F2": b"2" * 10}, reads))
+        ), _reader({"F1": b"1" * 10, "F2": b"2" * 10}, reads), _saver({}))
 
         assert reads == [("F1", 10)]
         assert "[File: two.txt (0 KB, unknown type)]\n(Skipped: the message's files are too large together)" in text
+
+    async def test_two_files_of_the_largest_size_fit_the_message_budget(self):
+        largest = hosted_attachments.MAX_FILE_BYTES + 1
+
+        assert 2 * largest <= hosted_attachments.MAX_MESSAGE_BYTES
+
+    async def test_an_image_over_the_model_limit_is_a_saved_file_with_its_metadata_line(self):
+        over = PNG + bytes(MAX_IMAGE_BYTES + 1 - len(PNG))
+        fits = PNG + bytes(100)
+        saved: dict[str, bytes] = {}
+
+        text, blocks = await extract_attachments((
+            AttachmentReference(id="F_BIG", name="photo.png", media_type="image/png", size_bytes=len(over)),
+            AttachmentReference(id="F_FIT", name="chart.png", media_type="image/png", size_bytes=len(fits)),
+        ), _reader({"F_BIG": over, "F_FIT": fits}, []), _saver(saved))
+
+        assert text == (
+            f"[File: photo.png (5.2 MB, image/png)]\n[Saved to {UPLOADS}/0123456789abcdef_photo.png]\n"
+            "(Image too large to inline: 5.2 MB)\n"
+            f"[File: chart.png (0 KB, image/png)]\n[Saved to {UPLOADS}/0123456789abcdef_chart.png]"
+        )
+        assert blocks == [{"type": "base64", "media_type": "image/png", "data": base64.b64encode(fits).decode()}]
+        assert saved == {"F_BIG": over, "F_FIT": fits}
+
+    async def test_a_pdf_over_the_block_limit_is_a_saved_file_with_its_metadata_line(self):
+        over = b"%PDF-" + bytes(hosted_attachments.MAX_PDF_BYTES + 1 - 5)
+        saved: dict[str, bytes] = {}
+
+        text, blocks = await extract_attachments((
+            AttachmentReference(id="F_PDF", name="scan.pdf", size_bytes=len(over)),
+        ), _reader({"F_PDF": over}, []), _saver(saved))
+
+        assert text.endswith(
+            f"[Saved to {UPLOADS}/0123456789abcdef_scan.pdf]\n(PDF too large to inline: 16.8 MB)",
+        )
+        assert blocks == []
+        assert saved == {"F_PDF": over}
+
+    async def test_a_text_file_over_the_inline_limit_is_read_whole_and_saved(self):
+        log = b"x" * (MAX_TEXT_SIZE + 1)
+        reads: list[tuple[str, int]] = []
+        saved: dict[str, bytes] = {}
+
+        text, _ = await extract_attachments((
+            AttachmentReference(id="F_LOG", name="big.log", media_type="text/plain", size_bytes=len(log)),
+        ), _reader({"F_LOG": log}, reads), _saver(saved))
+
+        assert text == (
+            f"[File: big.log (512 KB, text/plain)]\n[Saved to {UPLOADS}/0123456789abcdef_big.log]\n"
+            "(Text file too large to inline: 512 KB)"
+        )
+        assert reads == [("F_LOG", len(log))]
+        assert saved == {"F_LOG": log}
+
+    async def test_a_file_that_is_not_saved_keeps_its_line_and_the_prompt_rules(self):
+        image = PNG + bytes(10)
+
+        text, blocks = await extract_attachments((
+            AttachmentReference(id="F_BIN", name="data.bin", size_bytes=10),
+            AttachmentReference(id="F_IMG", name="chart.png", size_bytes=len(image)),
+        ), _reader({"F_BIN": b"0" * 10, "F_IMG": image}, []), _saver({}, works=False))
+
+        assert text == "[File: data.bin (0 KB, unknown type)]\n[File: chart.png (0 KB, unknown type)]"
+        assert [block["media_type"] for block in blocks] == ["image/png"]
 
 
 class _SlowSocket:

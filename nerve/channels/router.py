@@ -243,10 +243,7 @@ class ChannelRouter:
                     msg.channel_key, session_id,
                 )
             else:
-                session_id = await self.engine.sessions.get_active_session(
-                    msg.channel_key, source=msg.channel_name, actor=msg.actor,
-                    conversation_title=msg.conversation_title,
-                )
+                session_id = await self._active_session(msg)
 
             # Store message context for reaction support
             self._note_message_context(session_id, msg)
@@ -294,6 +291,29 @@ class ChannelRouter:
                                 fut.set_result(response)
 
         return await future
+
+    async def session_for_message(self, msg: InboundMessage) -> str:
+        """The session that :meth:`handle_message` gives *msg* now.
+
+        It is the message's own session, else the channel's active session.
+        When the channel has no session in its sticky period, this call
+        creates one with the message's actor and conversation title, as
+        :meth:`handle_message` does, under the same lock. A message of the
+        channel then gets that session while it stays in its sticky period.
+        A channel uses it to save files in the session's upload directory
+        before the message is handled.
+        """
+        if msg.session_id:
+            return msg.session_id
+        async with self._resolution_locks.setdefault(msg.channel_key, asyncio.Lock()):
+            return await self._active_session(msg)
+
+    async def _active_session(self, msg: InboundMessage) -> str:
+        """The channel's session for *msg*, created when none is in its sticky period."""
+        return await self.engine.sessions.get_active_session(
+            msg.channel_key, source=msg.channel_name, actor=msg.actor,
+            conversation_title=msg.conversation_title,
+        )
 
     # ------------------------------------------------------------------ #
     #  Internal run helpers                                                #

@@ -56,8 +56,10 @@ started the turn. The gateway decides where the agent may post: a
 ``forbidden`` result of a send is a refusal, not a transport failure.
 
 Files go out through ``file_send``. The attachments of a message that starts
-a turn are read through ``file_read`` before the turn and use the
-self-hosted extraction rules. A notification is a message with one button
+a turn are read through ``file_read`` before the turn, in ranges of at most
+one transfer, and use the self-hosted extraction rules. Each file that is
+read is also saved in the upload directory of the turn's session, and the
+prompt names its path. A notification is a message with one button
 for each answer. It goes through ``notify``, and the gateway posts it in the
 notification channel that the control plane set for the agent. The config
 does not choose this conversation. A button press
@@ -87,6 +89,7 @@ from typing import TYPE_CHECKING, Any, Awaitable, Callable, Mapping
 
 from nerve.agent.engine import NotAcceptingTurnsError, SessionClosedError
 from nerve.channels.access import Decision, Identity, PatternGate, needs_name_resolution
+from nerve.channels.archives import IMAGE_EXT_TO_MIME
 from nerve.channels.base import (
     BaseChannel,
     ChannelCapability,
@@ -140,6 +143,7 @@ from nerve.channels.hosted.providers import (
     HostedChatProvider,
 )
 from nerve.channels.observation import ObservationPolicy
+from nerve.channels.uploads import safe_file_name, write_saved_file
 
 if TYPE_CHECKING:
     from nerve.channels.router import ChannelRouter
@@ -165,6 +169,8 @@ TYPING_REACTION = "\U0001f440"
 REFUSAL_REASON = "the channel gateway does not allow a message to this destination"
 # Room kept in a settled card for the answer line.
 _STATUS_ROOM = 256
+# The name of a saved attachment whose own name gives no file name.
+_SAVED_FILE_NAME = "attachment"
 
 
 def _remember(cache: collections.OrderedDict, key: Any, value: Any, maximum: int) -> None:
@@ -1041,34 +1047,122 @@ class HostedChannel(BaseChannel):
             ),
         ), event, attachments=bool(event.attachments))
 
-    async def _add_attachments(self, message: InboundMessage, event: Event) -> None:
-        """Read the event's attachments into the message text and images."""
+    async def _add_attachments(
+        self, message: InboundMessage, event: Event, behaviour: ConnectionBehaviour,
+    ) -> None:
+        """Read the event's attachments into the message text and images.
+
+        Each file that is read is saved for the session that the turn goes
+        to (see :meth:`_landing_session` and :meth:`_save_attachment`).
+        """
+        session_id = await self._landing_session(message, behaviour)
         context, blocks = await extract_attachments(
-            event.attachments, functools.partial(self._read_attachment, event),
+            event.attachments,
+            functools.partial(self._read_attachment, event),
+            functools.partial(self._save_attachment, session_id),
         )
         if context:
             message.text = f"{context}\n\n{message.text}" if message.text else context
         if blocks:
             message.metadata["images"] = blocks
 
+    async def _landing_session(self, message: InboundMessage, behaviour: ConnectionBehaviour) -> str:
+        """The session that the turn of *message* goes to, as :meth:`_run_turn` chooses it.
+
+        It is the session of the notification that the message replies to.
+        Else, when the connection keeps sessions, it is the conversation's
+        last session. Else it is the session that the router gives the
+        message now. The router resolves the session again when the turn
+        starts. When it then gives another one, for example because the
+        session closed in between, the saved files stay where they are.
+        """
+        if message.session_id is None and behaviour.keeps_session:
+            last = await self.router.get_last_session(message.channel_key)
+            if last is not None:
+                return last
+        return await self.router.session_for_message(message)
+
     async def _read_attachment(
         self, event: Event, attachment: AttachmentReference, length: int,
     ) -> bytes | None:
-        """Read up to *length* bytes of an attachment, or ``None`` on failure."""
+        """Read up to *length* bytes of an attachment, or ``None`` on failure.
+
+        One read brings at most one transfer, so the file is read in ranges
+        of at most :data:`MAX_TRANSFER_BYTES` from its start. A range that
+        brings fewer bytes than it asks for ends the file. When the event
+        gives the size, *length* is not larger, so no range goes past it.
+        """
         if self._operations is None or self._foreign(event.connection_id):
             return None
+        target = AttachmentTarget(origin=_origin(event), attachment=attachment)
+        ranges: list[bytes] = []
+        offset = 0
         try:
-            return await self._operations.read(event.connection_id, "file_read", FileReadOperation(
-                target=AttachmentTarget(origin=_origin(event), attachment=attachment),
-                offset_bytes=0,
-                length_bytes=length,
-            ))
+            while offset < length:
+                asked = min(MAX_TRANSFER_BYTES, length - offset)
+                data = await self._operations.read(event.connection_id, "file_read", FileReadOperation(
+                    target=target, offset_bytes=offset, length_bytes=asked,
+                ))
+                ranges.append(data)
+                offset += len(data)
+                if len(data) < asked:
+                    break
         except OperationFailed as error:
+            # The file name is the sender's text, so the log names the ID only.
             logger.warning(
-                "Hosted %s attachment %s was not read: %s",
-                self._provider, attachment.name or attachment.id, _why(error),
+                "Hosted %s attachment %s was not read: %s", self._provider, attachment.id, _why(error),
             )
             return None
+        return b"".join(ranges)
+
+    async def _save_attachment(
+        self, session_id: str, attachment: AttachmentReference, data: bytes,
+    ) -> Path | None:
+        """Save an attachment that was read in the upload directory of *session_id*.
+
+        As Telegram saves a file, it goes to
+        ``<workspace>/.uploads/<session id>/`` and into ``uploaded_files``, so
+        deleting the session deletes it. Archiving the session does not.
+        Returns the path, or ``None`` when the save fails.
+        """
+        from nerve.gateway.routes.files import session_upload_dir
+
+        directory = session_upload_dir(session_id, self._config().workspace)
+        if directory is None:
+            logger.warning("Session id %r names no upload directory; not saving", session_id)
+            return None
+        file_id = uuid.uuid4().hex[:16]
+        name = safe_file_name(attachment.name, _SAVED_FILE_NAME)
+        path = directory / f"{file_id}_{name}"
+        media_type = attachment.media_type or mimetypes.guess_type(name)[0] or "application/octet-stream"
+        try:
+            await asyncio.to_thread(write_saved_file, path, data)
+            try:
+                await self.router.engine.db.save_uploaded_file(
+                    file_id=file_id,
+                    session_id=session_id,
+                    filename=name,
+                    media_type=media_type,
+                    file_type=(
+                        "image" if media_type in IMAGE_EXT_TO_MIME.values()
+                        else "pdf" if media_type == "application/pdf"
+                        else "file"
+                    ),
+                    file_size=len(data),
+                    disk_path=str(path),
+                )
+            except Exception:
+                # Unrecorded, nothing would ever delete it.
+                path.unlink(missing_ok=True)
+                raise
+        except Exception as error:  # noqa: BLE001 - the file keeps its metadata line
+            # An OSError text names the path, which holds the file name.
+            logger.warning(
+                "Hosted %s attachment %s was not saved: %s",
+                self._provider, attachment.id, getattr(error, "strerror", None) or type(error).__name__,
+            )
+            return None
+        return path
 
     async def _invoke_interaction(self, event: Event) -> Disposition:
         """Answer a notification from a button press, then settle its card.
@@ -1224,7 +1318,7 @@ class HostedChannel(BaseChannel):
                 display_name=_invoke_person_name(event),
             )
             if attachments:
-                await self._add_attachments(message, event)
+                await self._add_attachments(message, event, behaviour)
             if not behaviour.posts_answer:
                 note = answer_note(self._provider, behaviour.reply_tool)
                 message.text = f"{note}\n\n{message.text}" if message.text else note

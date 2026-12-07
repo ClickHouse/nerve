@@ -1644,11 +1644,20 @@ already be in Slack.
 
 `send_file` uploads a file of up to the connection's advertised file limit
 in chunks after its operation. The attachments of a message that starts a
-turn are read through the gateway before the turn, with the Socket Mode
-rules: text files go into the prompt, images and PDFs are attached, and ZIP
-files are unpacked one level. One file is read up to 16 MiB less one byte.
-The files of one message are read up to 32 MiB together, and the content
-unpacked from ZIP files counts against the same limit.
+turn are read through the gateway before the turn, in ranges of at most
+16 MiB. One file is read up to 20 MB (20,000,000 bytes). The files of one
+message are read up to 48 MB together, and the content unpacked from ZIP
+files counts against the same limit. Each file that is read is saved in the
+upload directory of the turn's session, `<workspace>/.uploads/<session id>/`,
+and recorded as a web UI upload is: deleting the session in the web UI or the
+API deletes the files, archiving it does not, and nothing else prunes them.
+The turn names each saved path (`[Saved to …]`), so the agent can open the
+file with its tools. The Socket Mode rules then apply: text files go into
+the prompt, images and PDFs are attached, ZIP files are unpacked one level,
+and any other file is a line with its name, size and type. A text file over
+512 KB, an image over the model's 5 MB image limit, and a PDF over 16 MiB
+are not put in the prompt: the turn gives their line and the saved path. A
+file that is not read or not saved is a line without a path.
 
 A notification card has one button for each answer. Nerve sends it through
 the gateway's `notify` operation, and the gateway posts it in the agent's
@@ -2054,9 +2063,13 @@ email only with the reply tool that the gateway names for the email
 connection, and only when sending email is on for the agent. The text of the
 turn starts with the line of [Connection behaviour](#connection-behaviour),
 then the mail as the gateway gives it: the sender's name and member ID, the
-subject, the date, the message and thread IDs, the attachments by name (they
-are not delivered), and the body. The agent never sees the sender's email
-address.
+subject, the date, the message and thread IDs, the attachments by name, and
+the body. The agent never sees the sender's email address. When the gateway
+delivers the files of a mail, Nerve reads and saves them as it does the
+attachments of a hosted Slack message (see [Hosted mode](#hosted-mode)), in
+the session of the mail's conversation, and their lines come after the line
+of the connection behaviour and before the mail. A file that the gateway
+does not deliver is named in the mail's header only.
 
 The gateway takes mail for the agent only while the agent's subscriptions
 name `email`, and Nerve names it while `email.enabled` is `true`. Usable
