@@ -267,7 +267,7 @@ interface ChatState {
   // Pending interactive tool (AskUserQuestion, ask_form, ExitPlanMode, etc.)
   pendingInteraction: {
     interactionId: string;
-    interactionType: 'question' | 'form' | 'plan_exit' | 'plan_enter' | 'command_approval' | 'file_approval' | 'permission_approval';
+    interactionType: 'question' | 'form' | 'library_install' | 'plan_exit' | 'plan_enter' | 'command_approval' | 'file_approval' | 'permission_approval';
     toolName: string;
     toolInput: Record<string, unknown>;
     /** The subagent that asked; null (or absent) for the orchestrator. */

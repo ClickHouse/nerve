@@ -1030,6 +1030,23 @@ class TestStart:
         assert (await db.get_session(states[0].session_id))["title"] == "Onboarding"
         assert (await db.get_session(states[0].session_id))["trigger"] == "chat"
 
+    @pytest.mark.parametrize("document", [True, False])
+    async def test_the_first_turn_has_the_library_step_only_with_the_library(
+        self, db, tmp_path, monkeypatch, document,
+    ):
+        """In external mode with a library document, the agent searches the
+        library and offers what fits on a card; without a document, the
+        message has no text of the library."""
+        monkeypatch.setenv("NERVE_AUTH_MODE", "external")
+        apply_mode(tmp_path, "personal")
+        engine = _engine(db)
+        engine.config.mcp_gateway_url = "http://192.0.2.1:3130"
+        engine.library.catalog = object() if document else None
+        await onboarding.start(engine, tmp_path, actor=None, cause=None)
+        turn = await _first_turn(engine)
+        assert turn["user_message"] == onboarding_prompt("personal", library=document, **WITH_FACTS)
+        assert ("library_offer_install" in turn["user_message"]) is document
+
     async def test_a_start_during_another_start_sees_its_session(self, db, tmp_path):
         apply_mode(tmp_path, "personal")
         engine = _engine(db, slow=True)

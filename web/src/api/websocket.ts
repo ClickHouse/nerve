@@ -33,7 +33,8 @@ export type WSMessage =
   | { type: 'backend_status'; session_id: string; subtype: string; data: Record<string, unknown> }
   // `agent` names the subagent that asked; null or absent for the orchestrator.
   // `form` is Nerve's ask_form (tool_name `ask_form`); it is answered `{answers: {id: string | string[]}}`.
-  | { type: 'interaction'; session_id: string; interaction_id: string; interaction_type: 'question' | 'form' | 'plan_exit' | 'plan_enter' | 'command_approval' | 'file_approval' | 'permission_approval'; tool_name: string; tool_input: Record<string, unknown>; agent?: InteractionAgentRef | null }
+  // `library_install` is Nerve's library_offer_install; it is answered `{install: [ids]}` (none: Not now).
+  | { type: 'interaction'; session_id: string; interaction_id: string; interaction_type: 'question' | 'form' | 'library_install' | 'plan_exit' | 'plan_enter' | 'command_approval' | 'file_approval' | 'permission_approval'; tool_name: string; tool_input: Record<string, unknown>; agent?: InteractionAgentRef | null }
   | { type: 'interaction_resolved'; session_id: string; interaction_id: string }
   // A short summary of the plan an ExitPlanMode pause waits on (buffered for replay like `interaction`).
   | { type: 'plan_summary'; session_id: string; interaction_id: string; bullets: string[]; status: 'ok' | 'unavailable' }

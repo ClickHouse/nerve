@@ -66,8 +66,8 @@ function answer(items: LibraryResult[], overrides: Partial<LibraryBrowseAnswer> 
   };
 }
 
-function renderPage() {
-  return render(<MemoryRouter><LibraryBrowserPage /></MemoryRouter>);
+function renderPage(entry = '/library') {
+  return render(<MemoryRouter initialEntries={[entry]}><LibraryBrowserPage /></MemoryRouter>);
 }
 
 beforeEach(() => {
@@ -318,6 +318,29 @@ describe('LibraryBrowserPage', () => {
     renderPage();
     expect(await screen.findByText('This agent has no skills library.')).toBeInTheDocument();
     expect(browseLibrary).not.toHaveBeenCalled();
+  });
+
+  it('opens the detail of the item that the address names, and keeps it closed once closed', async () => {
+    browseLibrary.mockResolvedValue(answer([result({})]));
+    getLibraryItem.mockResolvedValue({
+      ...result({ id: '@org/pr-review', name: 'PR review', agents: 2 }),
+      files: [{ path: 'SKILL.md', content: '# PR review\n' }],
+    });
+    renderPage('/library?item=%40org%2Fpr-review');
+
+    const dialog = await screen.findByRole('dialog');
+    expect(getLibraryItem).toHaveBeenCalledWith('@org/pr-review');
+    expect(await within(dialog).findByRole('textbox', { name: 'Content of SKILL.md' })).toHaveValue('# PR review\n');
+    expect(within(dialog).getByText('Used by 2 agents')).toBeInTheDocument();
+    // The page under it is the usual one.
+    expect(await screen.findByRole('heading', { name: 'Test plan', hidden: true })).toBeInTheDocument();
+
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Close' }));
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    // Another item opens as before.
+    await userEvent.click(screen.getByRole('button', { name: 'Test plan' }));
+    await screen.findByRole('dialog');
+    expect(getLibraryItem).toHaveBeenLastCalledWith('@nerve/test-plan');
   });
 
   it('opens the files of an item read only, and removes an added item there', async () => {

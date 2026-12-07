@@ -1151,6 +1151,35 @@ LIBRARY_PROPOSALS_SCHEMA = {
     "required": [],
 }
 
+#: The most skills on one install card of ``library_offer_install``.
+LIBRARY_OFFER_MAX_ITEMS = 5
+#: The longest reason of ``library_offer_install``, in characters.
+LIBRARY_OFFER_REASON_MAX = 300
+
+LIBRARY_OFFER_INSTALL_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "items": {
+            "type": "array",
+            "items": {"type": "string"},
+            "minItems": 1,
+            "maxItems": LIBRARY_OFFER_MAX_ITEMS,
+            "description": (
+                "The IDs of the skills to offer, as library_search gives them (@org/<slug> or "
+                f"@nerve/<slug>), 1 to {LIBRARY_OFFER_MAX_ITEMS}. They go on one card"
+            ),
+        },
+        "reason": {
+            "type": "string",
+            "description": (
+                "One short sentence for the person: why these skills fit their work. At most "
+                f"{LIBRARY_OFFER_REASON_MAX} characters"
+            ),
+        },
+    },
+    "required": ["items", "reason"],
+}
+
 SEND_CHANNEL_MESSAGE_SCHEMA = {
     "type": "object",
     "properties": {

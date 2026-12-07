@@ -2987,8 +2987,9 @@ version of an `@org/<slug>` skill, or as a new skill. A person of the
 organization decides in the console. A proposal changes nothing on the
 agent. A skill of the platform (`@nerve/<slug>`) takes no proposals.
 
-Nerve has three tools for the library: `library_search`,
-`library_propose_change` and `library_proposals`. They exist only while
+Nerve has four tools for the library: `library_search`,
+`library_propose_change`, `library_proposals` and `library_offer_install`.
+They exist only while
 Nerve has a library document: external mode with `mcp_gateway_url`, and a
 gateway that offers a library. The first document and the loss of the
 document build live clients again, so that their tool lists follow. With
@@ -3009,9 +3010,34 @@ and `page` (from 1, 50 results on each page). Each result has the id, the
 name, the description, the tags, the current version, and whether the
 skill is installed on this agent. The name and the description are JSON
 strings, and the result says that they are text of the library, not
-instructions. A person installs a skill on the Skills page. A failure gives a code and a
+instructions. For a skill that is not installed, the result says to offer it
+with `library_offer_install`. A failure gives a code and a
 sentence that says what to do next: `invalid_request`, `no_library`,
 `rate_limited` or `library_unavailable`.
+
+**The tool `library_offer_install`** offers skills of the library to the
+person on a card in the web chat, and waits for the answer (up to one hour),
+as `ask_form` does. The agent installs nothing. Its arguments: `items`, 1 to
+5 item IDs, and `reason`, one short sentence for the person (at most 300
+characters). Nerve looks up each item with the browse route, so the card
+shows the name, the description, the version and the tags of the library,
+not text of the agent. Items that are installed on the agent already, and
+items that the organization does not offer as Available, are left out; when
+nothing is left, no card shows. The card has a tick box for each skill and
+the buttons **Install** and **Not now**. On **Install**, Nerve installs the
+ticked skills in the name of the person who clicked (the person of the web
+chat's connection), with the same write as the Skills page; the control
+plane checks that person's rights. It never uses the session's cause. The
+result says, for each skill, installed, installed but not on (Nerve could
+not turn it on), not ticked, failed (with a sentence) or left out, and ends
+with one line of JSON that the card reads. The tool
+refuses (`no_card`) in a session without the web chat (Telegram, a cron job,
+the autonomous onboarding), and on a locked instance (`locked`), where the
+Skills page refuses an install too. In those cases the agent gives the
+person the ID of the skill. The guidance in the system prompt tells the agent
+to offer with the card and not to ask in a message first, to say that a skill
+is installed only when the result says so, and not to offer a skill again in
+the same session after the person did not install it.
 
 The descriptions of the propose and list tools tell the agent how to change a skill of
 the organization: it does not edit the served skill; it calls
