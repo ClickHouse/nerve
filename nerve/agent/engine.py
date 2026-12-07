@@ -387,6 +387,29 @@ def _accepts_cancel_queued(client: Any) -> bool:
     )
 
 
+_CALL_INPUT_SIDE = ("input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens")
+
+
+def _call_key(event: CallUsage, st: "_TurnState") -> str:
+    """The key of the call a :class:`CallUsage` belongs to in ``st.calls``.
+
+    Its message id. Without one (an SDK that sends none), a frame belongs to
+    the anonymous call still open: the call's final frame always, an earlier
+    one when its input side is the same (every frame of a call carries the
+    same input; the next call's is larger). Anything else is a new call.
+    """
+    if event.message_id:
+        return event.message_id
+    last = st.last_call
+    if last is not None and last.startswith("_call") and last in st.calls:
+        _model, usage, final = st.calls[last]
+        if not final and (event.final or all(
+            int(event.usage.get(k) or 0) == int(usage.get(k) or 0) for k in _CALL_INPUT_SIDE
+        )):
+            return last
+    return f"_call{len(st.calls) + 1}"
+
+
 @dataclass
 class _TurnState:
     """Accumulates one agent turn's worth of streamed content.
@@ -2855,6 +2878,12 @@ class AgentEngine:
             live.pop(session_id, None)
         return outcome
 
+    def _drop_live_usage(self, session_id: str) -> None:
+        """A turn that ended has no running estimate any more."""
+        live = getattr(self, "_live_usage", None)
+        if live is not None:
+            live.pop(session_id, None)
+
     async def _run_stop_listeners(
         self, session_id: str, attribution: Attribution,
     ) -> None:
@@ -4225,7 +4254,7 @@ class AgentEngine:
     ) -> None:
         """Fold one main-chain call's usage into the turn's tally and send
         the UI the running estimate (``usage_update``)."""
-        key = event.message_id or f"_call{len(st.calls) + 1}"
+        key = _call_key(event, st)
         previous = st.calls.get(key)
         if previous is not None and previous[2] and not event.final:
             return  # the call's final usage stands
@@ -4822,11 +4851,18 @@ class AgentEngine:
         # leave the live registry or budget metering double-counts them.
         self._prune_settled_workflows(session_id)
 
-        # The billed total now covers the agents' spend so far: estimates
-        # from here count the agents' cost since this point.
         self._live_usage.pop(session_id, None)
-        agents_base = self._agents_cost_now(session_id)
-        self._agents_cost_base[session_id] = agents_base
+        agents_base: float | None
+        if st.last_usage:
+            # The billed total now covers the agents' spend so far: estimates
+            # from here count the agents' cost since this point.
+            agents_base = self._agents_cost_now(session_id)
+            self._agents_cost_base[session_id] = agents_base
+        else:
+            # Nothing was billed (a failed compact, a turn without usage):
+            # the agents' spend since the last billed turn is still not in
+            # the total, so the base stays where it was.
+            agents_base = self._agents_cost_base.get(session_id)
 
         await broadcaster.broadcast_done(
             session_id,
@@ -5117,6 +5153,9 @@ class AgentEngine:
             finally:
                 self.sessions.mark_not_running(session_id)
                 self._active_channel.pop(session_id, None)
+                # Also when the turn ended without a terminal event: the
+                # next turn must not start with this one's estimate.
+                self._drop_live_usage(session_id)
                 # Backstop: if _run_inner exited without broadcasting
                 # done/stopped/error (post-stream DB exception, hung
                 # CLI cancelled by an outer mechanism, etc.), the
@@ -6021,6 +6060,7 @@ class AgentEngine:
             if manage_framing and session_framing:
                 self.sessions.clear_turn_task(session_id, asyncio.current_task())
                 self.sessions.mark_not_running(session_id)
+                self._drop_live_usage(session_id)
                 # Backstop: ship a synthetic done if no terminal event was
                 # broadcast (mirrors run()'s finally).
                 if broadcaster.is_turn_open(session_id):

@@ -18,7 +18,7 @@ from claude_agent_sdk.types import StreamEvent
 
 from nerve.agent.backends import events as ev
 from nerve.agent.backends.claude import ClaudeClient, _live_usage_on, call_usage_from_stream
-from nerve.agent.engine import AgentEngine, _TurnState
+from nerve.agent.engine import AgentEngine, TurnOutcome, TurnResult, _call_key, _TurnState
 from nerve.agent.streaming import StreamBroadcaster, broadcaster
 from nerve.config import NerveConfig
 
@@ -285,6 +285,91 @@ async def test_the_agents_spend_since_the_last_turn_counts():
     assert sent[1]["agents_cost_usd"] == pytest.approx(0.75)
     assert sent[1]["session_cost_usd"] == pytest.approx(5.0 + sent[1]["turn_cost_usd"] + 0.75)
     assert fake._live_usage[SID] is sent[1]
+
+
+def _anon(usage: dict, final: bool = False) -> ev.CallUsage:
+    return ev.CallUsage(message_id=None, model="claude-opus-5-5", usage=usage, final=final)
+
+
+def test_a_call_without_an_id_keeps_one_key_for_its_frames():
+    # With partial messages: the start, then an output-only final delta.
+    st = _TurnState()
+    first = _call_key(_anon(dict(START)), st)
+    st.calls[first] = ("claude-opus-5-5", dict(START), False)
+    st.last_call = first
+    assert _call_key(_anon({"output_tokens": 380}, final=True), st) == first
+    st.calls[first] = ("claude-opus-5-5", {**START, "output_tokens": 380}, True)
+    # The next call starts a new entry, also with the same input side.
+    assert _call_key(_anon(dict(START)), st) != first
+
+
+def test_frames_without_an_id_split_where_the_input_side_changes():
+    # Without partial messages every frame is a start value: the frames of
+    # one call carry the same input; the next call's context is larger.
+    st = _TurnState()
+    first = _call_key(_anon(dict(START)), st)
+    st.calls[first] = ("claude-opus-5-5", dict(START), False)
+    st.last_call = first
+    assert _call_key(_anon({**START, "output_tokens": 9}), st) == first
+    second = _call_key(_anon({**START, "cache_read_input_tokens": 120_000}), st)
+    assert second != first and second not in st.calls
+    assert _call_key(ev.CallUsage(message_id="m9", model=None, usage={}), st) == "m9"
+
+
+@pytest.mark.asyncio
+async def test_a_call_without_an_id_is_counted_once(db, tmp_path, heard):
+    client = _Client([[
+        ev.SystemEvent("init", {}), ev.ModelObserved(model="claude-opus-5-5"),
+        _anon(dict(START)), ev.TextDelta(text="x"), _anon({"output_tokens": 400}, final=True),
+        ev.TurnCompleted(native_session_id="native-l", usage=_usage(1), total_cost_usd=0.1),
+    ]])
+    engine = await _engine(db, tmp_path, client)
+    await engine.run(SID, "go", source="web", actor=None)
+
+    last = [m for m in heard if m["type"] == "usage_update"][-1]
+    assert last["calls"] == 1
+    assert last["usage"]["output_tokens"] == 400
+    assert last["context_tokens"] == 2 + 100_000 + 5_000
+
+
+@pytest.mark.asyncio
+async def test_a_turn_with_no_billed_usage_keeps_the_agents_base(db, tmp_path, heard):
+    client = _Client([
+        [ev.SystemEvent("init", {}), ev.ModelObserved(model="claude-opus-5-5"),
+         ev.TextDelta(text="a"),
+         ev.TurnCompleted(native_session_id="native-l", usage=_usage(1), total_cost_usd=0.1)],
+        [ev.SystemEvent("init", {}), ev.TextDelta(text="b"),
+         ev.TurnCompleted(native_session_id="native-l", usage=None, total_cost_usd=None)],
+    ])
+    engine = await _engine(db, tmp_path, client)
+    agents = {"cost": 1.0}
+    engine._agents_cost_now = lambda _sid: agents["cost"]
+
+    await engine.run(SID, "go", source="web", actor=None)
+    assert engine.agents_cost_base(SID) == 1.0
+    agents["cost"] = 1.75  # a background agent spent $0.75, not billed yet
+    await engine.run(SID, "again", source="web", actor=None)
+
+    # Nothing was billed, so the $0.75 still counts in the next estimate.
+    assert engine.agents_cost_base(SID) == 1.0
+    done = [m for m in heard if m["type"] == "done"][-1]
+    assert done.get("agents_cost_base") == 1.0
+
+
+@pytest.mark.asyncio
+async def test_a_turn_ended_without_a_terminal_event_drops_its_estimate(db, tmp_path, heard):
+    engine = await _engine(db, tmp_path, _Client([]))
+
+    async def run_inner(session_id, *_a, **_kw):
+        # The turn sent an estimate, then left without done/stopped/error.
+        engine._live_usage[session_id] = {"calls": 1, "turn_cost_usd": 0.5}
+        return TurnResult("", TurnOutcome("failed", "left without a terminal event"))
+
+    engine._run_inner = run_inner
+    await engine.run(SID, "go", source="web", actor=None)
+
+    assert [m["type"] for m in heard].count("done") == 1  # the synthetic one
+    assert engine.live_usage(SID) is None
 
 
 def test_end_turn_drops_the_estimate():
