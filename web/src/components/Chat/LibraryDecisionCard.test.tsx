@@ -12,17 +12,27 @@ describe('LibraryDecisionCard', () => {
     render(
       <LibraryDecisionCard block={{
         type: 'library_decision', proposal: 'p1', item: '@org/handover-notes',
-        state: 'approved', version: '1.2.0', comment: COMMENT,
+        state: 'approved', version: 3, comment: COMMENT,
       }} />,
     );
     const card = screen.getByRole('region', { name: 'Skills library decision on @org/handover-notes' });
     expect(within(card).getByText('Approved')).toBeTruthy();
-    expect(within(card).getByText(', version 1.2.0')).toBeTruthy();
+    expect(within(card).getByText(', version 3')).toBeTruthy();
     expect(within(card).getByText('Proposal p1')).toBeTruthy();
     const quote = card.querySelector('blockquote');
     expect(quote?.textContent).toBe(COMMENT);
     // No Markdown or HTML of the reviewer becomes an element.
     expect(card.querySelector('b, a, h1')).toBeNull();
+  });
+
+  it('shows the version text of a decision of a library of schema version 1', () => {
+    render(
+      <LibraryDecisionCard block={{
+        type: 'library_decision', proposal: 'p4', item: '@org/handover-notes',
+        state: 'approved', version: '1.2.0', comment: '',
+      }} />,
+    );
+    expect(screen.getByText(', version 1.2.0')).toBeTruthy();
   });
 
   it('has no comment part when the reviewer wrote none', () => {

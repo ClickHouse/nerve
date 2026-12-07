@@ -8,7 +8,7 @@ describe('hydrateMessage', () => {
     try {
       const decision = hydrateMessage({
         id: 3, role: 'assistant', channel: 'library', created_at: '2024-12-04 10:00:00',
-        blocks: [{ type: 'library_decision', proposal: 'p', item: '@org/x', state: 'approved', version: '1.2.0', comment: '' }],
+        blocks: [{ type: 'library_decision', proposal: 'p', item: '@org/x', state: 'approved', version: 3, comment: '' }],
       });
       expect(decision.created_at).toBe('2024-12-04T10:00:00.000Z');
       expect(new Date(decision.created_at!).getHours()).toBe(5);

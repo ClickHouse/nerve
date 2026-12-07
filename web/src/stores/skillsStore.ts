@@ -44,7 +44,9 @@ export interface Skill {
   id: string;
   name: string;
   description: string;
-  version: string;
+  /** The version number of a library skill; the version text of the
+   * frontmatter of another skill. */
+  version: string | number;
   enabled: boolean;
   source: SkillSource;
   user_invocable: boolean;
@@ -130,11 +132,11 @@ interface SkillsState {
    * loads the skills and the open skill again, also when the library has
    * another release now (`release_changed`), and throws the error of the
    * request. */
-  pinLibraryItem: (id: string, version: string, digest: string) => Promise<void>;
+  pinLibraryItem: (id: string, version: number, digest: string) => Promise<void>;
   followLibraryUpdates: (id: string) => Promise<void>;
   /** Make an own copy of the release that the page shows. Gives the id of
    * the copy. */
-  copyLibraryItem: (id: string, version: string, digest: string) => Promise<string>;
+  copyLibraryItem: (id: string, version: number, digest: string) => Promise<string>;
   /** Load the list and the open skill again, the open one in place. */
   reloadLibrarySkill: (id: string) => Promise<void>;
   setShowCreateDialog: (show: boolean) => void;
@@ -282,7 +284,7 @@ export const useSkillsStore = create<SkillsState>((set, get) => ({
     return change;
   },
 
-  pinLibraryItem: async (id: string, version: string, digest: string) => {
+  pinLibraryItem: async (id: string, version: number, digest: string) => {
     try {
       await api.pinLibraryItem(id, version, digest);
     } catch (e) {
@@ -299,7 +301,7 @@ export const useSkillsStore = create<SkillsState>((set, get) => ({
     await reloadAfterLibraryChange(get, set, id);
   },
 
-  copyLibraryItem: async (id: string, version: string, digest: string) => {
+  copyLibraryItem: async (id: string, version: number, digest: string) => {
     const copy = await api.copyLibraryItem(id, version, digest);
     await get().loadSkills();
     return copy.copy_id;
