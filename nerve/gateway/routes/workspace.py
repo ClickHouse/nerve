@@ -25,7 +25,6 @@ from __future__ import annotations
 import asyncio
 import os
 from datetime import datetime, timezone
-from fnmatch import fnmatchcase
 from pathlib import Path
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -35,69 +34,12 @@ from nerve.config import FilesConfig, get_config, tracked_config_write_refusal
 from nerve.gateway.auth import require_auth
 from nerve.gateway.routes.files import INLINE_IMAGE_EXTENSIONS, file_response
 from nerve.memory.manager import memory_file_path
+from nerve.utils.workspace_paths import is_excluded, resolve_workspace_path
 
 router = APIRouter(dependencies=[Depends(require_auth)])
 
 # Bytes sniffed for a NUL to call a file binary.
 _SNIFF_BYTES = 8192
-
-
-def is_excluded(rel_parts: tuple[str, ...], is_dir: bool, patterns: list[str]) -> bool:
-    """Whether a workspace-relative path, or any directory above it, is excluded.
-
-    ``rel_parts`` are the path's components from the workspace root. Every
-    prefix is tested, so excluding ``tmp`` hides ``tmp/a/b.txt`` too.
-    """
-    for i in range(len(rel_parts)):
-        name = rel_parts[i]
-        sub = "/".join(rel_parts[: i + 1])
-        component_is_dir = is_dir if i == len(rel_parts) - 1 else True
-        for raw in patterns:
-            pat = raw.strip()
-            dir_only = pat.endswith("/")
-            pat = pat.strip("/")
-            if not pat or (dir_only and not component_is_dir):
-                continue
-            if "/" in pat:
-                if fnmatchcase(sub, pat):
-                    return True
-            elif fnmatchcase(name, pat):
-                return True
-    return False
-
-
-def resolve_workspace_path(workspace: Path, rel: str, patterns: list[str]) -> Path | None:
-    """The path ``rel`` names inside the workspace, or None.
-
-    None when it resolves outside the workspace, or when either the path as
-    asked or the path it resolves to is excluded.
-    """
-    root = workspace.resolve()
-    rel = (rel or "").strip()
-    if rel.startswith("/"):
-        return None
-    try:
-        asked = root / rel
-        resolved = asked.resolve()
-    except (OSError, RuntimeError, ValueError):
-        return None
-    if not resolved.is_relative_to(root):
-        return None
-    if resolved == root:
-        return resolved
-    try:
-        is_dir = resolved.is_dir()
-    except (OSError, ValueError):
-        return None
-    try:
-        # Lexical, so ".." is folded without following symlinks.
-        asked_parts = Path(os.path.normpath(asked)).relative_to(root).parts
-    except ValueError:
-        return None
-    resolved_parts = resolved.relative_to(root).parts
-    if is_excluded(asked_parts, is_dir, patterns) or is_excluded(resolved_parts, is_dir, patterns):
-        return None
-    return resolved
 
 
 def _write_state(workspace: Path, rel: str, path: Path) -> tuple[bool, str | None]:

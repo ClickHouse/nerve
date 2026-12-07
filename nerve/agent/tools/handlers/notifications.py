@@ -40,6 +40,9 @@ from nerve.agent.tools.schemas import (
     SEND_STICKER_SCHEMA,
 )
 
+from nerve.config import loaded_config
+from nerve.utils.workspace_paths import workspace_download_is_allowed
+
 logger = logging.getLogger(__name__)
 
 # Fenced blocks, then inline code spans: text the model means literally.
@@ -460,16 +463,36 @@ async def send_file_handler(ctx: ToolContext, args: dict) -> ToolResult:
     filename = resolved.name
     file_size = resolved.stat().st_size
 
+    # The web route reads current config, even when a session's MCP
+    # context was created before a reload. This policy applies only to
+    # the web link; it does not take away a channel's own delivery path.
+    config = (loaded_config() or ctx.config) if ctx.config is not None else None
+    downloadable = config is None or workspace_download_is_allowed(
+        config.workspace, file_path, resolved, config.files.patterns,
+    )
+
     delivered = False
     if ctx.engine is not None:
         try:
             active_channel = ctx.engine.get_active_channel(ctx.session_id)
-            delivered = await ctx.engine.router.send_file(
-                ctx.session_id, str(resolved), channel=active_channel,
-            )
+            # The web channel's "delivery" is the inline download card.
+            if downloadable or active_channel != "web":
+                delivered = await ctx.engine.router.send_file(
+                    ctx.session_id, str(resolved), channel=active_channel,
+                )
         except Exception as e:
             logger.error("send_file dispatch failed: %s", e)
             delivered = False
+
+    if not downloadable:
+        summary = (
+            f"Sent file: {filename} ({file_size:,} bytes)" if delivered
+            else "Channel delivery was not confirmed."
+        )
+        # SendFileBlock displays this result without a download link.
+        return ToolResult.text(
+            "Web download unavailable: the workspace file rules block this path.\n" + summary,
+        )
 
     if delivered:
         return ToolResult.text(f"Sent file: {filename} ({file_size:,} bytes)")

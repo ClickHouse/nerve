@@ -23,11 +23,12 @@ import threading
 import time
 import uuid
 from datetime import datetime, timedelta, timezone
+from functools import partial
 from pathlib import Path
 from typing import Any, Awaitable, Callable, TYPE_CHECKING
 from zoneinfo import ZoneInfo
 
-from telegram import ForceReply, InlineKeyboardButton, InlineKeyboardMarkup, Update
+from telegram import ForceReply, InlineKeyboardButton, InlineKeyboardMarkup, Message, Update
 from telegram.constants import ChatAction, ParseMode
 from telegram.ext import Application, CallbackQueryHandler, CommandHandler, MessageHandler, MessageReactionHandler, filters
 
@@ -43,6 +44,7 @@ from nerve.channels.base import (
     BaseChannel,
     ChannelCapability,
     ChannelConstraints,
+    FileSender,
     InboundMessage,
     ObservedMessage,
     OutboundMessage,
@@ -960,6 +962,13 @@ def build_plan_confirm_view(
     return text, InlineKeyboardMarkup(rows)
 
 
+def _inbound_message_metadata(message: Message) -> dict[str, Any]:
+    metadata = {"message_id": message.message_id}
+    if getattr(message, "is_topic_message", None) is True:
+        metadata["message_thread_id"] = getattr(message, "message_thread_id", None)
+    return metadata
+
+
 class TelegramChannel(BaseChannel):
     """Telegram bot channel.
 
@@ -1574,8 +1583,20 @@ class TelegramChannel(BaseChannel):
     #  Files: deliver a workspace file as a Telegram document             #
     # ------------------------------------------------------------------ #
 
+    def bind_file_sender(self, message: InboundMessage, session_id: str) -> FileSender | None:
+        """Capture the originating topic for explicit and automatic file delivery."""
+        if "message_thread_id" not in message.metadata:
+            return super().bind_file_sender(message, session_id)
+        thread_id = message.metadata["message_thread_id"]
+        if type(thread_id) is not int or thread_id <= 0:
+            return None
+        return partial(
+            self.send_file, message.sender_id, session_id=session_id, message_thread_id=thread_id,
+        )
+
     async def send_file(
         self, target: str, file_path: str, *, session_id: str | None = None,
+        content: bytes | None = None, message_thread_id: int | None = None,
     ) -> bool:
         """Deliver a file to a Telegram chat as a document attachment.
 
@@ -1587,14 +1608,15 @@ class TelegramChannel(BaseChannel):
         if self._app is None:
             return False
         path = Path(file_path)
-        if not path.is_file():
+        if content is None and not path.is_file():
             return False
         try:
             chat_id = int(target)
             sent = await self._app.bot.send_document(
                 chat_id=chat_id,
-                document=path,
+                document=path if content is None else content,
                 filename=path.name,
+                **({"message_thread_id": message_thread_id} if message_thread_id is not None else {}),
             )
             if session_id and sent is not None:
                 await self._record_reply_route(sent.message_id, chat_id, session_id)
@@ -3174,7 +3196,7 @@ class TelegramChannel(BaseChannel):
             update.message.message_id, chat_id, landing_session,
         )
 
-        metadata: dict[str, Any] = {"message_id": update.message.message_id}
+        metadata = _inbound_message_metadata(update.message)
         if images:
             metadata["images"] = images
 
@@ -3270,12 +3292,18 @@ class TelegramChannel(BaseChannel):
 
         logger.info("Telegram reaction from %s: %s (msg %d)", chat_id, emoji_str, message_id)
 
+        # Telegram reaction updates carry no topic ID. A generated image
+        # in a forum stays in the session unless its topic is known.
+        metadata = (
+            {"message_thread_id": None}
+            if getattr(reaction_update.chat, "is_forum", None) is True else {}
+        )
         msg = InboundMessage(
             channel_name="telegram",
             channel_key=f"telegram:{chat_id}",
             sender_id=str(chat_id),
             text=text,
-            metadata={},
+            metadata=metadata,
         )
 
         try:
@@ -3429,7 +3457,7 @@ class TelegramChannel(BaseChannel):
             updates[0].message.message_id, chat_id, landing_session,
         )
 
-        metadata: dict[str, Any] = {"message_id": updates[0].message.message_id}
+        metadata = _inbound_message_metadata(updates[0].message)
         if images:
             metadata["images"] = images
 

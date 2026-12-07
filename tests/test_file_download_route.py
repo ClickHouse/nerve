@@ -90,3 +90,25 @@ def test_a_symlink_before_dotdot_cannot_reach_an_excluded_file(client, ws):
     r = client.get("/api/files/download", params={"path": f"{ws}/L/../token.txt"})
     assert r.status_code == 404
     assert client.get("/api/files/download", params={"path": str(ws / "token.txt")}).text == "decoy"
+
+
+def test_configured_workspace_symlink_keeps_excluded_request_name(client, ws):
+    from nerve.config import FilesConfig
+
+    configured = ws.with_name("workspace-link")
+    configured.symlink_to(ws, target_is_directory=True)
+    cfg._config.workspace = configured
+    cfg._config.files = FilesConfig(exclude=["hidden/"])
+
+    allowed = ws / "allowed"
+    allowed.mkdir()
+    (allowed / "image.png").write_bytes(b"image")
+    (ws / "hidden").symlink_to(allowed, target_is_directory=True)
+
+    for root in (configured, ws):
+        rejected = client.get("/api/files/download", params={"path": str(root / "hidden" / "image.png")})
+        assert rejected.status_code == 404
+
+        available = client.get("/api/files/download", params={"path": str(root / "allowed" / "image.png")})
+        assert available.status_code == 200
+        assert available.content == b"image"

@@ -80,6 +80,15 @@ describe('SendFileBlock', () => {
     expect(screen.getByRole('status')).toHaveTextContent('Could not send a.png: tool timed out');
   });
 
+  it.each(BACKENDS)('does not link to an excluded file sent to a channel (%s)', (_, result) => {
+    const outcome = 'Web download unavailable: the workspace file rules block this path.\nSent file: a.png (2 bytes)';
+    render(<SendFileBlock block={call('/ws/output/a.png', { result: result(outcome) })} />);
+    expect(screen.getByRole('status')).toHaveTextContent('Web download unavailable:');
+    expect(screen.getByRole('status')).toHaveTextContent('Sent file: a.png (2 bytes)');
+    expect(screen.queryByRole('link')).not.toBeInTheDocument();
+    expect(screen.queryByRole('img')).not.toBeInTheDocument();
+  });
+
   it('shows the progress while the call runs', () => {
     render(<SendFileBlock block={call('/ws/a.png', { status: 'running', result: undefined })} />);
     expect(screen.getByText(/Sending file/)).toBeInTheDocument();

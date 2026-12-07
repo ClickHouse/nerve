@@ -13,16 +13,26 @@ Covers:
 
 from __future__ import annotations
 
+import asyncio
 import os
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from nerve.channels.base import BaseChannel, ChannelCapability
+from nerve.channels.base import BaseChannel, ChannelCapability, InboundMessage
 from nerve.channels.router import ChannelRouter
 from nerve.channels.telegram import TelegramChannel
 from nerve.config import NerveConfig
+
+
+@pytest.fixture(autouse=True)
+def isolated_file_config(tmp_path, monkeypatch):
+    """Keep the legacy handler and download policy on this test's workspace."""
+    config = NerveConfig(workspace=tmp_path)
+    monkeypatch.setattr("nerve.config._config", config)
+    monkeypatch.setattr("nerve.agent.tools._config", config)
 
 
 # ---------------------------------------------------------------------------
@@ -328,6 +338,103 @@ class TestTelegramSendFile:
         assert kwargs["chat_id"] == 12345
         assert kwargs["filename"] == "note.md"
 
+    async def test_document_content_does_not_require_a_workspace_file(self, tmp_path):
+        ch = _make_telegram_channel()
+        path = tmp_path / "image.png"
+
+        assert await ch.send_file("12345", str(path), content=b"validated bytes")
+        ch._app.bot.send_document.assert_awaited_once_with(
+            chat_id=12345, document=b"validated bytes", filename="image.png",
+        )
+
+    @pytest.mark.parametrize("topic", [11, None])
+    @pytest.mark.parametrize("excluded", [False, True])
+    async def test_explicit_turn_file_keeps_origin_when_another_topic_queues(
+        self, tmp_path, monkeypatch, topic, excluded,
+    ):
+        from nerve.agent.tools.handlers.notifications import send_file_handler
+        from nerve.agent.tools.registry import ToolContext
+
+        from nerve.config import FilesConfig
+
+        path = tmp_path / "output" / "generated.png"
+        path.parent.mkdir()
+        path.write_bytes(b"image available to the runtime")
+        config = NerveConfig(
+            workspace=tmp_path, files=FilesConfig(exclude=["output/"] if excluded else []),
+        )
+        monkeypatch.setattr("nerve.config._config", config)
+        telegram = _make_telegram_channel()
+        telegram._app.bot.send_document.return_value = None
+        started = asyncio.Event()
+        queued = asyncio.Event()
+        turn = None
+
+        async def run(*, session_id, user_message, **_kwargs):
+            nonlocal turn
+            turn = asyncio.current_task()
+            if user_message == "first":
+                started.set()
+                await queued.wait()
+            try:
+                result = await asyncio.create_task(send_file_handler(
+                    ToolContext(session_id=session_id, workspace=tmp_path, engine=engine, config=config),
+                    {"file_path": str(path)},
+                ))
+                return result.text_content
+            finally:
+                turn = None
+
+        engine = SimpleNamespace(
+            sessions=SimpleNamespace(
+                get_active_session=AsyncMock(return_value="session"),
+                turn_task=lambda _session_id: turn,
+            ),
+            register_task=MagicMock(),
+            get_active_channel=lambda _session_id: "telegram",
+            run=run,
+        )
+        router = engine.router = ChannelRouter(engine)
+        router.BATCH_DEBOUNCE = 0
+        router._show_typing = AsyncMock()
+        router._setup_streaming = AsyncMock()
+        router._teardown_streaming = AsyncMock()
+        router.register(telegram)
+        original_note = router._note_message_context
+
+        def note(session_id, message):
+            original_note(session_id, message)
+            if message.text == "second":
+                queued.set()
+
+        router._note_message_context = note
+        first = asyncio.create_task(router.handle_message(InboundMessage(
+            "telegram", "telegram:-1001", "-1001", "first",
+            metadata={"message_id": 1, "message_thread_id": topic},
+        )))
+        try:
+            await asyncio.wait_for(started.wait(), 2)
+            second = InboundMessage(
+                "telegram", "telegram:-1001", "-1001", "second",
+                metadata={"message_id": 2, "message_thread_id": 22},
+            )
+            await asyncio.wait_for(router.handle_message(second), 2)
+            result = await asyncio.wait_for(first, 2)
+        finally:
+            if not first.done():
+                first.cancel()
+                await asyncio.gather(first, return_exceptions=True)
+
+        calls = telegram._app.bot.send_document.await_args_list
+        assert [call.kwargs["message_thread_id"] for call in calls] == ([11, 22] if topic else [22])
+        assert all(call.kwargs["chat_id"] == -1001 and call.kwargs["document"] == path for call in calls)
+        if excluded:
+            assert result.startswith("Web download unavailable:")
+            assert ("Sent file:" in result) == (topic is not None)
+            assert "Open the web panel" not in result
+        else:
+            assert result.startswith("Sent file:" if topic else "File ready:")
+
     async def test_send_document_failure_returns_false(self, tmp_path):
         ch = _make_telegram_channel()
         ch._app.bot.send_document.side_effect = RuntimeError("boom")
@@ -621,3 +728,44 @@ class TestWebChannel:
         text = result["content"][0]["text"]
         assert text.startswith("Sent file: test.csv")
         assert "Native delivery not available" not in text
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("symlinked_workspace", [False, True])
+async def test_excluded_explicit_file_in_web_chat_does_not_report_delivery(
+    tmp_path, monkeypatch, symlinked_workspace,
+):
+    from nerve.agent.tools.handlers.notifications import send_file_handler
+    from nerve.agent.tools.registry import ToolContext
+    from nerve.config import FilesConfig
+
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    if symlinked_workspace:
+        configured = tmp_path / "workspace-link"
+        configured.symlink_to(workspace, target_is_directory=True)
+    else:
+        configured = workspace
+
+    allowed_dir = workspace / "allowed"
+    allowed_dir.mkdir()
+    path = allowed_dir / "image.png"
+    path.write_bytes(b"image")
+    # Downloads judge both the path as requested and where it resolves.
+    excluded_alias = configured / "hidden"
+    excluded_alias.symlink_to(allowed_dir, target_is_directory=True)
+    config = NerveConfig(workspace=configured)
+    current_config = NerveConfig(workspace=configured, files=FilesConfig(exclude=["hidden/"]))
+    monkeypatch.setattr("nerve.config._config", current_config)
+    engine = SimpleNamespace(
+        get_active_channel=lambda _: "web",
+        router=SimpleNamespace(send_file=AsyncMock(return_value=True)),
+    )
+    result = await send_file_handler(
+        ToolContext(session_id="web-turn", workspace=configured, engine=engine, config=config),
+        {"file_path": str(excluded_alias / path.name)},
+    )
+
+    assert result.text_content.startswith("Web download unavailable:")
+    assert "Channel delivery was not confirmed." in result.text_content
+    engine.router.send_file.assert_not_awaited()
