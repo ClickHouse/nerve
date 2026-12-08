@@ -2182,6 +2182,27 @@ class AgentEngine:
                     ):
                         memory_note = memory_unavailable_note(str(e))
 
+            # The code indexes Loom lists for the agent, named to a session
+            # that gets Loom's tools: asked once and frozen like the recall.
+            # A Loom that cannot answer leaves the session without them.
+            code_indexes: list[str] = []
+            if (
+                self.config.memory.backend == "loom"
+                and self.config.memory.loom.code_index_notice
+                and self._loom_tools_offered()
+            ):
+                frozen_indexes = session_meta.get("code_indexes")
+                if isinstance(frozen_indexes, list):
+                    code_indexes = [str(line) for line in frozen_indexes]
+                elif self._memory_bridge and self._memory_bridge.available:
+                    try:
+                        code_indexes = [
+                            str(line) for line in await self._memory_bridge.code_indexes()
+                        ]
+                        meta_updates["code_indexes"] = code_indexes
+                    except Exception as e:
+                        logger.info("Code indexes not listed: %s", e)
+
             # Resolve the prompt-cache TTL for this client build (cadence-
             # aware; see nerve/agent/cache_policy.py). Claude-only — other
             # backends manage caching natively (capability-gated).
@@ -2281,6 +2302,7 @@ class AgentEngine:
                 # The web chat shows a sent .html, .md or .csv file as a page
                 # under its card while artifacts.preview is on.
                 previews=bool(self.config.artifacts_preview_active),
+                code_indexes=code_indexes or None,
             )
 
             # Observer sessions of a review loop get a context block so the
@@ -2436,6 +2458,7 @@ class AgentEngine:
                     self._pending_preambles[session_id] = build_session_preamble(
                         session_id, source, recalled_memories or None,
                         memory_note=memory_note,
+                        code_indexes=code_indexes or None,
                     )
                 self.sessions.set_client(session_id, client)
             finally:

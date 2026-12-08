@@ -2754,13 +2754,16 @@ class LoomMemoryConfig:
     ``dashboard_url`` is where people open Loom's dashboard (no link without
     it). ``defer_extraction`` queues conversation extraction in Loom instead
     of waiting for it: Loom then gives up on a batch after three tries within
-    about a minute, and Nerve cannot see that.
+    about a minute, and Nerve cannot see that. ``code_index_notice`` names
+    the code indexes the agent may read in a new session's context, which
+    costs one more call to Loom when a session starts.
     """
 
     org: str = ""
     namespace: str = ""
     dashboard_url: str = ""
     defer_extraction: bool = False
+    code_index_notice: bool = True
 
     @classmethod
     @_coerced
@@ -2770,6 +2773,7 @@ class LoomMemoryConfig:
             namespace=str(d.get("namespace") or "").strip(),
             dashboard_url=str(d.get("dashboard_url") or "").strip(),
             defer_extraction=d.get("defer_extraction", False),
+            code_index_notice=d.get("code_index_notice", True),
         )
 
 

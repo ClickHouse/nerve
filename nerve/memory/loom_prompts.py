@@ -94,6 +94,20 @@ available to this session and Nerve's memory tools are not served, so you \
 can neither search nor save memories now. Do not take that for an empty \
 memory, and say so when an answer depends on what you would remember."""
 
+# What a session's context says above the code indexes the agent may read
+# (nerve.agent.prompts): one line per index follows, from
+# nerve.memory.loom.LoomMemory.code_indexes. Loom's code tools are in its
+# default tool list only where a deployment enables them, so the note names
+# them by their prefix, for a session that lists them, and gives
+# ``code.search`` for ``loom_op`` beside them.
+CODE_INDEXES_NOTE = """\
+Loom keeps a searchable code index of each repository below, one per line: \
+the index's namespace, then the repository and its branch. Search one with \
+Loom's code tools (`mcp__loom__loom_code_…`) where this session lists them, \
+otherwise through `mcp__loom__loom_op`, for example `{"op": "code.search", \
+"arguments": {"namespace": "<namespace>", "query": "<words>"}}`; every call \
+names the index's `namespace`."""
+
 # The worker onboarding prompt's steps (nerve.agent.prompts._ONBOARDING_STEPS):
 # the memU sentence, then its Loom wording.
 ONBOARDING_EDITS: tuple[tuple[str, str], ...] = (
@@ -347,7 +361,7 @@ def _texts() -> list[str]:
     """Every Loom wording here."""
     return [
         SYSTEM_PROMPT_SECTION, EXTERNAL_AGENT_MEMORY, EXTERNAL_AGENT_FOOTER_MEMORY,
-        MAINTENANCE_PROMPT, CODEX_NOTE_EDIT[1], INBOX_MEMORIZE_EDIT[1],
+        MAINTENANCE_PROMPT, CODEX_NOTE_EDIT[1], INBOX_MEMORIZE_EDIT[1], CODE_INDEXES_NOTE,
         *(new for _, new in ONBOARDING_EDITS),
         *(new for _, new in CONVERSATION_EDITS),
         *(new for edits in TEMPLATE_EDITS.values() for _, new in edits),

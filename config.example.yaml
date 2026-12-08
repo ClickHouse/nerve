@@ -407,6 +407,7 @@ memory:
   #                 # (docs/config.md "Loom memory backend"); default: memu
   # loom:
   #   dashboard_url: "https://loom.example.com"   # Optional: link people to Loom's dashboard
+  #   code_index_notice: false   # Optional: do not name Loom's code indexes to new sessions
 
 # Cron — no path keys needed. Cron config lives in <workspace>/config/cron/
 # (system.yaml, jobs.yaml, gates/) and is resolved from the workspace, with a
