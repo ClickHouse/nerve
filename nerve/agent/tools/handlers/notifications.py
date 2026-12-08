@@ -1,5 +1,5 @@
 """Notification tool handlers — notify, ask_user, propose_action, react,
-send_sticker, send_file, send_channel_message.
+send_sticker, send_file, send_channel_message, list_channel_conversations.
 
 Most of these need ``ctx.session_id`` so the channel router can deliver to
 the correct chat (web, Telegram). The session_id arrives via
@@ -8,7 +8,8 @@ the correct chat (web, Telegram). The session_id arrives via
 ``send_channel_message`` is the exception: it addresses a conversation the
 caller names, so it never reads the session's message context. That is what
 makes it usable from a cron run, and it is why the destination has to clear
-the channel's own write policy first.
+the channel's own write policy first. ``list_channel_conversations`` names
+the channels that such a target can name.
 
 ``propose_action`` files an ``approval``-kind notification whose answer
 routes through a server-side dispatcher (``ctx.notification_service``)
@@ -31,6 +32,7 @@ from pathlib import Path
 from nerve.agent.tools.registry import ToolContext, ToolResult, ToolSpec
 from nerve.agent.tools.schemas import (
     ASK_USER_SCHEMA,
+    LIST_CHANNEL_CONVERSATIONS_SCHEMA,
     NOTIFICATION_SILENCE_SCHEMA,
     NOTIFY_SCHEMA,
     PROPOSE_ACTION_SCHEMA,
@@ -493,6 +495,9 @@ async def send_channel_message_handler(ctx: ToolContext, args: dict) -> ToolResu
     rather than a malfunction. A transport failure *is* ``is_error``, so
     turn telemetry does not record a message that never arrived as a
     successful call.
+
+    When the channel resolved the target, for example ``#deploys`` to its
+    conversation ID, the answer names both.
     """
     if not ctx.engine:
         return ToolResult.text("Engine not available.", is_error=True)
@@ -525,12 +530,57 @@ async def send_channel_message_handler(ctx: ToolContext, args: dict) -> ToolResu
             is_error=True,
         )
 
+    resolved = decision.resolved_target
+    named = f"{target} ({resolved})" if resolved and resolved != target else target
     if decision.allowed:
         thread = f" To reply in its thread, use target {decision.thread_target}." if decision.thread_target else ""
-        return ToolResult.text(f"Message sent to {channel} target {target}.{thread}")
+        return ToolResult.text(f"Message sent to {channel} target {named}.{thread}")
     return ToolResult.text(
-        f"Refused: cannot send to {channel} target {target} — {decision.reason}"
+        f"Refused: cannot send to {channel} target {named} — {decision.reason}"
     )
+
+
+# Why a channel that the agent knows can be missing from the list.
+UNLISTED_CHANNELS = (
+    "A channel is not listed when the bot is not a member, when the channel is not in the "
+    "agent's channel settings, when it is archived, or when it is shared with another organization."
+)
+
+
+async def list_channel_conversations_handler(ctx: ToolContext, args: dict) -> ToolResult:
+    """List the channels that the agent can name on a transport, one line each.
+
+    Each line is ``#<name> (<id>)``. The names come from the provider, so
+    each is put on one line (:func:`~nerve.channels.uploads.label_text`).
+    A transport that cannot list, and a channel gateway that cannot, give a
+    plain answer; a transport failure is ``is_error``.
+    """
+    from nerve.channels.base import OutboundRefused
+    from nerve.channels.uploads import label_text
+
+    if not ctx.engine:
+        return ToolResult.text("Engine not available.", is_error=True)
+    name = args.get("channel", "").strip()
+    if not name:
+        return ToolResult.text("Error: channel is required.", is_error=True)
+    channel = ctx.engine.router.get_channel(name)
+    if channel is None:
+        return ToolResult.text(f"Unknown channel {name!r}.")
+    lister = getattr(channel, "list_conversations", None)
+    if lister is None:
+        return ToolResult.text(f"The {name} channel cannot list its conversations.")
+    try:
+        entries = await lister()
+    except OutboundRefused as refusal:
+        return ToolResult.text(f"Cannot list the {name} channels: {refusal.reason}")
+    except Exception as e:
+        logger.error("list_channel_conversations failed: %s", e)
+        return ToolResult.text(f"Failed to list the {name} channels: {e}", is_error=True)
+    if not entries:
+        return ToolResult.text(f"No {name} channels to list. {UNLISTED_CHANNELS}")
+    return ToolResult.text("\n".join(
+        f"#{label_text(conversation.display_name)} ({conversation.id})" for _, conversation in entries
+    ))
 
 
 NOTIFY_SPEC = ToolSpec(
@@ -636,10 +686,26 @@ SEND_CHANNEL_MESSAGE_SPEC = ToolSpec(
         "conversation attached. The destination must be approved by that "
         "channel's write policy (Slack: it must match slack.allow_channels); "
         "a refusal comes back with the reason. Unsolicited direct messages "
-        "are not supported."
+        "are not supported. Where list_channel_conversations is offered, "
+        "the target can also be a channel name such as '#deploys', and that "
+        "tool lists the names."
     ),
     input_schema=SEND_CHANNEL_MESSAGE_SCHEMA,
     handler=send_channel_message_handler,
+)
+
+LIST_CHANNEL_CONVERSATIONS_SPEC = ToolSpec(
+    name="list_channel_conversations",
+    description=(
+        "List the chat channels that you can name as the target of "
+        "send_channel_message, as '#name (ID)': the Slack channels where the "
+        "bot is a member and that are in the agent's channel settings, "
+        "without archived channels and channels shared with another "
+        "organization. The list does not say what you may do in a channel: "
+        "the channel gateway still decides whether a message may go there."
+    ),
+    input_schema=LIST_CHANNEL_CONVERSATIONS_SCHEMA,
+    handler=list_channel_conversations_handler,
 )
 
 
@@ -652,4 +718,5 @@ NOTIFICATION_SPECS = [
     SEND_STICKER_SPEC,
     SEND_FILE_SPEC,
     SEND_CHANNEL_MESSAGE_SPEC,
+    LIST_CHANNEL_CONVERSATIONS_SPEC,
 ]

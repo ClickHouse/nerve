@@ -6,8 +6,10 @@ the destination the thing that has to be authorized. The policy seam is
 ``BaseChannel.authorize_outbound``: the router asks, the channel decides.
 
 Covers the Slack write policy, the default refusal every other channel
-inherits, the router guard on ``deliver``/``deliver_addressed``, and the
-``send_channel_message`` handler that reports a refusal's reason.
+inherits, the router guard on ``deliver``/``deliver_addressed`` and its
+resolution of a target before the check, the ``send_channel_message``
+handler that reports a refusal's reason, and the answers of
+``list_channel_conversations`` that need no gateway.
 
 What is *not* here is anything that turns on Slack's own answer: whether a
 grant written against a channel name matches what ``conversations.info``
@@ -25,10 +27,13 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 from nerve.agent.backends.base import config_excluded_tools
-from nerve.agent.tools.handlers.notifications import send_channel_message_handler
+from nerve.agent.tools.handlers.notifications import (
+    list_channel_conversations_handler,
+    send_channel_message_handler,
+)
 from nerve.agent.tools.registry import ToolContext
 from nerve.channels.access import Decision
-from nerve.channels.base import BaseChannel, ChannelCapability
+from nerve.channels.base import BaseChannel, ChannelCapability, OutboundRefused
 from nerve.channels.router import ChannelRouter
 from nerve.channels.slack import SlackChannel
 from nerve.config import NerveConfig, SlackConfig
@@ -307,6 +312,24 @@ class TestToolVisibility:
         from nerve.agent.tools import build_default_registry
 
         assert "send_channel_message" in build_default_registry()
+        assert "list_channel_conversations" in build_default_registry()
+
+    @pytest.mark.parametrize(
+        "enabled,mode,offered",
+        [
+            (False, "hosted", False),
+            (True, "socket", False),    # a self-hosted channel cannot list
+            (True, "hosted", True),
+        ],
+    )
+    def test_the_list_tool_needs_a_channel_that_can_list(self, enabled, mode, offered):
+        cfg = NerveConfig()
+        cfg.slack = SlackConfig(enabled=enabled, mode=mode)
+
+        assert bool(cfg.listing_channels) is offered
+        assert ("list_channel_conversations" not in config_excluded_tools(cfg)) is offered
+        # Listing does not need the outbound switch.
+        assert "send_channel_message" in config_excluded_tools(cfg)
 
 
 class TestDefaultRefusal:
@@ -386,6 +409,88 @@ class TestRouterDeliver:
             await router.deliver_addressed("slack", "C0123ABCD", "hello")
 
 
+class _ResolvingChannel(_PlainChannel):
+    """A channel that resolves ``#deploys`` and allows every resolved target but one."""
+
+    def __init__(self) -> None:
+        super().__init__(name="resolving")
+        self.authorized: list[str] = []
+
+    async def resolve_target(self, target: str) -> str:
+        if target == "#missing":
+            raise OutboundRefused("no channel named #missing")
+        if target == "#down":
+            raise RuntimeError("gateway down")
+        return target.replace("#deploys", "C_FIXTURE_DEPLOYS")
+
+    async def authorize_outbound(self, target: str) -> Decision:
+        self.authorized.append(target)
+        return Decision(target != "C_FIXTURE_DENIED", "checked")
+
+
+class TestTargetResolution:
+    async def test_the_resolved_target_is_authorized_and_sent_to(self):
+        router = ChannelRouter(MagicMock())
+        channel = _ResolvingChannel()
+        router.register(channel)
+
+        verdict = await router.deliver_addressed("resolving", "#deploys:1.1", "hello")
+
+        assert verdict.allowed and verdict.resolved_target == "C_FIXTURE_DEPLOYS:1.1"
+        assert channel.authorized == ["C_FIXTURE_DEPLOYS:1.1"]
+        assert channel.sent == [("C_FIXTURE_DEPLOYS:1.1", "hello")]
+
+    async def test_a_target_that_does_not_resolve_is_a_refusal_without_a_check(self, caplog):
+        router = ChannelRouter(MagicMock())
+        channel = _ResolvingChannel()
+        router.register(channel)
+
+        with caplog.at_level("INFO"):
+            verdict = await router.deliver_addressed("resolving", "#missing", "hello")
+
+        assert not verdict.allowed and verdict.reason == "no channel named #missing"
+        assert channel.authorized == channel.sent == []
+        # The reason holds the name that the caller wrote; the log does not.
+        assert "#missing" not in caplog.text
+
+    async def test_a_refused_resolved_target_names_what_it_resolved_to(self):
+        router = ChannelRouter(MagicMock())
+        channel = _ResolvingChannel()
+        router.register(channel)
+
+        verdict = await router.deliver_addressed("resolving", "C_FIXTURE_DENIED", "hello")
+
+        assert not verdict.allowed and verdict.resolved_target == "C_FIXTURE_DENIED"
+        assert channel.sent == []
+
+    async def test_a_failed_resolution_propagates(self):
+        router = ChannelRouter(MagicMock())
+        router.register(_ResolvingChannel())
+
+        with pytest.raises(RuntimeError):
+            await router.deliver_addressed("resolving", "#down", "hello")
+
+    async def test_cron_delivery_resolves_too(self):
+        router = ChannelRouter(MagicMock())
+        channel = _ResolvingChannel()
+        router.register(channel)
+
+        await router.deliver("resolving", "#deploys", "hello")
+
+        assert channel.sent == [("C_FIXTURE_DEPLOYS", "hello")]
+
+    async def test_a_channel_without_names_keeps_the_target(self):
+        assert await _PlainChannel().resolve_target("#deploys") == "#deploys"
+        router = ChannelRouter(MagicMock())
+        channel = _slack(allow_channels=["*"])
+        router.register(channel)
+
+        verdict = await router.deliver_addressed("slack", "#general", "hello")
+
+        assert not verdict.allowed and "not a name" in verdict.reason
+        channel._web.chat_postMessage.assert_not_awaited()
+
+
 # ---------------------------------------------------------------------- #
 #  Tool handler                                                           #
 # ---------------------------------------------------------------------- #
@@ -444,3 +549,51 @@ class TestSendChannelMessageHandler:
         )
 
         assert "Engine not available" in result.content[0]["text"]
+
+    async def test_the_answer_names_the_resolved_target(self):
+        sent = _ctx(Decision(True, "ok", resolved_target="C_FIXTURE_DEPLOYS"))
+        refused = _ctx(Decision(False, "not approved", resolved_target="C_FIXTURE_DEPLOYS"))
+        unchanged = _ctx(Decision(True, "ok", resolved_target="C0123ABCD"))
+
+        texts = [
+            (await send_channel_message_handler(
+                ctx, {"channel": "slack", "target": target, "text": "hi"},
+            )).content[0]["text"]
+            for ctx, target in ((sent, "#deploys"), (refused, "#deploys"), (unchanged, "C0123ABCD"))
+        ]
+
+        assert texts[0] == "Message sent to slack target #deploys (C_FIXTURE_DEPLOYS)."
+        assert texts[1].startswith("Refused: cannot send to slack target #deploys (C_FIXTURE_DEPLOYS)")
+        assert texts[2] == "Message sent to slack target C0123ABCD."
+
+
+class TestListChannelConversationsHandler:
+    @staticmethod
+    def ctx(channel) -> ToolContext:
+        engine = MagicMock()
+        engine.router.get_channel = MagicMock(return_value=channel)
+        return ToolContext(session_id="s1", engine=engine)
+
+    @staticmethod
+    async def text(ctx: ToolContext, channel: str = "slack") -> tuple[str, bool]:
+        result = await list_channel_conversations_handler(ctx, {"channel": channel})
+        return result.content[0]["text"], result.is_error
+
+    async def test_a_channel_that_cannot_list_gets_a_plain_answer(self):
+        text, is_error = await self.text(self.ctx(_slack()))
+
+        assert (text, is_error) == ("The slack channel cannot list its conversations.", False)
+
+    async def test_an_unknown_channel_and_a_missing_name_are_named(self):
+        assert await self.text(self.ctx(None), "nope") == ("Unknown channel 'nope'.", False)
+        text, is_error = await self.text(self.ctx(None), " ")
+        assert "channel is required" in text and is_error
+
+    async def test_a_refusal_is_a_plain_answer_and_a_failure_is_an_error(self):
+        channel = MagicMock()
+        channel.list_conversations = AsyncMock(side_effect=OutboundRefused("cannot list"))
+        assert await self.text(self.ctx(channel)) == ("Cannot list the slack channels: cannot list", False)
+
+        channel.list_conversations = AsyncMock(side_effect=RuntimeError("conversation_list operation unavailable"))
+        text, is_error = await self.text(self.ctx(channel))
+        assert is_error and "conversation_list operation unavailable" in text

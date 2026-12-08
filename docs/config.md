@@ -1642,6 +1642,20 @@ decides in every case, and the agent gets a refusal without the gateway's
 reason. A message whose result is lost is not sent again, because it may
 already be in Slack.
 
+The `list_channel_conversations` tool lists the Slack channels that the
+agent can name, one line `#name (ID)` for each: the channels where the bot
+is a member and the agent's channel policy has an entry, without archived
+channels and without channels shared with another organization. The list
+does not say what the agent may do in a channel. A `send_channel_message`
+target `#name`, or `#name:<thread>` for a thread, resolves to the one listed
+channel of that name, ignoring case, before the checks above. No match, or
+more than one, is a refusal, and the answer of a send names the ID. Later
+replies and messages in that channel use the connection that found it. A
+name is looked up only while `slack.allow_outbound` is on.
+The tool is offered while Slack is on in hosted mode. When the gateway does
+not advertise `conversation_list` for a connection, the tool and a `#name`
+target get a refusal that asks for the conversation ID.
+
 `send_file` uploads a file of up to the connection's advertised file limit
 in chunks after its operation. The attachments of a message that starts a
 turn are read through the gateway before the turn, after the gateway has
@@ -2021,6 +2035,9 @@ It is **off by default**: `slack.allow_outbound: true` enables the capability,
 and `slack.allow_channels` then bounds where it may go. The target must be a literal conversation id.
 In hosted mode the channel gateway also decides where it may go, and a name
 rule in `allow_channels` cannot grant (see [Hosted mode](#hosted-mode)).
+In hosted mode the target can also be a channel name, `#name`, that
+`list_channel_conversations` lists; Nerve resolves it to the conversation id
+before these checks.
 
 | Key | Type | Default | Description |
 |-----|------|---------|-------------|

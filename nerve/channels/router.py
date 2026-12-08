@@ -741,10 +741,13 @@ class ChannelRouter:
         ``_message_context``, so a cron run cannot spill into whatever chat
         last touched the session — the same reasoning as :meth:`send_file`.
 
-        The channel authorizes the destination first, because only it knows
-        what a target means; see :meth:`BaseChannel.authorize_outbound`.
-        Returning the :class:`~nerve.channels.access.Decision` lets a caller
-        say why nothing was sent instead of only that nothing was.
+        The channel first resolves the target, for example a channel name to
+        its conversation ID (:meth:`BaseChannel.resolve_target`). Then it
+        authorizes the resolved destination, because only it knows what a
+        target means; see :meth:`BaseChannel.authorize_outbound`. Returning
+        the :class:`~nerve.channels.access.Decision` lets a caller say why
+        nothing was sent instead of only that nothing was. Every decision
+        after the resolution names the resolved target.
 
         A transport failure propagates rather than becoming a refusal: "the
         policy said no" and "Slack was down" are different answers. A channel
@@ -756,17 +759,27 @@ class ChannelRouter:
             logger.warning("Cannot deliver to unknown channel: %s", channel_name)
             return Decision(False, f"unknown channel {channel_name!r}")
 
-        verdict = await channel.authorize_outbound(target)
+        try:
+            resolved = await channel.resolve_target(target)
+        except OutboundRefused as refusal:
+            # The reason names the target, which can hold a channel name.
+            logger.info(
+                "Refused addressed delivery to %s: the target names no single conversation",
+                channel_name,
+            )
+            return Decision(False, refusal.reason)
+
+        verdict = await channel.authorize_outbound(resolved)
         if not verdict.allowed:
             logger.info(
                 "Refused addressed delivery to %s: %s", channel_name, verdict.reason,
             )
-            return verdict
+            return replace(verdict, resolved_target=resolved)
 
         formatted = channel.format_response(message)
         try:
             thread_target = await channel.send(OutboundMessage(
-                target=target,
+                target=resolved,
                 text=formatted,
                 session_id=session_id or "",
             ))
@@ -774,8 +787,8 @@ class ChannelRouter:
             logger.info(
                 "Refused addressed delivery to %s at delivery: %s", channel_name, refusal.reason,
             )
-            return Decision(False, refusal.reason)
-        return replace(verdict, thread_target=thread_target)
+            return Decision(False, refusal.reason, resolved_target=resolved)
+        return replace(verdict, thread_target=thread_target, resolved_target=resolved)
 
     # ------------------------------------------------------------------ #
     #  Streaming adapter lifecycle                                         #

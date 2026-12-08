@@ -55,6 +55,14 @@ delete. The typing indicator is an ``eyes`` reaction on the message that
 started the turn. The gateway decides where the agent may post: a
 ``forbidden`` result of a send is a refusal, not a transport failure.
 
+A connection that advertises ``conversation_list`` lists the channels that
+the agent can name, and finds them by name with ``conversation_lookup``.
+A target ``#<name>[:<thread>]`` resolves to the one channel of that name
+(:meth:`HostedChannel.resolve_target`), and later operations in that channel
+use the connection that found it. A gateway that does
+not advertise ``conversation_list`` gives a refusal that asks for the
+conversation ID.
+
 Files go out through ``file_send``. The attachments of a message that starts
 a turn are read through ``file_read`` before the turn and after the reader
 has the acknowledgement of the event's row, in ranges of at most one
@@ -106,11 +114,16 @@ from nerve.channels.base import (
 from nerve.channels.hosted.attachments import extract_attachments
 from nerve.channels.hosted.contract import ConnectionBehaviour, ContentPart, Event
 from nerve.channels.hosted.contract.model import (
+    CONVERSATION_LIST,
+    CONVERSATION_LOOKUP,
+    MAX_DISPLAY_NAME_BYTES,
     MAX_TRANSFER_BYTES,
     AttachmentReference,
     AttachmentTarget,
     ConnectionLimits,
     ContentReference,
+    ConversationListOperation,
+    ConversationLookupOperation,
     ConversationReference,
     DeleteOperation,
     EditOperation,
@@ -171,6 +184,10 @@ TYPING_REACTION = "\U0001f440"
 # What the agent learns when the gateway refuses a message. The gateway's
 # reason is telemetry, so it is not passed on.
 REFUSAL_REASON = "the channel gateway does not allow a message to this destination"
+# A target that starts with it names a channel: ``#<name>[:<thread>]``.
+CHANNEL_NAME_PREFIX = "#"
+# What the agent learns when no connection lists channels or finds them by name.
+NAMES_UNSUPPORTED = "the channel gateway cannot list or resolve channel names; use the conversation ID"
 # Room kept in a settled card for the answer line.
 _STATUS_ROOM = 256
 # The name of a saved attachment whose own name gives no file name.
@@ -309,12 +326,26 @@ def _snoozed_until(notification: dict[str, Any]) -> str | None:
         return None
 
 
+class ListingUnsupported(OutboundRefused):
+    """No connection of the provider lists channels or finds them by name.
+
+    Nerve raises it when the streams that serve the provider do not
+    advertise ``conversation_list``, and when a stream of an older gateway
+    answers ``unsupported`` to a list or a lookup by name. The reason tells
+    the agent to use the conversation ID.
+    """
+
+    def __init__(self) -> None:
+        super().__init__(NAMES_UNSUPPORTED)
+
+
 class HostedChannel(BaseChannel):
     """One provider's traffic through the gateway, under the provider's name.
 
     The router holds one channel for each name, so one channel takes the
     events of every connection of its provider. It records the connection
-    that each conversation arrived on, which is where a reply must go.
+    that each conversation arrived on, which is where a reply must go, and
+    the connection that found a channel by its name.
     """
 
     def __init__(
@@ -342,7 +373,8 @@ class HostedChannel(BaseChannel):
         self._notifications = notifications
         self._button_style = button_style or (lambda value: "")
         self._running = False
-        # conversation -> the connection it last arrived on.
+        # conversation -> the connection it last arrived on, or that last
+        # found it by name.
         self._connections: collections.OrderedDict[str, uuid.UUID] = collections.OrderedDict()
         self._inflight: set[asyncio.Task] = set()
         # (conversation, message) -> (target, text snippet), for reactions.
@@ -854,7 +886,7 @@ class HostedChannel(BaseChannel):
         passes here can still be refused by :meth:`send`.
         """
         if not self._switched_on():
-            return Decision(False, f"{self._provider} is switched off ({self._provider}.enabled is false)")
+            return Decision(False, self._switched_off_reason())
         settings = self._settings()
         if not settings.allow_outbound:
             setting = self._spec.outbound_setting
@@ -892,6 +924,111 @@ class HostedChannel(BaseChannel):
                     "delivered a message from this conversation",
                 )
         return Decision(True, "the channel gateway decides at delivery")
+
+    def _switched_off_reason(self) -> str:
+        return f"{self._provider} is switched off ({self._provider}.enabled is false)"
+
+    # ------------------------------------------------------------------ #
+    #  Channel names                                                       #
+    # ------------------------------------------------------------------ #
+
+    async def list_conversations(self) -> list[tuple[uuid.UUID, ConversationReference]]:
+        """The channels that the agent can name, each with the connection that listed it.
+
+        Each connection of the provider that advertises ``conversation_list``
+        lists its channels: those where the bot is a member and the agent's
+        channel policy has an entry, without archived channels and without
+        channels shared with another organization. The entries are in the
+        order of their display names, then their IDs. Raises
+        :class:`OutboundRefused` while the provider is switched off,
+        :class:`ListingUnsupported` when the gateway cannot list, and
+        :class:`OperationFailed` for other failures.
+        """
+        if not self._switched_on():
+            raise OutboundRefused(self._switched_off_reason())
+        entries: list[tuple[uuid.UUID, ConversationReference]] = []
+        for connection in await self._listing_connections():
+            result = await self._name_operation(connection, CONVERSATION_LIST, ConversationListOperation())
+            entries.extend((connection, conversation) for conversation in result.conversations)
+        return sorted(entries, key=lambda entry: (entry[1].display_name, entry[1].id))
+
+    async def resolve_target(self, target: str) -> str:
+        """The conversation that a ``#<name>[:<thread>]`` target names.
+
+        Another target is returned as it is. So is every target while the
+        provider is switched off or does not allow outbound messages:
+        :meth:`authorize_outbound` then refuses it with its reason, and no
+        lookup goes to the gateway. Each connection that advertises
+        ``conversation_list`` looks up the name without the ``#``, among the
+        channels that it lists. Exactly one match over all connections gives
+        ``<id>[:<thread>]``, and later operations in that conversation use
+        the connection that found it. No match, more than one, and a gateway
+        that cannot find names raise :class:`OutboundRefused`. Other failures
+        raise :class:`OperationFailed`.
+        """
+        if not (
+            target.startswith(CHANNEL_NAME_PREFIX) and self._switched_on() and self._settings().allow_outbound
+        ):
+            return target
+        name, _, thread = target[len(CHANNEL_NAME_PREFIX):].partition(":")
+        if not valid_identifier(name, MAX_DISPLAY_NAME_BYTES):
+            raise OutboundRefused(f"the target has no {self._provider} channel name after {CHANNEL_NAME_PREFIX}")
+        matches: list[tuple[uuid.UUID, str]] = []
+        for connection in await self._listing_connections():
+            result = await self._name_operation(
+                connection, CONVERSATION_LOOKUP, ConversationLookupOperation(name=name),
+            )
+            matches.extend((connection, conversation.id) for conversation in result.conversations)
+        if not matches:
+            raise OutboundRefused(
+                f"no {self._provider} channel named #{name} that this agent is in and may use; the bot must "
+                "be a member and the channel must be in the agent's channel settings",
+            )
+        if len(matches) > 1:
+            found = ", ".join(sorted({conversation for _, conversation in matches}))
+            raise OutboundRefused(
+                f"#{name} names more than one {self._provider} channel of this agent ({found}); "
+                "use the conversation ID",
+            )
+        [(connection, conversation)] = matches
+        _remember(self._connections, conversation, connection, _CONNECTION_CACHE_MAX)
+        return f"{conversation}:{thread}" if thread else conversation
+
+    async def _listing_connections(self) -> list[uuid.UUID]:
+        """The connections of the provider that advertise ``conversation_list``, in a fixed order.
+
+        While no stream serves the provider, this waits for one as an
+        operation does. Raises :class:`ListingUnsupported` when the streams
+        that serve the provider do not advertise it, and
+        :class:`OperationFailed` when no stream serves the provider.
+        """
+        if self._operations is None:
+            raise OperationFailed(CONVERSATION_LIST, "unavailable", "provider_unavailable", local=True,
+                                  detail="no gateway streams")
+        streams = self._operations.streams
+        listing = streams.connections(CONVERSATION_LIST, self._provider)
+        if not listing and not streams.connections("send", self._provider):
+            listing = await self._operations.connections(CONVERSATION_LIST, self._provider)
+        if listing:
+            return sorted(listing)
+        if streams.connections("send", self._provider):
+            raise ListingUnsupported()
+        raise OperationFailed(CONVERSATION_LIST, "unavailable", "provider_unavailable", local=True,
+                              detail=f"no stream serves a {self._provider} connection")
+
+    async def _name_operation(self, connection_id: uuid.UUID, kind: str, payload: Any):
+        """Run a list or a lookup; ``unsupported`` raises :class:`ListingUnsupported`.
+
+        In a rollout of the gateway, a lookup by name can go to a stream of
+        an older replica, which advertises ``conversation_lookup`` but
+        cannot find names.
+        """
+        try:
+            return await self._perform(connection_id, kind, payload)
+        except OperationFailed as error:
+            if error.outcome == "unsupported":
+                raise ListingUnsupported() from error
+            raise
 
     # ------------------------------------------------------------------ #
     #  Connection knowledge                                                #
@@ -1517,4 +1654,10 @@ class HostedChannel(BaseChannel):
         return Disposition.accepted()
 
 
-__all__ = ["HostedChannel", "answer_note", "describe_attachments", "render_content"]
+__all__ = [
+    "HostedChannel",
+    "ListingUnsupported",
+    "answer_note",
+    "describe_attachments",
+    "render_content",
+]

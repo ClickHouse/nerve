@@ -307,8 +307,10 @@ def config_excluded_tools(config: Any, library: Any = None) -> set[str]:
 
     A tool that is offered but can only refuse costs a turn to find that
     out. ``send_channel_message`` is the case: outbound is off by default,
-    and with it off no destination is reachable. The memory tools are the
-    other: they serve memU, and with ``memory.backend: loom`` the agent
+    and with it off no destination is reachable. ``list_channel_conversations``
+    needs a channel that can list (``listing_channels``), and only hosted
+    Slack that is switched on can. The memory tools are another case:
+    they serve memU, and with ``memory.backend: loom`` the agent
     uses Loom's own tools from the MCP gateway's catalog instead.
     ``widget_state`` reads what the web chat's widgets saved, and without
     the sandbox that draws widgets there is no widget. ``publish_artifact``
@@ -321,6 +323,8 @@ def config_excluded_tools(config: Any, library: Any = None) -> set[str]:
     excluded: set[str] = set()
     if not config.outbound_channels:
         excluded.add("send_channel_message")
+    if not config.listing_channels:
+        excluded.add("list_channel_conversations")
     if not widgets_drawn(config):
         excluded.add(WIDGET_STATE_TOOL)
     if config.memory.backend == "loom":
