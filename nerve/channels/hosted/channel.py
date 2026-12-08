@@ -58,10 +58,10 @@ started the turn. The gateway decides where the agent may post: a
 A connection that advertises ``conversation_list`` lists the channels that
 the agent can name, and finds them by name with ``conversation_lookup``.
 A target ``#<name>[:<thread>]`` resolves to the one channel of that name
-(:meth:`HostedChannel.resolve_target`), and later operations in that channel
-use the connection that found it. A gateway that does
-not advertise ``conversation_list`` gives a refusal that asks for the
-conversation ID.
+(:meth:`HostedChannel.resolve_target`). A channel that a lookup found, and
+that has no connection from an event, uses the connection that found it.
+When no connection advertises ``conversation_list``, a name gets a refusal
+that asks for the conversation ID.
 
 Files go out through ``file_send``. The attachments of a message that starts
 a turn are read through ``file_read`` before the turn and after the reader
@@ -117,6 +117,7 @@ from nerve.channels.hosted.contract.model import (
     CONVERSATION_LIST,
     CONVERSATION_LOOKUP,
     MAX_DISPLAY_NAME_BYTES,
+    MAX_LOOKUP_RESULTS,
     MAX_TRANSFER_BYTES,
     AttachmentReference,
     AttachmentTarget,
@@ -947,9 +948,20 @@ class HostedChannel(BaseChannel):
         if not self._switched_on():
             raise OutboundRefused(self._switched_off_reason())
         entries: list[tuple[uuid.UUID, ConversationReference]] = []
+        left_out = 0
         for connection in await self._listing_connections():
             result = await self._name_operation(connection, CONVERSATION_LIST, ConversationListOperation())
-            entries.extend((connection, conversation) for conversation in result.conversations)
+            for conversation in result.conversations:
+                if self._addressable(conversation.id):
+                    entries.append((connection, conversation))
+                else:
+                    left_out += 1
+        if left_out:
+            # The IDs and names come from the gateway, so the log gives the count only.
+            logger.warning(
+                "Hosted %s channel list left out %d channels whose IDs are not conversation IDs",
+                self._provider, left_out,
+            )
         return sorted(entries, key=lambda entry: (entry[1].display_name, entry[1].id))
 
     async def resolve_target(self, target: str) -> str:
@@ -960,11 +972,13 @@ class HostedChannel(BaseChannel):
         :meth:`authorize_outbound` then refuses it with its reason, and no
         lookup goes to the gateway. Each connection that advertises
         ``conversation_list`` looks up the name without the ``#``, among the
-        channels that it lists. Exactly one match over all connections gives
-        ``<id>[:<thread>]``, and later operations in that conversation use
-        the connection that found it. No match, more than one, and a gateway
-        that cannot find names raise :class:`OutboundRefused`. Other failures
-        raise :class:`OperationFailed`.
+        channels that it lists. Each match must have the name, ignoring case,
+        and an ID that is a conversation ID by itself; another answer raises
+        :class:`OperationFailed`. Exactly one match over all connections
+        gives ``<id>[:<thread>]``. No match, more than one, and a gateway
+        that cannot find names raise :class:`OutboundRefused`. Later
+        operations in a matched channel use the connection that found it
+        (:meth:`_note_found`). Other failures raise :class:`OperationFailed`.
         """
         if not (
             target.startswith(CHANNEL_NAME_PREFIX) and self._switched_on() and self._settings().allow_outbound
@@ -973,12 +987,21 @@ class HostedChannel(BaseChannel):
         name, _, thread = target[len(CHANNEL_NAME_PREFIX):].partition(":")
         if not valid_identifier(name, MAX_DISPLAY_NAME_BYTES):
             raise OutboundRefused(f"the target has no {self._provider} channel name after {CHANNEL_NAME_PREFIX}")
+        # The gateway also removes one leading "#" before it compares.
+        query = name.removeprefix(CHANNEL_NAME_PREFIX).casefold()
         matches: list[tuple[uuid.UUID, str]] = []
         for connection in await self._listing_connections():
             result = await self._name_operation(
                 connection, CONVERSATION_LOOKUP, ConversationLookupOperation(name=name),
             )
-            matches.extend((connection, conversation.id) for conversation in result.conversations)
+            for conversation in result.conversations:
+                if not (self._addressable(conversation.id) and conversation.display_name.casefold() == query):
+                    raise OperationFailed(
+                        CONVERSATION_LOOKUP, "unavailable", "invalid_target", local=True,
+                        detail="the gateway answered a channel of another name, or an ID that is not valid",
+                    )
+                matches.append((connection, conversation.id))
+        self._note_found(matches)
         if not matches:
             raise OutboundRefused(
                 f"no {self._provider} channel named #{name} that this agent is in and may use; the bot must "
@@ -990,9 +1013,34 @@ class HostedChannel(BaseChannel):
                 f"#{name} names more than one {self._provider} channel of this agent ({found}); "
                 "use the conversation ID",
             )
-        [(connection, conversation)] = matches
-        _remember(self._connections, conversation, connection, _CONNECTION_CACHE_MAX)
+        [(_, conversation)] = matches
         return f"{conversation}:{thread}" if thread else conversation
+
+    def _addressable(self, conversation_id: str) -> bool:
+        """Whether *conversation_id* is a target by itself: a conversation ID without ``:``."""
+        return (
+            ":" not in conversation_id
+            and valid_identifier(conversation_id)
+            and (self._is_id is None or self._is_id(conversation_id))
+        )
+
+    def _note_found(self, matches: list[tuple[uuid.UUID, str]]) -> None:
+        """Keep the connection that found each channel of a lookup, for later operations in it.
+
+        A send by one of the IDs of an ambiguous name then also has its
+        connection. Only a channel that exactly one connection found gets
+        it, and only while the channel has no connection: the connection of
+        an inbound event stays. A lookup gives at most
+        :data:`MAX_LOOKUP_RESULTS` channels that are kept.
+        """
+        found: dict[str, set[uuid.UUID]] = {}
+        for connection, conversation in matches:
+            found.setdefault(conversation, set()).add(connection)
+        unique = [(conversation, connections.pop()) for conversation, connections in sorted(found.items())
+                  if len(connections) == 1]
+        for conversation, connection in unique[:MAX_LOOKUP_RESULTS]:
+            if conversation not in self._connections:
+                _remember(self._connections, conversation, connection, _CONNECTION_CACHE_MAX)
 
     async def _listing_connections(self) -> list[uuid.UUID]:
         """The connections of the provider that advertise ``conversation_list``, in a fixed order.
@@ -1007,11 +1055,11 @@ class HostedChannel(BaseChannel):
                                   detail="no gateway streams")
         streams = self._operations.streams
         listing = streams.connections(CONVERSATION_LIST, self._provider)
-        if not listing and not streams.connections("send", self._provider):
+        if not listing and not streams.serves(self._provider):
             listing = await self._operations.connections(CONVERSATION_LIST, self._provider)
         if listing:
             return sorted(listing)
-        if streams.connections("send", self._provider):
+        if streams.serves(self._provider):
             raise ListingUnsupported()
         raise OperationFailed(CONVERSATION_LIST, "unavailable", "provider_unavailable", local=True,
                               detail=f"no stream serves a {self._provider} connection")

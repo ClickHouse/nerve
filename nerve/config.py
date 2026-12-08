@@ -4812,11 +4812,13 @@ class NerveConfig:
     def listing_channels(self) -> list[str]:
         """Transports that can list the channels that the agent can name.
 
-        Only hosted Slack can: the channel gateway lists them. Empty means
-        that ``list_channel_conversations`` has nothing to list, so it is
-        not offered.
+        Only hosted Slack can: the channel gateway lists them. Without usable
+        ``channels.hosted`` settings the runtime builds no hosted channel.
+        Empty means that ``list_channel_conversations`` has nothing to list,
+        so it is not offered.
         """
-        return ["slack"] if self.slack.enabled and self.slack.mode == "hosted" else []
+        hosted = self.slack.enabled and self.slack.mode == "hosted" and not self.channels.hosted.problems()
+        return ["slack"] if hosted else []
 
     def selectable_claude_models(
         self, discovered: list[str] | None = None,

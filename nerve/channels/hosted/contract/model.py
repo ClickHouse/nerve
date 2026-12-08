@@ -943,7 +943,8 @@ class OperationResult:
 
     ``conversations`` are the channels of a successful list or lookup, in
     the order of their display names, then their IDs. An empty answer
-    leaves the member out.
+    leaves the member out. Nerve reads ``author`` only to refuse it on a
+    list or a lookup, as the gateway's checks do.
     """
 
     kind: str = ""
@@ -951,6 +952,7 @@ class OperationResult:
     target: MessageTarget | None = omit_empty(None)
     transfer: TransferResult | None = omit_empty(None)
     conversations: tuple[ConversationReference, ...] = omit_empty(())
+    author: AuthorReference | None = omit_empty(None)
     retry_after_millis: int = omit_empty(0)
     reason_code: str = omit_empty()
 
@@ -964,6 +966,8 @@ def validate_operation_result(operation: Operation, result: OperationResult) -> 
         reject(RejectionReason.SCOPE_MISMATCH, "result kind does not match its operation")
     if result.transfer is not None and (result.outcome != "succeeded" or operation.kind != "file_read"):
         malformed("only a successful file read carries a transfer")
+    if result.conversations and result.outcome != "succeeded":
+        malformed("only a successful operation carries conversations")
     if result.outcome != "succeeded":
         return
     if operation.kind == "send" and result.target is None:
@@ -974,10 +978,13 @@ def validate_operation_result(operation: Operation, result: OperationResult) -> 
         malformed("successful platform notify carries a message target")
     if operation.kind == "file_read" and result.transfer is None:
         malformed("successful file read has no transfer")
-    if operation.kind == CONVERSATION_LIST:
-        _validate_channels(result.conversations, MAX_LIST_RESULTS)
-    if operation.kind == CONVERSATION_LOOKUP:
-        _validate_channels(result.conversations, MAX_LOOKUP_RESULTS)
+    if operation.kind in (CONVERSATION_LIST, CONVERSATION_LOOKUP):
+        if result.target is not None or result.author is not None:
+            malformed("a successful list or lookup carries a message target or an author")
+        _validate_channels(
+            result.conversations,
+            MAX_LIST_RESULTS if operation.kind == CONVERSATION_LIST else MAX_LOOKUP_RESULTS,
+        )
 
 
 def _validate_channels(conversations: tuple[ConversationReference, ...], maximum: int) -> None:

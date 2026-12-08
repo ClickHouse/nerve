@@ -545,18 +545,39 @@ UNLISTED_CHANNELS = (
     "A channel is not listed when the bot is not a member, when the channel is not in the "
     "agent's channel settings, when it is archived, or when it is shared with another organization."
 )
+# The last line of a list: the target form that works with every connection.
+LISTED_TARGETS = (
+    "Use #name as the target of send_channel_message; for a channel whose name is in quotes, use its ID."
+)
+# The characters of the target syntax, which a name in the "#name (ID)" form cannot hold.
+_TARGET_SYNTAX = frozenset("#():")
+
+
+def _listed_channel(conversation) -> str:
+    """One line of the list: ``#<name> (<id>)``, or ``<id> (name "<name>")``.
+
+    The name comes from the provider. Only a name that holds no white space,
+    no character of the target syntax, and nothing that
+    :func:`~nerve.channels.uploads.label_text` changes takes the first form.
+    Another name is JSON text after the ID, so it shows no second target.
+    """
+    from nerve.channels.uploads import label_text
+
+    name = conversation.display_name
+    plain = label_text(name) == name and not any(c.isspace() or c in _TARGET_SYNTAX for c in name)
+    return f"#{name} ({conversation.id})" if plain else f"{conversation.id} (name {json.dumps(name)})"
 
 
 async def list_channel_conversations_handler(ctx: ToolContext, args: dict) -> ToolResult:
     """List the channels that the agent can name on a transport, one line each.
 
-    Each line is ``#<name> (<id>)``. The names come from the provider, so
-    each is put on one line (:func:`~nerve.channels.uploads.label_text`).
-    A transport that cannot list, and a channel gateway that cannot, give a
-    plain answer; a transport failure is ``is_error``.
+    Each line names one channel (:func:`_listed_channel`), and a last line
+    gives the target form. A transport that cannot list
+    (``listing_channels`` of the config), and a channel gateway that
+    cannot, give a plain answer at once; a transport failure is ``is_error``.
     """
     from nerve.channels.base import OutboundRefused
-    from nerve.channels.uploads import label_text
+    from nerve.config import get_config
 
     if not ctx.engine:
         return ToolResult.text("Engine not available.", is_error=True)
@@ -566,8 +587,9 @@ async def list_channel_conversations_handler(ctx: ToolContext, args: dict) -> To
     channel = ctx.engine.router.get_channel(name)
     if channel is None:
         return ToolResult.text(f"Unknown channel {name!r}.")
+    config = ctx.config if ctx.config is not None else get_config()
     lister = getattr(channel, "list_conversations", None)
-    if lister is None:
+    if name not in config.listing_channels or lister is None:
         return ToolResult.text(f"The {name} channel cannot list its conversations.")
     try:
         entries = await lister()
@@ -578,9 +600,8 @@ async def list_channel_conversations_handler(ctx: ToolContext, args: dict) -> To
         return ToolResult.text(f"Failed to list the {name} channels: {e}", is_error=True)
     if not entries:
         return ToolResult.text(f"No {name} channels to list. {UNLISTED_CHANNELS}")
-    return ToolResult.text("\n".join(
-        f"#{label_text(conversation.display_name)} ({conversation.id})" for _, conversation in entries
-    ))
+    lines = [_listed_channel(conversation) for _, conversation in entries]
+    return ToolResult.text("\n".join([*lines, LISTED_TARGETS]))
 
 
 NOTIFY_SPEC = ToolSpec(
@@ -687,8 +708,8 @@ SEND_CHANNEL_MESSAGE_SPEC = ToolSpec(
         "channel's write policy (Slack: it must match slack.allow_channels); "
         "a refusal comes back with the reason. Unsolicited direct messages "
         "are not supported. Where list_channel_conversations is offered, "
-        "the target can also be a channel name such as '#deploys', and that "
-        "tool lists the names."
+        "the target can also be a channel name such as '#deploys', or "
+        "'#deploys:<thread>' for a thread, and that tool lists the names."
     ),
     input_schema=SEND_CHANNEL_MESSAGE_SCHEMA,
     handler=send_channel_message_handler,

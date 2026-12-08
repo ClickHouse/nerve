@@ -238,6 +238,17 @@ class StreamManager:
             and (provider is None or capabilities.serves(provider))
         }
 
+    def serves(self, provider: str) -> bool:
+        """Whether a ready stream has the capabilities of a connection that serves *provider*.
+
+        The operations that the connection advertises do not count.
+        """
+        return any(
+            capabilities.serves(provider)
+            for stream in self.streams if stream.ready
+            for capabilities in stream.capabilities.values()
+        )
+
     async def wait_for_change(self, timeout: float) -> None:
         """Wait up to *timeout* seconds for a stream, request, or capability change."""
         changed = self._changed

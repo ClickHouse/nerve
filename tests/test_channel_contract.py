@@ -634,12 +634,37 @@ class TestChannelLists:
     def test_a_display_name_at_the_limit_is_taken(self):
         validate_operation_result(LOOKUP, listed(LOOKUP, channel(1, display_name="é" * 128)))
 
-    def test_a_failed_result_is_not_checked_for_channels(self):
+    def test_a_failed_result_without_channels_is_taken(self):
         value = frame("operation_result", {
             "kind": "conversation_list", "outcome": "unavailable", "reason_code": "content_too_large",
         }, connection_id=CONNECTION_ID)
 
         validate_operation_result(LIST, decode(value).body)
+
+    @pytest.mark.parametrize("outcome", ["unavailable", "unsupported", "forbidden", "rate_limited"])
+    def test_a_failed_result_with_channels_is_malformed(self, outcome):
+        value = frame("operation_result", {
+            "kind": "conversation_lookup", "outcome": outcome, "conversations": [channel(1)],
+        }, connection_id=CONNECTION_ID)
+
+        with pytest.raises(Rejected) as error:
+            validate_operation_result(LOOKUP, decode(value).body)
+        assert error.value.reason == "malformed_frame"
+
+    @pytest.mark.parametrize("operation", [LIST, LOOKUP], ids=["list", "lookup"])
+    @pytest.mark.parametrize("output", [
+        {"target": {"conversation": {"id": "C1"}, "message": {"id": "1.2"}}},
+        {"author": {"id": "U_FIXTURE_MEMBER", "kind": "human"}},
+        {"transfer": {"transfer_id": "t", "total_bytes": 4}},
+    ], ids=["target", "author", "transfer"])
+    def test_a_successful_list_or_lookup_with_other_output_is_malformed(self, operation, output):
+        value = frame("operation_result", {
+            "kind": operation.kind, "outcome": "succeeded", "conversations": [channel(1)], **output,
+        }, connection_id=CONNECTION_ID)
+
+        with pytest.raises(Rejected) as error:
+            validate_operation_result(operation, decode(value).body)
+        assert error.value.reason == "malformed_frame"
 
 
 TIME =datetime(2026, 9, 16, 10, 0, 0, 250000, tzinfo=timezone.utc)

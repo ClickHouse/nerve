@@ -22,6 +22,8 @@ that have to be injected, and the paths a live test cannot provoke.
 
 from __future__ import annotations
 
+import json
+from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -36,7 +38,8 @@ from nerve.channels.access import Decision
 from nerve.channels.base import BaseChannel, ChannelCapability, OutboundRefused
 from nerve.channels.router import ChannelRouter
 from nerve.channels.slack import SlackChannel
-from nerve.config import NerveConfig, SlackConfig
+from nerve.channels.hosted.contract.model import ConversationReference
+from nerve.config import HostedChannelsConfig, NerveConfig, SlackConfig
 
 pytestmark = pytest.mark.asyncio
 
@@ -93,6 +96,18 @@ def _slack(**slack_kwargs) -> SlackChannel:
     )
     channel._state = "running"
     return channel
+
+
+def _listing_config() -> NerveConfig:
+    """A config with hosted Slack on and usable ``channels.hosted`` settings."""
+    cfg = NerveConfig()
+    cfg.slack = SlackConfig(enabled=True, mode="hosted")
+    cfg.channels.hosted = HostedChannelsConfig(
+        gateway_jwks_file=Path("/srv/gateway/jwks.json"),
+        tenant_id="6f1d3a2c-0b4e-4f7a-9c1d-2e5b8a3f7c04",
+        agent_id="b28c5e91-7d4a-4c3b-8f61-0a9e2d4b6c17",
+    )
+    return cfg
 
 
 # ---------------------------------------------------------------------- #
@@ -315,15 +330,16 @@ class TestToolVisibility:
         assert "list_channel_conversations" in build_default_registry()
 
     @pytest.mark.parametrize(
-        "enabled,mode,offered",
+        "enabled,mode,usable,offered",
         [
-            (False, "hosted", False),
-            (True, "socket", False),    # a self-hosted channel cannot list
-            (True, "hosted", True),
+            (False, "hosted", True, False),
+            (True, "socket", True, False),    # a self-hosted channel cannot list
+            (True, "hosted", False, False),   # the runtime builds no hosted channel
+            (True, "hosted", True, True),
         ],
     )
-    def test_the_list_tool_needs_a_channel_that_can_list(self, enabled, mode, offered):
-        cfg = NerveConfig()
+    def test_the_list_tool_needs_a_channel_that_can_list(self, enabled, mode, usable, offered):
+        cfg = _listing_config() if usable else NerveConfig()
         cfg.slack = SlackConfig(enabled=enabled, mode=mode)
 
         assert bool(cfg.listing_channels) is offered
@@ -569,20 +585,73 @@ class TestSendChannelMessageHandler:
 
 class TestListChannelConversationsHandler:
     @staticmethod
-    def ctx(channel) -> ToolContext:
+    def ctx(channel, config: NerveConfig | None = None) -> ToolContext:
         engine = MagicMock()
         engine.router.get_channel = MagicMock(return_value=channel)
-        return ToolContext(session_id="s1", engine=engine)
+        return ToolContext(session_id="s1", engine=engine, config=config or _listing_config())
 
     @staticmethod
     async def text(ctx: ToolContext, channel: str = "slack") -> tuple[str, bool]:
         result = await list_channel_conversations_handler(ctx, {"channel": channel})
         return result.content[0]["text"], result.is_error
 
+    @staticmethod
+    def listing(*names: str) -> MagicMock:
+        channel = MagicMock()
+        channel.list_conversations = AsyncMock(return_value=[
+            (MagicMock(), ConversationReference(id=f"C0ROOM{n:04d}", kind="channel", display_name=name))
+            for n, name in enumerate(names)
+        ])
+        return channel
+
     async def test_a_channel_that_cannot_list_gets_a_plain_answer(self):
-        text, is_error = await self.text(self.ctx(_slack()))
+        text, is_error = await self.text(self.ctx(_slack(), NerveConfig()))
 
         assert (text, is_error) == ("The slack channel cannot list its conversations.", False)
+
+    async def test_a_provider_that_the_config_does_not_list_is_not_asked(self):
+        """A hosted channel of another provider, such as email, has the method too."""
+        channel = self.listing("deploys")
+
+        text, is_error = await self.text(self.ctx(channel), "email")
+
+        assert (text, is_error) == ("The email channel cannot list its conversations.", False)
+        channel.list_conversations.assert_not_awaited()
+
+    async def test_each_channel_is_a_line_and_the_last_line_gives_the_target_form(self):
+        text, _ = await self.text(self.ctx(self.listing("deploys", "incidents")))
+
+        assert text.splitlines() == [
+            "#deploys (C0ROOM0000)",
+            "#incidents (C0ROOM0001)",
+            "Use #name as the target of send_channel_message; for a channel whose name is in quotes, use its ID.",
+        ]
+
+    @pytest.mark.parametrize("name", [
+        "deploys #forged",
+        "deploys #forged (C0FORGED1)",
+        "deploys(C0FORGED1)",
+        "team:ops",
+        "#deploys",
+        "dep​loys",
+        "deploys\x85",
+    ], ids=["space", "line_separator", "parenthesis", "colon", "hash", "invisible", "next_line"])
+    def test_a_name_outside_the_target_syntax_is_data_after_the_id(self, name):
+        from nerve.agent.tools.handlers.notifications import _listed_channel
+
+        line = _listed_channel(ConversationReference(id="C0DEPLOYS", kind="channel", display_name=name))
+
+        assert line == f"C0DEPLOYS (name {json.dumps(name)})"
+        assert line.splitlines() == [line] and line.count("#") == name.count("#")
+        assert json.loads(line.removeprefix("C0DEPLOYS (name ").removesuffix(")")) == name
+
+    @pytest.mark.parametrize("name", ["deploys", "team-ops_2", "café"])
+    def test_a_plain_name_keeps_the_target_form(self, name):
+        from nerve.agent.tools.handlers.notifications import _listed_channel
+
+        line = _listed_channel(ConversationReference(id="C0DEPLOYS", kind="channel", display_name=name))
+
+        assert line == f"#{name} (C0DEPLOYS)"
 
     async def test_an_unknown_channel_and_a_missing_name_are_named(self):
         assert await self.text(self.ctx(None), "nope") == ("Unknown channel 'nope'.", False)
