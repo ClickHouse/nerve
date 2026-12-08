@@ -299,7 +299,7 @@ class TestAPersonsCalls:
 
         assert not result.get("isError"), result
         seen = json.loads(result["content"][0]["text"])
-        session_id = f"external:claude-code:{ALICE}:{sid}"
+        session_id = f"external:claude-code:{ALICE}"
         assert seen == {
             "session_id": session_id, "actor_id": ALICE, "actor_kind": "human",
             "cause_id": ALICE,
@@ -308,7 +308,7 @@ class TestAPersonsCalls:
         assert session["created_by_actor_id"] == ALICE
         assert session["caused_by_actor_id"] == ALICE
         assert session["source"] == "external"
-        assert session["title"] == f"claude-code ({sid[:8]})"
+        assert session["title"] == "claude-code (Alice)"
         # The actor row has the name that the gateway gave.
         assert (await instance.db.get_actor_ref(ALICE))["display_name"] == "Alice"
         # The audit row of the call names the person.
@@ -369,12 +369,57 @@ class TestAPersonsCalls:
         alice_seen = json.loads((await instance.result(alice, alice_sid, PROBE))["content"][0]["text"])
         bob_seen = json.loads((await instance.result(bob, bob_sid, PROBE))["content"][0]["text"])
 
-        assert alice_seen["session_id"] == f"external:claude-code:{ALICE}:{alice_sid}"
-        assert bob_seen["session_id"] == f"external:claude-code:{BOB}:{bob_sid}"
+        assert alice_seen["session_id"] == f"external:claude-code:{ALICE}"
+        assert bob_seen["session_id"] == f"external:claude-code:{BOB}"
         assert (alice_seen["actor_id"], bob_seen["actor_id"]) == (ALICE, BOB)
         rows = {row["id"]: row for row in await instance.db.list_sessions(limit=50)}
         assert rows[alice_seen["session_id"]]["created_by_actor_id"] == ALICE
         assert rows[bob_seen["session_id"]]["created_by_actor_id"] == BOB
+
+    async def test_a_new_connection_of_the_client_uses_the_same_session(
+        self, instance, probe_allowed,
+    ):
+        """A client connects again after its MCP session idled out, many times
+        a day: each connection does not add a satellite session."""
+        alice = instance.person()
+        first = await instance.connect(alice)
+        second = await instance.connect(alice)
+        assert first != second
+
+        seen = [
+            json.loads((await instance.result(alice, sid, PROBE))["content"][0]["text"])
+            for sid in (first, second)
+        ]
+
+        assert {s["session_id"] for s in seen} == {f"external:claude-code:{ALICE}"}
+        assert [row["id"] for row in await instance.db.list_sessions(limit=50)] == [
+            f"external:claude-code:{ALICE}",
+        ]
+        # Each call's audit row names its MCP session.
+        events = await instance.db.get_session_events(f"external:claude-code:{ALICE}")
+        assert {e["details"]["runtime"]["mcp_session_id"] for e in events
+                if e["event_type"] == "external_tool_call"} == {first, second}
+
+    async def test_another_client_of_the_person_gets_its_own_session(
+        self, instance, probe_allowed,
+    ):
+        alice = instance.person()
+        claude_sid = await instance.connect(alice)
+        codex = {**_INITIALIZE, "params": {
+            **_INITIALIZE["params"], "clientInfo": {"name": "codex-mcp-client", "version": "1"},
+        }}
+        res = await instance.post(alice.headers(), codex)
+        codex_sid = res.headers["mcp-session-id"]
+        await instance.post(
+            alice.headers(), {"jsonrpc": "2.0", "method": "notifications/initialized"}, codex_sid,
+        )
+
+        ids = {
+            json.loads((await instance.result(alice, sid, PROBE))["content"][0]["text"])["session_id"]
+            for sid in (claude_sid, codex_sid)
+        }
+
+        assert ids == {f"external:claude-code:{ALICE}", f"external:codex-mcp-client:{ALICE}"}
 
     async def test_one_person_cannot_use_the_session_of_another(
         self, instance, probe_allowed,
@@ -418,7 +463,7 @@ class TestAPersonsCalls:
         alice = instance.person()
         sid = await instance.connect(alice)
         await instance.db.create_session(
-            f"external:claude-code:{ALICE}:{sid}", source="external",
+            f"external:claude-code:{ALICE}", source="external",
             actor=instance.db.system_actor,
         )
 

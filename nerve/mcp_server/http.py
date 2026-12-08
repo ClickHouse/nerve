@@ -207,9 +207,7 @@ def build_ctx_resolver(engine: "AgentEngine", resolver: SatelliteSessionResolver
         if person is not None:
             # The person's request carries no token to bind a session with.
             client_name, mcp_session_id, _ = _resolve_client_info(rctx)
-            session_id = await resolver.resolve_person(
-                person, client_name=client_name, mcp_session_id=mcp_session_id,
-            )
+            session_id = await resolver.resolve_person(person, client_name=client_name)
             runtime_metadata = {
                 "runtime": client_name or "external",
                 "mcp_session_id": mcp_session_id or "stateless",

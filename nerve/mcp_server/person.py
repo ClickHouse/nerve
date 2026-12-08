@@ -16,7 +16,8 @@ the person that it names, when these conditions are true:
 Such a request carries no Nerve token, because the gateway removes the
 ``Authorization`` header of each request from outside. The client of a person
 gets only :data:`PERSON_TOOLS`, in ``tools/list`` and in ``tools/call``. Its
-tool calls run as the person, in a satellite session of the person (see
+tool calls run as the person, in the person's satellite session of that
+client (see
 :meth:`~nerve.mcp_server.session.SatelliteSessionResolver.resolve_person`).
 An ``Mcp-Session-Id`` is bound to the person who opened it.
 
