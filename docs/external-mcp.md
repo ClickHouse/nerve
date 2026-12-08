@@ -42,6 +42,11 @@ gateway generates a signing secret on its first start and keeps it in
 are signed with it, and the endpoint checks against it. See
 [Accounts and identity](accounts.md).
 
+In external mode, the endpoint reads a token only from the `Authorization`
+header. A token in `?token=` gets `401`. A person's client in external mode
+sends no token: see
+[Calls from a person in external mode](#calls-from-a-person-in-external-mode).
+
 ## Configuring Codex CLI
 
 In Codex's MCP config (`~/.codex/config.toml` or your Codex instance's
@@ -56,6 +61,11 @@ url  = "https://your-nerve-host:8900/mcp/v1/?token=<your-jwt>"
 Codex will discover Nerve's tools at `initialize` time and surface them
 in the conversation like any other MCP toolset.
 
+The `?token=` form works in local mode only. In external mode, use
+`bearer_token_env_var` (see
+[Agent backends](config.md#agent-backends-claude--codex)), which sends the token in the
+`Authorization` header.
+
 ## Satellite sessions
 
 Every MCP connection creates a row in `sessions` with
@@ -67,7 +77,9 @@ stable id). The session shows up in the Nerve UI session list, and
 every tool call is recorded in `session_events` as an
 `external_tool_call` event for audit and diagnostics. The event records the
 system actor as actor and the session's cause as cause (none for a satellite
-session).
+session). The session of a person's client in external mode has a different
+ID and belongs to the person: see
+[Sessions and attribution](#sessions-and-attribution).
 
 External `ask_user` calls are **fire-and-forget**: the user is notified
 on Telegram / web as usual, but Nerve does **not** try to inject the
@@ -78,6 +90,85 @@ external client's `ask_form` call fails at once, because only a session
 in Nerve's web chat can show a form; the error says to ask in a plain
 message or with `ask_user`.
 
+## Calls from a person in external mode
+
+In external mode (`NERVE_AUTH_MODE=external`), a gateway in front of Nerve
+signs people in and names the person behind each request in the
+`X-Nerve-Actor-Context` header (see [External mode](accounts.md#external-mode)).
+The gateway removes the `Authorization` header of each request from outside,
+so a request from outside carries no Nerve token. On the main listener, the
+endpoint serves a request with the header as the person that the header names.
+
+### Who can call
+
+The endpoint serves a request with the header as the person when both of
+these are true:
+
+- `auth.external.gateway_jwks_file` is set. Nerve checks the header when the
+  request arrives, as for each other path. See
+  [Actor context verification](config.md#actor-context-verification).
+- The person signed in at the gateway with a personal API token: the header
+  has `source` `api` and `authentication_method` `api_token`. A browser
+  session (`web`, `gateway_session`) is refused.
+
+| Request | Response |
+|---|---|
+| The header passes the check, and names an API token | Served as the person |
+| The header passes the check, and names a browser session | `403` |
+| The header fails the check, or the request has more than one header | `401` |
+| No usable key set of the gateway | `503` |
+| A header, and no `auth.external.gateway_jwks_file` | `403` |
+| No header, a token in `Authorization` | Served as the system actor, with all the tools |
+| No header, a token only in `?token=` | `401` |
+
+When the header is present, Nerve does not read a token. The gateway decides
+who can reach the agent. Nerve does not check the access of the person. In
+local mode, the header has no effect.
+
+### The tools
+
+A person's client gets only these tools, in `tools/list` and in `tools/call`:
+
+| Area | Tools |
+|---|---|
+| Tasks | `task_search`, `task_list`, `task_read`, `task_create`, `task_update`, `task_comment`, `task_done`, `task_status_list` |
+| Plans | `plan_list`, `plan_read` |
+| Skills | `skill_list`, `skill_get`, `skill_read_reference` |
+
+The list is fixed in the code (`PERSON_TOOLS` in
+`nerve/mcp_server/person.py`). A tool that is not in the list is not offered,
+also a tool that a later release adds. A tool that the configuration leaves
+nothing to serve stays out of the list too. A call of a tool that is not in
+the list returns the tool error `Tool not available` and does not run.
+
+### Sessions and attribution
+
+Each tool call runs as the person. The changes of the call (a task that it
+creates, a comment, a status change) and its `external_tool_call` event
+record the person as actor and as cause.
+
+Each connection of a client (one `Mcp-Session-Id`) gets a satellite session
+of its own, with the ID `external:<client_name>:<actor ID>:<mcp_session_id>`.
+The person creates the session and is its cause. The session shows in the
+session list, with the client name in its title. The client name comes from
+the client's `initialize` and is for display only. A request without an MCP
+session (protocol version 2026-07-28) uses `stateless` in place of the MCP
+session ID: then each person has one such session for each client name.
+
+An `Mcp-Session-Id` belongs to the person who opened it. A request for that
+session from another person, or with a token, gets `404`, as for a session
+that does not exist. A person cannot use a session that a token opened.
+
+### Other callers
+
+Callers that do not send the header keep their behavior:
+
+- The loopback listener of the Codex backend (Codex sessions and Ultracode
+  workers) refuses each request with the header with `403`.
+- A process on the machine with a token in the `Authorization` header (a
+  Codex started with `nerve codex token`, the agent configs that
+  `external_agents` writes) acts as the system actor, with all the tools.
+
 ## Out of scope (for now)
 
 * **stdio transport** — only HTTP is shipped. A stdio↔HTTP proxy can
@@ -86,7 +177,8 @@ message or with `ask_user`.
   there's nothing useful to resume across a network blip. The endpoint
   runs with no `EventStore`.
 * **Per-client scopes / token revocation** — single JWT, full access.
-  A future revision can add per-token scopes if multi-tenant or fine-
-  grained access becomes a real need.
+  Only a person's client in external mode gets a fixed list of tools (see
+  [The tools](#the-tools)). A future revision can add per-token scopes if
+  multi-tenant or fine-grained access becomes a real need.
 * **AGENTS.md sync** — keeping `~/.codex/AGENTS.md` etc. in lockstep
   with Nerve's memory files. Tracked separately.

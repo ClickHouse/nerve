@@ -1106,6 +1106,9 @@ listener bound to an ephemeral `127.0.0.1` port. Its bearer token is scoped to
 the owning session, expires after eight hours, and exists only in the spawned
 process environment. `mcp_endpoint.enabled` must stay on; the public gateway
 mount and the loopback listener share the same authenticated MCP manager.
+The loopback listener refuses each request with the `X-Nerve-Actor-Context`
+header. In external mode, both read the token only from the `Authorization`
+header (see [External MCP server](external-mcp.md#authentication)).
 
 External/user-launched Codex uses `bearer_token_env_var = "NERVE_MCP_TOKEN"`
 instead of storing a credential in TOML. Refresh it with:
@@ -3666,6 +3669,11 @@ upgrade only when all of these are true:
 Nerve checks the header of an HTTP request when the request arrives, before it
 reads the body, and the header of a WebSocket upgrade when it accepts the
 socket.
+
+The MCP endpoint (`/mcp/v1`) serves a request with the header only when this
+file is set, and only for a person who signed in at the gateway with an API
+token. See
+[Calls from a person in external mode](external-mcp.md#calls-from-a-person-in-external-mode).
 
 | Result | Response |
 |---|---|

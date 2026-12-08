@@ -134,9 +134,10 @@ and names the person behind each request. See
 | Credential | Acts as |
 |---|---|
 | `X-Nerve-Actor-Context` header | The human actor that the header names |
+| `X-Nerve-Actor-Context` header on the MCP endpoint (`/mcp/v1`) | The human actor that the header names, only for a person who signed in at the gateway with an API token. See [Calls from a person in external mode](external-mcp.md#calls-from-a-person-in-external-mode) |
 | Login session | Refused with `401` |
 | Nerve CLI and internal API token | The system actor |
-| Backend and external MCP token | The system actor |
+| Backend and external MCP token | The system actor. The MCP endpoint reads it only from the `Authorization` header |
 
 The header is a compact JWS. Nerve reads `principal_id` and
 `profile.display_name` from its payload. With `auth.external.gateway_jwks_file`
@@ -331,6 +332,7 @@ never changes it:
 | A session that a hosted channel message or reaction starts, in external mode | The person that the channel gateway resolved |
 | Another Telegram, Slack or other channel session, or an imported Codex session | None until a local identity mapping exists |
 | An external MCP client's session | None |
+| The session of a person's MCP client, in external mode | That person |
 
 Everything the agent does in a session (a tool call, a task it changes, a plan
 it approves, a session it starts) records the system actor as actor and the
@@ -357,6 +359,7 @@ in the same way, so the same approximation applies to model usage. See
 | Work | Actor | Cause |
 |---|---|---|
 | A person sends a message, or changes a task through the web UI or the REST API | The person | The person |
+| A person's MCP client calls a tool, in external mode | The person | The person |
 | The agent works in a session (tool calls, task changes, sessions it starts) | The system actor | The session's cause |
 | The agent writes or reviews a plan, or creates a silence | The system actor | The session's cause |
 | Nerve sets a session title (the placeholder and the generated title) | The system actor | The session's cause |
