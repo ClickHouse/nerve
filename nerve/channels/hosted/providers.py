@@ -19,6 +19,7 @@ channel that took no events would stop the reading for every provider.
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Callable
 
@@ -114,16 +115,14 @@ def _slack_settings(config: NerveConfig) -> HostedChannelSettings:
     )
 
 
-# The first letters of a Slack channel ID: a public channel (C) or a
-# private channel (G).
-SLACK_CHANNEL_ID_PREFIXES = ("C", "G")
+# A Slack channel ID as the channel gateway takes it: a public (C) or a
+# private (G) channel, then 1 to 30 capital letters and digits.
+_SLACK_CHANNEL_ID = re.compile(r"[CG][A-Z0-9]{1,30}")
 
 
 def _slack_channel_id(value: str) -> bool:
     """Whether *value* is the ID of a public or private Slack channel."""
-    from nerve.channels.slack import is_slack_id
-
-    return value.startswith(SLACK_CHANNEL_ID_PREFIXES) and is_slack_id(value)
+    return _SLACK_CHANNEL_ID.fullmatch(value) is not None
 
 
 def _slack_channel_options() -> dict[str, Any]:

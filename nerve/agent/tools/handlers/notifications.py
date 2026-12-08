@@ -519,6 +519,11 @@ async def send_channel_message_handler(ctx: ToolContext, args: dict) -> ToolResu
         )
     except Exception as e:
         logger.error("send_channel_message dispatch failed: %s", e)
+        if getattr(e, "kind", None) == "conversation_lookup":
+            # The lookup of a channel name runs before the send.
+            return ToolResult.text(
+                f"Failed to send message on {channel}: {e}. Nothing was sent.", is_error=True,
+            )
         # A long message is split into several posts, so a failure partway
         # through leaves the earlier parts delivered. Say so: a plain
         # "failed" reads as "nothing happened" and invites a retry that
@@ -555,14 +560,18 @@ def _listed_channel(conversation) -> str:
     """One line of the list: ``#<name> (<id>)``, or ``<id> (name "<name>")``.
 
     The name comes from the provider. Only a name that holds no white space,
-    no character of the target syntax, and nothing that
-    :func:`~nerve.channels.uploads.label_text` changes takes the first form.
+    no character of the target syntax, only printable characters, and
+    nothing that :func:`~nerve.channels.uploads.label_text` changes takes
+    the first form.
     Another name is JSON text after the ID, so it shows no second target.
     """
     from nerve.channels.uploads import label_text
 
     name = conversation.display_name
-    plain = label_text(name) == name and not any(c.isspace() or c in _TARGET_SYNTAX for c in name)
+    plain = (
+        name.isprintable() and label_text(name) == name
+        and not any(c.isspace() or c in _TARGET_SYNTAX for c in name)
+    )
     return f"#{name} ({conversation.id})" if plain else f"{conversation.id} (name {json.dumps(name)})"
 
 
@@ -572,9 +581,10 @@ async def list_channel_conversations_handler(ctx: ToolContext, args: dict) -> To
     Each line names one channel (:func:`_listed_channel`). While
     ``send_channel_message`` is offered for the transport
     (``outbound_channels`` of the config), a last line gives the target
-    form. A transport that cannot list
-    (``listing_channels`` of the config), and a channel gateway that
-    cannot, give a plain answer at once; a transport failure is ``is_error``.
+    form. A transport that cannot list (``listing_channels`` of the
+    config) gets a plain answer at once. A channel gateway that cannot list
+    gives a plain answer after the channel waits for a connection that
+    lists; a transport failure is ``is_error``.
     """
     from nerve.channels.base import OutboundRefused
     from nerve.config import get_config

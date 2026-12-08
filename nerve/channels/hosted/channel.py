@@ -518,9 +518,9 @@ class HostedChannel(BaseChannel):
         That is the connection of the conversation's latest accepted event,
         else the only connection of the provider that advertises
         *operation*, which may take a short wait for a stream. When several
-        advertise it, a channel uses the connection that lists channels
-        (:meth:`_channel_route`). Raises :class:`OperationFailed` when none
-        of these exists.
+        advertise it, a channel without any entry in the route map uses the
+        connection that lists channels (:meth:`_channel_route`). Raises
+        :class:`OperationFailed` when none of these exists.
         """
         if not conversation_id:
             raise OperationFailed(operation, "unavailable", "invalid_target", local=True,
@@ -533,7 +533,7 @@ class HostedChannel(BaseChannel):
         )
         if len(candidates) == 1:
             return next(iter(candidates))
-        channel_route = self._channel_route(conversation_id, candidates)
+        channel_route = self._channel_route(conversation_id, candidates) if connection is None else None
         if channel_route is not None:
             return channel_route
         raise OperationFailed(
@@ -897,7 +897,7 @@ class HostedChannel(BaseChannel):
         conversation, _ = parse_target(target)
         if not conversation:
             return Decision(False, f"no {self._provider} conversation ID in the target")
-        if self._is_id is not None and not self._is_id(conversation):
+        if self._is_id is not None and not (self._is_id(conversation) or self._is_channel(conversation)):
             return Decision(False, f"target must be a {self._provider} conversation ID, not a name")
         allow = list(settings.allow_channels)
         deny = list(settings.deny_channels)
@@ -913,7 +913,7 @@ class HostedChannel(BaseChannel):
         known = self._connections.get(conversation)
         if (known is None or self._foreign(known)) and self._operations is not None:
             candidates = self._operations.streams.connections("send", self._provider)
-            if len(candidates) > 1 and self._channel_route(conversation, candidates) is None:
+            if len(candidates) > 1 and (known is not None or self._channel_route(conversation, candidates) is None):
                 return Decision(
                     False,
                     f"several {self._provider} connections serve this agent, and none has "
@@ -960,7 +960,8 @@ class HostedChannel(BaseChannel):
         provider is switched off or does not allow outbound messages:
         :meth:`authorize_outbound` then refuses it with its reason, and no
         lookup goes to the gateway. The channel connection
-        (:meth:`_channel_connection`) looks up the name without the ``#``.
+        (:meth:`_channel_connection`) looks up the name without the ``#``,
+        and without one more ``#`` that the gateway would also remove.
         Each match must have the name, ignoring case, and a channel ID;
         another answer raises :class:`OperationFailed`. One match gives
         ``<id>[:<thread>]``. No match, more than one, and no single
@@ -972,10 +973,11 @@ class HostedChannel(BaseChannel):
         ):
             return target
         name, _, thread = target[len(CHANNEL_NAME_PREFIX):].partition(":")
+        # As the gateway compares, one more leading "#" is not part of the name.
+        name = name.removeprefix(CHANNEL_NAME_PREFIX)
         if not valid_identifier(name, MAX_DISPLAY_NAME_BYTES):
             raise OutboundRefused(f"the target has no {self._provider} channel name after {CHANNEL_NAME_PREFIX}")
-        # The gateway also removes one leading "#" before it compares.
-        query = name.removeprefix(CHANNEL_NAME_PREFIX).casefold()
+        query = name.casefold()
         connection = await self._channel_connection()
         result = await self._name_operation(
             connection, CONVERSATION_LOOKUP, ConversationLookupOperation(name=name),
@@ -1000,6 +1002,10 @@ class HostedChannel(BaseChannel):
                 f"({', '.join(sorted(found))}); use the conversation ID",
             )
         return f"{found[0]}:{thread}" if thread else found[0]
+
+    def _is_channel(self, conversation_id: str) -> bool:
+        """Whether *conversation_id* is a channel ID of the provider."""
+        return self._is_channel_id is not None and self._is_channel_id(conversation_id)
 
     def _addressable(self, conversation_id: str) -> bool:
         """Whether *conversation_id* is a target by itself: a channel ID without ``:``."""
@@ -1035,7 +1041,7 @@ class HostedChannel(BaseChannel):
         it is one of the *candidates*. A conversation that is not a channel,
         such as a direct message, gets ``None``.
         """
-        if self._operations is None or self._is_channel_id is None or not self._is_channel_id(conversation_id):
+        if self._operations is None or not self._is_channel(conversation_id):
             return None
         listing = self._operations.streams.connections(CONVERSATION_LIST, self._provider)
         return next(iter(listing)) if len(listing) == 1 and listing <= candidates else None

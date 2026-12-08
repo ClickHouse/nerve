@@ -566,6 +566,25 @@ class TestSendChannelMessageHandler:
 
         assert "Engine not available" in result.content[0]["text"]
 
+    async def test_a_failed_lookup_says_that_nothing_was_sent(self):
+        from nerve.channels.hosted.operations import OperationFailed
+
+        texts = {}
+        for kind in ("conversation_lookup", "send"):
+            engine = MagicMock()
+            engine.router.deliver_addressed = AsyncMock(side_effect=OperationFailed(kind, "unavailable"))
+            result = await send_channel_message_handler(
+                ToolContext(session_id="s1", engine=engine),
+                {"channel": "slack", "target": "#deploys", "text": "hi"},
+            )
+            assert result.is_error
+            texts[kind] = result.content[0]["text"]
+
+        assert texts["conversation_lookup"] == (
+            "Failed to send message on slack: conversation_lookup operation unavailable. Nothing was sent."
+        )
+        assert "earlier parts of it may already have been posted" in texts["send"]
+
     async def test_the_answer_names_the_resolved_target(self):
         sent = _ctx(Decision(True, "ok", resolved_target="C_FIXTURE_DEPLOYS"))
         refused = _ctx(Decision(False, "not approved", resolved_target="C_FIXTURE_DEPLOYS"))
@@ -639,7 +658,8 @@ class TestListChannelConversationsHandler:
         "#deploys",
         "dep​loys",
         "deploys\x85",
-    ], ids=["space", "line_separator", "parenthesis", "colon", "hash", "invisible", "next_line"])
+        "dep\u2060loys",
+    ], ids=["space", "line_separator", "parenthesis", "colon", "hash", "invisible", "next_line", "word_joiner"])
     def test_a_name_outside_the_target_syntax_is_data_after_the_id(self, name):
         from nerve.agent.tools.handlers.notifications import _listed_channel
 

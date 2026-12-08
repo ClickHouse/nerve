@@ -1646,8 +1646,9 @@ The `list_channel_conversations` tool lists the Slack channels that the
 agent can name, one line `#name (ID)` for each: the channels where the bot
 is a member and the agent's channel policy has an entry, without archived
 channels and without channels shared with another organization. A name with
-white space or one of `#():` shows as `ID (name "...")`, and a channel whose
-ID is not a Slack channel ID (`C` or `G`, then the ID) is left out. While
+white space, one of `#():`, or a character that does not print shows as
+`ID (name "...")`, and a channel whose ID is not a Slack channel ID (`C` or
+`G`, then 1 to 30 capital letters and digits) is left out. While
 `send_channel_message` is offered, a last line says to use `#name` or the ID
 as its target. The list does not say what the agent may do in a channel. A
 `send_channel_message` target `#name`, or `#name:<thread>` for a thread,

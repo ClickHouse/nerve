@@ -46,7 +46,7 @@ from nerve.agent.tools.handlers.notifications import (
 )
 from nerve.agent.tools.registry import ToolContext
 from nerve.channels.archives import MAX_TEXT_SIZE
-from nerve.channels.base import OutboundRefused
+from nerve.channels.base import OutboundMessage, OutboundRefused
 from nerve.channels.hosted import channel as hosted_channel_module
 from nerve.channels.hosted.contract.model import (
     MAX_TRANSFER_BYTES,
@@ -685,6 +685,8 @@ LISTING = [*CAPABILITIES["operations"], "conversation_list"]
 SHARED_APP = ["send", "reaction", "file_read", "file_send"]
 # The connection of the agent's own Slack app, next to the shared app's.
 OWN_APP_ID = "5e2f0c3a-8b14-4d9e-a7c2-91d0b6e4f358"
+# A connection whose capabilities later name another provider.
+FORMER_APP_ID = "9a41c7e2-3f58-4b06-8d1e-7c2b5a90e413"
 # A channel ID of the form that the Slack channel takes as an ID.
 DEPLOYS = "C0DEPLOYS"
 
@@ -763,11 +765,12 @@ class TestChannelNames:
 
     async def test_a_name_of_two_channels_is_refused_and_names_both(self, hosted):
         await listing_stream(hosted)
-        hosted.gateway.script("conversation_lookup", found(("C0DEPLOYSB", "deploys"), ("C0DEPLOYSA", "Deploys")))
+        # Short IDs, as the gateway gives them.
+        hosted.gateway.script("conversation_lookup", found(("C0INC2", "incidents"), ("C0INC1", "Incidents")))
 
-        text, _ = await send_tool(hosted, target="#deploys")
+        text, _ = await send_tool(hosted, target="#incidents")
 
-        assert "#deploys names more than one slack channel of this agent (C0DEPLOYSA, C0DEPLOYSB)" in text
+        assert "#incidents names more than one slack channel of this agent (C0INC1, C0INC2)" in text
         assert text.endswith("use the conversation ID")
         assert records(hosted, "send") == []
 
@@ -829,7 +832,8 @@ class TestChannelNames:
         ("c0deploys", "deploys"),
         ("D0DIRECT01", "deploys"),
         ("U0MEMBER01", "deploys"),
-    ], ids=["another_name", "id_with_a_thread", "not_a_slack_id", "direct_id", "user_id"])
+        ("C" + "A" * 31, "deploys"),
+    ], ids=["another_name", "id_with_a_thread", "not_a_slack_id", "direct_id", "user_id", "long_id"])
     async def test_a_lookup_answer_that_is_not_the_named_channel_is_a_failure(self, hosted, answer):
         stream = await listing_stream(hosted)
         hosted.gateway.script("conversation_lookup", found(answer))
@@ -839,6 +843,38 @@ class TestChannelNames:
         assert is_error and "conversation_lookup operation unavailable" in text
         assert records(hosted, "send") == []
         assert not stream.closed.is_set()
+
+    async def test_a_short_channel_id_resolves_and_is_sent_to(self, hosted):
+        await listing_stream(hosted)
+        hosted.gateway.script("conversation_lookup", found(("C0LAST", "deploys")))
+
+        text, is_error = await send_tool(hosted, target="#deploys")
+
+        assert not is_error and text.startswith("Message sent to slack target #deploys (C0LAST).")
+        assert hosted.gateway.sent_operations("send")[0]["destination"] == {"conversation": {"id": "C0LAST"}}
+
+    async def test_a_remembered_route_that_now_serves_another_provider_is_refused(self, hosted):
+        stream = await listing_stream(
+            hosted, (CONNECTION_ID, SHARED_APP), (OWN_APP_ID, LISTING), (FORMER_APP_ID, ["send", "reaction"]),
+        )
+        inbox_id = hosted.gateway.store(message_event(
+            conversation=DEPLOYS, mention_agent=True, connection_id=FORMER_APP_ID,
+        ))
+        await stream.nudge("invoke")
+        await hosted.acknowledged(inbox_id)
+        await hosted.turns.wait_for(1)
+        assert str(hosted.runtime.channels["slack"].connection_for(DEPLOYS)) == FORMER_APP_ID
+        await stream.advertise(connection_id=FORMER_APP_ID, provider="email", operations=["send"])
+        await hosted.gateway.wait_for(lambda: len(hosted.runtime.streams.connections("send", "slack")) == 2)
+        sends = len(records(hosted, "send"))
+
+        text, _ = await send_tool(hosted, target=DEPLOYS)
+
+        # As before the channel connection: the route exists, and two connections can send.
+        assert "several slack connections" in text
+        assert len(records(hosted, "send")) == sends
+        with pytest.raises(OperationFailed):
+            await hosted.runtime.channels["slack"].send(OutboundMessage(target=DEPLOYS, text="no route"))
 
     async def test_a_private_channel_id_resolves(self, hosted):
         await listing_stream(hosted)
@@ -855,7 +891,7 @@ class TestChannelNames:
         text, is_error = await send_tool(hosted, target="##deploys")
 
         assert not is_error and text.startswith(f"Message sent to slack target ##deploys ({DEPLOYS}).")
-        assert hosted.gateway.sent_operations("conversation_lookup") == [{"name": "#deploys"}]
+        assert hosted.gateway.sent_operations("conversation_lookup") == [{"name": "deploys"}]
 
     @pytest.mark.parametrize("gateway", ["older", "without_slack", "disconnected"])
     async def test_without_a_connection_that_lists_the_answer_asks_for_the_id(self, hosted, gateway):
@@ -889,6 +925,7 @@ class TestChannelNames:
         text, is_error = await send_tool(hosted, target="#deploys")
 
         assert is_error and "conversation_lookup operation unavailable" in text
+        assert text.endswith("Nothing was sent.")
         assert records(hosted, "send") == []
 
     @pytest.mark.parametrize(("setting", "reason"), [
@@ -984,15 +1021,19 @@ class TestListTool:
         hosted.gateway.script("conversation_list", found(
             (DEPLOYS, "deploys"), ("C0FORGED1:1700000000.000100", "secret-room"), ("c0lower01", "other-room"),
             ("D0DIRECT01", "direct-room"), ("U0MEMBER01", "person"), ("G0PRIVATE1", "private-room"),
+            ("C0LAST", "last-room"), ("C" + "A" * 31, "long-room"),
         ))
 
         with caplog.at_level(logging.INFO):
             text, _ = await list_tool(hosted)
 
-        assert text.splitlines() == [f"#deploys ({DEPLOYS})", "#private-room (G0PRIVATE1)", LISTED_TARGETS]
-        assert "left out 4 channels" in caplog.text
+        assert text.splitlines() == [
+            f"#deploys ({DEPLOYS})", "#private-room (G0PRIVATE1)", "#last-room (C0LAST)", LISTED_TARGETS,
+        ]
+        assert "left out 5 channels" in caplog.text
         assert not any(value in caplog.text for value in (
-            "C0FORGED1", "c0lower01", "D0DIRECT01", "U0MEMBER01", "secret-room", "other-room", "direct-room", "person",
+            "C0FORGED1", "c0lower01", "D0DIRECT01", "U0MEMBER01", "CAAA", "secret-room", "other-room",
+            "direct-room", "person", "long-room",
         ))
 
     async def test_without_send_channel_message_the_list_has_no_target_line(self, hosted):
