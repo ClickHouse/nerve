@@ -21,6 +21,11 @@ Two-step setup:
 Authentication wraps the manager: a missing or invalid JWT short-
 circuits with 401 *before* any MCP frame is parsed, so an attacker
 can't probe server capabilities anonymously.
+
+In external mode, a request on the main listener with the gateway's actor
+context is a person's request and carries no JWT. It is admitted, or
+refused, by :mod:`nerve.mcp_server.person`. The loopback listener
+(:mod:`nerve.mcp_server.loopback`) refuses each request with that header.
 """
 
 from __future__ import annotations
@@ -39,6 +44,7 @@ from nerve.gateway.auth import (
     MCP_WORKER_CLAIM,
     effective_jwt_secret,
     identity_store,
+    is_external_mode,
     resolve_actor_from_claims,
 )
 from nerve.identity import ActorResolutionError
@@ -49,6 +55,14 @@ from nerve.mcp_server.auth import (
     bound_session_id,
     decode_mcp_token,
     query_token_accepted,
+)
+from nerve.mcp_server.person import (
+    PersonRefused,
+    actor_context_values,
+    admit_person,
+    bind_person,
+    person_tool_limit,
+    request_person,
 )
 from nerve.mcp_server.server import build_mcp_server
 from nerve.mcp_server.session import SatelliteSessionResolver
@@ -177,18 +191,33 @@ def build_ctx_resolver(engine: "AgentEngine", resolver: SatelliteSessionResolver
 
     The Server's ``call_tool`` handler invokes this for every tool call,
     passing the request's ``ServerRequestContext``, to attribute the call
-    to the correct session: a session-bound token (backend-managed
-    agents) binds directly to its engine session; everything else goes
-    through satellite attribution. Per-call
+    to the correct session: a person's request (external mode, see
+    :mod:`nerve.mcp_server.person`) runs as the person, in the person's
+    satellite session; a session-bound token (backend-managed agents)
+    binds directly to its engine session; everything else goes through
+    satellite attribution as the system actor. Per-call
     resolution is cheap (the satellite session id is deterministic and
     the underlying ``get_session`` / ``create_session`` check is O(1)
     on the indexed primary key).
     """
 
     async def _resolve(rctx: ServerRequestContext | None = None) -> ToolContext:
-        session_id, runtime_metadata = _bound_identity_from_request(
-            engine.config, rctx
-        )
+        person = request_person(rctx)
+        actor = person if person is not None else engine.db.system_actor
+        if person is not None:
+            # The person's request carries no token to bind a session with.
+            client_name, mcp_session_id, _ = _resolve_client_info(rctx)
+            session_id = await resolver.resolve_person(
+                person, client_name=client_name, mcp_session_id=mcp_session_id,
+            )
+            runtime_metadata = {
+                "runtime": client_name or "external",
+                "mcp_session_id": mcp_session_id or "stateless",
+            }
+        else:
+            session_id, runtime_metadata = _bound_identity_from_request(
+                engine.config, rctx
+            )
         if session_id is None:
             client_name, mcp_session_id, _ = _resolve_client_info(rctx)
 
@@ -208,6 +237,8 @@ def build_ctx_resolver(engine: "AgentEngine", resolver: SatelliteSessionResolver
 
         # The call is the agent's change for the session's stored cause. A
         # satellite session stores none: its agent runs outside this instance.
+        # A person's call is the person's change, and the person's satellite
+        # session has the person as its cause.
         session = await engine.db.get_session(session_id)
         return ToolContext(
             session_id=session_id,
@@ -223,7 +254,7 @@ def build_ctx_resolver(engine: "AgentEngine", resolver: SatelliteSessionResolver
             engine=engine,
             notification_service=engine.notification_service,
             runtime_metadata=runtime_metadata,
-            actor=engine.db.system_actor,
+            actor=actor,
             cause=(session or {}).get("caused_by_actor_id"),
         )
 
@@ -255,6 +286,8 @@ def build_manager(
         # tool list has to agree with the system prompt the same config
         # builds. Satellite clients read one list per connection.
         excluded=lambda: config_excluded_tools(engine.config, engine.library),
+        # A person's client gets the tools of PERSON_TOOLS only.
+        allowed=person_tool_limit,
     )
     return StreamableHTTPSessionManager(
         app=server,
@@ -276,15 +309,43 @@ def mount_deferred(
     the live manager via ``manager_getter`` each request — when the
     manager hasn't been built yet (between ``create_app`` and the
     lifespan starting), requests get a 503.
+
+    In external mode, a request with the actor context header is a
+    person's request (see :mod:`nerve.mcp_server.person`). The app must
+    have :class:`~nerve.gateway.auth.ActorContextMiddleware`, as
+    ``create_app()`` adds it, so that the header is checked once, when the
+    request arrives. In local mode, the header has no effect. The loopback
+    listener refuses the header before a request reaches this mount.
     """
     if not config.mcp_endpoint.enabled:
         return
 
     path = config.mcp_endpoint.path.rstrip("/") or "/mcp/v1"
 
+    async def _serve_person(
+        scope: Scope, receive: Receive, send: Send, contexts: list[str],
+    ) -> None:
+        try:
+            person = await admit_person(scope, contexts)
+        except PersonRefused as e:
+            await _send_status(send, e.status, e.detail)
+            return
+        manager = manager_getter()
+        if manager is None:
+            await _send_status(send, 503, "MCP server is starting up")
+            return
+        bind_person(scope, person)
+        await manager.handle_request(scope, receive, send)
+
     async def _mcp_asgi_app(scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] != "http":  # pragma: no cover - HTTP only
             await _send_status(send, 400, "MCP endpoint requires HTTP")
+            return
+        contexts = actor_context_values(scope)
+        if contexts and is_external_mode():
+            # A request that names a person never runs as the system actor:
+            # it carries no token, and a token that it carries is not read.
+            await _serve_person(scope, receive, send, contexts)
             return
         try:
             claims = authenticate_mcp(scope, config)

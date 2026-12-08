@@ -1,0 +1,655 @@
+"""MCP calls from a person in external mode, and the tokens of the endpoint.
+
+In external mode, the gateway names the person behind a request in the actor
+context header and removes the Authorization header of each request from
+outside. On the main listener, ``/mcp/v1`` serves a request with a verified
+actor context of a personal API token as that person, with the tools of
+``PERSON_TOOLS`` only, in a satellite session of the person. The loopback
+listener refuses the header. In external mode, a Nerve JWT is read only from
+the Authorization header, on both listeners.
+
+The app here is the MCP part of ``create_app()``: the actor context
+middleware, the deferred mount and a real session manager with a real engine.
+The gateway's signatures are made with keys made here (see
+``tests/test_actor_context_verify.py``).
+"""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import json
+import time
+from types import SimpleNamespace
+
+import httpx
+import pytest
+import pytest_asyncio
+from fastapi import FastAPI
+
+from nerve.agent.engine import AgentEngine
+from nerve.agent.tools import ToolResult, ToolSpec, build_default_registry
+from nerve.config import McpEndpointConfig, NerveConfig, set_config
+from nerve.db import Database
+from nerve.gateway import auth
+from nerve.gateway.auth import (
+    ACTOR_CONTEXT_HEADER,
+    AUTH_MODE_ENV,
+    AUTH_MODE_EXTERNAL,
+    ActorContextMiddleware,
+    create_system_token,
+    pin_auth_mode,
+)
+from nerve.mcp_server import person as person_module
+from nerve.mcp_server.auth import QUERY_TOKEN_REFUSED_DETAIL
+from nerve.mcp_server.http import build_manager, mount_deferred
+from nerve.mcp_server.loopback import McpLoopbackServer
+from nerve.mcp_server.person import (
+    LOOPBACK_DETAIL,
+    NO_KEY_FILE_DETAIL,
+    PERSON_CREDENTIAL_DETAIL,
+    PERSON_TOOLS,
+)
+from nerve.migrate import bootstrap_identity
+from tests.test_actor_context_verify import AGENT, TENANT, Signer
+
+_SECRET = "test-secret-for-mcp-person-calls-padded-32b"
+ALICE = "6f1c2a8e-3b4d-4e5f-8a9b-0c1d2e3f4a5b"
+BOB = "0a9b8c7d-6e5f-4a3b-9c2d-1e0f9a8b7c6d"
+PATH = "/mcp/v1/"
+REFUSED_DETAIL = "The actor context failed verification"
+PROBE = "probe_person"
+
+
+# --------------------------------------------------------------------------- #
+#  Helpers                                                                     #
+# --------------------------------------------------------------------------- #
+
+
+def _config(tmp_path, *, key_file=None) -> NerveConfig:
+    (tmp_path / "ws").mkdir(exist_ok=True)
+    external = {"tenant_id": TENANT, "agent_id": AGENT}
+    if key_file is not None:
+        external["gateway_jwks_file"] = str(key_file)
+    config = NerveConfig.from_dict({
+        "workspace": str(tmp_path / "ws"),
+        "codex": {"home_dir": str(tmp_path / "codex-home")},
+        "auth": {"jwt_secret": _SECRET, "external": external},
+    })
+    config.mcp_endpoint = McpEndpointConfig(enabled=True, path="/mcp/v1")
+    return config
+
+
+def _system() -> dict:
+    return {"Authorization": f"Bearer {create_system_token(_SECRET)}"}
+
+
+def _parse(res: httpx.Response) -> dict:
+    """The JSON-RPC message of a JSON or an SSE answer."""
+    if res.headers.get("content-type", "").startswith("text/event-stream"):
+        for line in res.text.splitlines():
+            if line.startswith("data:") and line[5:].strip():
+                return json.loads(line[5:].strip())
+        raise AssertionError(f"no SSE data in {res.text!r}")
+    return res.json()
+
+
+_INITIALIZE = {
+    "jsonrpc": "2.0", "id": 1, "method": "initialize",
+    "params": {
+        "protocolVersion": "2025-06-18",
+        "capabilities": {},
+        "clientInfo": {"name": "claude-code", "version": "2.0"},
+    },
+}
+
+
+class Person:
+    """A person's MCP client behind the gateway: each request gets its own
+    signed actor context, and no Authorization header."""
+
+    def __init__(self, signer: Signer, principal: str, name: str, *,
+                 source: str = "api", method: str = "api_token") -> None:
+        self.signer = signer
+        self.principal = principal
+        self.name = name
+        self.source = source
+        self.method = method
+
+    def headers(self, http_method: str = "POST", target: str = PATH) -> dict:
+        assertion = self.signer.assertion(
+            int(time.time()), method=http_method, target=target,
+            principal_id=self.principal,
+            profile={"display_name": self.name, "primary_email": None, "version": 1},
+            source=self.source, authentication_method=self.method,
+        )
+        return {ACTOR_CONTEXT_HEADER: assertion}
+
+
+class Instance:
+    def __init__(self, db: Database, engine: AgentEngine, client: httpx.AsyncClient,
+                 signer: Signer, calls: list) -> None:
+        self.db = db
+        self.engine = engine
+        self.client = client
+        self.signer = signer
+        self.calls = calls
+
+    def person(self, principal: str = ALICE, name: str = "Alice", **credential) -> Person:
+        return Person(self.signer, principal, name, **credential)
+
+    async def post(self, headers: dict, body: dict, session_id: str | None = None,
+                   *, url: str = PATH) -> httpx.Response:
+        headers = {
+            "Content-Type": "application/json",
+            "Accept": "application/json, text/event-stream",
+            **headers,
+        }
+        if session_id:
+            headers["mcp-session-id"] = session_id
+        return await self.client.post(url, json=body, headers=headers)
+
+    async def connect(self, caller) -> str:
+        """Open an MCP session as *caller* (a :class:`Person`, or the
+        headers of a token) and return its ``Mcp-Session-Id``."""
+        res = await self.post(self._headers(caller), _INITIALIZE)
+        assert res.status_code == 200, res.text
+        sid = res.headers["mcp-session-id"]
+        done = await self.post(
+            self._headers(caller), {"jsonrpc": "2.0", "method": "notifications/initialized"}, sid,
+        )
+        assert done.status_code in (200, 202), done.text
+        return sid
+
+    async def call(self, caller, sid: str, name: str, arguments: dict | None = None) -> httpx.Response:
+        return await self.post(self._headers(caller), {
+            "jsonrpc": "2.0", "id": 2, "method": "tools/call",
+            "params": {"name": name, "arguments": arguments or {}},
+        }, sid)
+
+    async def result(self, caller, sid: str, name: str, arguments: dict | None = None) -> dict:
+        res = await self.call(caller, sid, name, arguments)
+        assert res.status_code == 200, res.text
+        body = _parse(res)
+        assert "error" not in body, body
+        return body["result"]
+
+    async def tool_names(self, caller, sid: str) -> set[str]:
+        res = await self.post(self._headers(caller), {
+            "jsonrpc": "2.0", "id": 3, "method": "tools/list",
+        }, sid)
+        assert res.status_code == 200, res.text
+        return {tool["name"] for tool in _parse(res)["result"]["tools"]}
+
+    @staticmethod
+    def _headers(caller) -> dict:
+        return caller.headers() if isinstance(caller, Person) else caller
+
+
+def _probe_registry(calls: list):
+    """The default registry and a tool that reports its context."""
+
+    async def _probe(ctx, args):
+        calls.append(ctx)
+        return ToolResult.text(json.dumps({
+            "session_id": ctx.session_id,
+            "actor_id": ctx.actor.actor_id if ctx.actor else None,
+            "actor_kind": ctx.actor.kind if ctx.actor else None,
+            "cause_id": ctx.cause_id,
+        }))
+
+    registry = build_default_registry()
+    registry.register(ToolSpec(
+        name=PROBE,
+        description="report the context of the call",
+        input_schema={"type": "object", "properties": {}, "required": []},
+        handler=_probe,
+    ))
+    return registry
+
+
+@pytest.fixture
+def external(monkeypatch):
+    monkeypatch.setenv(AUTH_MODE_ENV, AUTH_MODE_EXTERNAL)
+    pin_auth_mode(AUTH_MODE_EXTERNAL)
+
+
+@pytest.fixture(autouse=True)
+def _no_process_verifier(monkeypatch):
+    """Each test starts without the process verifier of the actor context."""
+    monkeypatch.setattr(auth, "_actor_verifier", None)
+
+
+@pytest.fixture
+def probe_allowed(monkeypatch):
+    """The probe is a person's tool too, so that its context can be read."""
+    monkeypatch.setattr(person_module, "PERSON_TOOLS", PERSON_TOOLS | {PROBE})
+
+
+@contextlib.asynccontextmanager
+async def _running(manager):
+    """Run the session manager in a task of its own: its task group must be
+    entered and left in one task, and a fixture's setup and teardown are
+    not."""
+    started, stop = asyncio.Event(), asyncio.Event()
+
+    async def _run():
+        async with manager.run():
+            started.set()
+            await stop.wait()
+
+    task = asyncio.create_task(_run())
+    await started.wait()
+    try:
+        yield
+    finally:
+        stop.set()
+        await task
+
+
+async def _serve(tmp_path, wire_identity_store, *, key_file, middleware: bool = True):
+    signer = Signer(tmp_path / "actor-keys.json")
+    config = _config(tmp_path, key_file=signer.key_file if key_file else None)
+    set_config(config)
+    db = Database(tmp_path / "nerve.db")
+    await db.connect()
+    await bootstrap_identity(db, config)
+    wire_identity_store(db)
+    engine = AgentEngine(config, db)
+    calls: list = []
+    manager = build_manager(engine, _probe_registry(calls), config)
+    app = FastAPI()
+    if middleware:
+        app.add_middleware(ActorContextMiddleware)
+    mount_deferred(app, config, lambda: manager)
+    return signer, db, engine, manager, app, calls
+
+
+@pytest_asyncio.fixture
+async def instance(tmp_path, external, wire_identity_store):
+    """External mode with the gateway's key file, as on a hosted agent."""
+    signer, db, engine, manager, app, calls = await _serve(
+        tmp_path, wire_identity_store, key_file=True,
+    )
+    try:
+        async with _running(manager):
+            async with httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=app), base_url="http://nerve-test",
+            ) as client:
+                yield Instance(db, engine, client, signer, calls)
+    finally:
+        await db.close()
+        set_config(NerveConfig())
+
+
+# --------------------------------------------------------------------------- #
+#  A person's calls                                                            #
+# --------------------------------------------------------------------------- #
+
+
+@pytest.mark.asyncio
+class TestAPersonsCalls:
+    async def test_a_call_runs_as_the_person_in_the_persons_session(
+        self, instance, probe_allowed,
+    ):
+        alice = instance.person()
+        sid = await instance.connect(alice)
+
+        result = await instance.result(alice, sid, PROBE)
+
+        assert not result.get("isError"), result
+        seen = json.loads(result["content"][0]["text"])
+        session_id = f"external:claude-code:{ALICE}:{sid}"
+        assert seen == {
+            "session_id": session_id, "actor_id": ALICE, "actor_kind": "human",
+            "cause_id": ALICE,
+        }
+        session = await instance.db.get_session(session_id)
+        assert session["created_by_actor_id"] == ALICE
+        assert session["caused_by_actor_id"] == ALICE
+        assert session["source"] == "external"
+        assert session["title"] == f"claude-code ({sid[:8]})"
+        # The actor row has the name that the gateway gave.
+        assert (await instance.db.get_actor_ref(ALICE))["display_name"] == "Alice"
+        # The audit row of the call names the person.
+        [event] = [
+            e for e in await instance.db.get_session_events(session_id)
+            if e["event_type"] == "external_tool_call"
+        ]
+        assert event["actor_id"] == ALICE
+        assert event["caused_by_actor_id"] == ALICE
+        assert event["details"]["tool"] == PROBE
+
+    async def test_task_create_records_the_person(self, instance):
+        alice = instance.person()
+        sid = await instance.connect(alice)
+
+        result = await instance.result(alice, sid, "task_create", {
+            "title": "Water the plants", "content": "Every Monday.",
+        })
+
+        assert not result.get("isError"), result
+        [task] = await instance.db.list_tasks()
+        [created] = await instance.db.list_task_events(task["id"])
+        assert created["actor_id"] == ALICE
+        assert created["caused_by_actor_id"] == ALICE
+
+    async def test_tools_list_is_the_allow_list(self, instance):
+        alice = instance.person()
+        sid = await instance.connect(alice)
+
+        assert await instance.tool_names(alice, sid) == PERSON_TOOLS
+
+        # A token without the header keeps the whole registry.
+        system_sid = await instance.connect(_system())
+        names = await instance.tool_names(_system(), system_sid)
+        assert PERSON_TOOLS < names
+        assert {"notify", PROBE} <= names
+
+    @pytest.mark.parametrize("name", ["notify", PROBE, "no_such_tool"])
+    async def test_a_tool_outside_the_list_is_not_called(self, instance, name):
+        alice = instance.person()
+        sid = await instance.connect(alice)
+
+        result = await instance.result(alice, sid, name)
+
+        assert result["isError"] is True
+        assert result["content"][0]["text"] in (
+            f"Tool not available: {name!r}", f"Unknown tool: {name!r}",
+        )
+        assert instance.calls == []
+        # Not a call: no session for the person, no audit row.
+        assert await instance.db.list_sessions(limit=50) == []
+
+    async def test_two_people_get_two_sessions(self, instance, probe_allowed):
+        alice, bob = instance.person(), instance.person(BOB, "Bob")
+        alice_sid = await instance.connect(alice)
+        bob_sid = await instance.connect(bob)
+
+        alice_seen = json.loads((await instance.result(alice, alice_sid, PROBE))["content"][0]["text"])
+        bob_seen = json.loads((await instance.result(bob, bob_sid, PROBE))["content"][0]["text"])
+
+        assert alice_seen["session_id"] == f"external:claude-code:{ALICE}:{alice_sid}"
+        assert bob_seen["session_id"] == f"external:claude-code:{BOB}:{bob_sid}"
+        assert (alice_seen["actor_id"], bob_seen["actor_id"]) == (ALICE, BOB)
+        rows = {row["id"]: row for row in await instance.db.list_sessions(limit=50)}
+        assert rows[alice_seen["session_id"]]["created_by_actor_id"] == ALICE
+        assert rows[bob_seen["session_id"]]["created_by_actor_id"] == BOB
+
+    async def test_one_person_cannot_use_the_session_of_another(
+        self, instance, probe_allowed,
+    ):
+        alice, bob = instance.person(), instance.person(BOB, "Bob")
+        alice_sid = await instance.connect(alice)
+
+        refused = await instance.call(bob, alice_sid, PROBE)
+        token_refused = await instance.call(_system(), alice_sid, PROBE)
+
+        # The SDK answers as for a session that does not exist.
+        assert refused.status_code == token_refused.status_code == 404
+        assert instance.calls == []
+        # The owner keeps the session.
+        assert not (await instance.result(alice, alice_sid, PROBE)).get("isError")
+
+    async def test_a_person_cannot_use_a_session_that_a_token_opened(
+        self, instance, probe_allowed,
+    ):
+        system_sid = await instance.connect(_system())
+
+        refused = await instance.call(instance.person(), system_sid, PROBE)
+
+        assert refused.status_code == 404
+        assert instance.calls == []
+
+    async def test_a_token_next_to_the_header_is_not_read(self, instance, probe_allowed):
+        alice = instance.person()
+        sid = await instance.connect(alice)
+
+        res = await instance.call({**alice.headers(), **_system()}, sid, PROBE)
+
+        assert res.status_code == 200, res.text
+        assert json.loads(_parse(res)["result"]["content"][0]["text"])["actor_id"] == ALICE
+
+    async def test_a_session_id_of_the_person_that_another_actor_created_is_refused(
+        self, instance, probe_allowed,
+    ):
+        """The person's ID is part of the session ID; a row with that ID that
+        another actor created is not the person's."""
+        alice = instance.person()
+        sid = await instance.connect(alice)
+        await instance.db.create_session(
+            f"external:claude-code:{ALICE}:{sid}", source="external",
+            actor=instance.db.system_actor,
+        )
+
+        result = await instance.result(alice, sid, PROBE)
+
+        assert result["isError"] is True
+        assert "Context error" in result["content"][0]["text"]
+        assert instance.calls == []
+
+
+# --------------------------------------------------------------------------- #
+#  Refusals                                                                    #
+# --------------------------------------------------------------------------- #
+
+
+@pytest.mark.asyncio
+class TestRefusals:
+    async def test_a_browser_session_is_refused(self, instance):
+        browser = instance.person(source="web", method="gateway_session")
+
+        res = await instance.post(browser.headers(), _INITIALIZE)
+
+        assert res.status_code == 403
+        assert res.json() == {"error": PERSON_CREDENTIAL_DETAIL}
+        assert await instance.db.list_sessions(limit=50) == []
+
+    @pytest.mark.parametrize("credential", [
+        {"source": "api", "method": "gateway_session"},
+        {"source": "web", "method": "api_token"},
+    ])
+    async def test_only_the_api_token_pair_is_accepted(self, instance, credential):
+        res = await instance.post(instance.person(**credential).headers(), _INITIALIZE)
+        assert res.status_code == 403
+
+    async def test_a_header_that_fails_the_check_is_refused(self, instance):
+        alice = instance.person()
+        other_target = alice.headers(target="/mcp/v1/other")
+
+        res = await instance.post(other_target, _INITIALIZE)
+
+        assert res.status_code == 401
+        assert res.json() == {"error": REFUSED_DETAIL}
+
+    async def test_an_assertion_is_accepted_once(self, instance):
+        headers = instance.person().headers()
+
+        first = await instance.post(headers, _INITIALIZE)
+        again = await instance.post(headers, _INITIALIZE)
+
+        assert first.status_code == 200
+        assert again.status_code == 401
+        assert again.json() == {"error": REFUSED_DETAIL}
+
+    async def test_two_headers_are_refused(self, instance):
+        headers = httpx.Headers([
+            (ACTOR_CONTEXT_HEADER, instance.person().headers()[ACTOR_CONTEXT_HEADER]),
+            (ACTOR_CONTEXT_HEADER, instance.person(BOB, "Bob").headers()[ACTOR_CONTEXT_HEADER]),
+            ("Content-Type", "application/json"),
+            ("Accept", "application/json, text/event-stream"),
+        ])
+        res = await instance.client.post(PATH, json=_INITIALIZE, headers=headers)
+        assert res.status_code == 401
+
+    async def test_without_the_key_file_the_header_is_refused(self, instance):
+        from nerve.config import get_config
+
+        headers = instance.person().headers()
+        get_config().auth.external.gateway_jwks_file = None
+
+        res = await instance.post({**headers, **_system()}, _INITIALIZE)
+
+        assert res.status_code == 403
+        assert res.json() == {"error": NO_KEY_FILE_DETAIL}
+
+
+# --------------------------------------------------------------------------- #
+#  Callers without the header, and the tokens                                  #
+# --------------------------------------------------------------------------- #
+
+
+@pytest.mark.asyncio
+class TestTokensInExternalMode:
+    async def test_a_header_token_works_as_before(self, instance, probe_allowed):
+        sid = await instance.connect(_system())
+
+        seen = json.loads((await instance.result(_system(), sid, PROBE))["content"][0]["text"])
+
+        assert seen["session_id"] == f"external:claude-code:{sid}"
+        assert seen["actor_id"] == instance.db.system_actor_id
+        assert seen["cause_id"] is None
+
+    async def test_a_query_token_is_refused(self, instance):
+        token = create_system_token(_SECRET)
+
+        res = await instance.post({}, _INITIALIZE, url=f"{PATH}?token={token}")
+
+        assert res.status_code == 401
+        assert res.json() == {"error": QUERY_TOKEN_REFUSED_DETAIL}
+
+    async def test_no_header_and_no_token_is_refused(self, instance):
+        res = await instance.post({}, _INITIALIZE)
+        assert res.status_code == 401
+
+
+# --------------------------------------------------------------------------- #
+#  Local mode                                                                  #
+# --------------------------------------------------------------------------- #
+
+
+@pytest_asyncio.fixture
+async def local_instance(tmp_path, wire_identity_store):
+    signer, db, engine, manager, app, calls = await _serve(
+        tmp_path, wire_identity_store, key_file=True, middleware=False,
+    )
+    try:
+        async with _running(manager):
+            async with httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=app), base_url="http://nerve-test",
+            ) as client:
+                yield Instance(db, engine, client, signer, calls)
+    finally:
+        await db.close()
+        set_config(NerveConfig())
+
+
+@pytest.mark.asyncio
+class TestLocalMode:
+    async def test_the_header_is_not_read(self, local_instance, probe_allowed):
+        alice = local_instance.person()
+
+        anonymous = await local_instance.post(alice.headers(), _INITIALIZE)
+        assert anonymous.status_code == 401
+
+        sid = await local_instance.connect({**alice.headers(), **_system()})
+        seen = json.loads(
+            (await local_instance.result(_system(), sid, PROBE))["content"][0]["text"],
+        )
+        assert seen["actor_id"] == local_instance.db.system_actor_id
+
+    async def test_a_query_token_is_accepted(self, local_instance):
+        token = create_system_token(_SECRET)
+
+        res = await local_instance.post({}, _INITIALIZE, url=f"{PATH}?token={token}")
+
+        assert res.status_code == 200, res.text
+        assert res.headers.get("mcp-session-id")
+
+    async def test_tools_list_is_the_whole_registry(self, local_instance):
+        sid = await local_instance.connect(_system())
+        names = await local_instance.tool_names(_system(), sid)
+        assert PERSON_TOOLS < names and "notify" in names
+
+
+# --------------------------------------------------------------------------- #
+#  The loopback listener                                                       #
+# --------------------------------------------------------------------------- #
+
+
+async def _loopback(tmp_path, wire_identity_store, *, external_mode: bool):
+    """The loopback listener as the lifespan builds it: the deferred mount
+    in an app of its own, on a socket bound to 127.0.0.1."""
+    signer, db, _engine, manager, app, _calls = await _serve(
+        tmp_path, wire_identity_store, key_file=external_mode, middleware=False,
+    )
+    return SimpleNamespace(signer=signer, db=db, manager=manager, app=app)
+
+
+@pytest.mark.asyncio
+class TestLoopbackListener:
+    async def _send(self, listener, headers: dict, query: str = "") -> httpx.Response:
+        server = await McpLoopbackServer.start(listener.app)
+        try:
+            async with httpx.AsyncClient(
+                base_url=f"http://127.0.0.1:{server.port}", trust_env=False,
+            ) as client:
+                return await client.post(f"{PATH}{query}", json=_INITIALIZE, headers={
+                    "Content-Type": "application/json",
+                    "Accept": "application/json, text/event-stream",
+                    **headers,
+                })
+        finally:
+            await server.close()
+
+    @pytest.mark.parametrize("external_mode", [True, False], ids=["external", "local"])
+    async def test_the_header_is_refused(
+        self, tmp_path, wire_identity_store, monkeypatch, external_mode,
+    ):
+        if external_mode:
+            monkeypatch.setenv(AUTH_MODE_ENV, AUTH_MODE_EXTERNAL)
+            pin_auth_mode(AUTH_MODE_EXTERNAL)
+        listener = await _loopback(tmp_path, wire_identity_store, external_mode=external_mode)
+        alice = Person(listener.signer, ALICE, "Alice")
+        try:
+            async with _running(listener.manager):
+                res = await self._send(listener, {**alice.headers(), **_system()})
+                # The token next to the header opened no MCP session.
+                opened = dict(listener.manager._server_instances)
+        finally:
+            await listener.db.close()
+            set_config(NerveConfig())
+
+        assert res.status_code == 403
+        assert res.json() == {"error": LOOPBACK_DETAIL}
+        assert opened == {}
+
+    async def test_external_mode_takes_the_header_token_not_the_query(
+        self, tmp_path, wire_identity_store, external,
+    ):
+        listener = await _loopback(tmp_path, wire_identity_store, external_mode=True)
+        token = create_system_token(_SECRET)
+        try:
+            async with _running(listener.manager):
+                header = await self._send(listener, _system())
+                query = await self._send(listener, {}, f"?token={token}")
+        finally:
+            await listener.db.close()
+            set_config(NerveConfig())
+
+        assert header.status_code == 200, header.text
+        assert header.headers.get("mcp-session-id")
+        assert query.status_code == 401
+        assert query.json() == {"error": QUERY_TOKEN_REFUSED_DETAIL}
+
+    async def test_local_mode_takes_the_query_token(self, tmp_path, wire_identity_store):
+        listener = await _loopback(tmp_path, wire_identity_store, external_mode=False)
+        token = create_system_token(_SECRET)
+        try:
+            async with _running(listener.manager):
+                query = await self._send(listener, {}, f"?token={token}")
+        finally:
+            await listener.db.close()
+            set_config(NerveConfig())
+
+        assert query.status_code == 200, query.text

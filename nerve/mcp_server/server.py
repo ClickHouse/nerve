@@ -49,6 +49,8 @@ logger = logging.getLogger(__name__)
 
 CtxResolver = Callable[[ServerRequestContext], Awaitable[ToolContext]]
 AuditWriter = Callable[[ToolContext, str, dict, ToolResult, float, bool], Awaitable[None]]
+# The names that a request can list and call, or None for no limit.
+ToolLimit = Callable[[ServerRequestContext], "frozenset[str] | None"]
 
 
 def build_mcp_server(
@@ -58,6 +60,7 @@ def build_mcp_server(
     audit_writer: AuditWriter | None = None,
     include_hoa: bool = False,
     excluded: "Callable[[], set[str]] | None" = None,
+    allowed: ToolLimit | None = None,
     name: str = "nerve",
     version: str = "1.0.0",
 ) -> Server:
@@ -83,6 +86,11 @@ def build_mcp_server(
             once at startup and a config reload has to reach it. The
             Claude backend passes the same names to its in-process MCP
             server, so both tool surfaces answer one config.
+        allowed: Called with the context of each ``tools/list`` and
+            ``tools/call`` request. It returns the only names that the
+            request can list and call, or ``None`` for no limit. A call of
+            another name is refused before the handler runs. The other
+            filters apply too.
         name: Server name advertised to clients.
         version: Server version advertised to clients.
 
@@ -103,11 +111,15 @@ def build_mcp_server(
     def _excluded_now() -> set[str]:
         return excluded() if excluded is not None else set()
 
+    def _allowed_now(rctx: ServerRequestContext) -> "frozenset[str] | None":
+        return allowed(rctx) if allowed is not None else None
+
     async def _list_tools(
         rctx: ServerRequestContext,
         params: PaginatedRequestParams | None = None,
     ) -> ListToolsResult:
         hidden = _excluded_now()
+        limit = _allowed_now(rctx)
         return ListToolsResult(
             tools=[
                 Tool(
@@ -116,7 +128,7 @@ def build_mcp_server(
                     inputSchema=spec.input_schema,
                 )
                 for spec in registry.list(include_hoa=include_hoa)
-                if spec.name not in hidden
+                if spec.name not in hidden and (limit is None or spec.name in limit)
             ]
         )
 
@@ -141,6 +153,12 @@ def build_mcp_server(
         # caller that kept an older tool list would otherwise spend the
         # call on a refusal from deeper in.
         if name in _excluded_now():
+            return _error(f"Tool not available: {name!r}")
+
+        # A caller with a limit gets only the names in it, also when it
+        # names a tool that its tools/list did not show.
+        limit = _allowed_now(rctx)
+        if limit is not None and name not in limit:
             return _error(f"Tool not available: {name!r}")
 
         # Validate arguments against the tool's declared inputSchema before

@@ -44,6 +44,7 @@ from nerve.gateway.auth import (
     JWT_ALGORITHM,
     SESSION_TOKEN_HEADER,
     ActorContextError,
+    actor_context_credential,
     auth_mode,
     authenticate_websocket,
     create_external_mcp_token,
@@ -365,6 +366,22 @@ class TestDecodeActorContext:
     def test_a_malformed_value_is_refused(self, value):
         with pytest.raises(ActorContextError):
             decode_actor_context(value)
+
+
+class TestActorContextCredential:
+    def test_it_reads_the_source_and_the_method(self):
+        value = _context(ALICE, source="api", authentication_method="api_token")
+        assert actor_context_credential(value) == ("api", "api_token")
+
+    def test_a_claim_that_is_absent_or_not_a_string_is_none(self):
+        assert actor_context_credential(_context(ALICE)) == (None, None)
+        value = _context(ALICE, source=["api"], authentication_method=1)
+        assert actor_context_credential(value) == (None, None)
+
+    @pytest.mark.parametrize("value", ["", "a.b", "h.!!!.x", "h." + _b64url([ALICE]) + ".x"])
+    def test_a_malformed_value_is_refused(self, value):
+        with pytest.raises(ActorContextError):
+            actor_context_credential(value)
 
 
 # --------------------------------------------------------------------------- #

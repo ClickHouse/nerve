@@ -4,17 +4,50 @@ Codex cannot be given a private development CA per MCP server.  Instead of
 disabling certificate verification or proxying back through Nerve's public TLS
 socket, the gateway serves the existing authenticated MCP ASGI app directly on
 an ephemeral plaintext socket bound exclusively to ``127.0.0.1``.
+
+Only processes on this machine reach the listener, and it never acts as a
+person: it refuses each request with the gateway's actor context header with
+``403``, before the app sees the request.
 """
 
 from __future__ import annotations
 
 import asyncio
 import contextlib
+import json
 import socket
 from collections.abc import Iterator
 from typing import Any
 
 import uvicorn
+from starlette.types import ASGIApp, Receive, Scope, Send
+
+from nerve.mcp_server.person import LOOPBACK_DETAIL, actor_context_values
+
+
+class _RefuseActorContext:
+    """Refuse each request that carries the actor context header."""
+
+    def __init__(self, app: ASGIApp) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] in ("http", "websocket") and actor_context_values(scope):
+            if scope["type"] == "websocket":
+                await send({"type": "websocket.close", "code": 1008})
+                return
+            body = json.dumps({"error": LOOPBACK_DETAIL}).encode("utf-8")
+            await send({
+                "type": "http.response.start",
+                "status": 403,
+                "headers": [
+                    (b"content-type", b"application/json"),
+                    (b"content-length", str(len(body)).encode("ascii")),
+                ],
+            })
+            await send({"type": "http.response.body", "body": body, "more_body": False})
+            return
+        await self.app(scope, receive, send)
 
 
 class _EmbeddedUvicornServer(uvicorn.Server):
@@ -53,7 +86,7 @@ class McpLoopbackServer:
         sock.listen(128)
         sock.setblocking(False)
         config = uvicorn.Config(
-            app,
+            _RefuseActorContext(app),
             host="127.0.0.1",
             port=0,
             lifespan="off",

@@ -484,18 +484,11 @@ class ActorContextError(ValueError):
     """The actor context header cannot be read."""
 
 
-def decode_actor_context(value: str) -> tuple[str, str | None]:
-    """Return the principal ID and display name in an actor context header.
+def _actor_context_claims(value: str) -> dict:
+    """Return the payload of an actor context header, without a check.
 
-    The value is a compact JWS. This function decodes the payload and does
-    not check the signature. Every reader of the header calls
-    :func:`read_actor_context`, which checks the signature and the claims
-    first when ``auth.external.gateway_jwks_file`` is set. Without it, Nerve
-    trusts every caller that can reach it, and external mode needs the
-    gateway to be the only caller.
-
-    The principal ID is returned as a canonical lower-case UUID string.
-    Raises :class:`ActorContextError` when the value cannot be read.
+    Raises :class:`ActorContextError` when the value is not a compact JWS
+    with a base64url JSON object as its payload.
     """
     parts = value.split(".")
     if len(parts) != 3:
@@ -510,6 +503,23 @@ def decode_actor_context(value: str) -> tuple[str, str | None]:
         raise ActorContextError("The actor context payload is not base64url JSON") from e
     if not isinstance(claims, dict):
         raise ActorContextError("The actor context payload is not a JSON object")
+    return claims
+
+
+def decode_actor_context(value: str) -> tuple[str, str | None]:
+    """Return the principal ID and display name in an actor context header.
+
+    The value is a compact JWS. This function decodes the payload and does
+    not check the signature. Every reader of the header calls
+    :func:`read_actor_context`, which checks the signature and the claims
+    first when ``auth.external.gateway_jwks_file`` is set. Without it, Nerve
+    trusts every caller that can reach it, and external mode needs the
+    gateway to be the only caller.
+
+    The principal ID is returned as a canonical lower-case UUID string.
+    Raises :class:`ActorContextError` when the value cannot be read.
+    """
+    claims = _actor_context_claims(value)
 
     principal = claims.get("principal_id")
     if not isinstance(principal, str):
@@ -535,6 +545,25 @@ def decode_actor_context(value: str) -> tuple[str, str | None]:
     except UnicodeEncodeError as e:
         raise ActorContextError("The actor context display name is not valid UTF-8") from e
     return principal_id, display_name
+
+
+def actor_context_credential(value: str) -> tuple[str | None, str | None]:
+    """Return the ``source`` and ``authentication_method`` in an actor context header.
+
+    They tell how the person signed in at the gateway: ``web`` and
+    ``gateway_session`` for a browser session, ``api`` and ``api_token`` for
+    a personal API token. A claim that is not a string is ``None``. As
+    :func:`decode_actor_context`, this function does not check the
+    signature: give it only a value that :func:`read_actor_context` accepted.
+    Raises :class:`ActorContextError` when the value cannot be read.
+    """
+    claims = _actor_context_claims(value)
+    source = claims.get("source")
+    method = claims.get("authentication_method")
+    return (
+        source if isinstance(source, str) else None,
+        method if isinstance(method, str) else None,
+    )
 
 
 NO_ACTOR_KEYS_DETAIL = (

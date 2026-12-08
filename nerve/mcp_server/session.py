@@ -11,17 +11,24 @@ same session id.
 No DB migration is needed: the satellite is just a regular ``sessions``
 row with ``source="external"`` and ``metadata`` JSON carrying the client
 name, the raw mcp-session-id, and an optional client-supplied id.
+
+The client of a person (external mode, see :mod:`nerve.mcp_server.person`)
+gets a satellite session of its own for each connection, which the person
+creates and causes. Its ID contains the person's actor ID (see
+:meth:`SatelliteSessionResolver.resolve_person`).
 """
 
 from __future__ import annotations
 
 import logging
+import re
 from typing import TYPE_CHECKING
 
 from nerve.session_origin import external_origin
 
 if TYPE_CHECKING:
     from nerve.db import Database
+    from nerve.identity import Actor
 
 logger = logging.getLogger(__name__)
 
@@ -40,6 +47,18 @@ def _sanitize_client_name(name: str | None) -> str:
 
 
 _CODEX_CLIENT_NAMES = {"codex", "codex_exec", "codex_tui"}
+
+# The MCP session IDs that can be part of a person's satellite session ID.
+# The SDK issues 32 hexadecimal digits. A request of protocol version
+# 2026-07-28 has no MCP session, and its header is not checked.
+_PERSON_CONNECTION_ID = re.compile(r"[A-Za-z0-9_.-]{1,128}")
+
+# The identifier of a person's requests without a usable MCP session ID.
+PERSON_STATELESS = "stateless"
+
+
+class SatelliteSessionRefused(Exception):
+    """A satellite session ID that names a session of another actor."""
 
 
 def _looks_like_codex_thread_id(value: str | None) -> bool:
@@ -87,6 +106,18 @@ class SatelliteSessionResolver:
         (best-effort fallback).
         """
         return f"external:{_sanitize_client_name(client_name)}:{identifier}"
+
+    @staticmethod
+    def build_person_session_id(
+        client_name: str | None, actor_id: str, identifier: str,
+    ) -> str:
+        """Build the satellite session ID of a person's client connection.
+
+        Format: ``external:<client_name>:<actor_id>:<identifier>``. The
+        actor ID makes the IDs of two people different, also for the same
+        client name and identifier.
+        """
+        return f"external:{_sanitize_client_name(client_name)}:{actor_id}:{identifier}"
 
     @staticmethod
     def build_codex_session_id(thread_id: str) -> str:
@@ -199,6 +230,67 @@ class SatelliteSessionResolver:
         except Exception:
             await self._survivable_or_raise(sid)
 
+        return sid
+
+    async def resolve_person(
+        self,
+        actor: "Actor",
+        *,
+        client_name: str | None,
+        mcp_session_id: str | None,
+    ) -> str:
+        """Return the satellite session ID of a person's MCP connection.
+
+        The session is created when it does not exist: the person is its
+        creator and its cause, so the agent's work for the person's tool
+        calls is attributed to the person. The ID is
+        :meth:`build_person_session_id` of the client name, the person's
+        actor ID and the MCP session ID. A request without a usable MCP
+        session ID (a request of protocol version 2026-07-28 has none) uses
+        :data:`PERSON_STATELESS`: then each person has one such session for
+        each client name. The Codex thread convergence of :meth:`resolve`
+        does not apply.
+
+        Raises :class:`SatelliteSessionRefused` when a session with that ID
+        exists and another actor created it, and whatever stopped the row
+        being created (see :meth:`resolve`).
+        """
+        safe_client = _sanitize_client_name(client_name)
+        identifier = (
+            mcp_session_id
+            if mcp_session_id and _PERSON_CONNECTION_ID.fullmatch(mcp_session_id)
+            else PERSON_STATELESS
+        )
+        sid = self.build_person_session_id(safe_client, actor.actor_id, identifier)
+
+        row = await self.db.get_session(sid)
+        if row is None:
+            metadata = {
+                "client_name": safe_client,
+                "mcp_session_id": identifier,
+                "runtime": f"{safe_client}-external",
+            }
+            try:
+                row = await self.db.create_session(
+                    session_id=sid,
+                    title=f"{safe_client} ({identifier[:8]})",
+                    source="external",
+                    metadata=metadata,
+                    status="active",
+                    actor=actor,
+                    origin=external_origin(safe_client),
+                )
+                logger.info(
+                    "Created satellite session %s for a person (client=%s)",
+                    sid, safe_client,
+                )
+            except Exception:
+                await self._survivable_or_raise(sid)
+                row = await self.db.get_session(sid)
+        if (row or {}).get("created_by_actor_id") != actor.actor_id:
+            raise SatelliteSessionRefused(
+                "This MCP session belongs to another actor",
+            )
         return sid
 
     async def _survivable_or_raise(self, sid: str) -> None:
