@@ -1142,20 +1142,36 @@ class TestUploadOriginSettings:
          ("https://store.example.test:443", "https://s3.example.test:8443")),
         (["http://localhost:9000", "http://127.0.0.1:9000", "http://store.dev.localhost:9000", "http://[::1]:9000"],
          ("http://localhost:9000", "http://127.0.0.1:9000", "http://store.dev.localhost:9000", "http://[::1]:9000")),
+        # http for a host that is not loopback: a private address, a name.
+        ("http://192.0.2.10:8080, http://Store.Example.COM., http://[2001:db8::1]:8080",
+         ("http://192.0.2.10:8080", "http://store.example.com:80", "http://[2001:db8::1]:8080")),
         ("", ()),
     ])
     def test_origins_are_kept_in_one_form(self, value, origins):
         assert NerveConfig.from_dict({"artifacts": {"upload_origins": value}}).artifacts.upload_origins == origins
 
+    def test_a_link_to_an_http_origin_of_the_list_passes_the_link_check(self):
+        config = NerveConfig.from_dict({"artifacts": {"upload_origins": "http://198.51.100.7:8080"}})
+        allowed = publish_mod.allowed_upload_origins(config.artifacts.upload_origins)
+        link = "http://198.51.100.7:8080/bucket/t/x?X-Amz-Signature=abc"
+        assert publish_mod.upload_origin(link) in allowed
+        # The same host with another scheme or port is another origin.
+        assert publish_mod.upload_origin("https://198.51.100.7:8080/bucket/t/x") not in allowed
+        assert publish_mod.upload_origin("http://198.51.100.7/bucket/t/x") not in allowed
+
     @pytest.mark.parametrize("entry", [
-        "http://store.example.test",          # http for a host that is not loopback
-        "http://192.0.2.10:9000",
         "https://store.example.test/bucket",   # not only an origin
         "https://store.example.test?x=1",
+        "https://store.example.test#x",
         "https://user@store.example.test",
+        "http://192.0.2.10:8080/bucket",
+        "http://192.0.2.10:8080?x=1",
+        "http://user@192.0.2.10:8080",
+        "http://",
         "store.example.test",
         "ftp://store.example.test",
         "https://store.example.test:99999",
+        "http://192.0.2.10:99999",
     ])
     def test_a_wrong_entry_stops_the_start(self, entry):
         from nerve.config import ConfigError
