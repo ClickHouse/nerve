@@ -69,8 +69,8 @@ class HostedChatProvider:
     ``switched_on`` and ``settings`` are read for each use, so they follow a
     reload. ``channel_options`` gives the provider's presentation rules, as
     keyword arguments of :class:`~nerve.channels.hosted.channel.HostedChannel`:
-    ``is_id``, ``reaction_names`` and ``button_style``. A provider without
-    them gets the channel's defaults. ``subscribes`` says that the gateway
+    ``is_id``, ``is_channel_id``, ``reaction_names`` and ``button_style``. A
+    provider without them gets the channel's defaults. ``subscribes`` says that the gateway
     takes the provider's events only for an agent whose ``subscriptions``
     frame names the provider. While such a provider is switched on, the
     frame carries an entry with its name and no filters; while it is off,
@@ -114,8 +114,20 @@ def _slack_settings(config: NerveConfig) -> HostedChannelSettings:
     )
 
 
+# The first letters of a Slack channel ID: a public channel (C) or a
+# private channel (G).
+SLACK_CHANNEL_ID_PREFIXES = ("C", "G")
+
+
+def _slack_channel_id(value: str) -> bool:
+    """Whether *value* is the ID of a public or private Slack channel."""
+    from nerve.channels.slack import is_slack_id
+
+    return value.startswith(SLACK_CHANNEL_ID_PREFIXES) and is_slack_id(value)
+
+
 def _slack_channel_options() -> dict[str, Any]:
-    """Slack IDs, short reaction names, and the button styles of notification cards.
+    """Slack IDs and channel IDs, short reaction names, and the button styles of notification cards.
 
     The config does not choose the conversation of a card: the gateway posts
     it in the agent's notification channel, which an admin sets in the
@@ -126,6 +138,7 @@ def _slack_channel_options() -> dict[str, Any]:
 
     return {
         "is_id": is_slack_id,
+        "is_channel_id": _slack_channel_id,
         "reaction_names": slack_emoji_by_name(),
         "button_style": approval_style,
     }

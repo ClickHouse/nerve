@@ -618,14 +618,20 @@ class TestListChannelConversationsHandler:
         assert (text, is_error) == ("The email channel cannot list its conversations.", False)
         channel.list_conversations.assert_not_awaited()
 
-    async def test_each_channel_is_a_line_and_the_last_line_gives_the_target_form(self):
-        text, _ = await self.text(self.ctx(self.listing("deploys", "incidents")))
+    @pytest.mark.parametrize("outbound", [True, False])
+    async def test_each_channel_is_a_line_and_the_target_form_follows_while_sends_are_offered(self, outbound):
+        config = _listing_config()
+        config.slack.allow_outbound = outbound
+        assert bool(config.outbound_channels) is outbound
 
-        assert text.splitlines() == [
-            "#deploys (C0ROOM0000)",
-            "#incidents (C0ROOM0001)",
-            "Use #name as the target of send_channel_message; for a channel whose name is in quotes, use its ID.",
-        ]
+        text, _ = await self.text(self.ctx(self.listing("deploys", "incidents"), config))
+
+        target_form = (
+            "Use #name as the target of send_channel_message; for a channel whose name is in quotes, use its ID."
+        )
+        assert text.splitlines() == ["#deploys (C0ROOM0000)", "#incidents (C0ROOM0001)"] + (
+            [target_form] if outbound else []
+        )
 
     @pytest.mark.parametrize("name", [
         "deploys #forged",

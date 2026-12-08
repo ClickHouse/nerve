@@ -114,9 +114,14 @@ class StreamManager:
             last_event_at = when.replace(microsecond=0).isoformat().replace("+00:00", "Z")
         return {
             "streams": len(streams),
-            "connected": any(stream.ready for stream in streams),
+            "connected": self.connected,
             "last_event_at": last_event_at,
         }
+
+    @property
+    def connected(self) -> bool:
+        """Whether a stream has finished its negotiation (``ready``)."""
+        return any(stream.ready for stream in self.streams)
 
     # ------------------------------------------------------------------ #
     #  Endpoint                                                            #

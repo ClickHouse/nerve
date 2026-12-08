@@ -545,7 +545,8 @@ UNLISTED_CHANNELS = (
     "A channel is not listed when the bot is not a member, when the channel is not in the "
     "agent's channel settings, when it is archived, or when it is shared with another organization."
 )
-# The last line of a list: the target form that works with every connection.
+# The last line of a list while send_channel_message is offered: the target
+# form that works with every connection.
 LISTED_TARGETS = (
     "Use #name as the target of send_channel_message; for a channel whose name is in quotes, use its ID."
 )
@@ -571,8 +572,10 @@ def _listed_channel(conversation) -> str:
 async def list_channel_conversations_handler(ctx: ToolContext, args: dict) -> ToolResult:
     """List the channels that the agent can name on a transport, one line each.
 
-    Each line names one channel (:func:`_listed_channel`), and a last line
-    gives the target form. A transport that cannot list
+    Each line names one channel (:func:`_listed_channel`). While
+    ``send_channel_message`` is offered for the transport
+    (``outbound_channels`` of the config), a last line gives the target
+    form. A transport that cannot list
     (``listing_channels`` of the config), and a channel gateway that
     cannot, give a plain answer at once; a transport failure is ``is_error``.
     """
@@ -601,7 +604,9 @@ async def list_channel_conversations_handler(ctx: ToolContext, args: dict) -> To
     if not entries:
         return ToolResult.text(f"No {name} channels to list. {UNLISTED_CHANNELS}")
     lines = [_listed_channel(conversation) for _, conversation in entries]
-    return ToolResult.text("\n".join([*lines, LISTED_TARGETS]))
+    if name in config.outbound_channels:
+        lines.append(LISTED_TARGETS)
+    return ToolResult.text("\n".join(lines))
 
 
 NOTIFY_SPEC = ToolSpec(

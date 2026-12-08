@@ -357,6 +357,7 @@ class HostedChannel(BaseChannel):
         *,
         max_inflight: int = MAX_INFLIGHT,
         is_id: Callable[[str], bool] | None = None,
+        is_channel_id: Callable[[str], bool] | None = None,
         operations: OperationRunner | None = None,
         reaction_names: Mapping[str, str] | None = None,
         notifications: Any | None = None,
@@ -368,6 +369,8 @@ class HostedChannel(BaseChannel):
         self._config = config
         self._max_inflight = max_inflight
         self._is_id = is_id
+        # The IDs that a list or a lookup may give: channel IDs only.
+        self._is_channel_id = is_channel_id or is_id
         self._operations = operations
         self._reaction_names = dict(reaction_names or {})
         # The notification service and the style of an answer button.
@@ -1017,11 +1020,11 @@ class HostedChannel(BaseChannel):
         return f"{conversation}:{thread}" if thread else conversation
 
     def _addressable(self, conversation_id: str) -> bool:
-        """Whether *conversation_id* is a target by itself: a conversation ID without ``:``."""
+        """Whether *conversation_id* is a target by itself: a channel ID without ``:``."""
         return (
             ":" not in conversation_id
             and valid_identifier(conversation_id)
-            and (self._is_id is None or self._is_id(conversation_id))
+            and (self._is_channel_id is None or self._is_channel_id(conversation_id))
         )
 
     def _note_found(self, matches: list[tuple[uuid.UUID, str]]) -> None:
@@ -1045,22 +1048,25 @@ class HostedChannel(BaseChannel):
     async def _listing_connections(self) -> list[uuid.UUID]:
         """The connections of the provider that advertise ``conversation_list``, in a fixed order.
 
-        While no stream serves the provider, this waits for one as an
-        operation does. Raises :class:`ListingUnsupported` when the streams
-        that serve the provider do not advertise it, and
-        :class:`OperationFailed` when no stream serves the provider.
+        While no stream is ready, this waits for one as an operation does.
+        Raises :class:`ListingUnsupported` when the streams that serve the
+        provider do not advertise it, :class:`OutboundRefused` when ready
+        streams serve no connection of the provider, and
+        :class:`OperationFailed` when no stream is ready.
         """
         if self._operations is None:
             raise OperationFailed(CONVERSATION_LIST, "unavailable", "provider_unavailable", local=True,
                                   detail="no gateway streams")
         streams = self._operations.streams
         listing = streams.connections(CONVERSATION_LIST, self._provider)
-        if not listing and not streams.serves(self._provider):
+        if not listing and not streams.serves(self._provider) and not streams.connected:
             listing = await self._operations.connections(CONVERSATION_LIST, self._provider)
         if listing:
             return sorted(listing)
         if streams.serves(self._provider):
             raise ListingUnsupported()
+        if streams.connected:
+            raise OutboundRefused(f"no {self._provider} connection serves this agent")
         raise OperationFailed(CONVERSATION_LIST, "unavailable", "provider_unavailable", local=True,
                               detail=f"no stream serves a {self._provider} connection")
 

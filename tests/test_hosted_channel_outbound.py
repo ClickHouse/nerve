@@ -840,7 +840,9 @@ class TestChannelNames:
         (DEPLOYS, "incidents"),
         (f"{DEPLOYS}:1700000000.000100", "deploys"),
         ("c0deploys", "deploys"),
-    ], ids=["another_name", "id_with_a_thread", "not_a_slack_id"])
+        ("D0DIRECT01", "deploys"),
+        ("U0MEMBER01", "deploys"),
+    ], ids=["another_name", "id_with_a_thread", "not_a_slack_id", "direct_id", "user_id"])
     async def test_a_lookup_answer_that_is_not_the_named_channel_is_a_failure(self, hosted, answer):
         stream = await listing_stream(hosted)
         hosted.gateway.script("conversation_lookup", found(answer))
@@ -851,6 +853,14 @@ class TestChannelNames:
         assert records(hosted, "send") == []
         assert hosted.runtime.channels["slack"].connection_for(answer[0]) is None
         assert not stream.closed.is_set()
+
+    async def test_a_private_channel_id_resolves(self, hosted):
+        await listing_stream(hosted)
+        hosted.gateway.script("conversation_lookup", found(("G0PRIVATE1", "deploys")))
+
+        text, is_error = await send_tool(hosted, target="#deploys")
+
+        assert not is_error and text.startswith("Message sent to slack target #deploys (G0PRIVATE1).")
 
     async def test_a_name_with_a_leading_hash_matches_as_at_the_gateway(self, hosted):
         await listing_stream(hosted)
@@ -989,14 +999,41 @@ class TestListTool:
         await listing_stream(hosted)
         hosted.gateway.script("conversation_list", found(
             (DEPLOYS, "deploys"), ("C0FORGED1:1700000000.000100", "secret-room"), ("c0lower01", "other-room"),
+            ("D0DIRECT01", "direct-room"), ("U0MEMBER01", "person"), ("G0PRIVATE1", "private-room"),
         ))
 
         with caplog.at_level(logging.INFO):
             text, _ = await list_tool(hosted)
 
-        assert text.splitlines() == [f"#deploys ({DEPLOYS})", LISTED_TARGETS]
-        assert "left out 2 channels" in caplog.text
-        assert not any(value in caplog.text for value in ("C0FORGED1", "c0lower01", "secret-room", "other-room"))
+        assert text.splitlines() == [f"#deploys ({DEPLOYS})", "#private-room (G0PRIVATE1)", LISTED_TARGETS]
+        assert "left out 4 channels" in caplog.text
+        assert not any(value in caplog.text for value in (
+            "C0FORGED1", "c0lower01", "D0DIRECT01", "U0MEMBER01", "secret-room", "other-room", "direct-room", "person",
+        ))
+
+    async def test_without_send_channel_message_the_list_has_no_target_line(self, hosted):
+        await listing_stream(hosted)
+        hosted.config.slack.allow_outbound = False
+        hosted.gateway.script("conversation_list", found((DEPLOYS, "deploys")))
+
+        text, _ = await list_tool(hosted)
+
+        assert text == f"#deploys ({DEPLOYS})"
+
+    async def test_a_gateway_that_serves_no_slack_connection_gets_a_plain_answer_at_once(self, hosted):
+        stream = await hosted.stream(advertise=False)
+        await stream.advertise(provider="email", operations=["file_read"])
+        await hosted.gateway.wait_for(lambda: hosted.runtime.streams.connections("file_read", "email"))
+        loop = asyncio.get_running_loop()
+        started = loop.time()
+
+        listed, listed_error = await list_tool(hosted)
+        sent, sent_error = await send_tool(hosted, target="#deploys")
+
+        assert (listed, listed_error) == ("Cannot list the slack channels: no slack connection serves this agent", False)
+        assert not sent_error and sent.endswith("no slack connection serves this agent")
+        assert loop.time() - started < FAST_OPERATIONS.stream_wait
+        assert hosted.gateway.operations == []
 
     async def test_a_gateway_that_cannot_list_gets_a_plain_answer(self, hosted):
         await listing_stream(hosted, (CONNECTION_ID, CAPABILITIES["operations"]))

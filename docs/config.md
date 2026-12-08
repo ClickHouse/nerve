@@ -1647,7 +1647,9 @@ agent can name, one line `#name (ID)` for each: the channels where the bot
 is a member and the agent's channel policy has an entry, without archived
 channels and without channels shared with another organization. A name with
 white space or one of `#():` shows as `ID (name "...")`, and a channel whose
-ID is not a Slack conversation ID is left out. The list does not say what
+ID is not a Slack channel ID (`C` or `G`, then the ID) is left out. While
+`send_channel_message` is offered, a last line says to use `#name` as its
+target. The list does not say what
 the agent may do in a channel. A `send_channel_message` target `#name`, or
 `#name:<thread>` for a thread, resolves to the one listed channel of that
 name, ignoring case, before the checks above. No match, or more than one,
@@ -1659,7 +1661,8 @@ name is looked up only while `slack.allow_outbound` is on. The tool is
 offered while Slack is on in hosted mode with usable `channels.hosted`
 settings. When none of the Slack connections advertises
 `conversation_list`, the tool and a `#name` target get a refusal that asks
-for the conversation ID.
+for the conversation ID. When the gateway is connected but serves no Slack
+connection for the agent, they get a refusal that says so.
 
 `send_file` uploads a file of up to the connection's advertised file limit
 in chunks after its operation. The attachments of a message that starts a
