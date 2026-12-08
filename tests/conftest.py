@@ -2,17 +2,24 @@
 
 import asyncio
 import os
+import shutil
+import sqlite3
 import sys
 import tempfile
+import uuid
+from contextlib import closing
 from dataclasses import dataclass
 from pathlib import Path
 
+import bcrypt
 import pytest
 import pytest_asyncio
 
 import nerve.config  # imported so its constants can be re-pointed
 from nerve import paths
 from nerve.db import Database
+from nerve.db import base as db_base
+from nerve.db.accounts import SYSTEM_ACTOR_ID_TRIGGER, SYSTEM_ACTOR_ID_TRIGGER_SQL
 from nerve.identity import Actor
 
 # Machine-local paths that are already materialized by the time a fixture runs,
@@ -356,3 +363,109 @@ async def db(tmp_path):
     await database.connect()
     yield database
     await database.close()
+
+
+def pytest_configure(config):
+    config.addinivalue_line(
+        "markers",
+        "real_migrations: open each new database by running every migration, "
+        "not by copying the migrated template",
+    )
+    config.addinivalue_line(
+        "markers", "real_bcrypt_cost: hash passwords at the production bcrypt cost",
+    )
+
+
+# Database.connect as Nerve defines it, before the fixture below wraps it.
+_CONNECT_WITH_MIGRATIONS = db_base.Database.connect
+
+
+@pytest.fixture(scope="session")
+def _migrated_template(tmp_path_factory):
+    """A database file that has all migrations, made once for each process.
+
+    Running all migrations on a new file takes about 80 ms, and the suite opens
+    some thousands of new databases.
+    """
+    path = tmp_path_factory.mktemp("migrated-template") / "nerve.db"
+
+    async def _build():
+        database = Database(path)
+        await _CONNECT_WITH_MIGRATIONS(database)
+        await database.close()
+
+    asyncio.run(_build())
+    return path
+
+
+def _copy_template(template: Path, target: Path) -> None:
+    """Copy the template to ``target`` and give it its own system actor ID.
+
+    Migration v047 gives each new database a random system actor ID, and in a
+    new database only ``actor_refs`` holds it. A trigger refuses the change, so
+    it is dropped and made again in the same transaction, as
+    ``AccountStore._rekey_system_actor`` does.
+    """
+    target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    shutil.copyfile(template, target)
+    os.chmod(target, 0o600)
+    with closing(sqlite3.connect(target, isolation_level=None)) as connection:
+        connection.execute("BEGIN IMMEDIATE")
+        connection.execute(f"DROP TRIGGER {SYSTEM_ACTOR_ID_TRIGGER}")
+        connection.execute(
+            "UPDATE actor_refs SET id = ? WHERE kind = 'system'", (str(uuid.uuid4()),),
+        )
+        connection.execute(SYSTEM_ACTOR_ID_TRIGGER_SQL)
+        connection.execute("COMMIT")
+
+
+@pytest.fixture(autouse=True)
+def _new_databases_from_template(_migrated_template, monkeypatch, request):
+    """Open a database file that does not exist yet from the migrated template.
+
+    A file that exists is opened as usual, so a test that makes an old schema
+    gets its migrations. A test that must run all migrations on a new file
+    uses the ``real_migrations`` marker.
+    """
+    if request.node.get_closest_marker("real_migrations"):
+        return
+
+    async def connect(self):
+        if not self.db_path.exists():
+            _copy_template(_migrated_template, self.db_path)
+        await _CONNECT_WITH_MIGRATIONS(self)
+
+    monkeypatch.setattr(db_base.Database, "connect", connect)
+
+
+# A bcrypt hash at the production cost takes about 0.25 s. Tests that are not
+# about the cost hash at the lowest cost that bcrypt accepts.
+_TEST_BCRYPT_COST = 4
+_TEST_DECOY_HASH = bcrypt.hashpw(b"decoy", bcrypt.gensalt(rounds=_TEST_BCRYPT_COST)).decode()
+_GENSALT = bcrypt.gensalt
+
+
+@pytest.fixture(autouse=True)
+def _cheap_bcrypt_cost(monkeypatch, request):
+    """Set the policy bcrypt cost to 4, with a decoy hash at the same cost.
+
+    The login failure budget compares the stored costs with the policy cost
+    and measures the decoy, so the three values change together, and no
+    budget measured at another cost stays in force.
+    ``bcrypt.gensalt()`` without ``rounds`` gives the cost too. Tests about the
+    cost use the ``real_bcrypt_cost`` marker.
+    """
+    if request.node.get_closest_marker("real_bcrypt_cost"):
+        return
+    from nerve.gateway import auth as auth_module
+    from nerve.gateway.routes import auth as auth_routes
+
+    monkeypatch.setattr(auth_module, "BCRYPT_COST", _TEST_BCRYPT_COST)
+    monkeypatch.setattr(auth_routes, "BCRYPT_COST", _TEST_BCRYPT_COST)
+    monkeypatch.setattr(auth_routes, "_DECOY_HASH", _TEST_DECOY_HASH)
+    for measured in ("_policy_comparison_seconds", "_calibrated_budget", "_failure_budget"):
+        monkeypatch.setattr(auth_routes, measured, None)
+    monkeypatch.setattr(
+        bcrypt, "gensalt",
+        lambda rounds=_TEST_BCRYPT_COST, prefix=b"2b": _GENSALT(rounds=rounds, prefix=prefix),
+    )

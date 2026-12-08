@@ -324,5 +324,7 @@ See [docs/config.md](docs/config.md) for all options.
 ## Testing
 
 ```bash
-pytest tests/ -v
+pytest tests/ -n auto
 ```
+
+`-n auto` (pytest-xdist) runs one worker for each CPU. Without it, the suite runs in one process.

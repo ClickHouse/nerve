@@ -20,11 +20,11 @@ jobs:
   backend-tests:
     name: Backend tests (Python ${{ matrix.python-version }})
     runs-on: ubuntu-latest
-    # The suite takes 11 to 15 minutes on a hosted runner. The limit leaves
+    # The suite takes about 4 minutes on a hosted runner. The limit leaves
     # room above that, and a hang still fails long before the 6h default
     # (2026-07-27: a test awaiting a task on a dead TestClient portal loop
     # parked two runs for 6h each).
-    timeout-minutes: 25
+    timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
@@ -68,7 +68,10 @@ jobs:
         run: uv sync --extra test --locked --python ${{ matrix.python-version }}
 
       - name: Run test suite
-        run: .venv/bin/pytest tests/ -v
+        # One pytest-xdist worker for each of the runner's 4 CPUs. 8 workers
+        # were not faster on the same runner. -rfE lists the failures and
+        # errors at the end; --durations shows the slowest tests.
+        run: .venv/bin/pytest tests/ -n 4 -q -rfE --durations=20
 
       - name: Check new migrations are numbered above main's highest
         # The runner skips versions at or below the database's current one. A PR is
