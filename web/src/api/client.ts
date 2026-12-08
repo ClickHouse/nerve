@@ -235,6 +235,10 @@ export interface SetupMemoryDetail {
   backend?: string;
   openai_api_key: SecretOut;
   embeddings_chosen: boolean;
+  /** `memory.embed_base_url`; empty: the OpenAI API. */
+  embed_base_url?: string;
+  /** `memory.embed_api_key` is set: it wins over `openai_api_key`. */
+  embed_key_set?: boolean;
   embed_model: string;
 }
 

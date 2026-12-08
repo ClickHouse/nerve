@@ -658,7 +658,7 @@ feature depending on it breaks on the next restart. Supply each one as `${ENV_VA
 referenced from `settings.yaml` before you lock the box. The usual ones:
 `auth.jwt_secret`, `auth.password_hash`, `telegram.bot_token`,
 `slack.bot_token`/`slack.app_token`,
-`anthropic_api_key`/`openai_api_key`, `xmemory.api_key`.
+`anthropic_api_key`/`openai_api_key`, `memory.embed_api_key`, `xmemory.api_key`.
 
 `auth.jwt_secret` is optional. A locked instance without it generates a signing
 secret on its first start and keeps it in `nerve.db`, which is machine-local
@@ -2283,7 +2283,9 @@ vision use it too.
 | `memory.recall_model` | string | `claude-sonnet-5-5` | Model for recall routing |
 | `memory.memorize_model` | string | `claude-sonnet-5-5` | Model for extraction & preprocessing |
 | `memory.fast_model` | string | `claude-haiku-5-5` | Model for categorization, date resolution, knowledge filtering |
-| `memory.embed_model` | string | *(empty)* | Embedding model (only used when `openai_api_key` is set, e.g. `text-embedding-3-small`) |
+| `memory.embed_model` | string | *(empty)* | Embedding model, e.g. `text-embedding-3-small`; set it whenever an embeddings key is set. Existing vectors stay comparable only with the same model and dimensions |
+| `memory.embed_base_url` | string | *(empty)* | OpenAI-compatible embeddings endpoint, with the version path (Nerve sends `POST <url>/embeddings`), for example an LLM gateway. Empty means `https://api.openai.com/v1`. An invalid value stops startup. Needs a restart |
+| `memory.embed_api_key` | string | *(empty)* | Key for the embeddings endpoint, sent as `Authorization: Bearer <key>`. Empty means `openai_api_key`. With neither key, memU uses LLM-based recall. A secret: keep it in `config.local.yaml` or reference it as `${VAR}`, not in `settings.yaml`. Needs a restart |
 | `memory.semantic_dedup_threshold` | float | `0.85` | Cosine similarity threshold for semantic deduplication (0 to disable) |
 | `memory.knowledge_filter` | bool | `false` | Post-extraction LLM filter that deletes generic knowledge items (extra Haiku API call per memorize) |
 | `memory.categories` | list | `[]` | Seed categories — each entry has `name` and `description` fields. Used for semantic routing when memorizing and recalling facts. `nerve init` populates mode-appropriate defaults (personal: relationships, finances, health, etc.; worker: patterns, procedures, approvals, etc.). The Loom backend does not use them. |
@@ -3689,7 +3691,7 @@ When `provider.aws_region` is empty, these calls use `AWS_REGION`,
 |-----|------|-------------|
 | `anthropic_api_key` | string | Anthropic API key (agent + memU chat). Not required when proxy is enabled. When unset, an `ANTHROPIC_API_KEY` in the daemon's environment is used by the agent, memory, title generation and the model catalogue alike. |
 | `claude_oauth_token` | string | A Claude subscription token from `claude setup-token`, exported to the Claude CLI as `CLAUDE_CODE_OAUTH_TOKEN` when no API key is set (an API key wins when both exist). Chat only: memory, titles and cron jobs call the API directly and still need `anthropic_api_key`. Written by the Model step's subscription option or by Docker credential forwarding. Hot for new sessions. |
-| `openai_api_key` | string | OpenAI API key (optional — enables vector-based memory search via embeddings; without it, LLM-based recall is used) |
+| `openai_api_key` | string | OpenAI API key (optional — enables vector-based memory search via embeddings; without it or `memory.embed_api_key`, LLM-based recall is used) |
 | `brave_search_api_key` | string | Brave Search API key (optional) |
 
 ## Anthropic-compatible endpoint
