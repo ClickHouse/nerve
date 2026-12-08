@@ -236,8 +236,8 @@ gh pr create --repo https://github.com/ClickHouse/nerve \
 # Install / resync exactly what uv.lock says (what CI does)
 uv sync --locked --extra test
 
-# Run all tests (~1 minute)
-.venv/bin/pytest tests/ -v
+# Run all tests, one pytest-xdist worker for each CPU (about 4 minutes on 4 CPUs)
+.venv/bin/pytest tests/ -n auto -q
 
 # Run one file, one class, or a keyword selection
 .venv/bin/pytest tests/test_sessions.py -v

@@ -97,6 +97,7 @@ dependencies = [
 test = [
     "pytest>=8,<10",
     "pytest-asyncio>=0.24,<2",
+    "pytest-xdist>=3.6,<4",
 ]
 
 [project.scripts]
