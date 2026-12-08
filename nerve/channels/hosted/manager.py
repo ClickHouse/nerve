@@ -114,14 +114,9 @@ class StreamManager:
             last_event_at = when.replace(microsecond=0).isoformat().replace("+00:00", "Z")
         return {
             "streams": len(streams),
-            "connected": self.connected,
+            "connected": any(stream.ready for stream in streams),
             "last_event_at": last_event_at,
         }
-
-    @property
-    def connected(self) -> bool:
-        """Whether a stream has finished its negotiation (``ready``)."""
-        return any(stream.ready for stream in self.streams)
 
     # ------------------------------------------------------------------ #
     #  Endpoint                                                            #
@@ -242,17 +237,6 @@ class StreamManager:
             if stream.supports(connection_id, operation)
             and (provider is None or capabilities.serves(provider))
         }
-
-    def serves(self, provider: str) -> bool:
-        """Whether a ready stream has the capabilities of a connection that serves *provider*.
-
-        The operations that the connection advertises do not count.
-        """
-        return any(
-            capabilities.serves(provider)
-            for stream in self.streams if stream.ready
-            for capabilities in stream.capabilities.values()
-        )
 
     async def wait_for_change(self, timeout: float) -> None:
         """Wait up to *timeout* seconds for a stream, request, or capability change."""

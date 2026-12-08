@@ -1648,23 +1648,26 @@ is a member and the agent's channel policy has an entry, without archived
 channels and without channels shared with another organization. A name with
 white space or one of `#():` shows as `ID (name "...")`, and a channel whose
 ID is not a Slack channel ID (`C` or `G`, then the ID) is left out. While
-`send_channel_message` is offered, a last line says to use `#name` as its
-target. The list does not say what
-the agent may do in a channel. A `send_channel_message` target `#name`, or
-`#name:<thread>` for a thread, resolves to the one listed channel of that
-name, ignoring case, before the checks above. No channel, or more than one
-channel, is a refusal; the same channel from two Slack connections counts
-once. The answer of a send names the ID. A lookup answer with
-another name or an ID that is not valid is a failure, and nothing is sent.
-A channel that a lookup found, and that has no connection from an earlier
-event, then uses the connection that found it, also for a send by its ID. A
-name is looked up only while `slack.allow_outbound` is on. The tool is
-offered while Slack is on in hosted mode with usable `channels.hosted`
-settings. When none of the Slack connections advertises
-`conversation_list`, the tool and a `#name` target get a refusal that asks
-for the conversation ID. When the gateway is connected but serves no Slack
-connection for the agent, they get a refusal that says so, after a wait of
-up to 10 seconds for a Slack connection.
+`send_channel_message` is offered, a last line says to use `#name` or the ID
+as its target. The list does not say what the agent may do in a channel. A
+`send_channel_message` target `#name`, or `#name:<thread>` for a thread,
+resolves to the one listed channel of that name, ignoring case, before the
+checks above. No channel, or more than one, is a refusal, and the answer of
+a send names the ID. A lookup answer with another name or an ID that is not
+valid is a failure, and nothing is sent. A name is looked up only while
+`slack.allow_outbound` is on. The tool is offered while Slack is on in
+hosted mode with usable `channels.hosted` settings.
+
+Nerve lists and looks up names on the one Slack connection that advertises
+`conversation_list`, the agent's own Slack app; a shared app does not list.
+When several Slack connections can send, a send to a channel (`C` or `G`)
+without a connection from an earlier event goes through that connection.
+When no connection advertises `conversation_list` within a wait of up to 10
+seconds, the tool and a `#name` target get a refusal that asks for the
+conversation ID; when more than one does, a refusal that says that several
+Slack workspaces serve the agent. Right after a gateway stream reconnects,
+one list or `#name` can get the first refusal before the connection is
+advertised again; a retry then works.
 
 `send_file` uploads a file of up to the connection's advertised file limit
 in chunks after its operation. The attachments of a message that starts a

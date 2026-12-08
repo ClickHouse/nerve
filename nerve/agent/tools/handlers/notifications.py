@@ -545,11 +545,8 @@ UNLISTED_CHANNELS = (
     "A channel is not listed when the bot is not a member, when the channel is not in the "
     "agent's channel settings, when it is archived, or when it is shared with another organization."
 )
-# The last line of a list while send_channel_message is offered: the target
-# form that works with every connection.
-LISTED_TARGETS = (
-    "Use #name as the target of send_channel_message; for a channel whose name is in quotes, use its ID."
-)
+# The last line of a list while send_channel_message is offered.
+LISTED_TARGETS = "Use #name or the ID as the target of send_channel_message."
 # The characters of the target syntax, which a name in the "#name (ID)" form cannot hold.
 _TARGET_SYNTAX = frozenset("#():")
 
@@ -603,7 +600,7 @@ async def list_channel_conversations_handler(ctx: ToolContext, args: dict) -> To
         return ToolResult.text(f"Failed to list the {name} channels: {e}", is_error=True)
     if not entries:
         return ToolResult.text(f"No {name} channels to list. {UNLISTED_CHANNELS}")
-    lines = [_listed_channel(conversation) for _, conversation in entries]
+    lines = [_listed_channel(conversation) for conversation in entries]
     if name in config.outbound_channels:
         lines.append(LISTED_TARGETS)
     return ToolResult.text("\n".join(lines))

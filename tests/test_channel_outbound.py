@@ -599,7 +599,7 @@ class TestListChannelConversationsHandler:
     def listing(*names: str) -> MagicMock:
         channel = MagicMock()
         channel.list_conversations = AsyncMock(return_value=[
-            (MagicMock(), ConversationReference(id=f"C0ROOM{n:04d}", kind="channel", display_name=name))
+            ConversationReference(id=f"C0ROOM{n:04d}", kind="channel", display_name=name)
             for n, name in enumerate(names)
         ])
         return channel
@@ -626,9 +626,7 @@ class TestListChannelConversationsHandler:
 
         text, _ = await self.text(self.ctx(self.listing("deploys", "incidents"), config))
 
-        target_form = (
-            "Use #name as the target of send_channel_message; for a channel whose name is in quotes, use its ID."
-        )
+        target_form = "Use #name or the ID as the target of send_channel_message."
         assert text.splitlines() == ["#deploys (C0ROOM0000)", "#incidents (C0ROOM0001)"] + (
             [target_form] if outbound else []
         )
