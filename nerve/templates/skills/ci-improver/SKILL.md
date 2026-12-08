@@ -64,6 +64,8 @@ These keep what is tested, so they are allowed:
   place of 1,000 items against a limit of 100. This is allowed when the
   limit is a setting and the test does not check its default value.
 - A wait for a condition instead of a fixed sleep.
+- A lower work factor for password hashes (bcrypt, scrypt, Argon2) in the
+  tests that do not check the cost or the time of a login.
 - The same tests in other shards, jobs or runners.
 - A result reused when none of its inputs changed, with the default branch
   running everything.
@@ -112,7 +114,19 @@ Compute these:
 | CPUs of the runner (`nproc`), and the workers a step uses (`Running 108 tests using 1 worker`) | Whether more CPUs or more jobs help |
 
 For test time, use the times for each package or test that the tool gives:
-`go test -json`, `pytest --durations=50`, a JUnit report.
+`go test -json`, `pytest --durations=50`, a JUnit report. When a run has no
+report but its log has one line for each test (`pytest -v`, `go test -v`),
+the time stamps of the log lines give the time of each test with no new
+run: read the log with `gh run view <run id> -R "$R" --job <job id> --log`,
+and subtract the time stamps of two result lines that follow each other.
+
+Put the test times into ranges (below 0.01 s, 0.1 s, 0.5 s, 1 s, 5 s) and
+add the time in each range. When most of the time is in thousands of tests
+of 0.05 to 0.5 s each, a few slow tests are not the cause. A setup step
+that most tests share is the cause. Find it and measure it: wrap the
+suspect calls (a database open, a password hash) in a small plugin that
+adds their calls and seconds for each worker, or profile one test file and
+sort by own time.
 
 When the team wants this for the long term, store each test result of each
 run in a database table: test, status, duration, commit, branch, pull
@@ -338,9 +352,15 @@ caches that help most.
   advisory lock of a migration tool), makes parallel tests wait or time out.
   Turn off `fsync`, `full_page_writes` and `synchronous_commit` on a test
   PostgreSQL, and give each test its own database.
-- Keep test workers at or below the physical cores. On runners with
-  hyperthreads, the default worker count of a test runner can be slower than
-  half of it (`--maxWorkers=50%`).
+- Before you add jobs, use all CPUs of one job with the workers of the test
+  runner (pytest-xdist `-n`, Jest and Vitest workers, Playwright `workers`).
+  Workers do not repeat the checkout and the install.
+- Measure some worker counts on the real runner: the physical cores,
+  `nproc`, and twice `nproc`. On runners with hyperthreads, the default
+  worker count of a test runner can be slower than half of it
+  (`--maxWorkers=50%`). More workers than the fastest count add no speed and
+  add failures that depend on load: on a 4-CPU runner, 4 pytest workers took
+  229 s, and 8 took 225 s with one new timing failure.
 - Run slow setup that the first steps do not need (for example a disk
   cleanup) in the background, and wait for it before the step that needs it.
 - Print the output of each part whole, in a collapsible group, so that one
@@ -410,7 +430,8 @@ Look for these patterns in the slowest packages:
 
 | Pattern | Fix |
 |---|---|
-| Each test runs all database migrations | Migrate once into a template database whose name has the hash of the migrations, then `CREATE DATABASE <test> TEMPLATE <template>` for each test and `DROP DATABASE ... WITH (FORCE)` after it |
+| Each test runs all database migrations | Migrate once into a template database whose name has the hash of the migrations, then `CREATE DATABASE <test> TEMPLATE <template>` for each test and `DROP DATABASE ... WITH (FORCE)` after it. For SQLite, migrate one file for each test process and copy it for each new database. A migration that makes a random value (an instance ID, a key) gives every copy the same value: give each copy a new one, the way the product changes it |
+| Password hashes at the production cost (bcrypt cost 12 takes about 0.25 s for each hash and each check) | Use the lowest work factor that the library accepts. Change the values that depend on it at the same time (a decoy hash, a timing budget), and the library default too (`gensalt()` with no argument). Keep the production cost in the tests that check the cost or the login time |
 | An expensive document or fixture is built in every constructor | Build it once, when it is first used |
 | A test builds and runs another program as a subprocess | Call the code in the test process, or read the committed output that another job checks |
 | Fixed sleeps (`time.Sleep`, `setTimeout`) | Wait for the condition, with a deadline |
@@ -577,6 +598,7 @@ often shows nothing.
 | A fixed sleep or a timer in a fake | Fails on a loaded runner ("after 3 dials") | Change the fake on the Nth event, not after a time |
 | Real clock, or a stopwatch started after the action | Fails under load; a measured time is shorter than the real one | Inject a clock, or `testing/synctest`; in browser tests, the page clock. Start the stopwatch before the action |
 | A timeout under test that also limits setup | "deadline exceeded" on a slow runner | Make the timeout longer than all the work it limits |
+| Two timeouts with the same value on one call (an outer deadline and the client's own timeout) | The error type or message changes under load | Map both to the same error, or give the inner timeout more time than the outer one |
 | Background work runs during shutdown (a short export interval) | `unexpected EOF`, a request body that is cut | A long interval, so that only the explicit flush runs |
 | Work still runs after stop | A count is one higher after stop | Stop waits until the work in flight ends |
 | The test writes the fake's state without the fake's lock | `race detected during execution of test` | Change the fake's state only through its locked methods |
@@ -641,6 +663,13 @@ often shows nothing.
   you rename or split jobs.
 - A workflow with `on: pull_request: branches: [main]` does not run for a
   pull request that is stacked on another branch.
+- Measure the options on the real runner before the pull request. On a
+  branch, give the workflow a matrix of the variants (for example 1 worker,
+  N workers and 2N workers), and start it with `gh workflow run <file> --ref
+  <branch>`. This works only when the workflow on the default branch has
+  `workflow_dispatch`. The run uses the workflow file of the branch. Print
+  `nproc` and `lscpu` in each job: the jobs of one run can get different CPU
+  models. Delete the branch after the measurement, with the person's word.
 - A new cache family is empty until the default branch saves it, so the
   pull request's own runs are cold. Report cold and warm times apart, and
   measure warm times after the merge.
