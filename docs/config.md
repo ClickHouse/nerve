@@ -1642,6 +1642,34 @@ decides in every case, and the agent gets a refusal without the gateway's
 reason. A message whose result is lost is not sent again, because it may
 already be in Slack.
 
+The `list_channel_conversations` tool lists the Slack channels that the
+agent can name, one line `#name (ID)` for each: the channels where the bot
+is a member and the agent's channel policy has an entry, without archived
+channels and without channels shared with another organization. A name with
+white space, one of `#():`, or a character that does not print shows as
+`ID (name "...")`, and a channel whose ID is not a Slack channel ID (`C` or
+`G`, then 1 to 30 capital letters and digits) is left out. While
+`send_channel_message` is offered, a last line says to use `#name` or the ID
+as its target. The list does not say what the agent may do in a channel. A
+`send_channel_message` target `#name`, or `#name:<thread>` for a thread,
+resolves to the one listed channel of that name, ignoring case, before the
+checks above. No channel, or more than one, is a refusal, and the answer of
+a send names the ID. A lookup answer with another name or an ID that is not
+valid is a failure, and nothing is sent. A name is looked up only while
+`slack.allow_outbound` is on. The tool is offered while Slack is on in
+hosted mode with usable `channels.hosted` settings.
+
+Nerve lists and looks up names on the one Slack connection that advertises
+`conversation_list`, the agent's own Slack app; a shared app does not list.
+When several Slack connections can send, a send to a channel (`C` or `G`)
+without a connection from an earlier event goes through that connection.
+When no connection advertises `conversation_list` within a wait of up to 10
+seconds, the tool and a `#name` target get a refusal that asks for the
+conversation ID; when more than one does, a refusal that says that several
+Slack workspaces serve the agent. Right after a gateway stream reconnects,
+one list or `#name` can get the first refusal before the connection is
+advertised again; a retry then works.
+
 `send_file` uploads a file of up to the connection's advertised file limit
 in chunks after its operation. The attachments of a message that starts a
 turn are read through the gateway before the turn, after the gateway has
@@ -2018,9 +2046,13 @@ from a cron run with no conversation attached. Its result names the target of
 the posted message's thread, so the agent can reply there.
 
 It is **off by default**: `slack.allow_outbound: true` enables the capability,
-and `slack.allow_channels` then bounds where it may go. The target must be a literal conversation id.
+and `slack.allow_channels` then bounds where it may go. With Socket Mode the
+target must be a literal conversation id.
 In hosted mode the channel gateway also decides where it may go, and a name
 rule in `allow_channels` cannot grant (see [Hosted mode](#hosted-mode)).
+In hosted mode the target is a conversation id or a channel name, `#name`,
+that `list_channel_conversations` lists; Nerve resolves the name to the
+conversation id before these checks.
 
 | Key | Type | Default | Description |
 |-----|------|---------|-------------|

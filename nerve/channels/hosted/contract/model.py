@@ -55,8 +55,17 @@ CONNECTION_SCOPED_KINDS = frozenset({"operation_result", "connection_status", "c
 OPERATION_OUTCOMES = (
     "succeeded", "unsupported", "forbidden", "rate_limited", "unavailable", "ambiguous",
 )
+# The operations that list the channels of the agent, and find them by name.
+CONVERSATION_LIST = "conversation_list"
+CONVERSATION_LOOKUP = "conversation_lookup"
+# The conversation kind of each entry of their results.
+CONVERSATION_KIND_CHANNEL = "channel"
+# The most entries that a list and a lookup give. Every listed channel has an
+# entry in the agent's channel policy, which holds at most 1000 IDs.
+MAX_LIST_RESULTS = 1000
+MAX_LOOKUP_RESULTS = 10
 # Operations that the gateway may run again without a second provider effect.
-RETRY_SAFE_OPERATIONS = frozenset({"file_read", "typing"})
+RETRY_SAFE_OPERATIONS = frozenset({"file_read", "typing", CONVERSATION_LIST, CONVERSATION_LOOKUP})
 # The event kind of a hosted source's record. It carries a ``record`` member
 # and no message.
 EVENT_KIND_SOURCE_RECORD = "source_record"
@@ -882,6 +891,27 @@ class PlatformNotifyOperation:
 
 
 @_record
+class ConversationListOperation:
+    """A list of the channels that the agent can name.
+
+    It has no members. The gateway lists the channels where the bot is a
+    member and the agent's channel policy has an entry, without archived
+    channels and without channels shared with another organization.
+    """
+
+
+@_record
+class ConversationLookupOperation:
+    """The listed channels whose display name is ``name``, ignoring case.
+
+    Nerve sends the name without ``#``. Lookups by ID or by direct author
+    are members that Nerve does not send.
+    """
+
+    name: str = ""
+
+
+@_record
 class Operation:
     """A bounded provider action; ``kind`` names the payload member."""
 
@@ -897,6 +927,8 @@ class Operation:
     file_send: FileSendOperation | None = omit_empty(None)
     typing: TypingOperation | None = omit_empty(None)
     platform_notify: PlatformNotifyOperation | None = omit_empty(None)
+    conversation_list: ConversationListOperation | None = omit_empty(None)
+    conversation_lookup: ConversationLookupOperation | None = omit_empty(None)
 
 
 @_record
@@ -907,10 +939,20 @@ class TransferResult:
 
 @_record
 class OperationResult:
+    """The outcome of an operation and its output.
+
+    ``conversations`` are the channels of a successful list or lookup, in
+    the order of their display names, then their IDs. An empty answer
+    leaves the member out. Nerve reads ``author`` only to refuse it on a
+    list or a lookup, as the gateway's checks do.
+    """
+
     kind: str = ""
     outcome: str = ""
     target: MessageTarget | None = omit_empty(None)
     transfer: TransferResult | None = omit_empty(None)
+    conversations: tuple[ConversationReference, ...] = omit_empty(())
+    author: AuthorReference | None = omit_empty(None)
     retry_after_millis: int = omit_empty(0)
     reason_code: str = omit_empty()
 
@@ -924,6 +966,8 @@ def validate_operation_result(operation: Operation, result: OperationResult) -> 
         reject(RejectionReason.SCOPE_MISMATCH, "result kind does not match its operation")
     if result.transfer is not None and (result.outcome != "succeeded" or operation.kind != "file_read"):
         malformed("only a successful file read carries a transfer")
+    if result.conversations and result.outcome != "succeeded":
+        malformed("only a successful operation carries conversations")
     if result.outcome != "succeeded":
         return
     if operation.kind == "send" and result.target is None:
@@ -934,6 +978,32 @@ def validate_operation_result(operation: Operation, result: OperationResult) -> 
         malformed("successful platform notify carries a message target")
     if operation.kind == "file_read" and result.transfer is None:
         malformed("successful file read has no transfer")
+    if operation.kind in (CONVERSATION_LIST, CONVERSATION_LOOKUP):
+        if result.target is not None or result.author is not None:
+            malformed("a successful list or lookup carries a message target or an author")
+        _validate_channels(
+            result.conversations,
+            MAX_LIST_RESULTS if operation.kind == CONVERSATION_LIST else MAX_LOOKUP_RESULTS,
+        )
+
+
+def _validate_channels(conversations: tuple[ConversationReference, ...], maximum: int) -> None:
+    """Check the channels of a successful list or lookup, as the gateway sends them.
+
+    There are at most *maximum*. Each is a channel with an ID and a display
+    name that the gateway's checks take. Nerve shows them to the agent, and
+    a later operation names the ID.
+    """
+    if len(conversations) > maximum:
+        reject(RejectionReason.LIMIT_EXCEEDED, "listed conversations exceed the bound of the operation")
+    for conversation in conversations:
+        if conversation.kind != CONVERSATION_KIND_CHANNEL:
+            malformed("a listed conversation is not a channel")
+        if not (
+            valid_identifier(conversation.id)
+            and valid_identifier(conversation.display_name, MAX_DISPLAY_NAME_BYTES)
+        ):
+            malformed("a listed channel has an ID or a display name that is missing, too long, or not valid")
 
 
 def _validate_notify_target(target: MessageTarget | None) -> None:

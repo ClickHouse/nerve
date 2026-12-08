@@ -1196,6 +1196,9 @@ SEND_CHANNEL_MESSAGE_SCHEMA = {
                 "Conversation to post to, in that transport's own addressing. "
                 "Slack: a conversation id such as 'C0123ABCD', or "
                 "'C0123ABCD:1700000000.000100' to reply inside a thread. "
+                "Where list_channel_conversations is offered, also a channel "
+                "name such as '#deploys', or '#deploys:1700000000.000100'; a "
+                "name that matches no channel or more than one is refused. "
                 "A successful send names the target of its own thread."
             ),
         },
@@ -1205,6 +1208,17 @@ SEND_CHANNEL_MESSAGE_SCHEMA = {
         },
     },
     "required": ["channel", "target", "text"],
+}
+
+LIST_CHANNEL_CONVERSATIONS_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "channel": {
+            "type": "string",
+            "description": "Transport whose channels to list, e.g. 'slack'.",
+        },
+    },
+    "required": ["channel"],
 }
 
 # ----- MCP admin tools -----
