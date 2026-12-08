@@ -895,7 +895,7 @@ def test_a_text_that_is_not_json_is_not_a_valid_refusal():
 
 def _config(gateway_url: str = "http://192.0.2.1:3130") -> SimpleNamespace:
     return SimpleNamespace(
-        outbound_channels=[], memory=SimpleNamespace(backend="memu"),
+        outbound_channels=[], listing_channels=[], memory=SimpleNamespace(backend="memu"),
         artifacts=SimpleNamespace(publish=False, viewer_origin="", upload_origins=[]),
         mcp_gateway_url=gateway_url, sandbox=SimpleNamespace(enabled=False),
     )
