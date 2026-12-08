@@ -50,7 +50,7 @@ logger = logging.getLogger(__name__)
 
 # What Nerve accepts from the gateway on every stream. The whole protocol
 # frame keeps every admitted event deliverable, and the transfer limit is the
-# largest file a read can return.
+# largest range of a file that one read can return.
 RECEIVE_LIMITS = StreamLimits(
     frame_bytes=MAX_FRAME_BYTES,
     transfer_bytes=MAX_TRANSFER_BYTES,

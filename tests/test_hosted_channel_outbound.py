@@ -21,18 +21,24 @@ import asyncio
 import base64
 import json
 import logging
+import re
+import threading
 import uuid
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from typing import Any
 
 import pytest
 import pytest_asyncio
 
 import nerve.config as config_module
+from nerve import cli
+from nerve.agent.backends.images import MAX_IMAGE_BYTES
 from nerve.agent.streaming import broadcaster
 from nerve.agent.tools.handlers.notifications import send_channel_message_handler
 from nerve.agent.tools.registry import ToolContext
 from nerve.channels.archives import MAX_TEXT_SIZE
+from nerve.channels.hosted import channel as hosted_channel_module
 from nerve.channels.hosted.contract.model import (
     MAX_TRANSFER_BYTES,
     AttachmentReference,
@@ -790,66 +796,243 @@ class TestFileSend:
         assert ChannelCapability.SEND_FILES in hosted.runtime.channels["slack"].capabilities
 
 
+async def turn_with(hosted: Hosted, attachments: list[dict[str, Any]]) -> dict[str, Any]:
+    """Deliver a direct message with *attachments* and return its turn."""
+    stream = await hosted.stream()
+    inbox_id = hosted.gateway.store(attachment_event(attachments))
+    await stream.nudge("invoke")
+    await hosted.acknowledged(inbox_id)
+    await hosted.turns.wait_for(1)
+    return hosted.turns.runs[0]
+
+
+async def saved_files(hosted: Hosted, session_id: str) -> dict[str, bytes]:
+    """The files that the session's upload records name, by their names, with their bytes."""
+    async with hosted.db.db.execute(
+        "SELECT filename, disk_path FROM uploaded_files WHERE session_id = ?", (session_id,),
+    ) as cursor:
+        rows = [dict(row) async for row in cursor]
+    uploads = hosted.config.workspace / ".uploads" / session_id
+    assert all(Path(row["disk_path"]).parent == uploads.resolve() for row in rows)
+    return {row["filename"]: Path(row["disk_path"]).read_bytes() for row in rows}
+
+
+def saved_line(text: str, name: str) -> Path:
+    """The path that the line after the line of the file *name* names."""
+    lines = text.splitlines()
+    [index] = [n for n, line in enumerate(lines) if line.startswith(f"[File: {name} (")]
+    line = lines[index + 1]
+    assert line.startswith("[Saved to ") and line.endswith("]")
+    return Path(line.removeprefix("[Saved to ").removesuffix("]"))
+
+
 class TestAttachments:
-    async def test_attachments_are_read_through_the_gateway_into_the_turn(self, hosted):
-        stream = await hosted.stream()
+    async def test_attachments_are_read_through_the_gateway_into_the_turn_and_saved(self, hosted):
         image = b"\x89PNG\r\n\x1a\n" + bytes(100)
         notes = b"line one\n" * 400
         hosted.gateway.chunk_bytes = 1000
         hosted.gateway.files = {"F_NOTES": notes, "F_IMAGE": image, "F_BINARY": b"\0" * 10}
-        inbox_id = hosted.gateway.store(attachment_event([
+
+        run = await turn_with(hosted, [
             {"id": "F_NOTES", "name": "notes.txt", "media_type": "text/plain", "size_bytes": len(notes)},
             {"id": "F_IMAGE", "name": "chart.png", "media_type": "image/png", "size_bytes": len(image)},
             {"id": "F_BINARY", "name": "data.bin", "size_bytes": 10},
-        ]))
+        ])
 
-        await stream.nudge("invoke")
-        await hosted.acknowledged(inbox_id)
-        await hosted.turns.wait_for(1)
-
-        run = hosted.turns.runs[0]
         text = run["user_message"]
-        assert f"[File: notes.txt (4 KB, text/plain)]\n```\n{notes.decode()}\n```" in text
-        assert "[File: data.bin (0 KB, unknown type)]" in text
+        paths = {name: saved_line(text, name) for name in ("notes.txt", "chart.png", "data.bin")}
+        assert f"[File: notes.txt (4 KB, text/plain)]\n[Saved to {paths['notes.txt']}]\n```\n{notes.decode()}\n```" in text
+        assert f"[File: chart.png (0 KB, image/png)]\n[Saved to {paths['chart.png']}]" in text
+        assert f"[File: data.bin (0 KB, unknown type)]\n[Saved to {paths['data.bin']}]" in text
         assert text.endswith("see the files")
         assert run["images"] == [
             {"type": "base64", "media_type": "image/png", "data": base64.b64encode(image).decode()},
         ]
+        assert await saved_files(hosted, run["session_id"]) == {
+            "notes.txt": notes, "chart.png": image, "data.bin": b"\0" * 10,
+        }
+        assert {path.read_bytes() for path in paths.values()} == {notes, image, b"\0" * 10}
         reads = hosted.gateway.sent_operations("file_read")
-        assert [(read["target"]["attachment"]["id"], read["length_bytes"]) for read in reads] == [
-            ("F_NOTES", len(notes)), ("F_IMAGE", len(image)),
-        ]
+        assert [
+            (read["target"]["attachment"]["id"], read["offset_bytes"], read["length_bytes"]) for read in reads
+        ] == [("F_NOTES", 0, len(notes)), ("F_IMAGE", 0, len(image)), ("F_BINARY", 0, 10)]
         assert reads[0]["target"]["origin"]["message"] == {"id": "1700000400.000300"}
+        # A read names the file by its ID only: the sender's text stays in Nerve.
+        assert [read["target"]["attachment"] for read in reads] == [
+            {"id": "F_NOTES"}, {"id": "F_IMAGE"}, {"id": "F_BINARY"},
+        ]
 
-    async def test_a_file_of_unknown_size_is_read_one_byte_past_the_limit(self, hosted):
+    async def test_the_files_are_read_only_after_the_gateway_has_the_acknowledgement(self, hosted):
         stream = await hosted.stream()
-        hosted.gateway.files = {"F_LOG": b"a" * (MAX_TEXT_SIZE + 10)}
-        inbox_id = hosted.gateway.store(attachment_event([
-            {"id": "F_LOG", "name": "big.log", "media_type": "text/plain"},
-        ]))
+        hosted.gateway.files = {"F_DATA": b"0" * 10}
+        hosted.gateway.unavailable_acks = 1000
+        inbox_id = hosted.gateway.store(attachment_event([{"id": "F_DATA", "name": "data.bin", "size_bytes": 10}]))
 
         await stream.nudge("invoke")
+        await hosted.gateway.wait_for(lambda: len(hosted.gateway.acks) >= 3)
+        assert hosted.gateway.sent_operations("file_read") == []
+        assert hosted.turns.runs == []
+        hosted.gateway.unavailable_acks = 0
         await hosted.acknowledged(inbox_id)
         await hosted.turns.wait_for(1)
 
-        text = hosted.turns.runs[0]["user_message"]
-        assert "[File: big.log (0 KB, text/plain)]\n(Too large or not downloadable)" in text
+        assert len(hosted.gateway.sent_operations("file_read")) == 1
+
+    async def test_without_a_sticky_period_the_files_and_the_turn_share_one_session(self, hosted):
+        hosted.router.engine.sessions.sticky_period_minutes = 0
+        hosted.gateway.files = {"F_DATA": b"0" * 10}
+
+        run = await turn_with(hosted, [{"id": "F_DATA", "name": "data.bin", "size_bytes": 10}])
+
+        assert await saved_files(hosted, run["session_id"]) == {"data.bin": b"0" * 10}
+        assert [path.name for path in (hosted.config.workspace / ".uploads").iterdir()] == [run["session_id"]]
+
+    async def test_a_file_larger_than_one_transfer_is_read_in_ranges(self, hosted):
+        archive = bytes(range(256)) * ((MAX_TRANSFER_BYTES + 1000) // 256)
+        hosted.gateway.files = {"F_TAR": archive}
+
+        run = await turn_with(hosted, [
+            {"id": "F_TAR", "name": "logs.tar", "media_type": "application/x-tar", "size_bytes": len(archive)},
+        ])
+
+        reads = hosted.gateway.sent_operations("file_read")
+        assert [(read["offset_bytes"], read["length_bytes"]) for read in reads] == [
+            (0, MAX_TRANSFER_BYTES), (MAX_TRANSFER_BYTES, len(archive) - MAX_TRANSFER_BYTES),
+        ]
+        assert saved_line(run["user_message"], "logs.tar").read_bytes() == archive
+        assert run["user_message"].startswith("[File: logs.tar (16.8 MB, application/x-tar)]\n[Saved to ")
+        assert run["images"] is None
+
+    async def test_an_image_over_the_model_limit_stays_a_saved_file_and_the_turn_runs(self, hosted):
+        photo = b"\x89PNG\r\n\x1a\n" + bytes(MAX_IMAGE_BYTES)
+        hosted.gateway.files = {"F_PHOTO": photo}
+
+        run = await turn_with(hosted, [
+            {"id": "F_PHOTO", "name": "photo.png", "media_type": "image/png", "size_bytes": len(photo)},
+        ])
+
+        path = saved_line(run["user_message"], "photo.png")
+        assert run["user_message"] == (
+            f"[File: photo.png (5.2 MB, image/png)]\n[Saved to {path}]\n"
+            "(Too large to inline: 5.2 MB)\n\nsee the files"
+        )
+        assert run["images"] is None
+        assert await saved_files(hosted, run["session_id"]) == {"photo.png": photo}
+
+    async def test_a_text_file_of_unknown_size_over_the_inline_limit_is_saved_whole(self, hosted):
+        log = b"a" * (MAX_TEXT_SIZE + 10)
+        hosted.gateway.files = {"F_LOG": log}
+
+        run = await turn_with(hosted, [{"id": "F_LOG", "name": "big.log", "media_type": "text/plain"}])
+
+        text = run["user_message"]
+        assert "[File: big.log (0 KB, text/plain)]\n[Saved to " in text
+        assert "(Text file too large to inline: 512 KB)" in text
         assert "```" not in text
+        assert saved_line(text, "big.log").read_bytes() == log
+        # The first range asks for the whole limit, and brings less: the end of the file.
         [read] = hosted.gateway.sent_operations("file_read")
-        assert read["length_bytes"] == MAX_TEXT_SIZE + 1
+        assert (read["offset_bytes"], read["length_bytes"]) == (0, MAX_TRANSFER_BYTES)
 
-    async def test_a_failed_read_leaves_the_metadata_line(self, hosted):
-        stream = await hosted.stream()
-        hosted.gateway.script("file_read", {"outcome": "unavailable", "reason_code": "provider_unavailable"})
-        inbox_id = hosted.gateway.store(attachment_event([
-            {"id": "F_NOTES", "name": "notes.txt", "media_type": "text/plain", "size_bytes": 5},
-        ]))
+    @pytest.mark.parametrize("failing", ["first", "second"])
+    async def test_a_failed_read_leaves_the_metadata_line_and_saves_nothing(self, hosted, failing):
+        failure = {"outcome": "unavailable", "reason_code": "provider_unavailable"}
+        hosted.gateway.script("file_read", *([failure] if failing == "first" else [{"outcome": "succeeded"}, failure]))
+        hosted.gateway.files = {"F_DATA": bytes(MAX_TRANSFER_BYTES + 5)}
 
-        await stream.nudge("invoke")
-        await hosted.acknowledged(inbox_id)
-        await hosted.turns.wait_for(1)
+        run = await turn_with(hosted, [
+            {"id": "F_DATA", "name": "data.bin", "size_bytes": MAX_TRANSFER_BYTES + 5},
+        ])
 
-        assert hosted.turns.runs[0]["user_message"] == "[File: notes.txt (0 KB, text/plain)]\n\nsee the files"
+        assert run["user_message"] == "[File: data.bin (16.8 MB, unknown type)]\n\nsee the files"
+        assert len(hosted.gateway.sent_operations("file_read")) == (1 if failing == "first" else 2)
+        assert await saved_files(hosted, run["session_id"]) == {}
+        assert not (hosted.config.workspace / ".uploads").exists()
+
+    async def test_no_log_names_a_file_of_a_delivered_message(self, hosted, caplog):
+        hosted.gateway.files = {"F_DATA": b"0" * 10}
+
+        with caplog.at_level(logging.INFO):
+            run = await turn_with(hosted, [{"id": "F_DATA", "name": "secret-plan.bin", "size_bytes": 10}])
+
+        assert "secret-plan" in run["user_message"]
+        assert "Hosted slack message in D0DIRECT: 13 characters, 1 attachments" in caplog.text
+        assert "secret-plan" not in caplog.text
+        assert "see the files" not in caplog.text
+        # Tools and their logs name the saved path: it has the extension only.
+        assert re.fullmatch(r"[0-9a-f]{16}\.bin", saved_line(run["user_message"], "secret-plan.bin").name)
+        assert await saved_files(hosted, run["session_id"]) == {"secret-plan.bin": b"0" * 10}
+
+    async def test_a_verbose_daemon_logs_no_file_name_of_a_delivered_message(self, hosted, caplog, monkeypatch):
+        quieted = ("httpx", "httpx2", "httpcore", "telegram", "aiosqlite")
+        levels = {name: logging.getLogger(name).level for name in quieted}
+        monkeypatch.setattr(logging, "basicConfig", lambda **_: None)
+        hosted.gateway.files = {"F_DATA": b"0" * 10}
+        try:
+            # The logger levels of ``nerve -v start``.
+            cli.setup_logging(verbose=True)
+            with caplog.at_level(logging.DEBUG):
+                run = await turn_with(hosted, [{"id": "F_DATA", "name": "secret-plan.bin", "size_bytes": 10}])
+        finally:
+            for name, level in levels.items():
+                logging.getLogger(name).setLevel(level)
+
+        assert await saved_files(hosted, run["session_id"]) == {"secret-plan.bin": b"0" * 10}
+        assert "secret-plan" not in caplog.text
+
+    async def test_a_file_that_cannot_be_saved_keeps_its_metadata_line(self, hosted, monkeypatch, caplog):
+        def full(path: Path, data: bytes) -> None:
+            raise OSError(28, "No space left on device", str(path))
+
+        monkeypatch.setattr(hosted_channel_module, "write_saved_file", full)
+        hosted.gateway.files = {"F_DATA": b"0" * 10}
+
+        with caplog.at_level(logging.INFO):
+            run = await turn_with(hosted, [{"id": "F_DATA", "name": "secret-plan.bin", "size_bytes": 10}])
+
+        assert run["user_message"] == "[File: secret-plan.bin (0 KB, unknown type)]\n\nsee the files"
+        assert await saved_files(hosted, run["session_id"]) == {}
+        # The log names the attachment ID and the reason, never the sender's file name.
+        assert "attachment F_DATA was not saved: No space left on device" in caplog.text
+        assert "secret-plan" not in caplog.text
+
+    async def test_a_save_that_is_cancelled_finishes_its_write_and_its_record(self, hosted, monkeypatch):
+        writing, release = threading.Event(), threading.Event()
+        write = hosted_channel_module.write_saved_file
+
+        def slow(path: Path, data: bytes) -> None:
+            writing.set()
+            release.wait(5)
+            write(path, data)
+
+        monkeypatch.setattr(hosted_channel_module, "write_saved_file", slow)
+        channel = hosted.runtime.channels["slack"]
+        save = asyncio.create_task(
+            channel._save_attachment("s-cancelled", AttachmentReference(id="F1", name="data.bin"), b"data"),
+        )
+        await asyncio.to_thread(writing.wait, 5)
+
+        save.cancel()
+        await asyncio.sleep(0.1)
+        # The cancelled save waits for its write, so a join of the turn waits too.
+        assert not save.done()
+        release.set()
+        with pytest.raises(asyncio.CancelledError):
+            await save
+
+        assert await saved_files(hosted, "s-cancelled") == {"data.bin": b"data"}
+
+    async def test_a_save_that_is_not_recorded_leaves_no_file(self, hosted, monkeypatch):
+        async def refuse(**_: Any) -> None:
+            raise RuntimeError("database is locked")
+
+        monkeypatch.setattr(hosted.db, "save_uploaded_file", refuse)
+        hosted.gateway.files = {"F_DATA": b"0" * 10}
+
+        run = await turn_with(hosted, [{"id": "F_DATA", "name": "data.bin", "size_bytes": 10}])
+
+        assert run["user_message"] == "[File: data.bin (0 KB, unknown type)]\n\nsee the files"
+        assert list((hosted.config.workspace / ".uploads" / run["session_id"]).iterdir()) == []
 
 
 class TestReadTransfers:

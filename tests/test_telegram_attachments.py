@@ -396,12 +396,12 @@ async def test_sender_text_cannot_forge_a_line_of_the_turn(db, tmp_path):
 
 
 def test_a_failed_write_leaves_no_partial_file(tmp_path, monkeypatch):
-    from nerve.channels import telegram
+    from nerve.channels import telegram, uploads
 
     def broken_replace(src, dst):
         raise OSError("disk full")
 
-    monkeypatch.setattr(telegram.os, "replace", broken_replace)
+    monkeypatch.setattr(uploads.os, "replace", broken_replace)
     with pytest.raises(OSError):
         telegram._write_saved_file(tmp_path / "s" / "abc_voice.ogg", b"OggS")
     assert list((tmp_path / "s").iterdir()) == []

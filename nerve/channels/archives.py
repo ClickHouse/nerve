@@ -18,6 +18,8 @@ import io
 import logging
 import zipfile
 
+from nerve.channels.uploads import label_text
+
 logger = logging.getLogger(__name__)
 
 TEXT_EXTENSIONS: frozenset[str] = frozenset({
@@ -74,15 +76,22 @@ def _read_bounded(zf: zipfile.ZipFile, info: zipfile.ZipInfo, limit: int) -> byt
 
 
 def _refusal(info: zipfile.ZipInfo, reason: str) -> str:
-    return f"- {info.filename} ({info.file_size} bytes) [{reason}]"
+    return f"- {label_text(info.filename)} ({info.file_size} bytes) [{reason}]"
 
 
-def extract_zip(data: bytes, meta_line: str) -> tuple[list[dict[str, str]], str]:
+def extract_zip(
+    data: bytes, meta_line: str, budget: int = MAX_TOTAL_SIZE,
+) -> tuple[list[dict[str, str]], str]:
     """Unpack a ZIP one level — text inline, images and PDFs as blocks.
 
     Returns ``(content_blocks, context_text)``. ``meta_line`` is the caller's
-    one-line description of the archive and heads the context text.
+    one-line description of the archive and heads the context text. The
+    entries read are at most *budget* bytes together, and never more than
+    :data:`MAX_TOTAL_SIZE`. Entry names are the sender's text: the listing
+    shows each one on one line (:func:`label_text`), and the logs give sizes
+    only.
     """
+    budget = min(budget, MAX_TOTAL_SIZE)
     buf = io.BytesIO(data)
     if not zipfile.is_zipfile(buf):
         return [], f"{meta_line}\n(Invalid or corrupted ZIP archive)"
@@ -107,6 +116,7 @@ def extract_zip(data: bytes, meta_line: str) -> tuple[list[dict[str, str]], str]
             total_read = 0
             for info in entries:
                 name = info.filename
+                shown = label_text(name)
                 size = info.file_size
                 ext = ""
                 if "." in name.rsplit("/", 1)[-1]:
@@ -114,7 +124,7 @@ def extract_zip(data: bytes, meta_line: str) -> tuple[list[dict[str, str]], str]
                 wanted = ext in TEXT_EXTENSIONS or ext in IMAGE_EXT_TO_MIME or ext == ".pdf"
 
                 if not wanted:
-                    parts.append(f"- {name} ({size} bytes)")
+                    parts.append(f"- {shown} ({size} bytes)")
                     continue
 
                 # Every bound below is read off the central directory, so a
@@ -128,8 +138,8 @@ def extract_zip(data: bytes, meta_line: str) -> tuple[list[dict[str, str]], str]
                     and size / info.compress_size > MAX_RATIO
                 ):
                     logger.warning(
-                        "Refusing ZIP entry %s: %d bytes from %d compressed",
-                        name, size, info.compress_size,
+                        "Refusing a ZIP entry: %d bytes from %d compressed",
+                        size, info.compress_size,
                     )
                     parts.append(_refusal(info, "compression ratio too high"))
                     continue
@@ -138,7 +148,7 @@ def extract_zip(data: bytes, meta_line: str) -> tuple[list[dict[str, str]], str]
                 if ext in TEXT_EXTENSIONS and total_text + size > MAX_TEXT_SIZE:
                     parts.append(_refusal(info, "text, too large to inline"))
                     continue
-                if total_read + size > MAX_TOTAL_SIZE:
+                if total_read + size > budget:
                     parts.append(_refusal(info, "archive size budget spent"))
                     continue
 
@@ -146,8 +156,8 @@ def extract_zip(data: bytes, meta_line: str) -> tuple[list[dict[str, str]], str]
                     raw = _read_bounded(zf, info, size)
                 except _EntryTooLarge:
                     logger.warning(
-                        "Refusing ZIP entry %s: it expands past the %d bytes "
-                        "its header declares", name, size,
+                        "Refusing a ZIP entry: it expands past the %d bytes "
+                        "its header declares", size,
                     )
                     parts.append(_refusal(info, "larger than it declares"))
                     continue
@@ -163,7 +173,7 @@ def extract_zip(data: bytes, meta_line: str) -> tuple[list[dict[str, str]], str]
                 if ext in TEXT_EXTENSIONS:
                     total_text += len(raw)
                     parts.append(
-                        f"--- {name} ({size} bytes) ---\n"
+                        f"--- {shown} ({size} bytes) ---\n"
                         f"```\n{raw.decode('utf-8', errors='replace')}\n```"
                     )
                 else:
@@ -176,7 +186,7 @@ def extract_zip(data: bytes, meta_line: str) -> tuple[list[dict[str, str]], str]
                         "data": base64.b64encode(raw).decode("utf-8"),
                     })
                     parts.append(
-                        f"- {name} ({size} bytes) [{'PDF' if is_pdf else 'image'}]"
+                        f"- {shown} ({size} bytes) [{'PDF' if is_pdf else 'image'}]"
                     )
     except zipfile.BadZipFile:
         return [], f"{meta_line}\n(Invalid or corrupted ZIP archive)"
