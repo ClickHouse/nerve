@@ -48,6 +48,7 @@ from nerve.mcp_server.auth import (
     authenticate_mcp,
     bound_session_id,
     decode_mcp_token,
+    query_token_accepted,
 )
 from nerve.mcp_server.server import build_mcp_server
 from nerve.mcp_server.session import SatelliteSessionResolver
@@ -145,7 +146,7 @@ def _bound_identity_from_request(
         auth_header = request.headers.get("authorization") or ""
         if auth_header.lower().startswith("bearer "):
             token = auth_header[7:].strip()
-        if not token:
+        if not token and query_token_accepted():
             token = request.query_params.get("token") or ""
     except AttributeError:
         return None, {}
