@@ -460,6 +460,10 @@ interface ChatState {
   setNewChatEffort: (effort: string | null) => void;
   /** Re-point ONE existing session's effort (null → server default). */
   setSessionEffort: (sessionId: string, effort: string | null) => Promise<void>;
+  /** Turn Langfuse tracing on or off for ONE session. The rows take the
+   *  server's answer; a refusal shows as an error line in the chat. Resolves
+   *  to whether the server stored the change. */
+  setSessionLangfuseTrace: (sessionId: string, enabled: boolean) => Promise<boolean>;
   /** Stop the turn (agents keep running where the runtime allows it). */
   stopSession: () => Promise<void>;
   handleWSMessage: (msg: WSMessage) => void;
@@ -1566,6 +1570,20 @@ export const useChatStore = create<ChatState>((set, get) => ({
     }
   },
 
+  setSessionLangfuseTrace: async (sessionId: string, enabled: boolean) => {
+    // The header switch shows the new state at once and goes back when this
+    // resolves to false.
+    try {
+      const updated = await api.updateSession(sessionId, { langfuse_trace: enabled });
+      set((state) => patchSessionRow(state, sessionId, { langfuse_trace: updated?.langfuse_trace === true }));
+      return true;
+    } catch (e) {
+      console.error('Failed to update Langfuse tracing:', e);
+      set((state) => chatNote(state, sessionId, `Error: ${errorDetail(e, 'Langfuse tracing could not be changed.')}`));
+      return false;
+    }
+  },
+
   sendMessage: async (content: string, fileIds?: string[], imageBlocks?: Array<{ url: string; filename: string; media_type: string }>) => {
     let session = get().activeSession;
     const blocks: import('../types/chat').MessageBlock[] = [];
@@ -1822,6 +1840,8 @@ export const useChatStore = create<ChatState>((set, get) => ({
         return handleError(msg, get, set);
       // Sessions
       case 'session_updated':  return handleSessionUpdated(msg, get, set);
+      case 'session_langfuse':
+        return set((state) => patchSessionRow(state, msg.session_id, { langfuse_trace: msg.langfuse_trace }));
       case 'session_status':   return handleSessionStatus(msg, get, set);
       case 'session_switched': return handleSessionSwitched(msg, get, set);
       case 'session_not_found':

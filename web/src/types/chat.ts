@@ -199,6 +199,9 @@ export interface Session {
   /** The Daybreak switch of a Codex chat (the composer's toggle sets it).
       Only Codex sessions carry it; absent is off. */
   codex_daybreak?: boolean;
+  /** The Langfuse tracing switch (`langfuse.sessions: opt_in`). Codex
+      sessions do not carry it: Langfuse traces Claude sessions only. */
+  langfuse_trace?: boolean;
   // Real-time running status (set by backend + WS updates)
   is_running?: boolean;
   // Paused mid-turn waiting for user input (AskUserQuestion / plan mode).

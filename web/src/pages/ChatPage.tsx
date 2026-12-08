@@ -19,7 +19,7 @@ import { StopAllDialog } from '../components/Chat/agents/StopAllDialog';
 import { StopEscalationBanner } from '../components/Chat/agents/StopEscalationBanner';
 import { ReviewLoopCard } from '../components/Chat/ReviewLoopCard';
 import { SessionCreator } from '../components/Chat/ActorLabel';
-import { Loader2, Files, ExternalLink, GitBranch, ListChecks } from '../components/ui/icons';
+import { Loader2, Files, GitBranch, ListChecks } from '../components/ui/icons';
 import { Button, PaneToggle } from '../components/ui';
 import { api } from '../api/client';
 import { useKeyboardShortcuts } from '../hooks/useKeyboardShortcuts';
@@ -30,7 +30,8 @@ import { copyToClipboard } from '../utils/clipboard';
 import { forkChat } from '../utils/forkChat';
 import { findSessionById } from '../utils/findSession';
 import { modelLabel } from '../utils/modelNames';
-import { langfuseSessionUrl, type LangfuseLinkStatus } from '../utils/langfuseLinks';
+import type { LangfuseLinkStatus } from '../utils/langfuseLinks';
+import { LangfuseControls } from '../components/Chat/LangfuseControls';
 import type { ChatMessage, TextBlockData } from '../types/chat';
 
 const STATUS_LABELS: Record<string, string> = {
@@ -290,9 +291,9 @@ function ChatPageView() {
     return () => { setSessionTitle(null); };
   }, [activeSession, activeSessionRow]);
 
-  // Langfuse deep-link status — fetched once. Shows a small "external link"
-  // icon when observability is enabled and the project is known, so we can
-  // jump from a session to its traces in Langfuse.
+  // Langfuse status — fetched once. With observability enabled the header
+  // shows the link to the session's traces in Langfuse and, with
+  // `langfuse.sessions: opt_in`, the session's tracing switch.
   const [langfuse, setLangfuse] = useState<LangfuseLinkStatus | null>(null);
   useEffect(() => {
     api.getObservabilityStatus()
@@ -300,10 +301,11 @@ function ChatPageView() {
         host: s.langfuse.host,
         enabled: s.langfuse.enabled,
         project_id: s.langfuse.project_id ?? null,
+        mode: s.langfuse.mode,
       }))
       .catch(() => setLangfuse(null));
   }, []);
-  const langfuseUrl = langfuseSessionUrl(langfuse, activeSession);
+  const setSessionLangfuseTrace = useChatStore(s => s.setSessionLangfuseTrace);
 
   useEffect(() => {
     loadSessions().then(() => {
@@ -531,17 +533,13 @@ function ChatPageView() {
                   sessionCostUsd={activeSessionRow?.total_cost_usd}
                 />
               )}
-              {langfuseUrl && !sessionMissing && (
-                <a
-                  href={langfuseUrl}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="hidden md:flex items-center gap-1 px-2 py-1 rounded text-xs text-text-faint hover:text-text-secondary hover:bg-surface-raised transition-colors cursor-pointer"
-                  title="View this session's trace in Langfuse"
-                >
-                  <ExternalLink size={12} />
-                  <span>Langfuse</span>
-                </a>
+              {activeSession && !sessionMissing && (
+                <LangfuseControls
+                  status={langfuse}
+                  sessionId={activeSession}
+                  traced={activeSessionRow?.langfuse_trace}
+                  onToggle={setSessionLangfuseTrace}
+                />
               )}
             </div>
           </div>

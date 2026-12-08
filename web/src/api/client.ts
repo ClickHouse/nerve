@@ -1668,7 +1668,7 @@ export const api = {
   deleteSession: (id: string) =>
     request<any>(`/sessions/${id}`, { method: 'DELETE' }),
   /** `effort: null` puts the chat back on the server's default effort. */
-  updateSession: (id: string, data: { title?: string; starred?: boolean; model?: string; parent_session_id?: string | null; codex_daybreak?: boolean; effort?: string | null }) =>
+  updateSession: (id: string, data: { title?: string; starred?: boolean; model?: string; parent_session_id?: string | null; codex_daybreak?: boolean; effort?: string | null; langfuse_trace?: boolean }) =>
     request<any>(`/sessions/${id}`, { method: 'PATCH', body: JSON.stringify(data) }),
   regenerateSessionTitle: (id: string) =>
     request<{ title: string }>(`/sessions/${id}/regenerate-title`, { method: 'POST' }),
@@ -1982,6 +1982,11 @@ export const api = {
         auth_ok: boolean;
         last_flush_at: string | null;
         usage_rewriter: boolean;
+        /** `all`: every session is traced; `opt_in`: only sessions whose switch is on. */
+        mode?: 'all' | 'opt_in';
+        traced_sessions?: number;
+        spans_sent?: number;
+        spans_dropped?: number;
       };
     }>('/observability/status'),
 
