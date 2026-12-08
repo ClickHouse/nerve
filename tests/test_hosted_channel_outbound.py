@@ -799,6 +799,34 @@ class TestChannelNames:
         assert [record["connection_id"] for record in records(hosted, "send")] == [OWN_APP_ID]
         assert hosted.runtime.channels["slack"].connection_for(DEPLOYS) == uuid.UUID(OWN_APP_ID)
 
+    async def test_the_same_channel_from_two_connections_is_one_match(self, hosted):
+        await listing_stream(hosted, (CONNECTION_ID, LISTING), (OWN_APP_ID, LISTING))
+        hosted.gateway.script("conversation_lookup", found((DEPLOYS, "deploys")), found((DEPLOYS, "deploys")))
+
+        text, is_error = await send_tool(hosted, target="#deploys")
+
+        assert not is_error and text.startswith(f"Message sent to slack target #deploys ({DEPLOYS}).")
+        assert len(records(hosted, "conversation_lookup")) == 2
+        # The first connection that answered, in the order of the connection IDs.
+        assert [record["connection_id"] for record in records(hosted, "send")] == [CONNECTION_ID]
+        assert hosted.runtime.channels["slack"].connection_for(DEPLOYS) == CONNECTION
+
+    async def test_the_same_channel_from_two_connections_keeps_its_inbound_route(self, hosted):
+        stream = await listing_stream(hosted, (CONNECTION_ID, LISTING), (OWN_APP_ID, LISTING))
+        inbox_id = hosted.gateway.store(message_event(
+            conversation=DEPLOYS, mention_agent=True, connection_id=OWN_APP_ID,
+        ))
+        await stream.nudge("invoke")
+        await hosted.acknowledged(inbox_id)
+        await hosted.turns.wait_for(1)
+        hosted.gateway.script("conversation_lookup", found((DEPLOYS, "deploys")), found((DEPLOYS, "deploys")))
+
+        text, is_error = await send_tool(hosted, target="#deploys")
+
+        assert not is_error and text.startswith(f"Message sent to slack target #deploys ({DEPLOYS}).")
+        assert {record["connection_id"] for record in records(hosted, "send")} == {OWN_APP_ID}
+        assert hosted.runtime.channels["slack"].connection_for(DEPLOYS) == uuid.UUID(OWN_APP_ID)
+
     async def test_a_lookup_keeps_the_connection_of_an_inbound_event(self, hosted):
         stream = await listing_stream(hosted, (CONNECTION_ID, SHARED_APP), (OWN_APP_ID, LISTING))
         inbox_id = hosted.gateway.store(message_event(conversation=DEPLOYS, mention_agent=True))
@@ -1020,7 +1048,7 @@ class TestListTool:
 
         assert text == f"#deploys ({DEPLOYS})"
 
-    async def test_a_gateway_that_serves_no_slack_connection_gets_a_plain_answer_at_once(self, hosted):
+    async def test_a_gateway_that_serves_no_slack_connection_gets_a_plain_answer_after_the_wait(self, hosted):
         stream = await hosted.stream(advertise=False)
         await stream.advertise(provider="email", operations=["file_read"])
         await hosted.gateway.wait_for(lambda: hosted.runtime.streams.connections("file_read", "email"))
@@ -1028,12 +1056,25 @@ class TestListTool:
         started = loop.time()
 
         listed, listed_error = await list_tool(hosted)
-        sent, sent_error = await send_tool(hosted, target="#deploys")
 
+        assert loop.time() - started >= FAST_OPERATIONS.stream_wait * 0.9
+        sent, sent_error = await send_tool(hosted, target="#deploys")
         assert (listed, listed_error) == ("Cannot list the slack channels: no slack connection serves this agent", False)
         assert not sent_error and sent.endswith("no slack connection serves this agent")
-        assert loop.time() - started < FAST_OPERATIONS.stream_wait
         assert hosted.gateway.operations == []
+
+    async def test_capabilities_that_come_after_the_list_starts_are_waited_for(self, hosted):
+        stream = await hosted.stream(advertise=False)
+        await hosted.gateway.wait_for(lambda: hosted.runtime.streams.connected)
+        hosted.gateway.script("conversation_list", found((DEPLOYS, "deploys")))
+
+        listing = asyncio.create_task(list_tool(hosted))
+        await asyncio.sleep(0.2)
+        assert not listing.done()
+        await stream.advertise(operations=LISTING)
+
+        text, is_error = await listing
+        assert not is_error and text.splitlines() == [f"#deploys ({DEPLOYS})", LISTED_TARGETS]
 
     async def test_a_gateway_that_cannot_list_gets_a_plain_answer(self, hosted):
         await listing_stream(hosted, (CONNECTION_ID, CAPABILITIES["operations"]))

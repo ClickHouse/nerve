@@ -1652,8 +1652,9 @@ ID is not a Slack channel ID (`C` or `G`, then the ID) is left out. While
 target. The list does not say what
 the agent may do in a channel. A `send_channel_message` target `#name`, or
 `#name:<thread>` for a thread, resolves to the one listed channel of that
-name, ignoring case, before the checks above. No match, or more than one,
-is a refusal, and the answer of a send names the ID. A lookup answer with
+name, ignoring case, before the checks above. No channel, or more than one
+channel, is a refusal; the same channel from two Slack connections counts
+once. The answer of a send names the ID. A lookup answer with
 another name or an ID that is not valid is a failure, and nothing is sent.
 A channel that a lookup found, and that has no connection from an earlier
 event, then uses the connection that found it, also for a send by its ID. A
@@ -1662,7 +1663,8 @@ offered while Slack is on in hosted mode with usable `channels.hosted`
 settings. When none of the Slack connections advertises
 `conversation_list`, the tool and a `#name` target get a refusal that asks
 for the conversation ID. When the gateway is connected but serves no Slack
-connection for the agent, they get a refusal that says so.
+connection for the agent, they get a refusal that says so, after a wait of
+up to 10 seconds for a Slack connection.
 
 `send_file` uploads a file of up to the connection's advertised file limit
 in chunks after its operation. The attachments of a message that starts a
