@@ -476,7 +476,9 @@ AGENT_SEND_SCHEMA = {
                 "A-Z, a-z, 0-9 and _.:- . Use a new key for each new message, and "
                 "the same key when you send the same message again after an error "
                 "or a lost answer: agent_send does not run a message again whose "
-                "key it took already, and answers with its session_id and status."
+                "key it took already, and answers with its session_id and status. "
+                "With session_id, a key counts for 10 minutes; later, call "
+                "agent_session instead of sending again."
             ),
         },
     },
@@ -518,7 +520,9 @@ AGENT_SEND_SPEC = ToolSpec(
         "message continues it: while a turn runs, the message waits behind it; "
         "when the agent asked a question, the message is the answer. Give each "
         "new message a new idempotency_key, and send the same key again when "
-        "you send the same message again after an error: then it runs once. "
+        "you send the same message again after an error: then it runs once "
+        "(with session_id, within 10 minutes; after that, read the session with "
+        "agent_session instead of sending again). "
         "Returns JSON with session_id and status. Then call agent_session to "
         "read the answer."
     ),
