@@ -44,7 +44,7 @@ from typing import TYPE_CHECKING, Any
 
 from nerve.agent import interactive
 from nerve.agent.tools.registry import ToolContext, ToolResult, ToolSpec
-from nerve.agent.turn_records import latest_turn
+from nerve.agent.turn_records import RUNNING, latest_turn
 from nerve.identity import Actor, attribution_for
 from nerve.session_origin import (
     DETAIL_CLIENT,
@@ -271,14 +271,16 @@ def _running(engine: "AgentEngine", session_id: str) -> bool:
     return bool(_runs.get(session_id)) or engine.sessions.has_turn_work(session_id)
 
 
-async def _failure(engine: "AgentEngine", row: dict, session_id: str) -> str | None:
+async def _failure(
+    engine: "AgentEngine", row: dict, session_id: str, turn: dict | None,
+) -> str | None:
     """The error of the session's last turn, or ``None``.
 
-    The engine's record of the latest turn of the session, when the turn was
-    interrupted or failed; else the error of the session's runtime."""
+    The engine's record of the latest turn of the session (``turn``), when
+    the turn was interrupted or failed; else the error of the session's
+    runtime."""
     from nerve.agent.engine import TurnOutcome
 
-    turn = await latest_turn(engine.db, session_id)
     if turn is not None and turn.get("status") in ("interrupted", "failed"):
         return TurnOutcome(turn["status"], turn.get("error")).describe()
     if row.get("status") == "error":
@@ -309,8 +311,14 @@ async def session_state(engine: "AgentEngine", row: dict, session_id: str) -> di
     elif _running(engine, session_id):
         status = "running"
     else:
-        error = await _failure(engine, row, session_id)
-        status = "failed" if error else "done"
+        turn = await latest_turn(db, session_id)
+        if turn is not None and turn.get("status") == RUNNING:
+            # The end of the latest turn is not stored: it is not done. The
+            # startup check ends a turn that a process left without an end.
+            status = "running"
+        else:
+            error = await _failure(engine, row, session_id, turn)
+            status = "failed" if error else "done"
     answer, cut = _cut(await _last_answer(db, session_id), ANSWER_MAX_CHARS)
     state: dict[str, Any] = {
         "session_id": session_id,

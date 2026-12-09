@@ -40,6 +40,7 @@ A failure to write a record is logged, and the turn goes on.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from typing import TYPE_CHECKING, Any
 
@@ -58,7 +59,12 @@ _LATEST_READ = 50
 
 
 class TurnRecord:
-    """The records of one run of a session. A write never raises."""
+    """The records of one run of a session.
+
+    A write never raises, and it goes on when its caller is cancelled: a
+    later call waits for a write that is in progress and does not write the
+    record again.
+    """
 
     def __init__(
         self, db: "Database", session_id: str, *, checked_through: int | None = None,
@@ -68,29 +74,41 @@ class TurnRecord:
         self._checked_through = checked_through
         self.turn: int | None = None
         self.message_id: int | None = None
-        self._ended = False
+        self._starting: asyncio.Future | None = None
+        self._ending: asyncio.Future | None = None
+        self.ended = False
 
     async def start(self, message_id: int | None = None) -> None:
         """Write the start of the turn, once."""
-        if self.turn is not None or self._ended:
+        if self._starting is not None or self._ending is not None or self.ended:
             return
         self.message_id = message_id
         details: dict[str, Any] = {"status": RUNNING, "message_id": message_id}
         if self._checked_through is not None:
             details["checked_through"] = self._checked_through
-        self.turn = await self._write(details)
+        self._starting = asyncio.ensure_future(self._write(details))
+        self.turn = await asyncio.shield(self._starting)
 
     async def end(self, status: str, error: str | None = None) -> None:
-        """Write how the run ended, once."""
-        if self._ended:
+        """Write how the run ended. :attr:`ended` is true once the end is
+        stored; after a write that failed, a later call writes it again."""
+        if self.ended:
             return
-        self._ended = True
-        details: dict[str, Any] = {
-            "status": status, "error": error, "message_id": self.message_id,
-        }
-        if self.turn is not None:
-            details["turn"] = self.turn
-        await self._write(details)
+        if self._ending is None:
+            if self._starting is not None:
+                # The start of a caller that was cancelled while it wrote.
+                self.turn = await asyncio.shield(self._starting)
+            details: dict[str, Any] = {
+                "status": status, "error": error, "message_id": self.message_id,
+            }
+            if self.turn is not None:
+                details["turn"] = self.turn
+            self._ending = asyncio.ensure_future(self._write(details))
+        ending = self._ending
+        stored = await asyncio.shield(ending)
+        if self._ending is ending:
+            self._ending = None
+            self.ended = stored is not None
 
     async def _write(self, details: dict) -> int | None:
         try:

@@ -183,7 +183,7 @@ start. Call it again while the status is `running`.
 
 | Field | Value |
 |---|---|
-| `status` | `running` (a turn runs or waits in the queue), `waiting_for_answer` (an open question), `done` or `failed` |
+| `status` | `running` (a turn runs or waits in the queue, or the end of the latest turn is not stored yet), `waiting_for_answer` (an open question), `done` or `failed` |
 | `answer` | The agent's last answer in the session, at most 20,000 characters |
 | `answer_truncated` | `true` when the answer is cut |
 | `question` | For `waiting_for_answer`: `tool` (`ask_user`, `ask_form`, ...), `kind`, `text` (at most 4,000 characters; for a pause, the tool input as JSON), `truncated`, and `options` for `ask_user` |

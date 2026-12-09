@@ -108,6 +108,103 @@ async def test_the_end_is_written_while_the_session_has_turn_work(db, tmp_path, 
     assert seen == [("running", True), ("completed", True)]
 
 
+@pytest.mark.parametrize("ending", ["raises", "cancelled"])
+async def test_an_end_by_an_exception_is_written_while_the_session_has_turn_work(
+    db, tmp_path, monkeypatch, ending,
+):
+    """The turn cannot store its answer: the error, or a cancel while it
+    stores it, ends the turn with the run lock still held."""
+    engine, _ = await _engine(db, tmp_path, [[("text", "x"), ("result", "sdk-1")]])
+    await _session(engine, "r1c")
+    saving = asyncio.Event() if ending == "cancelled" else None
+    _fail_assistant_write(engine, hang=saving)
+    write = db.log_session_event
+    seen: list[tuple[str, bool]] = []
+
+    async def _watched(session_id, event_type, details=None, **kwargs):
+        if event_type == TURN_EVENT:
+            seen.append((details["status"], engine.sessions.has_turn_work(session_id)))
+        return await write(session_id, event_type, details, **kwargs)
+
+    monkeypatch.setattr(db, "log_session_event", _watched)
+
+    task = asyncio.create_task(_turn(engine, "r1c"))
+    if saving is not None:
+        await asyncio.wait_for(saving.wait(), 5)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        expected = ("interrupted", True)
+    else:
+        with pytest.raises(RuntimeError):
+            await task
+        expected = ("failed", True)
+
+    assert seen == [("running", True), expected]
+
+
+class _SlowEvents:
+    """A database whose next turn event write waits for ``release``, or
+    fails once with ``fail``."""
+
+    def __init__(self, db, *, fail: bool = False) -> None:
+        self._db = db
+        self.release = asyncio.Event()
+        self.writing = asyncio.Event()
+        self._fail = fail
+
+    async def log_session_event(self, session_id, event_type, details=None, **kwargs):
+        if self._fail:
+            self._fail = False
+            raise RuntimeError("database is locked")
+        self.writing.set()
+        await self.release.wait()
+        return await self._db.log_session_event(session_id, event_type, details, **kwargs)
+
+
+async def test_an_end_goes_on_when_its_caller_is_cancelled(db, tmp_path):
+    engine, _ = await _engine(db, tmp_path, [[]])
+    await _session(engine, "r1d")
+    slow = _SlowEvents(db)
+    slow.release.set()
+    record = TurnRecord(slow, "r1d")
+    await record.start()
+    slow.release.clear()
+    slow.writing.clear()
+
+    caller = asyncio.create_task(record.end("failed", "boom"))
+    await asyncio.wait_for(slow.writing.wait(), 5)
+    caller.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await caller
+    assert not record.ended
+    # A later call waits for the write in progress and writes no second end.
+    later = asyncio.create_task(record.end("interrupted", "cancelled"))
+    slow.release.set()
+    await asyncio.wait_for(later, 5)
+
+    assert record.ended
+    start, end = await _records(db, "r1d")
+    assert (end["status"], end["error"], end["turn"]) == ("failed", "boom", start["id"])
+
+
+async def test_an_end_that_could_not_be_written_is_written_by_a_later_call(db, tmp_path):
+    engine, _ = await _engine(db, tmp_path, [[]])
+    await _session(engine, "r1e")
+    flaky = _SlowEvents(db)
+    flaky.release.set()
+    record = TurnRecord(flaky, "r1e")
+    await record.start()
+    flaky._fail = True
+
+    await record.end("failed", "boom")
+    assert not record.ended
+    await record.end("failed", "boom")
+
+    assert record.ended
+    assert [r["status"] for r in await _records(db, "r1e")] == ["running", "failed"]
+
+
 async def test_a_failed_turn_records_its_error(db, tmp_path):
     engine, _ = await _engine(db, tmp_path, [[("text", "partial"), ("result", "sdk-1", MAX_TURNS)]])
     await _session(engine, "r2")

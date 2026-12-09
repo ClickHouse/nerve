@@ -4949,15 +4949,18 @@ class AgentEngine:
                 compact=compact, record=record,
             )
         except asyncio.CancelledError:
-            await asyncio.shield(record.end(
-                "interrupted", "gateway shutdown" if self._shutting_down else "cancelled",
-            ))
+            # A run that ends before it holds the run lock (a turn that ran
+            # has its end already).
+            await record.end("interrupted", self._cancelled_turn_reason())
             raise
         except Exception as e:
             await record.end("failed", str(e))
             raise
         await record.end(result.outcome.status, result.outcome.error)
         return result
+
+    def _cancelled_turn_reason(self) -> str:
+        return "gateway shutdown" if self._shutting_down else "cancelled"
 
     async def _run_recorded(
         self,
@@ -4981,8 +4984,9 @@ class AgentEngine:
         record: TurnRecord,
     ) -> TurnResult:
         """The run of :meth:`_run_turn`: the queue, the run lock and the turn.
-        ``record`` writes the start of the turn, and the end of a turn that
-        ran."""
+        ``record`` writes the start of the turn, and, with the run lock
+        still held, its end: the session has turn work until the end of its
+        turn is recorded, however the turn ends."""
         if not self._accepting_turns:
             await self._refuse_turn(session_id, client_msg_id=client_msg_id)
         # Serialize runs per session — messages for the same session wait
@@ -5066,10 +5070,14 @@ class AgentEngine:
                 compact=compact,
                 on_user_message=record.start,
             )
-            # With the run lock held: the session has turn work until the
-            # end of its turn is recorded.
             await record.end(result.outcome.status, result.outcome.error)
             return result
+        except asyncio.CancelledError:
+            await record.end("interrupted", self._cancelled_turn_reason())
+            raise
+        except Exception as e:
+            await record.end("failed", str(e))
+            raise
         finally:
             self.sessions.clear_turn_task(session_id, turn_task)
             self._pass_run_lock(session_id, lock)
@@ -5816,7 +5824,7 @@ class AgentEngine:
             nonlocal record
             if record is not None:
                 ended, record = record, None
-                await asyncio.shield(ended.end(status, error))
+                await ended.end(status, error)
 
         def _new_state() -> _TurnState:
             s = _TurnState()

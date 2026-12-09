@@ -809,6 +809,20 @@ class TestOutcomes:
         assert state["status"] == "failed"
         assert state["error"] == "turn interrupted: the agent restarted during the turn"
 
+    async def test_a_turn_without_a_stored_end_is_not_done(self, instance, runtime):
+        """No turn runs, but the latest turn has no end yet: the status is
+        running until the end is stored, or the startup check ends it."""
+        alice, sid, session_id = await self._after_a_done_turn(instance)
+        await TurnRecord(instance.db, session_id).start()
+
+        state = await _read(instance, alice, sid, session_id, wait=0)
+        after_restart = await _state_after_restart(instance, session_id)
+
+        assert state["status"] == "running"
+        assert "error" not in state
+        assert after_restart["status"] == "failed"
+        assert after_restart["error"] == "turn interrupted: the agent restarted during the turn"
+
     async def test_a_live_turn_with_its_running_record_reads_as_running(
         self, instance, runtime,
     ):
