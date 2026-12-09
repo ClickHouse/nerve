@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type { RichKind } from '../rich/kinds';
 import type { Mount, MountContext } from '../rich/types';
 import { PICTURE_WIDTH, drawSharePictures } from './pictures';
@@ -18,39 +18,40 @@ interface Call {
 /** A renderer that draws `<svg>` with the source as its text, and records each call. */
 function fakeRenderers(draw: (source: string) => Promise<void> | void = () => {}) {
   const calls: Call[] = [];
+  const log: string[] = [];
   let cleanups = 0;
   let active = 0;
   let mostActive = 0;
-  const load = vi.fn(async (kind: RichKind): Promise<Mount> => async (stage, source, context) => {
-    active += 1;
-    mostActive = Math.max(mostActive, active);
-    const host = stage.parentElement;
-    calls.push({
-      kind, source, context,
-      attached: stage.isConnected,
-      hidden: host?.style.visibility === 'hidden' && host.style.width === `${PICTURE_WIDTH}px`,
-      stage,
-    });
-    try {
-      await draw(source);
-    } finally {
-      active -= 1;
-    }
-    stage.innerHTML = `<svg width="100" height="50"><text>${source}</text></svg>`;
-    return {
-      cleanup: () => {
-        cleanups += 1;
-        stage.innerHTML = '';
-      },
-      naturalSize: { width: 100, height: 50 },
+  const load = vi.fn(async (kind: RichKind): Promise<Mount> => {
+    log.push(`load ${kind}`);
+    return async (stage, source, context) => {
+      log.push(`draw ${source}`);
+      active += 1;
+      mostActive = Math.max(mostActive, active);
+      const host = stage.parentElement;
+      calls.push({
+        kind, source, context,
+        attached: stage.isConnected,
+        hidden: host?.style.visibility === 'hidden' && host.style.width === `${PICTURE_WIDTH}px`,
+        stage,
+      });
+      try {
+        await draw(source);
+      } finally {
+        active -= 1;
+      }
+      stage.innerHTML = `<svg width="100" height="50"><text>${source}</text></svg>`;
+      return {
+        cleanup: () => {
+          cleanups += 1;
+          stage.innerHTML = '';
+        },
+        naturalSize: { width: 100, height: 50 },
+      };
     };
   });
-  return { load, calls, cleanups: () => cleanups, mostActive: () => mostActive };
+  return { load, calls, log, cleanups: () => cleanups, mostActive: () => mostActive };
 }
-
-afterEach(() => {
-  vi.useRealTimers();
-});
 
 describe('the pictures of a share', () => {
   it('draws each picture out of sight, one at a time, in the light theme at the width of the column', async () => {
@@ -172,40 +173,46 @@ describe('the pictures of a share', () => {
     expect(renderers.calls).toHaveLength(2);
   });
 
-  it('starts no other picture of a kind after one of it takes too long; other kinds go on', async () => {
-    // A mermaid render that does not end: mermaid draws one diagram at a
-    // time, so the next mermaid picture would wait for it.
-    let finish: () => void = () => {};
-    const renderers = fakeRenderers((source) => (source === 'hangs'
-      ? new Promise<void>(resolve => { finish = resolve; })
-      : undefined));
+  it('loads each renderer once, before the first picture', async () => {
+    const renderers = fakeRenderers();
+    const drawn = await drawSharePictures(
+      [
+        { kind: 'mermaid', source: 'one' },
+        { kind: 'vega-lite', source: '{"mark":"bar"}' },
+        { kind: 'mermaid', source: 'two' },
+        { kind: 'mermaid', source: 'three' },
+        { kind: 'vega-lite', source: '{"mark":"line"}' },
+      ],
+      LIMITS,
+      { load: renderers.load },
+    );
+    expect(drawn.pictures).toHaveLength(5);
+    expect(renderers.load.mock.calls.map(([kind]) => kind)).toEqual(['mermaid', 'vega-lite']);
+    expect(renderers.log.slice(0, 2)).toEqual(['load mermaid', 'load vega-lite']);
+    expect(renderers.log.slice(2)).toEqual([
+      'draw one', 'draw {"mark":"bar"}', 'draw two', 'draw three', 'draw {"mark":"line"}',
+    ]);
+  });
+
+  it('skips the pictures of a kind whose renderer does not load, and draws the others', async () => {
+    const renderers = fakeRenderers();
+    const load = (kind: RichKind) => (kind === 'mermaid'
+      ? Promise.reject(new Error('the chunk did not load'))
+      : renderers.load(kind));
     const progress: string[] = [];
     const drawn = await drawSharePictures(
       [
-        { kind: 'mermaid', source: 'hangs' },
-        { kind: 'mermaid', source: 'next' },
+        { kind: 'mermaid', source: 'one' },
         { kind: 'vega-lite', source: '{"mark":"bar"}' },
-        { kind: 'mermaid', source: 'last' },
+        { kind: 'mermaid', source: 'two' },
         { kind: 'svg', source: 'own' },
       ],
       LIMITS,
-      { load: renderers.load, timeoutMs: 20, onProgress: (current, total) => progress.push(`${current} of ${total}`) },
+      { load, onProgress: (current, total) => progress.push(`${current} of ${total}`) },
     );
-    expect(renderers.calls.map(c => c.source)).toEqual(['hangs', '{"mark":"bar"}', 'own']);
     expect(drawn.pictures.map(p => p.source)).toEqual(['{"mark":"bar"}', 'own']);
-    expect(drawn.skipped).toBe(3);
-    expect(progress).toEqual(['1 of 5', '2 of 5', '3 of 5', '4 of 5', '5 of 5']);
-    // The stage of the late picture is out of the page, and so is the box.
-    const late = renderers.calls[0].stage;
-    expect(late.isConnected).toBe(false);
-    expect(document.body.children).toHaveLength(0);
-    expect(renderers.cleanups()).toBe(2);
-
-    // The late render ends: it is released, and nothing of it is in the page.
-    finish();
-    await vi.waitFor(() => expect(renderers.cleanups()).toBe(3));
-    expect(late.isConnected).toBe(false);
-    expect(late.childNodes).toHaveLength(0);
+    expect(drawn.skipped).toBe(2);
+    expect(progress).toEqual(['1 of 4', '2 of 4', '3 of 4', '4 of 4']);
     expect(document.body.children).toHaveLength(0);
   });
 
@@ -216,22 +223,54 @@ describe('the pictures of a share', () => {
     const drawn = await drawSharePictures(
       [{ kind: 'mermaid', source: 'broken' }, { kind: 'mermaid', source: 'fine' }],
       LIMITS,
-      { load: renderers.load, timeoutMs: 20 },
+      { load: renderers.load },
     );
     expect(drawn.pictures.map(p => p.source)).toEqual(['fine']);
     expect(drawn.skipped).toBe(1);
   });
 
-  it('starts no other picture after an abort', async () => {
+  it('gives the pictures drawn so far at once when the person stops them during a draw', async () => {
+    let finish: () => void = () => {};
+    const renderers = fakeRenderers((source) => (source === 'slow'
+      ? new Promise<void>(resolve => { finish = resolve; })
+      : undefined));
     const abort = new AbortController();
-    const renderers = fakeRenderers(() => { abort.abort(); });
-    const drawn = await drawSharePictures(
-      ['a', 'b', 'c'].map(source => ({ kind: 'svg', source })),
+    const result = drawSharePictures(
+      [{ kind: 'svg', source: 'first' }, { kind: 'mermaid', source: 'slow' }, { kind: 'svg', source: 'later' }],
       LIMITS,
       { load: renderers.load, signal: abort.signal },
     );
-    expect(renderers.calls).toHaveLength(1);
-    expect(drawn.pictures).toHaveLength(1);
+    await vi.waitFor(() => expect(renderers.calls.map(c => c.source)).toEqual(['first', 'slow']));
+    abort.abort();
+    const drawn = await result;
+    expect(drawn.pictures.map(p => p.source)).toEqual(['first']);
     expect(drawn.skipped).toBe(2);
+    // The draw in progress goes on; the box of the pictures is out of the page.
+    const late = renderers.calls[1].stage;
+    expect(late.isConnected).toBe(false);
+    expect(document.body.children).toHaveLength(0);
+    expect(renderers.cleanups()).toBe(1);
+
+    // It ends: its picture is not used, and its stage is empty and gone.
+    finish();
+    await vi.waitFor(() => expect(renderers.cleanups()).toBe(2));
+    expect(late.childNodes).toHaveLength(0);
+    expect(late.isConnected).toBe(false);
+    expect(late.parentNode).toBeNull();
+    expect(drawn.pictures.map(p => p.source)).toEqual(['first']);
+    // The third picture never started.
+    expect(renderers.calls.map(c => c.source)).toEqual(['first', 'slow']);
+  });
+
+  it('gives no pictures when the person stops them while the renderers load', async () => {
+    const abort = new AbortController();
+    const load = vi.fn(() => new Promise<Mount>(() => {}));
+    const result = drawSharePictures([{ kind: 'mermaid', source: 'one' }, { kind: 'svg', source: 'own' }], LIMITS, {
+      load, signal: abort.signal,
+    });
+    await vi.waitFor(() => expect(load).toHaveBeenCalledTimes(2));
+    abort.abort();
+    expect(await result).toEqual({ pictures: [], skipped: 2 });
+    expect(document.body.children).toHaveLength(0);
   });
 });

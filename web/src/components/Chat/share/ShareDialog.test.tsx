@@ -17,18 +17,31 @@ vi.mock('../../../utils/clipboard', () => ({
   copyToClipboard: (...args: unknown[]) => copyToClipboard(...args),
 }));
 
-/** The renderers of the app, faked: each draw waits for `release` when it is set. */
+/**
+ * The renderers of the app, faked: a load waits for `loading`, each draw for
+ * `release`, and the draw of a source for its entry in `waits`, when set.
+ */
 const drawing = vi.hoisted(() => ({
+  loading: null as Promise<void> | null,
   release: null as Promise<void> | null,
+  waits: new Map<string, Promise<void>>(),
+  loads: [] as string[],
   sources: [] as string[],
+  stages: new Map<string, HTMLElement>(),
 }));
 vi.mock('../rich/loaders', () => ({
-  loadRichRenderer: async () => async (stage: HTMLElement, source: string) => {
-    drawing.sources.push(source);
-    if (drawing.release) await drawing.release;
-    if (source === 'broken') throw new Error('Parse error on line 1');
-    stage.innerHTML = `<svg width="40" height="20"><text>${source}</text></svg>`;
-    return { cleanup: () => { stage.innerHTML = ''; }, naturalSize: { width: 40, height: 20 } };
+  loadRichRenderer: async (kind: string) => {
+    drawing.loads.push(kind);
+    if (drawing.loading) await drawing.loading;
+    return async (stage: HTMLElement, source: string) => {
+      drawing.sources.push(source);
+      drawing.stages.set(source, stage);
+      if (drawing.release) await drawing.release;
+      await drawing.waits.get(source);
+      if (source === 'broken') throw new Error('Parse error on line 1');
+      stage.innerHTML = `<svg width="40" height="20"><text>${source}</text></svg>`;
+      return { cleanup: () => { stage.innerHTML = ''; }, naturalSize: { width: 40, height: 20 } };
+    };
   },
 }));
 
@@ -77,8 +90,12 @@ beforeEach(() => {
   copyToClipboard.mockReset();
   onClose.mockReset();
   onShared.mockReset();
+  drawing.loading = null;
   drawing.release = null;
+  drawing.waits = new Map();
+  drawing.loads = [];
   drawing.sources = [];
+  drawing.stages = new Map();
 });
 
 describe('the share dialog', () => {
@@ -139,6 +156,7 @@ describe('the share dialog', () => {
       'Plan the launch is shared as version 1. Only members of this agent can see it.',
     );
     expect(drawing.sources).toEqual(['graph TD; A-->B', '{"mark":"bar"}']);
+    expect(drawing.loads).toEqual(['mermaid', 'vega-lite']);
     expect(shareChat).toHaveBeenCalledTimes(1);
     const [session, body] = shareChat.mock.calls[0];
     expect(session).toBe(SESSION);
@@ -273,6 +291,51 @@ describe('the share dialog', () => {
     open();
     await userEvent.click(await screen.findByRole('button', { name: 'Share' }));
     expect(await screen.findByRole('alert')).toHaveTextContent('The share did not end. Try again.');
+  });
+
+  it('says that the renderer loads before the first picture', async () => {
+    prepareChatShare.mockResolvedValue(preparation());
+    shareChat.mockResolvedValue(shared());
+    let loaded: () => void = () => {};
+    drawing.loading = new Promise<void>(resolve => { loaded = resolve; });
+    open();
+    await userEvent.click(await screen.findByRole('button', { name: 'Share' }));
+    expect(await screen.findByText('Loading the diagram renderer')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Share without the other pictures' })).toBeEnabled();
+    expect(drawing.sources).toEqual([]);
+    loaded();
+    expect(await screen.findByRole('dialog', { name: 'Shared' })).toBeInTheDocument();
+    expect(drawing.sources).toEqual(['graph TD; A-->B', '{"mark":"bar"}']);
+  });
+
+  it('shares at once with the pictures drawn so far on Share without the other pictures', async () => {
+    prepareChatShare.mockResolvedValue(preparation({
+      pictures: [
+        { kind: 'mermaid', source: 'graph TD; A-->B' },
+        { kind: 'mermaid', source: 'slow' },
+        { kind: 'vega-lite', source: '{"mark":"bar"}' },
+      ],
+    }));
+    shareChat.mockResolvedValue(shared());
+    let finish: () => void = () => {};
+    drawing.waits.set('slow', new Promise<void>(resolve => { finish = resolve; }));
+    open();
+    await userEvent.click(await screen.findByRole('button', { name: 'Share' }));
+    expect(await screen.findByText('Drawing diagrams 2 of 3')).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: 'Share without the other pictures' }));
+
+    const dialog = await screen.findByRole('dialog', { name: 'Shared' });
+    expect(shareChat).toHaveBeenCalledTimes(1);
+    expect(shareChat.mock.calls[0][1].pictures.map((p: { source: string }) => p.source)).toEqual(['graph TD; A-->B']);
+    expect(dialog).toHaveTextContent('2 diagrams and charts have no picture in the share. They show as code.');
+    // The draw in progress ends later: its picture is not used, and its stage goes.
+    const stage = drawing.stages.get('slow')!;
+    expect(stage.isConnected).toBe(false);
+    finish();
+    await waitFor(() => expect(stage.parentNode).toBeNull());
+    expect(stage.childNodes).toHaveLength(0);
+    expect(drawing.sources).toEqual(['graph TD; A-->B', 'slow']);
+    expect(shareChat).toHaveBeenCalledTimes(1);
   });
 
   it('does not share when the person cancels while the pictures draw', async () => {

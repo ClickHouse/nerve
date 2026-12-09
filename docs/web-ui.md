@@ -400,7 +400,10 @@ nearest user message before it. The agent cannot share a chat. The dialog shows 
 in, what is left out, and the names that people see. It warns when a text
 looks like a token or a key. **Share** draws the diagrams and charts in the
 browser as SVG pictures (light theme), then sends
-`POST /api/sessions/{id}/shares` (see [api.md](api.md#chat-shares)). The
+`POST /api/sessions/{id}/shares` (see [api.md](api.md#chat-shares)). It
+draws one picture at a time and shows "Drawing diagrams 3 of 12". If that
+takes too long, **Share without the other pictures** makes the share at
+once with the pictures drawn so far; the other diagrams show as code. The
 dialog then shows the link, with **Copy link** and **Open**.
 
 - In the share: the text of the messages, the names of the people who wrote

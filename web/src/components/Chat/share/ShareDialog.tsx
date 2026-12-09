@@ -22,6 +22,7 @@ type Phase =
   | { step: 'reading' }
   | { step: 'unreadable'; error: string }
   | { step: 'ready' }
+  /** `current` 0: the renderers load. */
   | { step: 'drawing'; current: number; total: number }
   | { step: 'sending' }
   | { step: 'done'; result: ChatShareResult; skipped: number };
@@ -76,6 +77,13 @@ function skippedText(skipped: number): string {
     : `${skipped} diagrams and charts have no picture in the share. They show as code.`;
 }
 
+/** Stop the pictures of `job`, and the share with them. */
+function cancelDrawing(job: { abort: AbortController; cancelled: boolean } | null): void {
+  if (!job) return;
+  job.cancelled = true;
+  job.abort.abort();
+}
+
 /**
  * The share dialog of a chat (`messageId` null) or of one answer. It asks
  * the runtime what the share holds (`POST .../shares/prepare`), and shows
@@ -83,8 +91,9 @@ function skippedText(skipped: number): string {
  * that look like a credential. **Share** (or **Update share**, with an
  * earlier share) draws the diagrams and charts in this browser, then makes
  * the share (`POST .../shares`), which is a new version of the earlier
- * share when there is one. The pattern of the Publish button of the Preview
- * tab.
+ * share when there is one. While the pictures draw, **Share without the
+ * other pictures** makes the share at once with the pictures drawn so far.
+ * The pattern of the Publish button of the Preview tab.
  */
 export function ShareDialog({ sessionId, messageId, onClose, onShared }: {
   sessionId: string;
@@ -99,7 +108,12 @@ export function ShareDialog({ sessionId, messageId, onClose, onShared }: {
   const [error, setError] = useState<string | null>(null);
   const [copied, setCopied] = useState<boolean | null>(null);
   const copiedTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const drawing = useRef<AbortController | null>(null);
+  /**
+   * The pictures in progress. An abort stops them; `cancelled` says that
+   * the person closed the dialog (no share), else the share goes on with the
+   * pictures drawn so far.
+   */
+  const drawing = useRef<{ abort: AbortController; cancelled: boolean } | null>(null);
   const fieldId = useId();
 
   useEffect(() => {
@@ -119,7 +133,7 @@ export function ShareDialog({ sessionId, messageId, onClose, onShared }: {
   }, [sessionId, messageId]);
 
   useEffect(() => () => {
-    drawing.current?.abort();
+    cancelDrawing(drawing.current);
     if (copiedTimer.current) clearTimeout(copiedTimer.current);
   }, []);
 
@@ -129,7 +143,7 @@ export function ShareDialog({ sessionId, messageId, onClose, onShared }: {
   const close = () => {
     // The share cannot stop once the request is sent.
     if (phase.step === 'sending') return;
-    drawing.current?.abort();
+    cancelDrawing(drawing.current);
     onClose();
   };
 
@@ -138,7 +152,8 @@ export function ShareDialog({ sessionId, messageId, onClose, onShared }: {
     if (!prepared || !wanted || busy) return;
     setError(null);
     const abort = new AbortController();
-    drawing.current = abort;
+    const job = { abort, cancelled: false };
+    drawing.current = job;
     let drawn: DrawnPictures = { pictures: [], skipped: 0 };
     const wantedPictures = Array.isArray(prepared.pictures) ? prepared.pictures : [];
     if (wantedPictures.length > 0) {
@@ -155,7 +170,7 @@ export function ShareDialog({ sessionId, messageId, onClose, onShared }: {
         drawn = { pictures: [], skipped: wantedPictures.length };
       }
       // Closed while the pictures were drawn: no share.
-      if (abort.signal.aborted) return;
+      if (job.cancelled) return;
     }
     drawing.current = null;
     setPhase({ step: 'sending' });
@@ -272,8 +287,15 @@ export function ShareDialog({ sessionId, messageId, onClose, onShared }: {
           </p>
         )}
         <p className="text-text-muted">{update ? UPDATE_TEXT : BEFORE_TEXT}</p>
-        {phase.step === 'drawing' && phase.current > 0 && (
-          <p role="status" className="text-text-muted">Drawing diagrams {phase.current} of {phase.total}</p>
+        {phase.step === 'drawing' && (
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+            <p role="status" className="text-text-muted">
+              {phase.current > 0 ? `Drawing diagrams ${phase.current} of ${phase.total}` : 'Loading the diagram renderer'}
+            </p>
+            <Button variant="secondary" size="xs" onClick={() => drawing.current?.abort.abort()}>
+              Share without the other pictures
+            </Button>
+          </div>
         )}
         {error && <p role="alert" className="text-error">{error}</p>}
       </form>
