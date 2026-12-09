@@ -638,19 +638,44 @@ describe('catching up after a reconnect', () => {
     await vi.waitFor(() => expect(texts()).toEqual(['hi', 'the whole reply']));
   });
 
-  it('keeps the earlier loaded rows above the newest page', async () => {
+  it('reads the earlier loaded rows again, back to the first loaded row', async () => {
     onSession({
-      messages: [shown(1, 'user', 'old'), shown(2, 'assistant', 'old reply'), shown(3, 'user', 'hi')],
+      messages: [shown(11, 'user', 'old'), shown(12, 'assistant', 'old reply'), shown(13, 'user', 'hi')],
       messagesHasMore: true,
     });
-    vi.mocked(api.getMessages).mockResolvedValueOnce({
-      messages: [userRow(3, 'hi'), replyRow(4, 'stored while away')], has_more: true,
-    });
+    vi.mocked(api.getMessages)
+      .mockResolvedValueOnce({ messages: [userRow(13, 'hi'), replyRow(14, 'stored while away')], has_more: true })
+      .mockResolvedValueOnce({
+        messages: [userRow(10, 'not loaded'), userRow(11, 'old'), replyRow(12, 'old reply with the late result')],
+        has_more: true,
+      });
 
     await useChatStore.getState().catchUp();
 
-    expect(texts()).toEqual(['old', 'old reply', 'hi', 'stored while away']);
+    expect(api.getMessages).toHaveBeenNthCalledWith(1, SID);
+    expect(api.getMessages).toHaveBeenNthCalledWith(2, SID, 13);
+    expect(texts()).toEqual(['old', 'old reply with the late result', 'hi', 'stored while away']);
     expect(useChatStore.getState().messagesHasMore).toBe(true);
+  });
+
+  it('reads again when the rows change during the read of an earlier page', async () => {
+    onSession({ messages: [shown(11, 'user', 'old'), shown(12, 'user', 'hi')], messagesHasMore: false });
+    let answer: (value: { messages: unknown[]; has_more: boolean }) => void = () => {};
+    vi.mocked(api.getMessages)
+      .mockResolvedValueOnce({ messages: [userRow(12, 'hi'), replyRow(13, 'first read')], has_more: true })
+      .mockReturnValueOnce(new Promise((done) => { answer = done; }))
+      .mockResolvedValueOnce({ messages: [userRow(12, 'hi'), replyRow(13, 'second read'), userRow(14, 'next')], has_more: true })
+      .mockResolvedValueOnce({ messages: [userRow(11, 'old')], has_more: false });
+
+    const run = useChatStore.getState().catchUp();
+    await vi.waitFor(() => expect(api.getMessages).toHaveBeenCalledTimes(2));
+    dispatch({ type: 'user_message', session_id: SID, content: 'next', actor_id: null });
+    answer({ messages: [userRow(11, 'old')], has_more: false });
+    await run;
+
+    expect(api.getMessages).toHaveBeenCalledTimes(4);
+    expect(texts()).toEqual(['old', 'hi', 'second read', 'next']);
+    expect(useChatStore.getState().messagesHasMore).toBe(false);
   });
 
   it('drops the earlier rows when more rows arrived than one page holds', async () => {

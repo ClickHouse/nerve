@@ -1040,14 +1040,42 @@ export const useChatStore = create<ChatState>((set, get) => ({
         }
         if (get().activeSession !== session) return;
         if (run.again || get().messages !== before) continue;
-        // The read is the newest page. The loaded rows before it stay, when
-        // the page starts at a loaded row; else the page replaces them all.
+        // The read is the newest page. When it starts at a loaded row, the
+        // loaded rows before it are read again too; else the page replaces
+        // them all.
         const page = data.messages.map(hydrateMessage);
         const older = rowsBeforePage(page, before);
-        const merged = [...(older ?? []), ...mergeCatchUp(page, before)];
-        if (sameRows(merged, before)) return;
-        const update: Partial<ChatState> = { messages: merged };
-        if (older === null) update.messagesHasMore = !!data.has_more;
+        if (sameRows([...(older ?? []), ...mergeCatchUp(page, before)], before)) return;
+        // The server can change a stored row later (a late tool result, a
+        // workflow snapshot), so read the pages before the newest page back
+        // to the first loaded stored row.
+        const first = older?.[0]?.id;
+        let stored = page;
+        let hasMore = !!data.has_more;
+        let changed = false;
+        while (first != null && hasMore && !stored.some(m => m.id === first)) {
+          const cursor = stored[0]?.id;
+          if (cursor == null) break;
+          let earlier: Awaited<ReturnType<typeof api.getMessages>>;
+          try {
+            earlier = await api.getMessages(session, cursor);
+          } catch (e) {
+            console.error('Failed to load messages:', e);
+            return;
+          }
+          if (get().activeSession !== session) return;
+          if (run.again || get().messages !== before) {
+            changed = true;
+            break;
+          }
+          stored = [...earlier.messages.map(hydrateMessage), ...stored];
+          hasMore = !!earlier.has_more;
+        }
+        if (changed) continue;
+        // The rows before the first loaded row stay out of the view.
+        const start = first == null ? -1 : stored.findIndex(m => m.id === first);
+        const merged = mergeCatchUp(start > 0 ? stored.slice(start) : stored, before);
+        const update: Partial<ChatState> = { messages: merged, messagesHasMore: start > 0 || hasMore };
         // While a turn runs, its replayed events own the todos and the usage.
         if (!get().isStreaming) {
           if (data.last_usage) update.contextUsage = contextUsageFrom(data.last_usage);

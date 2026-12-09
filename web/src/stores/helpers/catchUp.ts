@@ -42,10 +42,10 @@ export function mergeCatchUp(stored: ChatMessage[], shown: ChatMessage[]): ChatM
 }
 
 /**
- * The loaded stored rows that come before a newest page read again, so that
- * they stay above it. Null when no loaded row is the first row of the page:
- * then more rows arrived than one page holds, and the older loaded rows
- * would not join the page without a gap.
+ * The loaded stored rows that come before the first row of a newest page
+ * read again. Null when no loaded row is the first row of the page: then
+ * more rows arrived than one page holds, and the older loaded rows would
+ * not join the page without a gap.
  */
 export function rowsBeforePage(page: ChatMessage[], shown: ChatMessage[]): ChatMessage[] | null {
   const first = page[0]?.id;
