@@ -2364,6 +2364,7 @@ for storage, authentication and client connectivity.
 | `memory.loom.namespace` | string | *(empty)* | The namespace Nerve's own calls name. Empty: Loom uses the agent's home namespace. |
 | `memory.loom.dashboard_url` | string | *(empty)* | Where people open Loom's dashboard. The Memory page and the Diagnostics card link `<dashboard_url>/memories?namespace=<home namespace>`. An `http://` or `https://` URL with a host and no credentials, query or fragment; a trailing `/` is dropped; anything else refuses to load. Empty: no link. |
 | `memory.loom.defer_extraction` | bool | `false` | Queue conversation extraction in Loom instead of waiting for it. Loom then tries a failed batch three times within about a minute and gives up, and Nerve cannot see that (Loom keeps `memory.extraction_status` off MCP): leave it off unless a lost window is acceptable. |
+| `memory.loom.code_index_notice` | bool | `true` | Name the code indexes the agent may read in a new session's context, with how to search one (**Code indexes** below). It costs one more call to Loom when a session starts. `false`: no call and no notice. |
 
 The `memory.loom` keys are read only while Loom is the backend, never from an
 environment variable on their own, and need a restart. A namespace name is Loom's: lowercase letters,
@@ -2425,11 +2426,13 @@ tools, and Nerve says so in its log at startup.
 |---|---|---|
 | A new session starts | `context.pack` (`loom_context_pack`) | `mode: startup`, `only_sections: [memories]`, a section budget of 1,000 tokens, `top_k`, `include_decisions: false`, and the query `context for <source> session` |
 | The pack brought no memories | `search.query` (`loom_search`) | the same query and `top_k` |
+| A new session starts, and it gets Loom's tools | `code.repos` (`loom_op`: Loom's default tool list has no tool for it) | no arguments; not sent with `memory.loom.code_index_notice: false` |
 | A session closes or rotates, and the indexing sweep | `memory.set_from_messages` (`loom_memory_set_from_messages`) | the window's messages, in batches of at most 100 within 128 KiB, each with its time; `defer: false`, so the call waits while Loom extracts (with `defer_extraction`: `defer: true`, batches of at most 400 within 768 KiB); `session_id`; `extra_tags: [source:nerve]`; the day of the last message as `observation_date`; the previous batch's last ten turns as `last_messages`. A request Loom 1.4 refuses over text it was told to forget goes again without `last_messages`, and one refused as quoting that text also without `extra_tags` and `observation_date` |
 | Health: every five minutes, and on the Diagnostics page | `namespace.summary` (`loom_namespace_summary`) | `top_entities_limit: 0` |
 
 `memory.loom.org` and `memory.loom.namespace` are added to each call that takes
-them. The startup recall freezes at most 8 memories, 500 characters each and
+them (`code.repos` takes neither: a code index has a namespace of its own).
+The startup recall freezes at most 8 memories, 500 characters each and
 4,000 bytes in all, into the session, as memU's does. A memory of another
 namespace is shown as `<namespace>/<key>`. Recalled text is data from whoever
 writes to the namespaces the agent reads, and it lands in the session's
@@ -2440,6 +2443,33 @@ policy refuses gets the search as well. `tests/test_loom_contract.py` holds
 these calls, the tools the agent is told about and the operations it is told
 to run through `loom_op`, to `tests/fixtures/loom_lifecycle_ops.json`, which
 `scripts/loom_contract_fixture.py` generates from a Loom checkout.
+
+**Code indexes.** Loom can also keep code indexes: a searchable index of a
+repository, each in a namespace of its own, which a search must name. A new
+session that gets Loom's tools is told which ones the agent may read (the
+rows of `code.repos` that Loom marks readable), in its `<session-context>`
+block after the memories:
+
+```text
+# Code Indexes
+
+Loom keeps a searchable code index of each repository below, one per line: the index's namespace, then the repository and its branch. Search one with Loom's code tools (`mcp__loom__loom_code_…`) where this session lists them, otherwise through `mcp__loom__loom_op`, for example `{"op": "code.search", "arguments": {"namespace": "<namespace>", "query": "<words>"}}`; every call names the index's `namespace`.
+
+- `code-example-repo`: example-org/example-repo, branch main
+- `code-example-tools`: example-org/example-tools, branch release (not ready: indexing)
+```
+
+An index whose stage is not `ready` names it. The names are data from whoever
+registered the repository, so each index is one line of at most 500
+characters, escaped like recalled text; at most 20 indexes within 4,000 bytes
+are named, and one more line counts the rest. The list is frozen into the
+session like the recall. The call has 5 seconds and one try. A call that
+Loom refuses (one that keeps no code indexes, for example) or the gateway's
+policy refuses, or a list with nothing readable, leaves the session without
+the notice; so does a Loom that cannot answer, and then nothing is frozen. A
+call that gets no answer in time does not make the memory calls fail fast:
+`code.repos` alone is held for 60 seconds. The Diagnostics card counts the
+calls as `code_indexes`.
 
 **Identity.** Loom's MCP has no `whoami`; `namespace.summary` names the org
 and namespace Loom resolved for the agent, and its counts are the Diagnostics

@@ -16,6 +16,13 @@ the same agent, so Loom attributes them to that agent's credential:
   instead: Loom builds each section on its own and answers without one that
   failed, while the search fails as long as Loom does, so a failed section
   freezes nothing into the session.
+* **code indexes** — the code indexes a new session is told about:
+  ``code.repos``, which lists the ones the agent may read. Loom's default
+  tool list has no tool for it, so it runs through ``loom_op``. A code index
+  has a namespace of its own, so this call names neither
+  ``memory.loom.org`` nor ``memory.loom.namespace``. It is tried once: a
+  call that Loom or the gateway's policy refuses has nothing to name, and a
+  Loom that cannot answer leaves the session without the notice.
 * **transcript extraction** — at session close, rotation and in the
   indexing sweep: ``memory.set_from_messages`` (tool
   ``loom_memory_set_from_messages``), waiting while Loom extracts each
@@ -51,7 +58,9 @@ Recalled text is data from anyone who writes to the namespaces the agent
 reads. It reaches the session inside the ``<session-context>`` block, so the
 startup recall keeps it as Loom escapes it (``<`` and ``>`` as ``&lt;`` and
 ``&gt;``), escapes the fallback search's text the same way, and puts each
-item on one line.
+item on one line. The names in a code index's row are data as well, from
+whoever registered the repository: each index is one line, escaped the same
+way.
 """
 
 from __future__ import annotations
@@ -131,6 +140,14 @@ LOOM_CALLS: dict[str, LoomCall] = {
             "org", "namespace", "total_memories", "type_counts[].memory_type", "type_counts[].n",
         }),
     ),
+    "code.repos": LoomCall(
+        LOOM_OP,
+        frozenset(),
+        frozenset({
+            "repos[].repo", "repos[].branch", "repos[].namespace", "repos[].readable",
+            "repos[].stage",
+        }),
+    ),
 }
 
 # Ops safe to send again after a failure: reads only. A transcript is not
@@ -165,6 +182,10 @@ _BREAKER_MAX_S = 300.0
 # figure.
 _RETRY_AFTER_WAIT_S = 2.0
 _HOLD_MAX_S = 60.0
+# An op that is no memory call does not open the breaker when it gets no
+# answer in time: it alone is held, for the longest hold, so a slow listing
+# of code indexes fails no recall and no extraction.
+_HELD_ALONE_OPS = frozenset({"code.repos"})
 # A catalog without Loom is read again at most this often.
 _CATALOG_RETRY_S = 30.0
 # The health note: probed this often in the background, and probed again on
@@ -205,6 +226,9 @@ _UNVERIFIABLE_MIN_BYTES = 256
 _ITEM_MAX_CHARS = 500
 _STARTUP_MAX_BYTES = 4000
 _STARTUP_SECTION_TOKENS = 1000
+# The code-index notice keeps to the same two bounds, an index being an item,
+# and names at most this many indexes.
+_CODE_INDEXES_MAX = 20
 
 # A window is cut into batches within a message and a byte budget. Loom
 # extracts a batch while the call waits, so a batch is what one model pass
@@ -338,7 +362,7 @@ class _OpStats:
 class LoomMetrics:
     """Per-operation counters, serialized like memU's for the same page."""
 
-    OPERATIONS = ("startup_recall", "memorize_conversation", "health")
+    OPERATIONS = ("startup_recall", "code_indexes", "memorize_conversation", "health")
 
     def __init__(self) -> None:
         self.initialized_at = ""
@@ -781,7 +805,9 @@ class LoomMemory:
             except GatewayCallError as e:
                 failure = self._gateway_failure(op, e)
                 no_answer = e.status is None and e.code is None
-                if no_answer:
+                if no_answer and op in _HELD_ALONE_OPS:
+                    self._held[op] = (time.monotonic() + _HOLD_MAX_S, str(e))
+                elif no_answer:
                     # The gateway was not reached, or did not answer in
                     # time: a read gives up long before the gateway's own
                     # call limit, and extraction a little after it, so the
@@ -1015,6 +1041,62 @@ class LoomMemory:
             seen.add(item_id)
             items.append({"id": item_id, "type": _type_name(hit.get("memory_type")), "summary": summary})
         return items
+
+    # ------------------------------------------------------------------ #
+    # Code indexes
+    # ------------------------------------------------------------------ #
+
+    async def code_indexes(self) -> list[str]:
+        """The code indexes the agent may read, one line each, for the notice
+        a new session starts with; the engine freezes them for the whole
+        session. A line names the index's namespace, its repository, its
+        branch and a stage other than ``ready``. At most 20 lines of 500
+        characters and 4,000 bytes in all; one more line counts the indexes
+        left out.
+
+        One ``code.repos``, with five seconds and no second try. Only a row
+        Loom marks readable for the caller counts, and a row in which a name
+        is missing or of another type is left out. The names are data:
+        escaped and put on one line like recalled text. A call that Loom or
+        the gateway's policy refuses has nothing to name; raises when Loom
+        cannot answer, so nothing is frozen.
+        """
+        if not self._available:
+            return []
+        return await self._tracked("code_indexes", "code.repos", self._code_indexes())
+
+    async def _code_indexes(self) -> list[str]:
+        try:
+            result = await self._call("code.repos", {}, timeout=_STARTUP_TIMEOUT_S)
+        except (LoomRequestError, LoomToolRefused) as e:
+            logger.info("Loom refused code.repos (%s); no code index is named", e)
+            return []
+        rows = result.get("repos") if isinstance(result, dict) else None
+        lines: list[str] = []
+        for row in rows if isinstance(rows, list) else []:
+            if not isinstance(row, dict) or row.get("readable") is not True:
+                continue
+            # Loom leaves an empty stage out of the answer.
+            names = [row.get("namespace"), row.get("repo"), row.get("branch"), row.get("stage", "")]
+            if not all(isinstance(name, str) for name in names):
+                continue
+            namespace, repo, branch, stage = (name.strip() for name in names)
+            if not (namespace and repo and branch):
+                continue
+            state = f" (not ready: {stage})" if stage not in ("", "ready") else ""
+            lines.append(_clip(_escape_data(_one_line(f"`{namespace}`: {repo}, branch {branch}{state}"))))
+        kept: list[str] = []
+        size = 0
+        for line in lines[:_CODE_INDEXES_MAX]:
+            size += len(line.encode("utf-8"))
+            if size > _STARTUP_MAX_BYTES:
+                break
+            kept.append(line)
+        if len(kept) < len(lines):
+            kept.append(
+                f'{len(lines) - len(kept)} more are not shown: `{{"op": "code.repos"}}` lists every index'
+            )
+        return kept
 
     # ------------------------------------------------------------------ #
     # Transcript extraction

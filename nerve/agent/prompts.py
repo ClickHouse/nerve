@@ -1274,6 +1274,7 @@ def build_system_prompt(
     rendering_source: str | None = None,
     widgets: bool = False,
     previews: bool = False,
+    code_indexes: list[str] | None = None,
 ) -> str:
     """Build the system prompt for the agent.
 
@@ -1304,6 +1305,8 @@ def build_system_prompt(
     memories inline in the system prompt. ``memory_note`` takes the place of
     the memories when none could be recalled (see
     :func:`memory_unavailable_note`), in either shape's place for them.
+    ``code_indexes`` (the Loom backend's lines, one per code index the agent
+    may read) go where the memories go: rendered in the legacy shape only.
 
     ``memory_backend`` ``loom`` adds the memory section that names Loom's
     tools in place of Nerve's (:data:`nerve.memory.loom_prompts.SYSTEM_PROMPT_SECTION`),
@@ -1404,6 +1407,8 @@ You have access to the following custom tools:
     # delivers them via build_session_preamble.
     if not static and (recalled_memories or memory_note):
         parts.append(_format_recalled_memories(recalled_memories, memory_note))
+    if not static and code_indexes:
+        parts.append(_format_code_indexes(code_indexes))
 
     return "\n\n---\n\n".join(parts)
 
@@ -1415,6 +1420,13 @@ def _format_recalled_memories(
         return f"# Recalled Memories\n\n{memory_note}"
     memories_text = "\n".join(f"- {m}" for m in recalled_memories or [])
     return f"# Recalled Memories\n\n{memories_text}"
+
+
+def _format_code_indexes(code_indexes: list[str]) -> str:
+    """The notice on the code indexes the agent may read: how to search one
+    (:data:`nerve.memory.loom_prompts.CODE_INDEXES_NOTE`), then a line each."""
+    indexes_text = "\n".join(f"- {line}" for line in code_indexes)
+    return f"# Code Indexes\n\n{loom_prompts.CODE_INDEXES_NOTE}\n\n{indexes_text}"
 
 
 def memory_unavailable_note(reason: str) -> str:
@@ -1434,11 +1446,13 @@ def build_session_preamble(
     source: str = "web",
     recalled_memories: list[str] | None = None,
     memory_note: str | None = None,
+    code_indexes: list[str] | None = None,
 ) -> str:
     """Render the per-session context the static system prompt leaves out.
 
     Returns the markdown block (session id, source, recalled memories, or
-    ``memory_note`` in their place) that the engine prepends — wrapped by
+    ``memory_note`` in their place, then the code indexes the agent may
+    read) that the engine prepends — wrapped by
     :func:`prepend_session_preamble` — to the FIRST user message of a
     native conversation. Later turns replay the transcript, so the block
     reaches the model exactly once.
@@ -1451,6 +1465,8 @@ def build_session_preamble(
     parts = [context]
     if recalled_memories or memory_note:
         parts.append(_format_recalled_memories(recalled_memories, memory_note))
+    if code_indexes:
+        parts.append(_format_code_indexes(code_indexes))
     return "\n\n".join(parts)
 
 
