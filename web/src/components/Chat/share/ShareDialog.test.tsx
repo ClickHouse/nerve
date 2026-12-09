@@ -234,6 +234,39 @@ describe('the share dialog', () => {
     expect(await screen.findByRole('dialog', { name: 'Shared' })).toBeInTheDocument();
   });
 
+  it('says the sentence of a named refusal of the platform, and keeps the dialog open', async () => {
+    prepareChatShare.mockResolvedValue(preparation({ pictures: [] }));
+    const sentence = 'The bundle is larger than one version of an artifact can be in this tenant.';
+    shareChat.mockRejectedValue(refusal(422, 'limit_version_size', sentence));
+    open();
+    await userEvent.click(await screen.findByRole('button', { name: 'Share' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent(sentence);
+    expect(screen.getByRole('dialog', { name: 'Share chat' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Share' })).toBeEnabled();
+    expect(onShared).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['Share', preparation()],
+    ['Update share', preparation({
+      pictures: [],
+      existing: { artifact_id: '7d1c2b3a-4e5f-4a6b-8c7d-9e0f1a2b3c4d', version: 2, viewer_url: VIEWER, title: 'Launch plan' },
+    })],
+  ])('sends one share request for a double click on %s', async (label, prepared) => {
+    prepareChatShare.mockResolvedValue(prepared);
+    let finish: (value: ChatShareResult) => void = () => {};
+    shareChat.mockReturnValue(new Promise<ChatShareResult>(resolve => { finish = resolve; }));
+    open();
+    await userEvent.dblClick(await screen.findByRole('button', { name: label }));
+    await waitFor(() => expect(shareChat).toHaveBeenCalledTimes(1));
+    finish(shared());
+    expect(await screen.findByRole('dialog', { name: 'Shared' })).toBeInTheDocument();
+    expect(shareChat).toHaveBeenCalledTimes(1);
+    expect(onShared).toHaveBeenCalledTimes(1);
+    // Each picture is drawn once.
+    expect(drawing.sources).toEqual(prepared.pictures.map(p => p.source));
+  });
+
   it('says a general sentence when the runtime gives none', async () => {
     prepareChatShare.mockResolvedValue(preparation({ pictures: [] }));
     shareChat.mockRejectedValue(new ApiError(422, JSON.stringify({ detail: [{ loc: ['body', 'title'] }] })));
