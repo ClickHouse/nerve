@@ -1065,6 +1065,8 @@ def build_export(
     # The files of the images, each file once, in the order of the chat.
     by_file: dict[tuple[str, ...], _Image] = {}
     images: list[_Image] = []
+    # The image blocks with a file: each one is an image of the share.
+    shown = 0
     for message in messages:
         for block in message.blocks:
             if not isinstance(block, _Image):
@@ -1072,10 +1074,11 @@ def build_export(
             files.locate(block)
             if block.parts is None:
                 continue
+            shown += 1
             first = by_file.setdefault(block.parts, block)
             if first is block:
                 images.append(block)
-    if len(images) > MAX_SHARE_IMAGES:
+    if shown > MAX_SHARE_IMAGES:
         raise _too_large(scope, f"has more than {MAX_SHARE_IMAGES} images")
     # The sizes that the files had when they were found, before any copy.
     if sum(image.size for image in images) > MAX_SHARE_IMAGE_BYTES:
@@ -1455,6 +1458,12 @@ async def prepare_share(
     return await asyncio.to_thread(run)
 
 
+# The names of the staging folders of the shares that run in this process.
+# The cleanup skips them; after a restart the set is empty, so a folder that
+# a stopped process left behind can go.
+_ACTIVE_STAGING: set[str] = set()
+
+
 def _staging_name(name: str) -> bool:
     """True for the name of a staging folder: a canonical lower-case UUID."""
     try:
@@ -1467,9 +1476,9 @@ def remove_stale_staging(root: Path, now: float | None = None) -> int:
     """Remove the staging folders in ``root`` that are older than
     ``STALE_STAGING_SECONDS`` (by their modification time): the folders of
     shares that did not end, for example when the process stopped. Only
-    the folders directly in ``root`` with the name of a staging folder; a
-    link or a file of that name stays, and no link is followed. Returns the
-    number of folders removed."""
+    the folders directly in ``root`` with the name of a staging folder; the
+    folder of a share that runs in this process, a link and a file stay, and
+    no link is followed. Returns the number of folders removed."""
     now = time.time() if now is None else now
     try:
         with os.scandir(root) as it:
@@ -1478,7 +1487,7 @@ def remove_stale_staging(root: Path, now: float | None = None) -> int:
         return 0
     removed = 0
     for entry in entries:
-        if not _staging_name(entry.name):
+        if not _staging_name(entry.name) or entry.name in _ACTIVE_STAGING:
             continue
         try:
             st = entry.stat(follow_symlinks=False)
@@ -1500,9 +1509,15 @@ def _staging_folder() -> Path:
     root = paths.chat_shares_dir()
     root.mkdir(mode=0o700, exist_ok=True)
     remove_stale_staging(root)
-    folder = root / str(uuid.uuid4())
-    folder.mkdir(mode=0o700)
-    (folder / BUNDLE_FOLDER / IMAGES_FOLDER).mkdir(mode=0o700, parents=True)
+    name = str(uuid.uuid4())
+    _ACTIVE_STAGING.add(name)
+    folder = root / name
+    try:
+        folder.mkdir(mode=0o700)
+        (folder / BUNDLE_FOLDER / IMAGES_FOLDER).mkdir(mode=0o700, parents=True)
+    except BaseException:
+        _ACTIVE_STAGING.discard(name)
+        raise
     return folder
 
 
@@ -1569,3 +1584,4 @@ async def publish_share(
         return Shared(await publish(None), new_artifact=True)
     finally:
         await asyncio.to_thread(shutil.rmtree, folder, True)
+        _ACTIVE_STAGING.discard(folder.name)

@@ -10,7 +10,9 @@ The router is registered only where the Publish button exists: external
 mode with ``artifacts.publish`` on. Any member of the agent may share any
 chat; only a person shares (a system or MCP token gets 403
 ``person_required``). The person is the actor and the publisher. The body
-of a share is read only up to ``MAX_SHARE_BODY_BYTES``. Errors are
+of a share is read only up to ``MAX_SHARE_BODY_BYTES``, the body of a
+prepare up to ``MAX_PREPARE_BODY_BYTES``, and only after the person check.
+Errors are
 ``{"detail": {"code": "<code>", "message": "<sentence>"}}``.
 """
 
@@ -20,7 +22,7 @@ import asyncio
 import json
 from collections.abc import AsyncIterator, Hashable
 from contextlib import asynccontextmanager
-from typing import Any
+from typing import Any, TypeVar
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
@@ -102,35 +104,40 @@ def _require_person(actor: Actor) -> None:
         raise _error(PERSON_REQUIRED, PERSON_REQUIRED_SENTENCE, 403)
 
 
-def _body_too_large() -> HTTPException:
-    limit = chat_share.MAX_SHARE_BODY_BYTES
-    return _error(TOO_LARGE, f"The request is larger than {limit // MIB} MiB. A share takes at most that.", 413)
+#: The largest body of a prepare: a message id in JSON.
+MAX_PREPARE_BODY_BYTES = 64 * 1024
+
+_Body = TypeVar("_Body", bound=BaseModel)
 
 
-async def _share_body(request: Request) -> ShareBody:
-    """The body of a share: refused with 413 by its ``Content-Length``
-    before any byte is read, and read up to ``MAX_SHARE_BODY_BYTES`` when it
-    has no length (a chunked body)."""
-    limit = chat_share.MAX_SHARE_BODY_BYTES
+def _body_too_large(limit: int) -> HTTPException:
+    size = f"{limit // MIB} MiB" if limit >= MIB else f"{limit // 1024} KiB"
+    return _error(TOO_LARGE, f"The request is larger than {size}. A share takes at most that.", 413)
+
+
+async def _bounded_body(request: Request, limit: int, model: type[_Body]) -> _Body:
+    """The JSON body of a request as ``model``: refused with 413 by its
+    ``Content-Length`` before any byte is read, and read only up to
+    ``limit`` bytes when it has no length (a chunked body)."""
     try:
         length = int(request.headers.get("content-length", ""))
     except ValueError:
         length = None
     if length is not None and length > limit:
-        raise _body_too_large()
+        raise _body_too_large(limit)
     chunks: list[bytes] = []
     size = 0
     async for chunk in request.stream():
         size += len(chunk)
         if size > limit:
-            raise _body_too_large()
+            raise _body_too_large(limit)
         chunks.append(chunk)
     try:
         value: Any = json.loads(b"".join(chunks))
     except (ValueError, RecursionError):
         raise _error("invalid_arguments", "The body is not valid JSON.", 400) from None
     try:
-        return ShareBody.model_validate(value)
+        return model.model_validate(value)
     except ValidationError as e:
         raise RequestValidationError(e.errors(include_url=False, include_context=False)) from None
 
@@ -156,12 +163,14 @@ async def list_shares(session_id: str, actor: Actor = Depends(require_auth)):
 
 
 @router.post("/api/sessions/{session_id}/shares/prepare")
-async def prepare(session_id: str, body: PrepareBody, actor: Actor = Depends(require_auth)):
+async def prepare(session_id: str, request: Request, actor: Actor = Depends(require_auth)):
     """What a share of the chat (``message_id`` null) or of one answer
     holds: the default title, the earlier share, the counts, what is left
     out, the names that people see, what looks like a credential, and the
-    diagrams and charts for the browser to draw."""
+    diagrams and charts for the browser to draw (the body of
+    :class:`PrepareBody`)."""
     _require_person(actor)
+    body = await _bounded_body(request, MAX_PREPARE_BODY_BYTES, PrepareBody)
     deps = get_deps()
     try:
         prepared = await prepare_share(
@@ -193,7 +202,7 @@ async def share(session_id: str, request: Request, actor: Actor = Depends(requir
     artifact; when the platform does not know that artifact any more, a new
     artifact (``new_artifact``)."""
     _require_person(actor)
-    body = await _share_body(request)
+    body = await _bounded_body(request, chat_share.MAX_SHARE_BODY_BYTES, ShareBody)
     deps = get_deps()
     engine = deps.engine
     async with _share_locks.hold((session_id, body.message_id)):

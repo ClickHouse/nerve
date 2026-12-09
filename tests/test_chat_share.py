@@ -609,6 +609,21 @@ class TestLimits:
         monkeypatch.setattr(share_mod, "MAX_CHAT_DATA_BYTES", size)
         _export(tmp_path, rows)
 
+    def test_the_image_limit_counts_each_image_of_a_message(self, tmp_path, monkeypatch):
+        ws = Workspace(tmp_path)
+        ws.upload("u1", "same.png")
+        monkeypatch.setattr(share_mod, "MAX_SHARE_IMAGES", 2)
+        two = _rows([_row("user", "", [_image("u1", "same.png")] * 2)], uploads=ws.uploads)
+        assert _export(tmp_path, two, workspace=ws.root).counts["images"] == 2
+        three = _rows([_row("user", "", [_image("u1", "same.png")] * 3)], uploads=ws.uploads)
+        with pytest.raises(ShareError) as caught:
+            _export(tmp_path, three, workspace=ws.root)
+        assert (caught.value.code, caught.value.status) == ("too_large", 422)
+        assert "more than 2 images" in caught.value.message
+        # A block without a file is a file line, not an image.
+        gone = _rows([_row("user", "", [_image("u1", "same.png")] * 2 + [_image("gone", "x.png")])], uploads=ws.uploads)
+        assert _export(tmp_path, gone, workspace=ws.root).left_out["images"] == 1
+
     def test_the_image_limit(self, tmp_path, monkeypatch):
         ws = Workspace(tmp_path)
         for n in range(3):
@@ -847,6 +862,18 @@ class TestStagingFolders:
         )
         assert (outside / "file.txt").read_text() == "kept"
         assert share_mod.remove_stale_staging(tmp_path / "no-such-folder", now=now) == 0
+
+    def test_the_folder_of_a_running_share_stays(self, tmp_path, monkeypatch):
+        root = tmp_path / "chat-shares"
+        active = root / "5a4c1b6d-0b8e-4d98-8e5f-6c7b8a9f0eb5"
+        (active / "bundle").mkdir(parents=True)
+        old = 1_800_000_000.0 - share_mod.STALE_STAGING_SECONDS - 1
+        os.utime(active, (old, old))
+        monkeypatch.setattr(share_mod, "_ACTIVE_STAGING", {active.name})
+        assert share_mod.remove_stale_staging(root, now=1_800_000_000.0) == 0
+        assert active.is_dir()
+        share_mod._ACTIVE_STAGING.discard(active.name)
+        assert share_mod.remove_stale_staging(root, now=1_800_000_000.0) == 1
 
 
 # --------------------------------------------------------------------------- #
@@ -1218,6 +1245,63 @@ class TestTheRoutes:
         assert (await api.http.get(api.shares())).status_code == 200
         assert api.platform.calls == []
 
+    async def test_a_prepare_of_no_person_is_refused_before_its_body_is_read(self, api):
+        from nerve.gateway.auth import require_auth
+
+        system = Actor(actor_id=api.db.system_actor_id, kind="system")
+        api.app.dependency_overrides[require_auth] = lambda: system
+        started = []
+
+        async def huge():
+            started.append(True)
+            yield b"{" * 100_000
+
+        for request in (
+            api.http.post(f"{api.shares()}/prepare", content=b"not json", headers={"Content-Type": "application/json"}),
+            api.http.post(f"{api.shares()}/prepare", content=huge()),
+            api.http.post(api.shares(), content=huge()),
+        ):
+            r = await request
+            assert (r.status_code, r.json()["detail"]["code"]) == (403, "person_required")
+        assert started == []
+
+    async def test_a_prepare_body_is_bounded(self, api):
+        import nerve.gateway.routes.chat_shares as routes
+
+        await self._chat(api)
+        assert routes.MAX_PREPARE_BODY_BYTES == 64 * 1024
+        big = b'{"message_id": null' + b" " * routes.MAX_PREPARE_BODY_BYTES + b"}"
+        r = await api.http.post(f"{api.shares()}/prepare", content=big, headers={"Content-Type": "application/json"})
+        assert r.status_code == 413
+        assert r.json()["detail"] == {
+            "code": "too_large", "message": "The request is larger than 64 KiB. A share takes at most that.",
+        }
+
+        async def chunked():
+            for _ in range(100):
+                yield b" " * 1024
+
+        r = await api.http.post(f"{api.shares()}/prepare", content=chunked())
+        assert (r.status_code, r.json()["detail"]["code"]) == (413, "too_large")
+        r = await api.http.post(f"{api.shares()}/prepare", content=b"[1", headers={"Content-Type": "application/json"})
+        assert (r.status_code, r.json()["detail"]["code"]) == (400, "invalid_arguments")
+        r = await api.http.post(f"{api.shares()}/prepare", json={"message_id": "x"})
+        assert r.status_code == 422 and r.json()["detail"][0]["loc"][-1] == "message_id"
+        assert (await api.http.post(f"{api.shares()}/prepare", json={"message_id": None})).status_code == 200
+
+    async def test_the_image_limit_of_a_prepare(self, api, monkeypatch):
+        upload = api.workspace / ".uploads" / SID / "u1_same.png"
+        upload.parent.mkdir(parents=True)
+        upload.write_bytes(PNG)
+        await api.db.save_uploaded_file(
+            file_id="u1", session_id=SID, filename="same.png", media_type="image/png", file_type="image",
+            file_size=len(PNG), disk_path=str(upload),
+        )
+        monkeypatch.setattr(share_mod, "MAX_SHARE_IMAGES", 2)
+        await _add(api.db, SID, "user", "three times", [_image("u1", "same.png")] * 3, actor=ALICE)
+        r = await api.http.post(f"{api.shares()}/prepare", json={})
+        assert (r.status_code, r.json()["detail"]["code"]) == (422, "too_large")
+
     async def test_a_body_above_the_limit_is_refused_by_its_length_unread(self, api, monkeypatch):
         import nerve.gateway.routes.chat_shares as routes
 
@@ -1289,6 +1373,7 @@ class TestTheRoutes:
         r = await api.http.post(api.shares(), json={"title": "T"})
         assert r.status_code == 200, r.text
         assert not leftover.exists()
+        assert share_mod._ACTIVE_STAGING == set()
         data = _data_of(_uploaded(api.platform)["index.html"])
         assert data["messages"][0]["blocks"] == [
             {"type": "file", "url": "", "filename": "logo.png", "note": "outside"},

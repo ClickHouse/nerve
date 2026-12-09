@@ -2621,10 +2621,12 @@ the whole chat. Errors are as for `POST /api/artifacts/publish`, and also
 404 `session_not_found`, 400 `invalid_scope` (the message is not an
 assistant message of this chat), 400 `invalid_arguments` (a body that is
 not JSON, or a title that is empty, longer than 200 characters, or has a
-control character), 413 `too_large` (a share body above 33 MiB: refused by
-its `Content-Length` before it is read, or when a body without a length
-passes the limit) and 422 `too_large` (more than 500 images, more than
-200 MiB of images together, more than 200 diagrams and charts, pictures
+control character), 413 `too_large` (a share body above 33 MiB or a
+prepare body above 64 KiB: refused by its `Content-Length` before it is
+read, or when a body without a length passes the limit; a request that is
+not of a person gets 403 before its body is read) and 422 `too_large`
+(more than 500 images, where each image of a message counts, more than
+200 MiB of image files together, more than 200 diagrams and charts, pictures
 of more than 32 MiB together, or more than 20 MiB of data).
 
 The images are the images of the uploads of the chat and the images that
