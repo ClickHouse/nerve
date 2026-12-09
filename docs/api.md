@@ -2605,6 +2605,72 @@ reason of the platform (for example
 `restricted_egress` or `limit_tenant_storage`). No answer holds an upload
 link.
 
+### Chat shares
+
+A person shares a chat, or one answer of it (the assistant message and
+the nearest user message before it), as an artifact. The runtime exports
+the chat as data for the kit page `nerve-kit/chat.js`: the texts, one line
+for each tool call (the name and the state, never the input or the
+output), the images of the uploads and of `send_file`, a line for each
+other file, and SVG pictures of the diagrams and charts that the browser of
+the person drew. Thinking is never in a share. The routes exist only where
+`POST /api/artifacts/publish` exists. Any member of the agent may share any
+chat. `message_id` is `null` for the whole chat. Errors are as for
+`POST /api/artifacts/publish`, and also 404 `session_not_found`, 400
+`invalid_scope` (the message is not an assistant message of this chat),
+400 `invalid_arguments` (a title that is empty, longer than 200
+characters, or has a control character) and 422 `too_large` (more than
+500 images, more than 200 diagrams and charts, or more than 20 MiB of
+data).
+
+#### `GET /api/sessions/{session_id}/shares`
+The shares of a chat, with the last version of each.
+
+```json
+Response: { "shares": [{ "message_id": null, "artifact_id": "7d1c2b3a-...", "version": 2,
+  "viewer_url": "https://artifacts.example.test/t/<tenant>/a/7d1c2b3a-...", "title": "Q3 review",
+  "updated_at": "2026-12-09T10:00:00+00:00" }] }
+```
+
+#### `POST /api/sessions/{session_id}/shares/prepare`
+What a share holds, before the person shares. `existing` is the earlier
+share of the same chat or answer, or `null`. `warnings` counts the texts
+that look like a credential (GitHub, AWS, Anthropic, OpenAI and Slack keys
+and tokens, private keys, JSON Web Tokens); no value is in the answer.
+`pictures` are the diagrams and charts for the browser to draw as SVG.
+
+```json
+Request: { "message_id": null }
+Response: {
+  "title": "Q3 review",
+  "existing": { "artifact_id": "7d1c2b3a-...", "version": 2, "viewer_url": "https://...", "title": "Q3 review" },
+  "counts": { "messages": 12, "images": 3, "pictures": 2, "tool_calls": 40 },
+  "left_out": { "files": 1, "images": 0, "widgets": 1 },
+  "names": ["Alice", "Bob"],
+  "warnings": [{ "kind": "github_token", "label": "GitHub token", "count": 1 }],
+  "pictures": [{ "kind": "mermaid", "source": "graph TD; A-->B" }],
+  "limits": { "max_pictures": 200, "max_picture_bytes": 2097152 }
+}
+```
+
+#### `POST /api/sessions/{session_id}/shares`
+Share the chat or the answer. The export runs again, so a message that
+came after the prepare is in the share. A picture goes into the share only
+when its `kind` and `source` are those of a diagram or chart of this
+export, and its `svg` starts with `<svg` (after white space and an XML
+declaration) and has at most 2 MiB; else the diagram shows as code. With an
+earlier share, the share is a new version of that artifact; when the
+platform does not know that artifact any more (unpublished or expired),
+the share is a new artifact and `new_artifact` is `true`. One share of a
+chat or answer runs at a time: a second request waits for the first. The
+person is named to the platform as the publisher.
+
+```json
+Request: { "message_id": null, "title": "Q3 review", "pictures": [{ "kind": "mermaid", "source": "graph TD; A-->B", "svg": "<svg ...>" }] }
+Response: { "message_id": null, "artifact_id": "7d1c2b3a-...", "version": 3, "viewer_url": "https://...",
+  "expires_at": "2026-12-25T10:00:00Z", "title": "Q3 review", "changed_after": false, "new_artifact": false }
+```
+
 ### Memory Files
 
 #### `GET /api/memory/files`
