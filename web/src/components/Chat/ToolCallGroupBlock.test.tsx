@@ -52,6 +52,14 @@ describe('ToolCallGroupBlock', () => {
     expect(screen.getByText('Agent number 0')).toBeInTheDocument();
   });
 
+  it('shows a spinner on the collapse bar while a call of the group runs', () => {
+    const blocks = calls('Bash', 5);
+    blocks[1] = { ...blocks[1], status: 'running', result: undefined };
+    render(<ToolCallGroupBlock group={{ type: 'tool_call_group', tool: 'Bash', blocks }} />);
+    const bar = screen.getByRole('button', { name: /Show 2 more/ });
+    expect(bar.querySelector('svg.lucide-loader-circle')).not.toBeNull();
+  });
+
   it('still collapses other tools to the last 3', () => {
     render(<ToolCallGroupBlock group={{ type: 'tool_call_group', tool: 'Bash', blocks: calls('Bash', 5) }} />);
     expect(screen.getByRole('button', { name: /Show 2 more/ })).toBeInTheDocument();

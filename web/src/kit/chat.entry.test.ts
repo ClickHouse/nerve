@@ -1,4 +1,4 @@
-import { screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import sample from './testdata/chat-sample.json';
 
@@ -27,10 +27,18 @@ function refuse(): never {
   throw new DOMException('The document is sandboxed and lacks the allow-same-origin flag.', 'SecurityError');
 }
 
+/** The storage that the page asked for, in order. */
+const asked: string[] = [];
+
 describe('the entry of the chat page', () => {
-  it('loads and draws in a frame without an origin: no storage, no request, no socket', async () => {
+  it('loads and draws in a frame without an origin: it asks for no storage, no request, no socket', async () => {
+    asked.length = 0;
     for (const name of STORAGE) {
-      for (const target of new Set([window, globalThis])) Object.defineProperty(target, name, { configurable: true, get: refuse });
+      const get = () => {
+        asked.push(name);
+        return refuse();
+      };
+      for (const target of new Set([window, globalThis])) Object.defineProperty(target, name, { configurable: true, get });
     }
     const fetch = vi.fn(refuse);
     const socket = vi.fn(refuse);
@@ -45,9 +53,16 @@ describe('the entry of the chat page', () => {
     await import('./entries/chat');
 
     expect(await screen.findByRole('heading', { level: 1 })).toHaveTextContent('Cost report for the platform team');
-    await waitFor(() => expect(document.querySelector('.rich-stage img')).not.toBeNull());
+    const picture = await waitFor(() => {
+      const img = document.querySelector('.rich-stage img');
+      if (!img) throw new Error('no picture yet');
+      return img;
+    });
+    act(() => { fireEvent.load(picture); });
+    expect(await screen.findByRole('img', { name: 'Rendered mermaid' })).toBeInTheDocument();
     expect(document.title).toBe('Cost report for the platform team');
     expect(document.getElementById('nerve-kit-page')!.querySelectorAll('.nk-chat-row')).toHaveLength(4);
+    expect(asked).toEqual([]);
     expect(fetch).not.toHaveBeenCalled();
     expect(socket).not.toHaveBeenCalled();
   });

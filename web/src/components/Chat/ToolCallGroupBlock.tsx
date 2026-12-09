@@ -37,7 +37,7 @@ export function ToolCallGroupBlock({
   /** Tool-use ids to render as repeat workflow-run rows (see ToolCallBlock). */
   repeatRunCalls?: ReadonlySet<string>;
 }) {
-  const { ToolCall } = useMessageViewEnv();
+  const { ToolCall, live } = useMessageViewEnv();
   const [expanded, setExpanded] = useState(false);
   const { tool, blocks } = group;
 
@@ -60,7 +60,8 @@ export function ToolCallGroupBlock({
   const needsCollapsing = hiddenCount > 0;
 
   const Icon = TOOL_ICONS[tool] || Terminal;
-  const hasRunning = blocks.some(b => b.status === 'running');
+  // In a view where nothing is live, a call stored as running did not finish.
+  const hasRunning = live && blocks.some(b => b.status === 'running');
   const hasError = blocks.some(b => b.isError);
 
   return (

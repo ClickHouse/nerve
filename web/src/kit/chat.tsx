@@ -28,6 +28,8 @@ import { PlainLink } from './markdown';
  * (`chatData.ts`). The environment of the view (`MessageViewEnv`) makes the
  * differences to the app:
  *
+ * - Nothing is live: no spinner, and a call stored as running did not
+ *   finish. The page reads and writes no storage.
  * - A tool call is one line with its name and its state. A published
  *   artifact of Nerve is the artifact card of the chat, with an Open button
  *   that asks the host for a tab with that artifact (the `open` message).
@@ -79,10 +81,14 @@ function useShare() {
   return share;
 }
 
-/** The line of a tool call: its name and its state. Never its input or output. */
+/**
+ * The line of a tool call: its name and its state. Never its input or
+ * output. Nothing in a shared chat is live: a call stored as running did
+ * not finish.
+ */
 function ToolCallLine({ block }: { block: ToolCallBlockData }) {
   const failed = block.isError === true;
-  const state = block.status === 'running' ? 'not finished' : failed ? 'failed' : 'done';
+  const state = block.status === 'running' ? 'did not finish' : failed ? 'failed' : 'done';
   return (
     <div className="my-0.5 flex min-w-0 items-center gap-2 py-0.5 text-sm" data-tool-call="">
       <Terminal size={14} aria-hidden="true" className={`shrink-0 ${failed ? 'text-hue-red' : 'text-text-faint'}`} />
@@ -185,6 +191,8 @@ function chatEnv(chat: ChatView): MessageViewEnv {
     textImage: () => ({ note: 'Not loaded: a shared chat does not show the images of a text' }),
     rich: { load, shows: (kind, source) => pictureOf(kind, source) !== undefined },
     copy: false,
+    live: false,
+    storage: false,
     ToolCall: SharedToolCall,
     Link: PlainLink,
     ActorLabel: SharedActorLabel,

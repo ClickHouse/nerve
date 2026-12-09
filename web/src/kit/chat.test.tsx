@@ -114,8 +114,60 @@ describe('the chat page', () => {
     expect(line).toHaveAttribute('aria-expanded', 'false');
     await userEvent.click(line);
     const calls = [...document.querySelectorAll('[data-tool-call]')].map(c => c.textContent);
-    expect(calls).toEqual(['Bashdone', 'Readfailed', 'Grepnot finished']);
+    expect(calls).toEqual(['Bashdone', 'Readfailed', 'Grepdid not finish']);
     expect(screen.queryByText(/Input|Result/)).toBeNull();
+  });
+
+  it('shows no call as running: a call stored as running did not finish, with no spinner', async () => {
+    const grep = (i: number, status: string) => ({ type: 'tool_call', toolUseId: `g${i}`, tool: 'Grep', input: {}, status });
+    show({
+      ...sample,
+      messages: [{
+        role: 'assistant',
+        blocks: [
+          { type: 'text', content: 'Searching.' },
+          { type: 'tool_call', toolUseId: 'b1', tool: 'Bash', input: {}, status: 'running' },
+          ...[0, 1, 2, 3].map(i => grep(i, 'complete')),
+          grep(4, 'running'),
+        ],
+      }],
+    });
+    const line = screen.getByRole('button', { name: /^Ran 1 command, searched 5 times$/ });
+    expect(screen.queryByText('Running')).toBeNull();
+    await userEvent.click(line);
+    // The group of the five searches keeps the last 3 in view behind its collapse bar.
+    expect(screen.getByRole('button', { name: /Show 2 more/ })).toBeInTheDocument();
+    expect(document.querySelector('svg.lucide-loader-circle')).toBeNull();
+    expect([...document.querySelectorAll('[data-tool-call]')].map(c => c.textContent))
+      .toEqual(['Bashdid not finish', 'Grepdone', 'Grepdone', 'Grepdid not finish']);
+  });
+
+  it('reads and writes no storage, also as a page at the top level', async () => {
+    // jsdom is a page at the top level, with an origin and working storage.
+    const used: string[] = [];
+    const kept = (['localStorage', 'sessionStorage'] as const).map(name => {
+      const descriptor = Object.getOwnPropertyDescriptor(window, name)!;
+      const storage = window[name];
+      Object.defineProperty(window, name, {
+        configurable: true,
+        get: () => {
+          used.push(name);
+          return storage;
+        },
+      });
+      return [name, descriptor] as const;
+    });
+    try {
+      const { container } = show();
+      const figure = container.querySelector<HTMLElement>('[data-rich-kind="mermaid"]')!;
+      const picture = await pictureOf(figure);
+      act(() => { fireEvent.load(picture); });
+      expect(await within(figure).findByRole('img', { name: 'Rendered mermaid' })).toBeInTheDocument();
+      await userEvent.click(screen.getByRole('button', { name: /^Ran 1 command/ }));
+      expect(used).toEqual([]);
+    } finally {
+      for (const [name, descriptor] of kept) Object.defineProperty(window, name, descriptor);
+    }
   });
 
   it('never shows the input or the output of a call', async () => {

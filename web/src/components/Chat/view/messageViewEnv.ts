@@ -59,6 +59,18 @@ export interface MessageViewEnv {
   };
   /** The copy buttons of code blocks and of the source of a picture. */
   copy: boolean;
+  /**
+   * True when a tool call stored as `running` still runs, so the view shows
+   * it as running. False in a view where nothing is live (a shared chat):
+   * such a call did not finish, and nothing shows a spinner for it.
+   */
+  live: boolean;
+  /**
+   * True when the view may keep values in the storage of the browser (the
+   * heights of drawn pictures, in sessionStorage). False: the view reads and
+   * writes no storage.
+   */
+  storage: boolean;
   /** A tool call outside a roll-up line, and each row of an opened roll-up. */
   ToolCall: ComponentType<{ block: ToolCallBlockData; repeatRunCard?: boolean }>;
   /** A link of a message text. The text renderer removes unsafe addresses before. */

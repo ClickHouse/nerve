@@ -164,7 +164,8 @@ function inLane<T>(kind: RichKind, task: () => Promise<T>): { result: Promise<T>
  * drawn again — the finished message replacing the streamed one, the page
  * reloaded, a chat opened again — holds its place while it renders instead of
  * jumping. Kept in sessionStorage under a hash of the source, the newest
- * MAX_HEIGHT_HINTS; the in-memory copy serves where storage is unavailable.
+ * MAX_HEIGHT_HINTS; the in-memory copy serves where storage is unavailable,
+ * and alone where the environment of the view keeps nothing in storage.
  */
 const HEIGHT_HINTS_KEY = 'nerve-rich-heights';
 const MAX_HEIGHT_HINTS = 200;
@@ -198,14 +199,15 @@ function newest(hints: Map<string, number>, key: string, height: number) {
   while (hints.size > MAX_HEIGHT_HINTS) hints.delete(hints.keys().next().value!);
 }
 
-function heightHintFor(kind: RichKind, source: string): number {
+function heightHintFor(kind: RichKind, source: string, storage: boolean): number {
   const key = hintKey(kind, source);
-  return memoryHints.get(key) ?? storedHints()?.get(key) ?? 0;
+  return memoryHints.get(key) ?? (storage ? storedHints()?.get(key) : undefined) ?? 0;
 }
 
-function rememberHeight(kind: RichKind, source: string, height: number) {
+function rememberHeight(kind: RichKind, source: string, height: number, storage: boolean) {
   const key = hintKey(kind, source);
   newest(memoryHints, key, height);
+  if (!storage) return;
   const stored = storedHints();
   if (!stored) return;
   newest(stored, key, height);
@@ -357,6 +359,7 @@ function RichFigure({ kind, source }: { kind: RichKind; source: string }) {
   const env = useMessageViewEnv();
   const theme = env.useTheme();
   const { load } = env.rich;
+  const { storage } = env;
   const settled = useSettledValue(source, streaming ? SETTLE_MS : 0);
   const tooLarge = settled.length > MAX_RICH_SOURCE_CHARS;
 
@@ -389,7 +392,7 @@ function RichFigure({ kind, source }: { kind: RichKind; source: string }) {
   // A block that first appeared mid-stream has shown its source already; it
   // keeps showing it until the picture is ready, rather than a placeholder.
   const [mountedStreaming] = useState(streaming);
-  const [heightHint] = useState(() => heightHintFor(kind, source));
+  const [heightHint] = useState(() => heightHintFor(kind, source, storage));
   // This block's own render has begun: it is no longer waiting its turn.
   const [drawing, setDrawing] = useState(false);
   // The placeholder has waited long enough; the source is better than nothing.
@@ -437,7 +440,7 @@ function RichFigure({ kind, source }: { kind: RichKind; source: string }) {
         // included.
         const height = canvas.clientHeight;
         if (height > 0) {
-          rememberHeight(kind, settled, canvas.offsetHeight || height);
+          rememberHeight(kind, settled, canvas.offsetHeight || height, storage);
           setCanvasHeight(height);
         }
         setOutcome({ kind, theme, source: settled, error: null });
@@ -461,7 +464,7 @@ function RichFigure({ kind, source }: { kind: RichKind; source: string }) {
       turn.abandon();
       if (shownRef.current?.stage !== stage) stage.remove();
     };
-  }, [kind, settled, theme, tooLarge, load]);
+  }, [kind, settled, theme, tooLarge, load, storage]);
 
   // The column's width decides fit or 1:1, and a container-sized chart lays
   // itself out again for it once the resizing has stopped. The picture's

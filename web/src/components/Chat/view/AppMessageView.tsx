@@ -80,6 +80,8 @@ const APP_ENV: MessageViewEnv = {
   textImage,
   rich: { load: loadRichRenderer, shows: () => true },
   copy: true,
+  live: true,
+  storage: true,
   ToolCall: ToolCallBlock,
   Link: MarkdownLink,
   ActorLabel,

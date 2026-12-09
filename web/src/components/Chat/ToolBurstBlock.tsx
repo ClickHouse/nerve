@@ -29,6 +29,7 @@ export const ToolBurstBlock = memo(function ToolBurstBlock({
   /** Tool-use ids to render as repeat workflow-run rows (see ToolCallBlock). */
   repeatRunCalls: ReadonlySet<string>;
 }) {
+  const { live: callsRun } = useMessageViewEnv();
   const { items, calls } = burst;
   // null: the person has not toggled it, so it follows `live`.
   const [toggled, setToggled] = useState<boolean | null>(null);
@@ -38,7 +39,8 @@ export const ToolBurstBlock = memo(function ToolBurstBlock({
   const folds = calls.length > 0 && calls.length + thinkingCount >= MIN_FOLD_BLOCKS;
   const open = !folds || (toggled ?? live);
   const failed = calls.filter(call => call.isError).length;
-  const running = calls.some(call => call.status === 'running');
+  // In a view where nothing is live, a call stored as running did not finish.
+  const running = callsRun && calls.some(call => call.status === 'running');
 
   // A folded burst mounts no rows: a long transcript renders one line per burst.
   const rows = open && items.map((item, i) => (
