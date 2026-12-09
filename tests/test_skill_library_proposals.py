@@ -1068,9 +1068,9 @@ class TestWhereTheToolsExist:
         await engine._refresh_mcp_catalog()
         if offered:
             engine._library.catalog = parse_library(_json("document.json"))
-        # Codex reaches Nerve's tools over the loopback MCP listener.
+        # Codex reaches Nerve's tools over the MCP endpoint.
         engine.config.mcp_endpoint.enabled = True
-        engine.set_mcp_loopback_port(8900)
+        engine.set_codex_mcp_port(8900)
         try:
             for backend in ("claude", "codex"):
                 excluded = engine._backends[backend].excluded_tools()
@@ -1083,7 +1083,7 @@ class TestWhereTheToolsExist:
 
     @pytest.mark.parametrize("listener", [True, False])
     def test_a_codex_session_names_the_tools_only_with_the_nerve_server(self, tmp_path, monkeypatch, listener):
-        """A run without the loopback MCP listener (a one-shot cron run)
+        """A run without an MCP listener for Codex (a one-shot cron run)
         has no ``nerve`` server: its prompt has neither the tools of the
         library nor the guidance."""
         from nerve.agent.backends import BackendDeps

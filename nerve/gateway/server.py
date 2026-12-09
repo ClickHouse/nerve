@@ -74,7 +74,7 @@ from nerve.gateway.routes import (
     set_preview_serving,
 )
 from nerve.mcp_server import build_manager as _build_mcp_manager, mount_deferred as _mount_mcp_deferred
-from nerve.mcp_server.loopback import McpLoopbackServer
+from nerve.mcp_server.loopback import McpLoopbackServer, codex_uses_main_listener
 from nerve.observability.langfuse import (
     flush as langfuse_flush,
     init_langfuse,
@@ -602,6 +602,8 @@ async def lifespan(app: FastAPI):
         # Start the external MCP manager and its Codex-facing loopback listener
         # before cron scheduling. The loopback listener serves the ASGI app
         # directly and is independent of the public gateway socket/TLS setup.
+        # When Codex sessions use the main listener (codex_uses_main_listener),
+        # the loopback listener has no user and does not start.
         mcp_run_ctx = None
         mcp_loopback_server = None
         if config.mcp_endpoint.enabled:
@@ -621,7 +623,16 @@ async def lifespan(app: FastAPI):
                 mcp_run_ctx = None
                 _mcp_manager = None
 
-            if _mcp_manager is not None:
+            if _mcp_manager is not None and codex_uses_main_listener(config):
+                # uvicorn binds this port when the lifespan startup ends. A
+                # Codex process that a session starts during the startup
+                # connects only after its own start and initialize.
+                _engine.set_codex_mcp_port(config.gateway.port)
+                logger.info(
+                    "Codex sessions reach the MCP endpoint on the main listener, "
+                    "127.0.0.1:%d", config.gateway.port,
+                )
+            elif _mcp_manager is not None:
                 try:
                     from nerve.gateway.routes.codex import router as codex_router
 
@@ -637,7 +648,7 @@ async def lifespan(app: FastAPI):
                     startup_cleanups.append(
                         ("MCP loopback listener", mcp_loopback_server.close),
                     )
-                    _engine.set_mcp_loopback_port(mcp_loopback_server.port)
+                    _engine.set_codex_mcp_port(mcp_loopback_server.port)
                     logger.info(
                         "Codex MCP loopback listener live on 127.0.0.1:%d",
                         mcp_loopback_server.port,
@@ -1096,14 +1107,15 @@ async def lifespan(app: FastAPI):
     _engine.stop_accepting_turns()
 
     # Stop the loopback listener before the manager so no new requests
-    # arrive while the MCP task group is shutting down.
+    # arrive while the MCP task group is shutting down. The main listener
+    # stops before the lifespan shutdown starts.
     if mcp_loopback_server is not None:
         try:
             await mcp_loopback_server.close()
         except Exception as e:
             logger.warning("MCP loopback listener shutdown raised: %s", e)
-        if _engine is not None:
-            _engine.set_mcp_loopback_port(None)
+    if _engine is not None:
+        _engine.set_codex_mcp_port(None)
 
     # Shutdown: stop MCP manager before the engine it depends on.
     if mcp_run_ctx is not None:

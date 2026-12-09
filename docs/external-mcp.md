@@ -147,9 +147,9 @@ the list returns the tool error `Tool not available` and does not run.
 
 With `agent_send` and `agent_session`, a person gives the agent work from
 their client and reads the result. Only a person's client gets them: they
-are not tools of the agent's own sessions (Claude, or Codex on the loopback
-listener), the system prompt does not name them, and a token client and local
-mode do not get them. A token client that calls one gets `Unknown tool`.
+are not tools of the agent's own sessions (Claude or Codex), the system
+prompt does not name them, and a token client and local mode do not get
+them. A token client that calls one gets `Unknown tool`.
 
 `agent_send(message, session_id?, idempotency_key?)` sends `message` as the
 person, as a message in the web chat does: the same model, budgets and rules.
@@ -278,8 +278,13 @@ session.
 
 Callers that do not send the header keep their behavior:
 
-- The loopback listener of the Codex backend (Codex sessions and Ultracode
-  workers) refuses each request with the header with `403`.
+- Codex sessions and their Ultracode workers send the session's token in
+  the `Authorization` header and act as the system actor in their session.
+  When the main listener serves plain HTTP on `127.0.0.1`, they call the
+  main listener (see
+  [Agent backends](config.md#agent-backends-claude--codex)). Else they call
+  the loopback listener of the Codex backend, which refuses each request
+  with the header with `403`.
 - A process on the machine with a token in the `Authorization` header (a
   Codex started with `nerve codex token`, the agent configs that
   `external_agents` writes) acts as the system actor, with all the tools.

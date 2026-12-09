@@ -586,10 +586,11 @@ class AgentEngine:
         self._observed_models: dict[str, str] = {}
         self._router = None  # ChannelRouter — lazy-initialized via .router property
         self._channel_runtimes: dict[str, Any] = {}
-        # Gateways expose an ephemeral plaintext MCP listener on loopback for
-        # co-located Codex processes. The gateway fills this after the listener
-        # starts; the callable passed to CodexBackend reads it lazily.
-        self._mcp_loopback_port: int | None = None
+        # The port on 127.0.0.1 where co-located Codex processes reach the MCP
+        # endpoint: the main listener's, or the port of the loopback listener
+        # (see nerve.mcp_server.loopback). The gateway fills this after the
+        # endpoint starts; the callable passed to CodexBackend reads it lazily.
+        self._codex_mcp_port: int | None = None
         # External mode: the MCP gateway's catalog is the only source of MCP
         # servers besides Nerve's own, and Nerve loads no Claude Code plugin.
         # The mode and the gateway URL change only with a restart.
@@ -796,14 +797,15 @@ class AgentEngine:
         return self._session_skill_sets.get(session_id)
 
     def _gateway_port(self) -> int | None:
-        """Port for the loopback MCP listener (Codex tool access)."""
+        """The port on 127.0.0.1 where Codex sessions reach the MCP endpoint
+        (Codex tool access), or ``None`` when this process does not serve it."""
         if not self.config.mcp_endpoint.enabled:
             return None
-        return self._mcp_loopback_port
+        return self._codex_mcp_port
 
-    def set_mcp_loopback_port(self, port: int | None) -> None:
-        """Publish the local MCP listener port to backends."""
-        self._mcp_loopback_port = port
+    def set_codex_mcp_port(self, port: int | None) -> None:
+        """Publish to the backends the port where Codex reaches the MCP endpoint."""
+        self._codex_mcp_port = port
 
     @property
     def managed_mcp(self) -> bool:

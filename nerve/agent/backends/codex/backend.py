@@ -442,8 +442,9 @@ class CodexBackend:
         return self.codex.model
 
     def nerve_tools_served(self) -> bool:
-        """Whether a session reaches Nerve's tools: the loopback MCP
-        listener runs and Nerve mints session tokens. The same check
+        """Whether a session reaches Nerve's tools: this process serves the
+        MCP endpoint at a port on 127.0.0.1 (the main listener's or the
+        loopback listener's) and Nerve mints session tokens. The same check
         decides the ``nerve`` server of :meth:`build_config_overrides`."""
         return bool(self._deps.gateway_port()) and self._deps.mint_session_token is not None
 

@@ -34,8 +34,8 @@ session that the person created. The session is a session of the web chat
 there.
 
 The tools are not in the default registry, so the agent's own sessions do not
-get them (the in-process tools of a Claude session, a Codex session on the
-loopback listener), and the system prompt does not name them. The MCP endpoint
+get them (the in-process tools of a Claude session, the MCP endpoint of a
+Codex session), and the system prompt does not name them. The MCP endpoint
 offers them only to a request whose limit names them (``limited`` of
 :func:`~nerve.mcp_server.server.build_mcp_server`): a person's request, in
 external mode. A token client and local mode do not get them.

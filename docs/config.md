@@ -1102,13 +1102,19 @@ Setup for `auth: chatgpt`: run `CODEX_HOME=~/.nerve/codex codex login` once,
 then `nerve codex doctor` to verify CLI version, authentication, the live
 model list, protocol, and managed plugin state before flipping any backend
 default. Codex sessions reach Nerve tools through a dedicated plaintext ASGI
-listener bound to an ephemeral `127.0.0.1` port. Its bearer token is scoped to
-the owning session, expires after eight hours, and exists only in the spawned
-process environment. `mcp_endpoint.enabled` must stay on; the public gateway
-mount and the loopback listener share the same authenticated MCP manager.
-The loopback listener refuses each request with the `X-Nerve-Actor-Context`
-header. In external mode, both read the token only from the `Authorization`
-header (see [External MCP server](external-mcp.md#authentication)).
+listener bound to an ephemeral `127.0.0.1` port (the loopback listener). In
+external mode, when the main listener serves plain HTTP (no `gateway.ssl`) and
+`gateway.host` is `127.0.0.1`, `localhost` or `0.0.0.0`, Codex sessions and
+their Ultracode workers use the main listener at
+`http://127.0.0.1:<gateway.port>`, and the loopback listener does not start.
+Then a Codex policy can allow Nerve's server at one fixed address. The bearer
+token of a Codex session is scoped to the owning session, expires after eight
+hours, and exists only in the spawned process environment.
+`mcp_endpoint.enabled` must stay on; the public gateway mount and the loopback
+listener share the same authenticated MCP manager. The loopback listener
+refuses each request with the `X-Nerve-Actor-Context` header. In external
+mode, both read the token only from the `Authorization` header (see
+[External MCP server](external-mcp.md#authentication)).
 
 External/user-launched Codex uses `bearer_token_env_var = "NERVE_MCP_TOKEN"`
 instead of storing a credential in TOML. Refresh it with:
