@@ -48,8 +48,9 @@ const actionClass = 'inline-flex items-center justify-center h-8 w-8 rounded tex
  * the set and stops at its first and last image. On close, focus goes to
  * the link of the image that showed last.
  *
- * `fileActions={false}` leaves out Open original and Download: the chat page
- * of the artifact kit runs in a frame that can open no tab and start no
+ * `fileActions={false}` leaves out Open original and Download, and a file
+ * that does not load as an image only closes the viewer: the chat page of
+ * the artifact kit runs in a frame that can open no tab and start no
  * download.
  */
 export function ImageViewerHost({ fileActions = true }: { fileActions?: boolean }) {
@@ -98,7 +99,8 @@ export function ImageViewerHost({ fileActions = true }: { fileActions?: boolean 
     img.onerror = () => {
       if (cancelled) return;
       // Not an image after all: show the file the way the link would have.
-      window.open(current.src, '_blank', 'noopener,noreferrer');
+      // Without file actions the viewer opens nothing: it only closes.
+      if (fileActions) window.open(current.src, '_blank', 'noopener,noreferrer');
       setState(null);
       setShown(null);
     };
@@ -106,7 +108,7 @@ export function ImageViewerHost({ fileActions = true }: { fileActions?: boolean 
     return () => {
       cancelled = true;
     };
-  }, [current, index]);
+  }, [current, index, fileActions]);
 
   // Load the neighbours, so that the next step shows its picture at once.
   useEffect(() => {

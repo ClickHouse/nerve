@@ -7,14 +7,15 @@
 // source files of the kit scripts only, with the values of the Click UI
 // tokens that it uses. The build fails when a kit file names an address of
 // the network, when a stylesheet loads another file, and when a script holds
-// a module of the diagram and chart libraries or of the app's stores, API
-// client or router.
+// a module of the diagram and chart renderers or of the app's stores, API
+// client or router (scripts/kit-modules.mjs).
 import { copyFile, mkdir, readFile, readdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import tailwindcss from '@tailwindcss/vite';
 import react from '@vitejs/plugin-react';
 import { build } from 'vite';
+import { moduleProblem } from './kit-modules.mjs';
 
 const web = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const src = path.join(web, 'src');
@@ -42,14 +43,6 @@ const ALLOWED_ADDRESSES = [
 const STYLESHEET_ADDRESSES = new Set(['https://tailwindcss.com']);
 // Calls that load from the network. No kit script makes one.
 const NETWORK_CALLS = /\b(?:fetch|sendBeacon|importScripts)\s*\(|\bnew\s+(?:XMLHttpRequest|WebSocket|EventSource|Worker|SharedWorker)\b|\bimport\s*\(/;
-// The diagram and chart libraries of the chat. The app loads them on demand
-// (src/components/Chat/rich/loaders.ts); the chat page of the kit shows
-// pictures of the bundle instead.
-const DRAWING_LIBRARIES = /[\\/]node_modules[\\/](?:mermaid|@mermaid-js|vega|vega-[^\\/]+)[\\/]/;
-// The modules of the app that a kit page cannot run: the stores and the API
-// client read storage or open a socket when they load, and a frame without an
-// origin has neither; the router reads the address of the app.
-const APP_MODULES = /[\\/]src[\\/](?:stores|api)[\\/]|[\\/]node_modules[\\/]react-router(?:-dom)?[\\/]/;
 
 // The stylesheet of the app, its import of Tailwind (which scans every file
 // of the web UI), and the Click UI tokens of the app's palette.
@@ -87,8 +80,8 @@ for (const [name, entry] of Object.entries(files.scripts)) {
   for (const item of [result].flat().flatMap(output => output.output)) {
     if (item.type !== 'chunk') continue;
     for (const id of item.moduleIds) {
-      if (DRAWING_LIBRARIES.test(id)) problems.push(`${name} holds ${path.relative(web, id)}, a module of a diagram or chart library`);
-      if (APP_MODULES.test(id)) problems.push(`${name} holds ${path.relative(web, id)}, a module of the app's stores, API client or router`);
+      const problem = moduleProblem(id);
+      if (problem) problems.push(`${name} holds ${path.relative(web, id)}, ${problem}`);
       if (id.startsWith(src + path.sep) && /\.[jt]sx?$/.test(id)) scriptSources.add(id);
     }
   }
