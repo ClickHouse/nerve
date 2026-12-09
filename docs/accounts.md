@@ -411,7 +411,7 @@ work uses the system actor.
 | `agents_stop_all_requested` | Every live agent of the session is stopped | `agent_ids`, `include_shells` |
 | `force_stop_requested` | The session's runtime is stopped by force | `ended_agent_ids` |
 | `external_tool_call` | An external MCP client calls a tool | The tool call |
-| `agent_send_turn` | A turn of a message that a person's `agent_send` sent ends (see [The hand-off tools](external-mcp.md#the-hand-off-tools)) | `status` (`completed`, `interrupted`, `failed`), `error`, `sent_at`, `message_id` |
+| `agent_send_turn` | A turn of a message that a person's `agent_send` sent starts, and when it ends (see [The hand-off tools](external-mcp.md#the-hand-off-tools)) | `status` (`running` at the start; `completed`, `interrupted` or `failed` at the end), `error`, `sent_at`, `message_id`, `text` (a digest of the message) |
 
 A change through the web UI, the REST API or the browser WebSocket records the
 person as actor and cause. A change that has no effect records no event: a

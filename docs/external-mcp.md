@@ -189,14 +189,17 @@ start. Call it again while the status is `running`.
 | `question` | For `waiting_for_answer`: `tool` (`ask_user`, `ask_form`, ...), `kind`, `text` (at most 4,000 characters; for a pause, the tool input as JSON), `truncated`, and `options` for `ask_user` |
 | `error` | For `failed`: how the turn of the message that `agent_send` sent last ended (`turn failed: ...`, `turn interrupted: ...`), or the error of the session's runtime |
 
-The same sessions as for `agent_send` are accepted. When a turn of
-`agent_send` ends, Nerve records how it ended in the session event
-`agent_send_turn`, so `agent_session` gives the same status after a restart.
-The status follows the message that `agent_send` sent last: when the person
-cancels it in the queue, or a stop of Nerve ends it, the status is `failed`
-(`turn interrupted: ...`), also when the turn in front of it ends later with
-an answer. A later turn of the session, for example a message in the web
-chat, takes the place of that record.
+The same sessions as for `agent_send` are accepted. Nerve records each turn
+of `agent_send` in the session event `agent_send_turn`: once with the status
+`running` when the turn starts, and once with how it ended. So
+`agent_session` gives the same status after a restart. The status follows
+the message that `agent_send` sent last: when the person cancels it in the
+queue, or a stop of Nerve ends it, the status is `failed` (`turn interrupted:
+...`), also when the turn in front of it ends later with an answer. When the
+process ended during the turn (it has the record `running` only, and no turn
+runs), the status is `failed` with the error `turn interrupted: the agent
+restarted during the turn`. A later turn of the session, for example a
+message in the web chat, takes the place of that record.
 
 ### Sessions and attribution
 
