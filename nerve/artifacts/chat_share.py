@@ -283,12 +283,21 @@ _MAX_SAFE_INTEGER = 2**53 - 1
 _MAX_URL_CHARS = 2048
 
 
+# Characters that end or escape an address in Markdown or in HTML: the
+# address goes into ``chat.md`` as ``<address>``.
+_ADDRESS_STOP = frozenset('<>"\'`\\')
+
+
 def _viewer_address(value: str) -> bool:
     """An absolute ``http`` or ``https`` address with a host and no user
-    information, of printable ASCII without a space."""
+    information, of printable ASCII without a space and without
+    ``_ADDRESS_STOP``."""
     from urllib.parse import urlsplit
 
-    if len(value) > _MAX_URL_CHARS or not all(0x21 <= ord(c) <= 0x7E for c in value):
+    if (
+        len(value) > _MAX_URL_CHARS or not all(0x21 <= ord(c) <= 0x7E for c in value)
+        or any(c in _ADDRESS_STOP for c in value)
+    ):
         return False
     try:
         parts = urlsplit(value)

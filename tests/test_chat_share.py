@@ -227,6 +227,8 @@ class TestTheAllowlist:
         ('Published "T" as version 0.\nViewer address: https://artifacts.example.test/a/1', False),
         ('Published "T" as version 2.\nViewer address: javascript:alert(1)', False),
         ('Published "T" as version 2.\nViewer address: https://user:pw@artifacts.example.test/a/1', False),
+        *((f'Published "T" as version 2.\nViewer address: https://artifacts.example.test/a/1{c}x', False)
+          for c in '<>"\'`\\'),
         (12, False),
     ])
     def test_a_publish_result_that_does_not_parse_is_a_plain_line(self, result, is_error):
@@ -243,6 +245,24 @@ class TestTheAllowlist:
         assert published_result(odd, False, " Deck ") == (
             'Published "Deck" as version 4.\nViewer address: https://artifacts.example.test/a/1'
         )
+
+    @pytest.mark.parametrize("char", list('<>"\'`\\'))
+    def test_an_address_that_could_end_its_markdown_link_is_a_plain_line(self, tmp_path, char):
+        address = f"https://artifacts.example.test/a/1{char}SECRET-PATH"
+        rows = _rows([_row("assistant", blocks=[{
+            "type": "tool_call", "tool": "mcp__nerve__publish_artifact", "input": {},
+            "result": f'Published "Q3" as version 2.\nViewer address: {address}',
+        }])])
+        export = _export(tmp_path, rows)
+        (call,) = export.data["messages"][0]["blocks"]
+        assert call == {
+            "type": "tool_call", "toolUseId": "t1", "tool": "mcp__nerve__publish_artifact", "input": {},
+            "status": "complete",
+        }
+        markdown = chat_markdown(export.data)
+        assert "_Tools: publish\\_artifact_" in markdown
+        assert "Viewer address" not in markdown and "SECRET-PATH" not in markdown
+        assert "SECRET-PATH" not in json.dumps(export.data)
 
     def test_another_servers_publish_artifact_is_a_plain_line(self, tmp_path):
         rows = _rows([_row("assistant", blocks=[
