@@ -47,6 +47,7 @@ from starlette.types import Scope
 from nerve.config import get_config
 from nerve.gateway.auth import (
     ACTOR_CONTEXT_HEADER,
+    ACTOR_CONTEXT_STATE,
     NO_IDENTITY_DETAIL,
     ActorContextError,
     ActorKeysUnavailable,
@@ -124,17 +125,21 @@ async def admit_person(
     member, or ``None`` when it is absent. Raises :class:`PersonRefused` with
     the response status: ``401`` for a header that fails the check, more than
     one header and an ``mcp_tools`` or ``mcp_client`` of another form,
-    ``403`` for a header that
-    ``verification: log`` lets through without a passed check, for a person
-    who did not sign in with an API token and for an instance that does not
-    check the header, ``503`` before startup completes and when the gateway's
-    keys are not available.
+    ``403`` for a header that ``verification: log`` lets through without a
+    passed check (refused before the actor is resolved, so it changes no
+    actor row), for a person who did not sign in with an API token and for
+    an instance that does not check the header, ``503`` before startup
+    completes and when the gateway's keys are not available.
     """
     if get_config().auth.external.gateway_jwks_file is None:
         raise PersonRefused(403, NO_KEY_FILE_DETAIL)
     store = identity_store()
     if store is None:
         raise PersonRefused(503, NO_IDENTITY_DETAIL)
+    if _let_through_unchecked(scope):
+        # Before the actor is resolved: a header that did not pass the check
+        # adds or renames no actor_refs row.
+        raise PersonRefused(403, UNVERIFIED_DETAIL)
     try:
         actor = await resolve_external_actor(store, values, Request(scope))
     except ActorKeysUnavailable as e:
@@ -142,6 +147,8 @@ async def admit_person(
     except ActorResolutionError as e:
         raise PersonRefused(401, str(e)) from e
     if not actor_context_verified(scope):
+        # A request that the middleware did not check, and that the resolve
+        # checked itself.
         raise PersonRefused(403, UNVERIFIED_DETAIL)
     try:
         credential = actor_context_credential(values[0])
@@ -155,6 +162,20 @@ async def admit_person(
     except ActorContextError as e:
         raise PersonRefused(401, str(e)) from e
     return actor, tools if tools is not None else frozenset(), client
+
+
+def _let_through_unchecked(scope: Scope) -> bool:
+    """Whether the middleware let the actor context of the request through
+    without a passed check (``verification: log``): it left an identity, not
+    an error, and no record of a passed check. A failed check in the other
+    mode leaves its error, which the resolve raises (``401`` or ``503``)."""
+    state = scope.get("state")
+    outcome = state.get(ACTOR_CONTEXT_STATE) if isinstance(state, dict) else None
+    return (
+        outcome is not None
+        and not isinstance(outcome, Exception)
+        and not actor_context_verified(scope)
+    )
 
 
 def bind_person(

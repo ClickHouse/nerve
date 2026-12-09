@@ -879,6 +879,24 @@ class TestVerificationLog:
         if failure != "replay":
             assert await instance.db.list_sessions(limit=50) == []
 
+    @pytest.mark.parametrize("principal", ["person", "system"])
+    async def test_a_header_that_fails_the_check_changes_no_actor(
+        self, instance, log_mode, tmp_path, principal,
+    ):
+        """A forged header that renames a person, or that names the system
+        actor, is refused with 403 before the actor is resolved."""
+        alice = instance.person()
+        await instance.connect(alice)
+        target = ALICE if principal == "person" else instance.db.system_actor_id
+        before = await instance.db.get_actor_ref(target)
+        forged = Person(Signer(tmp_path / "other-keys.json"), target, "Mallory")
+
+        res = await instance.post(forged.headers(), _INITIALIZE)
+
+        assert res.status_code == 403
+        assert res.json() == {"error": UNVERIFIED_DETAIL}
+        assert await instance.db.get_actor_ref(target) == before
+
     async def test_without_a_usable_key_set_the_header_is_refused(self, instance, log_mode):
         instance.signer.key_file.write_text("{}", encoding="utf-8")
 

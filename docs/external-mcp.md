@@ -110,7 +110,8 @@ these are true:
 - The header passes that check on this request. With
   `auth.external.verification: log`, the web API also uses a header that
   fails the check, or that Nerve cannot check because no usable key set is
-  loaded. This endpoint refuses such a header with `403`.
+  loaded. This endpoint refuses such a header with `403`, before it reads the
+  person from it: the header adds or renames no actor.
 - The person signed in at the gateway with a personal API token: the header
   has `source` `api` and `authentication_method` `api_token`. A browser
   session (`web`, `gateway_session`) is refused.
