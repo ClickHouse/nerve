@@ -256,8 +256,10 @@ python3 scripts/check_migration_numbers.py origin/main
 .venv/bin/nerve doctor
 ```
 
-`tests/conftest.py` points `NERVE_HOME` at a temp directory, so the suite never
-touches a live install. The live Slack tests (`tests/test_slack_live*.py`) skip
+`tests/conftest.py` gives the suite a HOME of its own and each test a temp
+`NERVE_HOME`, and removes the shell's other `NERVE_*`, proxy and GitHub token
+variables, so the suite never touches a live install and runs the same on a
+hosted agent. The live Slack tests (`tests/test_slack_live*.py`) skip
 unless `NERVE_SLACK_TEST_*` variables are set — see `docs/testing-slack.md`.
 
 ### Frontend

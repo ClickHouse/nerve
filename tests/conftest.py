@@ -1,6 +1,7 @@
 """Shared test fixtures for Nerve tests."""
 
 import asyncio
+import atexit
 import os
 import shutil
 import sqlite3
@@ -14,6 +15,35 @@ from pathlib import Path
 import bcrypt
 import pytest
 import pytest_asyncio
+
+# The suite takes nothing from the shell that changes what Nerve does, and it
+# writes nothing into the home directory of the person who runs it. This runs
+# before nerve is imported, because a module can read both at import. A hosted
+# agent's VM sets about twenty NERVE_* variables and an egress proxy in every
+# shell: with them, setup tests act as on a hosted agent and requests to local
+# fakes go to the proxy, and some tests wait forever. A GitHub token gives a
+# credential that no test set. Tests start the Claude Code and GitHub command
+# lines, which write into HOME. A test about one of these variables sets it.
+# The inputs of the live tests (docs/testing-slack.md) stay.
+_AMBIENT_VARIABLES = frozenset({
+    "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY",
+    "http_proxy", "https_proxy", "all_proxy", "no_proxy",
+    "GH_TOKEN", "GITHUB_TOKEN",
+})
+_LIVE_TEST_INPUTS = ("NERVE_SLACK_TEST_",)
+
+
+def _ambient(name: str) -> bool:
+    if name.startswith("NERVE_"):
+        return not name.startswith(_LIVE_TEST_INPUTS)
+    return name in _AMBIENT_VARIABLES
+
+
+for _name in [name for name in os.environ if _ambient(name)]:
+    del os.environ[_name]
+_SUITE_HOME = tempfile.mkdtemp(prefix="nerve-test-home-")
+os.environ["HOME"] = _SUITE_HOME
+atexit.register(shutil.rmtree, _SUITE_HOME, ignore_errors=True)
 
 import nerve.config  # imported so its constants can be re-pointed
 from nerve import paths
@@ -85,9 +115,6 @@ def _isolate_nerve_state_files(tmp_path, monkeypatch):
     """
     state_dir = tmp_path / "_nerve_state"
     monkeypatch.setenv("NERVE_HOME", str(state_dir))
-    # A hosted VM seeds the agent's display name into the environment; the
-    # suite must not inherit it as the profile step's prefill.
-    monkeypatch.delenv("NERVE_DISPLAY_NAME", raising=False)
     _repoint_import_time_state_paths(monkeypatch)
 
 
@@ -202,28 +229,6 @@ def _unpin_auth_mode(monkeypatch):
     yield
     unpin_auth_mode()
     unpin_publish_settings()
-
-
-@pytest.fixture(autouse=True)
-def _no_ambient_system_principal(monkeypatch):
-    """Strip ``NERVE_SYSTEM_PRINCIPAL_ID`` from the developer shell.
-
-    In external mode, the identity bootstrap gives the system actor the ID in
-    that variable. Tests about it set the variable themselves.
-    """
-    from nerve.identity import SYSTEM_PRINCIPAL_ENV
-
-    monkeypatch.delenv(SYSTEM_PRINCIPAL_ENV, raising=False)
-
-
-@pytest.fixture(autouse=True)
-def _no_ambient_timezone(monkeypatch):
-    """Strip ``NERVE_TIMEZONE`` from the developer shell.
-
-    Nerve uses it as the default time zone when no settings layer names one.
-    Tests about it set the variable themselves.
-    """
-    monkeypatch.delenv(nerve.config.TIMEZONE_ENV, raising=False)
 
 
 @pytest.fixture(scope="session", autouse=True)
