@@ -195,8 +195,10 @@ turn of each session ended, in the session event `turn` (see
 the record of the latest turn of the session. So `agent_session` gives the
 same status after a restart, and can be called again at any time. The latest
 turn is the one whose first record is the newest, from `agent_send`, the web
-chat or another sender: a later message in the web chat takes the place of a
-message of `agent_send`. A message that ends in the queue (the person cancels
+chat or another sender, or the agent's own continuation after background
+work: a later message in the web chat takes the place of a message of
+`agent_send`, and a continuation that fails or is stopped makes the status
+`failed`. A message that ends in the queue (the person cancels
 it, or a stop of Nerve ends it) is later than the turn in front of it, also
 when that turn ends after it with an answer; the status is then `failed`
 (`turn interrupted: ...`). When the process ended during the turn, Nerve

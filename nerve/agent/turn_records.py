@@ -3,13 +3,19 @@
 The engine writes the session event ``turn`` (:data:`TURN_EVENT`) for each run
 of :meth:`~nerve.agent.engine.AgentEngine.run`: a message from the web chat,
 the REST API, a channel or ``agent_send``, a cron job, a wakeup, a Compact,
-with each backend. The event records the state of the runtime, so it has no
-actor and no cause. A run has two records:
+with each backend. It also writes it for each turn that the runtime starts by
+itself between two runs (its continuation after background work, which the
+idle watcher drains). The event records the state of the runtime, so it has
+no actor and no cause. A turn has two records:
 
 * The start, with ``status`` ``running`` and ``message_id``. A turn that
   stores a user message starts when the message is stored, with the ID of
   that message. A turn that stores no message (an internal turn, a Compact)
   starts when it gets the session's run lock, with ``message_id`` ``null``.
+  A turn that the runtime starts by itself starts when it shows its first
+  main-chain content, with ``message_id`` ``null``; a turn that a run drains
+  before its own message has no record of its own, because the run's
+  record covers it.
 * The end, with ``status`` (``completed``, ``interrupted`` or ``failed``),
   ``error``, ``message_id`` and ``turn``, the event ID of the start. A run
   that ends before it starts (its sender cancels it in the queue, Nerve
@@ -20,8 +26,7 @@ session (:func:`latest_turn`) is the run that started last or ended without a
 start last. A message that waits in the queue, and that its sender cancels
 there, is thus later than the turn in front of it, also when that turn ends
 after the cancel. A repeated message (the same ``client_msg_id``) is not a
-run and has no record, nor is a turn that the runtime starts by itself
-between two runs (after a background task, for example).
+run and has no record.
 
 A process that ends during a turn leaves a start without an end. At startup,
 :func:`end_unfinished_turns` gives each such turn the end ``interrupted``,

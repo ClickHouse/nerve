@@ -20,9 +20,11 @@ from claude_agent_sdk import AssistantMessage, ResultMessage, TextBlock
 
 from nerve.agent import interactive
 from nerve.agent.backends.claude import translate_message
+from nerve.agent.backends.events import TurnCompleted
 from nerve.agent.prompts import _format_tool_list
+from nerve.agent.streaming import broadcaster
 from nerve.agent.tools import build_default_registry
-from nerve.agent.turn_records import TURN_EVENT
+from nerve.agent.turn_records import TURN_EVENT, TurnRecord
 from nerve.mcp_server.handoff import (
     AGENT_SEND,
     AGENT_SESSION,
@@ -42,6 +44,7 @@ from tests.test_mcp_person_calls import (  # noqa: F401 (fixtures)
     instance,
     local_instance,
 )
+from tests.test_turn_outcomes import _auto_batch, _IdleClient
 
 HANDOFF = {AGENT_SEND, AGENT_SESSION}
 
@@ -665,8 +668,6 @@ class TestOutcomes:
         the start of the turn and no end. The start has the turn's user
         message when the turn stored one (a message), else none (a turn that
         stores no message, for example the answer to a question)."""
-        from nerve.agent.turn_records import TurnRecord
-
         alice = instance.person()
         sid = await instance.connect(alice)
         first = await _send(instance, alice, sid, "deploy")
@@ -721,6 +722,92 @@ class TestOutcomes:
                      if m["role"] == "user"]
         events = await instance.db.get_session_events(sent["session_id"], event_type=TURN_EVENT)
         assert {e["details"]["message_id"] for e in events} == {message["id"]}
+
+    async def _after_a_done_turn(self, instance) -> tuple:
+        """A session of agent_send whose first turn is done."""
+        alice = instance.person()
+        sid = await instance.connect(alice)
+        sent = await _send(instance, alice, sid, "start the export in the background")
+        session_id = sent["session_id"]
+        assert (await _read(instance, alice, sid, session_id))["status"] == "done"
+        await _settle(instance, session_id)
+        return alice, sid, session_id
+
+    @staticmethod
+    def _autonomous(instance, session_id, client):
+        """The runtime's own continuation after its background work, as the
+        idle watcher drains it."""
+        return instance.engine._drain_pending_messages(
+            session_id, client, "web", None, manage_framing=True,
+        )
+
+    async def test_a_failed_autonomous_turn_reads_as_failed(self, instance, runtime):
+        alice, sid, session_id = await self._after_a_done_turn(instance)
+
+        await self._autonomous(instance, session_id, _IdleClient(_auto_batch(
+            TurnCompleted(status="failed", error="API error (HTTP 529)"),
+        )))
+        state = await _read(instance, alice, sid, session_id, wait=0)
+
+        assert state["status"] == "failed"
+        assert state["error"] == "turn failed: API error (HTTP 529)"
+        assert (await _state_after_restart(instance, session_id))["status"] == "failed"
+
+    async def test_a_stopped_autonomous_turn_reads_as_failed(self, instance, runtime):
+        alice, sid, session_id = await self._after_a_done_turn(instance)
+        seen = asyncio.Event()
+
+        async def _token(_sid, msg):
+            if msg.get("type") == "token":
+                seen.set()
+
+        await broadcaster.register(session_id, "handoff-test", _token)
+        try:
+            task = asyncio.create_task(self._autonomous(
+                instance, session_id, _IdleClient(_auto_batch(), "hang"),
+            ))
+            await asyncio.wait_for(seen.wait(), 5)
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+        finally:
+            await broadcaster.unregister(session_id, "handoff-test")
+        state = await _read(instance, alice, sid, session_id, wait=0)
+
+        assert state["status"] == "failed"
+        assert state["error"] == "turn interrupted: stopped by user"
+
+    async def test_an_autonomous_turn_that_the_process_did_not_finish_reads_as_interrupted(
+        self, instance, runtime, monkeypatch,
+    ):
+        alice, sid, session_id = await self._after_a_done_turn(instance)
+        seen = asyncio.Event()
+
+        async def _token(_sid, msg):
+            if msg.get("type") == "token":
+                seen.set()
+
+        async def _died(self, status, error=None):
+            return None  # the process ended before it wrote the end
+
+        await broadcaster.register(session_id, "handoff-test", _token)
+        try:
+            task = asyncio.create_task(self._autonomous(
+                instance, session_id, _IdleClient(_auto_batch(), "hang"),
+            ))
+            await asyncio.wait_for(seen.wait(), 5)
+            with monkeypatch.context() as m:
+                m.setattr(TurnRecord, "end", _died)
+                task.cancel()
+                with pytest.raises(asyncio.CancelledError):
+                    await task
+        finally:
+            await broadcaster.unregister(session_id, "handoff-test")
+
+        state = await _state_after_restart(instance, session_id)
+
+        assert state["status"] == "failed"
+        assert state["error"] == "turn interrupted: the agent restarted during the turn"
 
     async def test_a_live_turn_with_its_running_record_reads_as_running(
         self, instance, runtime,

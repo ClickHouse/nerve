@@ -26,7 +26,18 @@ from nerve.agent.turn_records import (
 )
 
 from tests.actor_rows import ensure_system_principal
-from tests.test_turn_outcomes import MAX_TURNS, MAX_TURNS_ERROR, _engine, _session, _turn
+from nerve.agent.backends.events import TurnCompleted
+from tests.test_turn_outcomes import (
+    MAX_TURNS,
+    MAX_TURNS_ERROR,
+    _auto_batch,
+    _drain_auto,
+    _engine,
+    _fail_assistant_write,
+    _IdleClient,
+    _session,
+    _turn,
+)
 
 pytestmark = pytest.mark.asyncio
 
@@ -256,6 +267,162 @@ async def test_the_latest_turn_is_the_one_whose_first_record_is_newest(db, tmp_p
     turn = await latest_turn(db, "r13")
 
     assert (turn["status"], turn["error"]) == ("interrupted", "cancelled while queued")
+
+
+# --------------------------------------------------------------------------- #
+#  A turn that the runtime starts by itself                                    #
+# --------------------------------------------------------------------------- #
+
+
+@pytest.mark.parametrize(("then", "tail", "status", "error"), [
+    ("none", [TurnCompleted()], "completed", None),
+    ("none", [TurnCompleted(status="failed", error="API error (HTTP 529)")],
+     "failed", "API error (HTTP 529)"),
+    ("none", [], "failed", "agent stream ended mid-turn"),
+], ids=["completed", "failed", "stream-end"])
+async def test_an_autonomous_turn_has_a_start_and_an_end(db, tmp_path, then, tail, status, error):
+    engine, _ = await _engine(db, tmp_path, [[]])
+    await _session(engine, "a1")
+
+    await _drain_auto(engine, "a1", _IdleClient(_auto_batch(*tail), then))
+
+    start, end = await _records(db, "a1")
+    assert (start["status"], start["message_id"]) == ("running", None)
+    assert (end["status"], end["error"], end["turn"]) == (status, error, start["id"])
+
+
+async def test_an_autonomous_turn_that_times_out_is_interrupted(db, tmp_path):
+    engine, _ = await _engine(db, tmp_path, [[]])
+    engine.config.agent.cli_idle_timeout_seconds = 1
+    await _session(engine, "a2")
+
+    with pytest.raises(asyncio.TimeoutError):
+        await _drain_auto(engine, "a2", _IdleClient(_auto_batch(), "timeout"))
+
+    _start, end = await _records(db, "a2")
+    assert (end["status"], end["error"]) == ("interrupted", "runtime went silent")
+
+
+async def test_a_stopped_autonomous_turn_is_interrupted(db, tmp_path):
+    engine, _ = await _engine(db, tmp_path, [[]])
+    await _session(engine, "a3")
+    seen = asyncio.Event()
+
+    async def _token(_sid, msg):
+        if msg.get("type") == "token":
+            seen.set()
+
+    await broadcaster.register("a3", "turn-records-test", _token)
+    try:
+        task = asyncio.create_task(_drain_auto(engine, "a3", _IdleClient(_auto_batch(), "hang")))
+        await asyncio.wait_for(seen.wait(), 5)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+    finally:
+        await broadcaster.unregister("a3", "turn-records-test")
+
+    start, end = await _records(db, "a3")
+    assert (end["status"], end["error"], end["turn"]) == (
+        "interrupted", "stopped by user", start["id"],
+    )
+
+
+async def test_an_autonomous_turn_that_is_not_stored_is_failed(db, tmp_path):
+    engine, _ = await _engine(db, tmp_path, [[]])
+    await _session(engine, "a4")
+    _fail_assistant_write(engine)
+
+    with pytest.raises(RuntimeError):
+        await _drain_auto(engine, "a4", _IdleClient(_auto_batch(TurnCompleted())))
+
+    _start, end = await _records(db, "a4")
+    assert (end["status"], end["error"]) == ("failed", "turn not persisted: disk full")
+
+
+async def test_an_autonomous_turn_that_raises_is_failed(db, tmp_path, monkeypatch):
+    engine, _ = await _engine(db, tmp_path, [[]])
+    await _session(engine, "a5")
+
+    async def _broken(*args, **kwargs):
+        raise RuntimeError("bad event")
+
+    monkeypatch.setattr(engine, "_process_agent_event", _broken)
+
+    with pytest.raises(RuntimeError):
+        await _drain_auto(engine, "a5", _IdleClient(_auto_batch(TurnCompleted())))
+
+    _start, end = await _records(db, "a5")
+    assert (end["status"], end["error"]) == ("failed", "Agent error: bad event")
+
+
+async def test_the_end_of_an_autonomous_turn_is_written_while_the_lock_is_held(
+    db, tmp_path, monkeypatch,
+):
+    """The idle watcher drains with the run lock held: a reader finds turn
+    work until the end is stored."""
+    engine, _ = await _engine(db, tmp_path, [[]])
+    await _session(engine, "a6")
+    write = db.log_session_event
+    seen: list[tuple[str, bool]] = []
+
+    async def _watched(session_id, event_type, details=None, **kwargs):
+        if event_type == TURN_EVENT:
+            seen.append((details["status"], engine.sessions.has_turn_work(session_id)))
+        return await write(session_id, event_type, details, **kwargs)
+
+    monkeypatch.setattr(db, "log_session_event", _watched)
+    lock = engine._session_locks.setdefault("a6", asyncio.Lock())
+
+    async with engine._holding_run_lock("a6", lock):
+        await _drain_auto(engine, "a6", _IdleClient(_auto_batch(TurnCompleted())))
+
+    assert seen == [("running", True), ("completed", True)]
+
+
+async def test_a_drain_inside_a_run_writes_no_record_of_its_own(db, tmp_path):
+    """The run's own record covers it: its turn is the latest."""
+    engine, _ = await _engine(db, tmp_path, [[]])
+    await _session(engine, "a7")
+
+    await engine._drain_pending_messages(
+        "a7", _IdleClient(_auto_batch(TurnCompleted())), "web", None,
+    )
+
+    assert await _records(db, "a7") == []
+
+
+async def test_an_autonomous_turn_left_running_ends_as_interrupted_at_startup(
+    db, tmp_path, monkeypatch,
+):
+    """The process ends during an autonomous turn: its start has no end."""
+    engine, _ = await _engine(db, tmp_path, [[]])
+    await _session(engine, "a8")
+    seen = asyncio.Event()
+
+    async def _token(_sid, msg):
+        if msg.get("type") == "token":
+            seen.set()
+
+    async def _died(self, status, error=None):
+        return None  # the process ended before it wrote the end
+
+    await broadcaster.register("a8", "turn-records-test", _token)
+    try:
+        task = asyncio.create_task(_drain_auto(engine, "a8", _IdleClient(_auto_batch(), "hang")))
+        await asyncio.wait_for(seen.wait(), 5)
+        monkeypatch.setattr(TurnRecord, "end", _died)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+    finally:
+        await broadcaster.unregister("a8", "turn-records-test")
+    monkeypatch.undo()
+
+    await end_unfinished_turns(db)
+
+    start, end = await _records(db, "a8")
+    assert (end["status"], end["error"], end["turn"]) == ("interrupted", RESTARTED, start["id"])
 
 
 # --------------------------------------------------------------------------- #

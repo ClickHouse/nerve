@@ -5792,6 +5792,10 @@ class AgentEngine:
         controls session-level run framing (mark_running/session_running/
         buffering, and the Stop target): the idle watcher passes True;
         ``run()`` passes False because its own framing is already open.
+        With ``manage_framing``, each framed turn also gets its own turn
+        record (see :mod:`nerve.agent.turn_records`): the start when it
+        frames, the end when it closes, is stopped or fails, all with the
+        run lock held. Without it, the record of the run covers the turn.
 
         Returns the number of completed autonomous turns processed.
         """
@@ -5806,6 +5810,13 @@ class AgentEngine:
         pending_model: ModelObserved | None = None
         idle_batches = 0                    # batches read while st is None
         deferred = False                    # an idle-timeout deferral was logged
+        record: TurnRecord | None = None    # the record of the framed turn
+
+        async def _end_record(status: str, error: str | None) -> None:
+            nonlocal record
+            if record is not None:
+                ended, record = record, None
+                await asyncio.shield(ended.end(status, error))
 
         def _new_state() -> _TurnState:
             s = _TurnState()
@@ -5816,12 +5827,17 @@ class AgentEngine:
 
         async def _frame() -> None:
             """Announce a real main-chain autonomous turn."""
-            nonlocal st, framed, session_framing, tentative_deadline, pending_model
+            nonlocal st, framed, session_framing, tentative_deadline, pending_model, record
             if st is None:
                 st = _new_state()
             if framed:
                 return
             framed, tentative_deadline = True, None
+            if manage_framing:
+                record = TurnRecord(
+                    self.db, session_id, checked_through=self._turns_checked_through,
+                )
+                await record.start()
             # What woke the orchestrator: agents settled since its last turn.
             triggers, more = self.agents.take_turn_triggers(session_id)
             marker: dict[str, Any] = {"type": "auto"}
@@ -5855,13 +5871,22 @@ class AgentEngine:
                     # Autonomous turn: the runtime resumed on its own (a
                     # background task settled). Continuation of work already
                     # in the list, so it must not re-sort the sidebar.
-                    await self._finalize_turn(
-                        session_id, st, channel, bump_updated_at=False,
-                        persist_message=visible,
-                    )
+                    try:
+                        await self._finalize_turn(
+                            session_id, st, channel, bump_updated_at=False,
+                            persist_message=visible,
+                        )
+                    except asyncio.CancelledError:
+                        await _end_record("interrupted", "stopped while saving the turn")
+                        raise
+                    except Exception as e:
+                        await _end_record("failed", f"turn not persisted: {e}")
+                        raise
                     turns += 1
                 # Nothing at all — dropped; the finally backstop ships a
                 # synthetic done if framing opened.
+                # The record of the turn ends in both cases.
+                await _end_record(st.status, st.error)
             st, framed = None, False
 
         try:
@@ -6000,6 +6025,10 @@ class AgentEngine:
                     # ToolOutputDelta) is dropped.
 
         except asyncio.CancelledError:
+            await _end_record(
+                "interrupted",
+                "gateway shutdown" if self._shutting_down else "stopped by user",
+            )
             # /stop (or teardown) cancelled the drain mid-turn — persist
             # what we have so the partial turn isn't lost.
             if st is not None and framed and (
@@ -6030,6 +6059,11 @@ class AgentEngine:
                     await broadcaster.broadcast(session_id, {
                         "type": "stopped", "session_id": session_id,
                     })
+            raise
+        except Exception as e:
+            # The framed turn of a drain that raises ends as failed. A
+            # timeout closed its turn before it raised: no record is open.
+            await _end_record("failed", f"Agent error: {e}")
             raise
         finally:
             if manage_framing and session_framing:
