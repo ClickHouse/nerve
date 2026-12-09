@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useLocation, useNavigate, useParams } from 'react-router-dom';
 import { useShallow } from 'zustand/react/shallow';
 import { TASKS_PANEL_ID, useChatStore } from '../stores/chatStore';
+import { useAgentStore } from '../stores/agentStore';
 import { setSessionTitle } from '../stores/titleStore';
 import { SessionSidebar } from '../components/Chat/SessionSidebar';
 import { MessageList } from '../components/Chat/MessageList';
@@ -69,7 +70,7 @@ function ChatPageView() {
   const {
     sessions, archivedSessions, systemSessions, activeSession, virtualSession, messages,
     isStreaming, loading,
-    agentStatus, contextUsage, backendStatus, servingModel, currentTodos, currentCCTasks,
+    agentStatus, contextUsage, liveUsage, agentsCostBase, backendStatus, servingModel, currentTodos, currentCCTasks,
     sidebarCollapsed, mobileSidebarOpen, panelVisible,
     modifiedFiles, modifiedFilesCount, sessionTasks,
     backendDefault, newChatBackend,
@@ -86,6 +87,8 @@ function ChatPageView() {
     loading: s.loading,
     agentStatus: s.agentStatus,
     contextUsage: s.contextUsage,
+    liveUsage: s.liveUsage,
+    agentsCostBase: s.agentsCostBase,
     backendStatus: s.backendStatus,
     servingModel: s.servingModel,
     currentTodos: s.currentTodos,
@@ -123,6 +126,9 @@ function ChatPageView() {
     listedSessionRow || !activeSession || virtualSession?.id === activeSession ? null : activeSession,
   );
   const activeSessionRow = listedSessionRow ?? fetchedSessionRow ?? undefined;
+  // The agents' estimated cost so far (agent roster summary), for the
+  // header's cost between turns.
+  const agentsCostUsd = useAgentStore(s => (s.sessionId === activeSession ? s.summary.cost_usd : null));
 
   // Forks of THIS chat keyed by their anchor message — MessageList marks the
   // divergence points with a pill. Memoized so the memo'd list doesn't
@@ -523,14 +529,17 @@ function ChatPageView() {
                   <span className="tabular-nums">{taskCount}</span>
                 </Button>
               )}
-              {contextUsage && activeSession && (
+              {(contextUsage || liveUsage) && activeSession && (
                 <ContextBar
                   key={`context-${activeSession}`}
                   usage={contextUsage}
+                  live={liveUsage}
                   sessionId={activeSession}
                   backend={activeSessionRow?.backend ?? 'claude'}
                   busy={isStreaming}
                   sessionCostUsd={activeSessionRow?.total_cost_usd}
+                  agentsCostUsd={agentsCostUsd}
+                  agentsCostBase={agentsCostBase}
                 />
               )}
               {activeSession && !sessionMissing && (
