@@ -147,15 +147,21 @@ Each tool call runs as the person. The changes of the call (a task that it
 creates, a comment, a status change) and its `external_tool_call` event
 record the person as actor and as cause.
 
-Each person has one satellite session for each client name, with the ID
-`external:<client_name>:<actor ID>`. The person creates it at the first tool
-call and is its cause. Each later connection of that client uses the same
-session, also after a new `initialize`: an MCP session that is idle for 30
-minutes closes, and a client that connects again does not add a satellite
+Each person has one open satellite session for each client name, with the
+ID `external:<client_name>:<actor ID>:<generation>`. The person creates it at
+the first tool call and is its cause. Each later connection of that client
+uses the same session, also after a new `initialize`: an MCP session that is
+idle for 30 minutes closes, and a client that connects again does not add a
+satellite session. Two processes of one client of a person use the same
 session. The `external_tool_call` event of each call names its MCP session in
 `runtime.mcp_session_id`. The session shows in the session list, with the
 client name and the person's name in its title. The client name comes from
 the client's `initialize` and is for display only.
+
+The generation of the first session is 1. When the person archives or
+deletes the session, the next call starts a new session with the next
+generation. A call never writes into an archived or deleted session and does
+not bring one back. An older session that the person restores stays as it is.
 
 An `Mcp-Session-Id` belongs to the person who opened it. A request for that
 session from another person, or with a token, gets `404`, as for a session

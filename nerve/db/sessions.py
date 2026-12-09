@@ -479,6 +479,21 @@ class SessionStore:
             row = await cursor.fetchone()
             return dict(row) if row else None
 
+    async def session_ids_with_prefix(self, prefix: str) -> list[str]:
+        """The IDs that start with ``prefix`` (not empty): of the sessions,
+        and of the deleted sessions that ``session_deletions`` records.
+
+        A range of the primary keys, so that no character of the prefix is
+        a wildcard."""
+        upper = prefix[:-1] + chr(ord(prefix[-1]) + 1)
+        async with self.db.execute(
+            "SELECT id FROM sessions WHERE id >= ? AND id < ?"
+            " UNION SELECT session_id FROM session_deletions"
+            " WHERE session_id >= ? AND session_id < ?",
+            (prefix, upper, prefix, upper),
+        ) as cursor:
+            return [row[0] async for row in cursor]
+
     async def closed_session_reason(self, session_id: str) -> str | None:
         """``archived`` for an archived session, ``deleted`` for an id that
         has no row and a ``session_deletions`` record, else ``None``."""

@@ -13,8 +13,9 @@ row with ``source="external"`` and ``metadata`` JSON carrying the client
 name, the raw mcp-session-id, and an optional client-supplied id.
 
 A person's client (external mode, see :mod:`nerve.mcp_server.person`) gets
-one satellite session for each client name, which the person creates and
-causes. Each later connection of that client uses the same session. Its ID
+one open satellite session for each client name, which the person creates and
+causes. Each later connection of that client uses the same session, until the
+person archives or deletes it; then the next call starts a new one. Its ID
 contains the person's actor ID (see
 :meth:`SatelliteSessionResolver.resolve_person`).
 """
@@ -22,6 +23,7 @@ contains the person's actor ID (see
 from __future__ import annotations
 
 import logging
+import re
 from typing import TYPE_CHECKING
 
 from nerve.session_origin import external_origin
@@ -56,6 +58,10 @@ _PERSON_CLIENT_NAME_MAX = 64
 def _person_client(name: str | None) -> str:
     """The client name of a person's satellite session: made safe, and cut."""
     return _sanitize_client_name(name)[:_PERSON_CLIENT_NAME_MAX]
+
+
+# The generation at the end of a person's satellite session ID.
+_GENERATION = re.compile(r"[1-9][0-9]{0,8}")
 
 
 class SatelliteSessionRefused(Exception):
@@ -109,14 +115,18 @@ class SatelliteSessionResolver:
         return f"external:{_sanitize_client_name(client_name)}:{identifier}"
 
     @staticmethod
-    def build_person_session_id(client_name: str | None, actor_id: str) -> str:
+    def build_person_session_id(
+        client_name: str | None, actor_id: str, generation: int,
+    ) -> str:
         """Build the satellite session ID of a person's client.
 
-        Format: ``external:<client_name>:<actor_id>``, with the client name
-        made safe and cut at 64 characters. The actor ID makes the IDs of two
-        people different, also for the same client name.
+        Format: ``external:<client_name>:<actor_id>:<generation>``, with the
+        client name made safe and cut at 64 characters. The actor ID makes
+        the IDs of two people different, also for the same client name. The
+        generation is 1 for the first session of the person and client, and
+        one more for each session after an archive or a delete.
         """
-        return f"external:{_person_client(client_name)}:{actor_id}"
+        return f"external:{_person_client(client_name)}:{actor_id}:{generation}"
 
     @staticmethod
     def build_codex_session_id(thread_id: str) -> str:
@@ -234,23 +244,39 @@ class SatelliteSessionResolver:
     async def resolve_person(self, actor: "Actor", *, client_name: str | None) -> str:
         """Return the satellite session ID of a person's MCP client.
 
-        One session for each person and client name, created at the first
-        tool call: the person is its creator and its cause, so the work of
-        the person's tool calls is attributed to the person. Each later
-        connection of the client uses the same session, also after a new
-        ``initialize``: a client that connects again many times a day does
-        not add a session each time. The Codex thread convergence of
+        One open session for each person and client name, created at the
+        first tool call: the person is its creator and its cause, so the
+        work of the person's tool calls is attributed to the person. Each
+        later connection of the client uses the same session, also after a
+        new ``initialize``: a client that connects again many times a day
+        does not add a session each time.
+
+        The session is the one with the highest generation (see
+        :meth:`build_person_session_id`) of the sessions and of the deleted
+        sessions. When the person archived or deleted it, the call starts the
+        next generation: a call never writes into an archived or a deleted
+        session and never brings one back. The Codex thread convergence of
         :meth:`resolve` does not apply.
 
-        Raises :class:`SatelliteSessionRefused` when a session with that ID
-        exists and another actor created it, and whatever stopped the row
-        being created (see :meth:`resolve`).
+        Raises :class:`SatelliteSessionRefused` when the session exists and
+        another actor created it, and whatever stopped the row being created
+        (see :meth:`resolve`).
         """
         client = _person_client(client_name)
-        sid = self.build_person_session_id(client, actor.actor_id)
-
-        row = await self.db.get_session(sid)
-        if row is None:
+        prefix = f"external:{client}:{actor.actor_id}:"
+        generation = max(
+            (
+                int(sid[len(prefix):])
+                for sid in await self.db.session_ids_with_prefix(prefix)
+                if _GENERATION.fullmatch(sid[len(prefix):])
+            ),
+            default=0,
+        )
+        sid = self.build_person_session_id(client, actor.actor_id, generation)
+        row = await self.db.get_session(sid) if generation else None
+        if row is None or row.get("status") == "archived":
+            # The first call, or the person archived or deleted the session.
+            sid = self.build_person_session_id(client, actor.actor_id, generation + 1)
             try:
                 row = await self.db.create_session(
                     session_id=sid,

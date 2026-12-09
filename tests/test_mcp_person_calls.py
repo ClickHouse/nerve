@@ -299,7 +299,7 @@ class TestAPersonsCalls:
 
         assert not result.get("isError"), result
         seen = json.loads(result["content"][0]["text"])
-        session_id = f"external:claude-code:{ALICE}"
+        session_id = f"external:claude-code:{ALICE}:1"
         assert seen == {
             "session_id": session_id, "actor_id": ALICE, "actor_kind": "human",
             "cause_id": ALICE,
@@ -369,8 +369,8 @@ class TestAPersonsCalls:
         alice_seen = json.loads((await instance.result(alice, alice_sid, PROBE))["content"][0]["text"])
         bob_seen = json.loads((await instance.result(bob, bob_sid, PROBE))["content"][0]["text"])
 
-        assert alice_seen["session_id"] == f"external:claude-code:{ALICE}"
-        assert bob_seen["session_id"] == f"external:claude-code:{BOB}"
+        assert alice_seen["session_id"] == f"external:claude-code:{ALICE}:1"
+        assert bob_seen["session_id"] == f"external:claude-code:{BOB}:1"
         assert (alice_seen["actor_id"], bob_seen["actor_id"]) == (ALICE, BOB)
         rows = {row["id"]: row for row in await instance.db.list_sessions(limit=50)}
         assert rows[alice_seen["session_id"]]["created_by_actor_id"] == ALICE
@@ -391,14 +391,66 @@ class TestAPersonsCalls:
             for sid in (first, second)
         ]
 
-        assert {s["session_id"] for s in seen} == {f"external:claude-code:{ALICE}"}
+        assert {s["session_id"] for s in seen} == {f"external:claude-code:{ALICE}:1"}
         assert [row["id"] for row in await instance.db.list_sessions(limit=50)] == [
-            f"external:claude-code:{ALICE}",
+            f"external:claude-code:{ALICE}:1",
         ]
         # Each call's audit row names its MCP session.
-        events = await instance.db.get_session_events(f"external:claude-code:{ALICE}")
+        events = await instance.db.get_session_events(f"external:claude-code:{ALICE}:1")
         assert {e["details"]["runtime"]["mcp_session_id"] for e in events
                 if e["event_type"] == "external_tool_call"} == {first, second}
+
+    @pytest.mark.parametrize("close", ["archive", "delete"])
+    async def test_after_an_archive_or_a_delete_the_next_call_starts_a_new_session(
+        self, instance, probe_allowed, close,
+    ):
+        alice = instance.person()
+        sid = await instance.connect(alice)
+        first = f"external:claude-code:{ALICE}:1"
+        assert json.loads(
+            (await instance.result(alice, sid, PROBE))["content"][0]["text"],
+        )["session_id"] == first
+        if close == "archive":
+            assert await instance.engine.sessions.archive_session(first)
+        else:
+            assert await instance.db.delete_session(first)
+        closed_events = await instance.db.get_session_events(first)
+
+        # The same MCP session, and a new connection of the client.
+        seen = [
+            json.loads((await instance.result(alice, s, PROBE))["content"][0]["text"])
+            for s in (sid, await instance.connect(alice))
+        ]
+
+        second = f"external:claude-code:{ALICE}:2"
+        assert {s["session_id"] for s in seen} == {second}
+        assert (await instance.db.get_session(second))["created_by_actor_id"] == ALICE
+        # The closed session gets no event, and a deleted one does not come back.
+        assert await instance.db.get_session_events(first) == closed_events
+        assert await instance.db.closed_session_reason(first) == (
+            "archived" if close == "archive" else "deleted"
+        )
+
+    async def test_the_session_after_the_highest_closed_generation(
+        self, instance, probe_allowed,
+    ):
+        """Only the highest generation counts: an older one that is open
+        again is not used, and a gap is not filled."""
+        alice = instance.person()
+        sid = await instance.connect(alice)
+        await instance.result(alice, sid, PROBE)
+        prefix = f"external:claude-code:{ALICE}"
+        await instance.engine.sessions.archive_session(f"{prefix}:1")
+        await instance.result(alice, sid, PROBE)
+        await instance.db.delete_session(f"{prefix}:2")
+        await instance.db.update_session_fields(f"{prefix}:1", {"status": "active"})
+        # Not a generation: no number, or not one that this code makes.
+        for odd in ("x", "03"):
+            await instance.db.create_session(f"{prefix}:{odd}", source="external", actor=None)
+
+        seen = json.loads((await instance.result(alice, sid, PROBE))["content"][0]["text"])
+
+        assert seen["session_id"] == f"{prefix}:3"
 
     async def test_another_client_of_the_person_gets_its_own_session(
         self, instance, probe_allowed,
@@ -419,7 +471,7 @@ class TestAPersonsCalls:
             for sid in (claude_sid, codex_sid)
         }
 
-        assert ids == {f"external:claude-code:{ALICE}", f"external:codex-mcp-client:{ALICE}"}
+        assert ids == {f"external:claude-code:{ALICE}:1", f"external:codex-mcp-client:{ALICE}:1"}
 
     async def test_one_person_cannot_use_the_session_of_another(
         self, instance, probe_allowed,
@@ -463,7 +515,7 @@ class TestAPersonsCalls:
         alice = instance.person()
         sid = await instance.connect(alice)
         await instance.db.create_session(
-            f"external:claude-code:{ALICE}", source="external",
+            f"external:claude-code:{ALICE}:1", source="external",
             actor=instance.db.system_actor,
         )
 
