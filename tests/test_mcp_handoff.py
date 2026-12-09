@@ -172,6 +172,18 @@ class TestWhoGetsTheTools:
         assert refused["isError"] is True
         assert refused["content"][0]["text"] == f"Unknown tool: {AGENT_SEND!r}"
 
+    @pytest.mark.parametrize("named", [[], [AGENT_SEND], [AGENT_SESSION]])
+    async def test_a_person_gets_only_the_named_ones(self, instance, named):
+        alice = instance.person(tools=["task_list", *named])
+        sid = await instance.connect(alice)
+
+        assert await instance.tool_names(alice, sid) == {"task_list", *named}
+        for name in sorted(HANDOFF - set(named)):
+            refused = await instance.result(alice, sid, name, {"message": "hi", "session_id": "s"})
+            assert refused["isError"] is True
+            assert refused["content"][0]["text"] == f"Unknown tool: {name!r}"
+        assert await instance.db.list_sessions(limit=50) == []
+
     async def test_local_mode_does_not_get_them(self, local_instance):
         sid = await local_instance.connect(_system())
         assert not HANDOFF & await local_instance.tool_names(_system(), sid)

@@ -42,9 +42,11 @@ from nerve.gateway.auth import (
     AUTH_MODE_LOCAL,
     EXTERNAL_SESSION_DETAIL,
     JWT_ALGORITHM,
+    MAXIMUM_MCP_TOOLS,
     SESSION_TOKEN_HEADER,
     ActorContextError,
     actor_context_credential,
+    actor_context_mcp_tools,
     auth_mode,
     authenticate_websocket,
     create_external_mcp_token,
@@ -382,6 +384,48 @@ class TestActorContextCredential:
     def test_a_malformed_value_is_refused(self, value):
         with pytest.raises(ActorContextError):
             actor_context_credential(value)
+
+
+class TestActorContextMcpTools:
+    def test_it_reads_the_names(self):
+        names = ["task_list", "a.b-c_D9", "x" * 128]
+        assert actor_context_mcp_tools(_context(ALICE, mcp_tools=names)) == frozenset(names)
+
+    def test_an_empty_list_names_no_tool(self):
+        assert actor_context_mcp_tools(_context(ALICE, mcp_tools=[])) == frozenset()
+
+    def test_an_absent_member_is_none(self):
+        assert actor_context_mcp_tools(_context(ALICE)) is None
+
+    def test_the_maximum_number_of_names_is_accepted(self):
+        names = [f"tool_{i}" for i in range(MAXIMUM_MCP_TOOLS)]
+        assert len(actor_context_mcp_tools(_context(ALICE, mcp_tools=names))) == MAXIMUM_MCP_TOOLS
+
+    @pytest.mark.parametrize(("member", "detail"), [
+        (None, "is not a JSON array"),
+        ("task_list", "is not a JSON array"),
+        ({"task_list": True}, "is not a JSON array"),
+        (1, "is not a JSON array"),
+        ([1], "has a name that is not a tool name"),
+        ([None], "has a name that is not a tool name"),
+        ([["task_list"]], "has a name that is not a tool name"),
+        ([""], "has a name that is not a tool name"),
+        (["x" * 129], "has a name that is not a tool name"),
+        (["task list"], "has a name that is not a tool name"),
+        (["task_list\n"], "has a name that is not a tool name"),
+        (["task/list"], "has a name that is not a tool name"),
+        (["tâsk_list"], "has a name that is not a tool name"),
+        ([f"tool_{i}" for i in range(MAXIMUM_MCP_TOOLS + 1)], "has more than 64 names"),
+        (["task_list", "task_read", "task_list"], "has a name more than once"),
+    ])
+    def test_another_form_is_refused(self, member, detail):
+        with pytest.raises(ActorContextError, match=f"^The actor context mcp_tools {detail}$"):
+            actor_context_mcp_tools(_context(ALICE, mcp_tools=member))
+
+    @pytest.mark.parametrize("value", ["", "a.b", "h.!!!.x", "h." + _b64url([ALICE]) + ".x"])
+    def test_a_malformed_value_is_refused(self, value):
+        with pytest.raises(ActorContextError):
+            actor_context_mcp_tools(value)
 
 
 # --------------------------------------------------------------------------- #

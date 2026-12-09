@@ -113,10 +113,11 @@ these are true:
 
 | Request | Response |
 |---|---|
-| The header passes the check, and names an API token | Served as the person |
+| The header passes the check, and names an API token | Served as the person, with the tools that the header names (see [The tools](#the-tools)) |
 | The header passes the check, names an API token, and the method is not `POST` | `405` |
 | The header passes the check, and names a browser session | `403` |
 | The header fails the check, or the request has more than one header | `401` |
+| The header names an API token, and its `mcp_tools` has another form | `401` |
 | No usable key set of the gateway | `503` |
 | A header, and no `auth.external.gateway_jwks_file` | `403` |
 | No header, a token in `Authorization` | Served as the system actor, with all the tools |
@@ -128,28 +129,43 @@ local mode, the header has no effect.
 
 ### The tools
 
-A person's client gets only these tools, in `tools/list` and in `tools/call`:
+The gateway names the tools of a person's client in the header: the member
+`mcp_tools` of the payload is a JSON array of tool names, for example
+`["task_list", "task_read", "agent_send"]`. Nerve keeps no list of its own
+for a person. In `tools/list` and in `tools/call`, the client gets each tool
+for which all of these are true:
 
-| Area | Tools |
-|---|---|
-| Tasks | `task_search`, `task_list`, `task_read`, `task_create`, `task_update`, `task_comment`, `task_done`, `task_status_list` |
-| Plans | `plan_list`, `plan_read` |
-| Skills | `skill_list`, `skill_get`, `skill_read_reference` |
-| Hand-off | `agent_send`, `agent_session` (see [The hand-off tools](#the-hand-off-tools)) |
+- The header of the request names the tool in `mcp_tools`.
+- Nerve has the tool: a tool of the registry, or a hand-off tool (see
+  [The hand-off tools](#the-hand-off-tools)).
+- The configuration does not leave the tool out. A tool that the
+  configuration leaves nothing to serve stays out, and so does a HoA tool
+  without `mcp_endpoint.include_hoa`.
 
-The list is fixed in the code (`PERSON_TOOLS` in
-`nerve/mcp_server/person.py`). A tool that is not in the list is not offered,
-also a tool that a later release adds. A tool that the configuration leaves
-nothing to serve stays out of the list too. A call of a tool that is not in
-the list returns the tool error `Tool not available` and does not run.
+Each request has its own list, so the gateway can name other tools in the
+next request. Without `mcp_tools`, or with an empty array, the client gets
+no tool. A call of a tool that is not in the list does not run: it returns
+the tool error `Unknown tool` for a name that Nerve does not have, and
+`Tool not available` for each other name.
+
+`mcp_tools` must be a JSON array of at most 64 different strings, and each
+string must match `[A-Za-z0-9_.-]{1,128}`. A header with an `mcp_tools` of
+another form gets `401`, as a header that fails the check. The gateway sets
+`mcp_tools` only on a person's request to the MCP endpoint, and Nerve reads
+it only there.
+
+Name only tools that act as the caller. For example, `nerve_api` makes a
+system token, so its calls act as the agent and not as the person: do not
+name it.
 
 ### The hand-off tools
 
 With `agent_send` and `agent_session`, a person gives the agent work from
-their client and reads the result. Only a person's client gets them: they
-are not tools of the agent's own sessions (Claude or Codex), the system
-prompt does not name them, and a token client and local mode do not get
-them. A token client that calls one gets `Unknown tool`.
+their client and reads the result. Only a person's client gets them, and
+only the ones that the header names in `mcp_tools`: they are not tools of
+the agent's own sessions (Claude or Codex), the system prompt does not name
+them, and a token client and local mode do not get them. A token client that
+calls one gets `Unknown tool`.
 
 `agent_send(message, session_id?, idempotency_key?)` sends `message` as the
 person, as a message in the web chat does: the same model, budgets and rules.
@@ -299,8 +315,9 @@ Callers that do not send the header keep their behavior:
   `agent_send` again after a lost answer gives it the same
   `idempotency_key`, so that the message runs once.
 * **Per-client scopes / token revocation** — single JWT, full access.
-  Only a person's client in external mode gets a fixed list of tools (see
-  [The tools](#the-tools)). A future revision can add per-token scopes if
-  multi-tenant or fine-grained access becomes a real need.
+  Only a person's client in external mode gets a limited list of tools: the
+  tools that the gateway names (see [The tools](#the-tools)). A future
+  revision can add per-token scopes if multi-tenant or fine-grained access
+  becomes a real need.
 * **AGENTS.md sync** — keeping `~/.codex/AGENTS.md` etc. in lockstep
   with Nerve's memory files. Tracked separately.

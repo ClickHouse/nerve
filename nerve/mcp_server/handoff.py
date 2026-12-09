@@ -38,7 +38,8 @@ get them (the in-process tools of a Claude session, the MCP endpoint of a
 Codex session), and the system prompt does not name them. The MCP endpoint
 offers them only to a request whose limit names them (``limited`` of
 :func:`~nerve.mcp_server.server.build_mcp_server`): a person's request, in
-external mode. A token client and local mode do not get them.
+external mode, when the actor context of the request names them. A token
+client and local mode do not get them.
 """
 
 from __future__ import annotations

@@ -134,13 +134,16 @@ and names the person behind each request. See
 | Credential | Acts as |
 |---|---|
 | `X-Nerve-Actor-Context` header | The human actor that the header names |
-| `X-Nerve-Actor-Context` header on the MCP endpoint (`/mcp/v1`) | The human actor that the header names, only for a person who signed in at the gateway with an API token. See [Calls from a person in external mode](external-mcp.md#calls-from-a-person-in-external-mode) |
+| `X-Nerve-Actor-Context` header on the MCP endpoint (`/mcp/v1`) | The human actor that the header names, only for a person who signed in at the gateway with an API token, and with only the tools that the header names. See [Calls from a person in external mode](external-mcp.md#calls-from-a-person-in-external-mode) |
 | Login session | Refused with `401` |
 | Nerve CLI and internal API token | The system actor |
 | Backend and external MCP token | The system actor. The MCP endpoint reads it only from the `Authorization` header |
 
 The header is a compact JWS. Nerve reads `principal_id` and
-`profile.display_name` from its payload. With `auth.external.gateway_jwks_file`
+`profile.display_name` from its payload. On the MCP endpoint, Nerve also reads
+`source` and `authentication_method` (how the person signed in at the
+gateway) and `mcp_tools` (the tools of the person's client for the request).
+See [The tools](external-mcp.md#the-tools). With `auth.external.gateway_jwks_file`
 set, Nerve first checks the gateway's signature with a key from that file, and
 the claims: this tenant and agent, the method and target of this request, the
 issue and expiry times, and that the assertion was not used before. It checks

@@ -566,6 +566,43 @@ def actor_context_credential(value: str) -> tuple[str | None, str | None]:
     )
 
 
+# The actor context member that names the tools of a person's MCP client for
+# the request (see nerve.mcp_server.person). The gateway sets it only on a
+# person's request to the MCP endpoint.
+MCP_TOOLS_CLAIM = "mcp_tools"
+MAXIMUM_MCP_TOOLS = 64
+_MCP_TOOL_NAME = re.compile(r"[A-Za-z0-9_.-]{1,128}")
+
+
+def actor_context_mcp_tools(value: str) -> frozenset[str] | None:
+    """Return the tool names in the ``mcp_tools`` member of an actor context header.
+
+    ``None`` when the member is absent. The member must be a JSON array of
+    at most :data:`MAXIMUM_MCP_TOOLS` different strings, and each string
+    must match ``[A-Za-z0-9_.-]{1,128}``. As
+    :func:`decode_actor_context`, this function does not check the
+    signature: give it only a value that :func:`read_actor_context` accepted.
+    Raises :class:`ActorContextError` when the value cannot be read or the
+    member has another form.
+    """
+    claims = _actor_context_claims(value)
+    if MCP_TOOLS_CLAIM not in claims:
+        return None
+    names = claims[MCP_TOOLS_CLAIM]
+    if not isinstance(names, list):
+        raise ActorContextError("The actor context mcp_tools is not a JSON array")
+    if len(names) > MAXIMUM_MCP_TOOLS:
+        raise ActorContextError(
+            f"The actor context mcp_tools has more than {MAXIMUM_MCP_TOOLS} names"
+        )
+    if not all(isinstance(name, str) and _MCP_TOOL_NAME.fullmatch(name) for name in names):
+        raise ActorContextError("The actor context mcp_tools has a name that is not a tool name")
+    tools = frozenset(names)
+    if len(tools) != len(names):
+        raise ActorContextError("The actor context mcp_tools has a name more than once")
+    return tools
+
+
 NO_ACTOR_KEYS_DETAIL = (
     "The gateway's actor signing keys are not available; see the server log"
 )

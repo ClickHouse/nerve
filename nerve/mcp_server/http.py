@@ -339,8 +339,9 @@ def build_manager(
         # tool list has to agree with the system prompt the same config
         # builds. Satellite clients read one list per connection.
         excluded=lambda: config_excluded_tools(engine.config, engine.library),
-        # A person's client gets the tools of PERSON_TOOLS only, and the
-        # hand-off tools, which no other caller gets.
+        # A person's client gets only the tools that the actor context of
+        # the request names. Of the hand-off tools, which no other caller
+        # gets, it also gets only the named ones.
         allowed=person_tool_limit,
         limited=HANDOFF_SPECS,
     )
@@ -377,7 +378,7 @@ def mount_deferred(
         scope: Scope, receive: Receive, send: Send, contexts: list[str],
     ) -> None:
         try:
-            person = await admit_person(scope, contexts)
+            person, tools = await admit_person(scope, contexts)
         except PersonRefused as e:
             await _send_status(send, e.status, e.detail)
             return
@@ -390,7 +391,7 @@ def mount_deferred(
         if manager is None:
             await _send_status(send, 503, "MCP server is starting up")
             return
-        bind_person(scope, person)
+        bind_person(scope, person, tools)
         await manager.handle_person_request(scope, receive, send)
 
     async def _mcp_asgi_app(scope: Scope, receive: Receive, send: Send) -> None:

@@ -14,9 +14,12 @@ the person that it names, when these conditions are true:
   ``api_token``. A browser session of the person is refused.
 
 Such a request carries no Nerve token, because the gateway removes the
-``Authorization`` header of each request from outside. The client of a person
-gets only :data:`PERSON_TOOLS`, in ``tools/list`` and in ``tools/call``. Its
-tool calls run as the person, in the person's satellite session of that
+``Authorization`` header of each request from outside. The gateway names the
+tools of the person's client for the request in the ``mcp_tools`` member of
+the header (see :func:`~nerve.gateway.auth.actor_context_mcp_tools`). The
+client gets only those tools, in ``tools/list`` and in ``tools/call``, and no
+tool when the member is absent. Nerve keeps no list of its own for a person.
+Its tool calls run as the person, in the person's satellite session of that
 client (see
 :meth:`~nerve.mcp_server.session.SatelliteSessionResolver.resolve_person`).
 
@@ -43,6 +46,7 @@ from nerve.gateway.auth import (
     ActorContextError,
     ActorKeysUnavailable,
     actor_context_credential,
+    actor_context_mcp_tools,
     identity_store,
     resolve_external_actor,
 )
@@ -50,32 +54,6 @@ from nerve.identity import Actor, ActorResolutionError
 
 if TYPE_CHECKING:
     from mcp.server.context import ServerRequestContext
-
-# The tools of a person's client. A tool that is not in this set is not listed
-# and cannot be called for a person, also a tool that is added to the registry
-# later. The tools that the configuration excludes
-# (``config_excluded_tools``) stay excluded.
-PERSON_TOOLS: frozenset[str] = frozenset({
-    # Tasks
-    "task_search",
-    "task_list",
-    "task_read",
-    "task_create",
-    "task_update",
-    "task_comment",
-    "task_done",
-    "task_status_list",
-    # Plans
-    "plan_list",
-    "plan_read",
-    # Skills
-    "skill_list",
-    "skill_get",
-    "skill_read_reference",
-    # Hand-off: only a person's client gets them (nerve.mcp_server.handoff)
-    "agent_send",
-    "agent_session",
-})
 
 # The ``source`` and ``authentication_method`` of the actor context of a
 # person's MCP request: a personal API token at the gateway.
@@ -92,9 +70,11 @@ PERSON_METHOD_DETAIL = (
     "no MCP session for a person"
 )
 
-# The key of the person of an admitted request, in the ASGI scope state. Only
-# bind_person writes it, after admit_person accepted the request.
+# The keys of the person of an admitted request and of the tools of the
+# person's client, in the ASGI scope state. Only bind_person writes them,
+# after admit_person accepted the request.
 PERSON_STATE = "nerve_mcp_person"
+PERSON_TOOLS_STATE = "nerve_mcp_person_tools"
 
 _HEADER = ACTOR_CONTEXT_HEADER.lower().encode("latin-1")
 
@@ -117,14 +97,17 @@ def actor_context_values(scope: Scope) -> list[str]:
     ]
 
 
-async def admit_person(scope: Scope, values: list[str]) -> Actor:
-    """Return the person of an MCP request with the actor context *values*.
+async def admit_person(scope: Scope, values: list[str]) -> tuple[Actor, frozenset[str]]:
+    """Return the person of an MCP request with the actor context *values*,
+    and the tools of the person's client.
 
     The actor is resolved as for the web API
     (:func:`~nerve.gateway.auth.resolve_external_actor`), from the outcome of
-    the check that the middleware made when the request arrived. Raises
-    :class:`PersonRefused` with the response status: ``401`` for a header
-    that fails the check or more than one header, ``403`` for a person who did
+    the check that the middleware made when the request arrived. The tools
+    are the names in the ``mcp_tools`` member of the same header, and none
+    when the member is absent. Raises :class:`PersonRefused` with the
+    response status: ``401`` for a header that fails the check, more than one
+    header and an ``mcp_tools`` of another form, ``403`` for a person who did
     not sign in with an API token and for an instance that does not check the
     header, ``503`` before startup completes and when the gateway's keys are
     not available.
@@ -146,33 +129,46 @@ async def admit_person(scope: Scope, values: list[str]) -> Actor:
         credential = (None, None)
     if credential != PERSON_CREDENTIAL:
         raise PersonRefused(403, PERSON_CREDENTIAL_DETAIL)
-    return actor
+    try:
+        tools = actor_context_mcp_tools(values[0])
+    except ActorContextError as e:
+        raise PersonRefused(401, str(e)) from e
+    return actor, tools if tools is not None else frozenset()
 
 
-def bind_person(scope: Scope, actor: Actor) -> None:
-    """Make the MCP request in *scope* act as *actor*.
+def bind_person(scope: Scope, actor: Actor, tools: frozenset[str]) -> None:
+    """Make the MCP request in *scope* act as *actor*, with *tools* only.
 
     The tool calls of the request read the person with
-    :func:`request_person`.
+    :func:`request_person`, and the tools with :func:`person_tool_limit`.
     """
-    scope.setdefault("state", {})[PERSON_STATE] = actor
+    state = scope.setdefault("state", {})
+    state[PERSON_STATE] = actor
+    state[PERSON_TOOLS_STATE] = tools
+
+
+def _request_state(rctx: "ServerRequestContext | Any | None") -> dict:
+    """The ASGI scope state of the HTTP request of *rctx*, or an empty dict."""
+    request = getattr(rctx, "request", None)
+    scope = getattr(request, "scope", None)
+    state = scope.get("state") if isinstance(scope, dict) else None
+    return state if isinstance(state, dict) else {}
 
 
 def request_person(rctx: "ServerRequestContext | Any | None") -> Actor | None:
     """The person that an MCP request acts as, or ``None`` for each other caller."""
-    request = getattr(rctx, "request", None)
-    scope = getattr(request, "scope", None)
-    if not isinstance(scope, dict):
-        return None
-    state = scope.get("state")
-    person = state.get(PERSON_STATE) if isinstance(state, dict) else None
+    person = _request_state(rctx).get(PERSON_STATE)
     return person if isinstance(person, Actor) else None
 
 
 def person_tool_limit(rctx: "ServerRequestContext | Any | None") -> frozenset[str] | None:
     """The tools that an MCP request can list and call.
 
-    :data:`PERSON_TOOLS` for a person. ``None``, which is no limit, for each
-    other caller.
+    For a person, the tools that the actor context of the request names, and
+    no tool when it names none. ``None``, which is no limit, for each other
+    caller.
     """
-    return PERSON_TOOLS if request_person(rctx) is not None else None
+    if request_person(rctx) is None:
+        return None
+    tools = _request_state(rctx).get(PERSON_TOOLS_STATE)
+    return tools if isinstance(tools, frozenset) else frozenset()

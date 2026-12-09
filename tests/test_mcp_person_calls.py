@@ -3,9 +3,10 @@
 In external mode, the gateway names the person behind a request in the actor
 context header and removes the Authorization header of each request from
 outside. On the main listener, ``/mcp/v1`` serves a request with a verified
-actor context of a personal API token as that person, with the tools of
-``PERSON_TOOLS`` only, in a satellite session of the person. A person's
-request has no MCP session: the stateless manager serves each one on its own.
+actor context of a personal API token as that person, with only the tools
+that the header names in ``mcp_tools``, in a satellite session of the person.
+A person's request has no MCP session: the stateless manager serves each one
+on its own.
 The loopback listener refuses the header. In external mode, a Nerve JWT is
 read only from the Authorization header, on both listeners.
 
@@ -20,6 +21,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
+import sys
 import time
 from types import SimpleNamespace
 
@@ -41,7 +43,6 @@ from nerve.gateway.auth import (
     create_system_token,
     pin_auth_mode,
 )
-from nerve.mcp_server import person as person_module
 from nerve.mcp_server.auth import QUERY_TOKEN_REFUSED_DETAIL
 from nerve.mcp_server.http import build_manager, mount_deferred
 from nerve.mcp_server.loopback import McpLoopbackServer
@@ -50,7 +51,6 @@ from nerve.mcp_server.person import (
     NO_KEY_FILE_DETAIL,
     PERSON_CREDENTIAL_DETAIL,
     PERSON_METHOD_DETAIL,
-    PERSON_TOOLS,
 )
 from nerve.migrate import bootstrap_identity
 from tests.test_actor_context_verify import AGENT, TENANT, Signer
@@ -62,6 +62,19 @@ PATH = "/mcp/v1/"
 REFUSED_DETAIL = "The actor context failed verification"
 PROBE = "probe_person"
 HANDOFF = frozenset({"agent_send", "agent_session"})
+
+# The tools that the gateway names for a person in these tests, in the
+# mcp_tools member of the actor context. Nerve keeps no list of its own.
+GATEWAY_TOOLS = frozenset({
+    "task_search", "task_list", "task_read", "task_create", "task_update",
+    "task_comment", "task_done", "task_status_list",
+    "plan_list", "plan_read",
+    "skill_list", "skill_get", "skill_read_reference",
+    *HANDOFF,
+})
+
+# A Person with these tools sends no mcp_tools member.
+ABSENT = object()
 
 
 def _satellite(principal: str = ALICE, generation: int = 1) -> str:
@@ -114,22 +127,34 @@ _INITIALIZE = {
 
 class Person:
     """A person's MCP client behind the gateway: each request gets its own
-    signed actor context, and no Authorization header."""
+    signed actor context, and no Authorization header.
+
+    The actor context names *tools* in ``mcp_tools``: by default
+    :data:`GATEWAY_TOOLS` at the time of the request, none with
+    :data:`ABSENT`.
+    """
 
     def __init__(self, signer: Signer, principal: str, name: str, *,
-                 source: str = "api", method: str = "api_token") -> None:
+                 source: str = "api", method: str = "api_token",
+                 tools: object = None) -> None:
         self.signer = signer
         self.principal = principal
         self.name = name
         self.source = source
         self.method = method
+        self.tools = tools
 
-    def headers(self, http_method: str = "POST", target: str = PATH) -> dict:
+    def headers(self, http_method: str = "POST", target: str = PATH, **claims) -> dict:
+        """The headers of one request. *claims* replace the claims of the
+        actor context, for example ``mcp_tools``."""
+        tools = sorted(GATEWAY_TOOLS) if self.tools is None else self.tools
+        members = {} if tools is ABSENT else {"mcp_tools": tools}
         assertion = self.signer.assertion(
             int(time.time()), method=http_method, target=target,
             principal_id=self.principal,
             profile={"display_name": self.name, "primary_email": None, "version": 1},
             source=self.source, authentication_method=self.method,
+            **{**members, **claims},
         )
         return {ACTOR_CONTEXT_HEADER: assertion}
 
@@ -235,8 +260,8 @@ def _no_process_verifier(monkeypatch):
 
 @pytest.fixture
 def probe_allowed(monkeypatch):
-    """The probe is a person's tool too, so that its context can be read."""
-    monkeypatch.setattr(person_module, "PERSON_TOOLS", PERSON_TOOLS | {PROBE})
+    """The gateway names the probe too, so that its context can be read."""
+    monkeypatch.setattr(sys.modules[__name__], "GATEWAY_TOOLS", GATEWAY_TOOLS | {PROBE})
 
 
 @contextlib.asynccontextmanager
@@ -349,17 +374,17 @@ class TestAPersonsCalls:
         assert created["actor_id"] == ALICE
         assert created["caused_by_actor_id"] == ALICE
 
-    async def test_tools_list_is_the_allow_list(self, instance):
+    async def test_tools_list_is_the_list_of_the_actor_context(self, instance):
         alice = instance.person()
         sid = await instance.connect(alice)
 
-        assert await instance.tool_names(alice, sid) == PERSON_TOOLS
+        assert await instance.tool_names(alice, sid) == GATEWAY_TOOLS
 
         # A token without the header keeps the whole registry.
         system_sid = await instance.connect(_system())
         names = await instance.tool_names(_system(), system_sid)
         # The hand-off tools are a person's only.
-        assert PERSON_TOOLS - HANDOFF < names
+        assert GATEWAY_TOOLS - HANDOFF < names
         assert not HANDOFF & names
         assert {"notify", PROBE} <= names
 
@@ -597,6 +622,78 @@ class TestAPersonsCalls:
 
 
 # --------------------------------------------------------------------------- #
+#  The tools that the actor context names                                      #
+# --------------------------------------------------------------------------- #
+
+
+def _refused(result: dict, text: str, name: str) -> None:
+    """*result* is the tool error *text* for *name*."""
+    assert result["isError"] is True
+    assert result["content"][0]["text"] == f"{text}: {name!r}"
+
+
+@pytest.mark.asyncio
+class TestTheToolsOfTheActorContext:
+    async def test_the_named_tools_are_listed_and_called(self, instance):
+        alice = instance.person(tools=["task_list", PROBE])
+        sid = await instance.connect(alice)
+
+        assert await instance.tool_names(alice, sid) == {"task_list", PROBE}
+        assert not (await instance.result(alice, sid, PROBE)).get("isError")
+        assert not (await instance.result(alice, sid, "task_list")).get("isError")
+        _refused(
+            await instance.result(alice, sid, "task_create", {"title": "A", "content": "B"}),
+            "Tool not available", "task_create",
+        )
+        assert len(instance.calls) == 1
+        assert await instance.db.list_tasks() == []
+
+    async def test_each_request_gets_the_tools_that_it_names(self, instance, probe_allowed):
+        alice = instance.person()
+        sid = await instance.connect(alice)
+        narrow = alice.headers(mcp_tools=["task_list"])
+
+        assert await instance.tool_names(narrow, sid) == {"task_list"}
+        _refused(
+            await instance.result(alice.headers(mcp_tools=["task_list"]), sid, PROBE),
+            "Tool not available", PROBE,
+        )
+        assert instance.calls == []
+        # The next request of the same MCP session names the probe again.
+        assert not (await instance.result(alice, sid, PROBE)).get("isError")
+
+    async def test_a_name_that_the_registry_does_not_have_is_not_offered(self, instance):
+        alice = instance.person(tools=["task_list", "no_such_tool"])
+        sid = await instance.connect(alice)
+
+        assert await instance.tool_names(alice, sid) == {"task_list"}
+        _refused(await instance.result(alice, sid, "no_such_tool"), "Unknown tool", "no_such_tool")
+
+    @pytest.mark.parametrize("name", ["send_channel_message", "hoa_status"])
+    async def test_a_tool_that_the_endpoint_does_not_serve_stays_out(self, instance, name):
+        """The configuration leaves nothing to serve for ``send_channel_message``
+        without an outbound channel, and the endpoint serves no HoA tool."""
+        assert name in {spec.name for spec in build_default_registry().list(include_hoa=True)}
+        alice = instance.person(tools=["task_list", name])
+        sid = await instance.connect(alice)
+
+        assert await instance.tool_names(alice, sid) == {"task_list"}
+        _refused(await instance.result(alice, sid, name), "Tool not available", name)
+        assert await instance.db.list_sessions(limit=50) == []
+
+    @pytest.mark.parametrize("tools", [ABSENT, []], ids=["absent", "empty"])
+    async def test_without_a_named_tool_the_client_gets_no_tool(self, instance, tools):
+        alice = instance.person(tools=tools)
+        sid = await instance.connect(alice)
+
+        assert await instance.tool_names(alice, sid) == set()
+        _refused(await instance.result(alice, sid, "task_list"), "Tool not available", "task_list")
+        _refused(await instance.result(alice, sid, "agent_send"), "Unknown tool", "agent_send")
+        assert instance.calls == []
+        assert await instance.db.list_sessions(limit=50) == []
+
+
+# --------------------------------------------------------------------------- #
 #  Refusals                                                                    #
 # --------------------------------------------------------------------------- #
 
@@ -659,6 +756,36 @@ class TestRefusals:
 
         assert res.status_code == 403
         assert res.json() == {"error": NO_KEY_FILE_DETAIL}
+
+    @pytest.mark.parametrize(("member", "detail"), [
+        ("task_list", "is not a JSON array"),
+        (None, "is not a JSON array"),
+        ({"task_list": True}, "is not a JSON array"),
+        ([1], "has a name that is not a tool name"),
+        (["task list"], "has a name that is not a tool name"),
+        (["x" * 129], "has a name that is not a tool name"),
+        ([f"tool_{i}" for i in range(65)], "has more than 64 names"),
+        (["task_list", "task_read", "task_list"], "has a name more than once"),
+    ], ids=["string", "null", "object", "number", "space", "long", "65", "twice"])
+    async def test_an_mcp_tools_of_another_form_is_refused(self, instance, member, detail):
+        res = await instance.post(instance.person().headers(mcp_tools=member), _INITIALIZE)
+
+        assert res.status_code == 401
+        assert res.json() == {"error": f"The actor context mcp_tools {detail}"}
+        assert res.headers["www-authenticate"] == 'Bearer realm="nerve-mcp"'
+        assert "mcp-session-id" not in res.headers
+
+    async def test_a_later_request_with_an_mcp_tools_of_another_form_is_refused(
+        self, instance, probe_allowed,
+    ):
+        alice = instance.person()
+        sid = await instance.connect(alice)
+
+        res = await instance.call(alice.headers(mcp_tools="task_list"), sid, PROBE)
+
+        assert res.status_code == 401
+        assert instance.calls == []
+        assert await instance.db.list_sessions(limit=50) == []
 
 
 # --------------------------------------------------------------------------- #
@@ -736,7 +863,7 @@ class TestLocalMode:
     async def test_tools_list_is_the_whole_registry(self, local_instance):
         sid = await local_instance.connect(_system())
         names = await local_instance.tool_names(_system(), sid)
-        assert PERSON_TOOLS - HANDOFF < names and "notify" in names
+        assert GATEWAY_TOOLS - HANDOFF < names and "notify" in names
         assert not HANDOFF & names
 
 
