@@ -562,6 +562,89 @@ class TestATurnThatHasNotStarted:
         assert after["status"] == "failed"
         assert "the message started no turn" in after["error"]
 
+    async def test_an_answer_refused_after_the_delivery_reads_as_failed(
+        self, instance, runtime, monkeypatch,
+    ):
+        """A drain refuses the answer: agent_send says so, and agent_session
+        reads the refusal, never a turn that is about to start. The question
+        stays open, so it waits for the person's answer first."""
+        service, alice, sid, session_id = await self._question(instance)
+
+        async def _refused(*args, **kwargs):
+            raise RuntimeError("Nerve is restarting")
+
+        monkeypatch.setattr(service, "handle_answer", _refused)
+
+        result = await instance.result(alice, sid, AGENT_SEND, {
+            "message": "eu", "session_id": session_id,
+        })
+        open_question = await _read(instance, alice, sid, session_id, wait=0)
+        assert await instance.db.expire_notification("n-3")
+        state = await _read(instance, alice, sid, session_id, wait=0)
+
+        assert result["isError"] is True
+        assert result["content"][0]["text"] == "The answer was not taken: Nerve is restarting"
+        assert open_question["status"] == "waiting_for_answer"
+        assert state["status"] == "failed"
+        assert state["error"] == "turn failed: The answer was not taken: Nerve is restarting"
+
+    async def test_an_answer_that_a_closed_session_does_not_run_reads_as_failed(
+        self, instance, runtime, monkeypatch,
+    ):
+        """The session is archived while the answer goes in: the answer is
+        stored, and no turn runs."""
+        from nerve.mcp_server import handoff
+
+        service, alice, sid, session_id = await self._question(instance)
+        answer = service.handle_answer
+
+        async def _archived_meanwhile(*args, **kwargs):
+            await instance.db.update_session_fields(session_id, {"status": "archived"})
+            return await answer(*args, **kwargs)
+
+        monkeypatch.setattr(service, "handle_answer", _archived_meanwhile)
+
+        sent = await _send(instance, alice, sid, "eu", session_id)
+        state = await _read(instance, alice, sid, session_id, wait=0)
+
+        assert sent == {"session_id": session_id, "status": "failed"}
+        assert state["status"] == "failed"
+        assert state["error"] == f"turn failed: {handoff.ANSWER_NOT_RUN}"
+        assert len(runtime.turns) == 1
+
+    @pytest.mark.parametrize("how", ["raises", "drops"])
+    async def test_a_run_that_ends_before_its_record_reads_as_failed(
+        self, instance, runtime, monkeypatch, how,
+    ):
+        """run_turn ends before the engine wrote a turn record (a raise
+        before its record, or a dropped repeat): no running for the life of
+        the process."""
+        from nerve.agent.engine import TurnOutcome, TurnResult
+
+        alice = instance.person()
+        sid = await instance.connect(alice)
+        first = await _send(instance, alice, sid, "hello")
+        session_id = first["session_id"]
+        await _read(instance, alice, sid, session_id)
+        await _settle(instance, session_id)
+
+        async def _early(*args, **kwargs):
+            if how == "raises":
+                raise RuntimeError("no turn for this message")
+            return TurnResult("", TurnOutcome("interrupted", "dropped as a repeated message"))
+
+        monkeypatch.setattr(instance.engine, "run_turn", _early)
+
+        await _send(instance, alice, sid, "deploy", session_id)
+        state = await _read(instance, alice, sid, session_id, wait=5)
+
+        assert state["status"] == "failed"
+        assert state["error"] == (
+            "turn failed: no turn for this message" if how == "raises"
+            else "turn interrupted: dropped as a repeated message"
+        )
+        assert len(runtime.turns) == 1
+
     async def test_a_turn_after_the_delivery_ends_the_wait(self, instance, runtime, monkeypatch):
         """Also two sends of one key at once leave no delivery without a
         turn: the second one is a repeat."""

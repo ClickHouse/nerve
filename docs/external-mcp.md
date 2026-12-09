@@ -233,7 +233,12 @@ answer to an `ask_user` question, for example, starts its turn a moment after
 `agent_send` returns. A turn that stores no message (the agent's own
 continuation after background work, a wakeup) does not count. While the
 process that recorded the delivery runs, the status is then `running`, and
-`agent_session` waits for that turn as for a turn that runs. After a restart,
+`agent_session` waits for that turn as for a turn that runs. A delivery whose
+message starts no run (the answer is refused, the session is closed, the run
+ends before the engine records it) ends at once: Nerve records it as a run
+that ended before it started, and the status is `failed` with the reason.
+While the question of a refused answer stays open, the status is
+`waiting_for_answer` first. After a restart,
 a delivery with no such run after it started no turn: the status is
 `failed` with the error `turn interrupted: the message started no turn: the
 agent restarted, or it could not start the turn`.

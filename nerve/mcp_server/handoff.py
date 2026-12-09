@@ -53,7 +53,13 @@ from typing import TYPE_CHECKING, Any, AsyncIterator
 
 from nerve.agent import interactive
 from nerve.agent.tools.registry import ToolContext, ToolResult, ToolSpec
-from nerve.agent.turn_records import RUNNING, TURN_EVENT, is_run_of_a_message, latest_turn
+from nerve.agent.turn_records import (
+    RUNNING,
+    TURN_EVENT,
+    TurnRecord,
+    is_run_of_a_message,
+    latest_turn,
+)
 from nerve.identity import Actor, attribution_for
 from nerve.session_origin import (
     DETAIL_CLIENT,
@@ -99,6 +105,7 @@ NOT_FOUND = "No session {session_id!r} that agent_send started for you"
 # front of it; a delivery that an earlier process wrote, with no turn record
 # after it, started no turn.
 DELIVERY_EVENT = "agent_send_delivery"
+ANSWER_NOT_RUN = "The answer is stored, but the session is closed, so no turn ran"
 NOT_STARTED = (
     "the message started no turn: the agent restarted, or it could not start the turn"
 )
@@ -191,27 +198,58 @@ async def _new_session(
 
 async def _run(
     engine: "AgentEngine", session_id: str, message: str, person: Actor, key: str | None,
+    delivery: int | None,
 ) -> None:
     """The person's message as a turn of the web chat. The engine records how
-    the turn ends, and runs nothing for a key that a run took already."""
+    the turn ends, and runs nothing for a key that a run took already. A run
+    that ends before the engine records it ends the delivery (see
+    :func:`_no_run`)."""
     try:
-        await engine.run_turn(
+        result = await engine.run_turn(
             session_id, message, "web", "web", actor=person, origin=MCP_LABEL,
             client_msg_id=key,
         )
-    except Exception as e:  # noqa: BLE001 - the engine recorded it
+    except Exception as e:  # noqa: BLE001 - recorded for agent_session
         logger.info("agent_send turn in %s did not run: %s", session_id, e)
+        await _no_run(engine, session_id, delivery, "failed", str(e))
+        return
+    await _no_run(engine, session_id, delivery, result.outcome.status, result.outcome.error)
 
 
-async def _delivered(engine: "AgentEngine", session_id: str, person: Actor) -> None:
-    """Write :data:`DELIVERY_EVENT`, before the message goes to the session.
-    A failed write is logged, and the message goes on."""
+async def _delivered(engine: "AgentEngine", session_id: str, person: Actor) -> int | None:
+    """Write :data:`DELIVERY_EVENT`, before the message goes to the session,
+    and return its event ID. A failed write is logged, and the message goes
+    on."""
     try:
-        await engine.db.log_session_event(
+        return await engine.db.log_session_event(
             session_id, DELIVERY_EVENT, attribution=attribution_for(person),
         )
     except Exception:  # noqa: BLE001 - the message goes on
         logger.warning("agent_send: no %s event for %s", DELIVERY_EVENT, session_id)
+        return None
+
+
+async def _run_after(db: Any, session_id: str, delivery: int) -> bool:
+    """Whether the run of a message started after the delivery ``delivery``."""
+    for record in await db.session_events_after(
+        delivery, event_type=TURN_EVENT, session_id=session_id,
+        limit=_RECORDS_AFTER_A_DELIVERY,
+    ):
+        if is_run_of_a_message(record.get("details")):
+            return True
+    return False
+
+
+async def _no_run(
+    engine: "AgentEngine", session_id: str, delivery: int | None, status: str, error: str | None,
+) -> None:
+    """End a delivery whose message started no run: when no run of a message
+    started after it, write the turn record of a run that ended before it
+    started (an end without a start), with ``status`` and ``error``. So
+    agent_session reports how the message ended, and does not wait for it."""
+    if delivery is None or await _run_after(engine.db, session_id, delivery):
+        return
+    await TurnRecord(engine.db, session_id).end(status, error)
 
 
 # The turn records after a delivery that agent_session reads to find the run
@@ -225,16 +263,9 @@ async def _pending_delivery(db: Any, session_id: str) -> dict | None:
     message (one that the runtime starts by itself, a wakeup) does not count:
     the message's own run is still to come."""
     rows = await db.latest_session_events(session_id, event_type=DELIVERY_EVENT, limit=1)
-    if not rows:
+    if not rows or await _run_after(db, session_id, rows[0]["id"]):
         return None
-    delivery = rows[0]
-    for record in await db.session_events_after(
-        delivery["id"], event_type=TURN_EVENT, session_id=session_id,
-        limit=_RECORDS_AFTER_A_DELIVERY,
-    ):
-        if is_run_of_a_message(record.get("details")):
-            return None
-    return delivery
+    return rows[0]
 
 
 def _waits_to_start(engine: "AgentEngine", delivery: dict) -> bool:
@@ -247,10 +278,11 @@ def _waits_to_start(engine: "AgentEngine", delivery: dict) -> bool:
 
 def _start(
     engine: "AgentEngine", session_id: str, message: str, person: Actor,
-    key: str | None = None,
+    key: str | None = None, delivery: int | None = None,
 ) -> None:
     task = asyncio.create_task(
-        _run(engine, session_id, message, person, key), name=f"agent_send:{session_id}",
+        _run(engine, session_id, message, person, key, delivery),
+        name=f"agent_send:{session_id}",
     )
     tasks = _runs.setdefault(session_id, set())
     tasks.add(task)
@@ -305,6 +337,11 @@ async def _sent(engine: "AgentEngine", session_id: str) -> ToolResult:
     return _json({"session_id": session_id, "status": state["status"]})
 
 
+async def _closed(db: Any, session_id: str) -> bool:
+    row = await db.get_session(session_id)
+    return row is None or row.get("status") == "archived"
+
+
 async def _keyed_session(engine: "AgentEngine", person: Actor, key: str) -> str | None:
     """The person's session that agent_send started with the message of
     ``key``."""
@@ -355,15 +392,22 @@ async def agent_send_handler(ctx: ToolContext, args: dict) -> ToolResult:
             # The person's own message into an archived session opens it
             # again, as in the web chat.
             await engine.reopen_archived(session_id, attribution=attribution_for(person))
-            await _delivered(engine, session_id, person)
+            delivery = await _delivered(engine, session_id, person)
             try:
-                if await _answer_open_question(ctx, person, session_id, message):
-                    if key is not None:
-                        # The answer is the message of the key.
-                        engine.client_msg_seen(session_id, key, record=True)
-                    return _json({"session_id": session_id, "status": "running"})
+                answered = await _answer_open_question(ctx, person, session_id, message)
             except Exception as e:  # noqa: BLE001 - a drain refuses the answer
-                return ToolResult.text(f"The answer was not taken: {e}", is_error=True)
+                refused = f"The answer was not taken: {e}"
+                await _no_run(engine, session_id, delivery, "failed", refused)
+                return ToolResult.text(refused, is_error=True)
+            if answered:
+                if key is not None:
+                    # The answer is the message of the key.
+                    engine.client_msg_seen(session_id, key, record=True)
+                if await _closed(ctx.db, session_id):
+                    # The answer is stored, and a closed session runs no turn.
+                    await _no_run(engine, session_id, delivery, "failed", ANSWER_NOT_RUN)
+                    return await _sent(engine, session_id)
+                return _json({"session_id": session_id, "status": "running"})
         else:
             keyed = await _keyed_session(engine, person, key) if key is not None else None
             if keyed is not None:
@@ -380,9 +424,9 @@ async def agent_send_handler(ctx: ToolContext, args: dict) -> ToolResult:
                 session_id = await _new_session(engine, person, client, key)
                 if session_id is None:
                     return ToolResult.text("No session could be created", is_error=True)
-            await _delivered(engine, session_id, person)
+            delivery = await _delivered(engine, session_id, person)
 
-        _start(engine, session_id, message, person, key)
+        _start(engine, session_id, message, person, key, delivery)
     return _json({"session_id": session_id, "status": "running"})
 
 
