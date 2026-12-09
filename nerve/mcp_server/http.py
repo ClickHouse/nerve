@@ -208,9 +208,10 @@ def build_ctx_resolver(engine: "AgentEngine", resolver: SatelliteSessionResolver
     :meth:`SatelliteSessionResolver.resolve_person`); a session-bound token
     (backend-managed agents) binds directly to its engine session;
     everything else goes through satellite attribution as the system
-    actor. Per-call resolution is cheap (the satellite session id is deterministic and
-    the underlying ``get_session`` / ``create_session`` check is O(1)
-    on the indexed primary key).
+    actor. Per-call resolution is cheap: for a person, one read of the
+    person's sessions of the client by an indexed prefix range; for other
+    callers, the satellite session id is deterministic and the
+    ``get_session`` / ``create_session`` check reads the indexed primary key.
     """
 
     async def _resolve(rctx: ServerRequestContext | None = None) -> ToolContext:
