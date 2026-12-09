@@ -65,10 +65,14 @@ describe('the export of the runtime on the chat page', () => {
     expect([...container.querySelectorAll('img')].map(img => img.getAttribute('src')))
       .toEqual(['images/1.png', 'images/2.svg']);
     expect(screen.getByAltText('whiteboard.png').closest('a')).toHaveAttribute('data-lightbox', 'images/1.png');
-    // The export notes not_included, missing and outside; the page says "not included" for each.
-    for (const name of ['budget.xlsx', 'lost.png', 'outside.png']) {
+    // Each note of the export has its own sentence on the page.
+    for (const [name, note] of [
+      ['budget.xlsx', 'File not included in the share.'],
+      ['lost.png', 'The file was not there when the chat was shared.'],
+      ['outside.png', 'The file could not be included.'],
+    ]) {
       const file = screen.getByText(name).parentElement!;
-      expect(file).toHaveTextContent('not included');
+      expect(file.textContent).toBe(`${name}${note}`);
       expect(file.closest('a')).toBeNull();
     }
     expect(screen.getByText('Not in this share: 1 file, 2 images, 1 widget.')).toBeInTheDocument();
