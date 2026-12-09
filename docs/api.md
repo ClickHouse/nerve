@@ -1170,6 +1170,31 @@ on assistant/tool output; and on legacy history. `channel` stays transport
 provenance and is never identity. See
 [Accounts and identity](accounts.md) for what is and is not attributed.
 
+**Pages.** With one of the parameters `before`, `max_blocks` or `max_bytes`,
+the response is a page of the newest messages, oldest first. Without them, the
+response stays as above.
+
+| Parameter | Meaning |
+|-----------|---------|
+| `limit` | The maximum number of messages in the page. |
+| `max_blocks` | The maximum number of blocks in the page. A message counts as at least one block. |
+| `max_bytes` | The maximum bytes of stored `content` and `blocks` in the page. |
+| `before` | A message id. The page holds the messages before that message, in the order `(created_at, id)`. An id that is not a message of this session gives an empty page. |
+
+The page stops before the first message that does not fit, but it always holds
+one message if the session has one. The response adds `has_more`: `true` when
+the session has messages before the first message of the page. To read the
+previous page, send the `id` of the first message as `before`. A page without
+`before` also has `history_calls`: the `TodoWrite`, `TaskCreate`,
+`TaskUpdate`, `TaskList` and `TaskGet` tool call blocks of the assistant
+messages before the page, among the last 100 messages of the session, oldest
+first. The web panel rebuilds its todo and task panels from them.
+
+```json
+GET /api/sessions/{id}/messages?limit=30&max_blocks=400&max_bytes=1500000
+Response: { "messages": [...], "last_usage": {...}, "has_more": true, "history_calls": [{ "type": "tool_call", "tool": "TodoWrite", ... }] }
+```
+
 #### `DELETE /api/sessions/{id}`
 Delete a session (cannot delete "main"). Disconnects any active SDK client before deletion.
 The delete removes the session's events, its agent records and

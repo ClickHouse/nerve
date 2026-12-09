@@ -7,6 +7,11 @@ from datetime import datetime, timezone
 
 from nerve.identity import Actor
 
+# The tool calls that the todo and task panels of the web panel read.
+_HISTORY_CALL_TOOLS = frozenset(
+    {"TodoWrite", "TaskCreate", "TaskUpdate", "TaskList", "TaskGet"}
+)
+
 
 class MessageStore:
     """Mixin providing message CRUD and file snapshot operations."""
@@ -397,6 +402,134 @@ class MessageStore:
             if row.get("blocks"):
                 row["blocks"] = json.loads(row["blocks"])
         return rows
+
+    async def get_message_page(
+        self,
+        session_id: str,
+        *,
+        limit: int,
+        before: int | None = None,
+        max_blocks: int | None = None,
+        max_bytes: int | None = None,
+    ) -> tuple[list[dict], bool]:
+        """The newest messages of a session that fit in a budget, oldest first.
+
+        The order is ``(created_at, id)``, as in :meth:`get_messages`.
+        ``before`` is a message id: the page then holds only the messages
+        that come before that message. A ``before`` id that is not a message
+        of this session gives an empty page.
+
+        The page holds at most ``limit`` messages, ``max_blocks`` blocks
+        (a message counts as at least one block) and ``max_bytes`` bytes of
+        stored ``content`` and ``blocks``. The page stops before the first
+        message that does not fit, but it always holds one message if the
+        session has one.
+
+        Returns the rows and ``has_more``: True when the session has more
+        messages before the first row of the page.
+        """
+        where = "session_id = ?"
+        params: list = [session_id]
+        if before is not None:
+            async with self.db.execute(
+                "SELECT created_at FROM messages WHERE id = ? AND session_id = ?",
+                (before, session_id),
+            ) as cursor:
+                cursor_row = await cursor.fetchone()
+            if cursor_row is None:
+                return [], False
+            where += " AND (created_at, id) < (?, ?)"
+            params += [cursor_row["created_at"], before]
+
+        # Measure the rows first, so that the large values of a row that
+        # does not fit are never read into Python.
+        limit = max(1, limit)
+        chosen: list = []
+        has_more = False
+        blocks = size = 0
+        async with self.db.execute(
+            f"""SELECT id, created_at,
+                       COALESCE(json_array_length(NULLIF(blocks, '')), 0) AS n_blocks,
+                       COALESCE(length(CAST(blocks AS BLOB)), 0)
+                         + COALESCE(length(CAST(content AS BLOB)), 0) AS n_bytes
+                FROM messages WHERE {where}
+                ORDER BY created_at DESC, id DESC LIMIT ?""",
+            (*params, limit + 1),
+        ) as cursor:
+            async for row in cursor:
+                row_blocks = max(1, row["n_blocks"])
+                if chosen and (
+                    len(chosen) >= limit
+                    or (max_blocks is not None and blocks + row_blocks > max_blocks)
+                    or (max_bytes is not None and size + row["n_bytes"] > max_bytes)
+                ):
+                    has_more = True
+                    break
+                chosen.append(row)
+                blocks += row_blocks
+                size += row["n_bytes"]
+        if not chosen:
+            return [], False
+
+        newest, oldest = chosen[0], chosen[-1]
+        async with self.db.execute(
+            """SELECT * FROM messages
+               WHERE session_id = ?
+                 AND (created_at, id) >= (?, ?) AND (created_at, id) <= (?, ?)
+               ORDER BY created_at ASC, id ASC""",
+            (session_id, oldest["created_at"], oldest["id"],
+             newest["created_at"], newest["id"]),
+        ) as cursor:
+            rows = [dict(row) async for row in cursor]
+        for row in rows:
+            if row.get("blocks"):
+                row["blocks"] = json.loads(row["blocks"])
+        return rows, has_more
+
+    async def get_history_calls(
+        self,
+        session_id: str,
+        before: tuple[str, int],
+        scope: int = 100,
+    ) -> list[dict]:
+        """The ``TodoWrite`` and Claude Code task tool calls (``TaskCreate``,
+        ``TaskUpdate``, ``TaskList``, ``TaskGet``) of the assistant messages
+        that come before the ``(created_at, id)`` position ``before``, oldest
+        first. Only the newest ``scope`` messages of the session count.
+
+        The client rebuilds the todo and task panels from these calls when it
+        has loaded only a page of the history.
+        """
+        where = "session_id = ? AND role = 'assistant' AND (created_at, id) < (?, ?)"
+        params: list = [session_id, *before]
+        async with self.db.execute(
+            """SELECT created_at, id FROM messages WHERE session_id = ?
+               ORDER BY created_at DESC, id DESC LIMIT 1 OFFSET ?""",
+            (session_id, scope - 1),
+        ) as cursor:
+            floor = await cursor.fetchone()
+        if floor is not None:
+            where += " AND (created_at, id) >= (?, ?)"
+            params += [floor["created_at"], floor["id"]]
+        # json.dumps writes the blocks with ": " between a key and its value.
+        # The filter only selects the rows to parse; the check below is exact.
+        async with self.db.execute(
+            f"""SELECT blocks FROM messages
+                WHERE {where} AND (blocks LIKE ? OR blocks LIKE ?)
+                ORDER BY created_at ASC, id ASC""",
+            (*params, '%"tool": "TodoWrite"%', '%"tool": "Task%'),
+        ) as cursor:
+            rows = [row["blocks"] async for row in cursor]
+        calls: list[dict] = []
+        for blocks_json in rows:
+            for block in json.loads(blocks_json):
+                if (
+                    isinstance(block, dict)
+                    and block.get("type") == "tool_call"
+                    and block.get("tool") in _HISTORY_CALL_TOOLS
+                ):
+                    calls.append(block)
+        return calls
 
     # --- File snapshot operations ---
 

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { ChatMessage } from '../../types/chat';
-import { mergeCatchUp, sameRows } from './catchUp';
+import { mergeCatchUp, rowsBeforePage, sameRows } from './catchUp';
 
 const user = (text: string, extra: Partial<ChatMessage> = {}): ChatMessage =>
   ({ role: 'user', blocks: [{ type: 'text', content: text }], ...extra });
@@ -58,6 +58,22 @@ describe('mergeCatchUp', () => {
     const stored = [user('hi', { id: 1 })];
 
     expect(mergeCatchUp(stored, shown)).toBe(stored);
+  });
+});
+
+describe('rowsBeforePage', () => {
+  it('gives the loaded stored rows before the first row of the page', () => {
+    const shown = [user('a', { id: 1 }), reply('b', { id: 2 }), user('c', { id: 3 }), reply('streamed')];
+    const page = [user('c', { id: 3 }), reply('d', { id: 4 })];
+
+    expect(rowsBeforePage(page, shown)).toEqual([user('a', { id: 1 }), reply('b', { id: 2 })]);
+  });
+
+  it('is null when no loaded row is the first row of the page', () => {
+    const shown = [user('a', { id: 1 }), reply('b', { id: 2 })];
+
+    expect(rowsBeforePage([user('e', { id: 5 })], shown)).toBeNull();
+    expect(rowsBeforePage([], shown)).toBeNull();
   });
 });
 

@@ -637,6 +637,168 @@ describe('catching up after a reconnect', () => {
     expect(useChatStore.getState().streamingBlocks).toEqual([]);
     await vi.waitFor(() => expect(texts()).toEqual(['hi', 'the whole reply']));
   });
+
+  it('reads the earlier loaded rows again, back to the first loaded row', async () => {
+    onSession({
+      messages: [shown(11, 'user', 'old'), shown(12, 'assistant', 'old reply'), shown(13, 'user', 'hi')],
+      messagesHasMore: true,
+    });
+    vi.mocked(api.getMessages)
+      .mockResolvedValueOnce({ messages: [userRow(13, 'hi'), replyRow(14, 'stored while away')], has_more: true })
+      .mockResolvedValueOnce({
+        messages: [userRow(10, 'not loaded'), userRow(11, 'old'), replyRow(12, 'old reply with the late result')],
+        has_more: true,
+      });
+
+    await useChatStore.getState().catchUp();
+
+    expect(api.getMessages).toHaveBeenNthCalledWith(1, SID);
+    expect(api.getMessages).toHaveBeenNthCalledWith(2, SID, 13);
+    expect(texts()).toEqual(['old', 'old reply with the late result', 'hi', 'stored while away']);
+    expect(useChatStore.getState().messagesHasMore).toBe(true);
+  });
+
+  it('shows the newest page when the read of an earlier page fails', async () => {
+    onSession({ messages: [shown(11, 'user', 'old'), shown(12, 'user', 'hi')], messagesHasMore: true });
+    vi.mocked(api.getMessages)
+      .mockResolvedValueOnce({ messages: [userRow(12, 'hi'), replyRow(13, 'stored while away')], has_more: true })
+      .mockRejectedValueOnce(new Error('offline'));
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+
+    try {
+      await useChatStore.getState().catchUp();
+    } finally {
+      error.mockRestore();
+    }
+
+    expect(texts()).toEqual(['old', 'hi', 'stored while away']);
+    expect(useChatStore.getState().messagesHasMore).toBe(true);
+  });
+
+  it('reads again when the rows change during the read of an earlier page', async () => {
+    onSession({ messages: [shown(11, 'user', 'old'), shown(12, 'user', 'hi')], messagesHasMore: false });
+    let answer: (value: { messages: unknown[]; has_more: boolean }) => void = () => {};
+    vi.mocked(api.getMessages)
+      .mockResolvedValueOnce({ messages: [userRow(12, 'hi'), replyRow(13, 'first read')], has_more: true })
+      .mockReturnValueOnce(new Promise((done) => { answer = done; }))
+      .mockResolvedValueOnce({ messages: [userRow(12, 'hi'), replyRow(13, 'second read'), userRow(14, 'next')], has_more: true })
+      .mockResolvedValueOnce({ messages: [userRow(11, 'old')], has_more: false });
+
+    const run = useChatStore.getState().catchUp();
+    await vi.waitFor(() => expect(api.getMessages).toHaveBeenCalledTimes(2));
+    dispatch({ type: 'user_message', session_id: SID, content: 'next', actor_id: null });
+    answer({ messages: [userRow(11, 'old')], has_more: false });
+    await run;
+
+    expect(api.getMessages).toHaveBeenCalledTimes(4);
+    expect(texts()).toEqual(['old', 'hi', 'second read', 'next']);
+    expect(useChatStore.getState().messagesHasMore).toBe(false);
+  });
+
+  it('drops the earlier rows when more rows arrived than one page holds', async () => {
+    onSession({ messages: [shown(1, 'user', 'old'), shown(2, 'assistant', 'old reply')], messagesHasMore: false });
+    vi.mocked(api.getMessages).mockResolvedValueOnce({
+      messages: [userRow(7, 'new'), replyRow(8, 'new reply')], has_more: true,
+    });
+
+    await useChatStore.getState().catchUp();
+
+    expect(texts()).toEqual(['new', 'new reply']);
+    expect(useChatStore.getState().messagesHasMore).toBe(true);
+    vi.mocked(api.getMessages).mockResolvedValueOnce({ messages: [], has_more: false });
+    await useChatStore.getState().loadEarlierMessages();
+    expect(api.getMessages).toHaveBeenLastCalledWith(SID, 7);
+  });
+});
+
+describe('earlier messages', () => {
+  const userRow = (id: number, text: string) => ({ id, role: 'user', content: text });
+  const shown = (id: number, text: string) =>
+    ({ id, role: 'user' as const, blocks: [{ type: 'text' as const, content: text }] });
+  const texts = () => useChatStore.getState().messages.map(m => m.blocks.map(b => ('content' in b ? b.content : '')).join(''));
+
+  it('reads the page before the first loaded row and puts it first', async () => {
+    onSession({ messages: [shown(5, 'five'), shown(6, 'six')], messagesHasMore: true, loadingEarlier: false });
+    vi.mocked(api.getMessages).mockResolvedValueOnce({
+      messages: [userRow(3, 'three'), userRow(4, 'four')], has_more: false,
+    });
+
+    await expect(useChatStore.getState().loadEarlierMessages()).resolves.toBe(true);
+
+    expect(api.getMessages).toHaveBeenCalledWith(SID, 5);
+    expect(texts()).toEqual(['three', 'four', 'five', 'six']);
+    expect(useChatStore.getState().messagesHasMore).toBe(false);
+    expect(useChatStore.getState().loadingEarlier).toBe(false);
+  });
+
+  it('reads one page at a time', async () => {
+    onSession({ messages: [shown(5, 'five')], messagesHasMore: true, loadingEarlier: false });
+    let answer: (value: { messages: unknown[]; has_more: boolean }) => void = () => {};
+    vi.mocked(api.getMessages).mockReturnValueOnce(new Promise((done) => { answer = done; }));
+
+    const first = useChatStore.getState().loadEarlierMessages();
+    expect(useChatStore.getState().loadingEarlier).toBe(true);
+    await expect(useChatStore.getState().loadEarlierMessages()).resolves.toBe(false);
+    answer({ messages: [userRow(4, 'four')], has_more: true });
+    await first;
+
+    expect(api.getMessages).toHaveBeenCalledTimes(1);
+    expect(texts()).toEqual(['four', 'five']);
+    expect(useChatStore.getState().messagesHasMore).toBe(true);
+  });
+
+  it('reads nothing when the server has no earlier rows', async () => {
+    onSession({ messages: [shown(5, 'five')], messagesHasMore: false, loadingEarlier: false });
+
+    await expect(useChatStore.getState().loadEarlierMessages()).resolves.toBe(false);
+
+    expect(api.getMessages).not.toHaveBeenCalled();
+  });
+
+  it('drops a page that arrives after the rows changed', async () => {
+    onSession({ messages: [shown(5, 'five')], messagesHasMore: true, loadingEarlier: false });
+    let answer: (value: { messages: unknown[]; has_more: boolean }) => void = () => {};
+    vi.mocked(api.getMessages).mockReturnValueOnce(new Promise((done) => { answer = done; }));
+
+    const run = useChatStore.getState().loadEarlierMessages();
+    useChatStore.setState({ messages: [shown(9, 'nine')] });
+    answer({ messages: [userRow(4, 'four')], has_more: false });
+
+    await expect(run).resolves.toBe(false);
+    expect(texts()).toEqual(['nine']);
+    expect(useChatStore.getState().loadingEarlier).toBe(false);
+  });
+});
+
+describe('the todo and task panels of a chat that opens', () => {
+  it('read the tool calls of the older messages that the page does not hold', async () => {
+    onSession({ activeSession: 's-other' });
+    vi.mocked(api.getMessages).mockResolvedValueOnce({
+      messages: [{
+        id: 10, role: 'assistant', content: '',
+        blocks: [{ type: 'tool_call', tool: 'TaskUpdate', tool_use_id: 'u3', input: { taskId: '1', status: 'in_progress' } }],
+      }],
+      has_more: true,
+      history_calls: [
+        {
+          type: 'tool_call', tool: 'TodoWrite', tool_use_id: 'u1',
+          input: { todos: [{ content: 'Write the parser', status: 'pending', activeForm: 'Writing the parser' }] },
+        },
+        {
+          type: 'tool_call', tool: 'TaskCreate', tool_use_id: 'u2',
+          input: { subject: 'Ship the parser' }, result: 'Task #1 created successfully: Ship the parser',
+        },
+      ],
+    });
+
+    await useChatStore.getState().switchSession(SID);
+
+    const state = useChatStore.getState();
+    expect(state.messages.map(m => m.id)).toEqual([10]);
+    expect(state.messagesHasMore).toBe(true);
+    expect(state.currentTodos.map(t => t.content)).toEqual(['Write the parser']);
+    expect(state.currentCCTasks.map(t => [t.id, t.subject, t.status])).toEqual([['1', 'Ship the parser', 'in_progress']]);
+  });
 });
 
 describe('starting a chat from the Inbox', () => {

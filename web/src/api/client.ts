@@ -16,8 +16,12 @@ import {
   gatewayDeletePushDevice, gatewayPushDevices, gatewaySavePushDevice,
   type PushDevice, type PushDevices, type PushSubscriptionBody,
 } from './push';
+import { RECENT_BLOCKS, RECENT_MESSAGES } from '../utils/recentMessageWindow';
 
 const API_BASE = '/api';
+
+/** The bytes of stored content in one page of chat messages (getMessages). */
+const MESSAGE_PAGE_BYTES = 1_500_000;
 
 /**
  * What the login form has to collect. `setup` is an install whose setup is not
@@ -1676,8 +1680,23 @@ export const api = {
     request<any>(`/sessions/${id}`, { method: 'PATCH', body: JSON.stringify(data) }),
   regenerateSessionTitle: (id: string) =>
     request<{ title: string }>(`/sessions/${id}/regenerate-title`, { method: 'POST' }),
-  getMessages: (sessionId: string, limit = 100) =>
-    request<{ messages: any[]; last_usage?: { input_tokens: number; output_tokens: number; cache_creation_input_tokens: number; cache_read_input_tokens: number; cache_creation?: { ephemeral_5m_input_tokens?: number; ephemeral_1h_input_tokens?: number }; max_context_tokens: number; num_turns?: number; context_tokens?: number } }>(`/sessions/${sessionId}/messages?limit=${limit}`),
+  /**
+   * A page of the stored messages of a chat, oldest first: the newest
+   * messages, or with `before` (a message id) the messages before that one.
+   * The page has the budget of the window that a chat mounts when it opens.
+   * `has_more` tells if older messages exist. The newest page also has
+   * `history_calls`: the TodoWrite and task tool calls of older messages,
+   * which the todo and task panels read.
+   */
+  getMessages: (sessionId: string, before?: number) => {
+    const qs = new URLSearchParams({
+      limit: String(RECENT_MESSAGES),
+      max_blocks: String(RECENT_BLOCKS),
+      max_bytes: String(MESSAGE_PAGE_BYTES),
+    });
+    if (before != null) qs.set('before', String(before));
+    return request<{ messages: any[]; has_more?: boolean; history_calls?: unknown[]; last_usage?: { input_tokens: number; output_tokens: number; cache_creation_input_tokens: number; cache_read_input_tokens: number; cache_creation?: { ephemeral_5m_input_tokens?: number; ephemeral_1h_input_tokens?: number }; max_context_tokens: number; num_turns?: number; context_tokens?: number } }>(`/sessions/${sessionId}/messages?${qs}`);
+  },
   forkSession: (sourceSessionId: string, atMessageId?: string, title?: string) =>
     request<any>('/sessions/fork', {
       method: 'POST',

@@ -18,7 +18,8 @@ const KEPT_ON_REPLAY: ReadonlySet<PanelTab['type']> = new Set(['agents', 'agent'
  */
 export function emptyChatView(): Partial<ChatState> {
   return {
-    messages: [], streamingBlocks: [], isStreaming: false,
+    messages: [], messagesHasMore: false, loadingEarlier: false,
+    streamingBlocks: [], isStreaming: false,
     agentStatus: { state: 'idle' }, contextUsage: null, backendStatus: null, servingModel: null,
     currentTodos: [], currentCCTasks: [], pendingInteraction: null,
     planSummaries: {}, planEditRequest: null,
