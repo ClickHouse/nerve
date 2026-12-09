@@ -19,7 +19,11 @@ gets only :data:`PERSON_TOOLS`, in ``tools/list`` and in ``tools/call``. Its
 tool calls run as the person, in the person's satellite session of that
 client (see
 :meth:`~nerve.mcp_server.session.SatelliteSessionResolver.resolve_person`).
-An ``Mcp-Session-Id`` is bound to the person who opened it.
+
+A person has no MCP session. The stateless manager of the endpoint (see
+:class:`~nerve.mcp_server.http.McpManagers`) serves each ``POST`` of a person
+on its own: the endpoint admits each request, and keeps no state of the
+person between two requests. A ``GET`` or a ``DELETE`` gets ``405``.
 
 The loopback listener (:mod:`nerve.mcp_server.loopback`) refuses each request
 with the header. In local mode, the main listener ignores the header.
@@ -29,8 +33,6 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
-from mcp.server.auth.middleware.bearer_auth import AuthenticatedUser
-from mcp.server.auth.provider import AccessToken
 from starlette.requests import Request
 from starlette.types import Scope
 
@@ -82,15 +84,14 @@ NO_KEY_FILE_DETAIL = (
     "context; set auth.external.gateway_jwks_file"
 )
 LOOPBACK_DETAIL = f"This listener does not accept the {ACTOR_CONTEXT_HEADER} header"
+PERSON_METHOD_DETAIL = (
+    "A person's MCP client sends each request with POST: the endpoint keeps "
+    "no MCP session for a person"
+)
 
 # The key of the person of an admitted request, in the ASGI scope state. Only
 # bind_person writes it, after admit_person accepted the request.
 PERSON_STATE = "nerve_mcp_person"
-
-# The client ID of the MCP SDK's owner record of a session that a person
-# opens. The SDK compares the record of each request with the record of the
-# request that opened the session, and answers 404 when they are different.
-PERSON_CLIENT_ID = "nerve-actor-context"
 
 _HEADER = ACTOR_CONTEXT_HEADER.lower().encode("latin-1")
 
@@ -149,14 +150,9 @@ def bind_person(scope: Scope, actor: Actor) -> None:
     """Make the MCP request in *scope* act as *actor*.
 
     The tool calls of the request read the person with
-    :func:`request_person`. The MCP SDK reads ``scope["user"]`` to bind the
-    session that the request opens to the person, and to refuse a request of
-    another caller for that session.
+    :func:`request_person`.
     """
     scope.setdefault("state", {})[PERSON_STATE] = actor
-    scope["user"] = AuthenticatedUser(AccessToken(
-        token="", client_id=PERSON_CLIENT_ID, scopes=[], subject=actor.actor_id,
-    ))
 
 
 def request_person(rctx: "ServerRequestContext | Any | None") -> Actor | None:

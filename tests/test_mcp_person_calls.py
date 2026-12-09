@@ -4,9 +4,10 @@ In external mode, the gateway names the person behind a request in the actor
 context header and removes the Authorization header of each request from
 outside. On the main listener, ``/mcp/v1`` serves a request with a verified
 actor context of a personal API token as that person, with the tools of
-``PERSON_TOOLS`` only, in a satellite session of the person. The loopback
-listener refuses the header. In external mode, a Nerve JWT is read only from
-the Authorization header, on both listeners.
+``PERSON_TOOLS`` only, in a satellite session of the person. A person's
+request has no MCP session: the stateless manager serves each one on its own.
+The loopback listener refuses the header. In external mode, a Nerve JWT is
+read only from the Authorization header, on both listeners.
 
 The app here is the MCP part of ``create_app()``: the actor context
 middleware, the deferred mount and a real session manager with a real engine.
@@ -48,6 +49,7 @@ from nerve.mcp_server.person import (
     LOOPBACK_DETAIL,
     NO_KEY_FILE_DETAIL,
     PERSON_CREDENTIAL_DETAIL,
+    PERSON_METHOD_DETAIL,
     PERSON_TOOLS,
 )
 from nerve.migrate import bootstrap_identity
@@ -59,6 +61,11 @@ BOB = "0a9b8c7d-6e5f-4a3b-9c2d-1e0f9a8b7c6d"
 PATH = "/mcp/v1/"
 REFUSED_DETAIL = "The actor context failed verification"
 PROBE = "probe_person"
+
+
+def _satellite(principal: str = ALICE, generation: int = 1) -> str:
+    """The ID of a person's satellite session, with the default client name."""
+    return f"external:external:{principal}:{generation}"
 
 
 # --------------------------------------------------------------------------- #
@@ -128,12 +135,13 @@ class Person:
 
 class Instance:
     def __init__(self, db: Database, engine: AgentEngine, client: httpx.AsyncClient,
-                 signer: Signer, calls: list) -> None:
+                 signer: Signer, calls: list, manager=None) -> None:
         self.db = db
         self.engine = engine
         self.client = client
         self.signer = signer
         self.calls = calls
+        self.manager = manager
 
     def person(self, principal: str = ALICE, name: str = "Alice", **credential) -> Person:
         return Person(self.signer, principal, name, **credential)
@@ -149,32 +157,36 @@ class Instance:
             headers["mcp-session-id"] = session_id
         return await self.client.post(url, json=body, headers=headers)
 
-    async def connect(self, caller) -> str:
-        """Open an MCP session as *caller* (a :class:`Person`, or the
-        headers of a token) and return its ``Mcp-Session-Id``."""
+    async def connect(self, caller) -> str | None:
+        """Initialize as *caller* (a :class:`Person`, or the headers of a
+        token) and return the ``Mcp-Session-Id``: ``None`` for a person, who
+        has no MCP session."""
         res = await self.post(self._headers(caller), _INITIALIZE)
         assert res.status_code == 200, res.text
-        sid = res.headers["mcp-session-id"]
+        sid = res.headers.get("mcp-session-id")
+        assert (sid is None) == isinstance(caller, Person), res.headers
         done = await self.post(
             self._headers(caller), {"jsonrpc": "2.0", "method": "notifications/initialized"}, sid,
         )
         assert done.status_code in (200, 202), done.text
         return sid
 
-    async def call(self, caller, sid: str, name: str, arguments: dict | None = None) -> httpx.Response:
+    async def call(self, caller, sid: str | None, name: str,
+                   arguments: dict | None = None) -> httpx.Response:
         return await self.post(self._headers(caller), {
             "jsonrpc": "2.0", "id": 2, "method": "tools/call",
             "params": {"name": name, "arguments": arguments or {}},
         }, sid)
 
-    async def result(self, caller, sid: str, name: str, arguments: dict | None = None) -> dict:
+    async def result(self, caller, sid: str | None, name: str,
+                     arguments: dict | None = None) -> dict:
         res = await self.call(caller, sid, name, arguments)
         assert res.status_code == 200, res.text
         body = _parse(res)
         assert "error" not in body, body
         return body["result"]
 
-    async def tool_names(self, caller, sid: str) -> set[str]:
+    async def tool_names(self, caller, sid: str | None) -> set[str]:
         res = await self.post(self._headers(caller), {
             "jsonrpc": "2.0", "id": 3, "method": "tools/list",
         }, sid)
@@ -276,7 +288,7 @@ async def instance(tmp_path, external, wire_identity_store):
             async with httpx.AsyncClient(
                 transport=httpx.ASGITransport(app=app), base_url="http://nerve-test",
             ) as client:
-                yield Instance(db, engine, client, signer, calls)
+                yield Instance(db, engine, client, signer, calls, manager)
     finally:
         await db.close()
         set_config(NerveConfig())
@@ -299,7 +311,7 @@ class TestAPersonsCalls:
 
         assert not result.get("isError"), result
         seen = json.loads(result["content"][0]["text"])
-        session_id = f"external:claude-code:{ALICE}:1"
+        session_id = _satellite()
         assert seen == {
             "session_id": session_id, "actor_id": ALICE, "actor_kind": "human",
             "cause_id": ALICE,
@@ -308,7 +320,7 @@ class TestAPersonsCalls:
         assert session["created_by_actor_id"] == ALICE
         assert session["caused_by_actor_id"] == ALICE
         assert session["source"] == "external"
-        assert session["title"] == "claude-code (Alice)"
+        assert session["title"] == "external (Alice)"
         # The actor row has the name that the gateway gave.
         assert (await instance.db.get_actor_ref(ALICE))["display_name"] == "Alice"
         # The audit row of the call names the person.
@@ -319,6 +331,8 @@ class TestAPersonsCalls:
         assert event["actor_id"] == ALICE
         assert event["caused_by_actor_id"] == ALICE
         assert event["details"]["tool"] == PROBE
+        # The event names the client, and no MCP session.
+        assert event["details"]["runtime"] == {"runtime": "external"}
 
     async def test_task_create_records_the_person(self, instance):
         alice = instance.person()
@@ -369,36 +383,56 @@ class TestAPersonsCalls:
         alice_seen = json.loads((await instance.result(alice, alice_sid, PROBE))["content"][0]["text"])
         bob_seen = json.loads((await instance.result(bob, bob_sid, PROBE))["content"][0]["text"])
 
-        assert alice_seen["session_id"] == f"external:claude-code:{ALICE}:1"
-        assert bob_seen["session_id"] == f"external:claude-code:{BOB}:1"
+        assert alice_seen["session_id"] == _satellite(ALICE)
+        assert bob_seen["session_id"] == _satellite(BOB)
         assert (alice_seen["actor_id"], bob_seen["actor_id"]) == (ALICE, BOB)
         rows = {row["id"]: row for row in await instance.db.list_sessions(limit=50)}
         assert rows[alice_seen["session_id"]]["created_by_actor_id"] == ALICE
         assert rows[bob_seen["session_id"]]["created_by_actor_id"] == BOB
 
-    async def test_a_new_connection_of_the_client_uses_the_same_session(
+    async def test_each_request_of_the_client_uses_the_same_session(
         self, instance, probe_allowed,
     ):
-        """A client connects again after its MCP session idled out, many times
-        a day: each connection does not add a satellite session."""
+        """A client starts again many times a day, and each request stands
+        alone: the requests do not add satellite sessions."""
         alice = instance.person()
-        first = await instance.connect(alice)
-        second = await instance.connect(alice)
-        assert first != second
+        await instance.connect(alice)
+        await instance.connect(alice)
 
         seen = [
-            json.loads((await instance.result(alice, sid, PROBE))["content"][0]["text"])
-            for sid in (first, second)
+            json.loads((await instance.result(alice, None, PROBE))["content"][0]["text"])
+            for _ in range(3)
         ]
 
-        assert {s["session_id"] for s in seen} == {f"external:claude-code:{ALICE}:1"}
+        assert {s["session_id"] for s in seen} == {_satellite()}
         assert [row["id"] for row in await instance.db.list_sessions(limit=50)] == [
-            f"external:claude-code:{ALICE}:1",
+            _satellite(),
         ]
-        # Each call's audit row names its MCP session.
-        events = await instance.db.get_session_events(f"external:claude-code:{ALICE}:1")
-        assert {e["details"]["runtime"]["mcp_session_id"] for e in events
-                if e["event_type"] == "external_tool_call"} == {first, second}
+        events = await instance.db.get_session_events(_satellite())
+        assert len([e for e in events if e["event_type"] == "external_tool_call"]) == 3
+
+    async def test_a_request_uses_the_kept_session(self, instance, probe_allowed, monkeypatch):
+        """The resolver keeps the person's session in memory: a request reads
+        the kept session, and finds the generations again only when that
+        session is closed."""
+        alice = instance.person()
+        await instance.result(alice, None, PROBE)
+        lookups: list[str] = []
+        find = instance.db.session_ids_with_prefix
+
+        async def _counted(prefix):
+            lookups.append(prefix)
+            return await find(prefix)
+
+        monkeypatch.setattr(instance.db, "session_ids_with_prefix", _counted)
+
+        await instance.result(alice, None, PROBE)
+        assert lookups == []
+
+        await instance.engine.sessions.archive_session(_satellite())
+        seen = json.loads((await instance.result(alice, None, PROBE))["content"][0]["text"])
+        assert seen["session_id"] == _satellite(generation=2)
+        assert lookups == [f"external:external:{ALICE}:"]
 
     @pytest.mark.parametrize("close", ["archive", "delete"])
     async def test_after_an_archive_or_a_delete_the_next_call_starts_a_new_session(
@@ -406,7 +440,7 @@ class TestAPersonsCalls:
     ):
         alice = instance.person()
         sid = await instance.connect(alice)
-        first = f"external:claude-code:{ALICE}:1"
+        first = _satellite()
         assert json.loads(
             (await instance.result(alice, sid, PROBE))["content"][0]["text"],
         )["session_id"] == first
@@ -416,13 +450,13 @@ class TestAPersonsCalls:
             assert await instance.db.delete_session(first)
         closed_events = await instance.db.get_session_events(first)
 
-        # The same MCP session, and a new connection of the client.
+        # The next request, and a request after a new initialize.
         seen = [
             json.loads((await instance.result(alice, s, PROBE))["content"][0]["text"])
             for s in (sid, await instance.connect(alice))
         ]
 
-        second = f"external:claude-code:{ALICE}:2"
+        second = _satellite(generation=2)
         assert {s["session_id"] for s in seen} == {second}
         assert (await instance.db.get_session(second))["created_by_actor_id"] == ALICE
         # The closed session gets no event, and a deleted one does not come back.
@@ -439,7 +473,7 @@ class TestAPersonsCalls:
         alice = instance.person()
         sid = await instance.connect(alice)
         await instance.result(alice, sid, PROBE)
-        prefix = f"external:claude-code:{ALICE}"
+        prefix = f"external:external:{ALICE}"
         await instance.engine.sessions.archive_session(f"{prefix}:1")
         await instance.result(alice, sid, PROBE)
         await instance.db.delete_session(f"{prefix}:2")
@@ -452,51 +486,73 @@ class TestAPersonsCalls:
 
         assert seen["session_id"] == f"{prefix}:3"
 
-    async def test_another_client_of_the_person_gets_its_own_session(
+    async def test_the_client_info_of_initialize_does_not_name_the_session(
         self, instance, probe_allowed,
     ):
+        """A request of a person stands alone: the clientInfo of an earlier
+        initialize is not known to a later request."""
         alice = instance.person()
-        claude_sid = await instance.connect(alice)
         codex = {**_INITIALIZE, "params": {
             **_INITIALIZE["params"], "clientInfo": {"name": "codex-mcp-client", "version": "1"},
         }}
-        res = await instance.post(alice.headers(), codex)
-        codex_sid = res.headers["mcp-session-id"]
-        await instance.post(
-            alice.headers(), {"jsonrpc": "2.0", "method": "notifications/initialized"}, codex_sid,
+        assert (await instance.post(alice.headers(), codex)).status_code == 200
+
+        seen = json.loads((await instance.result(alice, None, PROBE))["content"][0]["text"])
+
+        assert seen["session_id"] == _satellite()
+
+    async def test_a_person_has_no_mcp_session(self, instance, probe_allowed):
+        alice = instance.person()
+
+        res = await instance.post(alice.headers(), _INITIALIZE)
+
+        assert res.status_code == 200, res.text
+        assert "mcp-session-id" not in res.headers
+        assert _parse(res)["result"]["serverInfo"]["name"] == "nerve"
+        # No manager keeps a session for the person.
+        assert instance.manager.stateful._server_instances == {}
+        assert instance.manager.stateless._server_instances == {}
+
+    async def test_the_mcp_session_id_of_a_person_request_is_not_read(
+        self, instance, probe_allowed,
+    ):
+        """A person's request with the Mcp-Session-Id of a token's session
+        runs as the person in the person's session, and does not reach the
+        token's session."""
+        system_sid = await instance.connect(_system())
+        alice = instance.person()
+
+        seen = json.loads(
+            (await instance.result(alice, system_sid, PROBE))["content"][0]["text"],
+        )
+        unknown = json.loads(
+            (await instance.result(alice, "no-such-session", PROBE))["content"][0]["text"],
         )
 
-        ids = {
-            json.loads((await instance.result(alice, sid, PROBE))["content"][0]["text"])["session_id"]
-            for sid in (claude_sid, codex_sid)
-        }
+        assert seen["session_id"] == unknown["session_id"] == _satellite()
+        assert seen["actor_id"] == ALICE
+        # The token keeps its MCP session, and its calls act as the system.
+        token = json.loads(
+            (await instance.result(_system(), system_sid, PROBE))["content"][0]["text"],
+        )
+        assert token["session_id"] == f"external:claude-code:{system_sid}"
+        assert token["actor_id"] == instance.db.system_actor_id
 
-        assert ids == {f"external:claude-code:{ALICE}:1", f"external:codex-mcp-client:{ALICE}:1"}
+    @pytest.mark.parametrize("method", ["GET", "DELETE"])
+    async def test_get_and_delete_are_not_allowed(self, instance, method):
+        alice = instance.person()
 
-    async def test_one_person_cannot_use_the_session_of_another(
-        self, instance, probe_allowed,
-    ):
-        alice, bob = instance.person(), instance.person(BOB, "Bob")
-        alice_sid = await instance.connect(alice)
+        # Bounded: a GET that the stateless manager served would open a
+        # stream that does not end.
+        res = await asyncio.wait_for(instance.client.request(method, PATH, headers={
+            "Accept": "application/json, text/event-stream",
+            **alice.headers(http_method=method),
+        }), timeout=10)
 
-        refused = await instance.call(bob, alice_sid, PROBE)
-        token_refused = await instance.call(_system(), alice_sid, PROBE)
-
-        # The SDK answers as for a session that does not exist.
-        assert refused.status_code == token_refused.status_code == 404
-        assert instance.calls == []
-        # The owner keeps the session.
-        assert not (await instance.result(alice, alice_sid, PROBE)).get("isError")
-
-    async def test_a_person_cannot_use_a_session_that_a_token_opened(
-        self, instance, probe_allowed,
-    ):
-        system_sid = await instance.connect(_system())
-
-        refused = await instance.call(instance.person(), system_sid, PROBE)
-
-        assert refused.status_code == 404
-        assert instance.calls == []
+        assert res.status_code == 405
+        assert res.headers["allow"] == "POST"
+        assert res.json() == {"error": PERSON_METHOD_DETAIL}
+        assert await instance.db.list_sessions(limit=50) == []
 
     async def test_a_token_next_to_the_header_is_not_read(self, instance, probe_allowed):
         alice = instance.person()
@@ -515,8 +571,7 @@ class TestAPersonsCalls:
         alice = instance.person()
         sid = await instance.connect(alice)
         await instance.db.create_session(
-            f"external:claude-code:{ALICE}:1", source="external",
-            actor=instance.db.system_actor,
+            _satellite(), source="external", actor=instance.db.system_actor,
         )
 
         result = await instance.result(alice, sid, PROBE)
@@ -712,7 +767,7 @@ class TestLoopbackListener:
             async with _running(listener.manager):
                 res = await self._send(listener, {**alice.headers(), **_system()})
                 # The token next to the header opened no MCP session.
-                opened = dict(listener.manager._server_instances)
+                opened = dict(listener.manager.stateful._server_instances)
         finally:
             await listener.db.close()
             set_config(NerveConfig())

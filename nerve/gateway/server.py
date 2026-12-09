@@ -102,8 +102,8 @@ _engine: AgentEngine | None = None
 _cron_service = None  # CronService
 _workflow_run_service = None  # WorkflowRunService (nerve.workflows)
 _review_loop_service = None  # ReviewLoopService (nerve.workflows.review_loop)
-# StreamableHTTPSessionManager assigned during lifespan when
-# config.mcp_endpoint.enabled. The /mcp/v1 mount handler reads it; until
+# The MCP endpoint's session managers (McpManagers), assigned during lifespan
+# when config.mcp_endpoint.enabled. The /mcp/v1 mount handler reads it; until
 # lifespan finishes building it, the mount returns 503.
 _mcp_manager = None
 # CodexThreadSyncService assigned during lifespan when sync.codex.enabled.

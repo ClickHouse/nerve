@@ -14,9 +14,10 @@ name, the raw mcp-session-id, and an optional client-supplied id.
 
 A person's client (external mode, see :mod:`nerve.mcp_server.person`) gets
 one open satellite session for each client name, which the person creates and
-causes. Each later connection of that client uses the same session, until the
-person archives or deletes it; then the next call starts a new one. Its ID
-contains the person's actor ID (see
+causes. A person's request has no MCP session, so each request finds the
+session again, from the person and the client name. Each request of that
+client uses the same session, until the person archives or deletes it; then
+the next call starts a new one. Its ID contains the person's actor ID (see
 :meth:`SatelliteSessionResolver.resolve_person`).
 """
 
@@ -24,6 +25,7 @@ from __future__ import annotations
 
 import logging
 import re
+from collections import OrderedDict
 from typing import TYPE_CHECKING
 
 from nerve.session_origin import external_origin
@@ -63,6 +65,10 @@ def _person_client(name: str | None) -> str:
 # The generation at the end of a person's satellite session ID.
 _GENERATION = re.compile(r"[1-9][0-9]{0,8}")
 
+# The resolver keeps the satellite session of at most this many pairs of a
+# person and a client name in memory. The pair used least recently goes first.
+_PERSON_SESSIONS_CACHED = 1024
+
 
 class SatelliteSessionRefused(Exception):
     """A satellite session ID that names a session of another actor."""
@@ -101,6 +107,9 @@ class SatelliteSessionResolver:
 
     def __init__(self, db: "Database") -> None:
         self.db = db
+        # The satellite session that resolve_person gave last, by actor ID and
+        # client name.
+        self._person_sessions: OrderedDict[tuple[str, str], str] = OrderedDict()
 
     @staticmethod
     def build_session_id(client_name: str, identifier: str) -> str:
@@ -241,15 +250,22 @@ class SatelliteSessionResolver:
 
         return sid
 
-    async def resolve_person(self, actor: "Actor", *, client_name: str | None) -> str:
+    async def resolve_person(
+        self, actor: "Actor", *, client_name: str | None = None,
+    ) -> str:
         """Return the satellite session ID of a person's MCP client.
 
-        One open session for each person and client name, created at the
+        Without *client_name*, the client name is ``external``. One open
+        session for each person and client name, created at the
         first tool call: the person is its creator and its cause, so the
         work of the person's tool calls is attributed to the person. Each
-        later connection of the client uses the same session, also after a
-        new ``initialize``: a client that connects again many times a day
-        does not add a session each time.
+        request of the client uses the same session: a person's request has
+        no MCP session, and a client that starts again many times a day does
+        not add a session each time.
+
+        The resolver keeps the session of each pair in memory. A request
+        uses the kept session when it is open and the person created it,
+        else it finds the session as follows.
 
         The session is the one with the highest generation (see
         :meth:`build_person_session_id`) of the sessions and of the deleted
@@ -263,6 +279,27 @@ class SatelliteSessionResolver:
         (see :meth:`resolve`).
         """
         client = _person_client(client_name)
+        key = (actor.actor_id, client)
+        kept = self._person_sessions.get(key)
+        if kept is not None:
+            row = await self.db.get_session(kept)
+            if (
+                row is not None
+                and row.get("status") != "archived"
+                and row.get("created_by_actor_id") == actor.actor_id
+            ):
+                self._person_sessions.move_to_end(key)
+                return kept
+        sid = await self._find_person_session(actor, client)
+        self._person_sessions[key] = sid
+        self._person_sessions.move_to_end(key)
+        while len(self._person_sessions) > _PERSON_SESSIONS_CACHED:
+            self._person_sessions.popitem(last=False)
+        return sid
+
+    async def _find_person_session(self, actor: "Actor", client: str) -> str:
+        """The person's satellite session of *client*, from the database: see
+        :meth:`resolve_person`."""
         prefix = f"external:{client}:{actor.actor_id}:"
         generation = max(
             (

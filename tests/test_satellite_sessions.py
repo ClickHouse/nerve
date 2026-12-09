@@ -16,9 +16,11 @@ import json
 import pytest
 import pytest_asyncio
 
+from nerve.identity import ACTOR_KIND_HUMAN, Actor
+from nerve.mcp_server import session as session_module
 from nerve.mcp_server.session import SatelliteSessionResolver
 
-from tests.actor_rows import ensure_system_principal
+from tests.actor_rows import ensure_actor_row, ensure_system_principal
 
 
 @pytest_asyncio.fixture
@@ -128,3 +130,28 @@ def test_build_session_id_static():
     """Pure helper — no DB. Useful as a sanity check across processes."""
     assert SatelliteSessionResolver.build_session_id("codex", "x") == "external:codex:x"
     assert SatelliteSessionResolver.build_session_id("a/b", "x") == "external:a_b:x"
+
+
+@pytest.mark.asyncio
+async def test_the_person_sessions_kept_in_memory_are_bounded(db, monkeypatch):
+    """The resolver keeps the sessions of the pairs used last; a pair that it
+    does not keep any more gets the same session from the database."""
+    monkeypatch.setattr(session_module, "_PERSON_SESSIONS_CACHED", 2)
+    people = [
+        Actor(actor_id=f"00000000-0000-4000-8000-00000000000{n}", kind=ACTOR_KIND_HUMAN,
+              display_name=f"Person {n}")
+        for n in range(3)
+    ]
+    await ensure_actor_row(db, *people)
+    resolver = SatelliteSessionResolver(db)
+
+    first = [await resolver.resolve_person(person) for person in people]
+
+    assert list(resolver._person_sessions) == [
+        (people[1].actor_id, "external"), (people[2].actor_id, "external"),
+    ]
+    assert await resolver.resolve_person(people[0]) == first[0]
+    assert first[0] == f"external:external:{people[0].actor_id}:1"
+    assert list(resolver._person_sessions) == [
+        (people[2].actor_id, "external"), (people[0].actor_id, "external"),
+    ]

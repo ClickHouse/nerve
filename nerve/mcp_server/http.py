@@ -5,6 +5,9 @@ to ``/mcp/v1`` over HTTP with SSE for server→client streaming. The
 :class:`StreamableHTTPSessionManager` from the MCP SDK handles transport
 plumbing — session tracking, SSE framing, JSON-RPC validation — and
 forwards parsed messages to a single :class:`mcp.server.Server` instance.
+Two managers serve that server (:class:`McpManagers`): a stateful one, with
+MCP sessions, for the callers with a token, and a stateless one for a
+person's requests.
 
 Two-step setup:
 
@@ -24,17 +27,20 @@ can't probe server capabilities anonymously.
 
 In external mode, a request on the main listener with the gateway's actor
 context is a person's request and carries no JWT. It is admitted, or
-refused, by :mod:`nerve.mcp_server.person`. The loopback listener
-(:mod:`nerve.mcp_server.loopback`) refuses each request with that header.
+refused, by :mod:`nerve.mcp_server.person`, and served by the stateless
+manager. The loopback listener (:mod:`nerve.mcp_server.loopback`) refuses
+each request with that header.
 """
 
 from __future__ import annotations
 
+import contextlib
 import json
 import logging
-from typing import TYPE_CHECKING, Callable
+from typing import TYPE_CHECKING, AsyncIterator, Callable
 
 from mcp.server.context import ServerRequestContext
+from mcp.server.lowlevel import Server
 from mcp.server.streamable_http_manager import StreamableHTTPSessionManager
 from starlette.types import Receive, Scope, Send
 
@@ -57,6 +63,7 @@ from nerve.mcp_server.auth import (
     query_token_accepted,
 )
 from nerve.mcp_server.person import (
+    PERSON_METHOD_DETAIL,
     PersonRefused,
     actor_context_values,
     admit_person,
@@ -75,7 +82,9 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-async def _send_status(send: Send, status: int, message: str) -> None:
+async def _send_status(
+    send: Send, status: int, message: str, *, allow: str | None = None,
+) -> None:
     """Emit a small ASGI error response with a JSON body."""
     body = json.dumps({"error": message}).encode("utf-8")
     headers = [
@@ -84,6 +93,8 @@ async def _send_status(send: Send, status: int, message: str) -> None:
     ]
     if status == 401:
         headers.append((b"www-authenticate", b'Bearer realm="nerve-mcp"'))
+    if allow is not None:
+        headers.append((b"allow", allow.encode("ascii")))
     await send({
         "type": "http.response.start",
         "status": status,
@@ -193,10 +204,11 @@ def build_ctx_resolver(engine: "AgentEngine", resolver: SatelliteSessionResolver
     passing the request's ``ServerRequestContext``, to attribute the call
     to the correct session: a person's request (external mode, see
     :mod:`nerve.mcp_server.person`) runs as the person, in the person's
-    satellite session; a session-bound token (backend-managed agents)
-    binds directly to its engine session; everything else goes through
-    satellite attribution as the system actor. Per-call
-    resolution is cheap (the satellite session id is deterministic and
+    satellite session of the client, which each request finds again (see
+    :meth:`SatelliteSessionResolver.resolve_person`); a session-bound token
+    (backend-managed agents) binds directly to its engine session;
+    everything else goes through satellite attribution as the system
+    actor. Per-call resolution is cheap (the satellite session id is deterministic and
     the underlying ``get_session`` / ``create_session`` check is O(1)
     on the indexed primary key).
     """
@@ -205,13 +217,11 @@ def build_ctx_resolver(engine: "AgentEngine", resolver: SatelliteSessionResolver
         person = request_person(rctx)
         actor = person if person is not None else engine.db.system_actor
         if person is not None:
-            # The person's request carries no token to bind a session with.
-            client_name, mcp_session_id, _ = _resolve_client_info(rctx)
-            session_id = await resolver.resolve_person(person, client_name=client_name)
-            runtime_metadata = {
-                "runtime": client_name or "external",
-                "mcp_session_id": mcp_session_id or "stateless",
-            }
+            # The person's request carries no token to bind a session with,
+            # and has no MCP session: each request stands alone. Its
+            # satellite session has the default client name.
+            session_id = await resolver.resolve_person(person)
+            runtime_metadata = {"runtime": "external"}
         else:
             session_id, runtime_metadata = _bound_identity_from_request(
                 engine.config, rctx
@@ -259,15 +269,58 @@ def build_ctx_resolver(engine: "AgentEngine", resolver: SatelliteSessionResolver
     return _resolve
 
 
+class McpManagers:
+    """The two session managers of the MCP endpoint, which serve one server.
+
+    * :attr:`stateful`: the callers with a token (Codex sessions, Ultracode
+      workers, clients on the machine). ``initialize`` opens an MCP session,
+      and the requests that follow name it in ``Mcp-Session-Id``.
+    * :attr:`stateless`: a person's requests, in external mode (see
+      :mod:`nerve.mcp_server.person`). Each request stands alone. It opens
+      no MCP session, and the endpoint keeps no state of the person between
+      two requests.
+
+    The mount chooses the manager by the caller that it admitted.
+    """
+
+    def __init__(self, server: Server) -> None:
+        self.stateful = StreamableHTTPSessionManager(
+            app=server,
+            event_store=None,         # No resumability: see plan v2 rationale
+            json_response=False,
+            stateless=False,
+        )
+        self.stateless = StreamableHTTPSessionManager(
+            app=server,
+            event_store=None,
+            json_response=False,
+            stateless=True,
+        )
+
+    @contextlib.asynccontextmanager
+    async def run(self) -> AsyncIterator[None]:
+        """Run both managers. Enter and leave it in one task."""
+        async with self.stateful.run(), self.stateless.run():
+            yield
+
+    async def handle_request(self, scope: Scope, receive: Receive, send: Send) -> None:
+        """Serve a request of a caller with a token."""
+        await self.stateful.handle_request(scope, receive, send)
+
+    async def handle_person_request(self, scope: Scope, receive: Receive, send: Send) -> None:
+        """Serve a request of an admitted person."""
+        await self.stateless.handle_request(scope, receive, send)
+
+
 def build_manager(
     engine: "AgentEngine",
     registry: ToolRegistry,
     config: "NerveConfig",
-) -> StreamableHTTPSessionManager:
-    """Construct the :class:`StreamableHTTPSessionManager` for the endpoint.
+) -> McpManagers:
+    """Construct the :class:`McpManagers` for the endpoint.
 
-    The returned manager is **not** yet running — callers must enter
-    its ``run()`` context (typically via the gateway lifespan) before
+    The returned managers are **not** yet running: callers must enter
+    their ``run()`` context (typically via the gateway lifespan) before
     any HTTP request can be handled.
     """
     resolver = SatelliteSessionResolver(engine.db)
@@ -287,18 +340,13 @@ def build_manager(
         # A person's client gets the tools of PERSON_TOOLS only.
         allowed=person_tool_limit,
     )
-    return StreamableHTTPSessionManager(
-        app=server,
-        event_store=None,         # No resumability — see plan v2 rationale
-        json_response=False,
-        stateless=False,
-    )
+    return McpManagers(server)
 
 
 def mount_deferred(
     app: "FastAPI",
     config: "NerveConfig",
-    manager_getter: Callable[[], StreamableHTTPSessionManager | None],
+    manager_getter: Callable[[], McpManagers | None],
 ) -> None:
     """Mount a deferred ASGI handler at the configured MCP path.
 
@@ -309,8 +357,9 @@ def mount_deferred(
     lifespan starting), requests get a 503.
 
     In external mode, a request with the actor context header is a
-    person's request (see :mod:`nerve.mcp_server.person`). The app must
-    have :class:`~nerve.gateway.auth.ActorContextMiddleware`, as
+    person's request (see :mod:`nerve.mcp_server.person`). The stateless
+    manager serves its ``POST``, and each other method gets ``405``. The
+    app must have :class:`~nerve.gateway.auth.ActorContextMiddleware`, as
     ``create_app()`` adds it, so that the header is checked once, when the
     request arrives. In local mode, the header has no effect. The loopback
     listener refuses the header before a request reaches this mount.
@@ -328,12 +377,17 @@ def mount_deferred(
         except PersonRefused as e:
             await _send_status(send, e.status, e.detail)
             return
+        if scope.get("method") != "POST":
+            # A stream from the server (GET) and the end of an MCP session
+            # (DELETE) need an MCP session, which a person does not have.
+            await _send_status(send, 405, PERSON_METHOD_DETAIL, allow="POST")
+            return
         manager = manager_getter()
         if manager is None:
             await _send_status(send, 503, "MCP server is starting up")
             return
         bind_person(scope, person)
-        await manager.handle_request(scope, receive, send)
+        await manager.handle_person_request(scope, receive, send)
 
     async def _mcp_asgi_app(scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] != "http":  # pragma: no cover - HTTP only
@@ -383,7 +437,7 @@ def mount_mcp_http(
     engine: "AgentEngine",
     registry: ToolRegistry,
     config: "NerveConfig",
-) -> StreamableHTTPSessionManager:
+) -> McpManagers:
     """Build a manager AND mount it in one call (eager variant).
 
     Convenience for unit tests that want both steps in one expression.
