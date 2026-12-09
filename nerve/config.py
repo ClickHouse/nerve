@@ -4158,15 +4158,9 @@ class CodexConfig:
         base_url = str(d.get("base_url") or "").strip()
         _checked_http_url(base_url, "codex.base_url")
         base_url = base_url.removesuffix("/")
+        # With codex.base_url, Ultracode workers get the same endpoint
+        # provider as the parent (see CodexClient's worker config).
         ultracode = UltracodeConfig.from_dict(d.get("ultracode"))
-        if base_url and ultracode.enabled:
-            # Ultracode workers do not use the endpoint. A warning and not an
-            # error, so that this setting cannot stop Nerve from starting.
-            logger.warning(
-                "codex.ultracode.enabled is ignored because codex.base_url is "
-                "set: Ultracode workers do not use the endpoint"
-            )
-            ultracode.enabled = False
         return cls(
             bin_path=str(d.get("bin_path", "codex")),
             min_version=str(d.get("min_version", "0.153.1")),

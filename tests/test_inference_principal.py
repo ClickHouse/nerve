@@ -1161,6 +1161,17 @@ class TestCodexEndpoint:
         assert _CODEX_PRINCIPAL_ENV not in env
         assert not any("env_http_headers" in line for line in overrides)
 
+    def test_ultracode_workers_name_the_same_cause(self, external, tmp_path):
+        """Workers get the endpoint provider with the header table, and the
+        values only through the environment they inherit."""
+        overrides, env = _codex_process(
+            tmp_path, ALICE.actor_id, ultracode={"enabled": True},
+        )
+        child = json.loads(env["NERVE_CODEX_CHILD_CONFIG"])
+        assert any(line.startswith("model_providers.nerve-endpoint.env_http_headers=") for line in child)
+        assert _codex_principals(child, env) == [ALICE.actor_id]
+        assert not any(ALICE.actor_id in line for line in child)
+
     def test_local_mode_names_no_principal(self, monkeypatch, tmp_path):
         monkeypatch.setenv(_CODEX_PRINCIPAL_ENV, BOB.actor_id)
         overrides, env = _codex_process(tmp_path, ALICE.actor_id)
