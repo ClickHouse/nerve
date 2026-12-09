@@ -1053,29 +1053,40 @@ export const useChatStore = create<ChatState>((set, get) => ({
         let stored = page;
         let hasMore = !!data.has_more;
         let changed = false;
+        let failed = false;
         while (first != null && hasMore && !stored.some(m => m.id === first)) {
           const cursor = stored[0]?.id;
           if (cursor == null) break;
-          let earlier: Awaited<ReturnType<typeof api.getMessages>>;
+          let earlier: Awaited<ReturnType<typeof api.getMessages>> | null = null;
           try {
             earlier = await api.getMessages(session, cursor);
           } catch (e) {
             console.error('Failed to load messages:', e);
-            return;
           }
           if (get().activeSession !== session) return;
           if (run.again || get().messages !== before) {
             changed = true;
             break;
           }
+          if (!earlier) {
+            failed = true;
+            break;
+          }
           stored = [...earlier.messages.map(hydrateMessage), ...stored];
           hasMore = !!earlier.has_more;
         }
         if (changed) continue;
-        // The rows before the first loaded row stay out of the view.
-        const start = first == null ? -1 : stored.findIndex(m => m.id === first);
-        const merged = mergeCatchUp(start > 0 ? stored.slice(start) : stored, before);
-        const update: Partial<ChatState> = { messages: merged, messagesHasMore: start > 0 || hasMore };
+        let update: Partial<ChatState>;
+        if (failed) {
+          // Without the earlier pages, the loaded rows before the newest
+          // page stay as they are.
+          update = { messages: [...(older ?? []), ...mergeCatchUp(page, before)] };
+        } else {
+          // The rows before the first loaded row stay out of the view.
+          const start = first == null ? -1 : stored.findIndex(m => m.id === first);
+          const merged = mergeCatchUp(start > 0 ? stored.slice(start) : stored, before);
+          update = { messages: merged, messagesHasMore: start > 0 || hasMore };
+        }
         // While a turn runs, its replayed events own the todos and the usage.
         if (!get().isStreaming) {
           if (data.last_usage) update.contextUsage = contextUsageFrom(data.last_usage);

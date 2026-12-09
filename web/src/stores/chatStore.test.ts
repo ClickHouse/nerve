@@ -658,6 +658,23 @@ describe('catching up after a reconnect', () => {
     expect(useChatStore.getState().messagesHasMore).toBe(true);
   });
 
+  it('shows the newest page when the read of an earlier page fails', async () => {
+    onSession({ messages: [shown(11, 'user', 'old'), shown(12, 'user', 'hi')], messagesHasMore: true });
+    vi.mocked(api.getMessages)
+      .mockResolvedValueOnce({ messages: [userRow(12, 'hi'), replyRow(13, 'stored while away')], has_more: true })
+      .mockRejectedValueOnce(new Error('offline'));
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+
+    try {
+      await useChatStore.getState().catchUp();
+    } finally {
+      error.mockRestore();
+    }
+
+    expect(texts()).toEqual(['old', 'hi', 'stored while away']);
+    expect(useChatStore.getState().messagesHasMore).toBe(true);
+  });
+
   it('reads again when the rows change during the read of an earlier page', async () => {
     onSession({ messages: [shown(11, 'user', 'old'), shown(12, 'user', 'hi')], messagesHasMore: false });
     let answer: (value: { messages: unknown[]; has_more: boolean }) => void = () => {};
