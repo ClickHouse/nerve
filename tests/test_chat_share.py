@@ -60,6 +60,8 @@ from tests.artifact_platform_fake import ARTIFACTS_URL, STORE, TENANT, VIEWER, F
 
 REPO = Path(__file__).resolve().parent.parent
 GOLDEN = REPO / "web" / "src" / "kit" / "testdata" / "chat-export.json"
+# The entry page of the same export, which the specs of the kit page load.
+GOLDEN_PAGE = GOLDEN.with_suffix(".html")
 # Set to write the golden export again: UPDATE_CHAT_EXPORT=1 pytest tests/test_chat_share.py
 UPDATE_GOLDEN = "UPDATE_CHAT_EXPORT"
 
@@ -644,6 +646,15 @@ class TestLimits:
         )
         assert (share_mod.MAX_PICTURE_BYTES, share_mod.MAX_SHARE_PICTURE_TOTAL_BYTES) == (2 * mib, 32 * mib)
         assert (share_mod.MAX_SHARE_BODY_BYTES, share_mod.MAX_SHARE_IMAGE_BYTES) == (33 * mib, 200 * mib)
+
+    def test_the_page_checks_the_same_limits(self):
+        chat_data = (REPO / "web" / "src" / "kit" / "chatData.ts").read_text()
+        kinds = (REPO / "web" / "src" / "components" / "Chat" / "rich" / "kinds.ts").read_text()
+        assert "export const MAX_CHAT_DATA_BYTES = 20 * 1024 * 1024;" in chat_data
+        assert f"export const MAX_SHARE_IMAGES = {share_mod.MAX_SHARE_IMAGES};" in chat_data
+        assert f"export const MAX_SHARE_PICTURES = {share_mod.MAX_SHARE_PICTURES};" in chat_data
+        assert f"export const CHAT_BLOCK_ID = '{CHAT_BLOCK_ID}';" in chat_data
+        assert f"export const MAX_RICH_SOURCE_CHARS = {share_mod.MAX_RICH_SOURCE_CHARS:_};" in kinds
 
     def test_the_pictures_together_have_a_limit(self, monkeypatch):
         monkeypatch.setattr(share_mod, "MAX_SHARE_PICTURE_TOTAL_BYTES", 11)
@@ -1305,8 +1316,10 @@ class TestTheRoutes:
 @pytest.mark.asyncio
 async def test_the_golden_export(chats, tmp_path):
     """The export of a synthetic chat with every kind of block equals
-    ``web/src/kit/testdata/chat-export.json``, which the tests of the kit
-    page draw. Set ``UPDATE_CHAT_EXPORT=1`` to write the file again."""
+    ``web/src/kit/testdata/chat-export.json``, and its entry page equals
+    ``chat-export.html``. The specs of the kit page draw them
+    (``web/src/kit/chatExport.test.tsx``). Set ``UPDATE_CHAT_EXPORT=1`` to
+    write the files again."""
     db = chats
     ws = Workspace(tmp_path)
     (ws.root / "IDENTITY.md").write_text("- **Name:** Atlas\n")
@@ -1340,7 +1353,7 @@ async def test_the_golden_export(chats, tmp_path):
     await _add(db, SID, "user", "Thanks. Ship it.", actor=BOB, created_at="2026-12-01 09:05:00")
     await _add(db, SID, "assistant", "", [
         {"type": "wakeup"},
-        {"type": "text", "content": "Done. The deck is published."},
+        {"type": "text", "content": "Done. The deck is published. Text, not markup: `</script><!--`."},
     ], created_at="2026-12-01 09:06:00")
 
     rows = await read_chat(db, SID, None, ALICE.actor_id)
@@ -1355,7 +1368,10 @@ async def test_the_golden_export(chats, tmp_path):
     text = json.dumps(export.data, indent=2, ensure_ascii=False) + "\n"
     for marker in ("SECRET-THINKING", "SECRET-INPUT", "SECRET-OUTPUT"):
         assert marker not in text
+    page = entry_page(export)
     if os.environ.get(UPDATE_GOLDEN):
         GOLDEN.parent.mkdir(parents=True, exist_ok=True)
         GOLDEN.write_text(text, encoding="utf-8")
+        GOLDEN_PAGE.write_bytes(page)
     assert GOLDEN.read_text(encoding="utf-8") == text, f"set {UPDATE_GOLDEN}=1 to write it again"
+    assert GOLDEN_PAGE.read_bytes() == page, f"set {UPDATE_GOLDEN}=1 to write it again"

@@ -104,7 +104,7 @@
         },
         {
           "type": "text",
-          "content": "Done. The deck is published."
+          "content": "Done. The deck is published. Text, not markup: `</script><!--`."
         }
       ]
     }
