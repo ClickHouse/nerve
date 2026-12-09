@@ -3,9 +3,9 @@ import { ChevronDown, ChevronRight, Loader2 } from '../ui/icons';
 import { Button } from '../ui';
 import type { BurstItem, ToolBurst } from '../../types/renderBlocks';
 import { ThinkingBlock } from './ThinkingBlock';
-import { ToolCallBlock } from './ToolCallBlock';
 import { ToolCallGroupBlock } from './ToolCallGroupBlock';
 import { burstSummary } from './toolBursts';
+import { useMessageViewEnv } from './view/messageViewEnv';
 
 /** A burst folds to its summary line from this many blocks (one a tool call). */
 const MIN_FOLD_BLOCKS = 2;
@@ -95,11 +95,12 @@ function BurstRow({ item, streaming, repeatRunCalls }: {
   streaming: boolean;
   repeatRunCalls: ReadonlySet<string>;
 }) {
+  const { ToolCall } = useMessageViewEnv();
   switch (item.type) {
     case 'thinking':
       return <ThinkingBlock content={item.content} streaming={streaming} />;
     case 'tool_call':
-      return <ToolCallBlock block={item} repeatRunCard={repeatRunCalls.has(item.toolUseId)} />;
+      return <ToolCall block={item} repeatRunCard={repeatRunCalls.has(item.toolUseId)} />;
     case 'tool_call_group':
       return <ToolCallGroupBlock group={item} repeatRunCalls={repeatRunCalls} />;
   }

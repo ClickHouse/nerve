@@ -1,4 +1,5 @@
-import { act, render, screen } from '@testing-library/react';
+import { act, render as renderAlone, screen } from '@testing-library/react';
+import type { ReactElement } from 'react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router-dom';
 import { describe, expect, it, vi } from 'vitest';
@@ -12,6 +13,10 @@ vi.mock('../../api/client', async (orig) => ({
 }));
 
 const { BlockRenderer } = await import('./BlockRenderer');
+const { AppMessageView } = await import('./view/AppMessageView');
+
+// The message components take the environment of the app from its provider.
+const render = (ui: ReactElement) => renderAlone(ui, { wrapper: AppMessageView });
 
 function call(tool: string, input: Record<string, unknown>, extra: Partial<ToolCallBlockData> = {}): ToolCallBlockData {
   return { type: 'tool_call', toolUseId: `tu-${tool}-${JSON.stringify(input)}`, tool, input, result: 'ok', status: 'complete', ...extra };

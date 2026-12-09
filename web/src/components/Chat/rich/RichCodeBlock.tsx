@@ -1,12 +1,13 @@
 import {
   useContext, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode, type Ref,
 } from 'react';
-import { useThemeStore, type ResolvedTheme } from '../../../stores/themeStore';
+import type { ResolvedTheme } from '../../../stores/themeStore';
 import { copyToClipboard } from '../../../utils/clipboard';
 import { IconButton } from '../../ui';
 import { Check, CodeXml, Copy, Download, Maximize2 } from '../../ui/icons';
+import { CodeBlock } from '../CodeBlock';
 import { MarkdownStreamingContext } from '../streamingContext';
-import { WidgetBlock } from '../widgets/WidgetBlock';
+import { useMessageViewEnv } from '../view/messageViewEnv';
 import {
   downloadBlob, downloadSvg, ensureViewBox, exportFileName, pngOver, svgMarkupOf, svgSizeOf, svgToPngBlob,
   type Size,
@@ -14,17 +15,8 @@ import {
 import { KIND_LABEL, MAX_RICH_SOURCE_CHARS, type FenceKind, type RichKind } from './kinds';
 import { Lightbox } from './Lightbox';
 import { readThemeTokens } from './tokens';
-import type { Mount, Mounted } from './types';
+import type { Mounted } from './types';
 import { useSettledValue } from './useSettledValue';
-
-// Each renderer, with its library, loads the first time a chat shows a block
-// of its kind; a chat without diagrams pays for none of them.
-const RENDERERS: Record<RichKind, () => Promise<Mount>> = {
-  mermaid: () => import('./mermaid').then(m => m.mountMermaid),
-  'vega-lite': () => import('./vega').then(m => m.mountVega('vega-lite')),
-  vega: () => import('./vega').then(m => m.mountVega('vega')),
-  svg: () => import('./svg').then(m => m.mountSvg),
-};
 
 /** What the figure is, for its accessible name and the full-size view's title. */
 const FIGURE_NAME: Record<RichKind, string> = {
@@ -328,11 +320,14 @@ function ToolButton({ label, onClick, text = false, ref, children }: {
 
 /**
  * A fenced code block the chat renders instead of printing. A widget is live
- * HTML in the sandbox frame and has a block of its own (Chat/widgets); every
- * other kind is a picture, drawn here as a figure.
+ * HTML in the sandbox frame and has a block of its own (Chat/widgets, given
+ * by the environment of the view); every other kind is a picture, drawn
+ * here as a figure, or code when the environment has no picture for it.
  */
 export function RichCodeBlock({ kind, source }: { kind: FenceKind; source: string }) {
-  if (kind === 'widget') return <WidgetBlock source={source} />;
+  const { Widget, rich } = useMessageViewEnv();
+  if (kind === 'widget') return <Widget source={source} />;
+  if (!rich.shows(kind, source)) return <CodeBlock className={`language-${KIND_LABEL[kind]}`}>{source}</CodeBlock>;
   return <RichFigure kind={kind} source={source} />;
 }
 
@@ -359,7 +354,9 @@ export function RichCodeBlock({ kind, source }: { kind: FenceKind; source: strin
  */
 function RichFigure({ kind, source }: { kind: RichKind; source: string }) {
   const streaming = useContext(MarkdownStreamingContext);
-  const theme = useThemeStore(s => s.resolved);
+  const env = useMessageViewEnv();
+  const theme = env.useTheme();
+  const { load } = env.rich;
   const settled = useSettledValue(source, streaming ? SETTLE_MS : 0);
   const tooLarge = settled.length > MAX_RICH_SOURCE_CHARS;
 
@@ -413,7 +410,7 @@ function RichFigure({ kind, source }: { kind: RichKind; source: string }) {
       // Its turn: from here the placeholder's patience runs, the renderer's
       // download included (a stalled chunk still ends in the source).
       setDrawing(true);
-      const mount = await RENDERERS[kind]();
+      const mount = await load(kind);
       if (cancelled) return null;
       return mount(stage, settled, { theme, width: canvas.clientWidth || widthRef.current });
     });
@@ -464,7 +461,7 @@ function RichFigure({ kind, source }: { kind: RichKind; source: string }) {
       turn.abandon();
       if (shownRef.current?.stage !== stage) stage.remove();
     };
-  }, [kind, settled, theme, tooLarge]);
+  }, [kind, settled, theme, tooLarge, load]);
 
   // The column's width decides fit or 1:1, and a container-sized chart lays
   // itself out again for it once the resizing has stopped. The picture's
@@ -723,9 +720,11 @@ function RichFigure({ kind, source }: { kind: RichKind; source: string }) {
                   Rendered
                 </button>
               )}
-              <IconButton label={copied ? 'Copied' : 'Copy source'} size="xs" onClick={handleCopy}>
-                {copied ? <Check size={14} className="text-hue-emerald" /> : <Copy size={14} />}
-              </IconButton>
+              {env.copy && (
+                <IconButton label={copied ? 'Copied' : 'Copy source'} size="xs" onClick={handleCopy}>
+                  {copied ? <Check size={14} className="text-hue-emerald" /> : <Copy size={14} />}
+                </IconButton>
+              )}
             </span>
           </div>
           {failed && error && (

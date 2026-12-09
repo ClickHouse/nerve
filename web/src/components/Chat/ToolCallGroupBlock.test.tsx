@@ -1,4 +1,5 @@
-import { render, screen } from '@testing-library/react';
+import { render as renderAlone, screen } from '@testing-library/react';
+import type { ReactElement } from 'react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
 import type { ToolCallBlockData } from '../../types/chat';
@@ -17,6 +18,10 @@ vi.mock('../../api/websocket', () => ({
 }));
 
 const { ToolCallGroupBlock } = await import('./ToolCallGroupBlock');
+const { AppMessageView } = await import('./view/AppMessageView');
+
+// The message components take the environment of the app from its provider.
+const render = (ui: ReactElement) => renderAlone(ui, { wrapper: AppMessageView });
 
 function calls(tool: string, n: number): ToolCallBlockData[] {
   return Array.from({ length: n }, (_, i) => ({

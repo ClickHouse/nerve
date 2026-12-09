@@ -4,7 +4,7 @@ import { Button } from '../ui';
 import type { ToolCallBlockData } from '../../types/chat';
 import type { ToolCallGroup } from '../../types/renderBlocks';
 import { workflowRunCardId } from '../../utils/workflowRunCards';
-import { ToolCallBlock } from './ToolCallBlock';
+import { useMessageViewEnv } from './view/messageViewEnv';
 
 const TOOL_ICONS: Record<string, typeof Terminal> = {
   Bash: Terminal,
@@ -37,6 +37,7 @@ export function ToolCallGroupBlock({
   /** Tool-use ids to render as repeat workflow-run rows (see ToolCallBlock). */
   repeatRunCalls?: ReadonlySet<string>;
 }) {
+  const { ToolCall } = useMessageViewEnv();
   const [expanded, setExpanded] = useState(false);
   const { tool, blocks } = group;
 
@@ -99,7 +100,7 @@ export function ToolCallGroupBlock({
       {/* In order: every call when expanded; else the last 3 (8 for agent
           spawns) plus any workflow-run card holders before them. */}
       {blocks.map((block, i) => isShown(block, i) && (
-        <ToolCallBlock key={block.toolUseId} block={block} repeatRunCard={repeatRunCalls?.has(block.toolUseId)} />
+        <ToolCall key={block.toolUseId} block={block} repeatRunCard={repeatRunCalls?.has(block.toolUseId)} />
       ))}
     </div>
   );

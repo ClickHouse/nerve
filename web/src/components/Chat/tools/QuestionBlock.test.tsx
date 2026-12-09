@@ -1,4 +1,5 @@
-import { fireEvent, render, screen, within } from '@testing-library/react';
+import { fireEvent, render as renderAlone, screen, within } from '@testing-library/react';
+import type { ReactElement } from 'react';
 import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ToolCallBlockData } from '../../../types/chat';
@@ -20,6 +21,10 @@ vi.mock('../../../api/websocket', () => ({
 const { ws } = await import('../../../api/websocket');
 const { useChatStore } = await import('../../../stores/chatStore');
 const { QuestionBlock } = await import('./QuestionBlock');
+const { AppMessageView } = await import('../view/AppMessageView');
+
+// The message components take the environment of the app from its provider.
+const render = (ui: ReactElement) => renderAlone(ui, { wrapper: AppMessageView });
 
 const ACCOUNT = {
   question: 'Which account should the agent act as on the code host?',

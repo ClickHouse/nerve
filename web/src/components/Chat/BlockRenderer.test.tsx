@@ -1,4 +1,5 @@
-import { render, screen } from '@testing-library/react';
+import { render as renderAlone, screen } from '@testing-library/react';
+import type { ReactElement } from 'react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router-dom';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -7,6 +8,10 @@ import type { WorkflowRun } from '../../api/client';
 import { useWorkflowRunStore } from '../../stores/workflowRunStore';
 import type { MessageBlock, ToolCallBlockData } from '../../types/chat';
 import { BlockRenderer } from './BlockRenderer';
+import { AppMessageView } from './view/AppMessageView';
+
+// The message components take the environment of the app from its provider.
+const render = (ui: ReactElement) => renderAlone(ui, { wrapper: AppMessageView });
 
 vi.mock('../../api/client', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../api/client')>()),

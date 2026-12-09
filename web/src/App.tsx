@@ -39,6 +39,7 @@ import { SettingsPage } from './pages/SettingsPage';
 import { BrowserAlerts } from './components/Notifications/BrowserAlerts';
 import { NotificationToast } from './components/Notifications/NotificationToast';
 import { ImageViewerHost } from './components/ImageViewer/ImageViewerHost';
+import { AppMessageView } from './components/Chat/view/AppMessageView';
 import { SetupBanner } from './components/Setup/SetupBanner';
 import { SetupLanding } from './components/Setup/SetupLanding';
 import { ShortcutsModal } from './components/ShortcutsModal';
@@ -113,8 +114,10 @@ function App() {
   // opening a card doesn't tear the board down.
   const background = (location.state as { background?: Location } | null)?.background;
 
+  // The message components of every page take the app's stores, API
+  // addresses and router from this one provider.
   return (
-    <>
+    <AppMessageView>
       {!hosted && sessionExpired && <SessionExpiredOverlay />}
       {hosted && problem === 'unavailable' && (
         <HostedProblemScreen
@@ -169,7 +172,7 @@ function App() {
       <SetupLanding />
       <SetupBanner />
       <ShortcutsModal />
-    </>
+    </AppMessageView>
   );
 }
 
