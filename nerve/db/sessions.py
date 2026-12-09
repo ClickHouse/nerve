@@ -883,12 +883,17 @@ class SessionStore:
         return result.lastrowid
 
     async def get_session_events(
-        self, session_id: str, limit: int = 50,
+        self, session_id: str, limit: int = 50, *, event_type: str | None = None,
     ) -> list[dict]:
-        """Get lifecycle events for a session, newest first."""
+        """Get lifecycle events for a session, newest first; with
+        ``event_type``, only the events of that type."""
+        where, params = "session_id = ?", [session_id]
+        if event_type is not None:
+            where += " AND event_type = ?"
+            params.append(event_type)
         async with self.db.execute(
-            "SELECT * FROM session_events WHERE session_id = ? ORDER BY created_at DESC LIMIT ?",
-            (session_id, limit),
+            f"SELECT * FROM session_events WHERE {where} ORDER BY created_at DESC LIMIT ?",
+            (*params, limit),
         ) as cursor:
             rows = [dict(row) async for row in cursor]
         for row in rows:

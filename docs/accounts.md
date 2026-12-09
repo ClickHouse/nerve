@@ -411,6 +411,7 @@ work uses the system actor.
 | `agents_stop_all_requested` | Every live agent of the session is stopped | `agent_ids`, `include_shells` |
 | `force_stop_requested` | The session's runtime is stopped by force | `ended_agent_ids` |
 | `external_tool_call` | An external MCP client calls a tool | The tool call |
+| `agent_send_turn` | A turn of a message that a person's `agent_send` sent ends (see [The hand-off tools](external-mcp.md#the-hand-off-tools)) | `status` (`completed`, `interrupted`, `failed`), `error`, `sent_at`, `message_id` |
 
 A change through the web UI, the REST API or the browser WebSocket records the
 person as actor and cause. A change that has no effect records no event: a
@@ -427,8 +428,8 @@ and the session's cause, also when another person sent the message. An
 automatic archive and the archive of a Codex session by the sync record the
 system actor as actor and cause: they are housekeeping across sessions, not
 work in one session. Events that record the state of the runtime (`started`,
-`idle`, `error`, and a `stopped` status after a cancel) have no actor and no
-cause.
+`idle`, `error`, a `stopped` status after a cancel, and `agent_send_turn`)
+have no actor and no cause.
 
 A delete removes the session's events. Nerve writes a row to
 `session_deletions` (the session ID, its last title, the time, the actor and

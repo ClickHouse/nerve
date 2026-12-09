@@ -4860,6 +4860,35 @@ class AgentEngine:
             drop_leading_thinking=drop_leading_thinking,
         )).text
 
+    async def run_turn(
+        self,
+        session_id: str,
+        user_message: str,
+        source: str = "web",
+        channel: str | None = None,
+        *,
+        actor: Actor | None,
+        client_msg_id: str | None = None,
+        origin: str | None = None,
+    ) -> TurnResult:
+        """:meth:`run` for a message, and how the turn of this run ended.
+
+        The arguments are those of :meth:`run`. The outcome is the one of this
+        run's own turn: ``interrupted`` when its sender cancelled it while it
+        waited in the queue, or when it was dropped as a repeated message
+        (it stored nothing then), else the outcome of the turn that it
+        stored. Raises what :meth:`run` raises.
+        """
+        return await self._run_turn(
+            session_id=session_id,
+            user_message=user_message,
+            source=source,
+            channel=channel,
+            actor=actor,
+            client_msg_id=client_msg_id,
+            origin=origin,
+        )
+
     async def _run_turn(
         self,
         session_id: str,

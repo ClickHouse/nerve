@@ -15,6 +15,9 @@ reads how it goes with ``agent_session``:
   agent's last answer (at most :data:`ANSWER_MAX_CHARS` characters), the open
   question, and the error of a failed turn.
 
+How each turn of ``agent_send`` ended is a session event
+(:data:`TURN_EVENT`), so ``agent_session`` reads it also after a restart.
+
 A session that ``agent_send`` started has the origin detail
 ``tool = agent_send`` (:data:`~nerve.session_origin.DETAIL_TOOL`), which Nerve
 writes once, when it creates the session. The tools accept only such a
@@ -36,8 +39,7 @@ import asyncio
 import json
 import logging
 import uuid
-from collections import OrderedDict
-from dataclasses import dataclass
+from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Any
 
 from nerve.agent import interactive
@@ -63,8 +65,19 @@ AGENT_SESSION = "agent_session"
 ANSWER_MAX_CHARS = 20_000
 QUESTION_MAX_CHARS = 4_000
 ERROR_MAX_CHARS = 2_000
-WAIT_MAX_SECONDS = 60
+# Below the time that a relay on the way waits for the answer to start.
+WAIT_MAX_SECONDS = 45
 _POLL_SECONDS = 0.25
+
+# The session event that records how a turn of agent_send ended. Its details:
+# ``status`` (completed, interrupted, failed), ``error``, ``sent_at`` (when
+# agent_send took the message, UTC ISO 8601) and ``message_id`` (the newest
+# message of the session when the turn ended; a user message newer than that
+# is a later turn). The event of the message sent last tells the status: a
+# message that waited in the queue can end before the turn in front of it.
+TURN_EVENT = "agent_send_turn"
+# The recent events that agent_session compares.
+_TURN_EVENTS_READ = 20
 
 # The label of a message of agent_send in the session's queue, and the
 # transport that answers a question with it.
@@ -84,28 +97,9 @@ ONLY_FOR_A_PERSON = "This tool is only for a person's MCP client"
 # Attempts to find a free ID for a new session.
 _NEW_ID_ATTEMPTS = 5
 
-# The latest turn that agent_send started, by session, for the most recent
-# sessions. Only in memory: after a restart, agent_session reads the state
-# that the database has.
-_MAX_REMEMBERED = 1_000
-
-
-@dataclass
-class _Sent:
-    task: asyncio.Task | None = None
-    # How the turn ended; None while it runs.
-    outcome: "TurnOutcome | None" = None
-    # The newest message of the session when the turn ended. A newer message
-    # is a later turn, which makes the outcome old.
-    last_message_id: int | None = None
-
-
-_sent: OrderedDict[str, _Sent] = OrderedDict()
-
-# The turns of agent_send that have not ended. The loop keeps only weak
-# references to tasks, and a later message to the session replaces its entry
-# in _sent while the earlier turn still runs or waits.
-_runs: set[asyncio.Task] = set()
+# The turns of agent_send that have not ended, by session. The loop keeps
+# only weak references to tasks.
+_runs: dict[str, set[asyncio.Task]] = {}
 
 
 def _person(ctx: ToolContext) -> Actor | None:
@@ -157,51 +151,57 @@ async def _last_message_id(db: Any, session_id: str) -> int | None:
     return rows[-1]["id"] if rows else None
 
 
-async def _run(engine: "AgentEngine", sent: _Sent, session_id: str,
-               message: str, person: Actor) -> None:
-    """The person's message as a turn of the web chat, and how it ended."""
+async def _record(db: Any, session_id: str, sent_at: str, outcome: "TurnOutcome") -> None:
+    """Write :data:`TURN_EVENT` for a turn of agent_send that ended."""
+    try:
+        await db.log_session_event(session_id, TURN_EVENT, {
+            "status": outcome.status,
+            "error": outcome.error,
+            "sent_at": sent_at,
+            "message_id": await _last_message_id(db, session_id),
+        })
+    except Exception:  # noqa: BLE001 - a deleted session has no events
+        logger.warning("agent_send: no %s event for %s", TURN_EVENT, session_id)
+
+
+async def _run(
+    engine: "AgentEngine", session_id: str, message: str, person: Actor, sent_at: str,
+) -> None:
+    """The person's message as a turn of the web chat, and the record of how
+    it ended (the runner's own outcome of this run)."""
     from nerve.agent.engine import TurnOutcome
 
     try:
-        with engine.watch_turns(session_id) as turn:
-            await engine.run(
-                session_id=session_id,
-                user_message=message,
-                source="web",
-                channel="web",
-                actor=person,
-                origin=MCP_LABEL,
-            )
-        sent.outcome = turn.outcome or TurnOutcome()
+        result = await engine.run_turn(
+            session_id, message, "web", "web", actor=person, origin=MCP_LABEL,
+        )
+        outcome = result.outcome
     except asyncio.CancelledError:
-        sent.outcome = TurnOutcome("interrupted", "stopped")
+        # A stop of the gateway: record it before the task ends.
+        await asyncio.shield(_record(
+            engine.db, session_id, sent_at, TurnOutcome("interrupted", "stopped"),
+        ))
         raise
-    except Exception as e:  # noqa: BLE001 - kept for agent_session
+    except Exception as e:  # noqa: BLE001 - recorded for agent_session
         logger.info("agent_send turn in %s did not run: %s", session_id, e)
-        sent.outcome = TurnOutcome("failed", str(e))
-    finally:
-        try:
-            sent.last_message_id = await _last_message_id(engine.db, session_id)
-        except Exception:  # noqa: BLE001 - the state is best effort
-            logger.debug("agent_send: no last message for %s", session_id)
+        outcome = TurnOutcome("failed", str(e))
+    await _record(engine.db, session_id, sent_at, outcome)
 
 
 def _start(engine: "AgentEngine", session_id: str, message: str, person: Actor) -> None:
-    sent = _Sent()
-    sent.task = asyncio.create_task(
-        _run(engine, sent, session_id, message, person),
-        name=f"agent_send:{session_id}",
+    sent_at = datetime.now(timezone.utc).isoformat()
+    task = asyncio.create_task(
+        _run(engine, session_id, message, person, sent_at), name=f"agent_send:{session_id}",
     )
-    _runs.add(sent.task)
-    sent.task.add_done_callback(_runs.discard)
-    _sent[session_id] = sent
-    _sent.move_to_end(session_id)
-    while len(_sent) > _MAX_REMEMBERED:
-        oldest = next(iter(_sent))
-        task = _sent[oldest].task
-        if task is not None and not task.done():
-            break
-        _sent.pop(oldest)
+    tasks = _runs.setdefault(session_id, set())
+    tasks.add(task)
+
+    def _done(ended: asyncio.Task) -> None:
+        tasks.discard(ended)
+        if not tasks and _runs.get(session_id) is tasks:
+            del _runs[session_id]
+
+    task.add_done_callback(_done)
 
 
 async def _pending_question(db: Any, session_id: str) -> dict | None:
@@ -309,19 +309,38 @@ async def _open_question(db: Any, session_id: str) -> dict | None:
 
 
 def _running(engine: "AgentEngine", session_id: str) -> bool:
-    sent = _sent.get(session_id)
-    if sent is not None and sent.task is not None and not sent.task.done():
-        return True
-    return engine.sessions.has_turn_work(session_id)
+    return bool(_runs.get(session_id)) or engine.sessions.has_turn_work(session_id)
+
+
+async def _later_turn(db: Any, session_id: str, message_id: Any) -> bool:
+    """Whether a user message is newer than ``message_id``: a later turn."""
+    for message in await db.get_messages(session_id, limit=50):
+        if message.get("role") == "user" and (
+            not isinstance(message_id, int) or message["id"] > message_id
+        ):
+            return True
+    return False
 
 
 async def _failure(engine: "AgentEngine", row: dict, session_id: str) -> str | None:
-    """The error of the session's last turn, or ``None``."""
-    sent = _sent.get(session_id)
-    if sent is not None and sent.outcome is not None and not sent.outcome.ok:
-        newest = await _last_message_id(engine.db, session_id)
-        if newest is None or sent.last_message_id is None or newest <= sent.last_message_id:
-            return sent.outcome.describe()
+    """The error of the session's last turn, or ``None``.
+
+    The :data:`TURN_EVENT` of the message sent last, when its turn did not
+    complete and no later turn started; else the error of the session's
+    runtime."""
+    from nerve.agent.engine import TurnOutcome
+
+    events = await engine.db.get_session_events(
+        session_id, limit=_TURN_EVENTS_READ, event_type=TURN_EVENT,
+    )
+    details = [e["details"] for e in events if isinstance(e.get("details"), dict)]
+    detail = max(details, key=lambda d: str(d.get("sent_at") or ""), default=None)
+    if (
+        isinstance(detail, dict)
+        and detail.get("status") in ("interrupted", "failed")
+        and not await _later_turn(engine.db, session_id, detail.get("message_id"))
+    ):
+        return TurnOutcome(detail["status"], detail.get("error")).describe()
     if row.get("status") == "error":
         for event in await engine.db.get_session_events(session_id, limit=20):
             if event.get("event_type") == "error":

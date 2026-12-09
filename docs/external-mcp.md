@@ -177,7 +177,9 @@ at once, with JSON: `session_id` and `status` (`running`).
     approval is thus declined.
 
 `agent_session(session_id, wait_seconds = 0)` waits at most `wait_seconds`
-(0 to 60) for the turn to end or to wait for the person, and returns JSON:
+(0 to 45) for the turn to end or to wait for the person, and returns JSON.
+The limit stays below the time that a relay on the way waits for an answer to
+start. Call it again while the status is `running`.
 
 | Field | Value |
 |---|---|
@@ -185,11 +187,16 @@ at once, with JSON: `session_id` and `status` (`running`).
 | `answer` | The agent's last answer in the session, at most 20,000 characters |
 | `answer_truncated` | `true` when the answer is cut |
 | `question` | For `waiting_for_answer`: `tool` (`ask_user`, `ask_form`, ...), `kind`, `text` (at most 4,000 characters; for a pause, the tool input as JSON), `truncated`, and `options` for `ask_user` |
-| `error` | For `failed`: how the last turn of `agent_send` ended, or the error of the session's runtime |
+| `error` | For `failed`: how the turn of the message that `agent_send` sent last ended (`turn failed: ...`, `turn interrupted: ...`), or the error of the session's runtime |
 
-The same sessions as for `agent_send` are accepted. Nerve keeps how the
-turns of `agent_send` ended in memory only; after a restart, `failed` comes
-only from a session whose runtime stopped with an error.
+The same sessions as for `agent_send` are accepted. When a turn of
+`agent_send` ends, Nerve records how it ended in the session event
+`agent_send_turn`, so `agent_session` gives the same status after a restart.
+The status follows the message that `agent_send` sent last: when the person
+cancels it in the queue, or a stop of Nerve ends it, the status is `failed`
+(`turn interrupted: ...`), also when the turn in front of it ends later with
+an answer. A later turn of the session, for example a message in the web
+chat, takes the place of that record.
 
 ### Sessions and attribution
 

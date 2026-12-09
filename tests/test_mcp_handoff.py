@@ -10,6 +10,7 @@ tools.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import time
 from unittest.mock import patch
@@ -353,8 +354,8 @@ class TestAgentSession:
         runtime.gate.set()
         await _settle(instance, sent["session_id"])
 
-    @pytest.mark.parametrize("wait", [-1, 61])
-    async def test_a_wait_outside_0_to_60_is_refused(self, instance, runtime, wait):
+    @pytest.mark.parametrize("wait", [-1, 46])
+    async def test_a_wait_outside_0_to_45_is_refused(self, instance, runtime, wait):
         alice = instance.person()
         sid = await instance.connect(alice)
         sent = await _send(instance, alice, sid, "hello")
@@ -503,8 +504,144 @@ async def test_each_turn_of_agent_send_is_kept_until_it_ends(instance, runtime):
     first = await _send(instance, alice, sid, "first")
     await _send(instance, alice, sid, "second", first["session_id"])
 
-    tasks = [t for t in handoff._runs if t.get_name() == f"agent_send:{first['session_id']}"]
+    tasks = list(handoff._runs[first["session_id"]])
     assert len(tasks) == 2
     runtime.gate.set()
     await asyncio.wait_for(asyncio.gather(*tasks), 5)
-    assert not any(t in handoff._runs for t in tasks)
+    assert first["session_id"] not in handoff._runs
+
+
+# --------------------------------------------------------------------------- #
+#  How a turn ended, also after a restart                                      #
+# --------------------------------------------------------------------------- #
+
+
+async def _state_after_restart(instance, session_id: str) -> dict:
+    """agent_session's answer from a new engine on the same database, with
+    nothing of this process's memory: the state a restarted runtime reads."""
+    from nerve.agent.engine import AgentEngine
+    from nerve.mcp_server import handoff
+
+    assert session_id not in handoff._runs
+    engine = AgentEngine(instance.engine.config, instance.db)
+    row = await instance.db.get_session(session_id)
+    return await handoff.session_state(engine, row, session_id)
+
+
+@pytest.mark.asyncio
+class TestOutcomes:
+    async def test_a_failed_turn_reads_as_failed_after_a_restart(self, instance, runtime):
+        alice = instance.person()
+        sid = await instance.connect(alice)
+        runtime.fail = "the model is not available"
+        sent = await _send(instance, alice, sid, "hello")
+        await _read(instance, alice, sid, sent["session_id"])
+
+        state = await _state_after_restart(instance, sent["session_id"])
+
+        assert state["status"] == "failed"
+        assert "the model is not available" in state["error"]
+        [event] = await instance.db.get_session_events(
+            sent["session_id"], event_type="agent_send_turn",
+        )
+        assert event["details"]["status"] == "failed"
+
+    async def test_a_later_turn_makes_an_old_failure_old(self, instance, runtime):
+        alice = instance.person()
+        sid = await instance.connect(alice)
+        runtime.fail = "the model is not available"
+        sent = await _send(instance, alice, sid, "hello")
+        await _read(instance, alice, sid, sent["session_id"])
+        runtime.fail = None
+        # The person continues in the web chat.
+        await instance.engine.run(
+            sent["session_id"], "again", source="web", channel="web", actor=alice_actor(),
+        )
+
+        state = await _state_after_restart(instance, sent["session_id"])
+
+        assert state["status"] == "done"
+        assert state["answer"] == "Hello from the agent"
+
+    async def test_a_queued_message_that_the_person_cancels_is_not_done(
+        self, instance, runtime,
+    ):
+        alice = instance.person()
+        sid = await instance.connect(alice)
+        runtime.gate = asyncio.Event()
+        first = await _send(instance, alice, sid, "first")
+        session_id = first["session_id"]
+        await asyncio.wait_for(runtime.started.wait(), 5)
+        await _send(instance, alice, sid, "second", session_id)
+        for _ in range(200):
+            if instance.engine.queue_view(session_id):
+                break
+            await asyncio.sleep(0.01)
+        [queued] = instance.engine.queue_view(session_id)
+
+        # The person cancels it in the web chat's queue; then the first turn ends.
+        instance.engine.cancel_queued_turn(session_id, queued["queue_id"], actor=alice_actor())
+        runtime.gate.set()
+        state = await _read(instance, alice, sid, session_id)
+        await _settle(instance, session_id)
+
+        assert len(runtime.turns) == 1
+        assert state["status"] == "failed"
+        assert "cancelled while queued" in state["error"]
+        # The first turn's answer is the last answer.
+        assert state["answer"] == "Hello from the agent"
+        assert (await _state_after_restart(instance, session_id))["status"] == "failed"
+
+    async def test_a_turn_that_a_stop_of_the_gateway_ends_is_recorded(
+        self, instance, runtime,
+    ):
+        from nerve.mcp_server import handoff
+
+        alice = instance.person()
+        sid = await instance.connect(alice)
+        runtime.gate = asyncio.Event()
+        sent = await _send(instance, alice, sid, "slow")
+        await asyncio.wait_for(runtime.started.wait(), 5)
+        [task] = handoff._runs[sent["session_id"]]
+
+        # The engine ends the turn as interrupted, or the cancel reaches
+        # agent_send's own wait: either way the turn is recorded.
+        task.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await asyncio.wait_for(task, 5)
+        await _settle(instance, sent["session_id"])
+
+        state = await _state_after_restart(instance, sent["session_id"])
+        assert state["status"] == "failed"
+        assert "interrupted" in state["error"]
+
+    async def test_a_queued_message_that_a_stop_of_the_gateway_cancels_is_recorded(
+        self, instance, runtime,
+    ):
+        from nerve.mcp_server import handoff
+
+        alice = instance.person()
+        sid = await instance.connect(alice)
+        runtime.gate = asyncio.Event()
+        first = await _send(instance, alice, sid, "first")
+        session_id = first["session_id"]
+        await asyncio.wait_for(runtime.started.wait(), 5)
+        [running] = handoff._runs[session_id]
+        await _send(instance, alice, sid, "second", session_id)
+        for _ in range(200):
+            if instance.engine.queue_view(session_id):
+                break
+            await asyncio.sleep(0.01)
+        [queued] = handoff._runs[session_id] - {running}
+
+        queued.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(queued, 5)
+        runtime.gate.set()
+        await _settle(instance, session_id)
+
+        events = await instance.db.get_session_events(session_id, event_type="agent_send_turn")
+        assert sorted(e["details"]["status"] for e in events) == ["completed", "interrupted"]
+        state = await _state_after_restart(instance, session_id)
+        assert state["status"] == "failed"
+        assert state["error"] == "turn interrupted: stopped"
