@@ -234,7 +234,9 @@ async def test_no_catalog_file_without_an_endpoint(tmp_path, reads):
 
 
 @pytest.mark.asyncio
-async def test_catalog_errors_never_fail_the_preflight(tmp_path, monkeypatch, reads):
+async def test_a_failed_build_changes_nothing_and_is_tried_again(tmp_path, monkeypatch, reads):
+    real_write = gateway_models.write_catalog
+
     def broken(path, models):
         raise OSError("read-only file system")
 
@@ -246,11 +248,19 @@ async def test_catalog_errors_never_fail_the_preflight(tmp_path, monkeypatch, re
     assert _SOL not in status["models"]
     assert _catalog_override(backend.endpoint_overrides()) is None
 
-    # A Codex without ``debug models``: no file either.
-    monkeypatch.undo()
-    monkeypatch.setenv("FAKE_CODEX_MODE", "basic")
-    monkeypatch.setenv("FAKE_CODEX_NO_BUNDLED", "1")
-    backend = CodexBackend(_deps(cfg))
+    # The next preflight builds again.
+    monkeypatch.setattr(gateway_models, "write_catalog", real_write)
     status = await backend.preflight(force=True)
-    assert status["available"] is True, status
-    assert _catalog_override(backend.endpoint_overrides()) is None
+    assert _SOL in status["models"]
+    path = _catalog_override(backend.endpoint_overrides())
+    assert path is not None
+    assert len(reads) == 2
+
+    # A failed build (here, a Codex without ``debug models``) keeps the file.
+    monkeypatch.setenv("FAKE_CODEX_NO_BUNDLED", "1")
+    await backend.build_model_catalog("codex-cli 0.172.0")
+    assert _catalog_override(backend.endpoint_overrides()) == path
+    monkeypatch.delenv("FAKE_CODEX_NO_BUNDLED")
+    await backend.build_model_catalog("codex-cli 0.172.0")
+    assert len(reads) == 4
+    assert backend._catalog == ((FAKE_BIN, "codex-cli 0.172.0"), path)

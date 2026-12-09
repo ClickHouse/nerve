@@ -499,8 +499,9 @@ class CodexBackend:
     async def build_model_catalog(self, version: str) -> None:
         """With ``codex.base_url``, write the catalog file with the Daybreak
         Blue models (see ``gateway_models``), once for each Codex binary and
-        *version*. Never raises: without a file, Codex uses its bundled
-        catalog."""
+        *version*. A failed build changes nothing, and the next preflight or
+        session builds again. Never raises: without a file, Codex uses its
+        bundled catalog."""
         key = (self.codex.bin_path, version)
         if not self.codex.base_url or self._catalog[0] == key:
             return
@@ -509,13 +510,16 @@ class CodexBackend:
             bundled = await asyncio.to_thread(
                 gateway_models.read_bundled_catalog, self.codex.bin_path,
             )
-            models = gateway_models.extend_catalog(bundled or [])
+            if bundled is None:
+                return
+            models = gateway_models.extend_catalog(bundled)
             if models is not None:
                 file = Path(self._home_dir()) / "nerve-managed" / _CATALOG_FILE_NAME
                 await asyncio.to_thread(gateway_models.write_catalog, file, models)
                 path = str(file)
         except Exception as e:  # never fail a preflight or a session for it
             logger.warning("Could not write the Codex model catalog file: %s", e)
+            return
         self._catalog = (key, path)
 
     async def create_client(self, spec: SessionSpec) -> "CodexClient":
