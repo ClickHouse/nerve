@@ -197,6 +197,61 @@ describe('long history rendering', () => {
     expect(screen.getByText('Test turn 0')).toBeInTheDocument();
     expect(screen.getByText('Test turn 36')).toBeInTheDocument();
   });
+
+  it('shows the loaded messages before it reads the earlier page of the server', async () => {
+    const history: ChatMessage[] = Array.from({ length: 31 }, (_, i) => ({
+      id: i + 1, role: 'user', blocks: [{ type: 'text', content: `Loaded turn ${i}` }],
+    }));
+    const original = useChatStore.getState().loadEarlierMessages;
+    const loadEarlierMessages = vi.fn(async () => false);
+    useChatStore.setState({ activeSession: 'paged-2', messagesHasMore: true, loadingEarlier: false, loadEarlierMessages });
+    try {
+      render(<MemoryRouter><MessageList messages={history} isStreaming={false} /></MemoryRouter>);
+
+      fireEvent.click(screen.getByRole('button', { name: 'Show earlier messages (1 loaded)' }));
+      expect(screen.getByText('Loaded turn 0')).toBeInTheDocument();
+      expect(loadEarlierMessages).not.toHaveBeenCalled();
+
+      await act(async () => {
+        fireEvent.click(screen.getByRole('button', { name: 'Show earlier messages' }));
+      });
+      expect(loadEarlierMessages).toHaveBeenCalledOnce();
+    } finally {
+      useChatStore.setState({ messagesHasMore: false, loadingEarlier: false, loadEarlierMessages: original });
+    }
+  });
+
+  it('reads the earlier page of the server when every loaded message shows', async () => {
+    const turn = (id: number): ChatMessage =>
+      ({ id, role: 'user', blocks: [{ type: 'text', content: `Paged turn ${id}` }] });
+    const original = useChatStore.getState().loadEarlierMessages;
+    const loadEarlierMessages = vi.fn(async () => true);
+    useChatStore.setState({ activeSession: 'paged', messagesHasMore: true, loadingEarlier: false, loadEarlierMessages });
+    const view = (history: ChatMessage[]) => (
+      <MemoryRouter>
+        <MessageList messages={history} isStreaming={false} />
+      </MemoryRouter>
+    );
+    try {
+      const { rerender } = render(view([turn(4), turn(5)]));
+
+      await act(async () => {
+        fireEvent.click(screen.getByRole('button', { name: 'Show earlier messages' }));
+      });
+      expect(loadEarlierMessages).toHaveBeenCalledOnce();
+
+      act(() => useChatStore.setState({ loadingEarlier: true }));
+      expect(screen.getByRole('button', { name: 'Loading earlier messages…' })).toBeDisabled();
+
+      act(() => useChatStore.setState({ loadingEarlier: false, messagesHasMore: false }));
+      rerender(view([turn(1), turn(2), turn(3), turn(4), turn(5)]));
+      expect(screen.getByText('Paged turn 1')).toBeInTheDocument();
+      expect(screen.getByText('Paged turn 5')).toBeInTheDocument();
+      expect(screen.queryByRole('button', { name: /earlier messages/ })).not.toBeInTheDocument();
+    } finally {
+      useChatStore.setState({ messagesHasMore: false, loadingEarlier: false, loadEarlierMessages: original });
+    }
+  });
 });
 
 describe('images of the chat', () => {

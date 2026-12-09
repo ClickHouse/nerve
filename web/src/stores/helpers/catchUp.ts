@@ -42,6 +42,19 @@ export function mergeCatchUp(stored: ChatMessage[], shown: ChatMessage[]): ChatM
 }
 
 /**
+ * The loaded stored rows that come before a newest page read again, so that
+ * they stay above it. Null when no loaded row is the first row of the page:
+ * then more rows arrived than one page holds, and the older loaded rows
+ * would not join the page without a gap.
+ */
+export function rowsBeforePage(page: ChatMessage[], shown: ChatMessage[]): ChatMessage[] | null {
+  const first = page[0]?.id;
+  if (first == null) return null;
+  const i = shown.findIndex(m => m.id === first);
+  return i < 0 ? null : shown.slice(0, i).filter(m => m.id != null);
+}
+
+/**
  * True when the merge would show the same rows as now: the same stored ids
  * in the same order and no rows without an id. Then the view stays as it is.
  */

@@ -9,7 +9,7 @@ import uuid
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
 
 from nerve.agent.backends.base import BackendError
@@ -633,16 +633,43 @@ async def get_session(session_id: str, actor: Actor = Depends(require_auth)):
     return _stamp_langfuse(_with_effort(_stamp_daybreak(dict(session))))
 
 
+# The todo and task panels of the web panel read the tool calls of this
+# number of last messages of a chat.
+HISTORY_CALLS_SCOPE = 100
+
+
 @router.get("/api/sessions/{session_id}/messages")
-async def get_messages(session_id: str, limit: int = 500, actor: Actor = Depends(require_auth)):
+async def get_messages(
+    session_id: str,
+    limit: int = 500,
+    before: int | None = None,
+    max_blocks: int | None = Query(default=None, ge=1),
+    max_bytes: int | None = Query(default=None, ge=1),
+    actor: Actor = Depends(require_auth),
+):
     """The last ``limit`` messages of a session, oldest first.
 
     The response leaves out the ``thinking`` column. The client renders
     thinking from the ``thinking`` blocks in ``blocks`` and does not read the
     column, which adds megabytes to the response of a long chat.
+
+    With ``before``, ``max_blocks`` or ``max_bytes``, the response is a page
+    (see ``Database.get_message_page``): ``limit`` is then the maximum number
+    of messages, ``before`` is the id of the message after the page, and
+    ``has_more`` tells if older messages exist. A page without ``before``
+    also has ``history_calls``: the TodoWrite and task tool calls of the
+    older messages among the last ``HISTORY_CALLS_SCOPE`` messages. Without
+    these parameters, the response has only ``messages`` and ``last_usage``.
     """
     deps = get_deps()
-    messages = await deps.db.get_messages(session_id, limit=limit)
+    paged = before is not None or max_blocks is not None or max_bytes is not None
+    if paged:
+        messages, has_more = await deps.db.get_message_page(
+            session_id, limit=limit, before=before,
+            max_blocks=max_blocks, max_bytes=max_bytes,
+        )
+    else:
+        messages = await deps.db.get_messages(session_id, limit=limit)
     for message in messages:
         message.pop("thinking", None)
     session = await deps.db.get_session(session_id)
@@ -653,7 +680,19 @@ async def get_messages(session_id: str, limit: int = 500, actor: Actor = Depends
         meta = json.loads(session.get("metadata") or "{}")
         last_usage = meta.get("last_usage")
 
-    return {"messages": messages, "last_usage": last_usage}
+    if not paged:
+        return {"messages": messages, "last_usage": last_usage}
+    page = {"messages": messages, "last_usage": last_usage, "has_more": has_more}
+    if before is None:
+        page["history_calls"] = (
+            await deps.db.get_history_calls(
+                session_id,
+                (messages[0]["created_at"], messages[0]["id"]),
+                scope=HISTORY_CALLS_SCOPE,
+            )
+            if has_more else []
+        )
+    return page
 
 
 async def _would_create_cycle(db, child_id: str, new_parent_id: str) -> bool:

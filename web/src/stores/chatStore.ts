@@ -14,7 +14,7 @@ import { useAgentStore } from './agentStore';
 // Helpers
 import { MAX_COMPLETED_TABS } from './helpers/blockHelpers';
 import { extractTodosFromMessages, extractCCTasksFromMessages } from './helpers/bufferReplay';
-import { mergeCatchUp, sameRows } from './helpers/catchUp';
+import { mergeCatchUp, rowsBeforePage, sameRows } from './helpers/catchUp';
 import { loadDrafts, persistDraft, removeDraft, pruneDrafts } from './helpers/draftStorage';
 import { loadReads, persistRead, removeRead, loadBaseline } from './helpers/readStorage';
 import { removeSeen } from './helpers/agentSeen';
@@ -95,6 +95,19 @@ let _quoteId = 0;
 
 /** The catch-up read that runs (see `catchUp`); `again` asks it to read again. */
 let catchUpRun: { session: string; again: boolean } | null = null;
+
+/** The read of earlier messages that runs (see `loadEarlierMessages`). */
+let earlierRun: object | null = null;
+
+/**
+ * The rows for the todo and task panels: one assistant row with the
+ * TodoWrite and task tool calls of the older stored messages, which the
+ * page did not load (`history_calls`), then the loaded rows.
+ */
+function withHistoryCalls(rows: ChatMessage[], calls: unknown[] | undefined): ChatMessage[] {
+  if (!calls?.length) return rows;
+  return [hydrateMessage({ role: 'assistant', blocks: calls }), ...rows];
+}
 
 type LastUsage = NonNullable<Awaited<ReturnType<typeof api.getMessages>>['last_usage']>;
 
@@ -219,6 +232,10 @@ interface ChatState {
   reads: Record<string, number>;
   readsBaseline: number;
   messages: ChatMessage[];
+  // The server has stored messages before the first loaded row.
+  messagesHasMore: boolean;
+  // A read of earlier messages runs (see loadEarlierMessages).
+  loadingEarlier: boolean;
   // Streaming state — blocks built incrementally
   streamingBlocks: MessageBlock[];
   isStreaming: boolean;
@@ -372,6 +389,12 @@ interface ChatState {
    * one runs makes that one read the messages again.
    */
   catchUp: () => Promise<void>;
+  /**
+   * Read the page of stored messages before the first loaded row of the
+   * open chat and put it before the loaded rows. One read at a time.
+   * Resolves true when rows were added.
+   */
+  loadEarlierMessages: () => Promise<boolean>;
   /**
    * Open the unsent new chat, or make one. When the session on screen does
    * not exist (`missingSession`), what was typed for it moves into the new
@@ -559,6 +582,8 @@ export const useChatStore = create<ChatState>((set, get) => ({
   reads: loadReads(),
   readsBaseline: loadBaseline(),
   messages: [],
+  messagesHasMore: false,
+  loadingEarlier: false,
   streamingBlocks: [],
   isStreaming: false,
   loading: false,
@@ -970,14 +995,16 @@ export const useChatStore = create<ChatState>((set, get) => ({
       const hydrated = data.messages.map(hydrateMessage);
       const update: Record<string, unknown> = {
         messages: hydrated,
+        messagesHasMore: !!data.has_more,
         loading: false,
       };
       // Restore context usage from last turn (for context bar)
       if (data.last_usage) update.contextUsage = contextUsageFrom(data.last_usage);
+      const history = withHistoryCalls(hydrated, data.history_calls);
       // Restore todos from last TodoWrite call in history (legacy)
-      update.currentTodos = extractTodosFromMessages(hydrated);
+      update.currentTodos = extractTodosFromMessages(history);
       // Restore Claude Code 2.1+ task panel from history
-      update.currentCCTasks = extractCCTasksFromMessages(hydrated);
+      update.currentCCTasks = extractCCTasksFromMessages(history);
       set(update);
       // Fetch the modified files and the tasks of this session (non-blocking)
       get().fetchModifiedFiles(id);
@@ -1013,14 +1040,20 @@ export const useChatStore = create<ChatState>((set, get) => ({
         }
         if (get().activeSession !== session) return;
         if (run.again || get().messages !== before) continue;
-        const merged = mergeCatchUp(data.messages.map(hydrateMessage), before);
+        // The read is the newest page. The loaded rows before it stay, when
+        // the page starts at a loaded row; else the page replaces them all.
+        const page = data.messages.map(hydrateMessage);
+        const older = rowsBeforePage(page, before);
+        const merged = [...(older ?? []), ...mergeCatchUp(page, before)];
         if (sameRows(merged, before)) return;
         const update: Partial<ChatState> = { messages: merged };
+        if (older === null) update.messagesHasMore = !!data.has_more;
         // While a turn runs, its replayed events own the todos and the usage.
         if (!get().isStreaming) {
           if (data.last_usage) update.contextUsage = contextUsageFrom(data.last_usage);
-          update.currentTodos = extractTodosFromMessages(merged);
-          update.currentCCTasks = extractCCTasksFromMessages(merged);
+          const history = withHistoryCalls(page, data.history_calls);
+          update.currentTodos = extractTodosFromMessages(history);
+          update.currentCCTasks = extractCCTasksFromMessages(history);
         }
         set(update);
         get().fetchModifiedFiles(session);
@@ -1028,6 +1061,33 @@ export const useChatStore = create<ChatState>((set, get) => ({
       }
     } finally {
       if (catchUpRun === run) catchUpRun = null;
+    }
+  },
+
+  loadEarlierMessages: async () => {
+    const { activeSession: session, messagesHasMore, loadingEarlier, messages } = get();
+    const before = messages.find(m => m.id != null)?.id;
+    if (!session || !messagesHasMore || loadingEarlier || before == null) return false;
+    const run = {};
+    earlierRun = run;
+    set({ loadingEarlier: true });
+    try {
+      const data = await api.getMessages(session, before);
+      // Another chat opened, or a catch-up replaced the rows meanwhile.
+      const current = get().messages;
+      if (get().activeSession !== session || current.find(m => m.id != null)?.id !== before) return false;
+      const loaded = new Set(current.map(m => m.id));
+      const older = data.messages.map(hydrateMessage).filter(m => !loaded.has(m.id));
+      set({ messages: [...older, ...current], messagesHasMore: !!data.has_more });
+      return older.length > 0;
+    } catch (e) {
+      console.error('Failed to load earlier messages:', e);
+      return false;
+    } finally {
+      if (earlierRun === run) {
+        earlierRun = null;
+        if (get().activeSession === session) set({ loadingEarlier: false });
+      }
     }
   },
 

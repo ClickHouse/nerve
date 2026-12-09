@@ -42,14 +42,20 @@ function MessageListImpl({ messages, isStreaming, onForkMessage, messageForks, u
   // StreamingMessage subscribes to them itself.
   const streamingBlockCount = useChatStore(s => s.streamingBlocks.length);
   const activeSession = useChatStore(s => s.activeSession);
+  // The server has older messages than the loaded ones.
+  const hasMore = useChatStore(s => s.messagesHasMore);
+  const loadingEarlier = useChatStore(s => s.loadingEarlier);
+  const loadEarlierMessages = useChatStore(s => s.loadEarlierMessages);
 
   // A turn can contain thousands of blocks. Mount only a bounded tail on
-  // first load; earlier messages are already fetched, just not yet rendered.
+  // first load. "Show earlier messages" first mounts loaded rows, then reads
+  // the page of stored messages before them.
   const [revealed, setRevealed] = useState<{ session: string; start: number } | null>(null);
   const initialStart = recentMessageStart(messages);
   const visibleStart = revealed?.session === activeSession
     ? Math.min(revealed.start, initialStart) : initialStart;
   const visibleMessages = messages.slice(visibleStart);
+  const firstVisible = visibleMessages[0];
   const prependAnchor = useRef<{ node: HTMLElement; top: number } | null>(null);
 
   // Pin the initial window for this session. Recomputing the tail on every
@@ -98,27 +104,35 @@ function MessageListImpl({ messages, isStreaming, onForkMessage, messageForks, u
 
   const showEarlier = useCallback(() => {
     const nextStart = recentMessageStart(messages, visibleStart);
-    if (nextStart === visibleStart) return;
+    const fetchEarlier = nextStart === visibleStart;
+    if (fetchEarlier && (!hasMore || loadingEarlier)) return;
     stopFollow.current?.();
     const firstRow = containerRef.current?.querySelector<HTMLElement>('.chat-row');
     if (firstRow) {
       prependAnchor.current = { node: firstRow, top: firstRow.getBoundingClientRect().top };
     }
-    setRevealed({ session: activeSession, start: nextStart });
-  }, [messages, visibleStart, activeSession]);
+    if (!fetchEarlier) {
+      setRevealed({ session: activeSession, start: nextStart });
+      return;
+    }
+    // The rows of the page go before the loaded rows, and all of them mount.
+    void loadEarlierMessages().then(added => {
+      if (!added) prependAnchor.current = null;
+    });
+  }, [messages, visibleStart, activeSession, hasMore, loadingEarlier, loadEarlierMessages]);
 
   // Prepending older rows must leave the previously visible message in place,
   // rather than jumping the reader up by the height of the inserted rows.
   useLayoutEffect(() => {
     const anchor = prependAnchor.current;
-    prependAnchor.current = null;
     const el = containerRef.current;
-    if (anchor && el) {
-      // Measure the same existing row before/after. This also avoids double
-      // adjustment when the browser performs native scroll anchoring.
-      el.scrollTop += anchor.node.getBoundingClientRect().top - anchor.top;
-    }
-  }, [visibleStart]);
+    if (!anchor || !el) return;
+    prependAnchor.current = null;
+    // Measure the same existing row before/after. This also avoids double
+    // adjustment when the browser performs native scroll anchoring.
+    el.scrollTop += anchor.node.getBoundingClientRect().top - anchor.top;
+    handleScroll();
+  }, [visibleStart, firstVisible, handleScroll]);
 
   useEffect(() => {
     // While the end is followed after the first load, the follow scrolls.
@@ -176,14 +190,17 @@ function MessageListImpl({ messages, isStreaming, onForkMessage, messageForks, u
 
       {messages.length > 0 && <SessionOriginLine unlisted={unlistedSession} />}
 
-      {visibleStart > 0 && (
+      {messages.length > 0 && (visibleStart > 0 || hasMore) && (
         <div className="flex justify-center py-3">
           <button
             type="button"
             onClick={showEarlier}
-            className="rounded-md border border-border px-3 py-1.5 text-sm text-text-secondary hover:bg-surface-hover"
+            disabled={visibleStart === 0 && loadingEarlier}
+            className="rounded-md border border-border px-3 py-1.5 text-sm text-text-secondary hover:bg-surface-hover disabled:opacity-60"
           >
-            Show earlier messages ({visibleStart} loaded)
+            {visibleStart > 0
+              ? `Show earlier messages (${visibleStart} loaded)`
+              : loadingEarlier ? 'Loading earlier messages…' : 'Show earlier messages'}
           </button>
         </div>
       )}

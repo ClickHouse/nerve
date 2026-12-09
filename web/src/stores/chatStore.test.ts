@@ -637,6 +637,126 @@ describe('catching up after a reconnect', () => {
     expect(useChatStore.getState().streamingBlocks).toEqual([]);
     await vi.waitFor(() => expect(texts()).toEqual(['hi', 'the whole reply']));
   });
+
+  it('keeps the earlier loaded rows above the newest page', async () => {
+    onSession({
+      messages: [shown(1, 'user', 'old'), shown(2, 'assistant', 'old reply'), shown(3, 'user', 'hi')],
+      messagesHasMore: true,
+    });
+    vi.mocked(api.getMessages).mockResolvedValueOnce({
+      messages: [userRow(3, 'hi'), replyRow(4, 'stored while away')], has_more: true,
+    });
+
+    await useChatStore.getState().catchUp();
+
+    expect(texts()).toEqual(['old', 'old reply', 'hi', 'stored while away']);
+    expect(useChatStore.getState().messagesHasMore).toBe(true);
+  });
+
+  it('drops the earlier rows when more rows arrived than one page holds', async () => {
+    onSession({ messages: [shown(1, 'user', 'old'), shown(2, 'assistant', 'old reply')], messagesHasMore: false });
+    vi.mocked(api.getMessages).mockResolvedValueOnce({
+      messages: [userRow(7, 'new'), replyRow(8, 'new reply')], has_more: true,
+    });
+
+    await useChatStore.getState().catchUp();
+
+    expect(texts()).toEqual(['new', 'new reply']);
+    expect(useChatStore.getState().messagesHasMore).toBe(true);
+    vi.mocked(api.getMessages).mockResolvedValueOnce({ messages: [], has_more: false });
+    await useChatStore.getState().loadEarlierMessages();
+    expect(api.getMessages).toHaveBeenLastCalledWith(SID, 7);
+  });
+});
+
+describe('earlier messages', () => {
+  const userRow = (id: number, text: string) => ({ id, role: 'user', content: text });
+  const shown = (id: number, text: string) =>
+    ({ id, role: 'user' as const, blocks: [{ type: 'text' as const, content: text }] });
+  const texts = () => useChatStore.getState().messages.map(m => m.blocks.map(b => ('content' in b ? b.content : '')).join(''));
+
+  it('reads the page before the first loaded row and puts it first', async () => {
+    onSession({ messages: [shown(5, 'five'), shown(6, 'six')], messagesHasMore: true, loadingEarlier: false });
+    vi.mocked(api.getMessages).mockResolvedValueOnce({
+      messages: [userRow(3, 'three'), userRow(4, 'four')], has_more: false,
+    });
+
+    await expect(useChatStore.getState().loadEarlierMessages()).resolves.toBe(true);
+
+    expect(api.getMessages).toHaveBeenCalledWith(SID, 5);
+    expect(texts()).toEqual(['three', 'four', 'five', 'six']);
+    expect(useChatStore.getState().messagesHasMore).toBe(false);
+    expect(useChatStore.getState().loadingEarlier).toBe(false);
+  });
+
+  it('reads one page at a time', async () => {
+    onSession({ messages: [shown(5, 'five')], messagesHasMore: true, loadingEarlier: false });
+    let answer: (value: { messages: unknown[]; has_more: boolean }) => void = () => {};
+    vi.mocked(api.getMessages).mockReturnValueOnce(new Promise((done) => { answer = done; }));
+
+    const first = useChatStore.getState().loadEarlierMessages();
+    expect(useChatStore.getState().loadingEarlier).toBe(true);
+    await expect(useChatStore.getState().loadEarlierMessages()).resolves.toBe(false);
+    answer({ messages: [userRow(4, 'four')], has_more: true });
+    await first;
+
+    expect(api.getMessages).toHaveBeenCalledTimes(1);
+    expect(texts()).toEqual(['four', 'five']);
+    expect(useChatStore.getState().messagesHasMore).toBe(true);
+  });
+
+  it('reads nothing when the server has no earlier rows', async () => {
+    onSession({ messages: [shown(5, 'five')], messagesHasMore: false, loadingEarlier: false });
+
+    await expect(useChatStore.getState().loadEarlierMessages()).resolves.toBe(false);
+
+    expect(api.getMessages).not.toHaveBeenCalled();
+  });
+
+  it('drops a page that arrives after the rows changed', async () => {
+    onSession({ messages: [shown(5, 'five')], messagesHasMore: true, loadingEarlier: false });
+    let answer: (value: { messages: unknown[]; has_more: boolean }) => void = () => {};
+    vi.mocked(api.getMessages).mockReturnValueOnce(new Promise((done) => { answer = done; }));
+
+    const run = useChatStore.getState().loadEarlierMessages();
+    useChatStore.setState({ messages: [shown(9, 'nine')] });
+    answer({ messages: [userRow(4, 'four')], has_more: false });
+
+    await expect(run).resolves.toBe(false);
+    expect(texts()).toEqual(['nine']);
+    expect(useChatStore.getState().loadingEarlier).toBe(false);
+  });
+});
+
+describe('the todo and task panels of a chat that opens', () => {
+  it('read the tool calls of the older messages that the page does not hold', async () => {
+    onSession({ activeSession: 's-other' });
+    vi.mocked(api.getMessages).mockResolvedValueOnce({
+      messages: [{
+        id: 10, role: 'assistant', content: '',
+        blocks: [{ type: 'tool_call', tool: 'TaskUpdate', tool_use_id: 'u3', input: { taskId: '1', status: 'in_progress' } }],
+      }],
+      has_more: true,
+      history_calls: [
+        {
+          type: 'tool_call', tool: 'TodoWrite', tool_use_id: 'u1',
+          input: { todos: [{ content: 'Write the parser', status: 'pending', activeForm: 'Writing the parser' }] },
+        },
+        {
+          type: 'tool_call', tool: 'TaskCreate', tool_use_id: 'u2',
+          input: { subject: 'Ship the parser' }, result: 'Task #1 created successfully: Ship the parser',
+        },
+      ],
+    });
+
+    await useChatStore.getState().switchSession(SID);
+
+    const state = useChatStore.getState();
+    expect(state.messages.map(m => m.id)).toEqual([10]);
+    expect(state.messagesHasMore).toBe(true);
+    expect(state.currentTodos.map(t => t.content)).toEqual(['Write the parser']);
+    expect(state.currentCCTasks.map(t => [t.id, t.subject, t.status])).toEqual([['1', 'Ship the parser', 'in_progress']]);
+  });
 });
 
 describe('starting a chat from the Inbox', () => {
