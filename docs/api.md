@@ -1353,8 +1353,9 @@ with no tokens and tools that load only on demand are not in the list), and
 auto-compact is off). Otherwise (`live: false`: a Codex session, no live
 runtime, or a runtime that did not answer) the totals come from the last
 turn's usage, as the context bar estimates them, and `categories` is empty.
-`can_compact` is `true` when the session has a live Claude runtime. `404`
-for an unknown session.
+`can_compact` is `true` when the session has a live Claude runtime, or no
+live runtime and a stored Claude conversation (not for archived or satellite
+sessions). `404` for an unknown session.
 
 ```json
 Response: {
@@ -1371,9 +1372,10 @@ Response: {
 
 #### `POST /api/sessions/{id}/compact`
 Compact the conversation: the runtime replaces the earlier messages with a
-summary, which frees context. The transcript in Nerve does not change. The
-compact runs as a turn: it takes the session's run lock, the session shows
-as running, and Stop ends it. Its cost and usage are recorded as for any
+summary, which frees context. The transcript in Nerve does not change. When
+the session has no live runtime, the compact starts one that resumes the
+conversation, as a message does. The compact runs as a turn: it takes the
+session's run lock, the session shows as running, and Stop ends it. Its cost and usage are recorded as for any
 turn, with no message. Its usage (the `done` event and the session's last
 usage) has `context_tokens`, the context use measured after the compact.
 A compact that compacts records the session event `compacted` with the
@@ -1381,7 +1383,7 @@ person as actor and cause (see [Session changes](accounts.md#session-changes)).
 Responds with the `GET /api/sessions/{id}/context` shape, measured again.
 
 Errors are `{"detail": {"code": "…", "message": "…"}}`: `404`
-`session_not_found`; `409` `unavailable` (no live Claude runtime), `busy` (a
+`session_not_found`; `409` `unavailable` (`can_compact` is `false`), `busy` (a
 turn runs or waits), `nothing_to_compact` (the runtime has no messages yet;
 its answer is not shown in the chat) or `stopped`; `502` `failed` (the
 runtime reported an error); `503` `not_accepting_turns` (Nerve shuts down).

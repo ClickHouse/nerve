@@ -61,7 +61,7 @@ async def _context_view(deps: Any, session_id: str) -> dict:
     return {
         "session_id": session_id,
         "live": live is not None,
-        "can_compact": deps.engine.can_compact(session_id),
+        "can_compact": await deps.engine.can_compact(session_id),
         **(live or _last_turn_totals(session)),
     }
 

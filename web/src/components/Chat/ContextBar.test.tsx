@@ -101,6 +101,30 @@ describe('ContextBar', () => {
       .toHaveTextContent('~33.0k of 200.0k tokens');
   });
 
+  it('offers Compact for a Claude chat whose runtime is not running', async () => {
+    getContext.mockResolvedValue({ ...TOTALS, can_compact: true });
+    compactSession.mockResolvedValue({ ...LIVE, total_tokens: 17862 });
+    const user = renderBar();
+    await user.click(trigger());
+    expect(await screen.findByText(
+      'The chat’s runtime is not running. The breakdown shows after the next message or a compact.',
+    )).toBeInTheDocument();
+    expect(screen.queryByRole('list', { name: 'Context by category' })).toBeNull();
+    await user.click(within(popover()).getByRole('button', { name: 'Compact…' }));
+    await user.click(within(popover()).getByRole('button', { name: 'Compact' }));
+    expect(compactSession).toHaveBeenCalledWith('s-1');
+    expect(await screen.findByRole('list', { name: 'Context by category' })).toBeInTheDocument();
+    expect(screen.queryByText(/runtime is not running/)).toBeNull();
+  });
+
+  it('shows no Compact for a Claude chat with no conversation', async () => {
+    getContext.mockResolvedValue(TOTALS);
+    const user = renderBar();
+    await user.click(trigger());
+    expect(await screen.findByText('The breakdown shows after the next message.')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /Compact/ })).toBeNull();
+  });
+
   it('compacts after the confirmation and shows what it freed', async () => {
     getContext.mockResolvedValue(LIVE);
     compactSession.mockResolvedValue({
