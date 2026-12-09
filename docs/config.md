@@ -1154,16 +1154,15 @@ codex:
   `cost_basis: api_billed`. A model that the Codex catalog does not list
   must be in `codex.models`.
 - Codex uses the catalog that its binary bundles, and that catalog does
-  not list the models that only the endpoint serves. Nerve knows such
-  models and the bundled model that each one is an edition of: the Daybreak
-  Blue models of Amazon Bedrock (`gpt-daybreak-blue-6-sol`,
-  `gpt-daybreak-blue-6-luna`, `gpt-daybreak-blue-5.6-sol`). When the endpoint
-  lists one of them in `GET <base_url>/models`, Nerve copies the bundled
-  entry of its base model, without the reasoning efforts that the endpoint
-  refuses, and gives Codex the catalog in
-  `<home_dir>/nerve-managed/gateway-model-catalog.json` (`model_catalog_json`).
-  The preflight and the sessions use it. Nerve lists the endpoint's models at
-  most every 5 minutes, and keeps the last file when a listing fails.
+  not list the Daybreak Blue models of Amazon Bedrock
+  (`gpt-daybreak-blue-6-sol`, `gpt-daybreak-blue-6-luna`,
+  `gpt-daybreak-blue-5.6-sol`). For each one, Nerve copies the bundled entry
+  of the model that it is an edition of (GPT-6 Sol, GPT-6 Luna, GPT-5.6 Sol),
+  without the `ultra` effort, and gives Codex the catalog in
+  `<home_dir>/nerve-managed/gateway-model-catalog.json` (`model_catalog_json`),
+  once for each Codex version. The preflight and the sessions use it. Nerve
+  does not check that the endpoint serves these models: remove them from
+  `codex.models` for an endpoint that does not.
 - Ultracode is not available in this mode, because the Ultracode workers
   do not use the endpoint. When `codex.ultracode.enabled` is also set, Nerve
   logs a config warning and keeps Ultracode off: it does not install the
