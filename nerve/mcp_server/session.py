@@ -23,8 +23,10 @@ the next call starts a new one. Its ID contains the person's actor ID (see
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import re
+import weakref
 from collections import OrderedDict
 from typing import TYPE_CHECKING
 
@@ -69,8 +71,9 @@ _GENERATION = re.compile(r"[1-9][0-9]{0,8}")
 # person and a client name in memory. The pair used least recently goes first.
 _PERSON_SESSIONS_CACHED = 1024
 
-# The generations that one resolve tries when the session that it creates is
-# archived at once (another request created it, and the person archived it).
+# The generations that one resolve tries when the row of the generation that
+# it creates is archived (a row that another writer made with that ID, which
+# the insert does not replace).
 _PERSON_CREATE_ATTEMPTS = 3
 
 
@@ -114,6 +117,12 @@ class SatelliteSessionResolver:
         # The satellite session that resolve_person gave last, by actor ID and
         # client name.
         self._person_sessions: OrderedDict[tuple[str, str], str] = OrderedDict()
+        # One database resolve at a time for each pair, so that two requests
+        # do not choose and create generations at the same time. A lock goes
+        # when no request holds it.
+        self._person_locks: weakref.WeakValueDictionary[tuple[str, str], asyncio.Lock] = (
+            weakref.WeakValueDictionary()
+        )
 
     @staticmethod
     def build_session_id(client_name: str, identifier: str) -> str:
@@ -275,11 +284,15 @@ class SatelliteSessionResolver:
         :meth:`build_person_session_id`) of the sessions and of the deleted
         sessions. When the person archived or deleted it, the call starts the
         next generation: a call never writes into an archived or a deleted
-        session and never brings one back. When the new generation is
-        archived already (another request made it, and the person archived
-        it in the meantime), the call takes the next one, at most
-        :data:`_PERSON_CREATE_ATTEMPTS` generations. The Codex thread
-        convergence of :meth:`resolve` does not apply.
+        session and never brings one back (a deleted session keeps its
+        ``session_deletions`` record, so its generation is never made
+        again). Each new generation is above every generation that the
+        resolver saw, and the resolves of one pair run one at a time. When
+        the insert finds an archived row of the new generation (another
+        writer made it), the call reads the generations again and takes the
+        next one, at most
+        :data:`_PERSON_CREATE_ATTEMPTS` times. The Codex thread convergence
+        of :meth:`resolve` does not apply.
 
         Raises :class:`SatelliteSessionRefused` when the session exists and
         another actor created it, or when no generation is open after those
@@ -310,8 +323,19 @@ class SatelliteSessionResolver:
     async def _find_person_session(self, actor: "Actor", client: str) -> str:
         """The person's satellite session of *client*, from the database: see
         :meth:`resolve_person`."""
+        key = (actor.actor_id, client)
+        lock = self._person_locks.get(key)
+        if lock is None:
+            lock = asyncio.Lock()
+            self._person_locks[key] = lock
+        async with lock:
+            return await self._find_person_session_locked(actor, client)
+
+    async def _highest_person_generation(self, actor: "Actor", client: str) -> int:
+        """The highest generation of the person's sessions of *client*, of
+        the sessions and of the deleted sessions."""
         prefix = f"external:{client}:{actor.actor_id}:"
-        generation = max(
+        return max(
             (
                 int(sid[len(prefix):])
                 for sid in await self.db.session_ids_with_prefix(prefix)
@@ -319,19 +343,19 @@ class SatelliteSessionResolver:
             ),
             default=0,
         )
+
+    async def _find_person_session_locked(self, actor: "Actor", client: str) -> str:
+        generation = await self._highest_person_generation(actor, client)
         sid = self.build_person_session_id(client, actor.actor_id, generation)
         row = await self.db.get_session(sid) if generation else None
-        attempts = 0
-        while row is None or row.get("status") == "archived":
-            # The first call, or the person archived or deleted the session.
-            # The insert does not replace a row that another request made in
-            # the meantime: it returns that row, which is checked again.
-            if attempts == _PERSON_CREATE_ATTEMPTS:
-                raise SatelliteSessionRefused(
-                    "No open satellite session could be made for this client",
-                )
-            attempts += 1
-            generation += 1
+        if row is not None and row.get("status") != "archived":
+            if row.get("created_by_actor_id") != actor.actor_id:
+                raise SatelliteSessionRefused("This MCP session belongs to another actor")
+            return sid
+        # The first call, or the person archived or deleted the session.
+        seen = generation
+        for _attempt in range(_PERSON_CREATE_ATTEMPTS):
+            generation = seen + 1
             sid = self.build_person_session_id(client, actor.actor_id, generation)
             try:
                 row = await self.db.create_session(
@@ -343,15 +367,20 @@ class SatelliteSessionResolver:
                     actor=actor,
                     origin=external_origin(client),
                 )
-                logger.info("Created satellite session %s for a person", sid)
             except Exception:
                 await self._survivable_or_raise(sid)
-                row = await self.db.get_session(sid)
-        if row.get("created_by_actor_id") != actor.actor_id:
-            raise SatelliteSessionRefused(
-                "This MCP session belongs to another actor",
-            )
-        return sid
+                row = await self.db.get_session(sid) or {}
+            if row.get("created_by_actor_id") != actor.actor_id:
+                raise SatelliteSessionRefused("This MCP session belongs to another actor")
+            if row.get("status") != "archived":
+                logger.info("Created satellite session %s for a person", sid)
+                return sid
+            # The insert found an archived row that another writer made with
+            # this ID: read the generations again, and go above all of them.
+            seen = max(generation, await self._highest_person_generation(actor, client))
+        raise SatelliteSessionRefused(
+            "No open satellite session could be made for this client",
+        )
 
     async def _survivable_or_raise(self, sid: str) -> None:
         """Swallow a lost create race only when the required row now exists."""

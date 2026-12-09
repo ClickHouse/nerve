@@ -11,6 +11,7 @@ Verifies that:
 
 from __future__ import annotations
 
+import asyncio
 import json
 
 import pytest
@@ -229,3 +230,105 @@ async def test_no_open_generation_after_the_attempts_is_refused(db, monkeypatch)
 
     with pytest.raises(SatelliteSessionRefused):
         await resolver.resolve_person(person)
+
+
+@pytest.mark.asyncio
+async def test_the_retry_reads_the_generations_again(db, monkeypatch):
+    """While this request inserts generation 1, another writer makes it and
+    the person archives it; the writer also makes generation 2 and the
+    person deletes it. The retry goes above both: the deleted generation
+    does not come back."""
+    person = _person(3)
+    await ensure_actor_row(db, person)
+    resolver = SatelliteSessionResolver(db)
+    create = db.create_session
+    prefix = f"external:external:{person.actor_id}"
+    raced: list[str] = []
+
+    async def _create_session(**kwargs):
+        if not raced:
+            raced.append(kwargs["session_id"])
+            await create(**kwargs)
+            await db.update_session_fields(f"{prefix}:1", {"status": "archived"})
+            await create(**{**kwargs, "session_id": f"{prefix}:2"})
+            await db.delete_session(f"{prefix}:2")
+        return await create(**kwargs)
+
+    monkeypatch.setattr(db, "create_session", _create_session)
+
+    sid = await resolver.resolve_person(person)
+
+    assert sid == f"{prefix}:3"
+    assert await db.get_session(f"{prefix}:2") is None
+    assert await db.closed_session_reason(f"{prefix}:2") == "deleted"
+
+
+@pytest.mark.asyncio
+async def test_concurrent_resolves_of_a_pair_make_one_generation(db):
+    person = _person(4)
+    await ensure_actor_row(db, person)
+    resolver = SatelliteSessionResolver(db)
+    prefix = f"external:external:{person.actor_id}"
+    first = await resolver.resolve_person(person)
+    await db.update_session_fields(first, {"status": "archived"})
+
+    seen = await asyncio.gather(*(resolver.resolve_person(person) for _ in range(5)))
+
+    assert set(seen) == {f"{prefix}:2"}
+    assert sorted(await db.session_ids_with_prefix(f"{prefix}:")) == [f"{prefix}:1", f"{prefix}:2"]
+    # The lock of the pair goes when no request holds it.
+    assert len(resolver._person_locks) == 0
+
+
+@pytest.mark.asyncio
+async def test_a_deleted_generation_is_never_made_again(db):
+    """Also by a resolver that does not know it (a new process)."""
+    person = _person(5)
+    await ensure_actor_row(db, person)
+    prefix = f"external:external:{person.actor_id}"
+    for generation in (1, 2):
+        sid = await SatelliteSessionResolver(db).resolve_person(person)
+        assert sid == f"{prefix}:{generation}"
+        await db.delete_session(sid)
+
+    assert await SatelliteSessionResolver(db).resolve_person(person) == f"{prefix}:3"
+    for generation in (1, 2):
+        assert await db.get_session(f"{prefix}:{generation}") is None
+
+
+@pytest.mark.asyncio
+async def test_no_resolve_makes_a_generation_inside_another_ones_window(db, monkeypatch):
+    """Request A reads the generations and pauses before its insert. Request
+    B of the same pair must not make a generation in that window: if it did,
+    and the person deleted it, A's insert would bring the deleted session
+    back."""
+    person = _person(6)
+    await ensure_actor_row(db, person)
+    resolver = SatelliteSessionResolver(db)
+    prefix = f"external:external:{person.actor_id}"
+    await db.update_session_fields(await resolver.resolve_person(person), {"status": "archived"})
+    resolver._person_sessions.clear()
+    paused, go_on = asyncio.Event(), asyncio.Event()
+    read = db.get_session
+
+    async def _get_session(session_id):
+        if session_id == f"{prefix}:1" and not paused.is_set():
+            paused.set()
+            await go_on.wait()
+        return await read(session_id)
+
+    monkeypatch.setattr(db, "get_session", _get_session)
+
+    a = asyncio.create_task(resolver.resolve_person(person))
+    await asyncio.wait_for(paused.wait(), 5)
+    b = asyncio.create_task(resolver.resolve_person(person))
+    await asyncio.wait({b}, timeout=1)
+    if b.done():
+        await db.delete_session(b.result())   # the person deletes it at once
+    go_on.set()
+    got = await asyncio.wait_for(asyncio.gather(a, b), 5)
+
+    for sid in await db.session_ids_with_prefix(f"{prefix}:"):
+        if await db.get_session_deletion(sid) is not None:
+            assert await read(sid) is None, f"{sid} came back"
+    assert set(got) == {f"{prefix}:2"}
