@@ -77,7 +77,7 @@ CSV_SUFFIX = ".csv"
 # The reserved folder of the kit in a bundle, and the kit files by name.
 # ``web/src/kit/files.json`` lists the same names for the build.
 KIT_FOLDER = "nerve-kit"
-KIT_FILES = frozenset({"kit.css", "deck.css", "deck.js", "table.js", "markdown.js"})
+KIT_FILES = frozenset({"kit.css", "deck.css", "deck.js", "table.js", "markdown.js", "chat.css", "chat.js"})
 # The kit files of the web build. ``npm run build`` writes them.
 KIT_DIR = Path(__file__).resolve().parent.parent.parent / "web" / "dist" / KIT_FOLDER
 

@@ -1,0 +1,28 @@
+/* The rules of the chat page of the Nerve kit (nerve-kit/chat.css). The kit
+   build puts them after the stylesheet of the app (src/index.css), compiles
+   both with Tailwind over the source files of the kit scripts only, and adds
+   the values of the Click UI tokens that they use (scripts/build-kit.mjs).
+   So the page has the look of the chat. Light and dark follow the system
+   setting: the page sets `data-cui-theme` on the root element. The file
+   loads nothing: no font file, no image. */
+
+#nerve-kit-page { display: block; min-height: 100vh; }
+
+.nk-chat-empty { color: var(--theme-text-muted); text-align: center; margin: 48px 16px; }
+
+/* The picture of a diagram or chart: a file of the bundle, scaled down to
+   the column, never up. */
+.rich-stage > img { display: block; max-width: 100%; height: auto; margin: 0 auto; }
+
+/* A link of a text, as plain text with its address (kit/markdown.tsx). */
+.markdown-content .nk-md-address { color: var(--theme-text-muted); overflow-wrap: anywhere; }
+
+/* An off-screen message skips its layout and paint, as in the chat. */
+.nk-chat-row { content-visibility: auto; contain-intrinsic-size: auto 400px; }
+
+@media print {
+  .nk-chat-row { content-visibility: visible; }
+  .nk-chat-download,
+  .nk-chat-more,
+  .rich-figure-toolbar { display: none !important; }
+}

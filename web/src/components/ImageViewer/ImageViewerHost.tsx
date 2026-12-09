@@ -47,8 +47,12 @@ const actionClass = 'inline-flex items-center justify-center h-8 w-8 rounded tex
  * picture in the zoomable Lightbox. Mounted once, in App. It steps through
  * the set and stops at its first and last image. On close, focus goes to
  * the link of the image that showed last.
+ *
+ * `fileActions={false}` leaves out Open original and Download: the chat page
+ * of the artifact kit runs in a frame that can open no tab and start no
+ * download.
  */
-export function ImageViewerHost() {
+export function ImageViewerHost({ fileActions = true }: { fileActions?: boolean }) {
   const [state, setState] = useState<{ images: ViewerImage[]; index: number } | null>(null);
   // The picture on screen, and its place in the set: the last one that
   // loaded. While the next one loads, the dialog keeps showing this one
@@ -146,7 +150,7 @@ export function ImageViewerHost() {
       size={{ width: shown.width, height: shown.height }}
       initialView="fit-down"
       nav={{ index: shown.index, count: state.images.length, onPrev: () => step(-1), onNext: () => step(1) }}
-      actions={(
+      actions={fileActions && (
         <>
           <a href={shown.src} target="_blank" rel="noopener noreferrer" title="Open original" aria-label="Open original" className={actionClass}>
             <ExternalLink size={16} />

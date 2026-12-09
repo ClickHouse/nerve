@@ -1,0 +1,133 @@
+{
+  "format": 1,
+  "title": "Cost report for the platform team",
+  "agent": "Nerve",
+  "sharedBy": "Alice Example",
+  "sharedAt": "2026-12-01T10:30:00Z",
+  "scope": "chat",
+  "actors": {
+    "p1": "Alice Example",
+    "p2": "Bob Example"
+  },
+  "messages": [
+    {
+      "role": "user",
+      "created_at": "2026-12-01T10:00:00Z",
+      "actor": "p1",
+      "blocks": [
+        {
+          "type": "text",
+          "content": "Draw the flow of the cost report, please."
+        },
+        {
+          "type": "image",
+          "url": "images/1.png",
+          "filename": "screen.png",
+          "media_type": "image/png"
+        },
+        {
+          "type": "file",
+          "url": "",
+          "filename": "costs.xlsx",
+          "note": "not_included"
+        }
+      ]
+    },
+    {
+      "role": "assistant",
+      "created_at": "2026-12-01T10:01:00Z",
+      "blocks": [
+        {
+          "type": "text",
+          "content": "I read the data first."
+        },
+        {
+          "type": "tool_call",
+          "toolUseId": "t1",
+          "tool": "Bash",
+          "input": {},
+          "status": "complete"
+        },
+        {
+          "type": "tool_call",
+          "toolUseId": "t2",
+          "tool": "Read",
+          "input": {},
+          "status": "complete",
+          "isError": true
+        },
+        {
+          "type": "tool_call",
+          "toolUseId": "t3",
+          "tool": "Grep",
+          "input": {},
+          "status": "running"
+        },
+        {
+          "type": "text",
+          "content": "Here is the flow:\n\n```mermaid\ngraph TD; A-->B\n```\n\nAnd a chart that has no picture:\n\n```vega-lite\n{\"mark\": \"bar\"}\n```"
+        },
+        {
+          "type": "tool_call",
+          "toolUseId": "t4",
+          "tool": "mcp__nerve__publish_artifact",
+          "input": {},
+          "status": "complete",
+          "result": "Published \"Cost report\" as version 3.\nViewer address: https://artifacts.example.test/t/acme/a/7d1c2b3a-4e5f-4a6b-8c7d-9e0f1a2b3c4d"
+        },
+        {
+          "type": "text",
+          "content": "A widget:\n\n```widget\n<button>Hi</button>\n```\n\nSee [the docs](https://example.test/docs) and ![a chart](https://example.test/c.png)."
+        },
+        {
+          "type": "image",
+          "url": "images/2.png",
+          "filename": "chart.png",
+          "media_type": "image/png"
+        },
+        {
+          "type": "file",
+          "url": "",
+          "filename": "report.pdf",
+          "note": "outside"
+        }
+      ]
+    },
+    {
+      "role": "user",
+      "created_at": "2026-12-01T10:02:00Z",
+      "actor": "p2",
+      "blocks": [
+        {
+          "type": "text",
+          "content": "Thanks, this helps."
+        }
+      ]
+    },
+    {
+      "role": "assistant",
+      "created_at": "2026-12-01T10:30:00Z",
+      "blocks": [
+        {
+          "type": "wakeup"
+        },
+        {
+          "type": "text",
+          "content": "The report is ready."
+        }
+      ]
+    }
+  ],
+  "pictures": [
+    {
+      "kind": "mermaid",
+      "source": "graph TD; A-->B",
+      "src": "pictures/1.svg"
+    }
+  ],
+  "leftOut": {
+    "files": 2,
+    "images": 0,
+    "widgets": 1
+  }
+}

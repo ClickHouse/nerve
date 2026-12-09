@@ -1,7 +1,8 @@
 # Artifact kit
 
 The artifact kit is a set of static files of the web build that draw a page
-of a bundle in the browser: a deck helper, a table page and a Markdown page.
+of a bundle in the browser: a deck helper, a table page, a Markdown page and
+the page of a shared chat.
 A bundle has them in its reserved folder `nerve-kit/`. The
 [Preview tab](web-ui.md#preview) shows a bundle with them.
 
@@ -11,6 +12,7 @@ A bundle has them in its reserved folder `nerve-kit/`. The
 | `nerve-kit/table.js` | The table page of a CSV file |
 | `nerve-kit/markdown.js` | The Markdown page of a Markdown file |
 | `nerve-kit/kit.css` | The styles of the table page and the Markdown page, light and dark |
+| `nerve-kit/chat.js`, `nerve-kit/chat.css` | The page of a shared chat, light and dark |
 
 A page asks for a kit file with a relative address, for example
 `nerve-kit/deck.js`. The bundle gets the kit files that its entry page
@@ -114,6 +116,31 @@ it, and no text of the file becomes markup of the page.
   that names a kit script and carries its own data gets the same refusal.
   A field of any length within these limits is fine.
 
+## A shared chat
+
+The runtime generates the bundle of a shared chat: an `index.html` that
+names `nerve-kit/chat.css` and `nerve-kit/chat.js` in its `<head>`, holds
+the chat as JSON data in `<script type="application/json"
+id="nerve-kit-chat">` and has an empty `<main id="nerve-kit-page">`. The
+bundle also has `chat.md` (the chat as Markdown, for the download), the
+images of the chat as `images/<n>.<ext>` and the pictures of its diagrams
+and charts as `pictures/<n>.svg`.
+
+- The page draws the chat with the message components of the chat. A tool
+  call is one line with its name and its state, without its input and its
+  output. A published artifact is the card of the chat with an **Open**
+  button. A diagram or a chart shows its picture, with the source one click
+  away; without a picture it shows as code, as does a widget. An image
+  opens in the image viewer of the chat. A file shows its name only. A link
+  and an image of a text show as on the Markdown page.
+- The page draws the first 100 messages, and the next ones as the person
+  scrolls (or with a button). Before it prints, it draws all messages.
+- The page uses only the fields of the format that it knows, and loads
+  only the files of the bundle with the names above.
+- Limits: the data is at most 20 MiB in UTF-8; the page checks the size
+  before it parses. The page shows at most 500 images (others show as a
+  file line) and 200 pictures (others show as code).
+
 ## Messages
 
 A kit page talks to the page around its frame (the host, for example the
@@ -126,13 +153,18 @@ From the kit page:
 {"channel": "nerve-artifact", "v": 1, "type": "ready", "kind": "deck", "canPrint": true, "slides": 12, "slide": 1}
 {"channel": "nerve-artifact", "v": 1, "type": "ready", "kind": "table", "canPrint": false}
 {"channel": "nerve-artifact", "v": 1, "type": "ready", "kind": "markdown", "canPrint": true}
+{"channel": "nerve-artifact", "v": 1, "type": "ready", "kind": "chat", "canPrint": true}
 {"channel": "nerve-artifact", "v": 1, "type": "slide", "slide": 3, "slides": 12}
 {"channel": "nerve-artifact", "v": 1, "type": "download"}
+{"channel": "nerve-artifact", "v": 1, "type": "open", "artifact": "7d1c2b3a-4e5f-4a6b-8c7d-9e0f1a2b3c4d"}
 ```
 
 `ready` comes at load and as the answer to `hello`. A deck without slides
-says `ready` without `slides` and `slide`. `download` comes from a table or
-Markdown page.
+says `ready` without `slides` and `slide`. `download` comes from a table,
+Markdown or chat page. `open` comes from the Open button of a published
+artifact on a chat page: it asks the host for a new tab with that artifact.
+It has only the ID of the artifact, a lower-case UUID; the host makes the
+address. The Preview tab ignores it.
 
 To the kit page:
 
@@ -155,5 +187,9 @@ value out of range.
 `npm run build` in `web/` builds the kit after the web UI
 (`web/scripts/build-kit.mjs`) into `web/dist/nerve-kit/`. The names are
 fixed in `web/src/kit/files.json` and in `KIT_FILES` of
-`nerve/artifacts/bundle.py`. Without a build, a bundle that needs a kit file
-is refused with `kit_missing`.
+`nerve/artifacts/bundle.py`. `chat.css` is the stylesheet of the web UI,
+compiled with Tailwind for the classes of the chat page only. The build
+fails when a kit file names an address of the network or loads another
+file, and when `chat.js` holds a diagram or chart library or a store, the
+API client or the router of the web UI. Without a build, a bundle that
+needs a kit file is refused with `kit_missing`.
