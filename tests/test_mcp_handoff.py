@@ -35,6 +35,7 @@ from tests.test_mcp_person_calls import (  # noqa: F401 (fixtures)
     ALICE,
     BOB,
     _no_process_verifier,
+    _satellite,
     _system,
     external,
     instance,
@@ -198,7 +199,7 @@ class TestAgentSend:
         assert session["source"] == "web"
         assert session["trigger"] == "external"
         assert json.loads(session["origin_detail"]) == {
-            "client": "claude-code", "tool": "agent_send",
+            "client": "external", "tool": "agent_send",
         }
         listed = {row["id"] for row in await instance.db.list_sessions(limit=50)}
         assert sent["session_id"] in listed
@@ -311,7 +312,7 @@ class TestOnlyThePersonsSessions:
             )
         elif kind == "satellite":
             await instance.result(alice, sid, "task_list", {})
-            session_id = f"external:claude-code:{ALICE}:1"
+            session_id = _satellite()
             assert await instance.db.get_session(session_id) is not None
         else:
             session_id = "no-such-session"
