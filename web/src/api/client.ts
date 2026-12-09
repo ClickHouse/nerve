@@ -1208,17 +1208,35 @@ export function apiErrorCode(e: unknown): string | null {
  * body is `{"detail": {...}}`, or null.
  */
 export function apiErrorDetail(e: unknown): Record<string, unknown> | null {
-  if (!(e instanceof Error)) return null;
+  const detail = errorBodyDetail(e);
+  return detail && typeof detail === 'object' ? detail as Record<string, unknown> : null;
+}
+
+/**
+ * The sentence of a failed request: the `detail` of a body like
+ * `{"detail": "..."}`, or `detail.message` of a body like
+ * `{"detail": {"code": "...", "message": "..."}}`. Null for any other error
+ * or body.
+ */
+export function apiErrorSentence(e: unknown): string | null {
+  const detail = errorBodyDetail(e);
+  if (typeof detail === 'string') return detail;
+  const message = apiErrorDetail(e)?.message;
+  return typeof message === 'string' ? message : null;
+}
+
+/** The `detail` member of the JSON body of an `ApiError` (message
+ * `"<status>: <body>"`), or undefined. */
+function errorBodyDetail(e: unknown): unknown {
+  if (!(e instanceof Error)) return undefined;
   const raw = e.message;
   const colon = raw.indexOf(':');
-  if (colon < 0) return null;
+  if (colon < 0) return undefined;
   try {
     const parsed: unknown = JSON.parse(raw.slice(colon + 1).trim());
-    if (!parsed || typeof parsed !== 'object' || !('detail' in parsed)) return null;
-    const detail: unknown = parsed.detail;
-    return detail && typeof detail === 'object' ? detail as Record<string, unknown> : null;
+    return parsed && typeof parsed === 'object' && 'detail' in parsed ? parsed.detail : undefined;
   } catch {
-    return null; // not a JSON body
+    return undefined; // not a JSON body
   }
 }
 

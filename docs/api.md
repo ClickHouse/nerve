@@ -1994,6 +1994,15 @@ Response: { "id": "code-review", "name": "code-review", "updated": true }
 A platform skill gets HTTP 403 with
 `{"detail": "This skill is provided by the platform and cannot be changed here."}`.
 
+A frontmatter that Nerve cannot read gets HTTP 400 with a sentence that
+names the problem, and the file does not change: a block with no closing
+`---`, YAML that does not load or is not a mapping, a `name` or
+`description` that is not text, or an empty name. For example:
+`{"detail": "The frontmatter has a name that is not text: YAML reads it as a list. Write the name as text, in quotes if necessary."}`.
+The Skills page shows the sentence and keeps the edits. A text with no
+frontmatter block is written: the name is the id, and the description is
+empty. Nerve skips a byte-order mark at the start of a `SKILL.md`.
+
 #### `DELETE /api/skills/{id}`
 Delete a skill (removes the directory, the index row, the on or off choice and
 the usage records). A platform skill gets HTTP 403, as for `PUT`.

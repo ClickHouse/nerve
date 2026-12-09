@@ -20,6 +20,7 @@ from nerve.skills.manager import (
     ACTION_CREATE,
     ACTION_UPDATE,
     SOURCE_WORKSPACE,
+    SkillContentError,
     SkillExistsError,
     SkillNotInSessionError,
 )
@@ -221,6 +222,12 @@ async def skill_update_handler(ctx: ToolContext, args: dict) -> ToolResult:
         )
         return ToolResult.text(
             f"Skill updated: **{meta.name}** (`{meta.id}`) v{meta.version}"
+        )
+    except SkillContentError as e:
+        logger.info("skill_update of %s refused: the frontmatter has a problem", skill_id)
+        return ToolResult.text(
+            f"The skill was not updated. {e} Fix the frontmatter and call skill_update again.",
+            is_error=True,
         )
     except Exception as e:
         logger.error("skill_update failed: %s", e)

@@ -24,6 +24,12 @@
     "retryAfter": false
   },
   {
+    "reason": "no_change",
+    "retryable": false,
+    "status": 409,
+    "retryAfter": false
+  },
+  {
     "reason": "duplicate_name",
     "retryable": false,
     "status": 409,

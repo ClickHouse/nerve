@@ -3225,19 +3225,31 @@ Nerve then does these steps:
   description come from the frontmatter of `SKILL.md` (the name is the
   folder name when the frontmatter has none): 1 to 256 bytes and at most
   1024 bytes. A frontmatter with a YAML alias (`*name`, also in a merge
-  key) refuses the proposal before Nerve loads the YAML.
+  key) refuses the proposal before Nerve loads the YAML. A frontmatter that
+  Nerve cannot read refuses the proposal (`candidate_invalid`) with a
+  sentence that names the problem: a block with no closing `---`, YAML that
+  does not load (with its line), YAML that is not a mapping, a `name` or
+  `description` that is not text (a list, a number, true or false, a
+  mapping, null), or an empty name. A `SKILL.md` with no frontmatter block
+  is a correct candidate. Nerve skips a byte-order mark at the start of
+  `SKILL.md`, and sends the text without it.
 - The base version (`baseVersion`, a version number, or `null` for a new
-  skill) is the release of the item that the session holds: the
-  release that its prompt and tools started with. When the session does not
-  hold the item, it is the release that Nerve serves (the pinned release
-  while a pin is in effect). When the library document has the item and
+  skill) is the release of the item that the current turn holds: the
+  release that the prompt and tools of the turn started with. A turn keeps
+  its releases; the next turn gets the release that Nerve serves. When the
+  turn does not hold the item, it is the release that Nerve serves (the
+  pinned release while a pin is in effect). When the library document has the item and
   Nerve does not serve its release (for example, its archive is not in the
   cache yet), or when the organization suspended the item, the tool sends
   nothing and gives `release_unavailable`. When Nerve has no library
   document yet, the tool sends nothing and gives `no_document`. Only when a
   library document does not have the item is the proposal for a new skill. The reviewer sees the candidate
   against the current version, and the library refuses a base that is not
-  the current version (`base_not_current`).
+  the current version (`base_not_current`). When a pin in effect holds the
+  agent at the base version and the library has a newer current version,
+  the tool sends nothing and gives `base_not_current` with both version
+  numbers: a person moves the pin, or makes the agent follow updates, on
+  the Skills page, and the agent proposes again in a new turn.
 - It states the session that calls the tool and the person for whom the
   session runs. A session that Nerve has no record of sends nothing. The
   person is stated only when the cause of the session is a human actor of
@@ -3280,10 +3292,11 @@ status, and a known reason with another status is not a valid answer:
 | --- | --- | --- |
 | `invalid_request` | 400 | The gateway or the control plane refused the arguments |
 | `item_not_found` | 409 | No item with this id that the agent can propose to (also a skill that the agent does not have and that exists, and a new skill with the slug of an existing one) |
-| `base_not_current` | 409 | The item has a newer version |
+| `base_not_current` | 409 | The item has a newer version than the base version. The result says that a person first moves a pin that holds an older version, and that the agent proposes again in a new turn |
 | `duplicate_name` | 409 | Another skill that the organization can see has this name |
 | `duplicate_content` | 409 | The current version of another skill has these files |
 | `proposal_limit` | 409 | The agent has 10 open proposals |
+| `no_change` | 409 | The candidate has the same files, name and description as the current version of the skill |
 | `rate_limited` | 429 | The agent sent 5 proposals within 10 minutes. The result names the wait from `Retry-After` (1 to 600 seconds; 10 minutes when it is missing) |
 | `agent_request_limit` | 429 | The gateway had too many requests of the agent in progress. Nothing was sent on. The result names the wait from `Retry-After` (1 minute when it is missing) |
 | `library_unavailable` | 503 | The control plane did not answer the gateway, or answered something else |

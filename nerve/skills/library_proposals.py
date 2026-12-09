@@ -14,10 +14,15 @@ that led to the change. Nerve:
    folder (:func:`read_candidate`), relative to a descriptor of the
    workspace, with no link at any name. Any other file, folder or link
    refuses the proposal. The name and the description come from the
-   frontmatter.
-3. takes the base version from the release of the item that the session
-   holds, else from the release that Nerve serves, else proposes a new item
-   (``baseVersion`` null).
+   frontmatter. A frontmatter that Nerve cannot read refuses the proposal;
+   a ``SKILL.md`` with no frontmatter has the folder name as its name.
+   Nerve sends ``SKILL.md`` without a byte-order mark.
+3. takes the base version from the release of the item that the current
+   turn holds, else from the release that Nerve serves, else proposes a new
+   item (``baseVersion`` null). When a pin in effect holds the agent at that
+   version and the library has a newer current version, Nerve sends nothing
+   (:func:`check_pinned_base`): the library takes a proposal only for the
+   current version, and only a person can move the pin.
 4. adds the session that calls the tool, and the person who drives it, as
    Nerve states them.
 5. sends the arguments as JSON to ``POST <mcp_gateway_url>/library/proposals``
@@ -175,6 +180,7 @@ REASON_BASE_NOT_CURRENT = "base_not_current"
 REASON_DUPLICATE_NAME = "duplicate_name"
 REASON_DUPLICATE_CONTENT = "duplicate_content"
 REASON_PROPOSAL_LIMIT = "proposal_limit"
+REASON_NO_CHANGE = "no_change"
 REASON_RATE_LIMITED = "rate_limited"
 #: Each reason that Nerve knows, with the only status that it goes with.
 #: :data:`~nerve.skills.library.REASON_AGENT_REQUEST_LIMIT` is the limit of
@@ -187,6 +193,7 @@ REASON_STATUS: dict[str, int] = {
     REASON_DUPLICATE_NAME: GATEWAY_CONFLICT,
     REASON_DUPLICATE_CONTENT: GATEWAY_CONFLICT,
     REASON_PROPOSAL_LIMIT: GATEWAY_CONFLICT,
+    REASON_NO_CHANGE: GATEWAY_CONFLICT,
     REASON_RATE_LIMITED: GATEWAY_RATE_LIMITED,
     REASON_AGENT_REQUEST_LIMIT: GATEWAY_RATE_LIMITED,
 }
@@ -223,8 +230,10 @@ REFUSAL_SENTENCES: dict[str, str] = {
         "in the organization. Only items of the organization (@org/<slug>) take proposals."
     ),
     REASON_BASE_NOT_CURRENT: (
-        "The item has a newer version than the version of this agent. When this agent has the "
-        "current version, make the candidate from it and propose again."
+        "The library has a newer version of the skill than the version of this turn. If a pin holds "
+        "this agent at an older version, a person must first move the pin, or make the agent "
+        "follow updates, on the Skills page of Nerve. Then propose again in a new turn, with a "
+        "candidate made from the current version."
     ),
     REASON_DUPLICATE_NAME: "Another skill that the organization can see has this name. Give the skill another name.",
     REASON_DUPLICATE_CONTENT: (
@@ -233,6 +242,10 @@ REFUSAL_SENTENCES: dict[str, str] = {
     ),
     REASON_PROPOSAL_LIMIT: (
         "This agent has 10 open proposals. Wait until people of the organization decide on some of them."
+    ),
+    REASON_NO_CHANGE: (
+        "The candidate has the same files, name and description as the current version of the "
+        "skill, so there is nothing to review. Change the candidate, or do not propose it."
     ),
     REASON_RATE_LIMITED: "This agent sent 5 proposals in 10 minutes, the most that the library takes.",
     REASON_AGENT_REQUEST_LIMIT: (
@@ -522,23 +535,23 @@ def _frontmatter_has_alias(raw: str) -> bool:
     """Whether the frontmatter of the ``SKILL.md`` text ``raw`` has a YAML
     alias (a merge key takes its value through an alias too). Nerve reads
     the YAML events and builds no objects, so the work is linear in the
-    text. The block is the block that
+    text. The block is the block of
+    :func:`~nerve.skills.manager._frontmatter_block`, which
     :func:`~nerve.skills.manager._parse_skill_md` loads."""
     import yaml
 
-    stripped = raw.strip()
-    if not stripped.startswith("---"):
-        return False
-    end = stripped.find("---", 3)
-    if end == -1:
+    from nerve.skills.manager import _frontmatter_block
+
+    block = _frontmatter_block(raw)
+    if block.yaml is None:
         return False
     try:
         return any(
             isinstance(event, yaml.AliasEvent)
-            for event in yaml.parse(stripped[3:end].strip(), Loader=yaml.SafeLoader)
+            for event in yaml.parse(block.yaml, Loader=yaml.SafeLoader)
         )
     except yaml.YAMLError:
-        # The loader refuses the block too, and the frontmatter is empty.
+        # The check of the frontmatter refuses YAML that does not load.
         return False
 
 
@@ -550,15 +563,24 @@ def read_candidate(workspace: Path, folder: Any) -> Candidate:
     descriptor of their parent, and a link anywhere refuses the candidate.
     A file is read only when it is a regular file with one link.
 
+    The name and the description come from the frontmatter of
+    ``SKILL.md``. A ``SKILL.md`` with no frontmatter block has the folder
+    name as its name and an empty description. A byte-order mark at the
+    start of ``SKILL.md`` is not part of the text: the candidate has the
+    text without it.
+
     Raises :class:`ProposalError`: :data:`REASON_INVALID_REQUEST` for a path
     that :func:`folder_parts` refuses; :data:`FOLDER_NOT_FOUND` when the
     folder or its ``SKILL.md`` does not exist; :data:`CANDIDATE_INVALID` for
     a file, folder or link that a skill of the library cannot have, a file
     that is not UTF-8 text or is too large, too many files or entries, a
-    frontmatter with a YAML alias, and a name or description outside the
-    rules of the library.
+    frontmatter with a YAML alias, a frontmatter with a problem of
+    :func:`~nerve.skills.manager.frontmatter_problem` (no closing ``---``,
+    YAML that does not load or is not a mapping, a name or a description
+    that is not text, an empty name), and a name or description outside
+    the rules of the library.
     """
-    from nerve.skills.manager import _parse_skill_md
+    from nerve.skills.manager import _BOM, _parse_skill_md, frontmatter_problem
 
     parts = folder_parts(folder)
     shown = "/".join(parts)
@@ -574,13 +596,15 @@ def read_candidate(workspace: Path, folder: Any) -> Candidate:
     texts = dict(scan.files)
     if SKILL_FILE not in texts:
         raise ProposalError(FOLDER_NOT_FOUND, f"The folder {shown!r} has no {SKILL_FILE}.")
-    if _frontmatter_has_alias(texts[SKILL_FILE]):
+    skill_md = texts[SKILL_FILE].removeprefix(_BOM)
+    if _frontmatter_has_alias(skill_md):
         raise _refused(
             f"The frontmatter of {SKILL_FILE} has a YAML alias (*name). Write each value in full."
         )
-    frontmatter, _ = _parse_skill_md(texts[SKILL_FILE])
-    if not isinstance(frontmatter, dict):
-        frontmatter = {}
+    problem = frontmatter_problem(skill_md, subject=f"The frontmatter of {SKILL_FILE}")
+    if problem is not None:
+        raise _refused(problem)
+    frontmatter, _ = _parse_skill_md(skill_md)
     name = frontmatter.get("name")
     name = name.strip() if isinstance(name, str) and name.strip() else parts[-1]
     description = frontmatter.get("description")
@@ -591,7 +615,8 @@ def read_candidate(workspace: Path, folder: Any) -> Candidate:
         raise _refused(
             f"The description of the skill must have at most {MAX_DESCRIPTION_BYTES} bytes and no NUL character."
         )
-    return Candidate(name=name, description=description, files=tuple(sorted(scan.files)))
+    files = sorted((path, skill_md if path == SKILL_FILE else text) for path, text in scan.files)
+    return Candidate(name=name, description=description, files=tuple(files))
 
 
 # --- The arguments ---------------------------------------------------------------
@@ -843,11 +868,12 @@ def _release_number(version: str | None) -> int:
 
 def base_version(skill_set: Any, library: GatewayLibrary | None, item: str) -> int | None:
     """The version number of ``item`` that the candidate changes: the
-    release that the session holds (its skill set, taken when its system
-    prompt was built); when the session does not hold the item, the release
-    that Nerve serves (:class:`~nerve.skills.library.LibrarySource`);
-    ``None`` only when a library document does not have the item: a new
-    item. Blocking (a look at the cache).
+    release that the current turn holds (the skill set of the session,
+    taken when the system prompt of the turn was built); when the turn does
+    not hold the item, the release that Nerve serves
+    (:class:`~nerve.skills.library.LibrarySource`), the pinned release while
+    a pin is in effect; ``None`` only when a library document does not have
+    the item: a new item. Blocking (a look at the cache).
 
     Raises :class:`ProposalError`: :data:`NO_DOCUMENT` when Nerve has no
     library document; :data:`RELEASE_UNAVAILABLE` when the organization
@@ -869,6 +895,34 @@ def base_version(skill_set: Any, library: GatewayLibrary | None, item: str) -> i
     if served is None:
         raise ProposalError(RELEASE_UNAVAILABLE, RELEASE_UNAVAILABLE_SENTENCE)
     return _release_number(served.version)
+
+
+def pinned_base_sentence(item: str, pinned: int, current: int) -> str:
+    """The sentence of a candidate whose base is the version of a pin in
+    effect, while the library has the newer version ``current``."""
+    return (
+        f"This agent is pinned to version {pinned} of {item}, and the current version is "
+        f"{current}. The library takes a proposal only for the current version, so Nerve sent "
+        f"nothing. Ask a person to move the pin to version {current}, or to make the agent follow "
+        "updates, on the Skills page of Nerve. Then propose again in a new turn, with a candidate "
+        f"made from version {current}."
+    )
+
+
+def check_pinned_base(library: GatewayLibrary, item: str, base: int | None) -> None:
+    """Raise :class:`ProposalError` :data:`REASON_BASE_NOT_CURRENT` when a
+    pin in effect holds ``item`` at the version ``base`` and the library
+    document has a newer current release (``latest``). The library refuses
+    a base that is not the current version, and only a person can move the
+    pin, so Nerve does not send the proposal."""
+    catalog = library.catalog
+    entry = catalog.item(item) if catalog is not None and base is not None else None
+    pin = entry.pin if entry is not None else None
+    if pin is None or not pin.in_effect or pin.version != base or entry.latest is None:
+        return
+    raise ProposalError(
+        REASON_BASE_NOT_CURRENT, pinned_base_sentence(item, pin.version, entry.latest.version),
+    )
 
 
 async def propose_change(
@@ -895,6 +949,7 @@ async def propose_change(
     inputs = check_inputs(inputs)
     candidate = await asyncio.to_thread(read_candidate, workspace, folder)
     base = await asyncio.to_thread(base_version, skill_set, library, item)
+    check_pinned_base(library, item, base)
     arguments = proposal_arguments(
         item=item, base_version=base, candidate=candidate, rationale=rationale, inputs=inputs,
         session_id=session_id, requested_by=requested_by,
