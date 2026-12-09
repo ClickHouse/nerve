@@ -19,7 +19,11 @@ reads how it goes with ``agent_session``:
 
 The engine records how each turn of a session ended (the session event
 ``turn``, see :mod:`nerve.agent.turn_records`), so ``agent_session`` reads it
-also after a restart.
+also after a restart. Before agent_send gives a message (or an answer) to a
+session, it writes the session event :data:`DELIVERY_EVENT`: until a turn
+record of the session is newer, the turn of the message has not started, and
+``agent_session`` reports ``running`` for at most
+:data:`START_WAIT_SECONDS`, then ``failed``.
 
 A session that ``agent_send`` started has the origin detail
 ``tool = agent_send`` (:data:`~nerve.session_origin.DETAIL_TOOL`), which Nerve
@@ -44,6 +48,7 @@ import json
 import logging
 import re
 import uuid
+from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Any, AsyncIterator
 
 from nerve.agent import interactive
@@ -88,6 +93,16 @@ _CLIENT_MAX_CHARS = 64
 ANSWERED_WITH_MESSAGE = "The person sent a message instead of an answer"
 
 NOT_FOUND = "No session {session_id!r} that agent_send started for you"
+# The session event that agent_send writes before it gives a message or an
+# answer to a session, with no details. The person is its actor and cause.
+DELIVERY_EVENT = "agent_send_delivery"
+# How long a delivery with no turn record after it reads as a turn that is
+# about to start. The engine starts the turn at once, or it waits in the
+# queue behind a turn that runs; after this, the turn did not start.
+START_WAIT_SECONDS = 60
+NOT_STARTED = (
+    "the message started no turn: the agent restarted, or it could not start the turn"
+)
 # The form of an idempotency key of agent_send.
 IDEMPOTENCY_KEY = re.compile(r"[A-Za-z0-9_.:-]{1,128}")
 BAD_KEY = "The idempotency_key must be 1 to 128 characters of A-Z, a-z, 0-9 and _.:-"
@@ -101,7 +116,10 @@ _NEW_ID_ATTEMPTS = 5
 _runs: dict[str, set[asyncio.Task]] = {}
 
 # The sends with an idempotency key that run now, by person and key, and how
-# many wait: two sends of one message run one after the other.
+# many wait: two sends of one message run one after the other. The run that
+# a send starts is scheduled before the next send of the key resumes, and the
+# engine's check of a repeated message is the first step of a run, so the
+# next send finds the key taken.
 _keyed: dict[tuple[str, str], list] = {}
 
 
@@ -184,6 +202,41 @@ async def _run(
         )
     except Exception as e:  # noqa: BLE001 - the engine recorded it
         logger.info("agent_send turn in %s did not run: %s", session_id, e)
+
+
+async def _delivered(engine: "AgentEngine", session_id: str, person: Actor) -> None:
+    """Write :data:`DELIVERY_EVENT`, before the message goes to the session.
+    A failed write is logged, and the message goes on."""
+    try:
+        await engine.db.log_session_event(
+            session_id, DELIVERY_EVENT, attribution=attribution_for(person),
+        )
+    except Exception:  # noqa: BLE001 - the message goes on
+        logger.warning("agent_send: no %s event for %s", DELIVERY_EVENT, session_id)
+
+
+async def _pending_delivery(db: Any, session_id: str, turn: dict | None) -> dict | None:
+    """The newest :data:`DELIVERY_EVENT` of the session when no turn record is
+    newer (``turn`` is the latest turn, see
+    :func:`~nerve.agent.turn_records.latest_turn`), else ``None``."""
+    rows = await db.get_session_events(session_id, limit=1, event_type=DELIVERY_EVENT)
+    if not rows:
+        return None
+    if turn is not None and isinstance(turn.get("turn"), int) and turn["turn"] > rows[0]["id"]:
+        return None
+    return rows[0]
+
+
+def _waits_to_start(delivery: dict) -> bool:
+    """Whether the turn of a delivery can still start (see
+    :data:`START_WAIT_SECONDS`)."""
+    try:
+        at = datetime.fromisoformat(str(delivery.get("created_at")))
+    except ValueError:
+        return False
+    if at.tzinfo is None:
+        at = at.replace(tzinfo=timezone.utc)
+    return (datetime.now(timezone.utc) - at).total_seconds() < START_WAIT_SECONDS
 
 
 def _start(
@@ -296,6 +349,7 @@ async def agent_send_handler(ctx: ToolContext, args: dict) -> ToolResult:
             # The person's own message into an archived session opens it
             # again, as in the web chat.
             await engine.reopen_archived(session_id, attribution=attribution_for(person))
+            await _delivered(engine, session_id, person)
             try:
                 if await _answer_open_question(ctx, person, session_id, message):
                     if key is not None:
@@ -320,6 +374,7 @@ async def agent_send_handler(ctx: ToolContext, args: dict) -> ToolResult:
                 session_id = await _new_session(engine, person, client, key)
                 if session_id is None:
                     return ToolResult.text("No session could be created", is_error=True)
+            await _delivered(engine, session_id, person)
 
         _start(engine, session_id, message, person, key)
     return _json({"session_id": session_id, "status": "running"})
@@ -404,8 +459,17 @@ async def session_state(engine: "AgentEngine", row: dict, session_id: str) -> di
     elif _running(engine, session_id):
         status = "running"
     else:
+        from nerve.agent.engine import TurnOutcome
+
         turn = await latest_turn(db, session_id)
-        if turn is not None and turn.get("status") == RUNNING:
+        delivery = await _pending_delivery(db, session_id, turn)
+        if delivery is not None and _waits_to_start(delivery):
+            # agent_send gave the session a message (or an answer) whose
+            # turn has not started yet: the turn before it is not the answer.
+            status = "running"
+        elif delivery is not None:
+            status, error = "failed", TurnOutcome("interrupted", NOT_STARTED).describe()
+        elif turn is not None and turn.get("status") == RUNNING:
             # The end of the latest turn is not stored: it is not done. The
             # startup check ends a turn that a process left without an end.
             status = "running"
@@ -426,6 +490,19 @@ async def session_state(engine: "AgentEngine", row: dict, session_id: str) -> di
     return state
 
 
+async def _turn_ahead(engine: "AgentEngine", session_id: str) -> bool:
+    """Whether a turn of the session runs, is about to start (a delivery of
+    agent_send with no turn record after it), or has no stored end yet:
+    what agent_session waits for."""
+    if _running(engine, session_id):
+        return True
+    turn = await latest_turn(engine.db, session_id)
+    delivery = await _pending_delivery(engine.db, session_id, turn)
+    if delivery is not None:
+        return _waits_to_start(delivery)
+    return turn is not None and turn.get("status") == RUNNING
+
+
 async def agent_session_handler(ctx: ToolContext, args: dict) -> ToolResult:
     person = _person(ctx)
     if person is None or ctx.engine is None or ctx.db is None:
@@ -441,7 +518,7 @@ async def agent_session_handler(ctx: ToolContext, args: dict) -> ToolResult:
     deadline = loop.time() + wait
     while (
         loop.time() < deadline
-        and _running(engine, session_id)
+        and await _turn_ahead(engine, session_id)
         and await _open_question(ctx.db, session_id) is None
     ):
         await asyncio.sleep(min(_POLL_SECONDS, max(deadline - loop.time(), 0.0)))

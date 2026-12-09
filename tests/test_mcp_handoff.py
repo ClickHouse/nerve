@@ -425,6 +425,149 @@ class TestIdempotencyKey:
         assert runtime.turns == []
 
 
+@pytest.mark.asyncio
+class TestATurnThatHasNotStarted:
+    """agent_send gave the session a message, and its turn has no record yet:
+    agent_session never reads the turn before it as the answer."""
+
+    async def _question(self, instance) -> tuple:
+        engine = instance.engine
+        service = NotificationService(engine.config, instance.db, engine)
+        engine.set_notification_service(service)
+        alice = instance.person()
+        sid = await instance.connect(alice)
+        sent = await _send(instance, alice, sid, "deploy it")
+        session_id = sent["session_id"]
+        await _read(instance, alice, sid, session_id)
+        await _settle(instance, session_id)
+        await instance.db.create_notification(
+            "n-3", session_id, "question", "Which region?", options=["eu", "us"],
+        )
+        return service, alice, sid, session_id
+
+    @staticmethod
+    def _hold_the_answer(monkeypatch, service) -> asyncio.Event:
+        """The turn of an answer starts only when the event is set."""
+        go_on = asyncio.Event()
+        dispatch = service._dispatch_into_session
+
+        def _later(*args, **kwargs):
+            async def _run():
+                await go_on.wait()
+                dispatch(*args, **kwargs)
+
+            asyncio.get_running_loop().create_task(_run())
+
+        monkeypatch.setattr(service, "_dispatch_into_session", _later)
+        return go_on
+
+    async def test_an_answer_whose_turn_has_not_started_reads_as_running(
+        self, instance, runtime, monkeypatch,
+    ):
+        service, alice, sid, session_id = await self._question(instance)
+        go_on = self._hold_the_answer(monkeypatch, service)
+        runtime.answer = "eu it is"
+
+        await _send(instance, alice, sid, "eu", session_id)
+        at_once = await _read(instance, alice, sid, session_id, wait=0)
+        # agent_session waits for the turn that is about to start.
+        reading = asyncio.create_task(_read(instance, alice, sid, session_id, wait=10))
+        await asyncio.sleep(0.3)
+        go_on.set()
+        done = await asyncio.wait_for(reading, 10)
+        await _settle(instance, session_id)
+
+        assert at_once["status"] == "running"
+        assert done["status"] == "done"
+        assert done["answer"] == "eu it is"
+
+    async def test_a_repeat_of_the_answer_reads_as_running(self, instance, runtime, monkeypatch):
+        service, alice, sid, session_id = await self._question(instance)
+        go_on = self._hold_the_answer(monkeypatch, service)
+
+        await _send(instance, alice, sid, "eu", session_id, key="k-9")
+        again = await _send(instance, alice, sid, "eu", session_id, key="k-9")
+        go_on.set()
+        await _read(instance, alice, sid, session_id)
+        await _settle(instance, session_id)
+
+        assert again == {"session_id": session_id, "status": "running"}
+        assert len(runtime.turns) == 2
+
+    async def test_an_answer_whose_turn_never_starts_fails_after_the_bound(
+        self, instance, runtime, monkeypatch,
+    ):
+        """The process ends before the turn of the answer starts."""
+        from nerve.mcp_server import handoff
+
+        service, alice, sid, session_id = await self._question(instance)
+        monkeypatch.setattr(service, "_dispatch_into_session", lambda *a, **k: None)
+
+        await _send(instance, alice, sid, "eu", session_id)
+        within = await _state_after_restart(instance, session_id)
+        monkeypatch.setattr(handoff, "START_WAIT_SECONDS", 0)
+        after = await _state_after_restart(instance, session_id)
+
+        assert within["status"] == "running"
+        assert after["status"] == "failed"
+        assert after["error"] == (
+            "turn interrupted: the message started no turn: the agent restarted, "
+            "or it could not start the turn"
+        )
+
+    async def test_a_message_whose_turn_never_starts_fails_after_the_bound(
+        self, instance, runtime, monkeypatch,
+    ):
+        from nerve.mcp_server import handoff
+
+        alice = instance.person()
+        sid = await instance.connect(alice)
+        first = await _send(instance, alice, sid, "hello")
+        session_id = first["session_id"]
+        await _read(instance, alice, sid, session_id)
+        await _settle(instance, session_id)
+
+        def _lost(*args, **kwargs):
+            task = asyncio.get_running_loop().create_task(asyncio.sleep(0))
+            return task
+
+        monkeypatch.setattr(handoff, "_start", _lost)
+        await _send(instance, alice, sid, "deploy", session_id)
+        await asyncio.sleep(0.01)
+        within = await _state_after_restart(instance, session_id)
+        monkeypatch.setattr(handoff, "START_WAIT_SECONDS", 0)
+        after = await _state_after_restart(instance, session_id)
+
+        assert within["status"] == "running"
+        assert after["status"] == "failed"
+        assert "the message started no turn" in after["error"]
+
+    async def test_a_turn_after_the_delivery_ends_the_wait(self, instance, runtime, monkeypatch):
+        """Also two sends of one key at once leave no delivery without a
+        turn: the second one is a repeat."""
+        from nerve.mcp_server import handoff
+
+        alice = instance.person()
+        sid = await instance.connect(alice)
+        both = await asyncio.gather(
+            _send(instance, alice, sid, "summarize", key="k-10"),
+            _send(instance, alice, sid, "summarize", key="k-10"),
+        )
+        session_id = both[0]["session_id"]
+        await _read(instance, alice, sid, session_id)
+        await _settle(instance, session_id)
+        monkeypatch.setattr(handoff, "START_WAIT_SECONDS", 0)
+
+        state = await _read(instance, alice, sid, session_id, wait=0)
+
+        assert state["status"] == "done"
+        deliveries = await instance.db.get_session_events(
+            session_id, event_type=handoff.DELIVERY_EVENT,
+        )
+        assert len(deliveries) == 1
+        assert deliveries[0]["actor_id"] == ALICE
+
+
 async def _chat_sessions(instance) -> list[str]:
     """The sessions of the web chat (agent_send's), not the satellite session."""
     return [r["id"] for r in await instance.db.list_sessions(limit=50) if r["source"] == "web"]

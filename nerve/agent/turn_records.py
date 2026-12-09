@@ -134,7 +134,8 @@ async def latest_turn(db: "Database", session_id: str) -> dict | None:
     """The newest record of the latest turn of a session, or ``None``.
 
     The details of the record: ``status`` (``running`` while the turn has no
-    end), ``error`` and ``message_id``.
+    end), ``error``, ``message_id``, and ``turn``, the ID of the turn (the
+    event ID of its first record).
     """
     rows = await db.get_session_events(session_id, limit=_LATEST_READ, event_type=TURN_EVENT)
     turns: dict[int, dict] = {}
@@ -142,7 +143,10 @@ async def latest_turn(db: "Database", session_id: str) -> dict | None:
         turn = _turn_of(row)
         if turn is not None:
             turns[turn] = row["details"]
-    return turns[max(turns)] if turns else None
+    if not turns:
+        return None
+    latest = max(turns)
+    return {**turns[latest], "turn": latest}
 
 
 async def end_unfinished_turns(db: "Database") -> int | None:

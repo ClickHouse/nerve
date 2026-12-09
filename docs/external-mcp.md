@@ -200,7 +200,7 @@ start. Call it again while the status is `running`.
 
 | Field | Value |
 |---|---|
-| `status` | `running` (a turn runs or waits in the queue, or the end of the latest turn is not stored yet), `waiting_for_answer` (an open question), `done` or `failed` |
+| `status` | `running` (a turn runs or waits in the queue, the turn of a message or an answer that `agent_send` gave has not started yet, or the end of the latest turn is not stored yet), `waiting_for_answer` (an open question), `done` or `failed` |
 | `answer` | The agent's last answer in the session, at most 20,000 characters |
 | `answer_truncated` | `true` when the answer is cut |
 | `question` | For `waiting_for_answer`: `tool` (`ask_user`, `ask_form`, ...), `kind`, `text` (at most 4,000 characters; for a pause, the tool input as JSON), `truncated`, and `options` for `ask_user` |
@@ -221,6 +221,17 @@ when that turn ends after it with an answer; the status is then `failed`
 (`turn interrupted: ...`). When the process ended during the turn, Nerve
 records the turn as interrupted when it starts again, and the status is
 `failed` with the error `turn interrupted: the agent restarted during the
+turn`.
+
+Before `agent_send` gives a message or an answer to a session, it records the
+session event `agent_send_delivery`. Until a turn of the session starts after
+it, the turn of the message has not started: an answer to an `ask_user`
+question, for example, starts its turn a moment after `agent_send` returns.
+For at most 60 seconds the status is then `running`, and `agent_session`
+waits for that turn as for a turn that runs. After that, with no turn after
+the delivery (the process ended before the turn started, or the turn could
+not start), the status is `failed` with the error `turn interrupted: the
+message started no turn: the agent restarted, or it could not start the
 turn`.
 
 ### Sessions and attribution
