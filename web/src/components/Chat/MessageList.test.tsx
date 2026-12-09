@@ -254,6 +254,44 @@ describe('long history rendering', () => {
   });
 });
 
+describe('the place of the reader while an earlier page loads', () => {
+  it('stays when a catch-up gives new rows before the page arrives', async () => {
+    const turn = (id: number, text = `Anchor turn ${id}`): ChatMessage =>
+      ({ id, role: 'user', blocks: [{ type: 'text', content: text }] });
+    const original = useChatStore.getState().loadEarlierMessages;
+    let finish: (added: boolean) => void = () => {};
+    const loadEarlierMessages = vi.fn(() => new Promise<boolean>((done) => { finish = done; }));
+    useChatStore.setState({ activeSession: 'anchor', messagesHasMore: true, loadingEarlier: false, loadEarlierMessages });
+    // The first row of the screen is at 100 px; it moves to 400 px when the
+    // earlier rows mount above it.
+    let rowTop = 100;
+    const rect = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect')
+      .mockImplementation(() => ({ top: rowTop }) as DOMRect);
+    const view = (history: ChatMessage[]) => (
+      <MemoryRouter>
+        <MessageList messages={history} isStreaming={false} />
+      </MemoryRouter>
+    );
+    try {
+      const { rerender } = render(view([turn(4), turn(5)]));
+      const list = screen.getByText('Anchor turn 4').closest('.chat-row')!.parentElement!;
+      list.scrollTop = 0;
+
+      fireEvent.click(screen.getByRole('button', { name: 'Show earlier messages' }));
+      // A catch-up: new objects for the same rows, and one new row.
+      rerender(view([turn(4), turn(5, 'Anchor turn 5, stored'), turn(6)]));
+      rowTop = 400;
+      rerender(view([turn(1), turn(2), turn(3), turn(4), turn(5, 'Anchor turn 5, stored'), turn(6)]));
+      await act(async () => finish(true));
+
+      expect(list.scrollTop).toBe(300);
+    } finally {
+      rect.mockRestore();
+      useChatStore.setState({ messagesHasMore: false, loadingEarlier: false, loadEarlierMessages: original });
+    }
+  });
+});
+
 describe('images of the chat', () => {
   it('are one set in the image viewer, across messages', async () => {
     class LoadedImage {

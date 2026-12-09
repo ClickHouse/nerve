@@ -55,8 +55,10 @@ function MessageListImpl({ messages, isStreaming, onForkMessage, messageForks, u
   const visibleStart = revealed?.session === activeSession
     ? Math.min(revealed.start, initialStart) : initialStart;
   const visibleMessages = messages.slice(visibleStart);
-  const firstVisible = visibleMessages[0];
-  const prependAnchor = useRef<{ node: HTMLElement; top: number } | null>(null);
+  const firstVisibleId = visibleMessages[0]?.id;
+  // The first row on screen before earlier rows mount, its place, and the id
+  // of the first visible message at that time.
+  const prependAnchor = useRef<{ node: HTMLElement; top: number; firstId: number | undefined } | null>(null);
 
   // Pin the initial window for this session. Recomputing the tail on every
   // append used to unmount the oldest visible message while someone read it.
@@ -109,7 +111,7 @@ function MessageListImpl({ messages, isStreaming, onForkMessage, messageForks, u
     stopFollow.current?.();
     const firstRow = containerRef.current?.querySelector<HTMLElement>('.chat-row');
     if (firstRow) {
-      prependAnchor.current = { node: firstRow, top: firstRow.getBoundingClientRect().top };
+      prependAnchor.current = { node: firstRow, top: firstRow.getBoundingClientRect().top, firstId: messages[visibleStart]?.id };
     }
     if (!fetchEarlier) {
       setRevealed({ session: activeSession, start: nextStart });
@@ -123,16 +125,20 @@ function MessageListImpl({ messages, isStreaming, onForkMessage, messageForks, u
 
   // Prepending older rows must leave the previously visible message in place,
   // rather than jumping the reader up by the height of the inserted rows.
+  // The earlier rows mounted only when the first visible message has another
+  // id. A catch-up can give new objects for the same rows before that.
   useLayoutEffect(() => {
     const anchor = prependAnchor.current;
     const el = containerRef.current;
-    if (!anchor || !el) return;
+    if (!anchor || !el || firstVisibleId === anchor.firstId) return;
     prependAnchor.current = null;
+    // A catch-up can remove the row of the anchor.
+    if (!anchor.node.isConnected) return;
     // Measure the same existing row before/after. This also avoids double
     // adjustment when the browser performs native scroll anchoring.
     el.scrollTop += anchor.node.getBoundingClientRect().top - anchor.top;
     handleScroll();
-  }, [visibleStart, firstVisible, handleScroll]);
+  }, [visibleStart, firstVisibleId, handleScroll]);
 
   useEffect(() => {
     // While the end is followed after the first load, the follow scrolls.
