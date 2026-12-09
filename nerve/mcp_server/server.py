@@ -28,7 +28,7 @@ but swallowed so a transient DB hiccup can't break the conversation.
 from __future__ import annotations
 
 import logging
-from typing import Any, Awaitable, Callable
+from typing import Any, Awaitable, Callable, Sequence
 
 import jsonschema
 from mcp.server.context import ServerRequestContext
@@ -42,7 +42,7 @@ from mcp.types import (
     Tool,
 )
 
-from nerve.agent.tools import ToolContext, ToolRegistry, ToolResult
+from nerve.agent.tools import ToolContext, ToolRegistry, ToolResult, ToolSpec
 
 logger = logging.getLogger(__name__)
 
@@ -61,6 +61,7 @@ def build_mcp_server(
     include_hoa: bool = False,
     excluded: "Callable[[], set[str]] | None" = None,
     allowed: ToolLimit | None = None,
+    limited: "Sequence[ToolSpec]" = (),
     name: str = "nerve",
     version: str = "1.0.0",
 ) -> Server:
@@ -91,6 +92,11 @@ def build_mcp_server(
             request can list and call, or ``None`` for no limit. A call of
             another name is refused before the handler runs. The other
             filters apply too.
+        limited: Tools that are not in the registry, for a request whose
+            limit names them only. A request without a limit does not see
+            them and gets ``Unknown tool`` for them. They are the tools of
+            a person's client that no other caller gets (see
+            :mod:`nerve.mcp_server.handoff`).
         name: Server name advertised to clients.
         version: Server version advertised to clients.
 
@@ -114,6 +120,14 @@ def build_mcp_server(
     def _allowed_now(rctx: ServerRequestContext) -> "frozenset[str] | None":
         return allowed(rctx) if allowed is not None else None
 
+    limited_specs = {spec.name: spec for spec in limited}
+
+    def _specs(limit: "frozenset[str] | None") -> list[ToolSpec]:
+        specs = registry.list(include_hoa=include_hoa)
+        if limit is not None:
+            specs += [spec for spec in limited if spec.name in limit]
+        return specs
+
     async def _list_tools(
         rctx: ServerRequestContext,
         params: PaginatedRequestParams | None = None,
@@ -127,7 +141,7 @@ def build_mcp_server(
                     description=spec.description,
                     inputSchema=spec.input_schema,
                 )
-                for spec in registry.list(include_hoa=include_hoa)
+                for spec in _specs(limit)
                 if spec.name not in hidden and (limit is None or spec.name in limit)
             ]
         )
@@ -139,7 +153,10 @@ def build_mcp_server(
         name = params.name
         arguments: dict[str, Any] = dict(params.arguments or {})
 
+        limit = _allowed_now(rctx)
         spec = registry.get(name)
+        if spec is None and limit is not None and name in limit:
+            spec = limited_specs.get(name)
         if spec is None:
             return _error(f"Unknown tool: {name!r}")
 
@@ -157,7 +174,6 @@ def build_mcp_server(
 
         # A caller with a limit gets only the names in it, also when it
         # names a tool that its tools/list did not show.
-        limit = _allowed_now(rctx)
         if limit is not None and name not in limit:
             return _error(f"Tool not available: {name!r}")
 

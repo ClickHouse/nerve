@@ -161,6 +161,21 @@ class TestBuildMcpServer:
         assert {t.name for t in result.tools} == {"alpha"}
         assert contexts == [_FAKE_RCTX]
 
+    async def test_a_limited_tool_is_listed_only_for_a_limit_that_names_it(self):
+        registry = ToolRegistry()
+        registry.register(_make_spec("alpha"))
+        limits: list[Any] = [None]
+        server = build_mcp_server(
+            registry, ctx_resolver=_ctx_resolver(),
+            allowed=lambda rctx: limits[0], limited=[_make_spec("handoff")],
+        )
+
+        assert {t.name for t in (await _invoke_list_tools(server)).tools} == {"alpha"}
+        limits[0] = frozenset({"alpha"})
+        assert {t.name for t in (await _invoke_list_tools(server)).tools} == {"alpha"}
+        limits[0] = frozenset({"alpha", "handoff"})
+        assert {t.name for t in (await _invoke_list_tools(server)).tools} == {"alpha", "handoff"}
+
     async def test_no_limit_lists_every_name(self):
         registry = ToolRegistry()
         registry.register(_make_spec("alpha"))
@@ -294,6 +309,29 @@ class TestCallToolDispatch:
         allowed = await _invoke_call_tool(server, "beta")
         assert allowed.is_error is False
         assert allowed.content[0].text == "hello-beta"
+
+    async def test_a_limited_tool_is_unknown_without_a_limit_that_names_it(self):
+        seen: list[dict] = []
+        limits: list[Any] = [None]
+        server = build_mcp_server(
+            ToolRegistry(), ctx_resolver=_ctx_resolver(),
+            allowed=lambda rctx: limits[0],
+            limited=[_make_spec("handoff", response_text="handed", seen=seen)],
+        )
+
+        for limit in (None, frozenset({"other"})):
+            limits[0] = limit
+            refused = await _invoke_call_tool(server, "handoff")
+            assert refused.is_error is True
+            assert refused.content[0].text in (
+                "Unknown tool: 'handoff'", "Tool not available: 'handoff'",
+            )
+        assert seen == []
+
+        limits[0] = frozenset({"handoff"})
+        result = await _invoke_call_tool(server, "handoff")
+        assert result.is_error is False
+        assert result.content[0].text == "handed"
 
     async def test_audit_writer_called_on_success(self):
         registry = ToolRegistry()
