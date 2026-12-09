@@ -62,7 +62,8 @@ describe('the export of the runtime on the chat page', () => {
 
   it('shows the images of the bundle, and each file that is not in it by its name', () => {
     const { container } = show();
-    expect([...container.querySelectorAll('img')].map(img => img.getAttribute('src')))
+    // Pictures are images too; the picture test below checks them.
+    expect([...container.querySelectorAll('img[src^="images/"]')].map(img => img.getAttribute('src')))
       .toEqual(['images/1.png', 'images/2.svg']);
     expect(screen.getByAltText('whiteboard.png').closest('a')).toHaveAttribute('data-lightbox', 'images/1.png');
     // Each note of the export has its own sentence on the page.
