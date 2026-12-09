@@ -32,6 +32,9 @@ import { findSessionById } from '../utils/findSession';
 import { modelLabel } from '../utils/modelNames';
 import type { LangfuseLinkStatus } from '../utils/langfuseLinks';
 import { LangfuseControls } from '../components/Chat/LangfuseControls';
+import { ShareDialog } from '../components/Chat/share/ShareDialog';
+import { ShareChatButton, SharedMarker } from '../components/Chat/share/ShareControls';
+import { useChatShares } from '../components/Chat/share/useChatShares';
 import type { ChatMessage, TextBlockData } from '../types/chat';
 
 const STATUS_LABELS: Record<string, string> = {
@@ -184,6 +187,19 @@ function ChatPageView() {
   const handleForkMessage = useCallback((messageId: number) => {
     void handleFork(messageId);
   }, [handleFork]);
+
+  // Shares of this chat: the whole chat (header) and single answers (the
+  // message toolbar). A new chat that the server does not have yet, or a
+  // session that does not exist, has nothing to share.
+  const shareSession = activeSession && !sessionMissing && virtualSession?.id !== activeSession
+    ? activeSession : null;
+  const shares = useChatShares(shareSession);
+  const [shareTarget, setShareTarget] = useState<{ session: string; messageId: number | null } | null>(null);
+  const canShareChat = shares.enabled && !!shareSession && messages.length > 0;
+  const handleShareMessage = useCallback((messageId: number) => {
+    const { activeSession: session } = useChatStore.getState();
+    if (session) setShareTarget({ session, messageId });
+  }, []);
 
   // Chat-scoped keyboard shortcuts. Global ones (new chat, search, modal,
   // Esc cascade) live in <GlobalShortcuts /> in App.tsx.
@@ -487,6 +503,17 @@ function ChatPageView() {
               })()}
             </div>
             <div className="flex items-center gap-2 shrink-0">
+              {canShareChat && shares.chat && (
+                <span className="hidden md:inline-flex">
+                  <SharedMarker share={shares.chat} />
+                </span>
+              )}
+              {canShareChat && (
+                <ShareChatButton
+                  shared={!!shares.chat}
+                  onClick={() => { if (shareSession) setShareTarget({ session: shareSession, messageId: null }); }}
+                />
+              )}
               {canForkSession && (
                 <Button
                   variant="subtle"
@@ -606,6 +633,8 @@ function ChatPageView() {
                 unlistedSession={fetchedSessionRow}
                 onForkMessage={canForkSession ? handleForkMessage : undefined}
                 messageForks={messageForks}
+                onShareMessage={shares.enabled && shareSession ? handleShareMessage : undefined}
+                messageShares={shares.answers}
               />
             )}
             <ChatWidthHandle />
@@ -637,9 +666,18 @@ function ChatPageView() {
             />
           </div>
 
-          {/* Portals: the stop confirmations. */}
+          {/* Portals: the stop confirmations, and the share dialog. */}
           <StopAllDialog />
           <ForceStopDialog />
+          {shareTarget && (
+            <ShareDialog
+              key={`${shareTarget.session}:${shareTarget.messageId ?? 'chat'}`}
+              sessionId={shareTarget.session}
+              messageId={shareTarget.messageId}
+              onClose={() => setShareTarget(null)}
+              onShared={shares.record}
+            />
+          )}
         </div>
 
         {/* Side panel — sub-agents, plans, files, etc. (always render when tabs exist for animation) */}
