@@ -8,26 +8,37 @@ same chat or answer (``nerve/artifacts/chat_share.py``).
 
 The router is registered only where the Publish button exists: external
 mode with ``artifacts.publish`` on. Any member of the agent may share any
-chat. The person is the actor and the publisher. Errors are
+chat; only a person shares (a system or MCP token gets 403
+``person_required``). The person is the actor and the publisher. The body
+of a share is read only up to ``MAX_SHARE_BODY_BYTES``. Errors are
 ``{"detail": {"code": "<code>", "message": "<sentence>"}}``.
 """
 
 from __future__ import annotations
 
 import asyncio
+import json
 from collections.abc import AsyncIterator, Hashable
 from contextlib import asynccontextmanager
+from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException
-from pydantic import BaseModel
+from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi.exceptions import RequestValidationError
+from pydantic import BaseModel, ValidationError
 
+from nerve.artifacts import chat_share
 from nerve.artifacts.chat_share import (
     MAX_PICTURE_BYTES,
+    MAX_SHARE_PICTURE_TOTAL_BYTES,
     MAX_SHARE_PICTURES,
+    PERSON_REQUIRED,
+    PERSON_REQUIRED_SENTENCE,
+    TOO_LARGE,
     ShareError,
     prepare_share,
     publish_share,
 )
+from nerve.artifacts.bundle import MIB
 from nerve.artifacts.publish import PublishError, publish_settings
 from nerve.gateway.auth import require_auth
 from nerve.gateway.routes._deps import get_deps
@@ -86,6 +97,44 @@ def _share_error(e: ShareError) -> HTTPException:
     return _error(e.code, e.message, e.status)
 
 
+def _require_person(actor: Actor) -> None:
+    if not actor.is_human:
+        raise _error(PERSON_REQUIRED, PERSON_REQUIRED_SENTENCE, 403)
+
+
+def _body_too_large() -> HTTPException:
+    limit = chat_share.MAX_SHARE_BODY_BYTES
+    return _error(TOO_LARGE, f"The request is larger than {limit // MIB} MiB. A share takes at most that.", 413)
+
+
+async def _share_body(request: Request) -> ShareBody:
+    """The body of a share: refused with 413 by its ``Content-Length``
+    before any byte is read, and read up to ``MAX_SHARE_BODY_BYTES`` when it
+    has no length (a chunked body)."""
+    limit = chat_share.MAX_SHARE_BODY_BYTES
+    try:
+        length = int(request.headers.get("content-length", ""))
+    except ValueError:
+        length = None
+    if length is not None and length > limit:
+        raise _body_too_large()
+    chunks: list[bytes] = []
+    size = 0
+    async for chunk in request.stream():
+        size += len(chunk)
+        if size > limit:
+            raise _body_too_large()
+        chunks.append(chunk)
+    try:
+        value: Any = json.loads(b"".join(chunks))
+    except (ValueError, RecursionError):
+        raise _error("invalid_arguments", "The body is not valid JSON.", 400) from None
+    try:
+        return ShareBody.model_validate(value)
+    except ValidationError as e:
+        raise RequestValidationError(e.errors(include_url=False, include_context=False)) from None
+
+
 def _existing(record: dict | None) -> dict | None:
     if record is None:
         return None
@@ -112,11 +161,12 @@ async def prepare(session_id: str, body: PrepareBody, actor: Actor = Depends(req
     holds: the default title, the earlier share, the counts, what is left
     out, the names that people see, what looks like a credential, and the
     diagrams and charts for the browser to draw."""
+    _require_person(actor)
     deps = get_deps()
     try:
         prepared = await prepare_share(
             deps.db, workspace=deps.engine.config.workspace, session_id=session_id,
-            message_id=body.message_id, shared_by=actor.actor_id,
+            message_id=body.message_id, shared_by=actor.actor_id, exclude=deps.engine.config.files.patterns,
         )
     except ShareError as e:
         raise _share_error(e) from None
@@ -128,16 +178,22 @@ async def prepare(session_id: str, body: PrepareBody, actor: Actor = Depends(req
         "names": prepared.names,
         "warnings": prepared.warnings,
         "pictures": [{"kind": f.kind, "source": f.source} for f in prepared.pictures],
-        "limits": {"max_pictures": MAX_SHARE_PICTURES, "max_picture_bytes": MAX_PICTURE_BYTES},
+        "limits": {
+            "max_pictures": MAX_SHARE_PICTURES, "max_picture_bytes": MAX_PICTURE_BYTES,
+            "max_picture_total_bytes": MAX_SHARE_PICTURE_TOTAL_BYTES,
+        },
     }
 
 
 @router.post("/api/sessions/{session_id}/shares")
-async def share(session_id: str, body: ShareBody, actor: Actor = Depends(require_auth)):
+async def share(session_id: str, request: Request, actor: Actor = Depends(require_auth)):
     """Share the chat (``message_id`` null) or one answer with ``title``
-    and the pictures that the browser drew. The export runs again now. With
-    an earlier share, a new version of its artifact; when the platform does
-    not know that artifact any more, a new artifact (``new_artifact``)."""
+    and the pictures that the browser drew (the body of :class:`ShareBody`).
+    The export runs again now. With an earlier share, a new version of its
+    artifact; when the platform does not know that artifact any more, a new
+    artifact (``new_artifact``)."""
+    _require_person(actor)
+    body = await _share_body(request)
     deps = get_deps()
     engine = deps.engine
     async with _share_locks.hold((session_id, body.message_id)):
@@ -154,6 +210,7 @@ async def share(session_id: str, body: ShareBody, actor: Actor = Depends(require
                 artifact_id=record["artifact_id"] if record else None,
                 servers=engine.current_mcp_servers(),
                 upload_origins=publish_settings(engine.config).upload_origins,
+                exclude=engine.config.files.patterns,
             )
         except ShareError as e:
             raise _share_error(e) from None

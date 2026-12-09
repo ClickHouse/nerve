@@ -521,6 +521,25 @@ class TestImages:
             ("file", "not_included"), ("file", "missing"),
         ]
 
+    def test_a_sent_image_that_files_exclude_hides_is_outside(self, tmp_path):
+        from nerve.config import FilesConfig
+
+        ws = Workspace(tmp_path)
+        for rel in ("private/plan.png", "node_modules/pkg/logo.png", "draft.secret.png", "shown/ok.png"):
+            ws.write(rel)
+        ws.upload("u1", "draft.secret.png")
+        patterns = FilesConfig(exclude=["private", "*.secret.png"]).patterns
+        rows = _rows([_row("assistant", blocks=[
+            _send("private/plan.png"), _send(str(ws.root / "node_modules/pkg/logo.png")),
+            _send("draft.secret.png"), _send("shown/ok.png"), _image("u1", "draft.secret.png"),
+        ])], uploads=ws.uploads)
+        export = _export(tmp_path, rows, workspace=ws.root, exclude=patterns)
+        assert [(b["type"], b.get("note")) for b in export.data["messages"][0]["blocks"]] == [
+            ("file", "outside"), ("file", "outside"), ("file", "outside"), ("image", None),
+            # The route of the uploads does not apply files.exclude.
+            ("image", None),
+        ]
+
 
 # --------------------------------------------------------------------------- #
 #  Credentials                                                                 #
@@ -597,6 +616,41 @@ class TestLimits:
         with pytest.raises(ShareError) as caught:
             _export(tmp_path, rows, workspace=ws.root)
         assert caught.value.code == "too_large" and "more than 2 images" in caught.value.message
+
+    def test_the_image_bytes_limit_is_checked_before_any_copy(self, tmp_path, monkeypatch):
+        ws = Workspace(tmp_path)
+        ws.upload("u1", "a.png", b"x" * (600 * 1024))
+        ws.write("b.png", b"y" * (600 * 1024))
+        rows = _rows([_row("assistant", blocks=[_image("u1", "a.png"), _image("u1", "a.png"), _send("b.png")])],
+                     uploads=ws.uploads)
+        target = tmp_path / "out"
+        target.mkdir()
+        monkeypatch.setattr(share_mod, "MAX_SHARE_IMAGE_BYTES", 1 * 1024 * 1024)
+        with pytest.raises(ShareError) as caught:
+            _export(tmp_path, rows, workspace=ws.root, images_to=target)
+        assert (caught.value.code, caught.value.status) == ("too_large", 422)
+        assert caught.value.message == (
+            "The chat has more than 1 MiB of images. A share holds at most that. Share one answer instead."
+        )
+        assert list(target.iterdir()) == []
+        # The same file counts once.
+        monkeypatch.setattr(share_mod, "MAX_SHARE_IMAGE_BYTES", 2 * 600 * 1024)
+        assert _export(tmp_path, rows, workspace=ws.root, images_to=target).counts["images"] == 3
+
+    def test_the_limits_of_the_format(self):
+        mib = 1024 * 1024
+        assert (share_mod.MAX_CHAT_DATA_BYTES, share_mod.MAX_SHARE_IMAGES, share_mod.MAX_SHARE_PICTURES) == (
+            20 * mib, 500, 200,
+        )
+        assert (share_mod.MAX_PICTURE_BYTES, share_mod.MAX_SHARE_PICTURE_TOTAL_BYTES) == (2 * mib, 32 * mib)
+        assert (share_mod.MAX_SHARE_BODY_BYTES, share_mod.MAX_SHARE_IMAGE_BYTES) == (33 * mib, 200 * mib)
+
+    def test_the_pictures_together_have_a_limit(self, monkeypatch):
+        monkeypatch.setattr(share_mod, "MAX_SHARE_PICTURE_TOTAL_BYTES", 11)
+        share_mod.check_picture_total([SimpleNamespace(svg="<svg/>"), SimpleNamespace(svg="<svg>")])
+        with pytest.raises(ShareError) as caught:
+            share_mod.check_picture_total([SimpleNamespace(svg="<svg/>"), SimpleNamespace(svg="<svg/>")])
+        assert (caught.value.code, caught.value.status) == ("too_large", 422)
 
     def test_the_picture_limit_of_one_answer(self, tmp_path, monkeypatch):
         text = "\n".join(f"```mermaid\nA{n}\n```" for n in range(3))
@@ -751,6 +805,39 @@ class TestTheBundle:
         ]
 
 
+class TestStagingFolders:
+    def test_only_old_staging_folders_go(self, tmp_path):
+        root = tmp_path / "chat-shares"
+        root.mkdir()
+        outside = tmp_path / "keep"
+        outside.mkdir()
+        (outside / "file.txt").write_text("kept")
+        names = {
+            "old": "0b9d6c1e-5c3f-4e43-9f0a-1d2c3b4a5f60",
+            "new": "1c0e7d2f-6d4a-4f54-8a1b-2e3d4c5b6a71",
+            "upper": "2D1F8E3A-7E5B-4A65-9B2C-3F4E5D6C7B82",
+            "link": "3e2a9f4b-8f6c-4b76-8c3d-4a5f6e7d8c93",
+            "file": "4f3b0a5c-9a7d-4c87-9d4e-5b6a7f8e9da4",
+        }
+        for key in ("old", "new", "upper"):
+            (root / names[key] / "bundle").mkdir(parents=True)
+        os.symlink(outside / "file.txt", root / names["old"] / "bundle" / "link.txt")
+        os.symlink(outside, root / names["link"])
+        (root / names["file"]).write_text("x")
+        (root / "not-a-uuid").mkdir()
+        now = 1_800_000_000.0
+        old = now - share_mod.STALE_STAGING_SECONDS - 1
+        for path in (names["old"], names["upper"], names["link"], names["file"], "not-a-uuid"):
+            os.utime(root / path, (old, old), follow_symlinks=False)
+        os.utime(root / names["new"], (now - 60, now - 60))
+        assert share_mod.remove_stale_staging(root, now=now) == 1
+        assert sorted(p.name for p in root.iterdir()) == sorted(
+            [names["new"], names["upper"], names["link"], names["file"], "not-a-uuid"],
+        )
+        assert (outside / "file.txt").read_text() == "kept"
+        assert share_mod.remove_stale_staging(tmp_path / "no-such-folder", now=now) == 0
+
+
 # --------------------------------------------------------------------------- #
 #  The records and the reads of the database                                   #
 # --------------------------------------------------------------------------- #
@@ -871,8 +958,8 @@ ORIGINS = publish_mod.allowed_upload_origins([STORE])
 
 
 class Api:
-    def __init__(self, http, db, platform, workspace, kit) -> None:
-        self.http, self.db, self.platform, self.workspace, self.kit = http, db, platform, workspace, kit
+    def __init__(self, http, app, db, platform, workspace, kit) -> None:
+        self.http, self.app, self.db, self.platform, self.workspace, self.kit = http, app, db, platform, workspace, kit
 
     def shares(self, session_id: str = SID) -> str:
         return f"/api/sessions/{session_id}/shares"
@@ -919,7 +1006,7 @@ async def api(chats, tmp_path, monkeypatch):
     monkeypatch.setattr("nerve.artifacts.bundle.KIT_DIR", kit)
     app = _app(monkeypatch, chats, workspace)
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://nerve-test") as http:
-        yield Api(http, chats, platform, workspace, kit)
+        yield Api(http, app, chats, platform, workspace, kit)
 
 
 def _uploaded(platform: FakePlatform, version_number: int = 1) -> dict[str, bytes]:
@@ -958,7 +1045,7 @@ class TestTheRoutes:
             "names": ["Alice"],
             "warnings": [],
             "pictures": [{"kind": "mermaid", "source": "graph TD; A-->B"}, {"kind": "vega-lite", "source": "{}"}],
-            "limits": {"max_pictures": 200, "max_picture_bytes": 2097152},
+            "limits": {"max_pictures": 200, "max_picture_bytes": 2097152, "max_picture_total_bytes": 33554432},
         }
         r = await api.http.post(f"{api.shares()}/prepare", json={"message_id": answer})
         assert r.json()["counts"]["messages"] == 2
@@ -1104,6 +1191,97 @@ class TestTheRoutes:
         }}
         assert r.status_code == 422
         assert (await api.http.get(api.shares())).json() == {"shares": []}
+
+    async def test_only_a_person_shares(self, api):
+        from nerve.gateway.auth import require_auth
+
+        await self._chat(api)
+        system = Actor(actor_id=api.db.system_actor_id, kind="system")
+        api.app.dependency_overrides[require_auth] = lambda: system
+        for r in (
+            await api.http.post(f"{api.shares()}/prepare", json={}),
+            await api.http.post(api.shares(), json={"title": "T"}),
+        ):
+            assert r.status_code == 403
+            assert r.json() == {"detail": {"code": "person_required", "message": "Only a person can share a chat."}}
+        assert (await api.http.get(api.shares())).status_code == 200
+        assert api.platform.calls == []
+
+    async def test_a_body_above_the_limit_is_refused_by_its_length_unread(self, api, monkeypatch):
+        import nerve.gateway.routes.chat_shares as routes
+
+        await self._chat(api)
+        monkeypatch.setattr(share_mod, "MAX_SHARE_BODY_BYTES", 1000)
+        started = []
+
+        async def body():
+            started.append(True)
+            yield b"{" + b" " * 2000 + b"}"
+
+        r = await api.http.post(api.shares(), content=body(), headers={"Content-Length": "2002"})
+        assert r.status_code == 413
+        assert r.json()["detail"]["code"] == "too_large"
+        assert started == []
+        assert routes._share_locks._locks == {} and api.platform.calls == []
+
+    async def test_a_chunked_body_is_read_up_to_the_limit(self, api, monkeypatch):
+        await self._chat(api)
+        monkeypatch.setattr(share_mod, "MAX_SHARE_BODY_BYTES", 1000)
+        sent = []
+
+        async def body():
+            for _ in range(100):
+                sent.append(1)
+                yield b" " * 100
+
+        r = await api.http.post(api.shares(), content=body())
+        assert (r.status_code, r.json()["detail"]["code"]) == (413, "too_large")
+        assert len(sent) < 100
+
+    async def test_a_body_that_is_not_a_share(self, api):
+        await self._chat(api)
+        r = await api.http.post(api.shares(), content=b"not json", headers={"Content-Type": "application/json"})
+        assert (r.status_code, r.json()["detail"]["code"]) == (400, "invalid_arguments")
+        r = await api.http.post(api.shares(), json={"message_id": None})
+        assert r.status_code == 422 and r.json()["detail"][0]["loc"][-1] == "title"
+        r = await api.http.post(api.shares(), json={"title": "T", "pictures": [{"kind": "mermaid"}]})
+        assert r.status_code == 422
+        assert api.platform.calls == []
+
+    async def test_pictures_above_the_total_are_refused(self, api, monkeypatch):
+        await self._chat(api)
+        monkeypatch.setattr(share_mod, "MAX_SHARE_PICTURE_TOTAL_BYTES", 100)
+        svg = "<svg>" + "x" * 60 + "</svg>"
+        r = await api.http.post(api.shares(), json={"title": "T", "pictures": [
+            {"kind": "mermaid", "source": "graph TD; A-->B", "svg": svg},
+            {"kind": "vega-lite", "source": "{}", "svg": svg},
+        ]})
+        assert (r.status_code, r.json()["detail"]["code"]) == (422, "too_large")
+        assert "MiB together" in r.json()["detail"]["message"]
+        assert api.platform.calls == []
+
+    async def test_the_routes_apply_files_exclude_and_remove_old_staging_folders(self, api):
+        from nerve import paths
+
+        hidden = api.workspace / "node_modules" / "pkg" / "logo.png"
+        hidden.parent.mkdir(parents=True)
+        hidden.write_bytes(PNG)
+        await _add(api.db, SID, "assistant", "", [_send(str(hidden))])
+        prepared = (await api.http.post(f"{api.shares()}/prepare", json={})).json()
+        assert (prepared["counts"]["images"], prepared["left_out"]["images"]) == (0, 1)
+        assert prepared["limits"]["max_picture_total_bytes"] == 32 * 1024 * 1024
+
+        leftover = paths.chat_shares_dir() / "0b9d6c1e-5c3f-4e43-9f0a-1d2c3b4a5f60"
+        (leftover / "bundle").mkdir(parents=True)
+        old = leftover.stat().st_mtime - share_mod.STALE_STAGING_SECONDS - 10
+        os.utime(leftover, (old, old))
+        r = await api.http.post(api.shares(), json={"title": "T"})
+        assert r.status_code == 200, r.text
+        assert not leftover.exists()
+        data = _data_of(_uploaded(api.platform)["index.html"])
+        assert data["messages"][0]["blocks"] == [
+            {"type": "file", "url": "", "filename": "logo.png", "note": "outside"},
+        ]
 
     @pytest.mark.parametrize("mode,publish", [("local", True), ("external", False)])
     async def test_no_route_without_publish(self, chats, tmp_path, monkeypatch, mode, publish):

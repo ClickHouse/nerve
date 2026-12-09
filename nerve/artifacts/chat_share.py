@@ -44,7 +44,8 @@ goes into an answer or a log.
 
 The bundle is written in a staging folder of its own in the state
 directory (``~/.nerve/chat-shares/<id>/bundle/``), never in the workspace,
-and the folder is removed when the publish ends.
+and the folder is removed when the publish ends. A folder that a share left
+behind (the process stopped) is removed by a share one hour later.
 """
 
 from __future__ import annotations
@@ -57,6 +58,7 @@ import os
 import re
 import shutil
 import stat
+import time
 import unicodedata
 import uuid
 from collections import Counter
@@ -95,8 +97,20 @@ MAX_PICTURE_BYTES = 2 * MIB
 #: fence as code. ``MAX_RICH_SOURCE_CHARS`` of
 #: ``web/src/components/Chat/rich/kinds.ts``.
 MAX_RICH_SOURCE_CHARS = 200_000
+#: The most bytes of all pictures of one share together, in UTF-8 of
+#: their SVG texts.
+MAX_SHARE_PICTURE_TOTAL_BYTES = 32 * MIB
+#: The largest request body of a share: the pictures and 1 MiB for the
+#: rest (the title, the sources, the JSON).
+MAX_SHARE_BODY_BYTES = MAX_SHARE_PICTURE_TOTAL_BYTES + MIB
+#: The most bytes of the image files of one share together. Each file has
+#: the file limit of the platform too.
+MAX_SHARE_IMAGE_BYTES = 200 * MIB
 #: The longest title. The platform has the same limit.
 MAX_TITLE_CHARS = 200
+#: A staging folder older than this many seconds belongs to no running
+#: share: the next share removes it.
+STALE_STAGING_SECONDS = 60 * 60
 
 SCOPE_CHAT = "chat"
 SCOPE_ANSWER = "answer"
@@ -143,6 +157,8 @@ SESSION_NOT_FOUND = "session_not_found"
 INVALID_SCOPE = "invalid_scope"
 TOO_LARGE = "too_large"
 INVALID_TITLE = "invalid_arguments"
+PERSON_REQUIRED = "person_required"
+PERSON_REQUIRED_SENTENCE = "Only a person can share a chat."
 
 
 class ShareError(Exception):
@@ -678,6 +694,7 @@ class _Image:
     # suffix; else the note.
     parts: tuple[str, ...] | None = None
     suffix: str = ""
+    size: int = 0
     note: str | None = None
     number: int = 0
 
@@ -819,9 +836,14 @@ def _single_name(name: str) -> bool:
 
 class _Files:
     """Find the files of images below the workspace, without following a
-    link, and copy them."""
+    link, and copy them. ``exclude`` holds the patterns of ``files.exclude``
+    (``FilesConfig.patterns``): a file that ``send_file`` sent and that they
+    exclude is ``outside``, as the download route of the web panel refuses
+    it. The route of the uploads does not apply them, so neither does this."""
 
-    def __init__(self, workspace: Path | str, session_id: str, uploads: dict[str, dict]) -> None:
+    def __init__(
+        self, workspace: Path | str, session_id: str, uploads: dict[str, dict], exclude: list[str] | tuple = (),
+    ) -> None:
         self.workspace = Path(os.path.abspath(workspace))
         try:
             self.workspace_real: Path | None = self.workspace.resolve(strict=True)
@@ -829,6 +851,14 @@ class _Files:
             self.workspace_real = None
         self.session_id = session_id
         self.uploads = uploads
+        self.exclude = list(exclude)
+
+    def _excluded(self, parts: tuple[str, ...]) -> bool:
+        if not self.exclude:
+            return False
+        from nerve.gateway.routes.workspace import is_excluded
+
+        return is_excluded(parts, False, self.exclude)
 
     def _parts(self, path: str) -> tuple[str, ...] | None:
         """The names of ``path`` below the workspace (relative to it, or
@@ -869,6 +899,8 @@ class _Files:
             found = self._upload_parts(image.upload)
         else:
             found = self._parts(image.path or "") or NOTE_OUTSIDE
+            if not isinstance(found, str) and self._excluded(found):
+                found = NOTE_OUTSIDE
         if isinstance(found, str):
             image.note = found
             return
@@ -887,7 +919,7 @@ class _Files:
         elif st.st_size > MAX_FILE_BYTES:
             image.note = NOTE_NOT_INCLUDED
         else:
-            image.parts, image.suffix = found, suffix
+            image.parts, image.suffix, image.size = found, suffix, st.st_size
 
     def copy(self, image: _Image, target: Path) -> bool:
         """Copy the file of ``image`` to ``target``, opened below the
@@ -1015,6 +1047,7 @@ def build_export(
     shared_by: str | None,
     accepted: dict[Fence, bytes] | None = None,
     images_to: Path | None = None,
+    exclude: list[str] | tuple = (),
     now: datetime | None = None,
 ) -> Export:
     """The ``SharedChat`` data of ``rows``. Blocking file I/O.
@@ -1022,11 +1055,11 @@ def build_export(
     ``accepted``: the pictures of the share, by fence; None counts a
     picture for every fence that can have one (the size of the data is then
     the most it can be). ``images_to``: the folder to copy the image files
-    to, as ``<n><suffix>``; None only checks them. Raises
-    :class:`ShareError` for a limit of the format.
+    to, as ``<n><suffix>``; None only checks them. ``exclude``: the patterns
+    of ``files.exclude``. Raises :class:`ShareError` for a limit.
     """
     scope = rows.scope
-    files = _Files(workspace, session_id, rows.uploads)
+    files = _Files(workspace, session_id, rows.uploads, exclude)
     messages = [m for m in rows.messages if m.blocks]
 
     # The files of the images, each file once, in the order of the chat.
@@ -1044,6 +1077,9 @@ def build_export(
                 images.append(block)
     if len(images) > MAX_SHARE_IMAGES:
         raise _too_large(scope, f"has more than {MAX_SHARE_IMAGES} images")
+    # The sizes that the files had when they were found, before any copy.
+    if sum(image.size for image in images) > MAX_SHARE_IMAGE_BYTES:
+        raise _too_large(scope, f"has more than {MAX_SHARE_IMAGE_BYTES // MIB} MiB of images")
     number = 0
     for image in images:
         target = images_to / f"{number + 1}{image.suffix}" if images_to is not None else None
@@ -1305,6 +1341,23 @@ def picture_bytes(svg: Any) -> bytes | None:
     return data
 
 
+def check_picture_total(pictures: list[Any]) -> None:
+    """Refuse pictures of more than ``MAX_SHARE_PICTURE_TOTAL_BYTES``
+    together (UTF-8 of their SVG texts), before any is checked."""
+    total = 0
+    for picture in pictures:
+        svg = getattr(picture, "svg", None)
+        if isinstance(svg, str):
+            total += len(svg.encode("utf-8", "surrogatepass"))
+    if total > MAX_SHARE_PICTURE_TOTAL_BYTES:
+        raise ShareError(
+            TOO_LARGE,
+            f"The diagrams and charts are larger than {MAX_SHARE_PICTURE_TOTAL_BYTES // MIB} MiB together. "
+            "A share holds at most that.",
+            422,
+        )
+
+
 def accepted_pictures(pictures: list[Any], export_fences: list[Fence]) -> dict[Fence, bytes]:
     """The pictures of a request that the share keeps: a picture whose
     ``(kind, source)`` is a fence of the export that can have a picture, and
@@ -1382,6 +1435,7 @@ class Prepared:
 
 async def prepare_share(
     db: Any, *, workspace: Path | str, session_id: str, message_id: int | None, shared_by: str | None,
+    exclude: list[str] | tuple = (),
 ) -> Prepared:
     """The export of a chat or of one answer, for the dialog before a share:
     the default title, the counts, the names, the credential warnings and
@@ -1390,7 +1444,9 @@ async def prepare_share(
     title = default_title(rows.session, rows.messages)
 
     def run() -> Prepared:
-        export = build_export(rows, workspace=workspace, session_id=session_id, title=title, shared_by=shared_by)
+        export = build_export(
+            rows, workspace=workspace, session_id=session_id, title=title, shared_by=shared_by, exclude=exclude,
+        )
         return Prepared(
             title=title, counts=export.counts, left_out=export.left_out, names=export.names,
             warnings=scan_tokens(share_texts(export.data)), pictures=export.pictures,
@@ -1399,13 +1455,51 @@ async def prepare_share(
     return await asyncio.to_thread(run)
 
 
+def _staging_name(name: str) -> bool:
+    """True for the name of a staging folder: a canonical lower-case UUID."""
+    try:
+        return str(uuid.UUID(name)) == name
+    except ValueError:
+        return False
+
+
+def remove_stale_staging(root: Path, now: float | None = None) -> int:
+    """Remove the staging folders in ``root`` that are older than
+    ``STALE_STAGING_SECONDS`` (by their modification time): the folders of
+    shares that did not end, for example when the process stopped. Only
+    the folders directly in ``root`` with the name of a staging folder; a
+    link or a file of that name stays, and no link is followed. Returns the
+    number of folders removed."""
+    now = time.time() if now is None else now
+    try:
+        with os.scandir(root) as it:
+            entries = list(it)
+    except OSError:
+        return 0
+    removed = 0
+    for entry in entries:
+        if not _staging_name(entry.name):
+            continue
+        try:
+            st = entry.stat(follow_symlinks=False)
+        except OSError:
+            continue
+        if stat.S_ISDIR(st.st_mode) and now - st.st_mtime > STALE_STAGING_SECONDS:
+            # rmtree removes a link inside the folder, never its target.
+            shutil.rmtree(entry.path, ignore_errors=True)
+            removed += 1
+    return removed
+
+
 def _staging_folder() -> Path:
-    """A new staging folder of its own for one share, owner-only."""
+    """A new staging folder of its own for one share, owner-only. The stale
+    folders of earlier shares go first."""
     from nerve import paths
 
     paths.ensure_nerve_home()
     root = paths.chat_shares_dir()
     root.mkdir(mode=0o700, exist_ok=True)
+    remove_stale_staging(root)
     folder = root / str(uuid.uuid4())
     folder.mkdir(mode=0o700)
     (folder / BUNDLE_FOLDER / IMAGES_FOLDER).mkdir(mode=0o700, parents=True)
@@ -1432,6 +1526,7 @@ async def publish_share(
     artifact_id: str | None,
     servers: list[Any],
     upload_origins: frozenset[tuple[str, str, int]],
+    exclude: list[str] | tuple = (),
 ) -> Shared:
     """Export the chat or the answer again, write the bundle in a staging
     folder of the state directory, and publish it: as a new version of
@@ -1443,6 +1538,7 @@ async def publish_share(
     from nerve.artifacts.publish import PublishError, publish_artifact
 
     title = check_title(title)
+    check_picture_total(pictures)
     rows = await read_chat(db, session_id, message_id, shared_by)
     folder = await asyncio.to_thread(_staging_folder)
     try:
@@ -1452,7 +1548,7 @@ async def publish_share(
             accepted = accepted_pictures(pictures, picture_fences(rows.messages))
             export = build_export(
                 rows, workspace=workspace, session_id=session_id, title=title, shared_by=shared_by,
-                accepted=accepted, images_to=bundle / IMAGES_FOLDER,
+                accepted=accepted, images_to=bundle / IMAGES_FOLDER, exclude=exclude,
             )
             write_bundle(bundle, export, accepted)
 

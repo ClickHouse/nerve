@@ -2615,13 +2615,23 @@ output), the images of the uploads and of `send_file`, a line for each
 other file, and SVG pictures of the diagrams and charts that the browser of
 the person drew. Thinking is never in a share. The routes exist only where
 `POST /api/artifacts/publish` exists. Any member of the agent may share any
-chat. `message_id` is `null` for the whole chat. Errors are as for
-`POST /api/artifacts/publish`, and also 404 `session_not_found`, 400
-`invalid_scope` (the message is not an assistant message of this chat),
-400 `invalid_arguments` (a title that is empty, longer than 200
-characters, or has a control character) and 422 `too_large` (more than
-500 images, more than 200 diagrams and charts, or more than 20 MiB of
-data).
+chat, and may list the shares. Only a person prepares and makes a share: a
+system or MCP token gets 403 `person_required`. `message_id` is `null` for
+the whole chat. Errors are as for `POST /api/artifacts/publish`, and also
+404 `session_not_found`, 400 `invalid_scope` (the message is not an
+assistant message of this chat), 400 `invalid_arguments` (a body that is
+not JSON, or a title that is empty, longer than 200 characters, or has a
+control character), 413 `too_large` (a share body above 33 MiB: refused by
+its `Content-Length` before it is read, or when a body without a length
+passes the limit) and 422 `too_large` (more than 500 images, more than
+200 MiB of images together, more than 200 diagrams and charts, pictures
+of more than 32 MiB together, or more than 20 MiB of data).
+
+The images are the images of the uploads of the chat and the images that
+`send_file` sent from below the workspace. An image that `files.exclude`
+hides (see [Files page](config.md#files-page)) is not in a share, as the download route
+refuses it; the uploads are not checked against `files.exclude`, as their
+route does not check them.
 
 #### `GET /api/sessions/{session_id}/shares`
 The shares of a chat, with the last version of each.
@@ -2649,7 +2659,7 @@ Response: {
   "names": ["Alice", "Bob"],
   "warnings": [{ "kind": "github_token", "label": "GitHub token", "count": 1 }],
   "pictures": [{ "kind": "mermaid", "source": "graph TD; A-->B" }],
-  "limits": { "max_pictures": 200, "max_picture_bytes": 2097152 }
+  "limits": { "max_pictures": 200, "max_picture_bytes": 2097152, "max_picture_total_bytes": 33554432 }
 }
 ```
 
