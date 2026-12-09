@@ -1046,7 +1046,7 @@ codex:                     # active when a codex backend is selected
   home_dir: ~/.nerve/codex # isolated CODEX_HOME (auth, config, sessions)
   model: gpt-5.6-sol
   cron_model: null         # null → model
-  models: [gpt-6.2-astra, gpt-6.2-sol, gpt-6.1-terra, gpt-6-luna]  # the model menu, in order; each shows when the account serves it
+  models: [gpt-6.2-astra, gpt-6.2-sol, gpt-6.1-terra, gpt-6-luna, gpt-daybreak-blue-6-sol, gpt-daybreak-blue-6-luna]  # the model menu, in order; each shows when the catalog serves it
   auth: chatgpt            # chatgpt | api_key
   api_key: null            # config.local.yaml; or api_key_env: OPENAI_API_KEY
   base_url: ""             # OpenAI-compatible Responses endpoint; empty → Codex's own provider
@@ -1078,7 +1078,10 @@ order. The menu shows a model only when the Codex catalog of the account
 serves it, hidden entries included. `codex.model` is put first when the list
 does not name it. Every model in the list is also accepted as a session
 model. Unset: the newest model of each tier; the catalog serves GPT-6.2
-only to codex-cli 0.166.0 or newer. `[]`: only `codex.model`.
+only to codex-cli 0.166.0 or newer. After them come the newest Daybreak Blue
+model of each tier, which only an endpoint serves (see
+[Codex through an OpenAI-compatible endpoint](#codex-through-an-openai-compatible-endpoint)).
+`[]`: only `codex.model`.
 `nerve codex doctor` lists the catalog models that the list does not name.
 
 The catalog depends on the CLI version, and the catalog of an older CLI can
@@ -1150,6 +1153,17 @@ codex:
 - Turn costs are estimates from `codex.pricing`, with
   `cost_basis: api_billed`. A model that the Codex catalog does not list
   must be in `codex.models`.
+- Codex uses the catalog that its binary bundles, and that catalog does
+  not list the models that only the endpoint serves. Nerve knows such
+  models and the bundled model that each one is an edition of: the Daybreak
+  Blue models of Amazon Bedrock (`gpt-daybreak-blue-6-sol`,
+  `gpt-daybreak-blue-6-luna`, `gpt-daybreak-blue-5.6-sol`). When the endpoint
+  lists one of them in `GET <base_url>/models`, Nerve copies the bundled
+  entry of its base model, without the reasoning efforts that the endpoint
+  refuses, and gives Codex the catalog in
+  `<home_dir>/nerve-managed/gateway-model-catalog.json` (`model_catalog_json`).
+  The preflight and the sessions use it. Nerve lists the endpoint's models at
+  most every 5 minutes, and keeps the last file when a listing fails.
 - Ultracode is not available in this mode, because the Ultracode workers
   do not use the endpoint. When `codex.ultracode.enabled` is also set, Nerve
   logs a config warning and keeps Ultracode off: it does not install the
