@@ -198,8 +198,8 @@ _NOTHING_TO_COMPACT = "Nothing to compact yet."
 
 class CompactError(RuntimeError):
     """``AgentEngine.compact_session`` did not compact. ``code``:
-    ``unavailable`` (no live client that can compact), ``busy`` (a turn runs
-    or waits), ``nothing_to_compact``, ``stopped`` or ``failed``."""
+    ``unavailable`` (see :meth:`AgentEngine.can_compact`), ``busy`` (a turn
+    runs or waits), ``nothing_to_compact``, ``stopped`` or ``failed``."""
 
     def __init__(self, code: str, message: str) -> None:
         super().__init__(message)
@@ -3642,7 +3642,7 @@ class AgentEngine:
         session = await self.db.get_session(session_id)
         return session
 
-    def can_compact(self, session_id: str) -> bool:
+    def _live_client_can_compact(self, session_id: str) -> bool:
         """The session has a live client whose backend can compact (and tell
         its context use by category)."""
         return (
@@ -3650,11 +3650,32 @@ class AgentEngine:
             and self._backend_for_live_session(session_id).capabilities.supports_compact
         )
 
+    async def can_compact(self, session_id: str) -> bool:
+        """Compact can run on the session: it has a live client whose backend
+        can compact, or it has no live client and a stored native
+        conversation on such a backend, which the compact resumes as a
+        message does. Archived and satellite sessions cannot compact."""
+        if self.sessions.get_client(session_id) is not None:
+            return self._live_client_can_compact(session_id)
+        session = await self.db.get_session(session_id)
+        if (
+            not session
+            or not session.get("sdk_session_id")
+            or session.get("status") == SessionStatus.ARCHIVED.value
+            or session.get("source") == "external"
+        ):
+            return False
+        try:
+            backend = self._backend_for(session, "web")
+        except RuntimeError:  # the session's backend is not configured
+            return False
+        return bool(backend.capabilities.supports_compact)
+
     async def context_usage(self, session_id: str) -> dict | None:
         """The live client's context use by category (the
         ``AgentClient.context_usage`` shape), or None: no live client, a
         backend that cannot tell it, or a runtime that did not answer."""
-        if not self.can_compact(session_id):
+        if not self._live_client_can_compact(session_id):
             return None
         client = self.sessions.get_client(session_id)
         try:
@@ -3664,7 +3685,8 @@ class AgentEngine:
             return None
 
     async def compact_session(self, session_id: str, *, actor: Actor | None) -> None:
-        """Compact the conversation of the session's live client.
+        """Compact the conversation of the session's client. With no live
+        client, the compact turn starts one that resumes the conversation.
 
         The compact runs as a turn: it takes the run lock, the session shows
         as running, and Stop reaches it. Its frames are not shown and it adds
@@ -3677,9 +3699,9 @@ class AgentEngine:
         Raises:
             CompactError: the session did not compact (see its ``code``).
         """
-        if not self.can_compact(session_id):
+        if not await self.can_compact(session_id):
             raise CompactError(
-                "unavailable", "Compact needs a running Claude session.",
+                "unavailable", "Compact needs a Claude session with a conversation.",
             )
         lock = self._session_locks.get(session_id)
         if (
@@ -5048,13 +5070,14 @@ class AgentEngine:
     async def _compact_inner(self, session_id: str, channel: str | None) -> TurnResult:
         """The compact turn of :meth:`compact_session`, framed by
         :meth:`_run_locked`. It ends like a turn of a message (cost, usage,
-        ``done``, idle timer) but stores no message."""
-        client = self.sessions.get_client(session_id)
-        if client is None:
-            return TurnResult("", TurnOutcome("failed", "the session has no live client"))
+        ``done``, idle timer) but stores no message. With no live client, it
+        starts one as a message does (see :meth:`_get_or_create_client`)."""
         st = _TurnState()
         compacted = False
         try:
+            client = self.sessions.get_client(session_id)
+            if client is None:
+                client = await self._get_or_create_client(session_id, "web", None)
             # Autonomous turns that buffered since the last turn go first, as
             # before a message (see _run_inner).
             await self._drain_pending_messages(

@@ -65,9 +65,13 @@ export function ContextPopover({
   if (loadFailed) note = 'Could not load the breakdown.';
   else if (!context) note = <><Loader2 size={12} className="motion-safe:animate-spin" aria-hidden="true" />Loading the breakdown…</>;
   else if (!context.live) {
-    note = backend === 'codex'
-      ? 'Codex does not report a breakdown.'
-      : 'The breakdown shows after the next message.';
+    // A Claude chat that can compact but is not live has a conversation and
+    // no running runtime (the idle sweep or a restart stopped it), or, rarely,
+    // a runtime that did not answer.
+    if (backend === 'codex') note = 'Codex does not report a breakdown.';
+    else if (context.can_compact) {
+      note = 'The chat’s runtime is not running. The breakdown shows after the next message or a compact.';
+    } else note = 'The breakdown shows after the next message.';
   }
 
   return (
