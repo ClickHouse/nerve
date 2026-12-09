@@ -78,7 +78,7 @@ const APP_ENV: MessageViewEnv = {
   imageLink: imageLinkProps,
   fileLink: file => ({ href: authUrl(file.url) }),
   textImage,
-  rich: { load: loadRichRenderer, shows: () => true },
+  rich: { mode: 'live', load: loadRichRenderer },
   copy: true,
   live: true,
   storage: true,

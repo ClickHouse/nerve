@@ -88,8 +88,10 @@ describe('the chat page', () => {
 
   it('shows the images of the bundle, and a file by its name and why the share has no copy', () => {
     const { container } = show();
-    const images = [...container.querySelectorAll('.nk-chat img')].map(img => img.getAttribute('src'));
-    expect(images).toEqual(['images/1.png', 'images/2.png']);
+    const src = (selector: string) => [...container.querySelectorAll(selector)].map(img => img.getAttribute('src'));
+    expect(src('a[data-lightbox] img')).toEqual(['images/1.png', 'images/2.png']);
+    // Every image of the page is a file of the bundle: the image blocks and the picture of the diagram.
+    expect(src('.nk-chat img')).toEqual(['images/1.png', 'pictures/1.svg', 'images/2.png']);
     expect(screen.getByAltText('screen.png').closest('a')).toHaveAttribute('data-lightbox', 'images/1.png');
     // A user upload, and a file that the agent sent from outside the workspace.
     for (const [name, note] of [['costs.xlsx', 'File not included in the share.'], ['report.pdf', 'The file could not be included.']]) {
@@ -338,6 +340,25 @@ describe('the chat page', () => {
     act(() => page.say({ ...CHANNEL, type: 'print' }));
     expect(rows()).toBe(500);
     await waitFor(() => expect(page.print).toHaveBeenCalledTimes(1));
+  });
+
+  it('has the image of every picture in the page at once after the browser asks to print', () => {
+    // 500 messages, every second one with a diagram; 200 pictures, so some sources repeat.
+    const data = chatOf(500);
+    data.messages = data.messages.map((message, i) => (message.role === 'assistant'
+      ? { ...message, blocks: [{ type: 'text', content: `Step ${i}:\n\n\`\`\`mermaid\ngraph TD; N${i % 200}\n\`\`\`` }] }
+      : message));
+    data.pictures = Array.from({ length: 200 }, (_, n) => ({ kind: 'mermaid', source: `graph TD; N${n}`, src: `pictures/${n + 1}.svg` }));
+    const { container } = show(data);
+    expect(container.querySelectorAll('.rich-stage img')).toHaveLength(50);
+    act(() => { page.win.dispatchEvent(new Event('beforeprint')); });
+    const pictures = [...container.querySelectorAll('[data-rich-kind="mermaid"]')];
+    expect(pictures).toHaveLength(250);
+    const sources = pictures.map(figure => figure.querySelector('.rich-stage img')?.getAttribute('src'));
+    expect(sources).toEqual(Array.from({ length: 250 }, (_, k) => `pictures/${((2 * k + 1) % 200) + 1}.svg`));
+    expect(container.querySelector('img[loading="lazy"]')).toBeNull();
+    // Every row is drawn: no row skips its layout, so no image waits for it.
+    expect(container.querySelector('.nk-chat')).toHaveAttribute('data-all-drawn');
   });
 
   it('draws every message when the browser prints by itself', () => {

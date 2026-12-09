@@ -6,7 +6,6 @@ import { AssistantLetter } from '../components/Chat/AssistantLetter';
 import { AssistantMessage } from '../components/Chat/AssistantMessage';
 import { CodeBlock } from '../components/Chat/CodeBlock';
 import { MAX_RICH_SOURCE_CHARS, type RichKind } from '../components/Chat/rich/kinds';
-import type { Mount, Mounted } from '../components/Chat/rich/types';
 import { PublishedArtifactCard } from '../components/Chat/tools/PublishedArtifactCard';
 import {
   artifactIdOf, isPublishArtifactTool, readPublished, readPublishedTitle,
@@ -161,30 +160,11 @@ function WidgetAsCode({ source }: { source: string }) {
   );
 }
 
-/** Draws the picture of the bundle at `src` into the stage of a figure. */
-function drawPicture(stage: HTMLElement, src: string): Promise<Mounted> {
-  return new Promise((resolve, reject) => {
-    const img = document.createElement('img');
-    img.alt = '';
-    img.decoding = 'async';
-    img.onload = () => resolve({ cleanup: () => img.remove() });
-    img.onerror = () => {
-      img.remove();
-      reject(new Error('the picture file did not load'));
-    };
-    img.src = src;
-    stage.appendChild(img);
-  });
-}
-
 /** The environment of the message view for the shared chat `chat`. */
 function chatEnv(chat: ChatView): MessageViewEnv {
-  const pictureOf = (kind: RichKind, source: string) =>
-    (source.length > MAX_RICH_SOURCE_CHARS ? undefined : chat.pictures.get(kind)?.get(source));
-  const load = (kind: RichKind): Promise<Mount> => Promise.resolve((stage, source) => {
-    const src = pictureOf(kind, source);
-    return src ? drawPicture(stage, src) : Promise.reject(new Error('there is no picture of this block'));
-  });
+  // The image of a picture is in the page from the first render of its block.
+  const picture = (kind: RichKind, source: string) =>
+    (source.length > MAX_RICH_SOURCE_CHARS ? null : chat.pictures.get(kind)?.get(source) ?? null);
   return {
     useTheme: useSystemTheme,
     useMcpApps: () => false,
@@ -197,7 +177,7 @@ function chatEnv(chat: ChatView): MessageViewEnv {
     }),
     fileLink: file => ({ note: FILE_NOTES[file.note ?? 'not_included'] }),
     textImage: () => ({ note: 'Not loaded: a shared chat does not show the images of a text' }),
-    rich: { load, shows: (kind, source) => pictureOf(kind, source) !== undefined },
+    rich: { mode: 'picture', picture },
     copy: false,
     live: false,
     storage: false,
@@ -230,10 +210,9 @@ function leftOutLine(chat: ChatView): string | null {
   return parts.length > 0 ? `Not in this share: ${parts.join(', ')}.` : null;
 }
 
-/** True while an image of `root` loads, or a figure waits for its picture. */
+/** True while an image of `root` loads (the images of the messages and of their pictures). */
 function loading(root: HTMLElement): boolean {
-  return Array.from(root.querySelectorAll('img')).some(img => !img.complete)
-    || root.querySelector('[aria-busy="true"]') !== null;
+  return Array.from(root.querySelectorAll('img')).some(img => !img.complete);
 }
 
 /** Resolves when nothing in `root` loads any more, or after `PRINT_WAIT_MS`. */
@@ -296,7 +275,8 @@ function SharedChat({ chat, win }: { chat: ChatView; win: Window }) {
   return (
     <ShareContext.Provider value={share}>
       <MessageViewEnvContext.Provider value={env}>
-        <div ref={rootRef} className="nk-chat" data-lightbox-group="">
+        {/* With every message drawn, no row skips its layout (chat.css): its images load and print. */}
+        <div ref={rootRef} className="nk-chat" data-lightbox-group="" data-all-drawn={shown >= total ? '' : undefined}>
           <header className="px-5 pt-6 pb-4 border-b border-border-subtle">
             <div className="max-w-[var(--chat-width)] mx-auto flex items-start gap-4">
               <div className="min-w-0 flex-1">

@@ -17,8 +17,12 @@
 /* A link of a text, as plain text with its address (kit/markdown.tsx). */
 .markdown-content .nk-md-address { color: var(--theme-text-muted); overflow-wrap: anywhere; }
 
-/* An off-screen message skips its layout and paint, as in the chat. */
+/* An off-screen message skips its layout and paint, as in the chat, until
+   the page has drawn every message (a print, or the end of the list): then
+   every row is laid out, so nothing keeps an image of a row from loading or
+   from showing in a print. */
 .nk-chat-row { content-visibility: auto; contain-intrinsic-size: auto 400px; }
+.nk-chat[data-all-drawn] .nk-chat-row { content-visibility: visible; }
 
 @media print {
   .nk-chat-row { content-visibility: visible; }

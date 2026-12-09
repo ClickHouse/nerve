@@ -53,13 +53,19 @@ export interface MessageViewEnv {
   fileLink: (file: FileBlockData) => FileLink;
   /** What an image of a message text (`![alt](src)`) shows. */
   textImage: (src: string | undefined) => TextImage;
-  /** How a block of a diagram, a chart or an SVG picture draws. */
-  rich: {
-    /** The renderer of `kind`. */
-    load: (kind: RichKind) => Promise<Mount>;
-    /** False when the block shows as code: there is no picture for it. */
-    shows: (kind: RichKind, source: string) => boolean;
-  };
+  /**
+   * How a block of a diagram, a chart or an SVG picture draws: `live`, by
+   * the renderer of its kind (the app), or `picture`, as the image file of
+   * a picture drawn before (a shared chat), which is in the page from the
+   * first render.
+   */
+  rich:
+    | { mode: 'live'; load: (kind: RichKind) => Promise<Mount> }
+    | {
+      mode: 'picture';
+      /** The address of the picture of the block, or null: the block shows as code. */
+      picture: (kind: RichKind, source: string) => string | null;
+    };
   /** The copy buttons of code blocks and of the source of a picture. */
   copy: boolean;
   /**
