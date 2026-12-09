@@ -119,10 +119,12 @@ def _payload(result: dict) -> dict:
     return json.loads(result["content"][0]["text"])
 
 
-async def _send(instance, person, sid, message, session_id=None) -> dict:
+async def _send(instance, person, sid, message, session_id=None, key=None) -> dict:
     args = {"message": message}
     if session_id:
         args["session_id"] = session_id
+    if key is not None:
+        args["idempotency_key"] = key
     return _payload(await instance.result(person, sid, AGENT_SEND, args))
 
 
@@ -279,6 +281,158 @@ class TestAgentSend:
 # --------------------------------------------------------------------------- #
 #  Which sessions                                                              #
 # --------------------------------------------------------------------------- #
+
+
+@pytest.mark.asyncio
+class TestIdempotencyKey:
+    async def test_a_repeat_into_a_continued_session_runs_once(self, instance, runtime):
+        alice = instance.person()
+        sid = await instance.connect(alice)
+        first = await _send(instance, alice, sid, "hello")
+        session_id = first["session_id"]
+        await _read(instance, alice, sid, session_id)
+        await _settle(instance, session_id)
+
+        sent = await _send(instance, alice, sid, "deploy", session_id, key="k-1")
+        await _read(instance, alice, sid, session_id)
+        await _settle(instance, session_id)
+        again = await _send(instance, alice, sid, "deploy", session_id, key="k-1")
+        await _settle(instance, session_id)
+
+        assert sent == {"session_id": session_id, "status": "running"}
+        assert again == {"session_id": session_id, "status": "done"}
+        assert len(runtime.turns) == 2
+        users = [m for m in await instance.db.get_messages(session_id) if m["role"] == "user"]
+        assert len(users) == 2
+
+    async def test_a_repeat_while_the_message_runs_runs_once(self, instance, runtime):
+        alice = instance.person()
+        sid = await instance.connect(alice)
+        first = await _send(instance, alice, sid, "hello")
+        session_id = first["session_id"]
+        await _read(instance, alice, sid, session_id)
+        await _settle(instance, session_id)
+        runtime.gate = asyncio.Event()
+
+        await _send(instance, alice, sid, "deploy", session_id, key="k-2")
+        await asyncio.wait_for(_turns(runtime, 2), 5)
+        again = await _send(instance, alice, sid, "deploy", session_id, key="k-2")
+        runtime.gate.set()
+        await _read(instance, alice, sid, session_id)
+        await _settle(instance, session_id)
+
+        assert again == {"session_id": session_id, "status": "running"}
+        assert len(runtime.turns) == 2
+
+    async def test_a_repeat_without_session_id_uses_the_session_of_the_key(
+        self, instance, runtime,
+    ):
+        alice = instance.person()
+        sid = await instance.connect(alice)
+
+        sent = await _send(instance, alice, sid, "summarize", key="k-3")
+        await _read(instance, alice, sid, sent["session_id"])
+        await _settle(instance, sent["session_id"])
+        again = await _send(instance, alice, sid, "summarize", key="k-3")
+
+        assert again == {"session_id": sent["session_id"], "status": "done"}
+        assert len(runtime.turns) == 1
+        assert await _chat_sessions(instance) == [sent["session_id"]]
+        session = await instance.db.get_session(sent["session_id"])
+        assert json.loads(session["origin_detail"])["idempotency_key"] == "k-3"
+
+    async def test_two_sends_of_one_key_at_once_make_one_session(self, instance, runtime):
+        alice = instance.person()
+        sid = await instance.connect(alice)
+
+        both = await asyncio.gather(
+            _send(instance, alice, sid, "summarize", key="k-4"),
+            _send(instance, alice, sid, "summarize", key="k-4"),
+        )
+        session_id = both[0]["session_id"]
+        await _read(instance, alice, sid, session_id)
+        await _settle(instance, session_id)
+
+        assert {b["session_id"] for b in both} == {session_id}
+        assert len(runtime.turns) == 1
+
+    async def test_the_key_of_another_person_does_not_match(self, instance, runtime):
+        alice, bob = instance.person(), instance.person(BOB, "Bob")
+        alice_sid = await instance.connect(alice)
+        bob_sid = await instance.connect(bob)
+
+        mine = await _send(instance, alice, alice_sid, "summarize", key="k-5")
+        await _read(instance, alice, alice_sid, mine["session_id"])
+        theirs = await _send(instance, bob, bob_sid, "summarize", key="k-5")
+        await _read(instance, bob, bob_sid, theirs["session_id"])
+
+        assert theirs["session_id"] != mine["session_id"]
+        assert (await instance.db.get_session(theirs["session_id"]))["created_by_actor_id"] == BOB
+        assert len(runtime.turns) == 2
+
+    async def test_another_key_or_no_key_runs_again(self, instance, runtime):
+        alice = instance.person()
+        sid = await instance.connect(alice)
+
+        first = await _send(instance, alice, sid, "summarize", key="k-6")
+        await _read(instance, alice, sid, first["session_id"])
+        other = await _send(instance, alice, sid, "summarize", key="k-7")
+        await _read(instance, alice, sid, other["session_id"])
+        session_id = first["session_id"]
+        for _ in range(2):
+            await _send(instance, alice, sid, "again", session_id)
+            await _read(instance, alice, sid, session_id)
+            await _settle(instance, session_id)
+
+        assert other["session_id"] != first["session_id"]
+        assert len(runtime.turns) == 4
+
+    async def test_an_answer_with_a_key_is_taken_once(self, instance, runtime):
+        engine = instance.engine
+        engine.set_notification_service(NotificationService(engine.config, instance.db, engine))
+        alice = instance.person()
+        sid = await instance.connect(alice)
+        sent = await _send(instance, alice, sid, "deploy it")
+        session_id = sent["session_id"]
+        await _read(instance, alice, sid, session_id)
+        await _settle(instance, session_id)
+        await instance.db.create_notification(
+            "n-2", session_id, "question", "Which region?", options=["eu", "us"],
+        )
+
+        await _send(instance, alice, sid, "eu", session_id, key="k-8")
+        await _read(instance, alice, sid, session_id)
+        await _settle(instance, session_id)
+        again = await _send(instance, alice, sid, "eu", session_id, key="k-8")
+        await _settle(instance, session_id)
+
+        assert again == {"session_id": session_id, "status": "done"}
+        assert len(runtime.turns) == 2
+
+    @pytest.mark.parametrize("key", ["", "a b", "x" * 129, "k/1", "k-1\n", "clé"])
+    async def test_a_key_of_another_form_is_refused(self, instance, runtime, key):
+        """The schema refuses each form; the handler checks again (a pattern
+        with ``$`` lets a trailing newline through in Python)."""
+        alice = instance.person()
+        sid = await instance.connect(alice)
+
+        result = await instance.result(alice, sid, AGENT_SEND, {
+            "message": "hello", "idempotency_key": key,
+        })
+
+        assert result["isError"] is True
+        assert await _chat_sessions(instance) == []
+        assert runtime.turns == []
+
+
+async def _chat_sessions(instance) -> list[str]:
+    """The sessions of the web chat (agent_send's), not the satellite session."""
+    return [r["id"] for r in await instance.db.list_sessions(limit=50) if r["source"] == "web"]
+
+
+async def _turns(runtime, n: int) -> None:
+    while len(runtime.turns) < n:
+        await asyncio.sleep(0.01)
 
 
 @pytest.mark.asyncio

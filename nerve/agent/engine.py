@@ -3318,6 +3318,14 @@ class AgentEngine:
         """Whether this ``client_msg_id`` was already seen for the session
         (the last 64 ids within 10 minutes); records it otherwise. A client
         that retries a send after a dropped socket must not run it twice."""
+        return self.client_msg_seen(session_id, client_msg_id, record=True)
+
+    def client_msg_seen(
+        self, session_id: str, client_msg_id: str, *, record: bool = False,
+    ) -> bool:
+        """Whether a run of the session took this ``client_msg_id`` (the last
+        64 ids within 10 minutes). A run with an ID that was taken runs
+        nothing. With ``record``, an ID that was not taken is taken now."""
         _queues, _started, msgs = self._queue_state()
         seen: OrderedDict = msgs.setdefault(session_id, OrderedDict())
         now = time.monotonic()
@@ -3328,6 +3336,8 @@ class AgentEngine:
             seen.pop(oldest_id)
         if client_msg_id in seen:
             return True
+        if not record:
+            return False
         seen[client_msg_id] = now
         while len(seen) > _RECENT_IDS_KEPT:
             seen.popitem(last=False)

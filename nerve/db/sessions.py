@@ -904,6 +904,27 @@ class SessionStore:
                     pass
         return rows
 
+    async def session_ids_with_origin_detail(
+        self, *, created_by_actor_id: str, trigger: str, detail: dict[str, str],
+        limit: int = 2,
+    ) -> list[str]:
+        """The IDs of the sessions that ``created_by_actor_id`` created with
+        ``trigger`` and each ``detail`` value in their origin details, newest
+        first. The keys of ``detail`` are ``DETAIL_*`` names."""
+        where = ["created_by_actor_id = ?", "trigger = ?"]
+        params: list[object] = [created_by_actor_id, trigger]
+        for key, value in detail.items():
+            if not key.isidentifier():
+                raise ValueError(f"not an origin detail name: {key!r}")
+            where.append("json_extract(origin_detail, ?) = ?")
+            params.extend((f"$.{key}", value))
+        async with self.db.execute(
+            f"SELECT id FROM sessions WHERE {' AND '.join(where)}"
+            " ORDER BY created_at DESC LIMIT ?",
+            (*params, limit),
+        ) as cursor:
+            return [row[0] async for row in cursor]
+
     async def session_events_after(
         self, after_id: int, *, event_type: str,
     ) -> list[dict]:

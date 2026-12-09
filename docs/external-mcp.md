@@ -151,9 +151,9 @@ are not tools of the agent's own sessions (Claude, or Codex on the loopback
 listener), the system prompt does not name them, and a token client and local
 mode do not get them. A token client that calls one gets `Unknown tool`.
 
-`agent_send(message, session_id?)` sends `message` as the person, as a
-message in the web chat does: the same model, budgets and rules. It returns
-at once, with JSON: `session_id` and `status` (`running`).
+`agent_send(message, session_id?, idempotency_key?)` sends `message` as the
+person, as a message in the web chat does: the same model, budgets and rules.
+It returns at once, with JSON: `session_id` and `status` (`running`).
 
 - Without `session_id`, a new session starts. It is a session of the web chat
   that the person creates and causes. It shows in the session list, with the
@@ -175,6 +175,23 @@ at once, with JSON: `session_id` and `status` (`running`).
     plan, an approval) closes without an answer ("The person sent a message
     instead of an answer"), and the message runs as the next turn. An
     approval is thus declined.
+- `idempotency_key` is a key of the client for the message: 1 to 128
+  characters of `A-Z`, `a-z`, `0-9` and `_.:-`. The client gives each new
+  message a new key, and the same key when it sends the same message again
+  after an error or a lost answer. A message whose key `agent_send` took
+  already does not run again; the answer is the `session_id` and the
+  session's `status` now (`running`, `waiting_for_answer`, `done` or
+  `failed`).
+  - With `session_id`, the key goes to the engine with the message, as the
+    web chat's message ID: a message with a key that a turn of the session
+    took in the last 10 minutes runs nothing. An answer to an `ask_user`
+    question takes the key too.
+  - Without `session_id`, the session that `agent_send` started for the same
+    person with the same key is the session of the message (Nerve writes the
+    key once, in `origin_detail` `idempotency_key`, when it creates the
+    session). Its message is not sent again when a turn of it ran or runs.
+    The key of another person does not match.
+  - Two sends of one person with one key run one after the other.
 
 `agent_session(session_id, wait_seconds = 0)` waits at most `wait_seconds`
 (0 to 45) for the turn to end or to wait for the person, and returns JSON.
@@ -253,9 +270,9 @@ Callers that do not send the header keep their behavior:
   stream that a network failure cuts is not resumed. `agent_session` waits
   at most 45 seconds, and a client can call it again after a failure:
   Nerve stores how each turn ended (see
-  [The hand-off tools](#the-hand-off-tools)). Do not send an `agent_send`
-  again when its answer did not arrive: it has no idempotence key, and the
-  message would run twice.
+  [The hand-off tools](#the-hand-off-tools)). A client that sends an
+  `agent_send` again after a lost answer gives it the same
+  `idempotency_key`, so that the message runs once.
 * **Per-client scopes / token revocation** — single JWT, full access.
   Only a person's client in external mode gets a fixed list of tools (see
   [The tools](#the-tools)). A future revision can add per-token scopes if

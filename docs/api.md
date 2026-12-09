@@ -1138,7 +1138,9 @@ Session payloads also carry where the session comes from:
   `channel`, `channel_name`, `thread`, `cron_job`, `run_later`, `plan_id`,
   `task_id`, `fork_of`, `workflow_run`, `client`, `hook`, `tool` (the MCP tool
   that started the session: `agent_send`, see
-  [The hand-off tools](external-mcp.md#the-hand-off-tools)).
+  [The hand-off tools](external-mcp.md#the-hand-off-tools)),
+  `idempotency_key` (the key of the `agent_send` message that started the
+  session, when it had one).
 
 `POST /api/sessions` gives `chat` when `source` is `web` (the default) and
 `api` for another `source`. `POST /api/chat` with a new `session_id` gives
