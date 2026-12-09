@@ -904,13 +904,35 @@ class SessionStore:
                     pass
         return rows
 
+    async def latest_session_events(
+        self, session_id: str, *, event_type: str, limit: int = 50,
+    ) -> list[dict]:
+        """The newest events of ``event_type`` of a session, by event ID (the
+        order in which they were written), newest first. Not by
+        ``created_at``: two events can have the same time, and the clock can
+        step back."""
+        async with self.db.execute(
+            "SELECT * FROM session_events WHERE session_id = ? AND event_type = ?"
+            " ORDER BY id DESC LIMIT ?",
+            (session_id, event_type, limit),
+        ) as cursor:
+            rows = [dict(row) async for row in cursor]
+        for row in rows:
+            if row.get("details"):
+                try:
+                    row["details"] = json.loads(row["details"])
+                except (json.JSONDecodeError, TypeError):
+                    pass
+        return rows
+
     async def session_ids_with_origin_detail(
         self, *, created_by_actor_id: str, trigger: str, detail: dict[str, str],
         limit: int = 2,
     ) -> list[str]:
         """The IDs of the sessions that ``created_by_actor_id`` created with
-        ``trigger`` and each ``detail`` value in their origin details, newest
-        first. The keys of ``detail`` are ``DETAIL_*`` names."""
+        ``trigger`` and each ``detail`` value in their origin details, the
+        session inserted last first. The keys of ``detail`` are ``DETAIL_*``
+        names."""
         where = ["created_by_actor_id = ?", "trigger = ?"]
         params: list[object] = [created_by_actor_id, trigger]
         for key, value in detail.items():
@@ -920,19 +942,25 @@ class SessionStore:
             params.extend((f"$.{key}", value))
         async with self.db.execute(
             f"SELECT id FROM sessions WHERE {' AND '.join(where)}"
-            " ORDER BY created_at DESC LIMIT ?",
+            " ORDER BY rowid DESC LIMIT ?",
             (*params, limit),
         ) as cursor:
             return [row[0] async for row in cursor]
 
     async def session_events_after(
-        self, after_id: int, *, event_type: str,
+        self, after_id: int, *, event_type: str, session_id: str | None = None,
+        limit: int = -1,
     ) -> list[dict]:
         """The events of ``event_type`` with an ID above ``after_id``, of all
-        sessions, oldest first."""
+        sessions or of ``session_id``, oldest first (by ID), at most ``limit``
+        (``-1``: all)."""
+        where, params = "id > ? AND event_type = ?", [after_id, event_type]
+        if session_id is not None:
+            where += " AND session_id = ?"
+            params.append(session_id)
         async with self.db.execute(
-            "SELECT * FROM session_events WHERE id > ? AND event_type = ? ORDER BY id",
-            (after_id, event_type),
+            f"SELECT * FROM session_events WHERE {where} ORDER BY id LIMIT ?",
+            (*params, limit),
         ) as cursor:
             rows = [dict(row) async for row in cursor]
         for row in rows:

@@ -210,7 +210,9 @@ The same sessions as for `agent_send` are accepted. Nerve records how each
 turn of each session ended, in the session event `turn` (see
 [Session changes](accounts.md#session-changes)), and `agent_session` reads
 the record of the latest turn of the session. So `agent_session` gives the
-same status after a restart, and can be called again at any time. The latest
+same status after a restart, and can be called again at any time. Nerve
+reads and compares these records in the order in which it wrote them, never
+by their time. The latest
 turn is the one whose first record is the newest, from `agent_send`, the web
 chat or another sender, or the agent's own continuation after background
 work: a later message in the web chat takes the place of a message of
@@ -224,15 +226,17 @@ records the turn as interrupted when it starts again, and the status is
 turn`.
 
 Before `agent_send` gives a message or an answer to a session, it records the
-session event `agent_send_delivery`. Until a turn of the session starts after
-it, the turn of the message has not started: an answer to an `ask_user`
-question, for example, starts its turn a moment after `agent_send` returns.
-For at most 60 seconds the status is then `running`, and `agent_session`
-waits for that turn as for a turn that runs. After that, with no turn after
-the delivery (the process ended before the turn started, or the turn could
-not start), the status is `failed` with the error `turn interrupted: the
-message started no turn: the agent restarted, or it could not start the
-turn`.
+session event `agent_send_delivery`. Until the run of a message starts after
+it (a turn that stores a user message, or a message that ends before its
+turn, for example in the queue), the turn of the message has not started: an
+answer to an `ask_user` question, for example, starts its turn a moment after
+`agent_send` returns. A turn that stores no message (the agent's own
+continuation after background work, a wakeup) does not count. While the
+process that recorded the delivery runs, the status is then `running`, and
+`agent_session` waits for that turn as for a turn that runs. After a restart,
+a delivery with no such run after it started no turn: the status is
+`failed` with the error `turn interrupted: the message started no turn: the
+agent restarted, or it could not start the turn`.
 
 ### Sessions and attribution
 

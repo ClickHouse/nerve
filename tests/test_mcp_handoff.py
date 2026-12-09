@@ -481,6 +481,29 @@ class TestATurnThatHasNotStarted:
         assert done["status"] == "done"
         assert done["answer"] == "eu it is"
 
+    async def test_a_turn_without_a_message_does_not_end_the_wait(
+        self, instance, runtime, monkeypatch,
+    ):
+        """Between the delivery of the answer and its turn, the runtime runs
+        a turn by itself: that turn is not the answer's."""
+        service, alice, sid, session_id = await self._question(instance)
+        go_on = self._hold_the_answer(monkeypatch, service)
+        runtime.answer = "eu it is"
+
+        await _send(instance, alice, sid, "eu", session_id)
+        await instance.engine._drain_pending_messages(
+            session_id, _IdleClient(_auto_batch(TurnCompleted())), "web", None,
+            manage_framing=True,
+        )
+        between = await _read(instance, alice, sid, session_id, wait=0)
+        go_on.set()
+        done = await _read(instance, alice, sid, session_id)
+        await _settle(instance, session_id)
+
+        assert between["status"] == "running"
+        assert done["status"] == "done"
+        assert done["answer"] == "eu it is"
+
     async def test_a_repeat_of_the_answer_reads_as_running(self, instance, runtime, monkeypatch):
         service, alice, sid, session_id = await self._question(instance)
         go_on = self._hold_the_answer(monkeypatch, service)
@@ -494,18 +517,16 @@ class TestATurnThatHasNotStarted:
         assert again == {"session_id": session_id, "status": "running"}
         assert len(runtime.turns) == 2
 
-    async def test_an_answer_whose_turn_never_starts_fails_after_the_bound(
+    async def test_an_answer_whose_turn_never_starts_fails_after_a_restart(
         self, instance, runtime, monkeypatch,
     ):
-        """The process ends before the turn of the answer starts."""
-        from nerve.mcp_server import handoff
-
+        """The process ends before the turn of the answer starts. While it
+        runs, the turn is about to start."""
         service, alice, sid, session_id = await self._question(instance)
         monkeypatch.setattr(service, "_dispatch_into_session", lambda *a, **k: None)
 
         await _send(instance, alice, sid, "eu", session_id)
-        within = await _state_after_restart(instance, session_id)
-        monkeypatch.setattr(handoff, "START_WAIT_SECONDS", 0)
+        within = await _state_now(instance, session_id)
         after = await _state_after_restart(instance, session_id)
 
         assert within["status"] == "running"
@@ -515,7 +536,7 @@ class TestATurnThatHasNotStarted:
             "or it could not start the turn"
         )
 
-    async def test_a_message_whose_turn_never_starts_fails_after_the_bound(
+    async def test_a_message_whose_turn_never_starts_fails_after_a_restart(
         self, instance, runtime, monkeypatch,
     ):
         from nerve.mcp_server import handoff
@@ -534,8 +555,7 @@ class TestATurnThatHasNotStarted:
         monkeypatch.setattr(handoff, "_start", _lost)
         await _send(instance, alice, sid, "deploy", session_id)
         await asyncio.sleep(0.01)
-        within = await _state_after_restart(instance, session_id)
-        monkeypatch.setattr(handoff, "START_WAIT_SECONDS", 0)
+        within = await _state_now(instance, session_id)
         after = await _state_after_restart(instance, session_id)
 
         assert within["status"] == "running"
@@ -556,9 +576,8 @@ class TestATurnThatHasNotStarted:
         session_id = both[0]["session_id"]
         await _read(instance, alice, sid, session_id)
         await _settle(instance, session_id)
-        monkeypatch.setattr(handoff, "START_WAIT_SECONDS", 0)
 
-        state = await _read(instance, alice, sid, session_id, wait=0)
+        state = await _state_after_restart(instance, session_id)
 
         assert state["status"] == "done"
         deliveries = await instance.db.get_session_events(
@@ -566,6 +585,120 @@ class TestATurnThatHasNotStarted:
         )
         assert len(deliveries) == 1
         assert deliveries[0]["actor_id"] == ALICE
+
+
+async def _time(instance, table: str, row_id: int, created_at: str) -> None:
+    """Give a row another time, as a clock that steps back does."""
+    await instance.db._write(
+        f"UPDATE {table} SET created_at = ? WHERE id = ?", (created_at, row_id),
+    )
+
+
+@pytest.mark.asyncio
+class TestOrderByWriting:
+    """The records are read in the order in which they were written (their
+    ID), never by their time: two rows can have the same time, and the clock
+    can step back."""
+
+    @pytest.mark.parametrize("clock", ["equal", "stepped-back"])
+    async def test_a_newer_delivery_with_an_older_time_still_waits(
+        self, instance, runtime, clock,
+    ):
+        from nerve.mcp_server import handoff
+
+        alice = instance.person()
+        sid = await instance.connect(alice)
+        first = await _send(instance, alice, sid, "hello")
+        session_id = first["session_id"]
+        await _read(instance, alice, sid, session_id)
+        await _settle(instance, session_id)
+        [old] = await instance.db.latest_session_events(
+            session_id, event_type=handoff.DELIVERY_EVENT,
+        )
+        # The next message: its delivery is written, its turn not yet.
+        await instance.db.log_session_event(session_id, handoff.DELIVERY_EVENT)
+        [new, _old] = await instance.db.latest_session_events(
+            session_id, event_type=handoff.DELIVERY_EVENT,
+        )
+        turns = await instance.db.latest_session_events(session_id, event_type=TURN_EVENT)
+        earlier = old["created_at"] if clock == "equal" else "2000-01-01T00:00:00+00:00"
+        await _time(instance, "session_events", new["id"], earlier)
+        for turn in turns:
+            await _time(instance, "session_events", turn["id"], old["created_at"])
+
+        state = await _state_now(instance, session_id)
+
+        assert state["status"] == "running"
+
+    @pytest.mark.parametrize("clock", ["equal", "stepped-back"])
+    async def test_the_latest_turn_is_the_one_written_last(
+        self, instance, runtime, monkeypatch, clock,
+    ):
+        """Also when only the newest records are read."""
+        from nerve.agent import turn_records
+
+        alice = instance.person()
+        sid = await instance.connect(alice)
+        runtime.fail = "the model is not available"
+        first = await _send(instance, alice, sid, "hello")
+        session_id = first["session_id"]
+        await _read(instance, alice, sid, session_id)
+        await _settle(instance, session_id)
+        runtime.fail = None
+        await _send(instance, alice, sid, "again", session_id)
+        await _read(instance, alice, sid, session_id)
+        await _settle(instance, session_id)
+        rows = await instance.db.latest_session_events(session_id, event_type=TURN_EVENT)
+        oldest = rows[-1]["created_at"]
+        for row in rows[:2]:   # the records of the second turn, which completed
+            await _time(
+                instance, "session_events", row["id"],
+                oldest if clock == "equal" else "2000-01-01T00:00:00+00:00",
+            )
+        monkeypatch.setattr(turn_records, "_LATEST_READ", 2)
+
+        state = await _state_now(instance, session_id)
+
+        assert state["status"] == "done"
+
+    async def test_the_answer_is_the_message_stored_last(self, instance, runtime):
+        alice = instance.person()
+        sid = await instance.connect(alice)
+        first = await _send(instance, alice, sid, "hello")
+        session_id = first["session_id"]
+        await _read(instance, alice, sid, session_id)
+        await _settle(instance, session_id)
+        runtime.answer = "the second answer"
+        await _send(instance, alice, sid, "again", session_id)
+        await _read(instance, alice, sid, session_id)
+        await _settle(instance, session_id)
+        messages = await instance.db.get_messages(session_id)
+        last = [m for m in messages if m["role"] == "assistant"][-1]
+        await _time(instance, "messages", last["id"], "2000-01-01T00:00:00+00:00")
+
+        state = await _state_now(instance, session_id)
+
+        assert state["answer"] == "the second answer"
+
+    async def test_the_runtime_error_is_the_error_event_written_last(self, instance, runtime):
+        alice = instance.person()
+        sid = await instance.connect(alice)
+        first = await _send(instance, alice, sid, "hello")
+        session_id = first["session_id"]
+        await _read(instance, alice, sid, session_id)
+        await _settle(instance, session_id)
+        await instance.db.log_session_event(session_id, "error", {"error": "the first error"})
+        await instance.db.log_session_event(session_id, "error", {"error": "the last error"})
+        [last, _first] = await instance.db.latest_session_events(
+            session_id, event_type="error", limit=2,
+        )
+        await _time(instance, "session_events", last["id"], "2000-01-01T00:00:00+00:00")
+        await instance.db.update_session_fields(session_id, {"status": "error"})
+
+        state = await _state_now(instance, session_id)
+
+        assert state["status"] == "failed"
+        assert state["error"] == "the last error"
 
 
 async def _chat_sessions(instance) -> list[str]:
@@ -829,9 +962,18 @@ async def _state_after_restart(instance, session_id: str) -> dict:
 
     assert session_id not in handoff._runs
     engine = AgentEngine(instance.engine.config, instance.db)
-    await end_unfinished_turns(instance.db)
+    # What initialize() does at startup.
+    engine._turns_checked_through = await end_unfinished_turns(instance.db)
     row = await instance.db.get_session(session_id)
     return await handoff.session_state(engine, row, session_id)
+
+
+async def _state_now(instance, session_id: str) -> dict:
+    """agent_session's answer from the engine of this process."""
+    from nerve.mcp_server import handoff
+
+    row = await instance.db.get_session(session_id)
+    return await handoff.session_state(instance.engine, row, session_id)
 
 
 async def _turn_statuses(instance, session_id: str) -> list[str]:

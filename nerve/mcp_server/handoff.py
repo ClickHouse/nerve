@@ -21,9 +21,10 @@ The engine records how each turn of a session ended (the session event
 ``turn``, see :mod:`nerve.agent.turn_records`), so ``agent_session`` reads it
 also after a restart. Before agent_send gives a message (or an answer) to a
 session, it writes the session event :data:`DELIVERY_EVENT`: until a turn
-record of the session is newer, the turn of the message has not started, and
-``agent_session`` reports ``running`` for at most
-:data:`START_WAIT_SECONDS`, then ``failed``.
+record of the session is newer, the turn of the message has not started.
+``agent_session`` then reports ``running`` while the process that wrote the
+delivery runs, and ``failed`` (:data:`NOT_STARTED`) after a restart. The
+records are read and compared by event ID, never by their time.
 
 A session that ``agent_send`` started has the origin detail
 ``tool = agent_send`` (:data:`~nerve.session_origin.DETAIL_TOOL`), which Nerve
@@ -48,12 +49,11 @@ import json
 import logging
 import re
 import uuid
-from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Any, AsyncIterator
 
 from nerve.agent import interactive
 from nerve.agent.tools.registry import ToolContext, ToolResult, ToolSpec
-from nerve.agent.turn_records import RUNNING, latest_turn
+from nerve.agent.turn_records import RUNNING, TURN_EVENT, is_run_of_a_message, latest_turn
 from nerve.identity import Actor, attribution_for
 from nerve.session_origin import (
     DETAIL_CLIENT,
@@ -95,11 +95,10 @@ ANSWERED_WITH_MESSAGE = "The person sent a message instead of an answer"
 NOT_FOUND = "No session {session_id!r} that agent_send started for you"
 # The session event that agent_send writes before it gives a message or an
 # answer to a session, with no details. The person is its actor and cause.
+# The engine starts the turn of the message at once, or after the turn in
+# front of it; a delivery that an earlier process wrote, with no turn record
+# after it, started no turn.
 DELIVERY_EVENT = "agent_send_delivery"
-# How long a delivery with no turn record after it reads as a turn that is
-# about to start. The engine starts the turn at once, or it waits in the
-# queue behind a turn that runs; after this, the turn did not start.
-START_WAIT_SECONDS = 60
 NOT_STARTED = (
     "the message started no turn: the agent restarted, or it could not start the turn"
 )
@@ -215,28 +214,35 @@ async def _delivered(engine: "AgentEngine", session_id: str, person: Actor) -> N
         logger.warning("agent_send: no %s event for %s", DELIVERY_EVENT, session_id)
 
 
-async def _pending_delivery(db: Any, session_id: str, turn: dict | None) -> dict | None:
-    """The newest :data:`DELIVERY_EVENT` of the session when no turn record is
-    newer (``turn`` is the latest turn, see
-    :func:`~nerve.agent.turn_records.latest_turn`), else ``None``."""
-    rows = await db.get_session_events(session_id, limit=1, event_type=DELIVERY_EVENT)
+# The turn records after a delivery that agent_session reads to find the run
+# of its message, which starts first.
+_RECORDS_AFTER_A_DELIVERY = 50
+
+
+async def _pending_delivery(db: Any, session_id: str) -> dict | None:
+    """The newest :data:`DELIVERY_EVENT` of the session (by event ID) when no
+    run of a message started after it, else ``None``. A turn that stores no
+    message (one that the runtime starts by itself, a wakeup) does not count:
+    the message's own run is still to come."""
+    rows = await db.latest_session_events(session_id, event_type=DELIVERY_EVENT, limit=1)
     if not rows:
         return None
-    if turn is not None and isinstance(turn.get("turn"), int) and turn["turn"] > rows[0]["id"]:
-        return None
-    return rows[0]
+    delivery = rows[0]
+    for record in await db.session_events_after(
+        delivery["id"], event_type=TURN_EVENT, session_id=session_id,
+        limit=_RECORDS_AFTER_A_DELIVERY,
+    ):
+        if is_run_of_a_message(record.get("details")):
+            return None
+    return delivery
 
 
-def _waits_to_start(delivery: dict) -> bool:
-    """Whether the turn of a delivery can still start (see
-    :data:`START_WAIT_SECONDS`)."""
-    try:
-        at = datetime.fromisoformat(str(delivery.get("created_at")))
-    except ValueError:
-        return False
-    if at.tzinfo is None:
-        at = at.replace(tzinfo=timezone.utc)
-    return (datetime.now(timezone.utc) - at).total_seconds() < START_WAIT_SECONDS
+def _waits_to_start(engine: "AgentEngine", delivery: dict) -> bool:
+    """Whether the turn of a delivery can still start: this process wrote it
+    (its event ID is above the engine's startup check), so the turn is about
+    to start. A delivery of an earlier process started no turn."""
+    checked_through = engine.turns_checked_through
+    return checked_through is None or delivery["id"] > checked_through
 
 
 def _start(
@@ -432,21 +438,20 @@ async def _failure(
     if turn is not None and turn.get("status") in ("interrupted", "failed"):
         return TurnOutcome(turn["status"], turn.get("error")).describe()
     if row.get("status") == "error":
-        for event in await engine.db.get_session_events(session_id, limit=20):
-            if event.get("event_type") == "error":
-                detail = event.get("details")
-                if isinstance(detail, dict) and detail.get("error"):
-                    return str(detail["error"])
-                break
+        for event in await engine.db.latest_session_events(
+            session_id, event_type="error", limit=1,
+        ):
+            detail = event.get("details")
+            if isinstance(detail, dict) and detail.get("error"):
+                return str(detail["error"])
         return "The agent's runtime stopped with an error"
     return None
 
 
 async def _last_answer(db: Any, session_id: str) -> str:
-    for message in reversed(await db.get_messages(session_id, limit=50)):
-        if message.get("role") == "assistant" and (message.get("content") or "").strip():
-            return message["content"]
-    return ""
+    """The assistant message that the session stored last (by message ID)."""
+    message = await db.last_message_of_role(session_id, "assistant")
+    return message["content"] if message is not None else ""
 
 
 async def session_state(engine: "AgentEngine", row: dict, session_id: str) -> dict:
@@ -462,8 +467,8 @@ async def session_state(engine: "AgentEngine", row: dict, session_id: str) -> di
         from nerve.agent.engine import TurnOutcome
 
         turn = await latest_turn(db, session_id)
-        delivery = await _pending_delivery(db, session_id, turn)
-        if delivery is not None and _waits_to_start(delivery):
+        delivery = await _pending_delivery(db, session_id)
+        if delivery is not None and _waits_to_start(engine, delivery):
             # agent_send gave the session a message (or an answer) whose
             # turn has not started yet: the turn before it is not the answer.
             status = "running"
@@ -496,10 +501,10 @@ async def _turn_ahead(engine: "AgentEngine", session_id: str) -> bool:
     what agent_session waits for."""
     if _running(engine, session_id):
         return True
-    turn = await latest_turn(engine.db, session_id)
-    delivery = await _pending_delivery(engine.db, session_id, turn)
+    delivery = await _pending_delivery(engine.db, session_id)
     if delivery is not None:
-        return _waits_to_start(delivery)
+        return _waits_to_start(engine, delivery)
+    turn = await latest_turn(engine.db, session_id)
     return turn is not None and turn.get("status") == RUNNING
 
 

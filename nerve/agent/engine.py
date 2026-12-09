@@ -4969,6 +4969,13 @@ class AgentEngine:
         await record.end(result.outcome.status, result.outcome.error)
         return result
 
+    @property
+    def turns_checked_through(self) -> int | None:
+        """The highest session event ID after this process's startup check of
+        the turns that the last process left running, or ``None`` when this
+        engine made no check: an event with a higher ID is of this process."""
+        return self._turns_checked_through
+
     def _cancelled_turn_reason(self) -> str:
         return "gateway shutdown" if self._shutting_down else "cancelled"
 

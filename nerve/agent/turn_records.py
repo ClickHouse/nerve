@@ -23,7 +23,8 @@ no actor and no cause. A turn has two records:
 
 The ID of a turn is the event ID of its first record, so the latest turn of a
 session (:func:`latest_turn`) is the run that started last or ended without a
-start last. A message that waits in the queue, and that its sender cancels
+start last. Records are read and compared by event ID, the order in which
+they were written, never by their time. A message that waits in the queue, and that its sender cancels
 there, is thus later than the turn in front of it, also when that turn ends
 after the cancel. A repeated message (the same ``client_msg_id``) is not a
 run and has no record.
@@ -130,6 +131,19 @@ def _turn_of(row: dict) -> int | None:
     return turn if isinstance(turn, int) else row.get("id")
 
 
+def is_run_of_a_message(details: object) -> bool:
+    """Whether a turn record is the first record of the run of a message: a
+    start with the user message of its turn, or an end without a start (a run
+    that ended before it started, for example a cancel in the queue). Not a
+    turn that stores no message, such as a turn that the runtime starts by
+    itself, a wakeup or a Compact."""
+    if not isinstance(details, dict) or "turn" in details:
+        return False
+    if details.get("status") == RUNNING:
+        return details.get("message_id") is not None
+    return True
+
+
 async def latest_turn(db: "Database", session_id: str) -> dict | None:
     """The newest record of the latest turn of a session, or ``None``.
 
@@ -137,7 +151,9 @@ async def latest_turn(db: "Database", session_id: str) -> dict | None:
     end), ``error``, ``message_id``, and ``turn``, the ID of the turn (the
     event ID of its first record).
     """
-    rows = await db.get_session_events(session_id, limit=_LATEST_READ, event_type=TURN_EVENT)
+    rows = await db.latest_session_events(
+        session_id, event_type=TURN_EVENT, limit=_LATEST_READ,
+    )
     turns: dict[int, dict] = {}
     for row in sorted(rows, key=lambda r: r["id"]):
         turn = _turn_of(row)
