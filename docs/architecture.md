@@ -165,6 +165,12 @@ Filesystem-based skill system (Claude SDK compatible):
   an existing folder. The tool answers "A skill with the id <id> exists. Use
   skill_update to change it, or choose another name", and the API answers
   HTTP 409.
+- `skill_update` and `PUT /api/skills/{id}` check the frontmatter before
+  they write. A block with no closing `---`, YAML that does not load or is
+  not a mapping, a `name` or `description` that is not text, or an empty
+  name refuses the change, and the file stays as it is. The tool answers
+  "The skill was not updated." with the problem, and the API answers HTTP
+  400. A byte-order mark at the start of a SKILL.md is skipped.
 
 #### Sources and ids
 

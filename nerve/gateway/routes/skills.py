@@ -19,6 +19,7 @@ from nerve.skills.manager import (
     SOURCE_WORKSPACE,
     SessionSkill,
     SessionSkillSet,
+    SkillContentError,
     SkillManager,
     validate_skill_id,
 )
@@ -310,9 +311,13 @@ async def create_skill(req: SkillCreateRequest):
 
 @router.put("/api/skills/{skill_id:path}")
 async def update_skill(skill_id: str, req: SkillUpdateRequest):
-    """Update a skill's SKILL.md content."""
+    """Update a skill's SKILL.md content. A frontmatter with a problem gets
+    HTTP 400 with the sentence of the problem, and the file stays as it is."""
     mgr = _require_skill_manager()
-    skill = await mgr.update_skill(skill_id, req.content)
+    try:
+        skill = await mgr.update_skill(skill_id, req.content)
+    except SkillContentError as e:
+        raise HTTPException(status_code=400, detail=str(e)) from None
     if not skill:
         raise HTTPException(status_code=404, detail="Skill not found")
     return {"id": skill.id, "name": skill.name, "updated": True}
