@@ -190,16 +190,18 @@ start. Call it again while the status is `running`.
 | `error` | For `failed`: how the turn of the message that `agent_send` sent last ended (`turn failed: ...`, `turn interrupted: ...`), or the error of the session's runtime |
 
 The same sessions as for `agent_send` are accepted. Nerve records each turn
-of `agent_send` in the session event `agent_send_turn`: once with the status
-`running` when the turn starts, and once with how it ended. So
-`agent_session` gives the same status after a restart. The status follows
+of `agent_send` in the session event `agent_send_turn`: with the status
+`running` when the turn starts and again when it stores the person's message
+(with the ID of that message), and with how it ended. So `agent_session`
+gives the same status after a restart, and can be called again at any time. The status follows
 the message that `agent_send` sent last: when the person cancels it in the
 queue, or a stop of Nerve ends it, the status is `failed` (`turn interrupted:
 ...`), also when the turn in front of it ends later with an answer. When the
 process ended during the turn (it has the record `running` only, and no turn
 runs), the status is `failed` with the error `turn interrupted: the agent
 restarted during the turn`. A later turn of the session, for example a
-message in the web chat, takes the place of that record.
+message in the web chat, takes the place of that record: a user message that
+is newer than the turn's own message, also one with the same text.
 
 ### Sessions and attribution
 
@@ -244,11 +246,13 @@ Callers that do not send the header keep their behavior:
 
 ## Out of scope (for now)
 
-* **stdio transport** — only HTTP is shipped. A stdio↔HTTP proxy can
-  be added later if a Codex CLI flow demands it.
-* **SSE resumability** — Nerve doesn't expose long-blocking tools, so
-  there's nothing useful to resume across a network blip. The endpoint
-  runs with no `EventStore`.
+* **SSE resumability**: the endpoint runs with no `EventStore`, so a
+  stream that a network failure cuts is not resumed. `agent_session` waits
+  at most 45 seconds, and a client can call it again after a failure:
+  Nerve stores how each turn of `agent_send` ended (see
+  [The hand-off tools](#the-hand-off-tools)). Do not send an `agent_send`
+  again when its answer did not arrive: it has no idempotence key, and the
+  message would run twice.
 * **Per-client scopes / token revocation** — single JWT, full access.
   Only a person's client in external mode gets a fixed list of tools (see
   [The tools](#the-tools)). A future revision can add per-token scopes if

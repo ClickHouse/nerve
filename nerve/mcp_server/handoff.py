@@ -36,7 +36,6 @@ external mode. A token client and local mode do not get them.
 from __future__ import annotations
 
 import asyncio
-import hashlib
 import json
 import logging
 import uuid
@@ -75,12 +74,13 @@ _POLL_SECONDS = 0.25
 # ``status`` (running, completed, interrupted, failed), ``error``, ``sent_at``
 # (when agent_send took the message, UTC ISO 8601), ``message_id`` (the newest
 # message of the session when the event was written; a user message newer
-# than that is a later turn) and ``text`` (a digest of the message, which
-# tells the turn's own user message from a later one). The record of the
-# message sent last tells the status: a message that waited in the queue can
-# end before the turn in front of it. Its end record replaces its ``running``
-# one. A ``running`` record with no turn alive is a turn that the process did
-# not finish: it stopped or crashed during the turn.
+# than that is a later turn) and, in a second ``running`` record that the run
+# writes when the engine stores its user message, ``own_message_id``: that
+# message, which is then also ``message_id``. The record of the message sent last
+# tells the status: a message that waited in the queue can end before the
+# turn in front of it. Its end record replaces its ``running`` ones. A
+# ``running`` record with no turn alive is a turn that the process did not
+# finish: it stopped or crashed during the turn.
 TURN_EVENT = "agent_send_turn"
 RUNNING = "running"
 RESTARTED = "the agent restarted during the turn"
@@ -159,23 +159,25 @@ async def _last_message_id(db: Any, session_id: str) -> int | None:
     return rows[-1]["id"] if rows else None
 
 
-def _digest(text: str) -> str:
-    return hashlib.sha256(text.encode("utf-8", "surrogatepass")).hexdigest()[:16]
-
-
 async def _record(
-    db: Any, session_id: str, sent_at: str, message: str,
-    status: str, error: str | None = None,
+    db: Any, session_id: str, sent_at: str, status: str,
+    error: str | None = None, own_message_id: int | None = None,
 ) -> None:
-    """Write :data:`TURN_EVENT` for a turn of agent_send."""
+    """Write :data:`TURN_EVENT` for a turn of agent_send. Never raises: the
+    engine awaits it inside the turn."""
     try:
-        await db.log_session_event(session_id, TURN_EVENT, {
+        detail: dict[str, Any] = {
             "status": status,
             "error": error,
             "sent_at": sent_at,
-            "message_id": await _last_message_id(db, session_id),
-            "text": _digest(message),
-        })
+            "message_id": (
+                own_message_id if own_message_id is not None
+                else await _last_message_id(db, session_id)
+            ),
+        }
+        if own_message_id is not None:
+            detail["own_message_id"] = own_message_id
+        await db.log_session_event(session_id, TURN_EVENT, detail)
     except Exception:  # noqa: BLE001 - a deleted session has no events
         logger.warning("agent_send: no %s event for %s", TURN_EVENT, session_id)
 
@@ -188,22 +190,26 @@ async def _run(
     this run)."""
     from nerve.agent.engine import TurnOutcome
 
-    await _record(engine.db, session_id, sent_at, message, RUNNING)
+    async def _stored(message_id: int) -> None:
+        await _record(engine.db, session_id, sent_at, RUNNING, own_message_id=message_id)
+
+    await _record(engine.db, session_id, sent_at, RUNNING)
     try:
         result = await engine.run_turn(
             session_id, message, "web", "web", actor=person, origin=MCP_LABEL,
+            on_user_message=_stored,
         )
         outcome = result.outcome
     except asyncio.CancelledError:
         # A stop of the gateway: record it before the task ends.
         await asyncio.shield(_record(
-            engine.db, session_id, sent_at, message, "interrupted", "stopped",
+            engine.db, session_id, sent_at, "interrupted", "stopped",
         ))
         raise
     except Exception as e:  # noqa: BLE001 - recorded for agent_session
         logger.info("agent_send turn in %s did not run: %s", session_id, e)
         outcome = TurnOutcome("failed", str(e))
-    await _record(engine.db, session_id, sent_at, message, outcome.status, outcome.error)
+    await _record(engine.db, session_id, sent_at, outcome.status, outcome.error)
 
 
 def _start(engine: "AgentEngine", session_id: str, message: str, person: Actor) -> None:
@@ -332,31 +338,26 @@ def _running(engine: "AgentEngine", session_id: str) -> bool:
 
 async def _later_turn(db: Any, session_id: str, detail: dict) -> bool:
     """Whether a user message is newer than the record ``detail``: a later
-    turn. For a ``running`` record, the first newer user message with the
-    record's text is the turn's own message, not a later turn."""
+    turn."""
     message_id = detail.get("message_id")
-    own = detail.get("text") if detail.get("status") == RUNNING else None
     for message in await db.get_messages(session_id, limit=50):
-        if message.get("role") != "user":
-            continue
-        if isinstance(message_id, int) and message["id"] <= message_id:
-            continue
-        if own is not None and _digest(message.get("content") or "") == own:
-            own = None
-            continue
-        return True
+        if message.get("role") == "user" and (
+            not isinstance(message_id, int) or message["id"] > message_id
+        ):
+            return True
     return False
 
 
 def _latest_record(details: list[dict]) -> dict | None:
     """The record of the message sent last: its end record, else its
-    ``running`` one."""
+    ``running`` record with its own user message, else its first one."""
     latest = max((str(d.get("sent_at") or "") for d in details), default=None)
     if latest is None:
         return None
     records = [d for d in details if str(d.get("sent_at") or "") == latest]
     ended = [d for d in records if d.get("status") != RUNNING]
-    return (ended or records)[0]
+    stored = [d for d in records if "own_message_id" in d]
+    return (ended or stored or records)[0]
 
 
 async def _failure(engine: "AgentEngine", row: dict, session_id: str) -> str | None:

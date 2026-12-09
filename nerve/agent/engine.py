@@ -22,7 +22,7 @@ import secrets
 import time
 import weakref
 from collections import OrderedDict
-from collections.abc import Iterator
+from collections.abc import Awaitable, Callable, Iterator
 from dataclasses import dataclass, field, replace as dc_replace
 from datetime import datetime, timedelta, timezone
 from typing import Any
@@ -4870,6 +4870,7 @@ class AgentEngine:
         actor: Actor | None,
         client_msg_id: str | None = None,
         origin: str | None = None,
+        on_user_message: Callable[[int], Awaitable[None]] | None = None,
     ) -> TurnResult:
         """:meth:`run` for a message, and how the turn of this run ended.
 
@@ -4877,7 +4878,8 @@ class AgentEngine:
         run's own turn: ``interrupted`` when its sender cancelled it while it
         waited in the queue, or when it was dropped as a repeated message
         (it stored nothing then), else the outcome of the turn that it
-        stored. Raises what :meth:`run` raises.
+        stored. ``on_user_message`` gets the ID of the user message when the
+        turn stores it. Raises what :meth:`run` raises.
         """
         return await self._run_turn(
             session_id=session_id,
@@ -4887,6 +4889,7 @@ class AgentEngine:
             actor=actor,
             client_msg_id=client_msg_id,
             origin=origin,
+            on_user_message=on_user_message,
         )
 
     async def _run_turn(
@@ -4908,9 +4911,11 @@ class AgentEngine:
         origin: str | None = None,
         drop_leading_thinking: bool = False,
         compact: bool = False,
+        on_user_message: Callable[[int], Awaitable[None]] | None = None,
     ) -> TurnResult:
         """``run()`` plus how the invocation's turn ended. ``compact``: the
-        turn is the compact of :meth:`compact_session`, not a message."""
+        turn is the compact of :meth:`compact_session`, not a message.
+        ``on_user_message``: see :meth:`run_turn`."""
         # Resolved before the lock: an invalid cause fails here, before the
         # session is marked as running.
         cause_id = resolve_cause(actor, cause)
@@ -5000,6 +5005,7 @@ class AgentEngine:
                 cause_id=cause_id,
                 drop_leading_thinking=drop_leading_thinking,
                 compact=compact,
+                on_user_message=on_user_message,
             )
         finally:
             self.sessions.clear_turn_task(session_id, turn_task)
@@ -5022,6 +5028,7 @@ class AgentEngine:
         cause_id: str | None,
         drop_leading_thinking: bool = False,
         compact: bool = False,
+        on_user_message: Callable[[int], Awaitable[None]] | None = None,
     ) -> TurnResult:
         """The turn of :meth:`run`, with the run lock held: framing
         (buffering, running state, ``session_running``) around
@@ -5064,6 +5071,7 @@ class AgentEngine:
                     actor=actor,
                     cause_id=cause_id,
                     drop_leading_thinking=drop_leading_thinking,
+                    on_user_message=on_user_message,
                 )
             finally:
                 self.sessions.mark_not_running(session_id)
@@ -5165,6 +5173,7 @@ class AgentEngine:
         actor: Actor | None,
         cause_id: str | None,
         drop_leading_thinking: bool = False,
+        on_user_message: Callable[[int], Awaitable[None]] | None = None,
     ) -> TurnResult:
         # Ensure session exists in DB. ``cause_id`` applies only if the row
         # is created here.
@@ -5216,11 +5225,13 @@ class AgentEngine:
                 if img_count:
                     suffix = f"\n[{img_count} image(s) attached]"
                     db_text = (user_message + suffix) if user_message else suffix.strip()
-            await self.sessions.add_message(
+            message_id = await self.sessions.add_message(
                 session_id, "user", db_text, channel=channel,
                 blocks=image_refs,
                 actor=actor,
             )
+            if on_user_message is not None:
+                await on_user_message(message_id)
 
         # Turn accumulator — shared shape with the autonomous-turn drain.
         st = _TurnState(drop_leading_thinking=drop_leading_thinking)
