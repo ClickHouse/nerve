@@ -9,6 +9,9 @@ the person that it names, when these conditions are true:
   :class:`~nerve.gateway.auth.ActorContextMiddleware` checks it when the
   request arrives. This module uses that outcome and does not check the
   assertion again: the replay cache would refuse it.
+* The header passed that check on this request. With
+  ``auth.external.verification: log``, the web API uses a header that fails
+  the check, but this endpoint refuses it for a person.
 * The person signed in at the gateway with a personal API token: the
   ``source`` and ``authentication_method`` of the header are ``api`` and
   ``api_token``. A browser session of the person is refused.
@@ -47,6 +50,7 @@ from nerve.gateway.auth import (
     ActorKeysUnavailable,
     actor_context_credential,
     actor_context_mcp_tools,
+    actor_context_verified,
     identity_store,
     resolve_external_actor,
 )
@@ -63,6 +67,11 @@ PERSON_CREDENTIAL_DETAIL = "A person can call the MCP endpoint only with an API 
 NO_KEY_FILE_DETAIL = (
     "A person can call the MCP endpoint only when Nerve checks the actor "
     "context; set auth.external.gateway_jwks_file"
+)
+UNVERIFIED_DETAIL = (
+    "A person can call the MCP endpoint only with an actor context that "
+    "passes verification; this one did not pass, and "
+    "auth.external.verification is log (see the server log)"
 )
 LOOPBACK_DETAIL = f"This listener does not accept the {ACTOR_CONTEXT_HEADER} header"
 PERSON_METHOD_DETAIL = (
@@ -107,10 +116,11 @@ async def admit_person(scope: Scope, values: list[str]) -> tuple[Actor, frozense
     are the names in the ``mcp_tools`` member of the same header, and none
     when the member is absent. Raises :class:`PersonRefused` with the
     response status: ``401`` for a header that fails the check, more than one
-    header and an ``mcp_tools`` of another form, ``403`` for a person who did
-    not sign in with an API token and for an instance that does not check the
-    header, ``503`` before startup completes and when the gateway's keys are
-    not available.
+    header and an ``mcp_tools`` of another form, ``403`` for a header that
+    ``verification: log`` lets through without a passed check, for a person
+    who did not sign in with an API token and for an instance that does not
+    check the header, ``503`` before startup completes and when the gateway's
+    keys are not available.
     """
     if get_config().auth.external.gateway_jwks_file is None:
         raise PersonRefused(403, NO_KEY_FILE_DETAIL)
@@ -123,6 +133,8 @@ async def admit_person(scope: Scope, values: list[str]) -> tuple[Actor, frozense
         raise PersonRefused(503, str(e)) from e
     except ActorResolutionError as e:
         raise PersonRefused(401, str(e)) from e
+    if not actor_context_verified(scope):
+        raise PersonRefused(403, UNVERIFIED_DETAIL)
     try:
         credential = actor_context_credential(values[0])
     except ActorContextError:  # pragma: no cover - resolved above, so readable

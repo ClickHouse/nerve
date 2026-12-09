@@ -32,7 +32,7 @@ from fastapi import FastAPI
 
 from nerve.agent.engine import AgentEngine
 from nerve.agent.tools import ToolResult, ToolSpec, build_default_registry
-from nerve.config import McpEndpointConfig, NerveConfig, set_config
+from nerve.config import McpEndpointConfig, NerveConfig, get_config, set_config
 from nerve.db import Database
 from nerve.gateway import auth
 from nerve.gateway.auth import (
@@ -51,6 +51,7 @@ from nerve.mcp_server.person import (
     NO_KEY_FILE_DETAIL,
     PERSON_CREDENTIAL_DETAIL,
     PERSON_METHOD_DETAIL,
+    UNVERIFIED_DETAIL,
 )
 from nerve.migrate import bootstrap_identity
 from tests.test_actor_context_verify import AGENT, TENANT, Signer
@@ -726,6 +727,14 @@ class TestRefusals:
         assert res.status_code == 401
         assert res.json() == {"error": REFUSED_DETAIL}
 
+    async def test_a_forged_signature_is_refused(self, instance, tmp_path):
+        forged = Person(Signer(tmp_path / "other-keys.json"), ALICE, "Alice")
+
+        res = await instance.post(forged.headers(), _INITIALIZE)
+
+        assert res.status_code == 401
+        assert res.json() == {"error": REFUSED_DETAIL}
+
     async def test_an_assertion_is_accepted_once(self, instance):
         headers = instance.person().headers()
 
@@ -786,6 +795,63 @@ class TestRefusals:
         assert res.status_code == 401
         assert instance.calls == []
         assert await instance.db.list_sessions(limit=50) == []
+
+
+# --------------------------------------------------------------------------- #
+#  auth.external.verification: log                                             #
+# --------------------------------------------------------------------------- #
+
+
+@pytest.fixture
+def log_mode(instance):
+    """The web API uses a header that fails the check, and logs the failure."""
+    get_config().auth.external.verification = "log"
+
+
+@pytest.mark.asyncio
+class TestVerificationLog:
+    async def test_a_header_that_passes_the_check_is_served(
+        self, instance, log_mode, probe_allowed,
+    ):
+        alice = instance.person()
+        sid = await instance.connect(alice)
+
+        seen = json.loads((await instance.result(alice, sid, PROBE))["content"][0]["text"])
+
+        assert seen["actor_id"] == ALICE
+        assert seen["session_id"] == _satellite()
+
+    @pytest.mark.parametrize("failure", ["signature", "target", "replay"])
+    async def test_a_header_that_fails_the_check_is_refused(
+        self, instance, log_mode, probe_allowed, tmp_path, failure,
+    ):
+        alice = instance.person()
+        sid = await instance.connect(alice)
+        if failure == "signature":
+            headers = Person(Signer(tmp_path / "other-keys.json"), ALICE, "Alice").headers()
+        elif failure == "target":
+            headers = alice.headers(target="/mcp/v1/other")
+        else:
+            headers = alice.headers()
+            assert not (await instance.result(headers, sid, PROBE)).get("isError")
+            instance.calls.clear()
+
+        res = await instance.call(headers, sid, PROBE)
+
+        assert res.status_code == 403
+        assert res.json() == {"error": UNVERIFIED_DETAIL}
+        assert instance.calls == []
+        if failure != "replay":
+            assert await instance.db.list_sessions(limit=50) == []
+
+    async def test_without_a_usable_key_set_the_header_is_refused(self, instance, log_mode):
+        instance.signer.key_file.write_text("{}", encoding="utf-8")
+
+        res = await instance.post(instance.person().headers(), _INITIALIZE)
+
+        assert res.status_code == 403
+        assert res.json() == {"error": UNVERIFIED_DETAIL}
+        assert "mcp-session-id" not in res.headers
 
 
 # --------------------------------------------------------------------------- #

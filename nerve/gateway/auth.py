@@ -665,8 +665,13 @@ def _request_target(scope: Scope) -> str:
 def _check_actor_context(
     value: str, scope: Scope, settings: ExternalAuthConfig,
 ) -> tuple[str, str | None]:
-    """Verify *value* against the request in *scope*, then decode it."""
+    """Verify *value* against the request in *scope*, then decode it.
+
+    When the check passes, the scope state of the request records it (see
+    :func:`actor_context_verified`).
+    """
     websocket = scope["type"] == "websocket"
+    verified = False
     try:
         actor_context_verifier(settings).verify(
             value,
@@ -674,6 +679,7 @@ def _check_actor_context(
             target=_request_target(scope),
             websocket=websocket,
         )
+        verified = True
     except (AssertionRejected, KeysUnavailable) as e:
         if settings.verification != EXTERNAL_VERIFICATION_LOG:
             logger.warning("%s refused: %s", ACTOR_CONTEXT_HEADER, e)
@@ -684,12 +690,32 @@ def _check_actor_context(
             "%s check failed; it is used anyway, because "
             "auth.external.verification is log: %s", ACTOR_CONTEXT_HEADER, e,
         )
-    return decode_actor_context(value)
+    identity = decode_actor_context(value)
+    if verified:
+        scope.setdefault("state", {})[ACTOR_CONTEXT_VERIFIED_STATE] = True
+    return identity
 
 
 # Where ActorContextMiddleware leaves the outcome of the check in the scope
 # state: the principal ID and display name, or the error to raise.
 ACTOR_CONTEXT_STATE = "nerve_actor_context"
+
+# Where _check_actor_context records in the scope state that the actor context
+# of the request passed the check. A header that ``verification: log`` lets
+# through after a failed check has no record.
+ACTOR_CONTEXT_VERIFIED_STATE = "nerve_actor_context_verified"
+
+
+def actor_context_verified(scope: Scope) -> bool:
+    """Return ``True`` when the actor context of the request in *scope* passed
+    the check of the gateway's signature and claims on this request.
+
+    ``False`` without ``auth.external.gateway_jwks_file``, and for a header
+    that ``verification: log`` lets through after a failed check or without
+    a usable key set.
+    """
+    state = scope.get("state")
+    return isinstance(state, dict) and state.get(ACTOR_CONTEXT_VERIFIED_STATE) is True
 
 
 class ActorContextMiddleware:

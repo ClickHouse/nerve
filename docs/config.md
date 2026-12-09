@@ -3677,9 +3677,10 @@ reads the body, and the header of a WebSocket upgrade when it accepts the
 socket.
 
 The MCP endpoint (`/mcp/v1`) serves a request with the header only when this
-file is set, and only for a person who signed in at the gateway with an API
-token. The person's client gets only the tools that the payload names in
-`mcp_tools`. See
+file is set, only when the header passes the check on this request (also
+with `verification: log`), and only for a person who signed in at the gateway
+with an API token. The person's client gets only the tools that the payload
+names in `mcp_tools`. See
 [Calls from a person in external mode](external-mcp.md#calls-from-a-person-in-external-mode).
 
 | Result | Response |
@@ -3687,7 +3688,7 @@ token. The person's client gets only the tools that the payload names in
 | All checks pass | The request acts as `principal_id`, with `profile.display_name`, as without the check |
 | A check fails | `401`. The reason, the `kid` and the request ID go to the log, never the header |
 | No usable key set: the file cannot be read or used, or an `auth.external` setting is invalid | `503` |
-| A check fails, or no usable key set, with `verification: log` | Nerve logs the failure and reads the header without the check |
+| A check fails, or no usable key set, with `verification: log` | Nerve logs the failure and reads the header without the check. The MCP endpoint refuses a person's request with `403` |
 
 The server accepts a WebSocket before it authenticates it, so a failed check
 and a missing key set both close the socket with `4001`.

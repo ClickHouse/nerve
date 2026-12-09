@@ -101,12 +101,16 @@ endpoint serves a request with the header as the person that the header names.
 
 ### Who can call
 
-The endpoint serves a request with the header as the person when both of
+The endpoint serves a request with the header as the person when all of
 these are true:
 
 - `auth.external.gateway_jwks_file` is set. Nerve checks the header when the
   request arrives, as for each other path. See
   [Actor context verification](config.md#actor-context-verification).
+- The header passes that check on this request. With
+  `auth.external.verification: log`, the web API also uses a header that
+  fails the check, or that Nerve cannot check because no usable key set is
+  loaded. This endpoint refuses such a header with `403`.
 - The person signed in at the gateway with a personal API token: the header
   has `source` `api` and `authentication_method` `api_token`. A browser
   session (`web`, `gateway_session`) is refused.
@@ -117,6 +121,7 @@ these are true:
 | The header passes the check, names an API token, and the method is not `POST` | `405` |
 | The header passes the check, and names a browser session | `403` |
 | The header fails the check, or the request has more than one header | `401` |
+| The header fails the check, or no usable key set, with `verification: log` | `403` |
 | The header names an API token, and its `mcp_tools` has another form | `401` |
 | No usable key set of the gateway | `503` |
 | A header, and no `auth.external.gateway_jwks_file` | `403` |
