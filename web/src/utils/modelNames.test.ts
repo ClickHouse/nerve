@@ -10,6 +10,9 @@ describe('modelLabel', () => {
     ['gpt-5.6-sol', 'GPT-5.6 Sol'],
     ['gpt-5.5', 'GPT-5.5'],
     ['gpt-6-astra', 'GPT-6 Astra'],
+    ['gpt-daybreak-blue-6-sol', 'GPT-6 Sol Daybreak Blue'],
+    ['gpt-daybreak-blue-5.6-sol', 'GPT-5.6 Sol Daybreak Blue'],
+    ['gpt-daybreak-blue-latest', 'gpt-daybreak-blue-latest'],
     ['llama3.1:8b', 'llama3.1:8b'],
   ])('%s is %s', (id, label) => {
     expect(modelLabel(id)).toBe(label);

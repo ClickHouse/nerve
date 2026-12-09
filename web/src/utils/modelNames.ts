@@ -26,13 +26,18 @@ const cap = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
 
 /**
  * A short display name: `claude-opus-4-5-20251101` is "Opus 4.5",
- * `claude-opus-5` is "Opus 5", `gpt-5.6-sol` is "GPT-5.6 Sol".
+ * `claude-opus-5` is "Opus 5", `gpt-5.6-sol` is "GPT-5.6 Sol",
+ * `gpt-daybreak-blue-6-sol` is "GPT-6 Sol Daybreak Blue".
  */
 export function modelLabel(id: string): string {
   const claude = id.match(/^claude-([a-z]+)-(\d+)(?:-(\d{1,2}))?(?:-\d{8})?$/);
   if (claude) {
     const [, family, major, minor] = claude;
     return `${cap(family)} ${minor ? `${major}.${minor}` : major}`;
+  }
+  const daybreak = id.match(/^gpt-daybreak-([a-z]+)-(\d+(?:\.\d+)?(?:-[a-z0-9]+)*)$/i);
+  if (daybreak) {
+    return `${modelLabel(`gpt-${daybreak[2]}`)} Daybreak ${cap(daybreak[1])}`;
   }
   const gpt = id.match(/^gpt-(\d+(?:\.\d+)?)((?:-[a-z0-9]+)*)$/i);
   if (gpt) {

@@ -48,7 +48,7 @@ from nerve.agent.backends.base import (
     config_excluded_tools,
     runtime_only_catalog_tools,
 )
-from nerve.agent.backends.codex import daybreak
+from nerve.agent.backends.codex import daybreak, gateway_models
 from nerve.agent.backends.codex.appserver import (
     CodexAppServerClient,
     CodexRpcError,
@@ -214,6 +214,10 @@ _ENDPOINT_HEADER_ENVS = {
     INFERENCE_ORIGIN_HEADER: "NERVE_CODEX_INFERENCE_ORIGIN",
 }
 
+# Endpoint mode: the catalog file with the Daybreak Blue models (see
+# ``gateway_models``), under ``<CODEX_HOME>/nerve-managed``.
+_CATALOG_FILE_NAME = "gateway-model-catalog.json"
+
 
 def _inherited_env() -> dict[str, str]:
     """The environment of Nerve for a Codex process, without inference headers.
@@ -330,6 +334,9 @@ class CodexBackend:
         self._cli_version: tuple[int, ...] | None = None
         # The not-fatal ``cli_version_problem`` of that version, if any.
         self._cli_warning: str | None = None
+        # Endpoint mode: the Codex binary and version that the catalog file
+        # was built for, and its path (``None``: no file).
+        self._catalog: tuple[tuple[str, str] | None, str | None] = (None, None)
 
     def catalog(self, entries: list[dict]) -> dict[str, Any]:
         """Digest a ``model/list`` (``includeHidden``) result.
@@ -489,8 +496,34 @@ class CodexBackend:
 
     # -- client construction --------------------------------------------- #
 
+    async def build_model_catalog(self, version: str) -> None:
+        """With ``codex.base_url``, write the catalog file with the Daybreak
+        Blue models (see ``gateway_models``), once for each Codex binary and
+        *version*. A failed build changes nothing, and the next preflight or
+        session builds again. Never raises: without a file, Codex uses its
+        bundled catalog."""
+        key = (self.codex.bin_path, version)
+        if not self.codex.base_url or self._catalog[0] == key:
+            return
+        path: str | None = None
+        try:
+            bundled = await asyncio.to_thread(
+                gateway_models.read_bundled_catalog, self.codex.bin_path,
+            )
+            if bundled is None:
+                return
+            models = gateway_models.extend_catalog(bundled)
+            if models is not None:
+                file = Path(self._home_dir()) / "nerve-managed" / _CATALOG_FILE_NAME
+                await asyncio.to_thread(gateway_models.write_catalog, file, models)
+                path = str(file)
+        except Exception as e:  # never fail a preflight or a session for it
+            logger.warning("Could not write the Codex model catalog file: %s", e)
+            return
+        self._catalog = (key, path)
+
     async def create_client(self, spec: SessionSpec) -> "CodexClient":
-        await self._check_cli_version()
+        await self.build_model_catalog(await self._check_cli_version())
         if self.codex.ultracode.enabled:
             await ensure_ultracode_installed(self.config)
         client = CodexClient(self, spec)
@@ -543,6 +576,7 @@ class CodexBackend:
         async with self._preflight_lock:
             try:
                 version = await self._check_cli_version()
+                await self.build_model_catalog(version)
                 async def _decline(method: str, params: dict) -> dict:
                     if method.endswith("requestApproval"):
                         return {"decision": "decline"}
@@ -939,7 +973,8 @@ class CodexBackend:
         hold an OpenAI key, and the endpoint is a different service. With a
         key, the provider reads it from the child environment (``env_key``),
         so the key is never in argv. Without a key, Codex sends no
-        credential.
+        credential. When :meth:`build_model_catalog` wrote a catalog file,
+        ``model_catalog_json`` names it.
 
         ``headers``: the inference headers that each request of the process
         names, by header name (see :meth:`_endpoint_headers`). The provider
@@ -957,6 +992,8 @@ class CodexBackend:
         ]
         if self.codex.api_key:
             overrides.append(f"{base}.env_key={_toml_str(_ENDPOINT_KEY_ENV)}")
+        if self._catalog[1]:
+            overrides.append(f"model_catalog_json={_toml_str(self._catalog[1])}")
         named = self._endpoint_headers(headers)
         if named:
             # A table value: for a header name in a quoted part of a dotted
