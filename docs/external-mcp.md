@@ -135,12 +135,61 @@ A person's client gets only these tools, in `tools/list` and in `tools/call`:
 | Tasks | `task_search`, `task_list`, `task_read`, `task_create`, `task_update`, `task_comment`, `task_done`, `task_status_list` |
 | Plans | `plan_list`, `plan_read` |
 | Skills | `skill_list`, `skill_get`, `skill_read_reference` |
+| Hand-off | `agent_send`, `agent_session` (see [The hand-off tools](#the-hand-off-tools)) |
 
 The list is fixed in the code (`PERSON_TOOLS` in
 `nerve/mcp_server/person.py`). A tool that is not in the list is not offered,
 also a tool that a later release adds. A tool that the configuration leaves
 nothing to serve stays out of the list too. A call of a tool that is not in
 the list returns the tool error `Tool not available` and does not run.
+
+### The hand-off tools
+
+With `agent_send` and `agent_session`, a person gives the agent work from
+their client and reads the result. Only a person's client gets them: they
+are not tools of the agent's own sessions (Claude, or Codex on the loopback
+listener), the system prompt does not name them, and a token client and local
+mode do not get them. A token client that calls one gets `Unknown tool`.
+
+`agent_send(message, session_id?)` sends `message` as the person, as a
+message in the web chat does: the same model, budgets and rules. It returns
+at once, with JSON: `session_id` and `status` (`running`).
+
+- Without `session_id`, a new session starts. It is a session of the web chat
+  that the person creates and causes. It shows in the session list, with the
+  origin `external` (`origin_detail`: `client` and `tool` `agent_send`), and
+  the person can continue it there.
+- With `session_id`, the message continues that session. The session must be
+  one that `agent_send` started for the same person (Nerve writes the origin
+  `tool` `agent_send` once, when it creates the session). Another session
+  gets `No session '<id>' that agent_send started for you`. An archived
+  session opens again, as for a message in the web chat.
+- While a turn of the session runs, the message waits in the session's queue
+  behind it (the queue shows it with the label `mcp`), as in the web chat.
+- When the agent waits for the person, the message answers it:
+  - An open `ask_user` question takes the message as its answer, as an
+    answer in the web UI does: the answer goes to the session as
+    `[Answer to: <title>]` and the message. The notification records the
+    person and `answered_by` `mcp`.
+  - A pause of the turn (an `ask_form` form, a question of the runtime, a
+    plan, an approval) closes without an answer ("The person sent a message
+    instead of an answer"), and the message runs as the next turn. An
+    approval is thus declined.
+
+`agent_session(session_id, wait_seconds = 0)` waits at most `wait_seconds`
+(0 to 60) for the turn to end or to wait for the person, and returns JSON:
+
+| Field | Value |
+|---|---|
+| `status` | `running` (a turn runs or waits in the queue), `waiting_for_answer` (an open question), `done` or `failed` |
+| `answer` | The agent's last answer in the session, at most 20,000 characters |
+| `answer_truncated` | `true` when the answer is cut |
+| `question` | For `waiting_for_answer`: `tool` (`ask_user`, `ask_form`, ...), `kind`, `text` (at most 4,000 characters; for a pause, the tool input as JSON), `truncated`, and `options` for `ask_user` |
+| `error` | For `failed`: how the last turn of `agent_send` ended, or the error of the session's runtime |
+
+The same sessions as for `agent_send` are accepted. Nerve keeps how the
+turns of `agent_send` ended in memory only; after a restart, `failed` comes
+only from a session whose runtime stopped with an error.
 
 ### Sessions and attribution
 

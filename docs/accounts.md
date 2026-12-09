@@ -333,6 +333,7 @@ never changes it:
 | Another Telegram, Slack or other channel session, or an imported Codex session | None until a local identity mapping exists |
 | An external MCP client's session | None |
 | The session of a person's MCP client, in external mode | That person |
+| A session that a person's `agent_send` starts, in external mode | That person |
 
 Everything the agent does in a session (a tool call, a task it changes, a plan
 it approves, a session it starts) records the system actor as actor and the
