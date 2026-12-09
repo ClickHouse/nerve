@@ -155,3 +155,77 @@ async def test_the_person_sessions_kept_in_memory_are_bounded(db, monkeypatch):
     assert list(resolver._person_sessions) == [
         (people[2].actor_id, "external"), (people[0].actor_id, "external"),
     ]
+
+
+def _person(n: int = 0) -> Actor:
+    return Actor(
+        actor_id=f"00000000-0000-4000-8000-00000000010{n}", kind=ACTOR_KIND_HUMAN,
+        display_name=f"Person {n}",
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_kept_session_that_another_request_drops_meanwhile(db, monkeypatch):
+    """Another request drops the pair from the kept sessions while this one
+    reads the row: the request still gets the session."""
+    person = _person()
+    await ensure_actor_row(db, person)
+    resolver = SatelliteSessionResolver(db)
+    sid = await resolver.resolve_person(person)
+    read = db.get_session
+
+    async def _get_session(session_id):
+        resolver._person_sessions.clear()
+        return await read(session_id)
+
+    monkeypatch.setattr(db, "get_session", _get_session)
+
+    assert await resolver.resolve_person(person) == sid
+
+
+@pytest.mark.asyncio
+async def test_a_new_generation_that_is_archived_meanwhile_is_not_used(db, monkeypatch):
+    """Another request makes the next generation and the person archives it
+    before this request's insert, which then finds that row: the request
+    takes the generation after it."""
+    person = _person(1)
+    await ensure_actor_row(db, person)
+    resolver = SatelliteSessionResolver(db)
+    create = db.create_session
+    raced: list[str] = []
+
+    async def _create_session(**kwargs):
+        if not raced:
+            raced.append(kwargs["session_id"])
+            await create(**kwargs)
+            await db.update_session_fields(kwargs["session_id"], {"status": "archived"})
+        return await create(**kwargs)
+
+    monkeypatch.setattr(db, "create_session", _create_session)
+
+    sid = await resolver.resolve_person(person)
+
+    assert raced == [f"external:external:{person.actor_id}:1"]
+    assert sid == f"external:external:{person.actor_id}:2"
+    assert (await db.get_session(sid))["status"] == "active"
+    assert (await db.get_session(raced[0]))["status"] == "archived"
+
+
+@pytest.mark.asyncio
+async def test_no_open_generation_after_the_attempts_is_refused(db, monkeypatch):
+    from nerve.mcp_server.session import SatelliteSessionRefused
+
+    person = _person(2)
+    await ensure_actor_row(db, person)
+    resolver = SatelliteSessionResolver(db)
+    create = db.create_session
+
+    async def _always_archived(**kwargs):
+        row = await create(**kwargs)
+        await db.update_session_fields(kwargs["session_id"], {"status": "archived"})
+        return {**row, "status": "archived"}
+
+    monkeypatch.setattr(db, "create_session", _always_archived)
+
+    with pytest.raises(SatelliteSessionRefused):
+        await resolver.resolve_person(person)

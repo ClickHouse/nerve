@@ -69,6 +69,10 @@ _GENERATION = re.compile(r"[1-9][0-9]{0,8}")
 # person and a client name in memory. The pair used least recently goes first.
 _PERSON_SESSIONS_CACHED = 1024
 
+# The generations that one resolve tries when the session that it creates is
+# archived at once (another request created it, and the person archived it).
+_PERSON_CREATE_ATTEMPTS = 3
+
 
 class SatelliteSessionRefused(Exception):
     """A satellite session ID that names a session of another actor."""
@@ -271,24 +275,30 @@ class SatelliteSessionResolver:
         :meth:`build_person_session_id`) of the sessions and of the deleted
         sessions. When the person archived or deleted it, the call starts the
         next generation: a call never writes into an archived or a deleted
-        session and never brings one back. The Codex thread convergence of
-        :meth:`resolve` does not apply.
+        session and never brings one back. When the new generation is
+        archived already (another request made it, and the person archived
+        it in the meantime), the call takes the next one, at most
+        :data:`_PERSON_CREATE_ATTEMPTS` generations. The Codex thread
+        convergence of :meth:`resolve` does not apply.
 
         Raises :class:`SatelliteSessionRefused` when the session exists and
-        another actor created it, and whatever stopped the row being created
-        (see :meth:`resolve`).
+        another actor created it, or when no generation is open after those
+        attempts, and whatever stopped the row being created (see
+        :meth:`resolve`).
         """
         client = _person_client(client_name)
         key = (actor.actor_id, client)
         kept = self._person_sessions.get(key)
         if kept is not None:
+            # Marked as used before the await: another request can change the
+            # kept sessions while this one reads the row.
+            self._person_sessions.move_to_end(key)
             row = await self.db.get_session(kept)
             if (
                 row is not None
                 and row.get("status") != "archived"
                 and row.get("created_by_actor_id") == actor.actor_id
             ):
-                self._person_sessions.move_to_end(key)
                 return kept
         sid = await self._find_person_session(actor, client)
         self._person_sessions[key] = sid
@@ -311,9 +321,18 @@ class SatelliteSessionResolver:
         )
         sid = self.build_person_session_id(client, actor.actor_id, generation)
         row = await self.db.get_session(sid) if generation else None
-        if row is None or row.get("status") == "archived":
+        attempts = 0
+        while row is None or row.get("status") == "archived":
             # The first call, or the person archived or deleted the session.
-            sid = self.build_person_session_id(client, actor.actor_id, generation + 1)
+            # The insert does not replace a row that another request made in
+            # the meantime: it returns that row, which is checked again.
+            if attempts == _PERSON_CREATE_ATTEMPTS:
+                raise SatelliteSessionRefused(
+                    "No open satellite session could be made for this client",
+                )
+            attempts += 1
+            generation += 1
+            sid = self.build_person_session_id(client, actor.actor_id, generation)
             try:
                 row = await self.db.create_session(
                     session_id=sid,
@@ -328,7 +347,7 @@ class SatelliteSessionResolver:
             except Exception:
                 await self._survivable_or_raise(sid)
                 row = await self.db.get_session(sid)
-        if (row or {}).get("created_by_actor_id") != actor.actor_id:
+        if row.get("created_by_actor_id") != actor.actor_id:
             raise SatelliteSessionRefused(
                 "This MCP session belongs to another actor",
             )
