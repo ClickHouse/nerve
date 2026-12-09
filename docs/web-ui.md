@@ -393,6 +393,32 @@ same tab is a new version of the same artifact, at the same address. A
 refusal shows its sentence, for example "Agents with restricted internet
 access cannot publish artifacts.".
 
+**Share a chat.** A person can share a whole chat, or one answer, as an
+artifact. **Share chat** is in the chat header. **Share this answer** is in
+the toolbar of an answer (not on a phone): it shares that answer and the
+nearest user message before it. The agent cannot share a chat. The dialog shows a title, what goes
+in, what is left out, and the names that people see. It warns when a text
+looks like a token or a key. **Share** draws the diagrams and charts in the
+browser as SVG pictures (light theme), then sends
+`POST /api/sessions/{id}/shares` (see [api.md](api.md#chat-shares)). The
+dialog then shows the link, with **Copy link** and **Open**.
+
+- In the share: the text of the messages, the names of the people who wrote
+  them, the uploaded images and the images of `send_file`, and the diagrams
+  and charts as pictures. Each tool call is one line with its name and state.
+- Not in the share: the input and output of tools, thinking, widgets, the
+  images inside the text of a message (their alt text shows), and files that
+  are not images (their names show). A diagram that does not draw, or that
+  is larger than 2 MiB, shows as code.
+
+A share is a snapshot. After a share, the header shows "Shared · v1", a link
+to the share in the viewer, and **Update share**. A shared answer shows the
+same marker under it. **Update share** makes a new version at the same link.
+The members see the new version at once. People in the tenant keep the
+shared version until someone shares the new one in the viewer. When the
+earlier share was unpublished or expired, the dialog says so, and the share
+gets a new link.
+
 **In the chat.** A `publish_artifact` call is never in a tool burst. Its card
 reads the viewer address from the result text (the line
 `Viewer address: <address>`):

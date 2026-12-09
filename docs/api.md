@@ -110,7 +110,8 @@ member is absent, and the web UI shows no preview.
 In external mode with `artifacts.publish` or `artifacts.viewer_origin`
 set, the answer also has
 `"artifacts": { "publish": true, "viewer_origin": "https://artifacts.example.test" }`:
-whether the Preview tab has the **Publish** button (`artifacts.publish`), and
+whether the Preview tab has the **Publish** button and the chat has **Share
+chat** and **Share this answer** (`artifacts.publish`), and
 the origin of the artifact viewer (`artifacts.viewer_origin`, `null` when it
 is not set). In local mode, and in external mode with neither setting, the
 member is absent. See
