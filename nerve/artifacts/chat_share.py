@@ -930,33 +930,45 @@ class _Files:
         else:
             image.parts, image.suffix, image.size = found, suffix, st.st_size
 
-    def copy(self, image: _Image, target: Path) -> bool:
+    def copy(self, image: _Image, target: Path, budget: int) -> int | None:
         """Copy the file of ``image`` to ``target``, opened below the
-        workspace without following a link. False when it cannot be read
-        (then ``target`` does not exist)."""
+        workspace without following a link, and return the bytes copied.
+        None when it cannot be read (then ``target`` does not exist).
+        Raises :class:`_OverBudget`, with ``target`` removed, as soon as the
+        file has more than ``budget`` bytes (the bytes that the share may
+        still copy): a file can grow after its size was checked."""
         assert image.parts is not None and self.workspace_real is not None
         try:
             source = _open_below(self.workspace_real, list(image.parts), "/".join(image.parts))
         except BundleError as e:
             image.note = NOTE_NOT_INCLUDED if e.code is BundleRefusal.FILE_TOO_LARGE else NOTE_MISSING
-            return False
+            return None
         try:
             with source, open(target, "xb") as out:
                 copied = 0
                 while chunk := source.read(MIB):
                     copied += len(chunk)
+                    if copied > budget:
+                        raise _OverBudget
                     if copied > MAX_FILE_BYTES:
                         raise _TooLarge
                     out.write(chunk)
+        except _OverBudget:
+            target.unlink(missing_ok=True)
+            raise
         except (_TooLarge, OSError) as e:
             target.unlink(missing_ok=True)
             image.note = NOTE_NOT_INCLUDED if isinstance(e, _TooLarge) else NOTE_MISSING
-            return False
-        return True
+            return None
+        return copied
 
 
 class _TooLarge(Exception):
     pass
+
+
+class _OverBudget(Exception):
+    """The image files of a share have more than ``MAX_SHARE_IMAGE_BYTES``."""
 
 
 # --- The export ------------------------------------------------------------
@@ -1089,15 +1101,24 @@ def build_export(
                 images.append(block)
     if shown > MAX_SHARE_IMAGES:
         raise _too_large(scope, f"has more than {MAX_SHARE_IMAGES} images")
-    # The sizes that the files had when they were found, before any copy.
+    # The sizes that the files had when they were found, before any copy;
+    # the copy counts the bytes that it reads again.
+    over_budget = _too_large(scope, f"has more than {MAX_SHARE_IMAGE_BYTES // MIB} MiB of images")
     if sum(image.size for image in images) > MAX_SHARE_IMAGE_BYTES:
-        raise _too_large(scope, f"has more than {MAX_SHARE_IMAGE_BYTES // MIB} MiB of images")
+        raise over_budget
     number = 0
+    copied = 0
     for image in images:
-        target = images_to / f"{number + 1}{image.suffix}" if images_to is not None else None
-        if target is not None and not files.copy(image, target):
-            image.parts = None
-            continue
+        if images_to is not None:
+            target = images_to / f"{number + 1}{image.suffix}"
+            try:
+                size = files.copy(image, target, MAX_SHARE_IMAGE_BYTES - copied)
+            except _OverBudget:
+                raise over_budget from None
+            if size is None:
+                image.parts = None
+                continue
+            copied += size
         number += 1
         image.number = number
 

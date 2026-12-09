@@ -674,6 +674,36 @@ class TestLimits:
         monkeypatch.setattr(share_mod, "MAX_SHARE_IMAGE_BYTES", 2 * 600 * 1024)
         assert _export(tmp_path, rows, workspace=ws.root, images_to=target).counts["images"] == 3
 
+    def test_the_image_bytes_limit_counts_the_bytes_that_the_copy_reads(self, tmp_path, monkeypatch):
+        ws = Workspace(tmp_path)
+        ws.upload("u1", "a.png", b"x" * (400 * 1024))
+        ws.write("b.png", b"y" * (400 * 1024))
+        rows = _rows([_row("assistant", blocks=[_image("u1", "a.png"), _send("b.png")])], uploads=ws.uploads)
+        monkeypatch.setattr(share_mod, "MAX_SHARE_IMAGE_BYTES", 1 * 1024 * 1024)
+        copy = share_mod._Files.copy
+        reads: list[int] = []
+
+        def grow_then_copy(files, image, target, budget):
+            # The file grows after its size was checked: 800 KiB then, 1.6 MiB now.
+            source = Path(files.workspace_real, *image.parts)
+            with source.open("ab") as handle:
+                handle.write(b"z" * (400 * 1024))
+            reads.append(budget)
+            return copy(files, image, target, budget)
+
+        monkeypatch.setattr(share_mod._Files, "copy", grow_then_copy)
+        target = tmp_path / "out"
+        target.mkdir()
+        with pytest.raises(ShareError) as caught:
+            _export(tmp_path, rows, workspace=ws.root, images_to=target)
+        assert (caught.value.code, caught.value.status) == ("too_large", 422)
+        assert caught.value.message == (
+            "The chat has more than 1 MiB of images. A share holds at most that. Share one answer instead."
+        )
+        # The second copy may take what the first one left, and stops there.
+        assert reads == [1024 * 1024, 1024 * 1024 - 800 * 1024]
+        assert [p.name for p in target.iterdir()] == ["1.png"]
+
     def test_the_limits_of_the_format(self):
         mib = 1024 * 1024
         assert (share_mod.MAX_CHAT_DATA_BYTES, share_mod.MAX_SHARE_IMAGES, share_mod.MAX_SHARE_PICTURES) == (
@@ -1308,6 +1338,28 @@ class TestTheRoutes:
         r = await api.http.post(f"{api.shares()}/prepare", json={"message_id": "x"})
         assert r.status_code == 422 and r.json()["detail"][0]["loc"][-1] == "message_id"
         assert (await api.http.post(f"{api.shares()}/prepare", json={"message_id": None})).status_code == 200
+
+    async def test_a_share_whose_images_grow_past_the_budget_is_refused(self, api, monkeypatch):
+        from nerve import paths
+
+        image = api.workspace / "charts" / "q3.png"
+        image.parent.mkdir(parents=True)
+        image.write_bytes(b"x" * 1000)
+        await _add(api.db, SID, "assistant", "", [_send(str(image))])
+        monkeypatch.setattr(share_mod, "MAX_SHARE_IMAGE_BYTES", 2000)
+        copy = share_mod._Files.copy
+
+        def grow_then_copy(files, block, target, budget):
+            with image.open("ab") as handle:
+                handle.write(b"y" * 2000)
+            return copy(files, block, target, budget)
+
+        monkeypatch.setattr(share_mod._Files, "copy", grow_then_copy)
+        r = await api.http.post(api.shares(), json={"title": "T"})
+        assert (r.status_code, r.json()["detail"]["code"]) == (422, "too_large")
+        assert "MiB of images" in r.json()["detail"]["message"]
+        assert api.platform.calls == []
+        assert list(paths.chat_shares_dir().iterdir()) == [] and share_mod._ACTIVE_STAGING == set()
 
     async def test_the_image_limit_of_a_prepare(self, api, monkeypatch):
         upload = api.workspace / ".uploads" / SID / "u1_same.png"
