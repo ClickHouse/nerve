@@ -62,6 +62,7 @@ from nerve.mcp_server.auth import (
     decode_mcp_token,
     query_token_accepted,
 )
+from nerve.mcp_server.handoff import HANDOFF_SPECS
 from nerve.mcp_server.person import (
     PERSON_METHOD_DETAIL,
     PersonRefused,
@@ -338,8 +339,10 @@ def build_manager(
         # tool list has to agree with the system prompt the same config
         # builds. Satellite clients read one list per connection.
         excluded=lambda: config_excluded_tools(engine.config, engine.library),
-        # A person's client gets the tools of PERSON_TOOLS only.
+        # A person's client gets the tools of PERSON_TOOLS only, and the
+        # hand-off tools, which no other caller gets.
         allowed=person_tool_limit,
+        limited=HANDOFF_SPECS,
     )
     return McpManagers(server)
 

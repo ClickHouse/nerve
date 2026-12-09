@@ -72,6 +72,9 @@ PERSON_TOOLS: frozenset[str] = frozenset({
     "skill_list",
     "skill_get",
     "skill_read_reference",
+    # Hand-off: only a person's client gets them (nerve.mcp_server.handoff)
+    "agent_send",
+    "agent_session",
 })
 
 # The ``source`` and ``authentication_method`` of the actor context of a

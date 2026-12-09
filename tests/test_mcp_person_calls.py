@@ -61,6 +61,7 @@ BOB = "0a9b8c7d-6e5f-4a3b-9c2d-1e0f9a8b7c6d"
 PATH = "/mcp/v1/"
 REFUSED_DETAIL = "The actor context failed verification"
 PROBE = "probe_person"
+HANDOFF = frozenset({"agent_send", "agent_session"})
 
 
 def _satellite(principal: str = ALICE, generation: int = 1) -> str:
@@ -357,7 +358,9 @@ class TestAPersonsCalls:
         # A token without the header keeps the whole registry.
         system_sid = await instance.connect(_system())
         names = await instance.tool_names(_system(), system_sid)
-        assert PERSON_TOOLS < names
+        # The hand-off tools are a person's only.
+        assert PERSON_TOOLS - HANDOFF < names
+        assert not HANDOFF & names
         assert {"notify", PROBE} <= names
 
     @pytest.mark.parametrize("name", ["notify", PROBE, "no_such_tool"])
@@ -733,7 +736,8 @@ class TestLocalMode:
     async def test_tools_list_is_the_whole_registry(self, local_instance):
         sid = await local_instance.connect(_system())
         names = await local_instance.tool_names(_system(), sid)
-        assert PERSON_TOOLS < names and "notify" in names
+        assert PERSON_TOOLS - HANDOFF < names and "notify" in names
+        assert not HANDOFF & names
 
 
 # --------------------------------------------------------------------------- #
