@@ -70,6 +70,7 @@ from nerve.mcp_server.person import (
     admit_person,
     bind_person,
     person_tool_limit,
+    request_client,
     request_person,
 )
 from nerve.mcp_server.server import build_mcp_server
@@ -221,9 +222,11 @@ def build_ctx_resolver(engine: "AgentEngine", resolver: SatelliteSessionResolver
         if person is not None:
             # The person's request carries no token to bind a session with,
             # and has no MCP session: each request stands alone. Its
-            # satellite session has the default client name.
-            session_id = await resolver.resolve_person(person)
-            runtime_metadata = {"runtime": "external"}
+            # satellite session is the one of the client that the actor
+            # context names, else of the client "external".
+            client = request_client(rctx)
+            session_id = await resolver.resolve_person(person, client_name=client)
+            runtime_metadata = {"runtime": client or "external"}
         else:
             session_id, runtime_metadata = _bound_identity_from_request(
                 engine.config, rctx
@@ -378,7 +381,7 @@ def mount_deferred(
         scope: Scope, receive: Receive, send: Send, contexts: list[str],
     ) -> None:
         try:
-            person, tools = await admit_person(scope, contexts)
+            person, tools, client = await admit_person(scope, contexts)
         except PersonRefused as e:
             await _send_status(send, e.status, e.detail)
             return
@@ -391,7 +394,7 @@ def mount_deferred(
         if manager is None:
             await _send_status(send, 503, "MCP server is starting up")
             return
-        bind_person(scope, person, tools)
+        bind_person(scope, person, tools, client)
         await manager.handle_person_request(scope, receive, send)
 
     async def _mcp_asgi_app(scope: Scope, receive: Receive, send: Send) -> None:

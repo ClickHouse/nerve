@@ -142,8 +142,10 @@ and names the person behind each request. See
 The header is a compact JWS. Nerve reads `principal_id` and
 `profile.display_name` from its payload. On the MCP endpoint, Nerve also reads
 `source` and `authentication_method` (how the person signed in at the
-gateway) and `mcp_tools` (the tools of the person's client for the request).
-See [The tools](external-mcp.md#the-tools). With `auth.external.gateway_jwks_file`
+gateway), `mcp_tools` (the tools of the person's client for the request) and
+`mcp_client` (the name of the client, for the person's satellite session). See
+[The tools](external-mcp.md#the-tools) and
+[Sessions and attribution](external-mcp.md#sessions-and-attribution). With `auth.external.gateway_jwks_file`
 set, Nerve first checks the gateway's signature with a key from that file, and
 the claims: this tenant and agent, the method and target of this request, the
 issue and expiry times, and that the assertion was not used before. It checks

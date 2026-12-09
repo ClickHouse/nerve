@@ -46,6 +46,7 @@ from nerve.gateway.auth import (
     SESSION_TOKEN_HEADER,
     ActorContextError,
     actor_context_credential,
+    actor_context_mcp_client,
     actor_context_mcp_tools,
     auth_mode,
     authenticate_websocket,
@@ -426,6 +427,30 @@ class TestActorContextMcpTools:
     def test_a_malformed_value_is_refused(self, value):
         with pytest.raises(ActorContextError):
             actor_context_mcp_tools(value)
+
+
+class TestActorContextMcpClient:
+    @pytest.mark.parametrize("name", ["claude-code", "codex_mcp.client-2", "x" * 64])
+    def test_it_reads_the_name(self, name):
+        assert actor_context_mcp_client(_context(ALICE, mcp_client=name)) == name
+
+    def test_an_absent_member_is_none(self):
+        assert actor_context_mcp_client(_context(ALICE)) is None
+
+    @pytest.mark.parametrize("member", [
+        None, 1, True, ["claude-code"], {"name": "claude-code"}, "", "x" * 65,
+        "claude code", "claude-code\n", "claude/code", "clâude",
+    ])
+    def test_another_form_is_refused(self, member):
+        with pytest.raises(
+            ActorContextError, match="^The actor context mcp_client is not a client name$",
+        ):
+            actor_context_mcp_client(_context(ALICE, mcp_client=member))
+
+    @pytest.mark.parametrize("value", ["", "a.b", "h.!!!.x", "h." + _b64url([ALICE]) + ".x"])
+    def test_a_malformed_value_is_refused(self, value):
+        with pytest.raises(ActorContextError):
+            actor_context_mcp_client(value)
 
 
 # --------------------------------------------------------------------------- #

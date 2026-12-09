@@ -132,24 +132,28 @@ class Person:
 
     The actor context names *tools* in ``mcp_tools``: by default
     :data:`GATEWAY_TOOLS` at the time of the request, none with
-    :data:`ABSENT`.
+    :data:`ABSENT`. It names *client* in ``mcp_client``, and no client by
+    default.
     """
 
     def __init__(self, signer: Signer, principal: str, name: str, *,
                  source: str = "api", method: str = "api_token",
-                 tools: object = None) -> None:
+                 tools: object = None, client: str | None = None) -> None:
         self.signer = signer
         self.principal = principal
         self.name = name
         self.source = source
         self.method = method
         self.tools = tools
+        self.client = client
 
     def headers(self, http_method: str = "POST", target: str = PATH, **claims) -> dict:
         """The headers of one request. *claims* replace the claims of the
         actor context, for example ``mcp_tools``."""
         tools = sorted(GATEWAY_TOOLS) if self.tools is None else self.tools
         members = {} if tools is ABSENT else {"mcp_tools": tools}
+        if self.client is not None:
+            members["mcp_client"] = self.client
         assertion = self.signer.assertion(
             int(time.time()), method=http_method, target=target,
             principal_id=self.principal,
@@ -527,19 +531,39 @@ class TestAPersonsCalls:
         assert after["session_id"] == f"{prefix}:3"
         assert await instance.db.get_session(f"{prefix}:2") is None
 
-    async def test_the_client_info_of_initialize_does_not_name_the_session(
+    async def test_the_actor_context_names_the_client_of_the_session(
         self, instance, probe_allowed,
     ):
-        """A request of a person stands alone: the clientInfo of an earlier
-        initialize is not known to a later request."""
-        alice = instance.person()
-        codex = {**_INITIALIZE, "params": {
-            **_INITIALIZE["params"], "clientInfo": {"name": "codex-mcp-client", "version": "1"},
+        """The gateway names the client in mcp_client. The clientInfo of an
+        initialize does not name it: a later request does not know it."""
+        claude = instance.person(client="claude-code")
+        codex = instance.person(client="codex-mcp-client")
+        other = {**_INITIALIZE, "params": {
+            **_INITIALIZE["params"], "clientInfo": {"name": "another-name", "version": "1"},
         }}
-        assert (await instance.post(alice.headers(), codex)).status_code == 200
+        assert (await instance.post(claude.headers(), other)).status_code == 200
 
-        seen = json.loads((await instance.result(alice, None, PROBE))["content"][0]["text"])
+        seen = {
+            json.loads((await instance.result(person, None, PROBE))["content"][0]["text"])[
+                "session_id"
+            ]
+            for person in (claude, codex, claude)
+        }
 
+        assert seen == {
+            f"external:claude-code:{ALICE}:1", f"external:codex-mcp-client:{ALICE}:1",
+        }
+        session = await instance.db.get_session(f"external:claude-code:{ALICE}:1")
+        assert session["title"] == "claude-code (Alice)"
+        assert session["trigger"] == "external"
+        events = await instance.db.get_session_events(f"external:claude-code:{ALICE}:1")
+        assert [e["details"]["runtime"] for e in events
+                if e["event_type"] == "external_tool_call"] == [{"runtime": "claude-code"}] * 2
+
+    async def test_without_mcp_client_the_client_is_external(self, instance, probe_allowed):
+        seen = json.loads(
+            (await instance.result(instance.person(), None, PROBE))["content"][0]["text"],
+        )
         assert seen["session_id"] == _satellite()
 
     async def test_a_person_has_no_mcp_session(self, instance, probe_allowed):
@@ -783,6 +807,17 @@ class TestRefusals:
         assert res.json() == {"error": f"The actor context mcp_tools {detail}"}
         assert res.headers["www-authenticate"] == 'Bearer realm="nerve-mcp"'
         assert "mcp-session-id" not in res.headers
+
+    @pytest.mark.parametrize("member", [
+        None, 1, ["claude-code"], "", "x" * 65, "claude code", "claude/code", "clâude",
+    ], ids=["null", "number", "array", "empty", "65", "space", "slash", "non-ascii"])
+    async def test_an_mcp_client_of_another_form_is_refused(self, instance, member):
+        res = await instance.post(instance.person().headers(mcp_client=member), _INITIALIZE)
+
+        assert res.status_code == 401
+        assert res.json() == {"error": "The actor context mcp_client is not a client name"}
+        assert res.headers["www-authenticate"] == 'Bearer realm="nerve-mcp"'
+        assert await instance.db.list_sessions(limit=50) == []
 
     async def test_a_later_request_with_an_mcp_tools_of_another_form_is_refused(
         self, instance, probe_allowed,

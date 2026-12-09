@@ -122,7 +122,7 @@ these are true:
 | The header passes the check, and names a browser session | `403` |
 | The header fails the check, or the request has more than one header | `401` |
 | The header fails the check, or no usable key set, with `verification: log` | `403` |
-| The header names an API token, and its `mcp_tools` has another form | `401` |
+| The header names an API token, and its `mcp_tools` or `mcp_client` has another form | `401` |
 | No usable key set of the gateway | `503` |
 | A header, and no `auth.external.gateway_jwks_file` | `403` |
 | No header, a token in `Authorization` | Served as the system actor, with all the tools |
@@ -278,14 +278,20 @@ the server) and a `DELETE` (the end of an MCP session) get `405`, with
 `Allow: POST`. A request does not need an `initialize` before it.
 
 Each person has one open satellite session for each client name, with the
-ID `external:<client_name>:<actor ID>:<generation>`. The client name is
-`external`. The person creates the session at the first tool call and is its
-cause. Each request of the person uses the same session, also when the client
-starts again: Nerve finds the session again for each request, from the person
-and the client name, in the database (it keeps no session in memory). Two
-processes of one client of a person use the same session. The session shows
-in the session list, with the client name and the person's name in its
-title.
+ID `external:<client_name>:<actor ID>:<generation>`. The client name is the
+member `mcp_client` of the header's payload, for example `claude-code`: the
+gateway sets it, from the name that the client gives itself, on the requests
+that have `mcp_tools`. Without `mcp_client`, the client name is `external`.
+The name is for display only and grants nothing. `mcp_client` must be a
+string that matches `[A-Za-z0-9_.-]{1,64}`; a header with an `mcp_client` of
+another form gets `401`. The person creates the session at the first tool
+call and is its cause. Each request of the person uses the same session, also
+when the client starts again: Nerve finds the session again for each request,
+from the person and the client name, in the database (it keeps no session in
+memory). Two processes of one client of a person use the same session. The
+session shows in the session list, with the client name and the person's name
+in its title. A session that `agent_send` starts has the client name in its
+origin (`origin_detail.client`).
 
 The generation of the first session is 1. A call uses the open session (not
 archived, not deleted) with the highest generation, also an older one that

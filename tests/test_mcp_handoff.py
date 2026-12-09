@@ -199,7 +199,7 @@ class TestAgentSend:
     async def test_a_new_session_belongs_to_the_person_and_runs_the_message(
         self, instance, runtime,
     ):
-        alice = instance.person()
+        alice = instance.person(client="claude-code")
         sid = await instance.connect(alice)
 
         sent = await _send(instance, alice, sid, "Summarize the open tasks")
@@ -217,7 +217,7 @@ class TestAgentSend:
         assert session["source"] == "web"
         assert session["trigger"] == "external"
         assert json.loads(session["origin_detail"]) == {
-            "client": "external", "tool": "agent_send",
+            "client": "claude-code", "tool": "agent_send",
         }
         listed = {row["id"] for row in await instance.db.list_sessions(limit=50)}
         assert sent["session_id"] in listed

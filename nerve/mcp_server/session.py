@@ -54,7 +54,8 @@ def _sanitize_client_name(name: str | None) -> str:
 _CODEX_CLIENT_NAMES = {"codex", "codex_exec", "codex_tui"}
 
 # The client name in a person's satellite session ID is at most this long.
-# The client says its name itself, in its initialize request.
+# The gateway names the client in the actor context, from what the client
+# says about itself.
 _PERSON_CLIENT_NAME_MAX = 64
 
 

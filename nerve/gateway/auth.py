@@ -603,6 +603,32 @@ def actor_context_mcp_tools(value: str) -> frozenset[str] | None:
     return tools
 
 
+# The actor context member that names the client of a person's MCP request
+# (for example ``claude-code``), on the requests that have ``mcp_tools``. The
+# client says its name itself: it names the person's satellite session and
+# grants nothing.
+MCP_CLIENT_CLAIM = "mcp_client"
+_MCP_CLIENT_NAME = re.compile(r"[A-Za-z0-9_.-]{1,64}")
+
+
+def actor_context_mcp_client(value: str) -> str | None:
+    """Return the client name in the ``mcp_client`` member of an actor context header.
+
+    ``None`` when the member is absent. The member must be a string that
+    matches ``[A-Za-z0-9_.-]{1,64}``. As :func:`decode_actor_context`, this
+    function does not check the signature: give it only a value that
+    :func:`read_actor_context` accepted. Raises :class:`ActorContextError`
+    when the value cannot be read or the member has another form.
+    """
+    claims = _actor_context_claims(value)
+    if MCP_CLIENT_CLAIM not in claims:
+        return None
+    name = claims[MCP_CLIENT_CLAIM]
+    if not isinstance(name, str) or not _MCP_CLIENT_NAME.fullmatch(name):
+        raise ActorContextError("The actor context mcp_client is not a client name")
+    return name
+
+
 NO_ACTOR_KEYS_DETAIL = (
     "The gateway's actor signing keys are not available; see the server log"
 )

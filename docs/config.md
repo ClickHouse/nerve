@@ -3680,7 +3680,7 @@ The MCP endpoint (`/mcp/v1`) serves a request with the header only when this
 file is set, only when the header passes the check on this request (also
 with `verification: log`), and only for a person who signed in at the gateway
 with an API token. The person's client gets only the tools that the payload
-names in `mcp_tools`. See
+names in `mcp_tools`, and `mcp_client` names the client. See
 [Calls from a person in external mode](external-mcp.md#calls-from-a-person-in-external-mode).
 
 | Result | Response |
