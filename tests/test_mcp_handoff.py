@@ -22,6 +22,7 @@ from nerve.agent import interactive
 from nerve.agent.backends.claude import translate_message
 from nerve.agent.prompts import _format_tool_list
 from nerve.agent.tools import build_default_registry
+from nerve.agent.turn_records import TURN_EVENT
 from nerve.mcp_server.handoff import (
     AGENT_SEND,
     AGENT_SESSION,
@@ -519,14 +520,24 @@ async def test_each_turn_of_agent_send_is_kept_until_it_ends(instance, runtime):
 
 async def _state_after_restart(instance, session_id: str) -> dict:
     """agent_session's answer from a new engine on the same database, with
-    nothing of this process's memory: the state a restarted runtime reads."""
+    nothing of this process's memory: the state a restarted runtime reads,
+    after its startup check of the turns that the last process left
+    running."""
     from nerve.agent.engine import AgentEngine
+    from nerve.agent.turn_records import end_unfinished_turns
     from nerve.mcp_server import handoff
 
     assert session_id not in handoff._runs
     engine = AgentEngine(instance.engine.config, instance.db)
+    await end_unfinished_turns(instance.db)
     row = await instance.db.get_session(session_id)
     return await handoff.session_state(engine, row, session_id)
+
+
+async def _turn_statuses(instance, session_id: str) -> list[str]:
+    """The statuses of the engine's turn records of the session, oldest first."""
+    events = await instance.db.get_session_events(session_id, event_type=TURN_EVENT)
+    return [e["details"]["status"] for e in sorted(events, key=lambda e: e["id"])]
 
 
 @pytest.mark.asyncio
@@ -542,11 +553,9 @@ class TestOutcomes:
 
         assert state["status"] == "failed"
         assert "the model is not available" in state["error"]
-        events = await instance.db.get_session_events(
-            sent["session_id"], event_type="agent_send_turn",
-        )
-        # Records when the turn starts and stores its message, and when it ends.
-        assert sorted(e["details"]["status"] for e in events) == ["failed", "running", "running"]
+        # The engine's records: the start, when the turn stores its message,
+        # and the end.
+        assert await _turn_statuses(instance, sent["session_id"]) == ["running", "failed"]
 
     async def test_a_later_turn_makes_an_old_failure_old(self, instance, runtime):
         alice = instance.person()
@@ -642,20 +651,21 @@ class TestOutcomes:
         runtime.gate.set()
         await _settle(instance, session_id)
 
-        events = await instance.db.get_session_events(session_id, event_type="agent_send_turn")
-        # The queued run never stored its message: one running record.
-        assert sorted(e["details"]["status"] for e in events) == [
-            "completed", "interrupted", "running", "running", "running",
+        # The queued run never started: an end and no start. It is the
+        # latest turn, also though the first turn ended after it.
+        assert await _turn_statuses(instance, session_id) == [
+            "running", "interrupted", "completed",
         ]
         state = await _state_after_restart(instance, session_id)
         assert state["status"] == "failed"
-        assert state["error"] == "turn interrupted: stopped"
+        assert state["error"] == "turn interrupted: cancelled"
 
     async def _crash(self, instance, *, stored: bool) -> str:
-        """A session whose second message was lost in a crash: the run left
-        its running record, and, when the turn had stored its user message,
-        the second running record with that message."""
-        from nerve.mcp_server import handoff
+        """A session whose second turn was lost in a crash: the engine wrote
+        the start of the turn and no end. The start has the turn's user
+        message when the turn stored one (a message), else none (a turn that
+        stores no message, for example the answer to a question)."""
+        from nerve.agent.turn_records import TurnRecord
 
         alice = instance.person()
         sid = await instance.connect(alice)
@@ -663,16 +673,13 @@ class TestOutcomes:
         session_id = first["session_id"]
         await _read(instance, alice, sid, session_id)
         await _settle(instance, session_id)
-        sent_at = "2999-01-01T00:00:00+00:00"
-        await handoff._record(instance.db, session_id, sent_at, handoff.RUNNING)
+        own = None
         if stored:
             own = await instance.db.add_message(session_id, "user", "deploy", actor=alice_actor())
-            await handoff._record(
-                instance.db, session_id, sent_at, handoff.RUNNING, own_message_id=own,
-            )
+        await TurnRecord(instance.db, session_id).start(own)
         return session_id
 
-    @pytest.mark.parametrize("stored", [True, False], ids=["while-it-ran", "while-it-waited"])
+    @pytest.mark.parametrize("stored", [True, False], ids=["with-a-message", "without-a-message"])
     async def test_a_turn_that_the_process_did_not_finish_reads_as_interrupted(
         self, instance, runtime, stored,
     ):
@@ -685,13 +692,13 @@ class TestOutcomes:
         assert state["status"] == "failed"
         assert state["error"] == "turn interrupted: the agent restarted during the turn"
 
-    @pytest.mark.parametrize("stored", [True, False], ids=["while-it-ran", "while-it-waited"])
+    @pytest.mark.parametrize("stored", [True, False], ids=["with-a-message", "without-a-message"])
     async def test_a_later_turn_after_the_restart_takes_the_place_of_the_record(
         self, instance, runtime, stored,
     ):
-        """Also a retry with the same text: only the turn's own stored
-        message is not a later turn."""
+        """Also a retry with the same text: the retry is a turn of its own."""
         session_id = await self._crash(instance, stored=stored)
+        await _state_after_restart(instance, session_id)
         runtime.answer = "deployed"
         # After the restart, the person sends the same text in the web chat.
         await instance.engine.run(
@@ -712,12 +719,8 @@ class TestOutcomes:
 
         [message] = [m for m in await instance.db.get_messages(sent["session_id"])
                      if m["role"] == "user"]
-        events = await instance.db.get_session_events(
-            sent["session_id"], event_type="agent_send_turn",
-        )
-        assert [e["details"].get("own_message_id") for e in events
-                if e["details"]["status"] == "running"
-                and "own_message_id" in e["details"]] == [message["id"]]
+        events = await instance.db.get_session_events(sent["session_id"], event_type=TURN_EVENT)
+        assert {e["details"]["message_id"] for e in events} == {message["id"]}
 
     async def test_a_live_turn_with_its_running_record_reads_as_running(
         self, instance, runtime,
@@ -734,17 +737,3 @@ class TestOutcomes:
         runtime.gate.set()
         assert (await _read(instance, alice, sid, sent["session_id"]))["status"] == "done"
         await _settle(instance, sent["session_id"])
-
-
-def test_the_end_record_of_a_message_takes_the_place_of_its_running_record():
-    from nerve.mcp_server.handoff import _latest_record
-
-    running = {"status": "running", "sent_at": "2026-01-01T00:00:02+00:00"}
-    stored = {**running, "own_message_id": 7}
-    ended = {"status": "failed", "sent_at": "2026-01-01T00:00:02+00:00"}
-    older = {"status": "completed", "sent_at": "2026-01-01T00:00:01+00:00"}
-
-    assert _latest_record([running, stored, ended, older]) is ended
-    assert _latest_record([older, running, stored]) is stored
-    assert _latest_record([older, running]) is running
-    assert _latest_record([]) is None

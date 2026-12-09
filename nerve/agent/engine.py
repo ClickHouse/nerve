@@ -87,6 +87,7 @@ from nerve.agent.tools import (
     ToolRegistry,
     build_default_registry,
 )
+from nerve.agent.turn_records import TurnRecord, end_unfinished_turns
 # Legacy back-compat: ``init_tools`` populates ``nerve.agent.tools``'s
 # module globals so test fixtures that patch them and the shared
 # ``plan_service`` helper (which builds its ctx via ``_legacy_ctx``)
@@ -461,6 +462,10 @@ class AgentEngine:
     # its partial turn as interrupted by the gateway, not stopped by a user.
     # Class-level so engines built with ``__new__`` (test doubles) read False.
     _shutting_down: bool = False
+    # The highest session event ID after the startup check of the turns that
+    # the last process left running (see nerve.agent.turn_records), or None
+    # when this engine made no check.
+    _turns_checked_through: int | None = None
     # Runtime client generation counter (see _get_or_create_client).
     _client_gen: int = 0
     # How long a stop waits for an interrupted turn to end before it cancels
@@ -1367,6 +1372,9 @@ class AgentEngine:
         # died with the last process), then start its writer, emitter and
         # sweeper. Before orphan recovery, like every other startup reconcile.
         await self.agents.start(reconcile=reconcile_agents)
+        if reconcile_agents:
+            # The turns that the last process left running ended with it.
+            self._turns_checked_through = await end_unfinished_turns(self.db)
 
         # Recover orphaned sessions from previous crash
         try:
@@ -4870,7 +4878,6 @@ class AgentEngine:
         actor: Actor | None,
         client_msg_id: str | None = None,
         origin: str | None = None,
-        on_user_message: Callable[[int], Awaitable[None]] | None = None,
     ) -> TurnResult:
         """:meth:`run` for a message, and how the turn of this run ended.
 
@@ -4878,8 +4885,7 @@ class AgentEngine:
         run's own turn: ``interrupted`` when its sender cancelled it while it
         waited in the queue, or when it was dropped as a repeated message
         (it stored nothing then), else the outcome of the turn that it
-        stored. ``on_user_message`` gets the ID of the user message when the
-        turn stores it. Raises what :meth:`run` raises.
+        stored. Raises what :meth:`run` raises.
         """
         return await self._run_turn(
             session_id=session_id,
@@ -4889,7 +4895,6 @@ class AgentEngine:
             actor=actor,
             client_msg_id=client_msg_id,
             origin=origin,
-            on_user_message=on_user_message,
         )
 
     async def _run_turn(
@@ -4911,11 +4916,13 @@ class AgentEngine:
         origin: str | None = None,
         drop_leading_thinking: bool = False,
         compact: bool = False,
-        on_user_message: Callable[[int], Awaitable[None]] | None = None,
     ) -> TurnResult:
         """``run()`` plus how the invocation's turn ended. ``compact``: the
         turn is the compact of :meth:`compact_session`, not a message.
-        ``on_user_message``: see :meth:`run_turn`."""
+
+        The engine records the start and the end of each run that is not a
+        repeated message, in the session event ``turn`` (see
+        :mod:`nerve.agent.turn_records`)."""
         # Resolved before the lock: an invalid cause fails here, before the
         # session is marked as running.
         cause_id = resolve_cause(actor, cause)
@@ -4928,6 +4935,54 @@ class AgentEngine:
                 "queue_id": None, "client_msg_id": client_msg_id, "reason": "duplicate",
             }])
             return TurnResult("", TurnOutcome("interrupted", "dropped as a repeated message"))
+        record = TurnRecord(
+            self.db, session_id, checked_through=self._turns_checked_through,
+        )
+        try:
+            result = await self._run_recorded(
+                session_id, user_message, source, channel, model,
+                effort_override=effort_override, internal=internal,
+                images=images, image_refs=image_refs,
+                bump_updated_at=bump_updated_at, actor=actor,
+                cause_id=cause_id, client_msg_id=client_msg_id, origin=origin,
+                drop_leading_thinking=drop_leading_thinking,
+                compact=compact, record=record,
+            )
+        except asyncio.CancelledError:
+            await asyncio.shield(record.end(
+                "interrupted", "gateway shutdown" if self._shutting_down else "cancelled",
+            ))
+            raise
+        except Exception as e:
+            await record.end("failed", str(e))
+            raise
+        await record.end(result.outcome.status, result.outcome.error)
+        return result
+
+    async def _run_recorded(
+        self,
+        session_id: str,
+        user_message: str,
+        source: str,
+        channel: str | None,
+        model: str | None,
+        *,
+        effort_override: str | None,
+        internal: bool,
+        images: list[dict[str, Any]] | None,
+        image_refs: list[dict[str, Any]] | None,
+        bump_updated_at: bool,
+        actor: Actor | None,
+        cause_id: str | None,
+        client_msg_id: str | None,
+        origin: str | None,
+        drop_leading_thinking: bool,
+        compact: bool,
+        record: TurnRecord,
+    ) -> TurnResult:
+        """The run of :meth:`_run_turn`: the queue, the run lock and the turn.
+        ``record`` writes the start of the turn, and the end of a turn that
+        ran."""
         if not self._accepting_turns:
             await self._refuse_turn(session_id, client_msg_id=client_msg_id)
         # Serialize runs per session — messages for the same session wait
@@ -4997,7 +5052,11 @@ class AgentEngine:
                     "queue_id": entry.queue_id if entry is not None else None,
                     "client_msg_id": client_msg_id, "reason": "started",
                 }])
-            return await self._run_locked(
+            if internal or compact:
+                # A turn that stores no message starts here; a turn of a
+                # message starts when _run_inner stores the message.
+                await record.start()
+            result = await self._run_locked(
                 session_id, user_message, source, channel, model,
                 effort_override=effort_override, internal=internal,
                 images=images, image_refs=image_refs,
@@ -5005,8 +5064,12 @@ class AgentEngine:
                 cause_id=cause_id,
                 drop_leading_thinking=drop_leading_thinking,
                 compact=compact,
-                on_user_message=on_user_message,
+                on_user_message=record.start,
             )
+            # With the run lock held: the session has turn work until the
+            # end of its turn is recorded.
+            await record.end(result.outcome.status, result.outcome.error)
+            return result
         finally:
             self.sessions.clear_turn_task(session_id, turn_task)
             self._pass_run_lock(session_id, lock)

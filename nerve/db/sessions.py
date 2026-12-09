@@ -904,6 +904,43 @@ class SessionStore:
                     pass
         return rows
 
+    async def session_events_after(
+        self, after_id: int, *, event_type: str,
+    ) -> list[dict]:
+        """The events of ``event_type`` with an ID above ``after_id``, of all
+        sessions, oldest first."""
+        async with self.db.execute(
+            "SELECT * FROM session_events WHERE id > ? AND event_type = ? ORDER BY id",
+            (after_id, event_type),
+        ) as cursor:
+            rows = [dict(row) async for row in cursor]
+        for row in rows:
+            if row.get("details"):
+                try:
+                    row["details"] = json.loads(row["details"])
+                except (json.JSONDecodeError, TypeError):
+                    pass
+        return rows
+
+    async def newest_session_event_detail(self, event_type: str, key: str) -> object:
+        """The value of ``key`` in the details of the newest event of
+        ``event_type`` that has it, of all sessions, or ``None``."""
+        path = f"$.{key}"
+        async with self.db.execute(
+            "SELECT json_extract(details, ?) FROM session_events"
+            " WHERE event_type = ? AND json_extract(details, ?) IS NOT NULL"
+            " ORDER BY id DESC LIMIT 1",
+            (path, event_type, path),
+        ) as cursor:
+            row = await cursor.fetchone()
+        return row[0] if row else None
+
+    async def max_session_event_id(self) -> int:
+        """The highest session event ID, or 0."""
+        async with self.db.execute("SELECT MAX(id) FROM session_events") as cursor:
+            row = await cursor.fetchone()
+        return int(row[0] or 0) if row else 0
+
     # --- Channel session mapping (V3) ---
 
     async def get_channel_session(self, channel_key: str) -> dict | None:

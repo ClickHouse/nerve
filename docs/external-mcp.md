@@ -187,21 +187,22 @@ start. Call it again while the status is `running`.
 | `answer` | The agent's last answer in the session, at most 20,000 characters |
 | `answer_truncated` | `true` when the answer is cut |
 | `question` | For `waiting_for_answer`: `tool` (`ask_user`, `ask_form`, ...), `kind`, `text` (at most 4,000 characters; for a pause, the tool input as JSON), `truncated`, and `options` for `ask_user` |
-| `error` | For `failed`: how the turn of the message that `agent_send` sent last ended (`turn failed: ...`, `turn interrupted: ...`), or the error of the session's runtime |
+| `error` | For `failed`: how the latest turn of the session ended (`turn failed: ...`, `turn interrupted: ...`), or the error of the session's runtime |
 
-The same sessions as for `agent_send` are accepted. Nerve records each turn
-of `agent_send` in the session event `agent_send_turn`: with the status
-`running` when the turn starts and again when it stores the person's message
-(with the ID of that message), and with how it ended. So `agent_session`
-gives the same status after a restart, and can be called again at any time. The status follows
-the message that `agent_send` sent last: when the person cancels it in the
-queue, or a stop of Nerve ends it, the status is `failed` (`turn interrupted:
-...`), also when the turn in front of it ends later with an answer. When the
-process ended during the turn (it has the record `running` only, and no turn
-runs), the status is `failed` with the error `turn interrupted: the agent
-restarted during the turn`. A later turn of the session, for example a
-message in the web chat, takes the place of that record: a user message that
-is newer than the turn's own message, also one with the same text.
+The same sessions as for `agent_send` are accepted. Nerve records how each
+turn of each session ended, in the session event `turn` (see
+[Session changes](accounts.md#session-changes)), and `agent_session` reads
+the record of the latest turn of the session. So `agent_session` gives the
+same status after a restart, and can be called again at any time. The latest
+turn is the one whose first record is the newest, from `agent_send`, the web
+chat or another sender: a later message in the web chat takes the place of a
+message of `agent_send`. A message that ends in the queue (the person cancels
+it, or a stop of Nerve ends it) is later than the turn in front of it, also
+when that turn ends after it with an answer; the status is then `failed`
+(`turn interrupted: ...`). When the process ended during the turn, Nerve
+records the turn as interrupted when it starts again, and the status is
+`failed` with the error `turn interrupted: the agent restarted during the
+turn`.
 
 ### Sessions and attribution
 
@@ -249,7 +250,7 @@ Callers that do not send the header keep their behavior:
 * **SSE resumability**: the endpoint runs with no `EventStore`, so a
   stream that a network failure cuts is not resumed. `agent_session` waits
   at most 45 seconds, and a client can call it again after a failure:
-  Nerve stores how each turn of `agent_send` ended (see
+  Nerve stores how each turn ended (see
   [The hand-off tools](#the-hand-off-tools)). Do not send an `agent_send`
   again when its answer did not arrive: it has no idempotence key, and the
   message would run twice.

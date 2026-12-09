@@ -411,7 +411,7 @@ work uses the system actor.
 | `agents_stop_all_requested` | Every live agent of the session is stopped | `agent_ids`, `include_shells` |
 | `force_stop_requested` | The session's runtime is stopped by force | `ended_agent_ids` |
 | `external_tool_call` | An external MCP client calls a tool | The tool call |
-| `agent_send_turn` | A turn of a message that a person's `agent_send` sent starts, stores the message, and ends (see [The hand-off tools](external-mcp.md#the-hand-off-tools)) | `status` (`running` at the start and when the message is stored; `completed`, `interrupted` or `failed` at the end), `error`, `sent_at`, `message_id`, `own_message_id` (the stored message) |
+| `turn` | A turn of the session starts, and it ends: each message of the web chat, the REST API, a channel or `agent_send`, a cron job, a wakeup, a Compact. The start comes when the turn stores its user message, or, for a turn that stores no message, when it gets the session's run lock. A message that ends before it starts (a cancel in the queue, a refusal) has only the end. At startup, Nerve ends each turn that the last process left without an end, with `interrupted` and the error `the agent restarted during the turn`. A repeated message (the same `client_msg_id`) and a turn that the runtime starts by itself between messages have no record | `status` (`running` at the start; `completed`, `interrupted` or `failed` at the end), `error`, `message_id` (the turn's user message, or `null`), `turn` (on the end: the event ID of the start), `checked_through` (on a start: the highest event ID after the startup check) |
 
 A change through the web UI, the REST API or the browser WebSocket records the
 person as actor and cause. A change that has no effect records no event: a
@@ -428,7 +428,7 @@ and the session's cause, also when another person sent the message. An
 automatic archive and the archive of a Codex session by the sync record the
 system actor as actor and cause: they are housekeeping across sessions, not
 work in one session. Events that record the state of the runtime (`started`,
-`idle`, `error`, a `stopped` status after a cancel, and `agent_send_turn`)
+`idle`, `error`, a `stopped` status after a cancel, and `turn`)
 have no actor and no cause.
 
 A delete removes the session's events. Nerve writes a row to

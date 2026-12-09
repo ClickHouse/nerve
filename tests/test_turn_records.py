@@ -1,0 +1,361 @@
+"""The engine records how each turn of a session ended (``nerve.agent.turn_records``).
+
+Each run of ``AgentEngine.run`` writes the session event ``turn``: a start
+with the user message's ID (or none, for a turn that stores no message) and
+an end with the outcome. A turn that the process leaves without an end gets
+the end ``interrupted`` at the next startup. A failure to write a record
+never fails the turn.
+"""
+
+from __future__ import annotations
+
+import asyncio
+from unittest.mock import patch
+
+import pytest
+import pytest_asyncio
+
+from nerve.agent.engine import NotAcceptingTurnsError, TurnOutcome
+from nerve.agent.streaming import broadcaster
+from nerve.agent.turn_records import (
+    RESTARTED,
+    TURN_EVENT,
+    TurnRecord,
+    end_unfinished_turns,
+    latest_turn,
+)
+
+from tests.actor_rows import ensure_system_principal
+from tests.test_turn_outcomes import MAX_TURNS, MAX_TURNS_ERROR, _engine, _session, _turn
+
+pytestmark = pytest.mark.asyncio
+
+
+@pytest_asyncio.fixture
+async def db(db):  # noqa: F811 - the conftest database, with an identity
+    await ensure_system_principal(db)
+    return db
+
+
+async def _records(db, sid: str) -> list[dict]:
+    """The turn records of a session, oldest first, with their event IDs."""
+    rows = await db.get_session_events(sid, limit=100, event_type=TURN_EVENT)
+    return [{"id": r["id"], **r["details"]} for r in sorted(rows, key=lambda r: r["id"])]
+
+
+async def _user_message_id(db, sid: str) -> int:
+    [message] = [m for m in await db.get_messages(sid) if m["role"] == "user"]
+    return message["id"]
+
+
+async def _gate(engine, sid: str) -> asyncio.Event:
+    """Set when the run lock of the session is held."""
+    for _ in range(500):
+        lock = engine._session_locks.get(sid)
+        if lock is not None and lock.locked():
+            return
+        await asyncio.sleep(0.01)
+    raise AssertionError("the turn did not start")
+
+
+async def test_a_completed_turn_has_a_start_with_its_message_and_an_end(db, tmp_path):
+    engine, _ = await _engine(db, tmp_path, [[("text", "all good"), ("result", "sdk-1")]])
+    await _session(engine, "r1")
+
+    result = await _turn(engine, "r1")
+
+    assert result.outcome == TurnOutcome()
+    message_id = await _user_message_id(db, "r1")
+    start, end = await _records(db, "r1")
+    assert start == {"id": start["id"], "status": "running", "message_id": message_id}
+    assert end == {
+        "id": end["id"], "status": "completed", "error": None,
+        "message_id": message_id, "turn": start["id"],
+    }
+    assert await latest_turn(db, "r1") == {k: v for k, v in end.items() if k != "id"}
+    # The event records the state of the runtime: no actor, no cause.
+    events = await db.get_session_events("r1", event_type=TURN_EVENT)
+    assert {(e["actor_id"], e["caused_by_actor_id"]) for e in events} == {(None, None)}
+
+
+async def test_the_end_is_written_while_the_session_has_turn_work(db, tmp_path, monkeypatch):
+    """A reader that finds no turn work finds the end of the turn too."""
+    engine, _ = await _engine(db, tmp_path, [[("text", "all good"), ("result", "sdk-1")]])
+    await _session(engine, "r1b")
+    write = db.log_session_event
+    seen: list[tuple[str, bool]] = []
+
+    async def _watched(session_id, event_type, details=None, **kwargs):
+        if event_type == TURN_EVENT:
+            seen.append((details["status"], engine.sessions.has_turn_work(session_id)))
+        return await write(session_id, event_type, details, **kwargs)
+
+    monkeypatch.setattr(db, "log_session_event", _watched)
+
+    await _turn(engine, "r1b")
+
+    assert seen == [("running", True), ("completed", True)]
+
+
+async def test_a_failed_turn_records_its_error(db, tmp_path):
+    engine, _ = await _engine(db, tmp_path, [[("text", "partial"), ("result", "sdk-1", MAX_TURNS)]])
+    await _session(engine, "r2")
+
+    await _turn(engine, "r2")
+
+    turn = await latest_turn(db, "r2")
+    assert (turn["status"], turn["error"]) == ("failed", MAX_TURNS_ERROR)
+
+
+async def test_a_stopped_turn_is_interrupted(db, tmp_path):
+    engine, _ = await _engine(db, tmp_path, [[("text", "x"), ("hang",)]])
+    await _session(engine, "r3")
+    seen = asyncio.Event()
+
+    async def _token(_sid, msg):
+        if msg.get("type") == "token":
+            seen.set()
+
+    await broadcaster.register("r3", "turn-records-test", _token)
+    try:
+        task = asyncio.create_task(_turn(engine, "r3"))
+        await asyncio.wait_for(seen.wait(), 5)
+        task.cancel()
+        await task
+    finally:
+        await broadcaster.unregister("r3", "turn-records-test")
+
+    start, end = await _records(db, "r3")
+    assert start["message_id"] == await _user_message_id(db, "r3")
+    assert (end["status"], end["error"], end["turn"]) == (
+        "interrupted", "stopped by user", start["id"],
+    )
+
+
+async def test_a_message_cancelled_in_the_queue_is_the_latest_turn(db, tmp_path):
+    """Its sender cancels it while the turn in front of it runs; that turn
+    ends later, but the cancelled message is the latest turn."""
+    engine, _ = await _engine(db, tmp_path, [[("text", "x"), ("hang",)]])
+    await _session(engine, "r4")
+    first = asyncio.create_task(_turn(engine, "r4", "first"))
+    await _gate(engine, "r4")
+    # Only the sender of a queued message can cancel it.
+    sender = db.system_actor
+    second = asyncio.create_task(engine._run_turn("r4", "second", actor=sender))
+    for _ in range(200):
+        if engine.queue_view("r4"):
+            break
+        await asyncio.sleep(0.01)
+    [queued] = engine.queue_view("r4")
+
+    engine.cancel_queued_turn("r4", queued["queue_id"], actor=sender)
+    cancelled = await asyncio.wait_for(second, 5)
+    first.cancel()
+    await first
+
+    assert cancelled.outcome == TurnOutcome("interrupted", "cancelled while queued")
+    records = await _records(db, "r4")
+    assert [r["status"] for r in records] == ["running", "interrupted", "interrupted"]
+    # The cancelled message never started: an end and no start.
+    assert "turn" not in records[1]
+    assert records[2]["turn"] == records[0]["id"]
+    turn = await latest_turn(db, "r4")
+    assert (turn["status"], turn["error"]) == ("interrupted", "cancelled while queued")
+
+
+async def test_a_run_cancelled_while_it_waits_is_interrupted(db, tmp_path):
+    engine, _ = await _engine(db, tmp_path, [[("text", "x"), ("hang",)]])
+    await _session(engine, "r5")
+    first = asyncio.create_task(_turn(engine, "r5", "first"))
+    await _gate(engine, "r5")
+    second = asyncio.create_task(_turn(engine, "r5", "second"))
+    for _ in range(200):
+        if engine.queue_view("r5"):
+            break
+        await asyncio.sleep(0.01)
+
+    second.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await second
+    first.cancel()
+    await first
+
+    records = await _records(db, "r5")
+    assert {"status": "interrupted", "error": "cancelled", "message_id": None} in [
+        {k: v for k, v in r.items() if k != "id"} for r in records
+    ]
+
+
+async def test_a_turn_that_stores_no_message_starts_without_one(db, tmp_path):
+    engine, _ = await _engine(db, tmp_path, [[("text", "ok"), ("result", "sdk-1")]])
+    await _session(engine, "r6")
+
+    await engine._run_turn("r6", "continue", internal=True, actor=None)
+
+    start, end = await _records(db, "r6")
+    assert start["message_id"] is None and end["status"] == "completed"
+    assert end["turn"] == start["id"]
+
+
+async def test_a_refused_run_has_an_end(db, tmp_path):
+    engine, _ = await _engine(db, tmp_path, [[("text", "never"), ("result", "sdk-1")]])
+    await _session(engine, "r7")
+    engine.stop_accepting_turns()
+
+    with pytest.raises(NotAcceptingTurnsError) as refused:
+        await _turn(engine, "r7")
+
+    [end] = await _records(db, "r7")
+    assert (end["status"], end["error"]) == ("failed", str(refused.value))
+    assert "turn" not in end
+
+
+async def test_a_repeated_message_has_no_record(db, tmp_path):
+    engine, _ = await _engine(db, tmp_path, [[("text", "ok"), ("result", "sdk-1")]])
+    await _session(engine, "r8")
+    await engine._run_turn("r8", "hi", actor=None, client_msg_id="m-1")
+    before = await _records(db, "r8")
+
+    again = await engine._run_turn("r8", "hi", actor=None, client_msg_id="m-1")
+
+    assert again.outcome.error == "dropped as a repeated message"
+    assert await _records(db, "r8") == before
+
+
+async def test_a_record_that_cannot_be_written_does_not_fail_the_turn(db, tmp_path, monkeypatch):
+    engine, _ = await _engine(db, tmp_path, [[("text", "all good"), ("result", "sdk-1")]])
+    await _session(engine, "r9")
+    write = db.log_session_event
+
+    async def _no_turn_records(session_id, event_type, *args, **kwargs):
+        if event_type == TURN_EVENT:
+            raise RuntimeError("disk full")
+        return await write(session_id, event_type, *args, **kwargs)
+
+    monkeypatch.setattr(db, "log_session_event", _no_turn_records)
+
+    result = await _turn(engine, "r9")
+
+    assert result.outcome == TurnOutcome()
+    assert result.text == "all good"
+
+
+async def test_the_latest_turn_is_the_one_whose_first_record_is_newest(db, tmp_path, monkeypatch):
+    """Also when the start of an older turn is outside the records read."""
+    from nerve.agent import turn_records
+
+    engine, _ = await _engine(db, tmp_path, [[]])
+    await _session(engine, "r13")
+    running = TurnRecord(db, "r13")
+    await running.start()
+    # A message behind it ends in the queue, then the running turn ends.
+    await TurnRecord(db, "r13").end("interrupted", "cancelled while queued")
+    await running.end("completed")
+    monkeypatch.setattr(turn_records, "_LATEST_READ", 2)
+
+    turn = await latest_turn(db, "r13")
+
+    assert (turn["status"], turn["error"]) == ("interrupted", "cancelled while queued")
+
+
+# --------------------------------------------------------------------------- #
+#  A turn that the process left running                                        #
+# --------------------------------------------------------------------------- #
+
+
+async def test_a_turn_left_running_ends_as_interrupted_at_startup(db, tmp_path):
+    engine, _ = await _engine(db, tmp_path, [[("text", "ok"), ("result", "sdk-1")]])
+    await _session(engine, "r10")
+    await _turn(engine, "r10")
+    # A process that ended during the next turn: a start and no end.
+    message_id = await db.add_message("r10", "user", "deploy", actor=None)
+    await TurnRecord(db, "r10").start(message_id)
+
+    checked = await end_unfinished_turns(db)
+
+    records = await _records(db, "r10")
+    assert [r["status"] for r in records] == ["running", "completed", "running", "interrupted"]
+    assert records[3] == {
+        "id": records[3]["id"], "status": "interrupted", "error": RESTARTED,
+        "message_id": message_id, "turn": records[2]["id"],
+    }
+    assert checked == records[3]["id"]
+    turn = await latest_turn(db, "r10")
+    assert TurnOutcome(turn["status"], turn["error"]).describe() == (
+        "turn interrupted: the agent restarted during the turn"
+    )
+    # A second check finds nothing more.
+    assert await end_unfinished_turns(db) == checked
+    assert len(await _records(db, "r10")) == 4
+
+
+async def test_the_check_reads_only_the_records_after_the_last_check(db, tmp_path):
+    """A start has the highest event ID of its process's startup check; the
+    next check reads only the records after it."""
+    engine, _ = await _engine(db, tmp_path, [[("text", "ok"), ("result", "sdk-1")]])
+    await _session(engine, "r11")
+    # A start that an earlier check covered (its end did not get written).
+    await TurnRecord(db, "r11").start()
+    engine._turns_checked_through = await db.max_session_event_id()
+    await _turn(engine, "r11")
+    # The process ends during its next turn.
+    await TurnRecord(db, "r11", checked_through=engine._turns_checked_through).start()
+
+    await end_unfinished_turns(db)
+
+    records = await _records(db, "r11")
+    assert records[1]["checked_through"] == records[0]["id"]
+    assert [r["status"] for r in records] == [
+        "running", "running", "completed", "running", "interrupted",
+    ]
+    assert records[4]["turn"] == records[3]["id"]
+
+
+async def test_a_failed_check_does_not_block_startup(db, monkeypatch):
+    async def _broken(*args, **kwargs):
+        raise RuntimeError("database is locked")
+
+    monkeypatch.setattr(db, "session_events_after", _broken)
+
+    assert await end_unfinished_turns(db) is None
+
+
+class _NoMemory:
+    available = False
+
+    def __init__(self, *args, **kwargs):
+        pass
+
+    async def initialize(self):
+        return False
+
+    async def aclose(self):
+        pass
+
+
+@pytest.mark.parametrize("reconcile", [True, False], ids=["gateway", "one-shot"])
+async def test_initialize_ends_the_turns_left_running_when_it_reconciles(
+    db, tmp_path, reconcile,
+):
+    """The gateway's engine checks at startup; a one-shot engine started
+    while the gateway runs does not end the gateway's turns."""
+    from nerve.agent.engine import AgentEngine
+
+    engine, _ = await _engine(db, tmp_path, [[]])
+    await _session(engine, "r12")
+    await TurnRecord(db, "r12").start()
+    started = AgentEngine(engine.config, db)
+    with patch("nerve.memory.memu_bridge.MemUBridge", _NoMemory), \
+         patch("nerve.memory.xmemory_bridge.XmemoryBridge", _NoMemory), \
+         patch("nerve.config.load_claude_code_plugins"):
+        await started.initialize(reconcile_agents=reconcile, report_library=False)
+    try:
+        statuses = [r["status"] for r in await _records(db, "r12")]
+        if reconcile:
+            assert statuses == ["running", "interrupted"]
+            assert started._turns_checked_through == await db.max_session_event_id()
+        else:
+            assert statuses == ["running"]
+            assert started._turns_checked_through is None
+    finally:
+        await started.shutdown()

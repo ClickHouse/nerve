@@ -15,8 +15,9 @@ reads how it goes with ``agent_session``:
   agent's last answer (at most :data:`ANSWER_MAX_CHARS` characters), the open
   question, and the error of a failed turn.
 
-How each turn of ``agent_send`` ended is a session event
-(:data:`TURN_EVENT`), so ``agent_session`` reads it also after a restart.
+The engine records how each turn of a session ended (the session event
+``turn``, see :mod:`nerve.agent.turn_records`), so ``agent_session`` reads it
+also after a restart.
 
 A session that ``agent_send`` started has the origin detail
 ``tool = agent_send`` (:data:`~nerve.session_origin.DETAIL_TOOL`), which Nerve
@@ -39,11 +40,11 @@ import asyncio
 import json
 import logging
 import uuid
-from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Any
 
 from nerve.agent import interactive
 from nerve.agent.tools.registry import ToolContext, ToolResult, ToolSpec
+from nerve.agent.turn_records import latest_turn
 from nerve.identity import Actor, attribution_for
 from nerve.session_origin import (
     DETAIL_CLIENT,
@@ -68,24 +69,6 @@ ERROR_MAX_CHARS = 2_000
 # Below the time that a relay on the way waits for the answer to start.
 WAIT_MAX_SECONDS = 45
 _POLL_SECONDS = 0.25
-
-# The session event that records a turn of agent_send: one with the status
-# ``running`` when the run starts, and one when it ends. Its details:
-# ``status`` (running, completed, interrupted, failed), ``error``, ``sent_at``
-# (when agent_send took the message, UTC ISO 8601), ``message_id`` (the newest
-# message of the session when the event was written; a user message newer
-# than that is a later turn) and, in a second ``running`` record that the run
-# writes when the engine stores its user message, ``own_message_id``: that
-# message, which is then also ``message_id``. The record of the message sent last
-# tells the status: a message that waited in the queue can end before the
-# turn in front of it. Its end record replaces its ``running`` ones. A
-# ``running`` record with no turn alive is a turn that the process did not
-# finish: it stopped or crashed during the turn.
-TURN_EVENT = "agent_send_turn"
-RUNNING = "running"
-RESTARTED = "the agent restarted during the turn"
-# The recent events that agent_session compares.
-_TURN_EVENTS_READ = 20
 
 # The label of a message of agent_send in the session's queue, and the
 # transport that answers a question with it.
@@ -154,68 +137,20 @@ async def _new_session(engine: "AgentEngine", person: Actor, client: str) -> str
     return None
 
 
-async def _last_message_id(db: Any, session_id: str) -> int | None:
-    rows = await db.get_messages(session_id, limit=1)
-    return rows[-1]["id"] if rows else None
-
-
-async def _record(
-    db: Any, session_id: str, sent_at: str, status: str,
-    error: str | None = None, own_message_id: int | None = None,
-) -> None:
-    """Write :data:`TURN_EVENT` for a turn of agent_send. Never raises: the
-    engine awaits it inside the turn."""
+async def _run(engine: "AgentEngine", session_id: str, message: str, person: Actor) -> None:
+    """The person's message as a turn of the web chat. The engine records how
+    the turn ends."""
     try:
-        detail: dict[str, Any] = {
-            "status": status,
-            "error": error,
-            "sent_at": sent_at,
-            "message_id": (
-                own_message_id if own_message_id is not None
-                else await _last_message_id(db, session_id)
-            ),
-        }
-        if own_message_id is not None:
-            detail["own_message_id"] = own_message_id
-        await db.log_session_event(session_id, TURN_EVENT, detail)
-    except Exception:  # noqa: BLE001 - a deleted session has no events
-        logger.warning("agent_send: no %s event for %s", TURN_EVENT, session_id)
-
-
-async def _run(
-    engine: "AgentEngine", session_id: str, message: str, person: Actor, sent_at: str,
-) -> None:
-    """The person's message as a turn of the web chat, and the records of the
-    turn: ``running`` first, and how it ended (the runner's own outcome of
-    this run)."""
-    from nerve.agent.engine import TurnOutcome
-
-    async def _stored(message_id: int) -> None:
-        await _record(engine.db, session_id, sent_at, RUNNING, own_message_id=message_id)
-
-    await _record(engine.db, session_id, sent_at, RUNNING)
-    try:
-        result = await engine.run_turn(
+        await engine.run_turn(
             session_id, message, "web", "web", actor=person, origin=MCP_LABEL,
-            on_user_message=_stored,
         )
-        outcome = result.outcome
-    except asyncio.CancelledError:
-        # A stop of the gateway: record it before the task ends.
-        await asyncio.shield(_record(
-            engine.db, session_id, sent_at, "interrupted", "stopped",
-        ))
-        raise
-    except Exception as e:  # noqa: BLE001 - recorded for agent_session
+    except Exception as e:  # noqa: BLE001 - the engine recorded it
         logger.info("agent_send turn in %s did not run: %s", session_id, e)
-        outcome = TurnOutcome("failed", str(e))
-    await _record(engine.db, session_id, sent_at, outcome.status, outcome.error)
 
 
 def _start(engine: "AgentEngine", session_id: str, message: str, person: Actor) -> None:
-    sent_at = datetime.now(timezone.utc).isoformat()
     task = asyncio.create_task(
-        _run(engine, session_id, message, person, sent_at), name=f"agent_send:{session_id}",
+        _run(engine, session_id, message, person), name=f"agent_send:{session_id}",
     )
     tasks = _runs.setdefault(session_id, set())
     tasks.add(task)
@@ -336,53 +271,16 @@ def _running(engine: "AgentEngine", session_id: str) -> bool:
     return bool(_runs.get(session_id)) or engine.sessions.has_turn_work(session_id)
 
 
-async def _later_turn(db: Any, session_id: str, detail: dict) -> bool:
-    """Whether a user message is newer than the record ``detail``: a later
-    turn."""
-    message_id = detail.get("message_id")
-    for message in await db.get_messages(session_id, limit=50):
-        if message.get("role") == "user" and (
-            not isinstance(message_id, int) or message["id"] > message_id
-        ):
-            return True
-    return False
-
-
-def _latest_record(details: list[dict]) -> dict | None:
-    """The record of the message sent last: its end record, else its
-    ``running`` record with its own user message, else its first one."""
-    latest = max((str(d.get("sent_at") or "") for d in details), default=None)
-    if latest is None:
-        return None
-    records = [d for d in details if str(d.get("sent_at") or "") == latest]
-    ended = [d for d in records if d.get("status") != RUNNING]
-    stored = [d for d in records if "own_message_id" in d]
-    return (ended or stored or records)[0]
-
-
 async def _failure(engine: "AgentEngine", row: dict, session_id: str) -> str | None:
     """The error of the session's last turn, or ``None``.
 
-    The :data:`TURN_EVENT` record of the message sent last, when its turn did
-    not complete and no later turn started; else the error of the session's
-    runtime. The caller found no live turn, so a ``running`` record is a turn
-    that the process did not finish: :data:`RESTARTED`."""
+    The engine's record of the latest turn of the session, when the turn was
+    interrupted or failed; else the error of the session's runtime."""
     from nerve.agent.engine import TurnOutcome
 
-    events = await engine.db.get_session_events(
-        session_id, limit=_TURN_EVENTS_READ, event_type=TURN_EVENT,
-    )
-    detail = _latest_record(
-        [e["details"] for e in events if isinstance(e.get("details"), dict)],
-    )
-    if (
-        detail is not None
-        and detail.get("status") in (RUNNING, "interrupted", "failed")
-        and not await _later_turn(engine.db, session_id, detail)
-    ):
-        if detail["status"] == RUNNING:
-            return TurnOutcome("interrupted", RESTARTED).describe()
-        return TurnOutcome(detail["status"], detail.get("error")).describe()
+    turn = await latest_turn(engine.db, session_id)
+    if turn is not None and turn.get("status") in ("interrupted", "failed"):
+        return TurnOutcome(turn["status"], turn.get("error")).describe()
     if row.get("status") == "error":
         for event in await engine.db.get_session_events(session_id, limit=20):
             if event.get("event_type") == "error":
