@@ -445,7 +445,8 @@ class CodexBackend:
         """Whether a session reaches Nerve's tools: this process serves the
         MCP endpoint at a port on 127.0.0.1 (the main listener's or the
         loopback listener's) and Nerve mints session tokens. The same check
-        decides the ``nerve`` server of :meth:`build_config_overrides`."""
+        decides the ``nerve`` server of :meth:`build_config_overrides`.
+        :meth:`create_client` waits until that listener serves."""
         return bool(self._deps.gateway_port()) and self._deps.mint_session_token is not None
 
     def excluded_tools(self) -> set[str]:
@@ -527,6 +528,11 @@ class CodexBackend:
         await self.build_model_catalog(await self._check_cli_version())
         if self.codex.ultracode.enabled:
             await ensure_ultracode_installed(self.config)
+        if self.nerve_tools_served():
+            # The ``nerve`` server is required: Codex fails the thread when
+            # it cannot connect. The main listener serves only after the
+            # gateway's startup, so a session that starts earlier waits.
+            await self._deps.mcp_serving()
         client = CodexClient(self, spec)
         try:
             await client.connect()

@@ -624,10 +624,11 @@ async def lifespan(app: FastAPI):
                 _mcp_manager = None
 
             if _mcp_manager is not None and codex_uses_main_listener(config):
-                # uvicorn binds this port when the lifespan startup ends. A
-                # Codex process that a session starts during the startup
-                # connects only after its own start and initialize.
-                _engine.set_codex_mcp_port(config.gateway.port)
+                # uvicorn binds this port when the lifespan startup ends, so
+                # the port is not serving yet: a Codex session that starts
+                # before that waits until _DrainingServer.startup() reports
+                # the listener (bounded, see CODEX_MCP_SERVING_WAIT_SECONDS).
+                _engine.set_codex_mcp_port(config.gateway.port, serving=False)
                 logger.info(
                     "Codex sessions reach the MCP endpoint on the main listener, "
                     "127.0.0.1:%d", config.gateway.port,
@@ -2154,6 +2155,13 @@ class _DrainingServer(uvicorn.Server):
         # shutdown.
         if not self.should_exit:
             super().handle_exit(self._drain_signal, None)
+
+    async def startup(self, sockets: list[socket.socket] | None = None) -> None:
+        await super().startup(sockets)
+        # The listeners accept connections now. Codex sessions that wait for
+        # the main listener (main-listener mode) start.
+        if self.started and _engine is not None:
+            _engine.mark_codex_mcp_serving()
 
     async def shutdown(self, sockets: list[socket.socket] | None = None) -> None:
         if self._drain_task is not None and not self._drain_task.done():

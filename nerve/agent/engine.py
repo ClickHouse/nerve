@@ -149,6 +149,12 @@ logger = logging.getLogger(__name__)
 
 _SURROGATE_RE = re.compile(r"[\ud800-\udfff]")
 
+#: How long a Codex session waits at most for the listener at the published
+#: MCP port to serve. Only the main listener can be late: uvicorn binds it
+#: when the gateway's startup ends. Without the signal of that bind (a test
+#: client, another ASGI server), a session starts after this wait.
+CODEX_MCP_SERVING_WAIT_SECONDS = 30.0
+
 # Injected as an internal turn when a session is resumed after a
 # ``nerve restart --resume`` (see AgentEngine.resume_enrolled_sessions).
 _RESUME_AFTER_RESTART_PROMPT = (
@@ -591,6 +597,11 @@ class AgentEngine:
         # (see nerve.mcp_server.loopback). The gateway fills this after the
         # endpoint starts; the callable passed to CodexBackend reads it lazily.
         self._codex_mcp_port: int | None = None
+        # Set while the listener at that port serves, or when nothing must
+        # wait for it. Clear only between the publication of the main
+        # listener's port and the start of that listener.
+        self._codex_mcp_serving = asyncio.Event()
+        self._codex_mcp_serving.set()
         # External mode: the MCP gateway's catalog is the only source of MCP
         # servers besides Nerve's own, and Nerve loads no Claude Code plugin.
         # The mode and the gateway URL change only with a restart.
@@ -668,6 +679,7 @@ class AgentEngine:
                 claude_plugins=lambda: self._claude_code_plugins,
                 gateway_port=self._gateway_port,
                 mint_session_token=self._mint_mcp_session_token,
+                mcp_serving=self._wait_codex_mcp_serving,
                 managed_mcp=self._managed_mcp,
                 library=lambda: self._library,
             )
@@ -803,9 +815,41 @@ class AgentEngine:
             return None
         return self._codex_mcp_port
 
-    def set_codex_mcp_port(self, port: int | None) -> None:
-        """Publish to the backends the port where Codex reaches the MCP endpoint."""
+    def set_codex_mcp_port(self, port: int | None, *, serving: bool = True) -> None:
+        """Publish to the backends the port where Codex reaches the MCP endpoint.
+
+        ``serving=False``: the listener does not serve yet (the main listener
+        during the gateway's startup). Codex sessions then wait for
+        :meth:`mark_codex_mcp_serving` before their process starts.
+        """
         self._codex_mcp_port = port
+        if serving:
+            self._codex_mcp_serving.set()
+        else:
+            self._codex_mcp_serving.clear()
+
+    def mark_codex_mcp_serving(self) -> None:
+        """The listener at the published port serves: waiting sessions start."""
+        self._codex_mcp_serving.set()
+
+    async def _wait_codex_mcp_serving(self) -> None:
+        """Return when the listener at the published port serves, at most
+        after :data:`CODEX_MCP_SERVING_WAIT_SECONDS`. After that wait, log a
+        warning and wait no more: the session starts, and its connection to
+        Nerve's MCP server can fail."""
+        serving = self._codex_mcp_serving
+        if serving.is_set():
+            return
+        try:
+            await asyncio.wait_for(serving.wait(), CODEX_MCP_SERVING_WAIT_SECONDS)
+        except TimeoutError:
+            if not serving.is_set():
+                serving.set()
+                logger.warning(
+                    "The listener at 127.0.0.1:%s did not report that it serves "
+                    "within %ss; Codex sessions start without that wait",
+                    self._codex_mcp_port, CODEX_MCP_SERVING_WAIT_SECONDS,
+                )
 
     @property
     def managed_mcp(self) -> bool:

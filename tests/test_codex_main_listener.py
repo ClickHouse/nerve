@@ -7,25 +7,35 @@ plain-HTTP main listener that accepts a connection to ``127.0.0.1``, the
 gateway gives Codex the main listener's port and does not start the loopback
 listener. With TLS, and in local mode, Codex sessions use the loopback
 listener. The session's token goes in the ``Authorization`` header, and the
-request has no actor context.
+request has no actor context. uvicorn binds the main listener after the
+gateway's startup, so a Codex session that starts earlier waits for it
+(bounded).
 """
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import json
+import logging
+import socket
 from types import SimpleNamespace
+from unittest.mock import AsyncMock, call
 from urllib.parse import urlsplit
 
 import httpx
 import pytest
 import pytest_asyncio
+import uvicorn
 
+from nerve.agent import engine as engine_module
 from nerve.agent.backends.base import SessionSpec
+from nerve.agent.backends.codex import backend as backend_module
 from nerve.agent.backends.codex.backend import CodexClient
 from nerve.agent.engine import AgentEngine
 from nerve.config import NerveConfig, SSLConfig, set_config
 from nerve.db import Database
+from nerve.gateway import server as gw
 from nerve.gateway.auth import AUTH_MODE_ENV, AUTH_MODE_EXTERNAL, pin_auth_mode
 from nerve.gateway.routes import codex as codex_routes
 from nerve.mcp_server import loopback as loopback_module
@@ -159,9 +169,10 @@ class TestTheLifespan:
         engine = mcp_harness["engine"]
 
         async with mcp_harness["server"].lifespan(SimpleNamespace()):
-            published = [c.args for c in engine.set_codex_mcp_port.call_args_list]
+            published = engine.set_codex_mcp_port.call_args_list.copy()
 
-        assert published == [(8900,)]
+        # The main listener serves only after the lifespan startup.
+        assert published == [call(8900, serving=False)]
         # The loopback listener has no user and does not start.
         assert mcp_harness["loopback"].starts == 0
         # At shutdown, no port is left for Codex.
@@ -175,9 +186,9 @@ class TestTheLifespan:
         engine = mcp_harness["engine"]
 
         async with mcp_harness["server"].lifespan(SimpleNamespace()):
-            published = [c.args for c in engine.set_codex_mcp_port.call_args_list]
+            published = engine.set_codex_mcp_port.call_args_list.copy()
 
-        assert published == [(_Loopback.port,)]
+        assert published == [call(_Loopback.port)]
         assert mcp_harness["loopback"].starts == 1
         assert mcp_harness["loopback"].stops == 1
         assert engine.set_codex_mcp_port.call_args_list[-1].args == (None,)
@@ -187,9 +198,9 @@ class TestTheLifespan:
         engine = mcp_harness["engine"]
 
         async with mcp_harness["server"].lifespan(SimpleNamespace()):
-            published = [c.args for c in engine.set_codex_mcp_port.call_args_list]
+            published = engine.set_codex_mcp_port.call_args_list.copy()
 
-        assert published == [(_Loopback.port,)]
+        assert published == [call(_Loopback.port)]
         assert mcp_harness["loopback"].starts == 1
 
     async def test_with_the_endpoint_off_codex_gets_no_port(self, mcp_harness, monkeypatch):
@@ -198,7 +209,7 @@ class TestTheLifespan:
         engine = mcp_harness["engine"]
 
         async with mcp_harness["server"].lifespan(SimpleNamespace()):
-            published = [c.args for c in engine.set_codex_mcp_port.call_args_list]
+            published = engine.set_codex_mcp_port.call_args_list.copy()
 
         assert published == []
         assert mcp_harness["loopback"].starts == 0
@@ -266,6 +277,98 @@ def test_without_a_served_endpoint_a_session_has_no_nerve_server(engine, publish
     env = CodexClient(backend, spec)._transport._env
     assert _nerve_url(json.loads(env["NERVE_CODEX_CHILD_CONFIG"])) is None
     assert "NERVE_MCP_WORKER_TOKEN_URL" not in env
+
+
+# --------------------------------------------------------------------------- #
+#  A session start waits until the main listener serves                       #
+# --------------------------------------------------------------------------- #
+
+
+@pytest.fixture
+def starts(engine, monkeypatch):
+    """The Codex backend of ``engine``, with a stand-in for the start of the
+    Codex process: each start records its session."""
+    backend = engine._backends["codex"]
+    started: list[str] = []
+
+    async def connect(client):
+        started.append(client._spec.session_id)
+
+    monkeypatch.setattr(backend, "_check_cli_version", AsyncMock(return_value="0.172.0"))
+    monkeypatch.setattr(backend_module, "ensure_ultracode_installed", AsyncMock())
+    monkeypatch.setattr(CodexClient, "connect", connect)
+    return SimpleNamespace(backend=backend, started=started)
+
+
+@pytest.mark.asyncio
+class TestTheWaitForTheMainListener:
+    async def test_a_start_during_the_startup_waits_until_the_main_listener_serves(
+        self, engine, starts,
+    ):
+        engine.set_codex_mcp_port(8900, serving=False)
+
+        start = asyncio.create_task(starts.backend.create_client(_spec(engine.config)))
+        await asyncio.sleep(0.1)
+        assert starts.started == []
+        assert not start.done()
+
+        engine.mark_codex_mcp_serving()
+        await asyncio.wait_for(start, 5)
+        assert starts.started == [SESSION]
+
+    async def test_after_the_bounded_wait_a_start_goes_on_with_one_warning(
+        self, engine, starts, monkeypatch, caplog,
+    ):
+        monkeypatch.setattr(engine_module, "CODEX_MCP_SERVING_WAIT_SECONDS", 0.05)
+        engine.set_codex_mcp_port(8900, serving=False)
+
+        with caplog.at_level(logging.WARNING, logger=engine_module.__name__):
+            await asyncio.wait_for(starts.backend.create_client(_spec(engine.config)), 5)
+            await asyncio.wait_for(starts.backend.create_client(_spec(engine.config, "s2")), 5)
+
+        assert starts.started == [SESSION, "s2"]
+        warnings = [r for r in caplog.records if "did not report that it serves" in r.message]
+        assert len(warnings) == 1
+
+    async def test_the_loopback_listener_needs_no_wait(self, engine, starts, monkeypatch):
+        monkeypatch.setattr(engine_module, "CODEX_MCP_SERVING_WAIT_SECONDS", 60)
+        engine.set_codex_mcp_port(41234)
+
+        await asyncio.wait_for(starts.backend.create_client(_spec(engine.config)), 1)
+
+        assert starts.started == [SESSION]
+
+    async def test_the_draining_server_reports_the_listener_once_it_accepts_connections(
+        self, monkeypatch,
+    ):
+        """``_DrainingServer.startup()`` gives the signal after uvicorn binds
+        the socket: a connection to the port succeeds at that moment."""
+        config = uvicorn.Config(
+            _asgi_app, host="127.0.0.1", port=0, lifespan="off", log_config=None,
+        )
+        config.load()
+        server = gw._DrainingServer(config)
+        server.lifespan = config.lifespan_class(config)
+        accepted: list[int] = []
+
+        def mark_codex_mcp_serving():
+            port = server.servers[0].sockets[0].getsockname()[1]
+            with socket.create_connection(("127.0.0.1", port), timeout=2):
+                accepted.append(port)
+
+        monkeypatch.setattr(
+            gw, "_engine", SimpleNamespace(mark_codex_mcp_serving=mark_codex_mcp_serving),
+        )
+        await server.startup()
+        try:
+            assert server.started
+            assert len(accepted) == 1
+        finally:
+            await server.shutdown()
+
+
+async def _asgi_app(scope, receive, send):  # pragma: no cover - never served
+    pass
 
 
 # --------------------------------------------------------------------------- #
