@@ -10,7 +10,10 @@ import type {
 /** The width in CSS pixels that a share draws its pictures at. */
 export const PICTURE_WIDTH = 720;
 
-/** How long one picture can take to draw. A picture that takes longer is not in the share. */
+/**
+ * How long one picture can take to draw. A picture that takes longer is not
+ * in the share, and no other picture of its kind starts in that share.
+ */
 export const PICTURE_TIMEOUT_MS = 20_000;
 
 /** A share draws its pictures in the light theme, at the width of the column. */
@@ -37,8 +40,17 @@ export interface DrawOptions {
 
 export interface DrawnPictures {
   pictures: ChatSharePicture[];
-  /** Pictures that are not in the share: they did not draw, or they were too large. */
+  /**
+   * Pictures that are not in the share: they did not draw, they were too
+   * large, or a picture of their kind did not draw in time.
+   */
   skipped: number;
+}
+
+/** One picture: its SVG file, or null; `late` when its time ran out. */
+interface Drawing {
+  svg: string | null;
+  late: boolean;
 }
 
 const encoder = new TextEncoder();
@@ -74,11 +86,15 @@ function offscreenHost(background: string): HTMLElement {
   return host;
 }
 
-/** One picture as an SVG file, or null when it does not draw in time. */
+/**
+ * One picture as an SVG file. The stage leaves the page when the picture
+ * ends or its time runs out. A render that ends after its time empties the
+ * stage then, and its picture is not used.
+ */
 async function drawOne(
   load: (kind: RichKind) => Promise<Mount>, kind: RichKind, source: string,
   host: HTMLElement, background: string, timeoutMs: number,
-): Promise<string | null> {
+): Promise<Drawing> {
   const stage = document.createElement('div');
   host.appendChild(stage);
   let expired = false;
@@ -105,9 +121,9 @@ async function drawOne(
     }
   })();
   try {
-    return await within(work, timeoutMs, () => { expired = true; });
+    return { svg: await within(work, timeoutMs, () => { expired = true; }), late: false };
   } catch {
-    return null;
+    return { svg: null, late: expired };
   } finally {
     stage.remove();
   }
@@ -121,6 +137,9 @@ async function drawOne(
  * pictures stop before their part of the request passes
  * `max_picture_total_bytes`; that part counts the kind, the source and the
  * SVG of each picture as JSON, so the SVGs alone stay below the limit too.
+ * After a picture that does not draw in time, no other picture of its kind
+ * starts: its renderer can still be busy with it (mermaid draws one diagram
+ * at a time), so the next one would wait for it too.
  */
 export async function drawSharePictures(
   wanted: readonly ChatSharePictureSource[],
@@ -136,6 +155,8 @@ export async function drawSharePictures(
   const background = readThemeTokens('light').surface;
   const host = offscreenHost(background);
   let total = 0;
+  // The kinds whose renderer did not end a picture in time.
+  const stalled = new Set<string>();
   try {
     for (let i = 0; i < list.length; i++) {
       if (signal?.aborted) {
@@ -144,9 +165,11 @@ export async function drawSharePictures(
       }
       onProgress?.(i + 1, list.length);
       const { kind, source } = list[i];
-      const svg = RICH_KINDS.has(kind) && typeof source === 'string' && source.length <= MAX_RICH_SOURCE_CHARS
-        ? await drawOne(load, kind as RichKind, source, host, background, timeoutMs)
-        : null;
+      const drawable = RICH_KINDS.has(kind) && !stalled.has(kind)
+        && typeof source === 'string' && source.length <= MAX_RICH_SOURCE_CHARS;
+      const drawing = drawable ? await drawOne(load, kind as RichKind, source, host, background, timeoutMs) : null;
+      if (drawing?.late) stalled.add(kind);
+      const svg = drawing?.svg;
       if (!svg || utf8Bytes(svg) > maxBytes) {
         skipped += 1;
         continue;

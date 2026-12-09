@@ -12,6 +12,7 @@ interface Call {
   /** The stage was in the document, out of sight, at the width of the pictures. */
   attached: boolean;
   hidden: boolean;
+  stage: HTMLElement;
 }
 
 /** A renderer that draws `<svg>` with the source as its text, and records each call. */
@@ -28,6 +29,7 @@ function fakeRenderers(draw: (source: string) => Promise<void> | void = () => {}
       kind, source, context,
       attached: stage.isConnected,
       hidden: host?.style.visibility === 'hidden' && host.style.width === `${PICTURE_WIDTH}px`,
+      stage,
     });
     try {
       await draw(source);
@@ -170,21 +172,54 @@ describe('the pictures of a share', () => {
     expect(renderers.calls).toHaveLength(2);
   });
 
-  it('skips a picture that takes too long, and releases it when it ends', async () => {
+  it('starts no other picture of a kind after one of it takes too long; other kinds go on', async () => {
+    // A mermaid render that does not end: mermaid draws one diagram at a
+    // time, so the next mermaid picture would wait for it.
     let finish: () => void = () => {};
-    const renderers = fakeRenderers((source) => (source === 'slow'
+    const renderers = fakeRenderers((source) => (source === 'hangs'
       ? new Promise<void>(resolve => { finish = resolve; })
       : undefined));
+    const progress: string[] = [];
     const drawn = await drawSharePictures(
-      [{ kind: 'mermaid', source: 'slow' }, { kind: 'mermaid', source: 'quick' }],
+      [
+        { kind: 'mermaid', source: 'hangs' },
+        { kind: 'mermaid', source: 'next' },
+        { kind: 'vega-lite', source: '{"mark":"bar"}' },
+        { kind: 'mermaid', source: 'last' },
+        { kind: 'svg', source: 'own' },
+      ],
+      LIMITS,
+      { load: renderers.load, timeoutMs: 20, onProgress: (current, total) => progress.push(`${current} of ${total}`) },
+    );
+    expect(renderers.calls.map(c => c.source)).toEqual(['hangs', '{"mark":"bar"}', 'own']);
+    expect(drawn.pictures.map(p => p.source)).toEqual(['{"mark":"bar"}', 'own']);
+    expect(drawn.skipped).toBe(3);
+    expect(progress).toEqual(['1 of 5', '2 of 5', '3 of 5', '4 of 5', '5 of 5']);
+    // The stage of the late picture is out of the page, and so is the box.
+    const late = renderers.calls[0].stage;
+    expect(late.isConnected).toBe(false);
+    expect(document.body.children).toHaveLength(0);
+    expect(renderers.cleanups()).toBe(2);
+
+    // The late render ends: it is released, and nothing of it is in the page.
+    finish();
+    await vi.waitFor(() => expect(renderers.cleanups()).toBe(3));
+    expect(late.isConnected).toBe(false);
+    expect(late.childNodes).toHaveLength(0);
+    expect(document.body.children).toHaveLength(0);
+  });
+
+  it('draws the next picture of a kind after one of it fails', async () => {
+    const renderers = fakeRenderers((source) => {
+      if (source === 'broken') throw new Error('Parse error on line 1');
+    });
+    const drawn = await drawSharePictures(
+      [{ kind: 'mermaid', source: 'broken' }, { kind: 'mermaid', source: 'fine' }],
       LIMITS,
       { load: renderers.load, timeoutMs: 20 },
     );
-    expect(drawn.pictures.map(p => p.source)).toEqual(['quick']);
+    expect(drawn.pictures.map(p => p.source)).toEqual(['fine']);
     expect(drawn.skipped).toBe(1);
-    expect(renderers.cleanups()).toBe(1);
-    finish();
-    await vi.waitFor(() => expect(renderers.cleanups()).toBe(2));
   });
 
   it('starts no other picture after an abort', async () => {
