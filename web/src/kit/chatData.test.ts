@@ -75,7 +75,7 @@ describe('the data of the chat page', () => {
       { type: 'text', content: 'Hi' },
       { type: 'tool_call', toolUseId: 't1', tool: 'Bash', input: {}, status: 'complete', isError: true },
       { type: 'image', url: 'images/1.png', filename: 'a.png', media_type: 'image/png' },
-      { type: 'file', url: '', filename: 'a.pdf' },
+      { type: 'file', url: '', filename: 'a.pdf', note: 'not_included' },
       { type: 'wakeup' },
       { type: 'tool_call', toolUseId: 't2', tool: 'mcp__nerve__publish_artifact', input: {}, status: 'complete', result: 'Published' },
       { type: 'tool_call', toolUseId: 't3', tool: 'mcp__other__publish_artifact', input: {}, status: 'complete' },
@@ -99,6 +99,13 @@ describe('the data of the chat page', () => {
     )).toEqual([{ type: 'text', content: 'kept' }]);
   });
 
+  it('keeps the note of a file, and takes any other value as not included', () => {
+    const file = (note: unknown) => ({ type: 'file', url: '', filename: 'a.pdf', note });
+    expect(assistant(file('not_included'), file('missing'), file('outside'), file('deleted'), file(7), { type: 'file', filename: 'b.pdf' })
+      .map(block => (block.type === 'file' ? block.note : block.type)))
+      .toEqual(['not_included', 'missing', 'outside', 'not_included', 'not_included', 'not_included']);
+  });
+
   it('shows only images of the bundle by their fixed names', () => {
     const image = (url: string) => ({ type: 'image', url, filename: 'a.png', media_type: 'image/png' });
     expect(assistant(
@@ -120,8 +127,8 @@ describe('the data of the chat page', () => {
     const blocks = assistant(...images);
     expect(blocks.filter(block => block.type === 'image')).toHaveLength(MAX_SHARE_IMAGES);
     expect(blocks.slice(-2)).toEqual([
-      { type: 'file', url: '', filename: `${MAX_SHARE_IMAGES + 1}.png` },
-      { type: 'file', url: '', filename: `${MAX_SHARE_IMAGES + 2}.png` },
+      { type: 'file', url: '', filename: `${MAX_SHARE_IMAGES + 1}.png`, note: 'not_included' },
+      { type: 'file', url: '', filename: `${MAX_SHARE_IMAGES + 2}.png`, note: 'not_included' },
     ]);
   });
 

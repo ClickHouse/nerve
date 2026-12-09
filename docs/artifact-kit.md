@@ -131,7 +131,9 @@ and charts as `pictures/<n>.svg`.
   output. A published artifact is the card of the chat with an **Open**
   button. A diagram or a chart shows its picture, with the source one click
   away; without a picture it shows as code, as does a widget. An image
-  opens in the image viewer of the chat. A file shows its name only. A link
+  opens in the image viewer of the chat. A file shows its name and why the
+  share has no copy of it (not included, not there at share time, or a file
+  that could not be included). A link
   and an image of a text show as on the Markdown page.
 - The page draws the first 100 messages, and the next ones as the person
   scrolls (or with a button). Before it prints, it draws all messages.

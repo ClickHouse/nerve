@@ -76,7 +76,7 @@ const APP_ENV: MessageViewEnv = {
   useMcpApps: useAppMcpApps,
   imageSrc: authUrl,
   imageLink: imageLinkProps,
-  fileHref: authUrl,
+  fileLink: file => ({ href: authUrl(file.url) }),
   textImage,
   rich: { load: loadRichRenderer, shows: () => true },
   copy: true,

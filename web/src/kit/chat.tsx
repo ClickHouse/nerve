@@ -17,7 +17,7 @@ import { ImageViewerHost } from '../components/ImageViewer/ImageViewerHost';
 import { Button } from '../components/ui/Button';
 import { Terminal } from '../components/ui/icons';
 import type { ResolvedTheme } from '../stores/themeStore';
-import type { ToolCallBlockData } from '../types/chat';
+import type { FileNote, ToolCallBlockData } from '../types/chat';
 import { connectPage, postToHost } from './channel';
 import type { ChatData, ChatView } from './chatData';
 import { PlainLink } from './markdown';
@@ -38,7 +38,8 @@ import { PlainLink } from './markdown';
  *   toggle of the chat. A block without a picture, and a widget, shows as
  *   code.
  * - An image block shows its file of the bundle (`images/<n>.<ext>`) and
- *   opens in the image viewer of the chat. A file block shows its name.
+ *   opens in the image viewer of the chat. A file block shows its name and
+ *   why the share has no copy of it.
  * - A link of a text is plain text with its address, as on the Markdown
  *   page. An image of a text shows its alt text.
  * - No copy button, no message actions, no pull request cards.
@@ -57,6 +58,13 @@ export const PRINT_WAIT_MS = 5000;
 const PRINT_POLL_MS = 50;
 
 const DARK = '(prefers-color-scheme: dark)';
+
+/** The sentence of a file line, by the note of the exporter. */
+const FILE_NOTES: Record<FileNote, string> = {
+  not_included: 'File not included in the share.',
+  missing: 'The file was not there when the chat was shared.',
+  outside: 'The file could not be included.',
+};
 
 function subscribeToTheme(callback: () => void): () => void {
   const query = window.matchMedia(DARK);
@@ -187,7 +195,7 @@ function chatEnv(chat: ChatView): MessageViewEnv {
       'data-lightbox-title': title,
       'data-lightbox-download': url,
     }),
-    fileHref: () => null,
+    fileLink: file => ({ note: FILE_NOTES[file.note ?? 'not_included'] }),
     textImage: () => ({ note: 'Not loaded: a shared chat does not show the images of a text' }),
     rich: { load, shows: (kind, source) => pictureOf(kind, source) !== undefined },
     copy: false,

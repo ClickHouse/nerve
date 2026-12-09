@@ -129,14 +129,14 @@ export function BlockRenderer({
             );
           }
           case 'file': {
-            const href = env.fileHref(item.url);
-            if (!href) {
+            const link = env.fileLink(item);
+            if ('note' in link) {
               return (
                 <div key={i} className="my-2">
                   <span className="inline-flex items-center gap-2 px-3 py-2 rounded-lg border border-border bg-surface text-sm text-text-secondary">
                     <FileText size={14} />
                     <span className="truncate max-w-[200px]">{item.filename}</span>
-                    <span className="text-text-muted text-xs">not included</span>
+                    <span className="text-text-muted text-xs">{link.note}</span>
                   </span>
                 </div>
               );
@@ -144,7 +144,7 @@ export function BlockRenderer({
             return (
               <div key={i} className="my-2">
                 <a
-                  href={href}
+                  href={link.href}
                   download={item.filename}
                   className="inline-flex items-center gap-2 px-3 py-2 rounded-lg border border-border bg-surface hover:bg-surface-hover transition-colors text-sm text-text-secondary"
                 >

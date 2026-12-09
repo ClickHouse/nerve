@@ -1,6 +1,6 @@
 import { createContext, useContext, type ComponentType, type ReactNode } from 'react';
 import type { ResolvedTheme } from '../../../stores/themeStore';
-import type { AutoTurnBlockData, MessageBlock, ToolCallBlockData } from '../../../types/chat';
+import type { AutoTurnBlockData, FileBlockData, MessageBlock, ToolCallBlockData } from '../../../types/chat';
 import type { RichKind } from '../rich/kinds';
 import type { Mount } from '../rich/types';
 
@@ -31,6 +31,9 @@ export interface ImageLinkProps {
 /** An image of a message text: the address to load, or the note that it shows instead. */
 export type TextImage = { src: string } | { note: string };
 
+/** A file block: its download address, or the note that it shows instead of a link. */
+export type FileLink = { href: string } | { note: string };
+
 export interface MessageViewEnv {
   /**
    * The theme that diagrams and charts are drawn for. A hook: only the
@@ -46,8 +49,8 @@ export interface MessageViewEnv {
   imageSrc: (url: string) => string;
   /** The link around the image of an image block, or null for no link. */
   imageLink: (url: string, title: string) => ImageLinkProps | null;
-  /** The download address of a file block, or null when the file is not available. */
-  fileHref: (url: string) => string | null;
+  /** What a file block links to, or the note that it shows when the file is not available. */
+  fileLink: (file: FileBlockData) => FileLink;
   /** What an image of a message text (`![alt](src)`) shows. */
   textImage: (src: string | undefined) => TextImage;
   /** How a block of a diagram, a chart or an SVG picture draws. */

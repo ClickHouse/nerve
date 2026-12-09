@@ -86,17 +86,35 @@ describe('the chat page', () => {
     expect(container.querySelector('img[src="/favicon.ico"]')).toBeNull();
   });
 
-  it('shows the images of the bundle, and a file by its name only', () => {
+  it('shows the images of the bundle, and a file by its name and why the share has no copy', () => {
     const { container } = show();
     const images = [...container.querySelectorAll('.nk-chat img')].map(img => img.getAttribute('src'));
     expect(images).toEqual(['images/1.png', 'images/2.png']);
     expect(screen.getByAltText('screen.png').closest('a')).toHaveAttribute('data-lightbox', 'images/1.png');
-    for (const name of ['costs.xlsx', 'report.pdf']) {
+    // A user upload, and a file that the agent sent from outside the workspace.
+    for (const [name, note] of [['costs.xlsx', 'File not included in the share.'], ['report.pdf', 'The file could not be included.']]) {
       const file = screen.getByText(name).parentElement!;
-      expect(file).toHaveTextContent('not included');
+      expect(file).toHaveTextContent(`${name}${note}`);
       expect(file.closest('a')).toBeNull();
     }
     expect(container.querySelector('a[download]')).toBeNull();
+  });
+
+  it('says for each note of a file why the share has no copy of it', () => {
+    const file = (filename: string, note: string) => ({ type: 'file', url: '', filename, note });
+    show({
+      ...sample,
+      messages: [
+        { role: 'user', blocks: [file('upload.zip', 'not_included'), file('gone.csv', 'missing')] },
+        { role: 'assistant', blocks: [file('far.log', 'outside'), file('odd.txt', 'deleted'), file('gone.png', 'missing')] },
+      ],
+    });
+    const line = (name: string) => screen.getByText(name).parentElement!.textContent;
+    expect(line('upload.zip')).toBe('upload.zipFile not included in the share.');
+    expect(line('gone.csv')).toBe('gone.csvThe file was not there when the chat was shared.');
+    expect(line('far.log')).toBe('far.logThe file could not be included.');
+    expect(line('odd.txt')).toBe('odd.txtFile not included in the share.');
+    expect(line('gone.png')).toBe('gone.pngThe file was not there when the chat was shared.');
   });
 
   it('opens an image in the image viewer of the chat, without Open original or Download', async () => {

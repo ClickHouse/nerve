@@ -64,11 +64,11 @@ export function UserMessage({ message, actions, showActor = false }: {
             {files.length > 0 && (
               <div className="flex gap-2 flex-wrap mt-2">
                 {files.map((file, idx) => {
-                  const href = env.fileHref(file.url);
-                  return href ? (
+                  const link = env.fileLink(file);
+                  return 'href' in link ? (
                     <a
                       key={idx}
-                      href={href}
+                      href={link.href}
                       download={file.filename}
                       className="flex items-center gap-2 px-3 py-2 rounded-lg border border-border bg-surface hover:bg-surface-hover transition-colors text-sm text-text-secondary"
                     >
@@ -83,7 +83,7 @@ export function UserMessage({ message, actions, showActor = false }: {
                     >
                       <FileText size={14} />
                       <span className="truncate max-w-[150px]">{file.filename}</span>
-                      <span className="text-text-muted text-xs">not included</span>
+                      <span className="text-text-muted text-xs">{link.note}</span>
                     </span>
                   );
                 })}

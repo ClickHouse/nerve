@@ -1,6 +1,6 @@
 import { MAX_RICH_SOURCE_CHARS, type RichKind } from '../components/Chat/rich/kinds';
 import { isPublishArtifactTool } from '../components/Chat/tools/publishedArtifact';
-import type { ChatMessage, MessageBlock } from '../types/chat';
+import type { ChatMessage, FileNote, MessageBlock } from '../types/chat';
 import { utf8Length } from './source';
 
 /**
@@ -56,7 +56,7 @@ export type SharedBlock =
     status: 'running' | 'complete'; isError?: boolean; result?: string;
   }
   | { type: 'image'; url: string; filename: string; media_type: string }
-  | { type: 'file'; url: ''; filename: string; note: 'not_included' | 'missing' | 'outside' }
+  | { type: 'file'; url: ''; filename: string; note: FileNote }
   | { type: 'wakeup' };
 
 export interface SharedPicture {
@@ -87,6 +87,7 @@ export type ChatData = { chat: ChatView } | { problem: string };
 
 const NO_CHAT = 'This page has no shared chat.';
 const RICH_KINDS: ReadonlySet<string> = new Set<RichKind>(['mermaid', 'vega-lite', 'vega', 'svg']);
+const FILE_NOTES: ReadonlySet<string> = new Set<FileNote>(['not_included', 'missing', 'outside']);
 const IMAGE_ADDRESS = /^images\/[1-9][0-9]{0,5}\.(?:png|jpe?g|gif|webp|avif|svg)$/i;
 const PICTURE_ADDRESS = /^pictures\/[1-9][0-9]{0,5}\.svg$/;
 
@@ -122,12 +123,15 @@ function readBlock(value: unknown, images: { shown: number }): MessageBlock | nu
     case 'image': {
       const { url, filename } = value;
       if (typeof url !== 'string' || !IMAGE_ADDRESS.test(url) || typeof filename !== 'string') return null;
-      if (images.shown >= MAX_SHARE_IMAGES) return { type: 'file', url: '', filename };
+      if (images.shown >= MAX_SHARE_IMAGES) return { type: 'file', url: '', filename, note: 'not_included' };
       images.shown += 1;
       return { type: 'image', url, filename, media_type: text(value.media_type) };
     }
-    case 'file':
-      return typeof value.filename === 'string' ? { type: 'file', url: '', filename: value.filename } : null;
+    case 'file': {
+      if (typeof value.filename !== 'string') return null;
+      const note = typeof value.note === 'string' && FILE_NOTES.has(value.note) ? value.note as FileNote : 'not_included';
+      return { type: 'file', url: '', filename: value.filename, note };
+    }
     case 'wakeup':
       return { type: 'wakeup' };
     default:
