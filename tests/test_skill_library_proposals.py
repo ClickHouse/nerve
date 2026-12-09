@@ -65,9 +65,11 @@ from nerve.skills.library_proposals import (
     OFFER_INSTALL_TOOL,
     PROPOSALS_FOLDER,
     PROPOSE_TOOL,
+    REASON_BASE_NOT_CURRENT,
     REASON_INVALID_REQUEST,
     REASON_ITEM_NOT_FOUND,
     REASON_LIBRARY_UNAVAILABLE,
+    REASON_NO_CHANGE,
     NO_DOCUMENT,
     REASON_STATUS,
     REFUSAL_SENTENCES,
@@ -289,11 +291,49 @@ class TestTheCandidate:
         refused = _refused(tmp_path)
         assert refused.code == CANDIDATE_INVALID and "alias" in refused.message
 
-    def test_an_anchor_without_an_alias_and_broken_yaml_are_read(self, tmp_path):
+    def test_an_anchor_without_an_alias_is_read(self, tmp_path):
         _candidate(tmp_path, files={"SKILL.md": "---\nname: &n Handover\n---\n"})
         assert read_candidate(tmp_path, FOLDER).name == "Handover"
-        _candidate(tmp_path, "library-proposals/broken", {"SKILL.md": "---\nname: [x\n---\n"})
-        assert read_candidate(tmp_path, "library-proposals/broken").name == "broken"
+
+    @pytest.mark.parametrize(("skill_md", "says"), [
+        ("---\nname: [x\n---\n", "is not valid YAML: look at line 2 of the file."),
+        ("---\nname: Handover\ndescription: Write: the notes.\n---\n", "is not valid YAML: look at line 3"),
+        ("---\nname: " + "[" * 5000 + "\n---\n", "is not valid YAML."),
+        ("---\nname: Handover notes\n\n# Handover\n", "opens with --- and has no closing --- line."),
+        ("---\n- name: Handover notes\n---\n", "is not a YAML mapping: YAML reads it as a list."),
+        ("---\nname: [Handover]\n---\n", "has a name that is not text: YAML reads it as a list."),
+        ("---\nname: 42\n---\n", "has a name that is not text: YAML reads it as a number."),
+        ("---\nname: true\n---\n", "has a name that is not text: YAML reads it as true or false."),
+        ("---\nname:\n---\n", "has a name that is not text: YAML reads it as null (no value)."),
+        ("---\nname: ''\n---\n", "has an empty name."),
+        ("---\nname: Handover\ndescription: [a, b]\n---\n", "has a description that is not text"),
+        ("\ufeff---\nname: [Handover]\n---\n", "has a name that is not text"),
+    ], ids=[
+        "invalid YAML", "invalid YAML on line 3", "too deep", "no closing line", "a list", "a list name",
+        "a number name", "a true or false name", "a null name", "an empty name", "a list description",
+        "after a byte-order mark",
+    ])
+    def test_a_frontmatter_that_nerve_cannot_read_is_refused(self, tmp_path, skill_md, says):
+        """The name does not become the folder name, and the description
+        does not become empty, without a word to the model."""
+        _candidate(tmp_path, files={"SKILL.md": skill_md})
+        refused = _refused(tmp_path)
+        assert refused.code == CANDIDATE_INVALID
+        assert refused.message.startswith("The frontmatter of SKILL.md ") and says in refused.message
+
+    def test_an_empty_description_and_an_empty_block_are_read(self, tmp_path):
+        _candidate(tmp_path, files={"SKILL.md": "---\nname: Handover\ndescription: ''\n---\n"})
+        assert (read_candidate(tmp_path, FOLDER).description) == ""
+        _candidate(tmp_path, "library-proposals/empty", {"SKILL.md": "---\n---\n\n# Handover\n"})
+        candidate = read_candidate(tmp_path, "library-proposals/empty")
+        assert (candidate.name, candidate.description) == ("empty", "")
+
+    def test_a_byte_order_mark_is_not_part_of_skill_md(self, tmp_path):
+        text = "---\nname: Handover notes\ndescription: Write the handover notes.\n---\n\n# Handover\n"
+        _candidate(tmp_path, files={"SKILL.md": "\ufeff" + text, "references/a.md": "# A\n"})
+        candidate = read_candidate(tmp_path, FOLDER)
+        assert (candidate.name, candidate.description) == ("Handover notes", "Write the handover notes.")
+        assert candidate.files == (("SKILL.md", text), ("references/a.md", "# A\n"))
 
     def test_an_empty_folder_of_another_name_is_refused(self, tmp_path):
         root = _candidate(tmp_path, files={"SKILL.md": "x"})
@@ -563,6 +603,50 @@ class TestTheCall:
         proposed = await rig.propose(skill_set=_held("@org/handover-notes", "1"))
         assert proposed.base_version == 1
         assert rig.fake.bodies[0]["baseVersion"] == 1
+
+    @staticmethod
+    def _pin(rig, latest: int | None) -> None:
+        """A pin in effect at version 2 of @org/handover-notes; the
+        current version ``latest``, or None when it is version 2."""
+        document = _document()
+        [entry] = [entry for entry in document["items"] if entry["id"] == "@org/handover-notes"]
+        entry["pin"] = {"version": 2, "inEffect": True, "reason": ""}
+        if latest is not None:
+            entry["latest"] = {
+                "version": latest, "digest": "sha256:" + "e" * 64, "size": 2048,
+                "name": entry["name"], "description": entry["description"],
+            }
+        rig.library.catalog = parse_library(document)
+
+    @pytest.mark.parametrize("held", [None, "2"], ids=["the served release", "the release of the turn"])
+    async def test_a_base_that_a_pin_holds_below_the_current_version_is_not_sent(self, rig, held):
+        """The library refuses a base that is not current, and only a person
+        can move the pin: the sentence names both versions and the pin."""
+        self._pin(rig, latest=3)
+        skill_set = _held("@org/handover-notes", held) if held is not None else None
+        error = await rig.refused(skill_set=skill_set)
+        assert (error.code, error.message) == (REASON_BASE_NOT_CURRENT, (
+            "This agent is pinned to version 2 of @org/handover-notes, and the current version is 3. "
+            "The library takes a proposal only for the current version, so Nerve sent nothing. Ask a "
+            "person to move the pin to version 3, or to make the agent follow updates, on the Skills "
+            "page of Nerve. Then propose again in a new turn, with a candidate made from version 3."
+        ))
+        assert rig.fake.requests == []
+
+    async def test_a_pin_at_the_current_version_or_a_current_base_is_sent(self, rig):
+        self._pin(rig, latest=None)
+        assert (await rig.propose()).base_version == 2
+        # The turn holds version 3, which it took before the pin.
+        self._pin(rig, latest=3)
+        assert (await rig.propose(skill_set=_held("@org/handover-notes", "3"))).base_version == 3
+        assert [body["baseVersion"] for body in rig.fake.bodies] == [2, 3]
+
+    async def test_the_skill_md_that_is_sent_has_no_byte_order_mark(self, rig):
+        text = "---\nname: Shift checklist\n---\n\n# Shift checklist\n"
+        _candidate(rig.workspace, "library-proposals/shift-checklist", {"SKILL.md": "\ufeff" + text})
+        await rig.propose(folder="library-proposals/shift-checklist", item="@org/shift-checklist")
+        [sent] = rig.fake.bodies
+        assert (sent["name"], sent["files"]) == ("Shift checklist", [{"path": "SKILL.md", "content": text}])
 
     @pytest.mark.parametrize("version", ["0", "01", "2147483648"])
     async def test_a_held_release_without_a_version_number_is_not_sent(self, rig, version):
@@ -884,6 +968,20 @@ def test_nerve_knows_the_status_of_each_reason_of_the_contract():
     }
     assert all(sentence.endswith(".") for sentence in REFUSAL_SENTENCES.values())
     assert set(REFUSAL_SENTENCES) == set(REASON_STATUS)
+
+
+def test_the_sentences_of_a_base_that_is_not_current_and_of_no_change():
+    """A base that is not current names the pin and the new turn; a
+    candidate that changes nothing says so."""
+    base = refusal_error(409, b'{"reason":"base_not_current"}')
+    assert (base.code, base.message) == (REASON_BASE_NOT_CURRENT, REFUSAL_SENTENCES[REASON_BASE_NOT_CURRENT])
+    assert "pin" in base.message and "Skills page" in base.message and "new turn" in base.message
+    same = refusal_error(409, b'{"reason":"no_change"}')
+    assert (same.code, same.message) == (REASON_NO_CHANGE, (
+        "The candidate has the same files, name and description as the current version of the "
+        "skill, so there is nothing to review. Change the candidate, or do not propose it."
+    ))
+    assert refusal_error(400, b'{"reason":"no_change"}').code == INVALID_ANSWER
 
 
 def test_a_text_that_is_not_json_is_not_a_valid_refusal():
