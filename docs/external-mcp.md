@@ -160,7 +160,7 @@ ID `external:<client_name>:<actor ID>:<generation>`. The client name is
 `external`. The person creates the session at the first tool call and is its
 cause. Each request of the person uses the same session, also when the client
 starts again: Nerve finds the session again for each request, from the person
-and the client name, and keeps the session that it found last in memory. Two
+and the client name, in the database (it keeps no session in memory). Two
 processes of one client of a person use the same session. The session shows
 in the session list, with the client name and the person's name in its
 title.

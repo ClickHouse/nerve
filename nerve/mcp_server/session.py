@@ -27,7 +27,6 @@ import asyncio
 import logging
 import re
 import weakref
-from collections import OrderedDict
 from typing import TYPE_CHECKING
 
 from nerve.session_origin import external_origin
@@ -66,10 +65,6 @@ def _person_client(name: str | None) -> str:
 
 # The generation at the end of a person's satellite session ID.
 _GENERATION = re.compile(r"[1-9][0-9]{0,8}")
-
-# The resolver keeps the satellite session of at most this many pairs of a
-# person and a client name in memory. The pair used least recently goes first.
-_PERSON_SESSIONS_CACHED = 1024
 
 # The attempts of one resolve when the row of the generation that it creates
 # is not a new open session (another writer made it archived, or it is gone).
@@ -113,12 +108,9 @@ class SatelliteSessionResolver:
 
     def __init__(self, db: "Database") -> None:
         self.db = db
-        # The satellite session that resolve_person gave last, by actor ID and
-        # client name.
-        self._person_sessions: OrderedDict[tuple[str, str], str] = OrderedDict()
-        # One database resolve at a time for each pair, so that two requests
-        # do not choose and create generations at the same time. A lock goes
-        # when no request holds it.
+        # One resolve of a person's session at a time for each pair, so that
+        # two requests do not choose and create generations at the same time.
+        # A lock goes when no request holds it.
         self._person_locks: weakref.WeakValueDictionary[tuple[str, str], asyncio.Lock] = (
             weakref.WeakValueDictionary()
         )
@@ -275,11 +267,9 @@ class SatelliteSessionResolver:
         no MCP session, and a client that starts again many times a day does
         not add a session each time.
 
-        The resolver keeps the session of each pair in memory. A request
-        uses the kept session when it is open and the person created it,
-        else it finds the session as follows.
-
-        The session is the open session (not archived, not deleted) with the
+        Each request reads the person's sessions of the client again (one
+        read of a range of the primary keys); nothing is kept in memory. The
+        session is the open session (not archived, not deleted) with the
         highest generation (see :meth:`build_person_session_id`); an older
         session that the person restores counts too. When no session of the
         person and client is open (the first call, or the person archived or
@@ -301,29 +291,6 @@ class SatelliteSessionResolver:
         """
         client = _person_client(client_name)
         key = (actor.actor_id, client)
-        kept = self._person_sessions.get(key)
-        if kept is not None:
-            # Marked as used before the await: another request can change the
-            # kept sessions while this one reads the row.
-            self._person_sessions.move_to_end(key)
-            row = await self.db.get_session(kept)
-            if (
-                row is not None
-                and row.get("status") != "archived"
-                and row.get("created_by_actor_id") == actor.actor_id
-            ):
-                return kept
-        sid = await self._find_person_session(actor, client)
-        self._person_sessions[key] = sid
-        self._person_sessions.move_to_end(key)
-        while len(self._person_sessions) > _PERSON_SESSIONS_CACHED:
-            self._person_sessions.popitem(last=False)
-        return sid
-
-    async def _find_person_session(self, actor: "Actor", client: str) -> str:
-        """The person's satellite session of *client*, from the database: see
-        :meth:`resolve_person`."""
-        key = (actor.actor_id, client)
         lock = self._person_locks.get(key)
         if lock is None:
             lock = asyncio.Lock()
@@ -331,37 +298,41 @@ class SatelliteSessionResolver:
         async with lock:
             return await self._find_person_session_locked(actor, client)
 
-    async def _person_generations(
-        self, actor: "Actor", client: str,
-    ) -> tuple[int, dict[int, dict]]:
+    @staticmethod
+    def _person_prefix(actor: "Actor", client: str) -> str:
+        return f"external:{client}:{actor.actor_id}:"
+
+    @staticmethod
+    def _generation_of(prefix: str, sid: str) -> int | None:
+        tail = sid[len(prefix):]
+        return int(tail) if _GENERATION.fullmatch(tail) else None
+
+    async def _person_rows(self, actor: "Actor", client: str) -> dict[int, dict]:
+        """The rows of the person's sessions of *client*, by generation."""
+        prefix = self._person_prefix(actor, client)
+        return {
+            generation: row
+            for row in await self.db.sessions_with_prefix(prefix)
+            if (generation := self._generation_of(prefix, row["id"])) is not None
+        }
+
+    async def _highest_person_generation(self, actor: "Actor", client: str) -> int:
         """The highest generation of the person's sessions of *client*, of
-        the sessions and of the deleted sessions, and the rows of the
-        sessions by generation."""
-        prefix = f"external:{client}:{actor.actor_id}:"
-
-        def _generation(sid: str) -> int | None:
-            tail = sid[len(prefix):]
-            return int(tail) if _GENERATION.fullmatch(tail) else None
-
-        highest = max(
+        the sessions and of the deleted sessions."""
+        prefix = self._person_prefix(actor, client)
+        return max(
             (
                 generation
                 for sid in await self.db.session_ids_with_prefix(prefix)
-                if (generation := _generation(sid)) is not None
+                if (generation := self._generation_of(prefix, sid)) is not None
             ),
             default=0,
         )
-        rows = {
-            generation: row
-            for row in await self.db.sessions_with_prefix(prefix)
-            if (generation := _generation(row["id"])) is not None
-        }
-        return highest, rows
 
     async def _find_person_session_locked(self, actor: "Actor", client: str) -> str:
         seen = 0
         for _attempt in range(_PERSON_CREATE_ATTEMPTS):
-            highest, rows = await self._person_generations(actor, client)
+            rows = await self._person_rows(actor, client)
             open_rows = [g for g, row in rows.items() if row.get("status") != "archived"]
             if open_rows:
                 row = rows[max(open_rows)]
@@ -369,8 +340,9 @@ class SatelliteSessionResolver:
                     raise SatelliteSessionRefused("This MCP session belongs to another actor")
                 return row["id"]
             # No open session: the first call, or the person archived or
-            # deleted each one.
-            seen = max(seen, highest) + 1
+            # deleted each one. The new generation goes above every one,
+            # the deleted ones too.
+            seen = max(seen, await self._highest_person_generation(actor, client)) + 1
             sid = self.build_person_session_id(client, actor.actor_id, seen)
             try:
                 await self.db.create_session(

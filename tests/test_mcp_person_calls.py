@@ -411,28 +411,35 @@ class TestAPersonsCalls:
         events = await instance.db.get_session_events(_satellite())
         assert len([e for e in events if e["event_type"] == "external_tool_call"]) == 3
 
-    async def test_a_request_uses_the_kept_session(self, instance, probe_allowed, monkeypatch):
-        """The resolver keeps the person's session in memory: a request reads
-        the kept session, and finds the generations again only when that
-        session is closed."""
+    async def test_a_request_reads_the_persons_sessions_once(
+        self, instance, probe_allowed, monkeypatch,
+    ):
+        """With an open session, a request reads the person's sessions of the
+        client once; the deleted sessions only when it makes a new one."""
         alice = instance.person()
         await instance.result(alice, None, PROBE)
-        lookups: list[str] = []
-        find = instance.db.session_ids_with_prefix
+        reads: list[str] = []
+        rows_of, ids_of = instance.db.sessions_with_prefix, instance.db.session_ids_with_prefix
 
-        async def _counted(prefix):
-            lookups.append(prefix)
-            return await find(prefix)
+        async def _rows(prefix):
+            reads.append("rows")
+            return await rows_of(prefix)
 
-        monkeypatch.setattr(instance.db, "session_ids_with_prefix", _counted)
+        async def _ids(prefix):
+            reads.append("ids")
+            return await ids_of(prefix)
+
+        monkeypatch.setattr(instance.db, "sessions_with_prefix", _rows)
+        monkeypatch.setattr(instance.db, "session_ids_with_prefix", _ids)
 
         await instance.result(alice, None, PROBE)
-        assert lookups == []
+        assert reads == ["rows"]
 
+        reads.clear()
         await instance.engine.sessions.archive_session(_satellite())
         seen = json.loads((await instance.result(alice, None, PROBE))["content"][0]["text"])
         assert seen["session_id"] == _satellite(generation=2)
-        assert lookups == [f"external:external:{ALICE}:"]
+        assert reads == ["rows", "ids"]
 
     @pytest.mark.parametrize("close", ["archive", "delete"])
     async def test_after_an_archive_or_a_delete_the_next_call_starts_a_new_session(

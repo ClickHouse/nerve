@@ -18,7 +18,6 @@ import pytest
 import pytest_asyncio
 
 from nerve.identity import ACTOR_KIND_HUMAN, Actor
-from nerve.mcp_server import session as session_module
 from nerve.mcp_server.session import SatelliteSessionResolver
 
 from tests.actor_rows import ensure_actor_row, ensure_system_principal
@@ -133,55 +132,11 @@ def test_build_session_id_static():
     assert SatelliteSessionResolver.build_session_id("a/b", "x") == "external:a_b:x"
 
 
-@pytest.mark.asyncio
-async def test_the_person_sessions_kept_in_memory_are_bounded(db, monkeypatch):
-    """The resolver keeps the sessions of the pairs used last; a pair that it
-    does not keep any more gets the same session from the database."""
-    monkeypatch.setattr(session_module, "_PERSON_SESSIONS_CACHED", 2)
-    people = [
-        Actor(actor_id=f"00000000-0000-4000-8000-00000000000{n}", kind=ACTOR_KIND_HUMAN,
-              display_name=f"Person {n}")
-        for n in range(3)
-    ]
-    await ensure_actor_row(db, *people)
-    resolver = SatelliteSessionResolver(db)
-
-    first = [await resolver.resolve_person(person) for person in people]
-
-    assert list(resolver._person_sessions) == [
-        (people[1].actor_id, "external"), (people[2].actor_id, "external"),
-    ]
-    assert await resolver.resolve_person(people[0]) == first[0]
-    assert first[0] == f"external:external:{people[0].actor_id}:1"
-    assert list(resolver._person_sessions) == [
-        (people[2].actor_id, "external"), (people[0].actor_id, "external"),
-    ]
-
-
 def _person(n: int = 0) -> Actor:
     return Actor(
         actor_id=f"00000000-0000-4000-8000-00000000010{n}", kind=ACTOR_KIND_HUMAN,
         display_name=f"Person {n}",
     )
-
-
-@pytest.mark.asyncio
-async def test_a_kept_session_that_another_request_drops_meanwhile(db, monkeypatch):
-    """Another request drops the pair from the kept sessions while this one
-    reads the row: the request still gets the session."""
-    person = _person()
-    await ensure_actor_row(db, person)
-    resolver = SatelliteSessionResolver(db)
-    sid = await resolver.resolve_person(person)
-    read = db.get_session
-
-    async def _get_session(session_id):
-        resolver._person_sessions.clear()
-        return await read(session_id)
-
-    monkeypatch.setattr(db, "get_session", _get_session)
-
-    assert await resolver.resolve_person(person) == sid
 
 
 @pytest.mark.asyncio
@@ -307,7 +262,6 @@ async def test_no_resolve_makes_a_generation_inside_another_ones_window(db, monk
     resolver = SatelliteSessionResolver(db)
     prefix = f"external:external:{person.actor_id}"
     await db.update_session_fields(await resolver.resolve_person(person), {"status": "archived"})
-    resolver._person_sessions.clear()
     paused, go_on = asyncio.Event(), asyncio.Event()
     read = db.get_session
     rows_of = db.sessions_with_prefix
@@ -408,3 +362,23 @@ async def test_of_two_open_generations_the_newest_is_used(db):
         )
 
     assert await SatelliteSessionResolver(db).resolve_person(person) == f"{prefix}:10"
+
+
+@pytest.mark.asyncio
+async def test_a_restored_newer_generation_is_used_by_the_same_resolver(db):
+    """Archive 1 and 2, restore and use 1, restore 2: the calls use 2."""
+    person = _person(10)
+    await ensure_actor_row(db, person)
+    resolver = SatelliteSessionResolver(db)
+    prefix = f"external:external:{person.actor_id}"
+    assert await resolver.resolve_person(person) == f"{prefix}:1"
+    await db.update_session_fields(f"{prefix}:1", {"status": "archived"})
+    assert await resolver.resolve_person(person) == f"{prefix}:2"
+    await db.update_session_fields(f"{prefix}:2", {"status": "archived"})
+
+    await db.update_session_fields(f"{prefix}:1", {"status": "active"})
+    assert await resolver.resolve_person(person) == f"{prefix}:1"
+    await db.update_session_fields(f"{prefix}:2", {"status": "active"})
+
+    assert await resolver.resolve_person(person) == f"{prefix}:2"
+    assert len(await db.sessions_with_prefix(f"{prefix}:")) == 2
