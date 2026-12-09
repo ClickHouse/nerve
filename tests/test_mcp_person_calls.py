@@ -465,11 +465,12 @@ class TestAPersonsCalls:
             "archived" if close == "archive" else "deleted"
         )
 
-    async def test_the_session_after_the_highest_closed_generation(
+    async def test_a_restored_older_session_is_used_and_no_second_one_is_made(
         self, instance, probe_allowed,
     ):
-        """Only the highest generation counts: an older one that is open
-        again is not used, and a gap is not filled."""
+        """The newest open generation counts, also an older one that the
+        person restores; a new one comes only when none is open, above every
+        generation, also a deleted one."""
         alice = instance.person()
         sid = await instance.connect(alice)
         await instance.result(alice, sid, PROBE)
@@ -482,9 +483,13 @@ class TestAPersonsCalls:
         for odd in ("x", "03"):
             await instance.db.create_session(f"{prefix}:{odd}", source="external", actor=None)
 
-        seen = json.loads((await instance.result(alice, sid, PROBE))["content"][0]["text"])
+        restored = json.loads((await instance.result(alice, sid, PROBE))["content"][0]["text"])
+        await instance.engine.sessions.archive_session(f"{prefix}:1")
+        after = json.loads((await instance.result(alice, sid, PROBE))["content"][0]["text"])
 
-        assert seen["session_id"] == f"{prefix}:3"
+        assert restored["session_id"] == f"{prefix}:1"
+        assert after["session_id"] == f"{prefix}:3"
+        assert await instance.db.get_session(f"{prefix}:2") is None
 
     async def test_the_client_info_of_initialize_does_not_name_the_session(
         self, instance, probe_allowed,

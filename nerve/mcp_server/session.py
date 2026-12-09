@@ -71,9 +71,8 @@ _GENERATION = re.compile(r"[1-9][0-9]{0,8}")
 # person and a client name in memory. The pair used least recently goes first.
 _PERSON_SESSIONS_CACHED = 1024
 
-# The generations that one resolve tries when the row of the generation that
-# it creates is archived (a row that another writer made with that ID, which
-# the insert does not replace).
+# The attempts of one resolve when the row of the generation that it creates
+# is not a new open session (another writer made it archived, or it is gone).
 _PERSON_CREATE_ATTEMPTS = 3
 
 
@@ -280,24 +279,25 @@ class SatelliteSessionResolver:
         uses the kept session when it is open and the person created it,
         else it finds the session as follows.
 
-        The session is the one with the highest generation (see
-        :meth:`build_person_session_id`) of the sessions and of the deleted
-        sessions. When the person archived or deleted it, the call starts the
-        next generation: a call never writes into an archived or a deleted
-        session and never brings one back (a deleted session keeps its
-        ``session_deletions`` record, so its generation is never made
-        again). Each new generation is above every generation that the
-        resolver saw, and the resolves of one pair run one at a time. When
-        the insert finds an archived row of the new generation (another
-        writer made it), the call reads the generations again and takes the
-        next one, at most
-        :data:`_PERSON_CREATE_ATTEMPTS` times. The Codex thread convergence
-        of :meth:`resolve` does not apply.
+        The session is the open session (not archived, not deleted) with the
+        highest generation (see :meth:`build_person_session_id`); an older
+        session that the person restores counts too. When no session of the
+        person and client is open (the first call, or the person archived or
+        deleted each one), the call creates the next generation: above every
+        generation of the sessions and of the deleted sessions that the
+        resolver saw (a deleted session keeps its ``session_deletions``
+        record, so its generation is never made again). So a call never
+        writes into an archived or a deleted session, never brings one back,
+        and makes no second open session. The resolves of one pair run one
+        at a time. When the created row is not a new open session (another
+        writer made it archived, or it is gone at once), the call reads the
+        generations again, at most :data:`_PERSON_CREATE_ATTEMPTS` times. The
+        Codex thread convergence of :meth:`resolve` does not apply.
 
-        Raises :class:`SatelliteSessionRefused` when the session exists and
-        another actor created it, or when no generation is open after those
-        attempts, and whatever stopped the row being created (see
-        :meth:`resolve`).
+        Raises :class:`SatelliteSessionRefused` when the newest open session
+        of the pair, or the created row, has another creator, or when no
+        session is open after those attempts, and whatever stopped the row
+        being created (see :meth:`resolve`).
         """
         client = _person_client(client_name)
         key = (actor.actor_id, client)
@@ -331,34 +331,49 @@ class SatelliteSessionResolver:
         async with lock:
             return await self._find_person_session_locked(actor, client)
 
-    async def _highest_person_generation(self, actor: "Actor", client: str) -> int:
+    async def _person_generations(
+        self, actor: "Actor", client: str,
+    ) -> tuple[int, dict[int, dict]]:
         """The highest generation of the person's sessions of *client*, of
-        the sessions and of the deleted sessions."""
+        the sessions and of the deleted sessions, and the rows of the
+        sessions by generation."""
         prefix = f"external:{client}:{actor.actor_id}:"
-        return max(
+
+        def _generation(sid: str) -> int | None:
+            tail = sid[len(prefix):]
+            return int(tail) if _GENERATION.fullmatch(tail) else None
+
+        highest = max(
             (
-                int(sid[len(prefix):])
+                generation
                 for sid in await self.db.session_ids_with_prefix(prefix)
-                if _GENERATION.fullmatch(sid[len(prefix):])
+                if (generation := _generation(sid)) is not None
             ),
             default=0,
         )
+        rows = {
+            generation: row
+            for row in await self.db.sessions_with_prefix(prefix)
+            if (generation := _generation(row["id"])) is not None
+        }
+        return highest, rows
 
     async def _find_person_session_locked(self, actor: "Actor", client: str) -> str:
-        generation = await self._highest_person_generation(actor, client)
-        sid = self.build_person_session_id(client, actor.actor_id, generation)
-        row = await self.db.get_session(sid) if generation else None
-        if row is not None and row.get("status") != "archived":
-            if row.get("created_by_actor_id") != actor.actor_id:
-                raise SatelliteSessionRefused("This MCP session belongs to another actor")
-            return sid
-        # The first call, or the person archived or deleted the session.
-        seen = generation
+        seen = 0
         for _attempt in range(_PERSON_CREATE_ATTEMPTS):
-            generation = seen + 1
-            sid = self.build_person_session_id(client, actor.actor_id, generation)
+            highest, rows = await self._person_generations(actor, client)
+            open_rows = [g for g, row in rows.items() if row.get("status") != "archived"]
+            if open_rows:
+                row = rows[max(open_rows)]
+                if row.get("created_by_actor_id") != actor.actor_id:
+                    raise SatelliteSessionRefused("This MCP session belongs to another actor")
+                return row["id"]
+            # No open session: the first call, or the person archived or
+            # deleted each one.
+            seen = max(seen, highest) + 1
+            sid = self.build_person_session_id(client, actor.actor_id, seen)
             try:
-                row = await self.db.create_session(
+                await self.db.create_session(
                     session_id=sid,
                     title=f"{client} ({actor.display_name or actor.actor_id[:8]})",
                     source="external",
@@ -369,15 +384,15 @@ class SatelliteSessionResolver:
                 )
             except Exception:
                 await self._survivable_or_raise(sid)
-                row = await self.db.get_session(sid) or {}
+            # Read again: the insert does not replace a row that another
+            # writer made with this ID, and the row can be gone at once.
+            row = await self.db.get_session(sid)
+            if row is None or row.get("status") == "archived":
+                continue
             if row.get("created_by_actor_id") != actor.actor_id:
                 raise SatelliteSessionRefused("This MCP session belongs to another actor")
-            if row.get("status") != "archived":
-                logger.info("Created satellite session %s for a person", sid)
-                return sid
-            # The insert found an archived row that another writer made with
-            # this ID: read the generations again, and go above all of them.
-            seen = max(generation, await self._highest_person_generation(actor, client))
+            logger.info("Created satellite session %s for a person", sid)
+            return sid
         raise SatelliteSessionRefused(
             "No open satellite session could be made for this client",
         )

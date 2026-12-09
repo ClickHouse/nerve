@@ -165,10 +165,13 @@ processes of one client of a person use the same session. The session shows
 in the session list, with the client name and the person's name in its
 title.
 
-The generation of the first session is 1. When the person archives or
-deletes the session, the next call starts a new session with the next
-generation. A call never writes into an archived or deleted session and does
-not bring one back. An older session that the person restores stays as it is.
+The generation of the first session is 1. A call uses the open session (not
+archived, not deleted) with the highest generation, also an older one that
+the person restores. When the person archived or deleted each session of the
+client, the next call starts a new session, with a generation above every
+earlier one, deleted ones too. A call never writes into an archived or
+deleted session, does not bring one back, and does not start a second open
+session.
 
 ### Other callers
 

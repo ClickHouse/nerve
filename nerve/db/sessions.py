@@ -494,6 +494,17 @@ class SessionStore:
         ) as cursor:
             return [row[0] async for row in cursor]
 
+    async def sessions_with_prefix(self, prefix: str) -> list[dict]:
+        """The ``id``, ``status`` and ``created_by_actor_id`` of the sessions
+        whose ID starts with ``prefix`` (not empty). A range of the primary
+        keys, as :meth:`session_ids_with_prefix`."""
+        upper = prefix[:-1] + chr(ord(prefix[-1]) + 1)
+        async with self.db.execute(
+            "SELECT id, status, created_by_actor_id FROM sessions WHERE id >= ? AND id < ?",
+            (prefix, upper),
+        ) as cursor:
+            return [dict(row) async for row in cursor]
+
     async def closed_session_reason(self, session_id: str) -> str | None:
         """``archived`` for an archived session, ``deleted`` for an id that
         has no row and a ``session_deletions`` record, else ``None``."""
