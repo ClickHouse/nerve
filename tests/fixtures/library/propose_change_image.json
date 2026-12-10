@@ -1,7 +1,7 @@
 {
   "item": "@org/wide",
   "baseVersion": null,
-  "name": "wide",
+  "name": "Wide",
   "description": "A skill with a file of each kind.",
   "files": [
     {
@@ -14,7 +14,7 @@
     },
     {
       "path": "assets/logo.svg",
-      "content": "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"1\" height=\"1\"/>\n"
+      "content": "\u003csvg xmlns=\"http://www.w3.org/2000/svg\" width=\"1\" height=\"1\"/\u003e\n"
     },
     {
       "path": "docs/a/b/c/deep.md",
@@ -25,7 +25,7 @@
       "content": "# Guide\n"
     }
   ],
-  "rationale": "The skill needs its logo and a guide beside SKILL.md.",
+  "rationale": "A person asked for a skill with a Markdown file, an SVG file, and a PNG image.",
   "sessions": [],
   "inputs": [],
   "requestedBy": null

@@ -10,7 +10,7 @@
     },
     {
       "path": "assets/logo.svg",
-      "content": "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"1\" height=\"1\"/>\n"
+      "content": "\u003csvg xmlns=\"http://www.w3.org/2000/svg\" width=\"1\" height=\"1\"/\u003e\n"
     },
     {
       "path": "docs/a/b/c/deep.md",
