@@ -146,6 +146,18 @@ async def test_the_turns_own_input_and_unknown_ids_deliver_nothing(tmp_path):
 
 
 @pytest.mark.asyncio
+async def test_a_steer_is_known_as_arrived_when_the_transport_gets_its_item(tmp_path):
+    # Before the consumer of the turn reads it (it can lag behind).
+    client = _client(tmp_path)
+    client._transport.request = _Requests()
+    await client.steer(TurnInput(text="also this"), "m2")
+    client._transport.on_notification({"method": "item/started", "params": {"item": _user_item("other")}})
+    assert client.arrived_steers() == set()
+    client._transport.on_notification({"method": "item/started", "params": {"item": _user_item("m2")}})
+    assert client.arrived_steers() == {"m2"}
+
+
+@pytest.mark.asyncio
 async def test_the_answer_that_a_steer_stops_is_taken_back(tmp_path):
     client = _client(tmp_path)
     client._transport.request = _Requests()

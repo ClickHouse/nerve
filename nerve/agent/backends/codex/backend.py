@@ -1109,6 +1109,10 @@ class CodexClient(AgentClient):
         # clientUserMessageId of each message that steer() sent in this turn
         # and that is not in the conversation yet.
         self._steer_ids: set[str] = set()
+        # The ids of steered messages whose userMessage item reached the
+        # transport, also while the consumer of the turn lags behind.
+        self._arrived_steers: set[str] = set()
+        self._transport.on_notification = self._note_arrival
         # Latest thread/tokenUsage/updated for the active turn.
         self._turn_usage: dict | None = None
         # Cumulative `total` from the latest tokenUsage notification on this
@@ -1435,6 +1439,7 @@ class CodexClient(AgentClient):
         self._open_messages.clear()
         self._dropped_messages.clear()
         self._steer_ids.clear()
+        self._arrived_steers.clear()
         self._ultracode_usage = None
         self._ultracode_estimated_cost = 0.0
         self._ultracode_worker_count = 0
@@ -1911,6 +1916,22 @@ class CodexClient(AgentClient):
             ))
         # agentMessage completion: text was already streamed via deltas.
         return out
+
+    def _note_arrival(self, note: dict) -> None:
+        """Remember a steered message's userMessage item when the transport
+        gets it (see :meth:`arrived_steers`)."""
+        if note.get("method") not in ("item/started", "item/completed"):
+            return
+        item = (note.get("params") or {}).get("item") or {}
+        client_id = str(item.get("clientId") or "") if isinstance(item, dict) else ""
+        if item.get("type") == "userMessage" and client_id in self._steer_ids:
+            self._arrived_steers.add(client_id)
+
+    def arrived_steers(self) -> set[str]:
+        """The ids of the steered messages that are in the conversation:
+        their userMessage item reached the transport, whether or not
+        :meth:`receive_turn` yielded their ``SteerDelivered`` yet."""
+        return set(self._arrived_steers)
 
     def _steer_delivered(self, item: dict) -> list[ev.AgentEvent]:
         """``SteerDelivered`` for the ``userMessage`` item of a message that

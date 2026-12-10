@@ -39,6 +39,7 @@ class _Client:
         self.deliver_then_fail = False
         self.hold_start: asyncio.Event | None = None
         self.ack: asyncio.Event | None = None
+        self.arrived: set[str] = set()
 
     @property
     def supports_steer(self) -> bool:
@@ -47,6 +48,9 @@ class _Client:
     @property
     def interrupt_spares_background(self) -> bool:
         return True
+
+    def arrived_steers(self) -> set[str]:
+        return set(self.arrived)
 
     async def steer(self, turn, client_msg_id: str) -> bool:
         self.steered.append((turn.text, client_msg_id))
@@ -669,10 +673,97 @@ async def test_a_stop_during_the_write_of_a_split_turn_keeps_its_rows(db, tmp_pa
         client.end()
         await asyncio.wait_for(writing.wait(), timeout=5)
         first.cancel()                      # a hard stop while the write waits
-        with contextlib.suppress(BaseException):
-            await first
+        await asyncio.sleep(0.1)
+        assert not first.done()             # the run waits for its rows
         gate.set()
-        await asyncio.sleep(0.2)
+        with contextlib.suppress(BaseException):
+            await asyncio.wait_for(first, timeout=5)
     finally:
         await _settle(client, first)
     assert [c for r, c in await _rows(db)] == ["first", "Before.", "second", "After."]
+
+
+@pytest.mark.asyncio
+async def test_a_hard_stop_stores_a_steer_that_the_model_read_and_does_not_run_it_again(db, tmp_path):
+    # The runtime delivered it, but the turn's consumer stopped before it
+    # read the delivery (a slow tab held it up).
+    alice = db.system_actor
+    client = _Client()
+    engine = await _engine(db, tmp_path, client)
+    first = await _first_turn(engine, client, alice)
+    try:
+        client.push(ev.TextDelta(text="Before."))
+        await engine.run(SID, "second", actor=alice, client_msg_id="m2", mode="steer")
+        client.arrived.add("m2")
+        await _until(lambda: client.events.empty())
+        await asyncio.sleep(0.05)
+        client.interrupt = _no_interrupt
+        assert (await engine.stop_turn(SID))["turn"] == "killed"
+        await asyncio.wait_for(first, timeout=5)
+        await asyncio.sleep(0.1)
+    finally:
+        await _settle(client, first)
+        await _settle(client, *engine.__dict__.get("_requeue_tasks", set()))
+    assert client.prompts == ["first"]
+    assert await _rows(db) == [
+        ("user", "first"), ("assistant", "Before.\n\n[Stopped by user]"), ("user", "second"),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_the_next_turn_waits_for_the_rows_of_a_stopped_one(db, tmp_path, monkeypatch):
+    alice = db.system_actor
+    client = _Client()
+    engine = await _engine(db, tmp_path, client)
+    write = engine.sessions.add_messages
+    gate, writing = asyncio.Event(), asyncio.Event()
+
+    async def _slow(session_id, rows):
+        writing.set()
+        await gate.wait()
+        return await write(session_id, rows)
+
+    first = await _first_turn(engine, client, alice)
+    third = None
+    try:
+        client.push(ev.TextDelta(text="Before."))
+        await engine.run(SID, "second", actor=alice, client_msg_id="m2", mode="steer")
+        client.push(ev.SteerDelivered(client_msg_id="m2"), ev.TextDelta(text="After."))
+        third = asyncio.create_task(engine.run(SID, "third", channel="web", origin="web", actor=alice, client_msg_id="m3"))
+        await _until(lambda: len(engine.queue_view(SID)) == 1)
+        monkeypatch.setattr(engine.sessions, "add_messages", _slow)
+        client.end()
+        await asyncio.wait_for(writing.wait(), timeout=5)
+        first.cancel()                      # a hard stop while the write waits
+        await asyncio.sleep(0.2)
+        assert client.prompts == ["first"]  # the next turn waits for the rows
+        gate.set()
+        await client.wait_turns(2)
+    finally:
+        await _settle(client, first, *([third] if third else []))
+    assert [c for r, c in await _rows(db)][:4] == ["first", "Before.", "second", "After."]
+
+
+@pytest.mark.asyncio
+async def test_a_steer_goes_only_into_the_window_it_arrived_in(db, tmp_path):
+    alice = db.system_actor
+    client = _Client()
+    engine = await _engine(db, tmp_path, client)
+    first = await _first_turn(engine, client, alice)
+    late = None
+    try:
+        window = engine.steer_window(SID)
+        assert window is not None
+        client.end()
+        await asyncio.wait_for(first, timeout=5)
+        # The next turn opens another window.
+        second = asyncio.create_task(engine.run(SID, "next", channel="web", origin="web", actor=alice, client_msg_id="m2"))
+        await client.wait_turns(2)
+        await _until(lambda: engine.steer_window(SID) not in (None, window))
+        late = asyncio.create_task(engine.run(
+            SID, "for the first turn", actor=alice, client_msg_id="m3", mode="steer", steer_window=window,
+        ))
+        await _until(lambda: len(engine.queue_view(SID)) == 1)
+        assert client.steered == []
+    finally:
+        await _settle(client, first, second, *([late] if late else []))
