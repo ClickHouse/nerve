@@ -83,6 +83,7 @@ from nerve.agent.prompts import (
 from nerve.agent.session_titles import REPLACEABLE_SOURCES, STYLE_EXAMPLES, outcome_title
 from nerve.agent.sessions import SessionManager, SessionStatus, new_cron_run_id
 from nerve.agent.streaming import broadcaster
+from nerve.agent.turn_clock import TurnClock, format_time, local_zone, next_run_sentence
 from nerve.agent.tools import (
     ToolContext,
     ToolRegistry,
@@ -652,6 +653,11 @@ class AgentEngine:
         # Read by session-scoped tools (send_file) to avoid dispatching via
         # stale router context from a prior inbound channel.
         self._active_channel: dict[str, str] = {}
+        # The clock of each session's current turn, for the notes after a
+        # tool call (see _start_turn_clock). Kept until the next turn
+        # starts, so that background agents of a turn that ended still get
+        # notes; dropped with the session's client.
+        self._turn_clocks: dict[str, TurnClock] = {}
         # Resolved model bound to each session's live SDK client. Used to
         # detect mid-session model switches (the CLI fixes its model at
         # connect time, so a change requires recreating the client).
@@ -2520,6 +2526,7 @@ class AgentEngine:
                 snapshot=self._save_file_snapshot,
                 record_wakeup=_record_wakeup_cb,
                 observe_effort=_observe_effort_cb,
+                elapsed_note=lambda agent: self._elapsed_note(session_id, agent),
                 cache_ttl=cache_ttl,
                 max_turns=self.config.agent.max_turns,
                 idle_timeout=float(self.config.agent.cli_idle_timeout_seconds),
@@ -2851,6 +2858,7 @@ class AgentEngine:
         self._session_backends.pop(session_id, None)
         self._session_models.pop(session_id, None)
         self._session_efforts.pop(session_id, None)
+        self._turn_clocks.pop(session_id, None)
         unregister_handler(session_id)
 
         if clear_resume:
@@ -3757,17 +3765,26 @@ class AgentEngine:
         return bool(getattr(backend.capabilities, "supports_steer", False))
 
     def _with_time_note(
-        self, text: str, images: list[dict[str, Any]] | None,
+        self,
+        text: str,
+        images: list[dict[str, Any]] | None,
+        clock: TurnClock | None = None,
     ) -> str:
         """``text`` with the wall-clock reminder of a turn's input: of the
-        message that starts a turn (``_run_inner``) and of a steered one."""
+        message that starts a turn (``_run_inner``) and of a steered one.
+        ``clock``: the clock of the turn that the message starts; the note
+        then gives its start time and the next run of its cron job."""
         if not (text or images):
             return text
-        note = (
-            "<system-reminder>Current time: "
-            f"{current_time_str(self.config.timezone)}"
-            "</system-reminder>"
-        )
+        if clock is None:
+            now = current_time_str(self.config.timezone)
+            next_run = ""
+        else:
+            now = format_time(clock.started, clock.zone)
+            next_run = (
+                f".{next_run_sentence(clock.next_run, clock.zone)}" if clock.next_run else ""
+            )
+        note = f"<system-reminder>Current time: {now}{next_run}</system-reminder>"
         return f"{text}\n\n{note}" if text else note
 
     async def _deliver_steer(
@@ -5458,11 +5475,14 @@ class AgentEngine:
         mode: str = "queue",
         requeued: bool = False,
         steer_window: int | None = None,
+        next_run: datetime | None = None,
     ) -> TurnResult:
         """``run()`` plus how the invocation's turn ended. ``compact``: the
         turn is the compact of :meth:`compact_session`, not a message.
         ``requeued``: a steered message that its turn did not read
         (:meth:`_requeue_steers`); its ``client_msg_id`` is already taken.
+        ``next_run``: the next scheduled run of the cron job that runs the
+        turn, which its time notes name.
 
         The engine records the start and the end of each run that is not a
         repeated message, in the session event ``turn`` (see
@@ -5500,7 +5520,7 @@ class AgentEngine:
                 bump_updated_at=bump_updated_at, actor=actor,
                 cause_id=cause_id, client_msg_id=client_msg_id, origin=origin,
                 drop_leading_thinking=drop_leading_thinking,
-                compact=compact, record=record,
+                compact=compact, record=record, next_run=next_run,
             )
         except asyncio.CancelledError:
             # A run that ends before it holds the run lock (a turn that ran
@@ -5543,6 +5563,7 @@ class AgentEngine:
         drop_leading_thinking: bool,
         compact: bool,
         record: TurnRecord,
+        next_run: datetime | None = None,
     ) -> TurnResult:
         """The run of :meth:`_run_turn`: the queue, the run lock and the turn.
         ``record`` writes the start of the turn, and, with the run lock
@@ -5635,6 +5656,7 @@ class AgentEngine:
                 # goes to its own sender, who must not get what a person in
                 # the chat steered in.
                 takes_steers=origin == "web" and channel == "web" and not internal,
+                next_run=next_run,
             )
             await record.end(result.outcome.status, result.outcome.error)
             return result
@@ -5667,6 +5689,7 @@ class AgentEngine:
         compact: bool = False,
         on_user_message: Callable[[int], Awaitable[None]] | None = None,
         takes_steers: bool = False,
+        next_run: datetime | None = None,
     ) -> TurnResult:
         """The turn of :meth:`run`, with the run lock held: framing
         (buffering, running state, ``session_running``) around
@@ -5711,6 +5734,7 @@ class AgentEngine:
                     drop_leading_thinking=drop_leading_thinking,
                     on_user_message=on_user_message,
                     takes_steers=takes_steers,
+                    next_run=next_run,
                 )
             finally:
                 # The turn's rows are stored before anything that follows it.
@@ -5818,6 +5842,7 @@ class AgentEngine:
         drop_leading_thinking: bool = False,
         on_user_message: Callable[[int], Awaitable[None]] | None = None,
         takes_steers: bool = False,
+        next_run: datetime | None = None,
     ) -> TurnResult:
         # Ensure session exists in DB. ``cause_id`` applies only if the row
         # is created here.
@@ -5942,7 +5967,10 @@ class AgentEngine:
             # message-tail reminder it is fresher — per turn instead of per
             # client build — and costs nothing cache-wise. Not persisted to
             # the DB message (db_text above), so the UI stays clean.
-            query_text = self._with_time_note(user_message, images)
+            # The turn's clock starts here; the notes after its tool calls
+            # count from this time (see _start_turn_clock).
+            clock = self._start_turn_clock(session_id, next_run=next_run)
+            query_text = self._with_time_note(user_message, images, clock)
             # Background work that ended outside the orchestrator's control
             # since its last turn (a gateway restart, the runtime ending, a
             # force stop, a model switch): the CLI cannot tell the model, so
@@ -6416,6 +6444,9 @@ class AgentEngine:
             if framed:
                 return
             framed, tentative_deadline = True, None
+            # An autonomous turn has its own clock: its notes count from now,
+            # not from the message turn before it.
+            self._start_turn_clock(session_id)
             if manage_framing:
                 record = TurnRecord(
                     self.db, session_id, checked_through=self._turns_checked_through,
@@ -6682,6 +6713,31 @@ class AgentEngine:
             name=f"idle-watcher:{session_id}",
         )
 
+    def _start_turn_clock(
+        self, session_id: str, next_run: datetime | None = None,
+    ) -> TurnClock:
+        """Start the clock of a turn of ``session_id``: a message turn in
+        :meth:`_run_inner`, an autonomous turn when its drain frames it.
+
+        ``next_run``: the next scheduled run of the cron job that started
+        the turn. The interval of the notes is read now, so a changed
+        ``agent.time_note_minutes`` applies from the next turn.
+        """
+        clock = TurnClock(
+            started=datetime.now(timezone.utc),
+            interval=timedelta(minutes=max(0, int(self.config.agent.time_note_minutes or 0))),
+            zone=local_zone(self.config.timezone),
+            next_run=next_run,
+        )
+        self._turn_clocks[session_id] = clock
+        return clock
+
+    def _elapsed_note(self, session_id: str, agent: str) -> str | None:
+        """The note for a tool call of ``agent`` in ``session_id``'s
+        current turn (``SessionSpec.elapsed_note``), or ``None``."""
+        clock = self._turn_clocks.get(session_id)
+        return clock.note(agent) if clock is not None else None
+
     def _stop_idle_watcher(self, session_id: str) -> None:
         """Cancel a session's idle watcher (no-op from within the watcher)."""
         task = self._idle_watchers.pop(session_id, None)
@@ -6883,6 +6939,7 @@ class AgentEngine:
         effort: str | None = None,
         *,
         cause: CauseArg = CAUSE_FROM_ACTOR,
+        next_run: datetime | None = None,
     ) -> TurnResult:
         """Run an agent turn for a cron job in an isolated session.
 
@@ -6894,7 +6951,8 @@ class AgentEngine:
 
         ``cause``: the cause of the run's session: the system actor (the
         default) for a scheduled run; the person who asked for the run when
-        a person started it.
+        a person started it. ``next_run``: the job's next scheduled run,
+        which the turn's time notes name.
 
         Returns the run's text and how its turn ended.
         """
@@ -6917,6 +6975,7 @@ class AgentEngine:
                 model=model,  # backend default_model(source) fills cron defaults
                 effort_override=effort,
                 actor=actor,
+                next_run=next_run,
             )
         finally:
             await self._teardown_oneshot_client(session_id)
@@ -6931,6 +6990,7 @@ class AgentEngine:
         effort: str | None = None,
         *,
         cause: CauseArg = CAUSE_FROM_ACTOR,
+        next_run: datetime | None = None,
     ) -> TurnResult:
         """Run a persistent cron job that maintains context across runs.
 
@@ -6949,6 +7009,7 @@ class AgentEngine:
 
         ``cause`` is as for :meth:`run_cron`. It applies only when this call
         creates the session; a session of earlier runs keeps its cause.
+        ``next_run`` is as for :meth:`run_cron`.
 
         Returns the run's text and how its turn ended.
         """
@@ -6967,6 +7028,7 @@ class AgentEngine:
                 model=model,  # backend default_model(source) fills cron defaults
                 effort_override=effort,
                 actor=actor,
+                next_run=next_run,
             )
         finally:
             # The session is reused by the next run (until rotation), which
