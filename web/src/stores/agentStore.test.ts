@@ -494,6 +494,39 @@ describe('queue', () => {
   });
 });
 
+describe('steering', () => {
+  const pending = (clientMsgId: string, content: string) => ({
+    clientMsgId, content, blocks: [{ type: 'text' as const, content }], at: 1,
+  });
+
+  it('lists the steered messages of queue_update and the snapshot', () => {
+    const entry = fx.makeSteeringEntry({ client_msg_id: 'c-1' });
+    store().hydrate(fx.makeSnapshot([], { steering: [entry] }));
+    expect(store().steering).toEqual([entry]);
+    store().applyQueueUpdate({ type: 'queue_update', session_id: SID, queue: [], steering: [] });
+    expect(store().steering).toEqual([]);
+    // An older server sends no steering list.
+    store().applyQueueUpdate({ type: 'queue_update', session_id: SID, queue: [] });
+    expect(store().steering).toEqual([]);
+  });
+
+  it('keeps the send until the model reads the message, and never lists it again', () => {
+    const entry = fx.makeSteeringEntry({ client_msg_id: 'c-1' });
+    store().addPendingSend(pending('c-1', 'also check the logs'));
+    store().applyQueueUpdate({ type: 'queue_update', session_id: SID, queue: [], steering: [entry] });
+    expect(Object.keys(store().pendingSends)).toEqual(['c-1']);
+
+    store().steerDelivered('c-1');
+    expect(store().steering).toEqual([]);
+    expect(store().pendingSends).toEqual({});
+    // An update or a snapshot that was on its way does not bring it back.
+    store().applyQueueUpdate({ type: 'queue_update', session_id: SID, queue: [], steering: [entry] });
+    expect(store().steering).toEqual([]);
+    store().hydrate(fx.makeSnapshot([], { steering: [entry] }));
+    expect(store().steering).toEqual([]);
+  });
+});
+
 describe('reorderQueue', () => {
   const ids = () => store().queue.map(q => q.queue_id);
   const [a, b, c] = ['q_a', 'q_b', 'q_c'].map(queue_id => fx.makeQueueEntry({ queue_id }));

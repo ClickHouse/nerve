@@ -18,7 +18,7 @@ vi.mock('../../../api/websocket', () => ({
 const { useAgentStore } = await import('../../../stores/agentStore');
 const { useAuthStore } = await import('../../../stores/authStore');
 const { useChatStore } = await import('../../../stores/chatStore');
-const { FX_OWNER_ACTOR, FX_WAVE, makeAgentStoreSeed, makeQueueEntry } = await import('../../../test/agentFixtures');
+const { FX_OWNER_ACTOR, FX_WAVE, makeAgentStoreSeed, makeQueueEntry, makeSteeringEntry } = await import('../../../test/agentFixtures');
 const { QueuedMessages } = await import('./QueuedMessages');
 
 const cancelQueued = vi.fn(async () => {});
@@ -59,6 +59,24 @@ describe('QueuedMessages', () => {
     expect(within(second).getAllByRole('button').map(b => b.getAttribute('aria-label'))).toEqual([
       'Move up: deploy after', 'Move down: deploy after',
     ]);
+  });
+
+  it('shows the messages in the turn first, without actions', () => {
+    const steered = makeSteeringEntry({ preview: 'also check the logs' });
+    const queued = makeQueueEntry({ preview: 'deploy after' });
+    useAgentStore.setState({
+      steering: [steered], queue: [queued],
+      // This tab's send of the steered message: listed once, as steering.
+      pendingSends: { [steered.client_msg_id]: { clientMsgId: steered.client_msg_id, content: 'also check the logs', blocks: [], at: 1 } },
+    });
+    render(<QueuedMessages />);
+
+    const rows = chips();
+    expect(rows).toHaveLength(2);
+    expect(rows[0]).toHaveTextContent('In this turn: also check the logsSteering…');
+    expect(within(rows[0]).queryByRole('button')).toBeNull();
+    expect(rows[1]).toHaveTextContent('deploy after');
+    expect(within(rows[1]).getByRole('button', { name: 'Cancel the queued message' })).toBeInTheDocument();
   });
 
   it('mutes internal entries and gives them no actions', () => {

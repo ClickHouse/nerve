@@ -12,7 +12,7 @@ import type { MessageBlock } from '../types/chat';
 import {
   DEFAULT_AGENT_CAPABILITIES, EMPTY_AGENT_SUMMARY, LIVE_STATUSES,
   type AgentBrief, type AgentCapabilities, type AgentDetail, type AgentEventItem, type AgentOutput, type AgentSnapshot, type AgentSummary,
-  type AgentTranscriptPage, type AgentView, type AgentWSMessage, type ForceStopResult, type QueueEntryView, type StopAllResult,
+  type AgentTranscriptPage, type AgentView, type AgentWSMessage, type ForceStopResult, type QueueEntryView, type SteeringEntryView, type StopAllResult,
   type StopTurnResult,
 } from '../types/agents';
 import { loadSeen, persistSeen, MAX_SEEN_IDS } from './helpers/agentSeen';
@@ -58,6 +58,8 @@ export interface AgentStoreState {
   summary: AgentSummary;
   capabilities: AgentCapabilities;
   queue: QueueEntryView[];
+  /** Messages in the running turn that the model has not read yet, in send order. */
+  steering: SteeringEntryView[];
   pendingSends: Record<string, PendingSend>;  // by client_msg_id
   transcripts: Record<string, TranscriptState>;
   seen: Record<string, true>;                 // persisted per session (agentSeen.ts)
@@ -81,6 +83,8 @@ export interface AgentStoreState {
   upsertAgents(views: AgentView[]): void;
   addPendingSend(p: PendingSend): void;
   dropPendingSend(clientMsgId: string): void;
+  /** The model read a steered message: it leaves the steering rows, and this tab's send of it is done. */
+  steerDelivered(clientMsgId: string): void;
   /** Drop a pending send that the server refused and put its text back in the composer. False if this tab has no such send. */
   refusePendingSend(clientMsgId: string): boolean;
   openTranscript(agentId: string): Promise<void>;
@@ -119,7 +123,7 @@ export const GAP_FETCH_LIMIT = 500;
 const MAX_CATCH_UP_ROUNDS = 3;
 
 type AgentData = Pick<AgentStoreState,
-  'sessionId' | 'agents' | 'bySpawn' | 'summary' | 'capabilities' | 'queue' | 'pendingSends' | 'transcripts'
+  'sessionId' | 'agents' | 'bySpawn' | 'summary' | 'capabilities' | 'queue' | 'steering' | 'pendingSends' | 'transcripts'
   | 'seen' | 'escalation' | 'stopDialog' | 'stopInFlight' | 'stopError' | 'composerInsert'>;
 
 function emptyData(sessionId: string | null): AgentData {
@@ -130,6 +134,7 @@ function emptyData(sessionId: string | null): AgentData {
     summary: EMPTY_AGENT_SUMMARY,
     capabilities: DEFAULT_AGENT_CAPABILITIES,
     queue: [],
+    steering: [],
     pendingSends: {},
     transcripts: {},
     seen: sessionId ? loadSeen(sessionId) : {},
@@ -178,6 +183,8 @@ const loadingEarlier = new Set<string>();
 const cancelling = new Set<string>();
 /** Queue entries already reported gone; an older snapshot must not bring them back. */
 const removedQueueIds = new Set<string>();
+/** Steered messages already delivered; an older snapshot or update must not bring them back. */
+const deliveredSteers = new Set<string>();
 /** Stop requests in flight in this generation (drives stopInFlight). */
 let stopsInFlight = 0;
 
@@ -433,6 +440,7 @@ export const useAgentStore = create<AgentStoreState>((set, get) => {
       loadingEarlier.clear();
       cancelling.clear();
       removedQueueIds.clear();
+      deliveredSteers.clear();
       stopsInFlight = 0;
       // The focus nonce only ever grows, so a consumer that remembers the last
       // value it handled never mistakes a reset for a new request.
@@ -457,6 +465,7 @@ export const useAgentStore = create<AgentStoreState>((set, get) => {
         summary: behind ? s.summary : snapshot.summary ?? EMPTY_AGENT_SUMMARY,
         capabilities: snapshot.capabilities ?? DEFAULT_AGENT_CAPABILITIES,
         queue: (snapshot.queue ?? []).filter(q => !removedQueueIds.has(q.queue_id)),
+        steering: (snapshot.steering ?? []).filter(e => !deliveredSteers.has(e.client_msg_id)),
       });
     },
 
@@ -535,7 +544,11 @@ export const useAgentStore = create<AgentStoreState>((set, get) => {
           restore.push(pending.content);
         }
       }
-      set({ queue: msg.queue ?? [], ...(pendingSends !== s.pendingSends ? { pendingSends } : {}) });
+      set({
+        queue: msg.queue ?? [],
+        steering: (msg.steering ?? []).filter(e => !deliveredSteers.has(e.client_msg_id)),
+        ...(pendingSends !== s.pendingSends ? { pendingSends } : {}),
+      });
       if (restore.length) get().prefillComposer(restore.join('\n\n'), 'append');
       return result;
     },
@@ -552,6 +565,12 @@ export const useAgentStore = create<AgentStoreState>((set, get) => {
       get().dropPendingSend(clientMsgId);
       if (pending.content) get().prefillComposer(pending.content, 'append');
       return true;
+    },
+
+    steerDelivered: (clientMsgId) => {
+      deliveredSteers.add(clientMsgId);
+      get().dropPendingSend(clientMsgId);
+      set((s) => ({ steering: s.steering.filter(e => e.client_msg_id !== clientMsgId) }));
     },
 
     dropPendingSend: (clientMsgId) => {

@@ -2,7 +2,7 @@ import { create } from 'zustand';
 import { api, type SessionTask } from '../api/client';
 import { setBeforeReenter } from '../api/hosted';
 import { ws } from '../api/websocket';
-import type { WSMessage } from '../api/websocket';
+import type { SendMode, WSMessage } from '../api/websocket';
 import type { ChatMessage, MessageBlock, Session, AgentStatus, PanelTab, ModifiedFileSummary, PlanSummary } from '../types/chat';
 import type { InteractionAgentRef } from '../types/agents';
 import { hydrateMessage } from '../utils/hydrateMessage';
@@ -22,7 +22,7 @@ import { loadVirtualSession, persistVirtualSession, clearVirtualSession } from '
 import { onViewerStorageChange } from './helpers/viewerStorage';
 import { registerSessionsLoader, reloadSessionsSoon } from './helpers/sessionsReload';
 // Handlers
-import { discardStreamDeltas, flushStreamDeltas, handleThinking, handleToken, handleToolUse, handleToolResult, handleToolOutput, handleDone, handleStopped, handleError, handleWakeup, handleAutoTurn, handleModelChanged } from './handlers/streamingHandlers';
+import { discardStreamDeltas, flushStreamDeltas, handleThinking, handleToken, handleToolUse, handleToolResult, handleToolOutput, handleSteerDelivered, handleDone, handleStopped, handleError, handleWakeup, handleAutoTurn, handleModelChanged } from './handlers/streamingHandlers';
 import { handleSessionUpdated, handleSessionStatus, handleSessionSwitched, handleSessionNotFound, handleSessionForked, handleSessionResumed, handleSessionArchived, handleSessionRunning, handleSessionAwaitingInput, handleAnswerInjected, handleUserMessage, handleLibraryDecision, handleReviewLoopUpdate, emptyChatView, exitStreaming } from './handlers/sessionHandlers';
 import { handlePlanUpdate, handleWorkflowProgress } from './handlers/panelHandlers';
 import { handleInteraction, handleInteractionResolved, handlePlanSummary, handleFileChanged, handleNotification, handleNotificationAnswered, handleNotificationExpired, handleNotificationDismissed } from './handlers/auxiliaryHandlers';
@@ -180,7 +180,7 @@ function chatNote(state: ChatState, sessionId: string, text: string): Partial<Ch
 // disabled composer. Sidebar/list events (session_running, session_updated,
 // session_agents, …) stay unguarded so background sessions keep updating their row.
 const VIEW_SCOPED_EVENTS = new Set<WSMessage['type']>([
-  'thinking', 'token', 'tool_use', 'tool_result', 'tool_output', 'done', 'stopped', 'error',
+  'thinking', 'token', 'tool_use', 'tool_result', 'tool_output', 'steer_delivered', 'done', 'stopped', 'error',
   'wakeup', 'auto_turn', 'model_changed', 'session_status', 'session_not_found', 'plan_update', 'plan_summary',
   'backend_status', 'workflow_progress',
   'agent_update', 'agent_event', 'queue_update', 'interaction',
@@ -441,14 +441,16 @@ interface ChatState {
   clearSearch: () => void;
   /** Trigger the sidebar to mount + focus the search input (used by Cmd+K). */
   requestSearchFocus: () => void;
-  /** Send a message. While a turn streams it is queued on the server (the
-   *  agent store tracks it as a pending send) instead of opening a turn.
-   *  Resolves to the id of the session that got the message, or null when
-   *  the message could not be sent. */
+  /** Send a message. While a turn streams it goes into that turn where the
+   *  runtime can take it, else it is queued on the server; with
+   *  `{ queue: true }` it is always queued. The agent store tracks it as a
+   *  pending send meanwhile. Resolves to the id of the session that got the
+   *  message, or null when the message could not be sent. */
   sendMessage: (
     content: string,
     fileIds?: string[],
     imageBlocks?: Array<{ url: string; filename: string; media_type: string }>,
+    opts?: { queue?: boolean },
   ) => Promise<string | null>;
   /** Start a new chat with the default backend and model, open it and send
    *  `content` to it. The unsent new chat, its draft and its settings stay
@@ -1683,8 +1685,9 @@ export const useChatStore = create<ChatState>((set, get) => ({
     }
   },
 
-  sendMessage: async (content: string, fileIds?: string[], imageBlocks?: Array<{ url: string; filename: string; media_type: string }>) => {
+  sendMessage: async (content: string, fileIds?: string[], imageBlocks?: Array<{ url: string; filename: string; media_type: string }>, opts?: { queue?: boolean }) => {
     let session = get().activeSession;
+    const mode: SendMode = opts?.queue ? 'queue' : 'steer';
     const blocks: import('../types/chat').MessageBlock[] = [];
     if (content) blocks.push({ type: 'text', content });
     if (imageBlocks) {
@@ -1697,12 +1700,14 @@ export const useChatStore = create<ChatState>((set, get) => ({
     // message in queue_update (started / cancelled) and in the queue chips.
     const clientMsgId = randomUUID();
     if (get().isStreaming && !(vs && vs.id === session)) {
-      // A turn is running: the server queues the message and runs it next. No
-      // bubble yet, and the streaming view is left alone: a "Sending…" chip
-      // shows the pending send until queue_update reports it started (it then
-      // becomes a bubble) or cancelled.
+      // A turn is running: the message goes into it (steer_delivered puts its
+      // bubble where the model read it), or the server queues it and runs it
+      // next. No bubble yet, and the streaming view is left alone: a
+      // "Sending…" chip shows the pending send until the server lists it as
+      // steering or queued, then until it is delivered, starts (it then
+      // becomes a bubble) or is cancelled.
       useAgentStore.getState().addPendingSend({ clientMsgId, content, blocks, at: Date.now() });
-      if (ws.sendMessage(content, session, fileIds, clientMsgId) === 'dropped') {
+      if (ws.sendMessage(content, session, fileIds, clientMsgId, mode) === 'dropped') {
         useAgentStore.getState().dropPendingSend(clientMsgId);
         set((state) => ({
           messages: [...state.messages, {
@@ -1751,7 +1756,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
     // No per-message model override: the session row is the source of
     // truth (bound at creation for new chats, PATCHed by setSessionModel
     // for existing ones), so a pick in another chat can never leak here.
-    const status = ws.sendMessage(content, session, fileIds, clientMsgId);
+    const status = ws.sendMessage(content, session, fileIds, clientMsgId, mode);
     if (status === 'dropped') {
       // The message could not reach the server. Revert the optimistic
       // state and surface the failure inline so the user knows to retry.
@@ -1918,6 +1923,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
       case 'tool_use':     return handleToolUse(msg, get, set);
       case 'tool_result':  return handleToolResult(msg, get, set);
       case 'tool_output':  return handleToolOutput(msg, get, set);
+      case 'steer_delivered': return handleSteerDelivered(msg, get, set);
       case 'done':         return handleDone(msg, get, set);
       case 'wakeup':       return handleWakeup(msg, get, set);
       case 'auto_turn':    return handleAutoTurn(msg, get, set);

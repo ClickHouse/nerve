@@ -64,6 +64,11 @@ export type WSMessage =
   // the stored row, with its id.
   | { type: 'library_decision'; session_id: string; message: { id: number; session_id: string; role: 'assistant'; content: string; blocks: unknown[]; channel: string; created_at: string } }
   | { type: 'user_message'; session_id: string; content: string; blocks?: { type: string; url?: string; filename?: string; media_type?: string; size?: number }[] | null; actor_id?: string | null; client_msg_id?: string | null }
+  // The model read a steered message (mode "steer"): the reply so far is one
+  // message, then this one, then the rest of the turn. retracted_text is
+  // streamed reply text that the runtime took back: it goes from the end of
+  // the reply first.
+  | { type: 'steer_delivered'; session_id: string; client_msg_id: string; content: string; blocks?: { type: string; url?: string; filename?: string; media_type?: string; size?: number }[] | null; actor_id?: string | null; retracted_text?: string }
   // pending_wakeup_at / has_background_tasks ride along with every transition:
   // a turn can end with the session still parked on scheduled or background
   // work, and the sidebar redraws that row straight from the event (it skips
@@ -104,6 +109,10 @@ type OpenHandler = () => void;
  *    the payload was discarded. Caller should surface an error.
  */
 export type SendStatus = 'sent' | 'queued' | 'dropped';
+/** What a message does while a turn of the session runs. "steer": it goes
+ *  into the turn where the runtime can take it, and is queued where it cannot.
+ *  "queue": it waits for the turn to end. */
+export type SendMode = 'steer' | 'queue';
 
 // Cap the frames other than chat messages that wait for a socket, so a long
 // disconnect with many chat switches doesn't grow the queue without bound.
@@ -275,8 +284,10 @@ export class NerveWebSocket {
     return 'dropped';
   }
 
-  sendMessage(content: string, sessionId: string, fileIds?: string[], clientMsgId?: string): SendStatus {
+  sendMessage(content: string, sessionId: string, fileIds?: string[], clientMsgId?: string, mode?: SendMode): SendStatus {
     const msg: Record<string, unknown> = { type: 'message', content, session_id: sessionId };
+    // Without a mode the server queues a message sent while a turn runs.
+    if (mode) msg.mode = mode;
     if (fileIds && fileIds.length > 0) {
       msg.file_ids = fileIds;
     }

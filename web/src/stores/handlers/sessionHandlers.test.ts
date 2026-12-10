@@ -262,6 +262,55 @@ describe('handleSessionStatus — the agent roster', () => {
   });
 });
 
+describe('handleSessionStatus: a running turn with a steered message', () => {
+  const status = (extra: Partial<Extract<WSMessage, { type: 'session_status' }>> = {}): Extract<WSMessage, { type: 'session_status' }> => ({
+    type: 'session_status', session_id: fx.FX_SESSION_ID, is_running: true, ...extra,
+  });
+  const events: WSMessage[] = [
+    { type: 'token', session_id: fx.FX_SESSION_ID, content: 'Working on it.' },
+    {
+      type: 'steer_delivered', session_id: fx.FX_SESSION_ID, client_msg_id: 'm2', content: 'also check the logs',
+      blocks: null, actor_id: null, retracted_text: '',
+    },
+    { type: 'token', session_id: fx.FX_SESSION_ID, content: 'The logs' },
+  ];
+
+  it('makes the parts again on a reconnect, without the ones the tab had', () => {
+    useAgentStore.setState(fx.makeAgentStoreSeed([], {
+      steering: [{ client_msg_id: 'm2', preview: 'also check the logs', source: 'web', actor_id: null, created_at: '' }],
+    }));
+    const store = fakeStore([row(fx.FX_SESSION_ID)], fx.FX_SESSION_ID);
+    store.set({ panels: [], activePanelId: null, panelVisible: false, planSummaries: {}, messages: [
+      { role: 'user', blocks: [{ type: 'text', content: 'first' }] },
+      { role: 'assistant', blocks: [{ type: 'text', content: 'Working' }], livePart: true },
+      { role: 'user', blocks: [{ type: 'text', content: 'also check the logs' }], client_msg_id: 'm2', livePart: true },
+    ] });
+
+    handleSessionStatus(status({ agents: fx.makeSnapshot([]), buffered_events: events }), store.get, store.set);
+
+    const s = store.current();
+    expect(s.messages.map(m => [m.role, m.blocks[0]])).toEqual([
+      ['user', { type: 'text', content: 'first' }],
+      ['assistant', { type: 'text', content: 'Working on it.' }],
+      ['user', { type: 'text', content: 'also check the logs' }],
+    ]);
+    expect(s.streamingBlocks).toEqual([{ type: 'text', content: 'The logs' }]);
+    expect(useAgentStore.getState().steering).toEqual([]);
+  });
+
+  it('moves the echo of a steered message from another tab', () => {
+    const store = fakeStore([row(fx.FX_SESSION_ID)], fx.FX_SESSION_ID);
+    store.set({ panels: [], activePanelId: null, panelVisible: false, planSummaries: {}, messages: [
+      { role: 'user', blocks: [{ type: 'text', content: 'first' }] },
+      { role: 'user', blocks: [{ type: 'text', content: 'also check the logs' }], client_msg_id: 'm2' },
+    ] });
+
+    handleSessionStatus(status({ agents: fx.makeSnapshot([]), buffered_events: events }), store.get, store.set);
+
+    expect(store.current().messages.map(m => m.role)).toEqual(['user', 'assistant', 'user']);
+  });
+});
+
 describe('handleSessionStatus: a turn that ended while the socket was down', () => {
   const idle: Extract<WSMessage, { type: 'session_status' }> = {
     type: 'session_status', session_id: 's1', is_running: false,

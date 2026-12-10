@@ -114,10 +114,14 @@ describe('NerveWebSocket', () => {
 
     client.sendMessage('first', 's-1234');
     client.sendMessage('second', 's-1234', ['f1'], 'c-1');
+    client.sendMessage('third', 's-1234', undefined, 'c-2', 'steer');
+    client.sendMessage('fourth', 's-1234', undefined, 'c-3', 'queue');
 
     expect(socket.send.mock.calls.map(([frame]) => JSON.parse(frame))).toEqual([
       { type: 'message', content: 'first', session_id: 's-1234' },
       { type: 'message', content: 'second', session_id: 's-1234', file_ids: ['f1'], client_msg_id: 'c-1' },
+      { type: 'message', content: 'third', session_id: 's-1234', client_msg_id: 'c-2', mode: 'steer' },
+      { type: 'message', content: 'fourth', session_id: 's-1234', client_msg_id: 'c-3', mode: 'queue' },
     ]);
   });
 

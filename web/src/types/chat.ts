@@ -149,6 +149,11 @@ export interface ChatMessage {
   /** The id this tab generated when it sent the message (live rows only; the
       server does not persist it). Matches `QueueEntryView.client_msg_id`. */
   client_msg_id?: string | null;
+  /** A row of the running turn that a steered message made: the reply up to
+      the message, or the message itself (live rows only). The turn's replay
+      after a reconnect makes these rows again; the end of the turn clears
+      the flag. */
+  livePart?: boolean;
 }
 
 /** The kind of event that started a session: a closed vocabulary that the

@@ -1,7 +1,9 @@
 import type { WSMessage } from '../../api/websocket';
-import type { MessageBlock } from '../../types/chat';
+import type { ChatMessage, MessageBlock } from '../../types/chat';
 import { extractResultText } from '../../utils/extractResultText';
+import { hydrateMessage } from '../../utils/hydrateMessage';
 import { mcpAppRef, mcpAppResult } from '../../utils/mcpAppFields';
+import { useAgentStore } from '../agentStore';
 import type { TodoItem, CCTask } from '../chatStore';
 import {
   applyCCTaskCreateInput,
@@ -10,6 +12,7 @@ import {
   parseCCTaskGetResult,
   parseCCTaskCreateResult,
 } from '../helpers/ccTasks';
+import { hasToolCall, lastPartWithCall, withoutRetracted } from '../helpers/bufferReplay';
 import type { Get, Set } from './types';
 
 /** Tool names that drive the Claude Code task panel (TaskCreate / TaskUpdate
@@ -270,6 +273,20 @@ export function handleToolResult(
   if (msg.parent_tool_use_id) return;
   const state = get();
 
+  // The call started before a steered message: its block is in the reply
+  // part that the message closed.
+  if (!hasToolCall(state.streamingBlocks, msg.tool_use_id)) {
+    const appResult = mcpAppResult(msg.mcp_app_result);
+    const messages = patchLivePart(state.messages, msg.tool_use_id, b => ({
+      ...b, result: msg.result, isError: msg.is_error, status: 'complete' as const,
+      ...(b.mcpApp && appResult ? { mcpAppResult: appResult } : {}),
+    }));
+    if (messages) {
+      set({ messages, agentStatus: { state: 'thinking' } });
+      return;
+    }
+  }
+
   // A Workflow tool returns immediately with its run id while the workflow
   // keeps running in the background. Record the result on the chat card but
   // DO NOT close the panel — it settles later via a terminal workflow_progress.
@@ -345,16 +362,91 @@ export function handleToolOutput(
     // final tool_result arrives; avoid manufacturing a completed result here.
     return;
   }
-  set(state => ({
-    streamingBlocks: state.streamingBlocks.map(block => {
-      if (block.type !== 'tool_call' || block.toolUseId !== msg.tool_use_id) return block;
-      return {
-        ...block,
-        result: `${block.result ?? ''}${msg.content}`,
-        status: 'running' as const,
-      };
-    }),
-  }));
+  set(state => {
+    const append = (block: Extract<MessageBlock, { type: 'tool_call' }>) => ({
+      ...block,
+      result: `${block.result ?? ''}${msg.content}`,
+      status: 'running' as const,
+    });
+    if (!hasToolCall(state.streamingBlocks, msg.tool_use_id)) {
+      const messages = patchLivePart(state.messages, msg.tool_use_id, append);
+      if (messages) return { messages };
+    }
+    return {
+      streamingBlocks: state.streamingBlocks.map(block =>
+        block.type === 'tool_call' && block.toolUseId === msg.tool_use_id ? append(block) : block,
+      ),
+    };
+  });
+}
+
+/** ``messages`` with the tool_call block of ``toolUseId`` in a ``livePart``
+ *  row replaced by ``fn`` of it, or null when no such row holds it. */
+function patchLivePart(
+  messages: ChatMessage[],
+  toolUseId: string | null | undefined,
+  fn: (block: Extract<MessageBlock, { type: 'tool_call' }>) => MessageBlock,
+): ChatMessage[] | null {
+  const at = lastPartWithCall(messages, toolUseId);
+  if (at < 0) return null;
+  const row = messages[at];
+  const blocks = row.blocks.map(b => b.type === 'tool_call' && b.toolUseId === toolUseId ? fn(b) : b);
+  const out = [...messages];
+  out[at] = { ...row, blocks };
+  return out;
+}
+
+/** The turn ended: its ``livePart`` rows are ordinary rows now, and a tool
+ *  call in them that got no result is not running any more. */
+export function settleLiveParts(messages: ChatMessage[]): ChatMessage[] {
+  if (!messages.some(m => m.livePart)) return messages;
+  return messages.map(m => {
+    if (!m.livePart) return m;
+    const { livePart: _done, ...row } = m;
+    return {
+      ...row,
+      blocks: row.blocks.map(b => b.type === 'tool_call' && b.status === 'running' ? { ...b, status: 'complete' as const } : b),
+    };
+  });
+}
+
+// ------------------------------------------------------------------ //
+//  Steering: a message that went into the running turn               //
+// ------------------------------------------------------------------ //
+
+/**
+ * The model read a steered message. The reply so far becomes a row, the
+ * message's bubble goes after it (this tab's send, another tab's echo, or a
+ * new one), and the reply streams on below. Text that the runtime took back
+ * goes from the end of the reply first. The server stores the turn in the
+ * same order.
+ */
+export function handleSteerDelivered(
+  msg: Extract<WSMessage, { type: 'steer_delivered' }>,
+  get: Get,
+  set: Set,
+): void {
+  const state = get();
+  const id = msg.client_msg_id;
+  const now = new Date().toISOString();
+  const blocks = withoutRetracted(state.streamingBlocks, msg.retracted_text ?? '');
+  const pending = useAgentStore.getState().pendingSends[id];
+  const echo = state.messages.find(m => m.role === 'user' && m.client_msg_id === id);
+  const bubble: ChatMessage = echo
+    ? { ...echo, created_at: now }
+    : pending
+      ? { role: 'user', blocks: pending.blocks, created_at: now, actor_id: msg.actor_id ?? null }
+      : hydrateMessage({ role: 'user', content: msg.content, blocks: msg.blocks ?? undefined, created_at: now, actor_id: msg.actor_id ?? null });
+  const kept = state.messages.filter(m => !(m.role === 'user' && m.client_msg_id === id));
+  const part: ChatMessage[] = blocks.length > 0
+    ? [{ role: 'assistant', blocks, created_at: now, livePart: true }]
+    : [];
+  set({
+    messages: [...kept, ...part, { ...bubble, client_msg_id: id, livePart: true }],
+    streamingBlocks: [],
+    agentStatus: { state: 'thinking' },
+  });
+  useAgentStore.getState().steerDelivered(id);
 }
 
 // ------------------------------------------------------------------ //
@@ -409,13 +501,13 @@ export function handleDone(
         : b
     );
     set((s) => ({
-      messages: [...s.messages, { role: 'assistant' as const, blocks: finalBlocks, created_at: new Date().toISOString() }],
+      messages: [...settleLiveParts(s.messages), { role: 'assistant' as const, blocks: finalBlocks, created_at: new Date().toISOString() }],
       streamingBlocks: [],
       isStreaming: false,
       ...doneUpdate,
     }));
   } else {
-    set({ isStreaming: false, streamingBlocks: [], ...doneUpdate });
+    set((s) => ({ messages: settleLiveParts(s.messages), isStreaming: false, streamingBlocks: [], ...doneUpdate }));
   }
   finalizeRunningPanels(get);
   // Reload sessions to pick up updated_at changes
@@ -437,7 +529,7 @@ export function handleStopped(
     finalBlocks.push({ type: 'text', content: '\n\n*[Stopped by user]*' });
   }
   set((s) => ({
-    messages: [...s.messages, {
+    messages: [...settleLiveParts(s.messages), {
       role: 'assistant' as const,
       blocks: finalBlocks.length > 0
         ? finalBlocks
@@ -458,7 +550,7 @@ export function handleError(
   set: Set,
 ): void {
   set((s) => ({
-    messages: [...s.messages, { role: 'assistant' as const, blocks: [{ type: 'text', content: `Error: ${msg.error}` }] }],
+    messages: [...settleLiveParts(s.messages), { role: 'assistant' as const, blocks: [{ type: 'text', content: `Error: ${msg.error}` }] }],
     streamingBlocks: [],
     isStreaming: false,
     agentStatus: { state: 'idle' },

@@ -437,15 +437,22 @@ describe('agent events in the dispatcher', () => {
 describe('sending while a turn runs', () => {
   beforeEach(() => onSession({ isStreaming: true }));
 
-  it('queues the message as a pending send without a bubble', async () => {
+  it('sends the message as a pending send without a bubble, into the turn where it can', async () => {
     await useChatStore.getState().sendMessage('also run the e2e suite');
 
     const pending = Object.values(useAgentStore.getState().pendingSends);
     expect(pending).toHaveLength(1);
     expect(pending[0]).toMatchObject({ content: 'also run the e2e suite', blocks: [{ type: 'text', content: 'also run the e2e suite' }] });
-    expect(ws.sendMessage).toHaveBeenCalledWith('also run the e2e suite', SID, undefined, pending[0].clientMsgId);
+    expect(ws.sendMessage).toHaveBeenCalledWith('also run the e2e suite', SID, undefined, pending[0].clientMsgId, 'steer');
     expect(useChatStore.getState().messages).toEqual([]);
     expect(useChatStore.getState().isStreaming).toBe(true);
+  });
+
+  it('queues the message when asked to', async () => {
+    await useChatStore.getState().sendMessage('after this turn', undefined, undefined, { queue: true });
+
+    const [pending] = Object.values(useAgentStore.getState().pendingSends);
+    expect(ws.sendMessage).toHaveBeenCalledWith('after this turn', SID, undefined, pending.clientMsgId, 'queue');
   });
 
   it('turns the pending send into a bubble when the server starts it', async () => {
@@ -821,7 +828,7 @@ describe('starting a chat from the Inbox', () => {
     expect(started).toEqual({ sessionId: 'n-1', sent: true });
     // No backend, model, work directory or review loop: the defaults.
     expect(api.createSession).toHaveBeenCalledWith();
-    expect(ws.sendMessage).toHaveBeenCalledWith('Plan my week', 'n-1', undefined, expect.any(String));
+    expect(ws.sendMessage).toHaveBeenCalledWith('Plan my week', 'n-1', undefined, expect.any(String), 'steer');
     const s = useChatStore.getState();
     expect(s.activeSession).toBe('n-1');
     expect(s.sessions.map(r => r.id)).toEqual(['n-1']);
@@ -850,7 +857,7 @@ describe('starting a chat from the Inbox', () => {
     expect(await useChatStore.getState().startChat('Plan my week', 'n-1')).toEqual({ sessionId: 'n-1', sent: true });
 
     expect(api.createSession).toHaveBeenCalledTimes(1);
-    expect(ws.sendMessage).toHaveBeenLastCalledWith('Plan my week', 'n-1', undefined, expect.any(String));
+    expect(ws.sendMessage).toHaveBeenLastCalledWith('Plan my week', 'n-1', undefined, expect.any(String), 'steer');
     expect(useChatStore.getState().sessions.map(r => r.id)).toEqual(['n-1']);
   });
 
