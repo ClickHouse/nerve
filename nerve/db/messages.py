@@ -53,42 +53,73 @@ class MessageStore:
         advances — the message is real, only the "last activity" clock is
         left alone.
         """
-        actor_id = actor.actor_id if actor else None
         async with self._atomic():
-            if created_at is not None:
-                async with self.db.execute(
-                    """INSERT INTO messages
-                         (session_id, role, content, thinking, blocks, channel,
-                          external_id, native_turn_id, actor_id, created_at)
-                       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
-                    (session_id, role, content, thinking,
-                     json.dumps(blocks) if blocks else None,
-                     channel, external_id, native_turn_id, actor_id, created_at),
-                ) as cursor:
-                    msg_id = cursor.lastrowid
-            else:
-                async with self.db.execute(
-                    """INSERT INTO messages
-                         (session_id, role, content, thinking, blocks, channel,
-                          external_id, native_turn_id, actor_id)
-                       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
-                    (session_id, role, content, thinking,
-                     json.dumps(blocks) if blocks else None,
-                     channel, external_id, native_turn_id, actor_id),
-                ) as cursor:
-                    msg_id = cursor.lastrowid
-            # Update session timestamp and message counter
-            if bump_updated_at:
-                now = datetime.now(timezone.utc).isoformat()
-                await self.db.execute(
-                    "UPDATE sessions SET updated_at = ?, message_count = COALESCE(message_count, 0) + 1 WHERE id = ?",
-                    (now, session_id),
-                )
-            else:
-                await self.db.execute(
-                    "UPDATE sessions SET message_count = COALESCE(message_count, 0) + 1 WHERE id = ?",
-                    (session_id,),
-                )
+            return await self._insert_message(
+                session_id, role, content, channel=channel, thinking=thinking,
+                blocks=blocks, external_id=external_id,
+                native_turn_id=native_turn_id, created_at=created_at,
+                bump_updated_at=bump_updated_at, actor=actor,
+            )
+
+    async def add_messages(self, session_id: str, rows: list[dict]) -> list[int]:
+        """Insert several message rows of a session in one transaction: all
+        of them or none. Each row has the arguments of :meth:`add_message`
+        (``role``, ``content`` and ``actor`` required). Returns the ids."""
+        async with self._atomic():
+            return [await self._insert_message(session_id, **row) for row in rows]
+
+    async def _insert_message(
+        self,
+        session_id: str,
+        role: str,
+        content: str,
+        channel: str | None = None,
+        thinking: str | None = None,
+        blocks: list | None = None,
+        external_id: str | None = None,
+        native_turn_id: str | None = None,
+        created_at: str | None = None,
+        bump_updated_at: bool = True,
+        *,
+        actor: Actor | None,
+    ) -> int:
+        """The statements of :meth:`add_message`, inside the caller's
+        transaction."""
+        actor_id = actor.actor_id if actor else None
+        if created_at is not None:
+            async with self.db.execute(
+                """INSERT INTO messages
+                     (session_id, role, content, thinking, blocks, channel,
+                      external_id, native_turn_id, actor_id, created_at)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                (session_id, role, content, thinking,
+                 json.dumps(blocks) if blocks else None,
+                 channel, external_id, native_turn_id, actor_id, created_at),
+            ) as cursor:
+                msg_id = cursor.lastrowid
+        else:
+            async with self.db.execute(
+                """INSERT INTO messages
+                     (session_id, role, content, thinking, blocks, channel,
+                      external_id, native_turn_id, actor_id)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                (session_id, role, content, thinking,
+                 json.dumps(blocks) if blocks else None,
+                 channel, external_id, native_turn_id, actor_id),
+            ) as cursor:
+                msg_id = cursor.lastrowid
+        # Update session timestamp and message counter
+        if bump_updated_at:
+            now = datetime.now(timezone.utc).isoformat()
+            await self.db.execute(
+                "UPDATE sessions SET updated_at = ?, message_count = COALESCE(message_count, 0) + 1 WHERE id = ?",
+                (now, session_id),
+            )
+        else:
+            await self.db.execute(
+                "UPDATE sessions SET message_count = COALESCE(message_count, 0) + 1 WHERE id = ?",
+                (session_id,),
+            )
         return msg_id
 
     async def get_native_turn_at_message(

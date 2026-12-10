@@ -11,6 +11,7 @@ import inspect
 import logging
 import os
 import re
+import secrets
 import socket
 import sys
 import uuid
@@ -1479,6 +1480,9 @@ def create_app() -> FastAPI:
                     # "steer": into the running turn where the runtime can
                     # take it; anything else waits for the turn to end.
                     send_mode = "steer" if data.get("mode") == "steer" else "queue"
+                    if send_mode == "steer" and client_msg_id is None:
+                        # Other tabs match the echo and the delivery by it.
+                        client_msg_id = "srv_" + secrets.token_hex(8)
 
                     if session_id != active_session:
                         # Switch sessions. The web UI creates a session before

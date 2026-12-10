@@ -2567,7 +2567,10 @@ class CodexClient(AgentClient):
     async def steer(self, turn: TurnInput, client_msg_id: str) -> bool:
         """``turn/steer`` into the current turn. Codex refuses it when the
         turn has ended or is another one, and for review and compact turns:
-        then ``False``."""
+        then ``False``. When the request gets no answer (the app-server is
+        slow or ended), Codex can have the message: then ``True``, and the
+        delivery stays known by its id. The engine queues a message that its
+        turn did not deliver when the turn ends, so it runs once either way."""
         if not self._thread_id or not self._turn_id or not client_msg_id:
             return False
         # Known before the request: the userMessage item can come before
@@ -2580,13 +2583,18 @@ class CodexClient(AgentClient):
                 "clientUserMessageId": client_msg_id,
                 "input": self._build_input_items(turn),
             }, timeout=10.0)
-        except (CodexRpcError, TransportDiedError) as e:
+        except CodexRpcError as e:
             self._steer_ids.discard(client_msg_id)
             logger.info(
                 "Codex session %s: steer not taken: %s",
                 self._spec.session_id[:8], e,
             )
             return False
+        except TransportDiedError as e:
+            logger.warning(
+                "Codex session %s: steer without an answer, delivery unknown: %s",
+                self._spec.session_id[:8], e,
+            )
         return True
 
     @property

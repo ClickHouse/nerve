@@ -285,6 +285,44 @@ async def test_a_message_carries_its_client_msg_id(ws, monkeypatch):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("frame_mode,mode", [("steer", "steer"), ("queue", "queue"), (None, "queue"), ("other", "queue")])
+async def test_a_message_carries_its_send_mode(ws, monkeypatch, frame_mode, mode):
+    runs: list[dict] = []
+    done = asyncio.Event()
+
+    async def _run(**kwargs):
+        runs.append(kwargs)
+        done.set()
+        return ""
+
+    monkeypatch.setattr(ws.engine, "run", _run)
+    echoes: list[dict] = []
+
+    async def _listener(_sid, message):
+        echoes.append(message)
+
+    frame = {"type": "message", "session_id": SID, "content": "also check the logs"}
+    if frame_mode is not None:
+        frame["mode"] = frame_mode
+    await broadcaster.register(SID, "other-tab", _listener)
+    try:
+        await ws.endpoint(_Socket(ws.token, [frame]))
+        await asyncio.wait_for(done.wait(), timeout=5)
+    finally:
+        await broadcaster.unregister(SID, "other-tab")
+
+    (run,) = runs
+    assert run["mode"] == mode
+    (echo,) = [m for m in echoes if m.get("type") == "user_message"]
+    # A steer gets an id when the frame has none: the echo and the delivery
+    # carry the same one.
+    if mode == "steer":
+        assert echo["client_msg_id"] == run["client_msg_id"] and run["client_msg_id"].startswith("srv_")
+    else:
+        assert echo["client_msg_id"] is None and run["client_msg_id"] is None
+
+
+@pytest.mark.asyncio
 async def test_a_message_without_an_id_echoes_null(ws, monkeypatch):
     runs: list[dict] = []
 

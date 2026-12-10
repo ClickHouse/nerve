@@ -113,7 +113,6 @@ async def test_no_steer_without_a_turn(tmp_path):
     CodexRpcError(-32600, "cannot steer a compact turn", {
         "codexErrorInfo": {"activeTurnNotSteerable": {"turnKind": "compact"}},
     }),
-    TransportDiedError("codex app-server did not answer turn/steer within 10s"),
 ])
 async def test_a_refused_steer_is_false_and_never_delivered(tmp_path, error):
     client = _client(tmp_path)
@@ -170,6 +169,20 @@ async def test_a_completed_answer_is_not_taken_back(tmp_path):
     await _delta(client, "msg-a", "Running the command now.")
     await _completed(client, {"id": "msg-a", "type": "agentMessage", "text": "Running the command now."})
     await client.steer(TurnInput(text="also BANANA"), "m2")
+    assert await _started(client, _user_item("m2")) == [
+        ev.SteerDelivered(client_msg_id="m2", retracted_text=""),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_a_steer_without_an_answer_may_still_be_delivered(tmp_path):
+    # No answer in time: Codex can have the message. The delivery is still
+    # known by its id; the engine queues it at the end of the turn otherwise.
+    client = _client(tmp_path)
+    client._transport.request = _Requests(
+        TransportDiedError("codex app-server did not answer turn/steer within 10s"),
+    )
+    assert await client.steer(TurnInput(text="x"), "m2") is True
     assert await _started(client, _user_item("m2")) == [
         ev.SteerDelivered(client_msg_id="m2", retracted_text=""),
     ]

@@ -936,6 +936,11 @@ class SessionManager:
     #  Messages (delegate to DB)                                           #
     # ------------------------------------------------------------------ #
 
+    async def add_messages(self, session_id: str, rows: list[dict]) -> list[int]:
+        """Add several messages in one transaction: all of them or none (see
+        :meth:`nerve.db.messages.MessageStore.add_messages`)."""
+        return await self.db.add_messages(session_id, rows)
+
     async def add_message(
         self,
         session_id: str,
