@@ -89,6 +89,7 @@ function detail(overrides: Partial<SkillDetail>): SkillDetail {
     has_scripts: false,
     has_assets: false,
     references: [],
+    files: [],
     stats: { total_invocations: 0, success_count: 0, avg_duration_ms: null, last_used: null },
     recent_usage: [],
     ...overrides,
@@ -120,6 +121,28 @@ beforeEach(() => {
 });
 
 describe('SkillDetailPage', () => {
+  it('lists each file of the skill, not only the references', async () => {
+    getSkill.mockResolvedValue(detail({
+      references: ['guide.md'],
+      files: ['assets/logo.svg', 'assets/dot.png', 'guide.md', 'references/guide.md'],
+    }));
+    renderPage();
+
+    const files = await screen.findByRole('region', { name: 'Files' });
+    expect(within(files).getAllByRole('listitem').map(item => item.textContent)).toEqual([
+      'assets/logo.svg', 'assets/dot.png', 'guide.md', 'references/guide.md',
+    ]);
+    expect(screen.queryByRole('heading', { name: 'References' })).not.toBeInTheDocument();
+  });
+
+  it('shows no file list for a skill with SKILL.md only', async () => {
+    getSkill.mockResolvedValue(detail({}));
+    renderPage();
+
+    expect(await screen.findByText('Metadata')).toBeInTheDocument();
+    expect(screen.queryByRole('region', { name: 'Files' })).not.toBeInTheDocument();
+  });
+
   it('shows a platform skill read only, without edit or delete controls', async () => {
     getSkill.mockResolvedValue(detail({ source: 'platform' }));
     toggleSkill.mockResolvedValue({ id: 'beta', enabled: false });

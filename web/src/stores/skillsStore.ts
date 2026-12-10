@@ -85,7 +85,12 @@ export interface SkillDetail extends Skill {
   has_references: boolean;
   has_scripts: boolean;
   has_assets: boolean;
+  /** The files under `references/`, as paths relative to it. */
   references: string[];
+  /** Each file of the skill folder other than `SKILL.md` and `scripts/`,
+   * as paths relative to the skill folder: the files that `skill_get`
+   * lists. */
+  files: string[];
   stats: {
     total_invocations: number;
     success_count: number;
