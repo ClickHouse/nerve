@@ -191,6 +191,12 @@ class AgentClient(Protocol):
         """Whether :meth:`steer` works on this client."""
         return False
 
+    def arrived_steers(self) -> set[str]:
+        """The ids of steered messages that the model has, also when
+        :meth:`receive_turn` did not yield their ``SteerDelivered`` yet (its
+        consumer was stopped). The default: none."""
+        return set()
+
     async def stop_task(self, task_id: str) -> None:
         """Stop one background task (sub-agent, shell, workflow) of the
         runtime without touching the turn. The default: unsupported."""

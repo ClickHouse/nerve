@@ -285,8 +285,11 @@ async def test_a_message_carries_its_client_msg_id(ws, monkeypatch):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("frame_mode,mode", [("steer", "steer"), ("queue", "queue"), (None, "queue"), ("other", "queue")])
-async def test_a_message_carries_its_send_mode(ws, monkeypatch, frame_mode, mode):
+@pytest.mark.parametrize("frame_mode,window,mode", [
+    ("steer", 7, "steer"), ("steer", None, "queue"), ("queue", 7, "queue"),
+    (None, 7, "queue"), ("other", 7, "queue"),
+])
+async def test_a_message_carries_its_send_mode(ws, monkeypatch, frame_mode, window, mode):
     runs: list[dict] = []
     done = asyncio.Event()
 
@@ -296,6 +299,9 @@ async def test_a_message_carries_its_send_mode(ws, monkeypatch, frame_mode, mode
         return ""
 
     monkeypatch.setattr(ws.engine, "run", _run)
+    # The steering window open when the frame arrives: a steer goes only
+    # into it, and without one it is queued.
+    monkeypatch.setattr(ws.engine, "steer_window", lambda _sid: window)
     echoes: list[dict] = []
 
     async def _listener(_sid, message):
@@ -313,6 +319,7 @@ async def test_a_message_carries_its_send_mode(ws, monkeypatch, frame_mode, mode
 
     (run,) = runs
     assert run["mode"] == mode
+    assert run["steer_window"] == (window if mode == "steer" else None)
     (echo,) = [m for m in echoes if m.get("type") == "user_message"]
     # A steer gets an id when the frame has none: the echo and the delivery
     # carry the same one.

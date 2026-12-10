@@ -405,6 +405,8 @@ class _Steer:
     delivered: bool = False
     # Its turn (or the attempt it went to) ended before it was delivered.
     turn_over: bool = False
+    # The client it went to.
+    client: Any = None
 
 
 @dataclass
@@ -3570,6 +3572,18 @@ class AgentEngine:
         if self.__dict__.get("_steer_stopped", {}).get(session_id) is asyncio.current_task():
             return
         self._steer_state()[0][session_id] = client
+        windows = self.__dict__.setdefault("_steer_windows", {})
+        self.__dict__["_steer_window_seq"] = self.__dict__.get("_steer_window_seq", 0) + 1
+        windows[session_id] = self.__dict__["_steer_window_seq"]
+
+    def steer_window(self, session_id: str) -> int | None:
+        """The id of the session's open steering window (one turn attempt
+        that takes steered messages), or ``None``. The WebSocket takes it when
+        a message arrives: the message goes only into that attempt
+        (``run(steer_window=...)``), not into one that starts later."""
+        if self._steer_state()[0].get(session_id) is None:
+            return None
+        return self.__dict__.get("_steer_windows", {}).get(session_id)
 
     def _close_steering(self, session_id: str, *, stop: bool = False) -> None:
         """No more steered messages into the running turn: a stop started
@@ -3595,10 +3609,38 @@ class AgentEngine:
         _targets, pending = self._steer_state()
         for steer in pending.get(session_id, ()):
             steer.turn_over = True
+        # The model has the ones whose delivery reached the client but not
+        # the engine (the turn's consumer stopped first): never queued again.
+        for steer in self._take_arrived_steers(session_id):
+            logger.warning(
+                "Session %s: a steered message reached the runtime after its "
+                "turn was read; not stored in the transcript", session_id,
+            )
         left = [s for s in pending.get(session_id, ()) if s.accepted]
         if left:
             self._requeue_steers(session_id, left)
             await self._emit_queue_update(session_id)
+
+    def _take_arrived_steers(self, session_id: str) -> list[_Steer]:
+        """The pending steers of the session that the model has but whose
+        ``SteerDelivered`` the engine did not process (``arrived_steers`` of
+        the client they went to). They leave the pending list as delivered."""
+        _targets, pending = self._steer_state()
+        listed = pending.get(session_id, [])
+        arrived: list[_Steer] = []
+        for steer in list(listed):
+            report = getattr(steer.client, "arrived_steers", None)
+            try:
+                ids = report() if callable(report) else set()
+            except Exception:  # noqa: BLE001 (no report: not arrived)
+                ids = set()
+            if steer.client_msg_id in ids and not steer.delivered:
+                steer.delivered = True
+                listed.remove(steer)
+                arrived.append(steer)
+        if not listed:
+            pending.pop(session_id, None)
+        return arrived
 
     def _requeue_steers(self, session_id: str, steers: list[_Steer]) -> None:
         """Run each steered message as a queued message, in send order."""
@@ -3641,8 +3683,10 @@ class AgentEngine:
         image_refs: list[dict[str, Any]] | None,
         actor: Actor | None,
         client_msg_id: str | None,
+        steer_window: int | None = None,
     ) -> bool:
-        """Send the message into the session's running turn. ``True``: the
+        """Send the message into the session's running turn. With
+        ``steer_window``, only into that steering window. ``True``: the
         runtime took it, and it is listed as ``steering`` until the model
         reads it. ``False``: no turn that takes it (none, a compact, a stop
         that started, a client that cannot steer) or the runtime refused it;
@@ -3654,6 +3698,7 @@ class AgentEngine:
             or self.sessions.get_client(session_id) is not client
             or not self._accepting_turns
             or self.sessions.closing_reason(session_id)
+            or (steer_window is not None and self.steer_window(session_id) != steer_window)
         ):
             return False
         steer = _Steer(
@@ -3668,6 +3713,7 @@ class AgentEngine:
             image_refs=image_refs,
             actor=actor,
             created_at=_iso_now(),
+            client=client,
         )
         # Listed before the request: the runtime can deliver it before the
         # request returns.
@@ -3801,7 +3847,17 @@ class AgentEngine:
 
         write = asyncio.ensure_future(_write())
         write.add_done_callback(_log_write_failure)
+        # The run waits for it before its lock passes (_await_turn_write).
+        self.__dict__.setdefault("_turn_writes", {})[session_id] = write
         await asyncio.shield(write)
+
+    async def _await_turn_write(self, session_id: str) -> None:
+        """Wait for the rows that a stop left writing: the next turn and its
+        rows come after them."""
+        write = self.__dict__.get("_turn_writes", {}).pop(session_id, None)
+        if write is not None and not write.done():
+            with contextlib.suppress(BaseException):
+                await asyncio.shield(write)
 
     @staticmethod
     def _turn_part_rows(
@@ -5248,6 +5304,7 @@ class AgentEngine:
         origin: str | None = None,
         drop_leading_thinking: bool = False,
         mode: str = "queue",
+        steer_window: int | None = None,
     ) -> str:
         """Run the agent for a user message and return the final text response.
 
@@ -5306,6 +5363,9 @@ class AgentEngine:
                       ``""`` at once; the reply comes in the running turn.
                       Where the turn cannot take it, the message is queued.
                       ``"queue"`` (the default): it waits for the turn to end.
+            steer_window: With ``mode="steer"``: the steering window
+                      (:meth:`steer_window`) that was open when the message
+                      arrived. A later one does not take it.
 
         Raises:
             NotAcceptingTurnsError: the engine is draining. The user message
@@ -5330,6 +5390,7 @@ class AgentEngine:
             origin=origin,
             drop_leading_thinking=drop_leading_thinking,
             mode=mode,
+            steer_window=steer_window,
         )).text
 
     async def run_turn(
@@ -5382,6 +5443,7 @@ class AgentEngine:
         compact: bool = False,
         mode: str = "queue",
         requeued: bool = False,
+        steer_window: int | None = None,
     ) -> TurnResult:
         """``run()`` plus how the invocation's turn ended. ``compact``: the
         turn is the compact of :meth:`compact_session`, not a message.
@@ -5409,7 +5471,7 @@ class AgentEngine:
         if mode == "steer" and not (internal or compact or requeued) and await self._try_steer(
             session_id, user_message, source=source, channel=channel,
             origin=origin, model=model, images=images, image_refs=image_refs,
-            actor=actor, client_msg_id=client_msg_id,
+            actor=actor, client_msg_id=client_msg_id, steer_window=steer_window,
         ):
             # In the running turn: its record covers the message.
             return TurnResult("", TurnOutcome("completed"))
@@ -5637,6 +5699,8 @@ class AgentEngine:
                     takes_steers=takes_steers,
                 )
             finally:
+                # The turn's rows are stored before anything that follows it.
+                await self._await_turn_write(session_id)
                 # Steered messages that the turn did not read run next.
                 await self._end_steering(session_id, run_ended=True)
                 self.sessions.mark_not_running(session_id)
@@ -6102,9 +6166,16 @@ class AgentEngine:
                     "blocks": st.ordered_blocks[st.block_floor:] or None,
                     "actor": None,   # the model's own partial output
                 }
-                if st.parts:
+                # Steered messages that the model read after the last event
+                # that this turn processed: after the partial reply.
+                late = [
+                    {"role": "user", "content": s.db_text, "channel": s.channel,
+                     "blocks": s.image_refs, "actor": s.actor}
+                    for s in self._take_arrived_steers(session_id)
+                ]
+                if st.parts or late:
                     await self._store_turn_rows(
-                        session_id, [*self._turn_part_rows(st, channel), last],
+                        session_id, [*self._turn_part_rows(st, channel), last, *late],
                     )
                 else:
                     await self.sessions.add_message(session_id, **last)
