@@ -36,7 +36,6 @@ from nerve.skills.library import (
     MAX_NAME_BYTES,
     MAX_SLUG_BYTES,
     MAX_TAGS,
-    REFERENCES_DIR,
     SCHEMA_VERSION,
     SKILL_FILE,
     SLUG_RE,
@@ -53,6 +52,7 @@ from nerve.skills.library import (
     _text,
     _version,
 )
+from nerve.skills.library_files import KIND_IMAGE, file_kind
 
 logger = logging.getLogger(__name__)
 
@@ -349,21 +349,26 @@ def parse_browse(payload: Any) -> BrowseResult:
 
 @dataclass(frozen=True)
 class ContentFile:
+    """A file of a version: the text of a text file, the bytes of an image
+    (:func:`~nerve.skills.library_files.file_kind`)."""
+
     path: str
-    content: str
+    content: str | bytes
 
 
 def content_files(folder: Path) -> list[ContentFile]:
-    """The files of a cache folder as text: ``SKILL.md`` first, then the
-    files under ``references/`` in path order. Blocking."""
+    """The files of a cache folder: ``SKILL.md`` first, then every other
+    file in byte order of its path. Each file is read by its kind, so an
+    image never fails the read. Blocking."""
     files = [ContentFile(SKILL_FILE, (folder / SKILL_FILE).read_text(encoding="utf-8"))]
-    references = folder / REFERENCES_DIR
-    if references.is_dir():
-        for path in sorted(references.rglob("*"), key=lambda p: p.as_posix().encode()):
-            if path.is_file() and not path.is_symlink():
-                files.append(ContentFile(
-                    path.relative_to(folder).as_posix(), path.read_text(encoding="utf-8"),
-                ))
+    for path in sorted(folder.rglob("*"), key=lambda p: p.as_posix().encode()):
+        rel = path.relative_to(folder).as_posix()
+        if rel == SKILL_FILE or not path.is_file() or path.is_symlink():
+            continue
+        if file_kind(rel) == KIND_IMAGE:
+            files.append(ContentFile(rel, path.read_bytes()))
+        else:
+            files.append(ContentFile(rel, path.read_text(encoding="utf-8")))
     return files
 
 
@@ -421,8 +426,8 @@ class LibraryBrowser:
         return next((item for item in result.items if item.id == item_id), None)
 
     async def content(self, digest: str, size: int) -> list[ContentFile]:
-        """The files of the archive ``digest`` as text. Raises
-        :class:`BrowseError`."""
+        """The files of the archive ``digest`` (:func:`content_files`).
+        Raises :class:`BrowseError`."""
         try:
             folder = await self.library.fetch_content(digest, size)
             return await asyncio.to_thread(content_files, folder)

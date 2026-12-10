@@ -28,7 +28,9 @@ from nerve.skills.library import (
 )
 from nerve.skills.manager import SkillCopyError, SkillManager
 from tests.conftest import TEST_ACTOR
-from tests.test_skill_library import DECK, FIXTURES, PRINCIPAL
+from tests.test_skill_library import (
+    DECK, FIXTURES, GIF89, PNG, PRINCIPAL, WEBP, WIDE_ARCHIVE, WIDE_FILES, _stored,
+)
 from tests.test_skill_library_browse import (
     BrowsingGateway,
     _api,
@@ -480,6 +482,45 @@ class TestPinRoutes:
         assert [(a.status_code, a.json()["detail"]["code"]) for a in answers] == [(404, "no_offer")] * 2
 
 
+    @pytest.mark.asyncio
+    async def test_the_offer_of_a_release_with_images(
+        self, tmp_path, db, gateway, external, unlocked, monkeypatch, bypass_auth,
+    ):
+        """An image has a diff with binary true and no lines: unchanged when
+        its bytes are the same, else created, modified or deleted. An SVG is
+        text and has its lines."""
+        gateway.publish("deck", {
+            "SKILL.md": "Use it.\n", "same.png": PNG, "changed.png": PNG, "removed.gif": GIF89,
+            "logo.svg": "<svg/>\n",
+        }, installed_by="available")
+        gateway.installs[DECK] = "agent"
+        gateway.pins[DECK] = 1
+        gateway.publish("deck", {
+            "SKILL.md": "Use it.\n", "same.png": PNG, "changed.png": PNG + b"\x00", "added.webp": WEBP,
+            "logo.svg": '<svg width="2"/>\n',
+        }, version=2, installed_by="available")
+        async with _running(tmp_path, db, gateway) as (engine, _), \
+                _api(engine, db, monkeypatch, bypass_auth) as http:
+            answer = await http.get(f"/api/skills/library/offers/{DECK}")
+        assert answer.status_code == 200, answer.text
+        files = answer.json()["files"]
+        assert [(f["path"], f["status"], f["binary"]) for f in files] == [
+            ("SKILL.md", "unchanged", False),
+            ("added.webp", "created", True),
+            ("changed.png", "modified", True),
+            ("logo.svg", "modified", False),
+            ("removed.gif", "deleted", True),
+            ("same.png", "unchanged", True),
+        ]
+        for diff in files:
+            if diff["binary"]:
+                assert (diff["hunks"], diff["patch"], diff["stats"], diff["truncated"]) == (
+                    [], "", {"additions": 0, "deletions": 0}, False,
+                )
+        [svg] = [f for f in files if f["path"] == "logo.svg"]
+        assert svg["stats"] == {"additions": 1, "deletions": 1} and svg["patch"]
+
+
 # --- Own copy -------------------------------------------------------------------
 
 
@@ -526,6 +567,31 @@ class TestOwnCopy:
         assert not listed[DECK]["enabled"] and listed[DECK]["installed_by"] == "agent"
         assert copy_detail["name"] == "Catalog deck"
         assert gateway.installs == {DECK: "agent"}
+
+    @pytest.mark.asyncio
+    async def test_the_copy_has_each_file_of_the_release_byte_for_byte(
+        self, tmp_path, db, gateway, external, unlocked, monkeypatch, bypass_auth,
+    ):
+        """The wide example: a file beside SKILL.md, a file 5 names deep, an
+        SVG and an image. The Skills page lists them."""
+        stored = _stored(json.loads(WIDE_FILES.read_bytes()))
+        digest = gateway.publish("deck", archive=WIDE_ARCHIVE.read_bytes(), installed_by="available")
+        gateway.installs[DECK] = "agent"
+        async with _running(tmp_path, db, gateway) as (engine, _), \
+                _api(engine, db, monkeypatch, bypass_auth) as http:
+            library_detail = (await http.get(f"/api/skills/{DECK}")).json()
+            answer = await http.post(f"/api/skills/library/copies/{DECK}?version=1&digest={digest}")
+            assert answer.status_code == 200, answer.text
+            copy_detail = (await http.get("/api/skills/deck")).json()
+        copy = tmp_path / "ws" / "skills" / "deck"
+        copied = {
+            p.relative_to(copy).as_posix(): p.read_bytes() for p in copy.rglob("*") if p.is_file()
+        }
+        others = {path: data for path, data in stored.items() if path != "SKILL.md"}
+        assert {path: data for path, data in copied.items() if path != "SKILL.md"} == others
+        assert sorted(others) == ["assets/dot.png", "assets/logo.svg", "docs/a/b/c/deep.md", "guide.md"]
+        assert library_detail["files"] == copy_detail["files"] == sorted(others)
+        assert library_detail["references"] == copy_detail["references"] == []
 
     @pytest.mark.asyncio
     async def test_an_item_that_becomes_required_during_the_copy(

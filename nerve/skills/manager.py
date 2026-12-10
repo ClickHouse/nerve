@@ -51,6 +51,7 @@ import yaml
 
 from nerve.config import ensure_not_locked, is_locked
 from nerve.db import Database
+from nerve.skills.library_files import KIND_IMAGE, file_kind
 from nerve.skills.sources import (
     SOURCE_PLATFORM,
     SOURCE_WORKSPACE,
@@ -81,6 +82,7 @@ __all__ = [
     "SkillContentError",
     "SkillCopyError",
     "SkillExistsError",
+    "SkillFile",
     "SkillIdError",
     "SkillManager",
     "SkillMeta",
@@ -125,6 +127,19 @@ class SkillContent(SkillMeta):
     content: str = ""   # Markdown body (after frontmatter)
     raw: str = ""       # Full SKILL.md file
     digest: str | None = None   # When the source gives one
+
+
+@dataclass(frozen=True)
+class SkillFile:
+    """A file of a skill folder (:meth:`SkillManager.read_reference`).
+    ``path`` is the real path of the file, and ``rel`` its path relative to
+    the skill folder. ``text`` is ``None`` for an image, and for another
+    file that is not UTF-8 text."""
+
+    path: Path
+    rel: str
+    size: int
+    text: str | None
 
 
 @dataclass(frozen=True)
@@ -461,6 +476,30 @@ def _files_under(root: Path) -> list[str]:
     if not root.is_dir():
         return []
     return sorted(str(f.relative_to(root)) for f in root.rglob("*") if f.is_file())
+
+
+# The folder of a skill whose files skill_run_script runs.
+SCRIPTS_DIR = "scripts"
+
+
+def _skill_files(folder: Path) -> list[str]:
+    """The files of the skill folder ``folder`` that the skill tools name:
+    each file other than ``SKILL.md`` and the files under ``scripts/``, as
+    paths relative to the folder, sorted. A file or folder whose name
+    starts with a dot is left out, and so is all that a hidden folder
+    holds."""
+    files: list[str] = []
+    for root, dirs, names in os.walk(folder):
+        here = Path(root).relative_to(folder)
+        dirs[:] = [
+            name for name in dirs
+            if not name.startswith(".") and not (here == Path(".") and name == SCRIPTS_DIR)
+        ]
+        for name in names:
+            rel = (here / name).as_posix()
+            if not name.startswith(".") and rel != "SKILL.md":
+                files.append(rel)
+    return sorted(files)
 
 
 class SkillManager:
@@ -973,8 +1012,9 @@ class SkillManager:
         Nerve writes the frontmatter of the copy from ``name``,
         ``description`` and ``version``. After it comes the text of
         ``source/SKILL.md`` after its frontmatter block, as it is and with
-        no parse, so no frontmatter key of that file gets into the copy. The
-        files under ``references/`` are copied as they are. The copy is
+        no parse, so no frontmatter key of that file gets into the copy.
+        Each other file of ``source`` is copied byte for byte, at the same
+        path. The copy is
         written into a new hidden folder beside ``skills/`` and renamed into
         place; an existing ``skills/<copy_id>`` is never changed. When the
         off step fails, the copy is removed.
@@ -1018,7 +1058,7 @@ class SkillManager:
                     "Nerve cannot write the name and the description of this skill "
                     "as the frontmatter of a copy."
                 )
-            references = source / "references"
+            others = [rel for rel in _files_under(source) if rel != "SKILL.md"]
             skills_dir.mkdir(parents=True, exist_ok=True)
             if os.path.lexists(target):
                 raise SkillExistsError(copy_id)
@@ -1029,9 +1069,9 @@ class SkillManager:
             os.mkdir(folder)
             try:
                 (folder / "SKILL.md").write_bytes(text.encode("utf-8"))
-                for rel in _files_under(references):
-                    (folder / "references" / rel).parent.mkdir(parents=True, exist_ok=True)
-                    shutil.copyfile(references / rel, folder / "references" / rel)
+                for rel in others:
+                    (folder / rel).parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copyfile(source / rel, folder / rel)
                 if os.path.lexists(target):
                     raise SkillExistsError(copy_id)
                 try:
@@ -1164,6 +1204,18 @@ class SkillManager:
             return []
         return await asyncio.to_thread(_files_under, entry.path / "references")
 
+    async def list_files(
+        self, skill_id: str, skill_set: SessionSkillSet | None = None,
+    ) -> list[str]:
+        """The files of a skill that ``skill_read_reference`` reads: each
+        file of the skill folder other than ``SKILL.md`` and the files under
+        ``scripts/``, as paths relative to the skill folder, sorted. Hidden
+        names are left out."""
+        entry = self.resolve(skill_id, skill_set)
+        if entry is None:
+            return []
+        return await asyncio.to_thread(_skill_files, entry.path)
+
     async def list_scripts(
         self, skill_id: str, skill_set: SessionSkillSet | None = None,
     ) -> list[str]:
@@ -1175,21 +1227,43 @@ class SkillManager:
 
     async def read_reference(
         self, skill_id: str, rel_path: str, skill_set: SessionSkillSet | None = None,
-    ) -> str | None:
-        """Read a reference file from a skill."""
+    ) -> SkillFile | None:
+        """A file of a skill. ``rel_path`` is first a path relative to the
+        ``references/`` folder of the skill, then, when no file is there, a
+        path relative to the skill folder. The real path of the file (after
+        each link) must be inside the skill folder. ``None`` when no such
+        file exists.
+
+        The text of a text file is read as text. An image
+        (:func:`~nerve.skills.library_files.file_kind`) has no text, and
+        neither does another file that is not UTF-8 text."""
         entry = self.resolve(skill_id, skill_set)
         if entry is None:
             return None
         skill_dir = entry.path
-        ref_file = skill_dir / "references" / rel_path
-        # Prevent path traversal
-        try:
-            ref_file.resolve().relative_to(skill_dir.resolve())
-        except ValueError:
+
+        def _read() -> SkillFile | None:
+            root = skill_dir.resolve()
+            for candidate in (skill_dir / "references" / rel_path, skill_dir / rel_path):
+                # Prevent path traversal, also through a link.
+                real = candidate.resolve()
+                try:
+                    rel = real.relative_to(root).as_posix()
+                except ValueError:
+                    continue
+                if not real.is_file():
+                    continue
+                size = real.stat().st_size
+                if file_kind(rel) == KIND_IMAGE:
+                    return SkillFile(real, rel, size, None)
+                try:
+                    text = real.read_text(encoding="utf-8")
+                except UnicodeDecodeError:
+                    text = None
+                return SkillFile(real, rel, size, text)
             return None
-        if not ref_file.exists() or not ref_file.is_file():
-            return None
-        return await asyncio.to_thread(ref_file.read_text, encoding="utf-8")
+
+        return await asyncio.to_thread(_read)
 
     async def run_script(
         self,

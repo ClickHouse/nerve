@@ -13,6 +13,7 @@ to the model.
 from __future__ import annotations
 
 import asyncio
+import base64
 import json
 import os
 from pathlib import Path
@@ -91,12 +92,17 @@ from nerve.skills.library_proposals import (
     send_proposal,
 )
 from nerve.skills.library_browse import LibraryBrowser
+from nerve.skills.library_files import KIND_IMAGE, file_kind
 from nerve.skills.manager import SessionSkill, SessionSkillSet
 
 FIXTURES = Path(__file__).parent / "fixtures" / "library"
 SESSION = "20241203-0915-a1b2c3d4"
 SESSION_TITLE = "Handover of the early shift"
 FOLDER = "library-proposals/handover-notes"
+# A 1 x 1 PNG image, the image of the wide example of the contract.
+PNG = base64.b64decode(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==",
+)
 LIBRARY_TOOLS = {SEARCH_TOOL, PROPOSE_TOOL, LIST_TOOL, OFFER_INSTALL_TOOL}
 
 
@@ -248,6 +254,27 @@ class TestTheCandidate:
         ]
         assert candidate.files[1][1] == "# Escalations\n"
 
+    def test_a_file_of_each_kind_at_any_allowed_path(self, tmp_path):
+        """Text files beside SKILL.md and 5 names deep, an SVG, and images:
+        the text of each text file and the bytes of each image."""
+        files = {
+            "SKILL.md": "---\nname: Handover notes\n---\n\nRead guide.md first.\n",
+            "guide.md": "# Guide\n",
+            "docs/a/b/c/deep.md": "# Deep\n",
+            "scripts/notes.md": "# Notes\n",
+            "assets/logo.svg": "<svg/>\n",
+            "assets/dot.png": PNG,
+            "assets/photo.jpg": b"\xff\xd8\xff\xe0",
+            "assets/photo.jpeg": b"\xff\xd8\xff\xdb",
+            "assets/anim.gif": b"GIF89a",
+            "assets/still.webp": b"RIFF\x04\x00\x00\x00WEBP",
+        }
+        _candidate(tmp_path, files=files)
+        candidate = read_candidate(tmp_path, FOLDER)
+        assert dict(candidate.files) == files
+        assert [path for path, _ in candidate.files] == sorted(files)
+        assert isinstance(dict(candidate.files)["assets/dot.png"], bytes)
+
     def test_without_frontmatter_the_name_is_the_folder_name(self, tmp_path):
         _candidate(tmp_path, "library-proposals/shift-checklist", {"SKILL.md": "# Shift checklist\n"})
         candidate = read_candidate(tmp_path, "./library-proposals//shift-checklist/")
@@ -259,19 +286,29 @@ class TestTheCandidate:
 
     @pytest.mark.parametrize("files", [
         {"SKILL.md": "x", "scripts/run.sh": "echo hi\n"},
-        {"SKILL.md": "x", "notes.md": "x"},
         {"SKILL.md": "x", "references/data.json": "{}"},
         {"SKILL.md": "x", ".hidden": "x"},
         {"SKILL.md": "x", "references/a/b/c/d/e.md": "x"},
+        {"SKILL.md": "x", "a/b/c/d/" + "p" * 90 + ".md": "x"},
         {"SKILL.md": "x", "references/x.md": b"\xff\xfe"},
         {"SKILL.md": "x", "references/x.md": "a\x00b"},
         {"SKILL.md": "x", "references/x.md": "x" * (128 * 1024 + 1)},
         {"SKILL.md": "---\nname: " + "n" * 257 + "\n---\n"},
         {"SKILL.md": "---\nname: x\ndescription: " + "d" * 1025 + "\n---\n"},
         {"SKILL.md": "x", **{f"references/r{n:02}.md": "x" for n in range(64)}},
+        {"SKILL.md": "x", "references/SKILL.md": "x"},
+        {"SKILL.md": "x", "a/skill.md": "x"},
+        {"SKILL.md": "x", "logo.PNG": PNG},
+        {"SKILL.md": "x", "logo.svg": b"\xff<svg/>"},
+        {"SKILL.md": "x", "logo.png": b"GIF89a"},
+        {"SKILL.md": "x", "logo.png": b""},
+        {"SKILL.md": "x", "logo.webp": b"RIFF"},
+        {"SKILL.md": "x", "logo.png": PNG + b"x" * (128 * 1024)},
     ], ids=[
-        "a script", "another file", "another suffix", "a hidden file", "too deep", "not utf-8",
+        "a script", "another suffix", "a hidden file", "too deep", "over 100 bytes", "not utf-8",
         "a NUL", "too large", "a long name", "a long description", "65 files",
+        "a nested SKILL.md", "a nested skill.md", "an upper-case suffix", "an svg not utf-8",
+        "a png with gif bytes", "an empty image", "a short webp", "a large image",
     ])
     def test_a_folder_with_another_file_or_a_broken_file_is_refused(self, tmp_path, files):
         _candidate(tmp_path, files=files)
@@ -335,10 +372,35 @@ class TestTheCandidate:
         assert (candidate.name, candidate.description) == ("Handover notes", "Write the handover notes.")
         assert candidate.files == (("SKILL.md", text), ("references/a.md", "# A\n"))
 
-    def test_an_empty_folder_of_another_name_is_refused(self, tmp_path):
+    def test_a_folder_that_a_skill_cannot_have_is_refused_also_when_empty(self, tmp_path):
+        root = _candidate(tmp_path, files={"SKILL.md": "x"})
+        (root / "a" / "b" / "c" / "d" / "e").mkdir(parents=True)
+        refused = _refused(tmp_path)
+        assert "folder 'a/b/c/d/e'" in refused.message
+        assert "at most 5 names deep" in refused.message
+        assert ".png, .jpg, .jpeg, .gif and .webp images" in refused.message
+
+    def test_an_empty_folder_that_a_skill_can_have_is_read(self, tmp_path):
         root = _candidate(tmp_path, files={"SKILL.md": "x"})
         (root / "scripts").mkdir()
-        assert "folder 'scripts'" in _refused(tmp_path).message
+        (root / "a" / "b" / "c" / "d").mkdir(parents=True)
+        assert [path for path, _ in read_candidate(tmp_path, FOLDER).files] == ["SKILL.md"]
+
+    def test_a_nested_skill_md_is_refused_with_the_rule(self, tmp_path):
+        _candidate(tmp_path, files={"SKILL.md": "x", "sub/SKILL.md": "x"})
+        refused = _refused(tmp_path)
+        assert "file 'sub/SKILL.md'" in refused.message
+        assert "Only the top folder has a SKILL.md." in refused.message
+
+    @pytest.mark.parametrize(("name", "content", "says"), [
+        ("logo.png", b"", "is an empty image"),
+        ("logo.png", b"GIF89a", "does not start with the signature of a PNG image"),
+        ("logo.jpg", PNG, "does not start with the signature of a JPEG image"),
+    ])
+    def test_an_image_is_checked_before_it_is_sent(self, tmp_path, name, content, says):
+        _candidate(tmp_path, files={"SKILL.md": "x", name: content})
+        refused = _refused(tmp_path)
+        assert refused.message == f"The file {name!r} {says}."
 
     def test_a_folder_with_too_many_entries_is_refused_before_it_is_read(self, tmp_path):
         root = _candidate(tmp_path, files={"SKILL.md": "x"})
@@ -461,6 +523,37 @@ class TestTheArguments:
             inputs=[], session_id="", requested_by=None,
         )
         assert arguments == wire
+
+    def test_the_arguments_with_an_image_are_the_contract_example(self, tmp_path):
+        """The files of propose_change_image.json, read from a folder: the
+        content of an image is the standard base64 of its bytes."""
+        wire = _json("propose_change_image.json")
+        files = {
+            f["path"]: base64.b64decode(f["content"], validate=True)
+            if file_kind(f["path"]) == KIND_IMAGE else f["content"]
+            for f in wire["files"]
+        }
+        assert any(isinstance(content, bytes) for content in files.values())
+        _candidate(tmp_path, files=files)
+        read = read_candidate(tmp_path, FOLDER)
+        assert dict(read.files) == files
+        candidate = Candidate(name=wire["name"], description=wire["description"], files=read.files)
+        sessions = [session["id"] for session in wire["sessions"]]
+        arguments = proposal_arguments(
+            item=wire["item"], base_version=wire["baseVersion"], candidate=candidate,
+            rationale=wire["rationale"], inputs=wire["inputs"],
+            session_id=sessions[0] if sessions else "", requested_by=wire["requestedBy"],
+        )
+        expected = {**wire, "sessions": [{"id": id, "title": ""} for id in sessions]}
+        assert {**arguments, "files": None} == {**expected, "files": None}
+        assert sorted(arguments["files"], key=lambda f: f["path"]) == sorted(
+            wire["files"], key=lambda f: f["path"],
+        )
+        # Nerve sends the files in byte order of their paths.
+        paths = [f["path"] for f in arguments["files"]]
+        assert paths == sorted(paths, key=str.encode)
+        assert list(arguments) == list(wire)
+        assert json.loads(encode_arguments(arguments)) == arguments
 
     def test_a_person_that_is_not_a_principal_is_not_stated(self):
         candidate, _ = _fixture_candidate("propose_change_new.json")
@@ -731,6 +824,29 @@ class TestTheCall:
         (scripts / "run.py").write_text("print()\n", encoding="utf-8")
         error = await rig.refused()
         assert error.code == CANDIDATE_INVALID and "scripts" in error.message
+        assert rig.fake.requests == []
+
+    async def test_an_image_goes_as_base64(self, rig):
+        (rig.workspace / FOLDER / "assets").mkdir()
+        (rig.workspace / FOLDER / "assets" / "dot.png").write_bytes(PNG)
+        await rig.propose()
+        [sent] = rig.fake.bodies
+        files = {f["path"]: f["content"] for f in sent["files"]}
+        assert list(files) == ["SKILL.md", "assets/dot.png", "references/escalations.md"]
+        assert base64.b64decode(files["assets/dot.png"], validate=True) == PNG
+        assert files["references/escalations.md"] == "# Escalations\n"
+        assert rig.fake.requests[0].content == encode_arguments(sent)
+
+    async def test_images_count_a_third_more_against_the_size(self, rig):
+        """Six images of 120 KiB are 720 KiB of bytes, and more than 896
+        KiB in base64."""
+        assets = rig.workspace / FOLDER / "assets"
+        assets.mkdir()
+        for n in range(6):
+            (assets / f"i{n}.png").write_bytes(PNG + bytes(120 * 1024 - len(PNG)))
+        error = await rig.refused()
+        assert (error.code, error.message) == (CANDIDATE_INVALID, TOO_LARGE_SENTENCE)
+        assert "An image counts a third more than its size" in error.message
         assert rig.fake.requests == []
 
     async def test_a_candidate_that_is_too_large_is_not_sent(self, rig):

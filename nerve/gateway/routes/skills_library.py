@@ -23,7 +23,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request
 
 from nerve.config import ensure_not_locked
 from nerve.gateway.auth import refuse_non_person, require_auth
-from nerve.gateway.diff import compute_file_diff
+from nerve.gateway.diff import compute_binary_file_diff, compute_file_diff
 from nerve.gateway.routes._deps import get_deps
 from nerve.gateway.routes.skills import SHADOWED_SKILL_IDS
 from nerve.identity import Actor
@@ -253,11 +253,20 @@ async def browse_library(
     }
 
 
+def _item_file(file: ContentFile) -> dict:
+    """A file of the item detail: ``{path, content}`` for a text file,
+    ``{path, size, binary: true}`` with no content for an image."""
+    if isinstance(file.content, bytes):
+        return {"path": file.path, "size": len(file.content), "binary": True}
+    return {"path": file.path, "content": file.content}
+
+
 @router.get(f"{PREFIX}/items/{{item_id:path}}")
 async def library_item(item_id: str):
-    """One item with its files as text: from the cache for an item of the
-    agent's set, else from its archive, which Nerve fetches by digest,
-    checks and keeps in the cache. For an item that is not in the set,
+    """One item with its files: from the cache for an item of the agent's
+    set, else from its archive, which Nerve fetches by digest, checks and
+    keeps in the cache. A text file has its text; an image has its size and
+    no content (:func:`_item_file`). For an item that is not in the set,
     Nerve asks the gateway each time whether the organization offers it.
     The detail of an item of the set has no use count (``agents`` null)."""
     item_id = _item_id(item_id)
@@ -292,7 +301,7 @@ async def library_item(item_id: str):
         "size": source.size,
         "agents": found.agents if found is not None else None,
         "installed_by": _installed_by(browser.library.catalog, item_id),
-        "files": [{"path": f.path, "content": f.content} for f in files],
+        "files": [_item_file(f) for f in files],
     }
 
 
@@ -417,13 +426,18 @@ def _release(release: LibraryItem | Release) -> dict:
 
 def _diff_files(served: list[ContentFile], latest: list[ContentFile]) -> list[dict]:
     """The diff of each file of two releases: ``SKILL.md`` first, then the
-    other paths in byte order. Blocking."""
+    other paths in byte order. An image gives a diff with ``binary`` true
+    and no lines; it is ``unchanged`` when its bytes are the same. Blocking."""
     old = {f.path: f.content for f in served}
     new = {f.path: f.content for f in latest}
     paths = sorted(old.keys() | new.keys(), key=lambda p: (p != SKILL_FILE, p.encode()))
     diffs = []
     for path in paths:
-        diff = compute_file_diff(old.get(path), new.get(path), path)
+        before, after = old.get(path), new.get(path)
+        if isinstance(before, bytes) or isinstance(after, bytes):
+            diffs.append(compute_binary_file_diff(before, after, path))
+            continue
+        diff = compute_file_diff(before, after, path)
         # The page shows the patch only.
         diff.pop("markdown_content", None)
         diff.pop("markdown_truncated", None)

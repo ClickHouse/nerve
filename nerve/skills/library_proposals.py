@@ -10,13 +10,16 @@ that led to the change. Nerve:
 
 1. checks that it has a library document (:func:`library_tools_offered`)
    before it reads anything on disk.
-2. reads ``SKILL.md`` and the ``.md`` files under ``references/`` of the
-   folder (:func:`read_candidate`), relative to a descriptor of the
-   workspace, with no link at any name. Any other file, folder or link
-   refuses the proposal. The name and the description come from the
-   frontmatter. A frontmatter that Nerve cannot read refuses the proposal;
-   a ``SKILL.md`` with no frontmatter has the folder name as its name.
-   Nerve sends ``SKILL.md`` without a byte-order mark.
+2. reads the files of the folder (:func:`read_candidate`) with the file
+   rule of the library (``nerve/skills/library_files.py``): ``SKILL.md``,
+   ``.md`` and ``.svg`` files as text, and ``.png``, ``.jpg``, ``.jpeg``,
+   ``.gif`` and ``.webp`` images as bytes, at most 5 names deep. It reads
+   them relative to a descriptor of the workspace, with no link at any
+   name. Any other file, folder or link refuses the proposal. The name and
+   the description come from the frontmatter. A frontmatter that Nerve
+   cannot read refuses the proposal; a ``SKILL.md`` with no frontmatter has
+   the folder name as its name. Nerve sends ``SKILL.md`` without a
+   byte-order mark.
 3. takes the base version from the release of the item that the current
    turn holds, else from the release that Nerve serves, else proposes a new
    item (``baseVersion`` null). When a pin in effect holds the agent at that
@@ -42,8 +45,10 @@ of a person comes back.
 
 Nerve checks the rules of the library before it sends, so that it does not
 send a call that the library refuses for its form: the byte bounds, no NUL
-character in the texts, an ``@org`` item only, and the size of the encoded
-arguments (:data:`MAX_PROPOSE_ARGUMENTS_BYTES`).
+character in the texts, the signature of each image, an ``@org`` item only,
+and the size of the encoded arguments (:data:`MAX_PROPOSE_ARGUMENTS_BYTES`).
+In the arguments, the content of an image is the standard base64 of its
+bytes, so an image counts a third more than its size.
 """
 
 from __future__ import annotations
@@ -68,8 +73,6 @@ from nerve.skills.library import (
     GATEWAY_UNAVAILABLE,
     MAX_ERROR_BYTES,
     MAX_DESCRIPTION_BYTES,
-    MAX_FILE_BYTES,
-    MAX_FILES,
     MAX_NAME_BYTES,
     PROPOSAL_APPROVED,
     PROPOSAL_CHANGES_REQUESTED,
@@ -78,7 +81,6 @@ from nerve.skills.library import (
     REASON_AGENT_REQUEST_LIMIT,
     REASON_NO_LIBRARY,
     RETRY_AFTER_RE,
-    SKILL_FILE,
     WRITE_MEDIA_TYPE,
     SOURCE_LIBRARY,
     GatewayLibrary,
@@ -87,13 +89,22 @@ from nerve.skills.library import (
     ProposalDecision,
     _console_url,
     _decode_json,
-    _path_allowed,
     _read_body,
     is_library_item_id,
     is_org_item_id,
     is_principal,
     is_proposal_id,
     parse_version,
+)
+from nerve.skills.library_files import (
+    KIND_IMAGE,
+    MAX_FILE_BYTES,
+    MAX_FILES,
+    SKILL_FILE,
+    content_problem,
+    file_kind,
+    path_allowed,
+    wire_content,
 )
 
 logger = logging.getLogger(__name__)
@@ -268,7 +279,14 @@ NO_LIBRARY_SENTENCE = (
 #: The sentence of a candidate that is too large for one proposal.
 TOO_LARGE_SENTENCE = (
     f"The skill is too large for one proposal: the files and the texts together must have less "
-    f"than {MAX_PROPOSE_ARGUMENTS_BYTES // 1024} KiB. Make the files shorter, then propose again."
+    f"than {MAX_PROPOSE_ARGUMENTS_BYTES // 1024} KiB. An image counts a third more than its size, "
+    "because Nerve sends it as base64. Make the files shorter or remove images, then propose again."
+)
+#: What a file and a folder of a candidate can be, for a refusal.
+FILE_RULE_SENTENCE = (
+    "A skill of the library has only SKILL.md, .md and .svg files, and .png, .jpg, .jpeg, .gif "
+    "and .webp images, at most 5 names deep: no scripts or other files. Only the top folder has a "
+    "SKILL.md."
 )
 INVALID_ANSWER_SENTENCE = (
     "The answer of the library was not valid, so Nerve did not keep a proposal, and the library may "
@@ -319,11 +337,12 @@ class ProposalError(Exception):
 @dataclass(frozen=True)
 class Candidate:
     """The name, the description and the files of one proposed version.
-    ``files`` are ``(path, text)`` pairs in path order."""
+    ``files`` are ``(path, content)`` pairs in path order: the text of a
+    text file, the bytes of an image."""
 
     name: str
     description: str
-    files: tuple[tuple[str, str], ...]
+    files: tuple[tuple[str, str | bytes], ...]
 
 
 @dataclass(frozen=True)
@@ -443,9 +462,11 @@ def _open_folder(workspace: Path, parts: tuple[str, ...]) -> int:
         raise
 
 
-def _read_text(dir_fd: int, name: str, rel: str) -> str:
-    """The text of the file ``name`` of the folder ``dir_fd``: a regular
-    file with one link, opened without following a link. Blocking."""
+def _read_file(dir_fd: int, name: str, rel: str) -> str | bytes:
+    """The content of the file ``name`` of the folder ``dir_fd`` (``rel``
+    in the candidate): a regular file with one link, opened without
+    following a link. The text of a text file, the bytes of an image, after
+    the check of its content. Blocking."""
     try:
         fd = os.open(name, _FILE_FLAGS, dir_fd=dir_fd)
     except OSError:
@@ -465,13 +486,10 @@ def _read_text(dir_fd: int, name: str, rel: str) -> str:
         data = handle.read(MAX_FILE_BYTES + 1)
     if len(data) > MAX_FILE_BYTES:
         raise _refused(f"The file {rel!r} is larger than {MAX_FILE_BYTES // 1024} KiB.")
-    try:
-        text = data.decode("utf-8")
-    except UnicodeDecodeError:
-        raise _refused(f"The file {rel!r} is not UTF-8 text.") from None
-    if "\x00" in text:
-        raise _refused(f"The file {rel!r} has a NUL character.")
-    return text
+    problem = content_problem(rel, data)
+    if problem is not None:
+        raise _refused(f"The file {rel!r} {problem}.")
+    return data if file_kind(rel) == KIND_IMAGE else data.decode("utf-8")
 
 
 class _Scan:
@@ -479,7 +497,7 @@ class _Scan:
     look at."""
 
     def __init__(self) -> None:
-        self.files: list[tuple[str, str]] = []
+        self.files: list[tuple[str, str | bytes]] = []
         self.entries_left = MAX_SCANNED_ENTRIES
 
 
@@ -504,12 +522,8 @@ def _walk(dir_fd: int, rel: str, scan: _Scan) -> None:
         if stat.S_ISLNK(mode):
             raise _refused(f"{path!r} of the candidate is a link. A candidate has no links.")
         if stat.S_ISDIR(mode):
-            if not _path_allowed(path, folder=True):
-                raise _refused(
-                    f"The candidate has the folder {path!r}. A skill of the library has only SKILL.md "
-                    "and .md files under references/ (at most 4 names under references/, the file included): no "
-                    "scripts or other files."
-                )
+            if not path_allowed(path, folder=True):
+                raise _refused(f"The candidate has the folder {path!r}. {FILE_RULE_SENTENCE}")
             try:
                 child = os.open(entry.name, _DIRECTORY_FLAGS, dir_fd=dir_fd)
             except OSError:
@@ -519,14 +533,11 @@ def _walk(dir_fd: int, rel: str, scan: _Scan) -> None:
             finally:
                 os.close(child)
         elif stat.S_ISREG(mode):
-            if not _path_allowed(path, folder=False):
-                raise _refused(
-                    f"The candidate has the file {path!r}. A skill of the library has only SKILL.md "
-                    "and .md files under references/: no scripts or other files."
-                )
+            if not path_allowed(path):
+                raise _refused(f"The candidate has the file {path!r}. {FILE_RULE_SENTENCE}")
             if len(scan.files) == MAX_FILES:
                 raise _refused(f"The candidate has more than {MAX_FILES} files.")
-            scan.files.append((path, _read_text(dir_fd, entry.name, path)))
+            scan.files.append((path, _read_file(dir_fd, entry.name, path)))
         else:
             raise _refused(f"{path!r} of the candidate is not a file or a folder.")
 
@@ -572,8 +583,10 @@ def read_candidate(workspace: Path, folder: Any) -> Candidate:
     Raises :class:`ProposalError`: :data:`REASON_INVALID_REQUEST` for a path
     that :func:`folder_parts` refuses; :data:`FOLDER_NOT_FOUND` when the
     folder or its ``SKILL.md`` does not exist; :data:`CANDIDATE_INVALID` for
-    a file, folder or link that a skill of the library cannot have, a file
-    that is not UTF-8 text or is too large, too many files or entries, a
+    a file, folder or link that a skill of the library cannot have, a text
+    file that is not UTF-8 text, an image that is empty or does not start
+    with the signature of its type, a file that is too large, too many
+    files or entries, a
     frontmatter with a YAML alias, a frontmatter with a problem of
     :func:`~nerve.skills.manager.frontmatter_problem` (no closing ``---``,
     YAML that does not load or is not a mapping, a name or a description
@@ -615,7 +628,10 @@ def read_candidate(workspace: Path, folder: Any) -> Candidate:
         raise _refused(
             f"The description of the skill must have at most {MAX_DESCRIPTION_BYTES} bytes and no NUL character."
         )
-    files = sorted((path, skill_md if path == SKILL_FILE else text) for path, text in scan.files)
+    files = sorted(
+        ((path, skill_md if path == SKILL_FILE else content) for path, content in scan.files),
+        key=lambda file: file[0],
+    )
     return Candidate(name=name, description=description, files=tuple(files))
 
 
@@ -675,7 +691,9 @@ def proposal_arguments(
     """The arguments of the call. The session is stated when its id is
     within the rules of the library, with an empty title: the title of a
     session can hold text of a person (Nerve makes it from the first
-    message), and the decision comes back by the id alone.
+    message), and the decision comes back by the id alone. The content of
+    each file is in the form of :func:`~nerve.skills.library_files.wire_content`:
+    the text of a text file, the base64 of an image.
     :func:`send_proposal` checks the size of the encoded arguments."""
     sessions = []
     if _stored_text(session_id, 1, MAX_SESSION_ID_BYTES):
@@ -685,7 +703,9 @@ def proposal_arguments(
         "baseVersion": base_version,
         "name": candidate.name,
         "description": candidate.description,
-        "files": [{"path": path, "content": text} for path, text in candidate.files],
+        "files": [
+            {"path": path, "content": wire_content(path, content)} for path, content in candidate.files
+        ],
         "rationale": rationale,
         "sessions": sessions,
         "inputs": inputs,

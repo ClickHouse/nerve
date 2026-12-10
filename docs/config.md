@@ -2897,14 +2897,24 @@ gives the content of one version: an uncompressed POSIX tar archive.
   coding, and an archive whose size or SHA-256 is not the `size` or the
   `digest` of the item. It checks this before it opens the archive.
 - Each entry of the archive must be a regular file or a folder. A file is
-  `SKILL.md`, or a file under `references/` with 1 to 4 path segments after
-  `references/` and a name that ends in `.md`. Each segment matches
-  `^[A-Za-z0-9_][A-Za-z0-9._-]*$`, so `.` and `..` are not segments. A path is
-  at most 100 bytes and occurs once. A folder entry is `references` or a folder
-  under it. At most 64 files, each at most 128 KiB (131072 bytes), valid UTF-8
-  and with no NUL byte. `SKILL.md` must be in the archive.
+  `SKILL.md` at the root, or a file with 1 to 5 path segments (the file name
+  is one of them, so `a/b/c/d/e.md` is the deepest) whose name ends in
+  `.md` or `.svg` (a text file), or in `.png`, `.jpg`, `.jpeg`, `.gif` or
+  `.webp` (an image). The suffix is in lower case: `.MD` or `.PNG` is
+  refused. Each segment matches `^[A-Za-z0-9_][A-Za-z0-9._-]*$`, so `.` and
+  `..` are not segments, and no segment other than the root file is
+  `SKILL.md` in any case (`references/SKILL.md` and `a/skill.md` are
+  refused). A path is at most 100 bytes and occurs once. A folder entry has
+  1 to 4 segments with the same rules.
+- At most 64 files, each at most 128 KiB (131072 bytes). A text file is
+  valid UTF-8 with no NUL byte. An image is not empty, and its bytes start
+  with the signature of the type of its suffix: PNG
+  `89 50 4E 47 0D 0A 1A 0A`; JPEG (`.jpg` and `.jpeg`) `FF D8 FF`; GIF
+  `GIF87a` or `GIF89a`; WebP `RIFF`, 4 bytes, `WEBP`. Nerve parses nothing
+  else of an image. `SKILL.md` must be in the archive.
 - Nerve refuses an archive with another entry: an absolute path, `..`, a
-  symbolic link, a hard link, a device, `scripts/` or any other path.
+  symbolic link, a hard link, a device, a script such as `scripts/run.sh`,
+  or any other path.
 - Nerve unpacks the archive into a new folder in `<NERVE_HOME>/library/cache/`,
   makes the files read only, and renames the folder to
   `<NERVE_HOME>/library/cache/<64 hex>/`. The folder does not change after
@@ -2930,6 +2940,11 @@ gives the content of one version: an uncompressed POSIX tar archive.
   block opens with a first line that is exactly `---` and closes at the next
   line that is exactly `---`; a file without such a block is the content as
   it is.
+- `skill_get` lists the other files of the release as paths relative to
+  the skill folder (`guide.md`, `references/guide.md`, `assets/logo.png`).
+  `skill_read_reference` gives the text of a text file. For an image it
+  gives the size and the path of the file in the cache, and no content, so
+  that the agent can open or copy it with its file tools.
 - The skills are read only. `skill_update`, `PUT /api/skills/{id}` and
   `DELETE /api/skills/{id}` refuse them with "This skill is provided by your
   organization and cannot be changed here." (HTTP 403).
@@ -3057,15 +3072,17 @@ that the document gives (`pin` and `latest` of each skill in
 - **Show changes** compares the files of the release that the agent has
   with those of the newer version. Nerve fetches and checks both archives as
   for the library browser, and the diff has the line rules of every diff of
-  Nerve.
+  Nerve. An image that is new, removed or changed shows only that it is a
+  binary file: the page shows no lines and no image.
 - **Make own copy** writes the files of the release that Nerve serves into
   `skills/<slug>/` as a skill of this agent, then turns the library skill
   off. Nerve writes the frontmatter of the copy (name, description, and
   the version number as a quoted string, such as `version: "3"`) from the
   document, with the line ends of the file, and copies
   the text of `SKILL.md` after its frontmatter block as it is (each space,
-  line and line end), and the files under `references/`, so no frontmatter
-  key of the library file applies to the copy. The copy is
+  line and line end), so no frontmatter key of the library file applies to
+  the copy. It copies each other file of the release byte for byte, at the
+  same path, also the images. The copy is
   written into a hidden folder beside `skills/` and renamed into place, so
   `skills/` must be on the file system of the workspace; an existing
   `skills/<slug>/` is never changed. When the off step fails, Nerve removes
@@ -3093,6 +3110,10 @@ organization whose last report has it on.
   404 `no_library`, 429 becomes 429 `rate_limited` with `Retry-After: 1`,
   400 becomes 400 `invalid_request`, and any other answer, no answer, or an
   answer after 5 seconds becomes 502 `library_unavailable`.
+- The detail of an item shows its files: `SKILL.md` first, then the other
+  files in byte order of their paths. A text file shows as text, an SVG as
+  its source text. An image shows "Binary file, <size>. It cannot be shown
+  here."; the page shows no image.
 - The detail of an item that is not on the agent comes from its archive.
   Nerve asks the gateway at each request whether the organization offers
   the item, so the detail shows an item only while it is offered. It checks
@@ -3272,7 +3293,8 @@ that a person can propose a skill that the agent has.
 
 Nerve then does these steps:
 
-- It reads `SKILL.md` and the `.md` files under `references/` of the folder.
+- It reads the files of the folder: `SKILL.md`, `.md` and `.svg` files as
+  text, and `.png`, `.jpg`, `.jpeg`, `.gif` and `.webp` images as bytes.
   It opens the configured workspace as the root that it trusts (the
   workspace itself can be a link). Below it, it opens each folder and each
   file relative to its parent and without following a link, so a link at
@@ -3280,10 +3302,12 @@ Nerve then does these steps:
   proposal. It reads a file only when it is a
   regular file with one link. It looks at no more than 256 files and
   folders. The file rules of a library archive apply: at most 64 files of
-  at most 128 KiB each, UTF-8 text with no NUL character, paths of at most
-  100 bytes, at most 4 names under `references/`, the file included
-  (`references/a/b/c/d.md`). Any other file
-  or folder (for example `scripts/`) refuses the proposal. The name and the
+  at most 128 KiB each, text files of UTF-8 with no NUL character, images
+  that are not empty and start with the signature of their type, paths of
+  at most 100 bytes and at most 5 names, the file included
+  (`a/b/c/d/e.md`), and no `SKILL.md` other than the one at the top. Any
+  other file (for example `scripts/run.sh`) or folder (for example a hidden
+  folder, or a folder 5 names deep) refuses the proposal. The name and the
   description come from the frontmatter of `SKILL.md` (the name is the
   folder name when the frontmatter has none): 1 to 256 bytes and at most
   1024 bytes. A frontmatter with a YAML alias (`*name`, also in a merge
@@ -3320,7 +3344,11 @@ Nerve then does these steps:
   they give no authority.
 - It encodes the arguments as compact JSON in UTF-8 and checks the size:
   at most 896 KiB (917504 bytes). The MCP gateway measures the same bytes.
-  A larger candidate sends nothing and gives `candidate_invalid`.
+  In `files`, the `content` of a text file is its text, and the `content`
+  of an image is the standard base64 of its bytes (RFC 4648 section 4, with
+  padding and no line breaks); the path tells which. An image thus counts
+  a third more than its size. A larger candidate sends nothing and gives
+  `candidate_invalid`.
 - It sends these bytes in `POST <mcp_gateway_url>/library/proposals` with
   `Content-Type: application/json`, with a total time limit of 60 seconds.
   The connection to the gateway has a limit of 10 seconds: when it does not

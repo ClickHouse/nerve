@@ -1976,6 +1976,11 @@ the usage of that skill is at `/api/skills/@<scope>/usage/usage`.
 
 #### `GET /api/skills/{id}`
 Get full skill content, metadata (including `source`), references, and usage stats.
+`references` lists the files under `references/`, as paths relative to it.
+`files` lists the files that `skill_get` names: each file of the skill
+folder other than `SKILL.md` and the files under `scripts/`, as paths
+relative to the skill folder, sorted. Names that start with a dot are left
+out.
 
 #### `POST /api/skills`
 Create a new skill.
@@ -2076,11 +2081,14 @@ not). `agents` is the number of agents of the organization whose last
 report has the item on.
 
 #### `GET /api/skills/library/items/{id}`
-One item with its files as text: `id`, `name`, `description`, `tags`,
+One item with its files: `id`, `name`, `description`, `tags`,
 `version`, `digest`, `size`, `agents` (`null` for an item of the set, whose
-detail has no use count), `installed_by`, and `files`
-(`[{"path": "SKILL.md", "content": "..."}]`, `SKILL.md` first, then the
-files under `references/` in path order). For an item that is not in the
+detail has no use count), `installed_by`, and `files` (`SKILL.md` first,
+then the other files in byte order of their paths). A text file (`.md`,
+`.svg`) is `{"path": "SKILL.md", "content": "..."}`. An image (`.png`,
+`.jpg`, `.jpeg`, `.gif`, `.webp`) is
+`{"path": "assets/logo.png", "size": 70, "binary": true}`, with its size in
+bytes and no content. For an item that is not in the
 set, Nerve asks the gateway at each request whether the organization offers
 it (`GET /library/browse?id=`), then fetches its archive by digest, checks
 it and keeps it in the cache. The cache holds bytes only: an item that the
@@ -2150,7 +2158,8 @@ Response: {
 
 `files` has a diff of each file of the two releases, in the form of
 `file-diff` without `markdown_content`: `SKILL.md` first, then the other
-paths. Nerve fetches and checks the archive of each release when the cache
+paths. The diff of an image has `binary` true, its `status` (`unchanged`
+when the bytes are the same), no counts, no hunks and no patch. Nerve fetches and checks the archive of each release when the cache
 does not have it. 404 `no_offer` when the item has no pin in effect with a
 higher current release; 502 `library_unavailable` when Nerve could not get
 an archive.

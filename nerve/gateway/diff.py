@@ -99,6 +99,27 @@ def compute_file_diff(
     return diff
 
 
+def compute_binary_file_diff(
+    original_content: bytes | None,
+    current_content: bytes | None,
+    file_path: str,
+    workspace: str | None = None,
+) -> dict[str, Any]:
+    """The diff of a binary file: the status of
+    :func:`compute_file_diff` and ``binary`` true, with no lines, no counts
+    and no patch. ``None`` is a file that does not exist on that side."""
+    short = _shorten_path(file_path, workspace)
+    if original_content is None and current_content is not None:
+        status = "created"
+    elif current_content is None and original_content is not None:
+        status = "deleted"
+    elif original_content == current_content:
+        status = "unchanged"
+    else:
+        status = "modified"
+    return {**_empty_diff(file_path, short, status), "binary": True}
+
+
 def compute_quick_stats(
     original_content: str | None,
     current_content: str | None,

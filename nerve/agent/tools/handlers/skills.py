@@ -98,12 +98,14 @@ async def skill_get_handler(ctx: ToolContext, args: dict) -> ToolResult:
         parts.append(f"Source: {source}\n")
         parts.append(skill.content)
 
-        if skill.has_references:
-            refs = await ctx.skill_manager.list_references(skill_id, ctx.skill_set)
-            if refs:
-                parts.append("\n**References available** (use `skill_read_reference` to load):")
-                for r in refs:
-                    parts.append(f"  - `{r}`")
+        files = await ctx.skill_manager.list_files(skill_id, ctx.skill_set)
+        if files:
+            parts.append(
+                "\n**Files of the skill** (paths relative to the skill folder; use "
+                "`skill_read_reference` to load one):"
+            )
+            for f in files:
+                parts.append(f"  - `{f}`")
 
         if skill.has_scripts:
             scripts = await ctx.skill_manager.list_scripts(skill_id, ctx.skill_set)
@@ -138,10 +140,16 @@ async def skill_read_reference_handler(ctx: ToolContext, args: dict) -> ToolResu
     try:
         if not await ctx.skill_manager.is_enabled(skill_id):
             return _skill_off(skill_id)
-        content = await ctx.skill_manager.read_reference(skill_id, rel_path, ctx.skill_set)
-        if content is None:
+        file = await ctx.skill_manager.read_reference(skill_id, rel_path, ctx.skill_set)
+        if file is None:
             return ToolResult.text(f"Reference not found: {skill_id}/{rel_path}")
-        return ToolResult.text(content)
+        if file.text is not None:
+            return ToolResult.text(file.text)
+        return ToolResult.text(
+            f"The file {file.rel} of the skill {skill_id} is a binary file of {file.size} bytes, "
+            f"so this tool does not show it as text. The file is at {file.path}. Open or copy it "
+            "with your file tools."
+        )
     except SkillNotInSessionError as e:
         return ToolResult.text(str(e))
     except Exception as e:
@@ -250,7 +258,12 @@ SKILL_GET_SPEC = ToolSpec(
 
 SKILL_READ_REFERENCE_SPEC = ToolSpec(
     name="skill_read_reference",
-    description="Read a reference file from a skill's references/ directory. Load only when you need specific documentation.",
+    description=(
+        "Read a file of a skill: a path that skill_get lists, relative to the skill folder (for "
+        "example references/guide.md). A path relative to references/ works too. A text file "
+        "gives its text. An image or another binary file gives its size and its path on disk, "
+        "for your file tools. Load only when you need specific documentation."
+    ),
     input_schema=SKILL_READ_REFERENCE_SCHEMA,
     handler=skill_read_reference_handler,
 )

@@ -1,0 +1,26 @@
+{
+  "files": [
+    {
+      "path": "SKILL.md",
+      "content": "---\nname: wide\ndescription: A skill with a file of each kind.\n---\n\n# Wide\n\nRead guide.md first.\n"
+    },
+    {
+      "path": "assets/dot.png",
+      "content": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg=="
+    },
+    {
+      "path": "assets/logo.svg",
+      "content": "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"1\" height=\"1\"/>\n"
+    },
+    {
+      "path": "docs/a/b/c/deep.md",
+      "content": "# Deep\n"
+    },
+    {
+      "path": "guide.md",
+      "content": "# Guide\n"
+    }
+  ],
+  "digest": "sha256:72ddb4d23b8946f76257a9f22e937f0b8a6a15cc590baa8741068095400321e2",
+  "size": 6144
+}
