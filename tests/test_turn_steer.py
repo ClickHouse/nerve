@@ -427,3 +427,14 @@ async def test_a_repeated_steer_runs_once(db, tmp_path):
         assert [m for _t, m in client.steered] == ["m2"]
     finally:
         await _settle(client, first)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("backend,steer", [("codex", True), ("claude", False)])
+async def test_the_snapshot_says_whether_a_new_chat_can_steer(db, tmp_path, backend, steer):
+    # No client yet (a new chat, or a chat after a restart): the backend of
+    # the session decides.
+    engine = AgentEngine(NerveConfig.from_dict({"workspace": str(tmp_path)}), db)
+    await engine.sessions.get_or_create("s-new", title="t", source="web", backend=backend, actor=None)
+    snap = await engine.agent_snapshot("s-new")
+    assert snap["capabilities"]["steer"] is steer

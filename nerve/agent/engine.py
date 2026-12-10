@@ -3303,11 +3303,12 @@ class AgentEngine:
         """The session's ``AgentSnapshot`` (roster, summary, capabilities,
         turn queue), as REST and ``session_status`` send it."""
         snap = await self.agents.snapshot(session_id, limit=limit)
+        capabilities = {**snap["capabilities"], "steer": await self._can_steer(session_id)}
         return {
             "session_id": snap["session_id"],
             "agents": snap["agents"],
             "summary": snap["summary"],
-            "capabilities": snap["capabilities"],
+            "capabilities": capabilities,
             "queue": self.queue_view(session_id),
             "steering": self.steering_view(session_id),
             "generated_at": snap["generated_at"],
@@ -3658,6 +3659,20 @@ class AgentEngine:
                 self._requeue_steers(session_id, [steer])
             await self._emit_queue_update(session_id)
         return True
+
+    async def _can_steer(self, session_id: str) -> bool:
+        """Whether a message can go into a turn of the session: from the
+        live client, else from the backend that the session's turns run on
+        (also before its first client, which a new chat has not yet)."""
+        client = self.sessions.get_client(session_id)
+        if client is not None:
+            return bool(getattr(client, "supports_steer", False))
+        try:
+            session = await self.db.get_session(session_id)
+            backend = self._backend_for(session, (session or {}).get("source") or "web")
+        except Exception:  # noqa: BLE001 (an unknown backend cannot steer)
+            return False
+        return bool(getattr(backend.capabilities, "supports_steer", False))
 
     def _with_time_note(
         self, text: str, images: list[dict[str, Any]] | None,
