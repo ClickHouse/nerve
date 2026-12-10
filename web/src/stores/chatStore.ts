@@ -1251,7 +1251,12 @@ export const useChatStore = create<ChatState>((set, get) => ({
       };
     });
     // The agent roster now belongs to the server's id.
-    if (get().activeSession === real.id) useAgentStore.getState().reset(real.id);
+    if (get().activeSession === real.id) {
+      // The socket sends no session_status for a chat that its first message
+      // creates: the snapshot (capabilities such as steering) comes over REST.
+      useAgentStore.getState().reset(real.id);
+      void useAgentStore.getState().loadSnapshot(real.id);
+    }
     return real.id;
   },
 

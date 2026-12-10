@@ -1393,6 +1393,23 @@ describe('per-chat effort', () => {
     expect(useChatStore.getState().sessions[0]).toMatchObject({ id: 'real-1', effort: 'medium' });
   });
 
+  it('loads the agent snapshot of the chat that its first message creates', async () => {
+    useChatStore.setState({
+      virtualSession: { id: 'v-4', title: '', source: 'web', status: 'created', updated_at: NOW, is_running: false },
+      activeSession: 'v-4',
+    });
+    vi.mocked(api.createSession).mockResolvedValueOnce({ id: 'real-4', title: 'New chat', source: 'web', backend: 'codex' });
+    vi.mocked(api.getSessionAgents).mockResolvedValueOnce(fx.makeSnapshot([], {
+      session_id: 'real-4', capabilities: { ...fx.FX_CAPABILITIES, steer: true },
+    }));
+
+    await useChatStore.getState().ensureRealSession(true);
+    await vi.waitFor(() => expect(useAgentStore.getState().capabilities.steer).toBe(true));
+
+    expect(api.getSessionAgents).toHaveBeenCalledWith('real-4');
+    expect(useAgentStore.getState().sessionId).toBe('real-4');
+  });
+
   it('sends no effort when the new chat keeps the default', async () => {
     useChatStore.setState({
       virtualSession: { id: 'v-2', title: '', source: 'web', status: 'created', updated_at: NOW, is_running: false },
