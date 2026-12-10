@@ -1,11 +1,12 @@
-"""Codex catalog entries for the Daybreak Blue models of an inference endpoint.
+"""Codex catalog entries for the Daybreak models of an inference endpoint.
 
 Codex knows a model through its catalog entry: base instructions, tools,
 reasoning levels and context window. With ``codex.base_url``, Codex uses the
 catalog that its binary bundles. That catalog does not list the Daybreak Blue
-models that an inference gateway serves from Amazon Bedrock. Codex then runs
-such a model on generic fallback metadata, without the ``apply_patch`` tool
-and without reasoning levels, and Nerve's model menu does not offer it.
+and Daybreak Red models that an inference gateway serves from Amazon Bedrock.
+Codex then runs such a model on generic fallback metadata, without the
+``apply_patch`` tool and without reasoning levels, and Nerve's model menu does
+not offer it.
 
 :func:`extend_catalog` adds a copy of the bundled entry of the model that each
 one is an edition of. Nerve gives Codex the result with ``model_catalog_json``:
@@ -21,15 +22,41 @@ import os
 import subprocess
 import tempfile
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 logger = logging.getLogger(__name__)
 
-# Model id -> (slug of the bundled entry to copy, its display name).
-GATEWAY_MODELS: dict[str, tuple[str, str]] = {
-    "gpt-daybreak-blue-6-sol": ("gpt-6-sol", "GPT-6 Sol"),
-    "gpt-daybreak-blue-6-luna": ("gpt-6-luna", "GPT-6 Luna"),
-    "gpt-daybreak-blue-5.6-sol": ("gpt-5.6-sol", "GPT-5.6 Sol"),
+
+class GatewayModel(NamedTuple):
+    """A model that the endpoint serves and the bundled catalog does not list."""
+
+    base: str                         # slug of the bundled entry to copy
+    display_name: str
+    description: str
+    context_window: int | None = None  # None: the context window of the base entry
+
+
+GATEWAY_MODELS: dict[str, GatewayModel] = {
+    "gpt-daybreak-blue-6-sol": GatewayModel(
+        "gpt-6-sol", "GPT-6 Sol Daybreak Blue",
+        "GPT-6 Sol for defensive cybersecurity work.",
+    ),
+    "gpt-daybreak-blue-6-luna": GatewayModel(
+        "gpt-6-luna", "GPT-6 Luna Daybreak Blue",
+        "GPT-6 Luna for defensive cybersecurity work.",
+    ),
+    "gpt-daybreak-blue-5.6-sol": GatewayModel(
+        "gpt-5.6-sol", "GPT-5.6 Sol Daybreak Blue",
+        "GPT-5.6 Sol for defensive cybersecurity work.",
+    ),
+    # Codex's own Daybreak Red entry has a 372K context window. The gateway
+    # sets 272K for GPT-5.6 Cyber (OpenAI's input limit, and the end of its
+    # only price band), so that Codex compacts before that.
+    "gpt-daybreak-red-5.6-cyber": GatewayModel(
+        "gpt-daybreak-red-latest", "GPT-5.6 Cyber Daybreak Red",
+        "GPT-5.6 Cyber for authorized cybersecurity research.",
+        context_window=272_000,
+    ),
 }
 
 # The efforts that the endpoint accepts (verified 2026-12-09: "ultra" gets
@@ -70,15 +97,19 @@ def read_bundled_catalog(bin_path: str, *, timeout: float = 10.0) -> list[dict] 
     return [entry for entry in models if isinstance(entry, dict)]
 
 
-def _copy_entry(base: dict, slug: str, name: str, priority: int) -> dict:
+def _copy_entry(base: dict, slug: str, model: GatewayModel, priority: int) -> dict:
     entry = copy.deepcopy(base)
     entry.update(
         slug=slug,
-        display_name=f"{name} Daybreak Blue",
-        description=f"{name} for defensive cybersecurity work.",
+        display_name=model.display_name,
+        description=model.description,
         visibility="list",
         priority=priority,
     )
+    if model.context_window is not None:
+        for key in ("context_window", "max_context_window"):
+            if key in entry:
+                entry[key] = model.context_window
     for key, value in _CLEARED_FIELDS.items():
         if key in entry:
             entry[key] = copy.deepcopy(value)
@@ -102,9 +133,9 @@ def extend_catalog(bundled: list[dict]) -> list[dict] | None:
         (e["priority"] for e in bundled if isinstance(e.get("priority"), int)), default=0,
     )
     added: list[dict] = []
-    for slug, (base, name) in GATEWAY_MODELS.items():
-        if slug not in by_slug and base in by_slug:
-            added.append(_copy_entry(by_slug[base], slug, name, priority + len(added)))
+    for slug, model in GATEWAY_MODELS.items():
+        if slug not in by_slug and model.base in by_slug:
+            added.append(_copy_entry(by_slug[model.base], slug, model, priority + len(added)))
     return [*bundled, *added] if added else None
 
 

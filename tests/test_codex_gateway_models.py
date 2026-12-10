@@ -1,4 +1,4 @@
-"""Catalog entries for the Daybreak Blue models of a Codex endpoint."""
+"""Catalog entries for the Daybreak models of a Codex endpoint."""
 
 from __future__ import annotations
 
@@ -22,6 +22,7 @@ _ENDPOINT = "http://127.0.0.1:4000/v1"
 _SOL = "gpt-daybreak-blue-6-sol"
 _LUNA = "gpt-daybreak-blue-6-luna"
 _OLD_SOL = "gpt-daybreak-blue-5.6-sol"
+_RED = "gpt-daybreak-red-5.6-cyber"
 
 
 def _levels(*names):
@@ -41,6 +42,11 @@ def _bundled() -> list[dict]:
          "priority": 8, "default_reasoning_level": "ultra",
          "supported_reasoning_levels": _levels("low", "high", "ultra"),
          "upgrade": {"model": "gpt-6-sol"}, "base_instructions": "five six sol"},
+        {"slug": "gpt-daybreak-red-latest", "display_name": "Daybreak Red",
+         "visibility": "hide", "priority": 12, "default_reasoning_level": "medium",
+         "supported_reasoning_levels": _levels("low", "medium", "high", "max", "ultra"),
+         "context_window": 372000, "max_context_window": 372000,
+         "model_specialty": "cyber", "base_instructions": "red"},
         {"slug": "codex-auto-review", "visibility": "hide", "priority": 30},
     ]
 
@@ -57,13 +63,15 @@ def test_extend_catalog_copies_the_base_entry():
     assert json.dumps(bundled, sort_keys=True) == before  # input unchanged
     # No copy of GPT-6 Luna: the catalog has no base entry for it.
     assert [m["slug"] for m in models] == [
-        "gpt-6-sol", "gpt-5.6-sol", "codex-auto-review", _SOL, _OLD_SOL,
+        "gpt-6-sol", "gpt-5.6-sol", "gpt-daybreak-red-latest", "codex-auto-review",
+        _SOL, _OLD_SOL, _RED,
     ]
-    sol = models[3]
+    sol, old, red = models[4:]
     assert sol["display_name"] == "GPT-6 Sol Daybreak Blue"
+    assert sol["description"] == "GPT-6 Sol for defensive cybersecurity work."
     assert sol["visibility"] == "list"
     # After every bundled entry, in table order.
-    assert sol["priority"] == 31 and models[4]["priority"] == 32
+    assert [m["priority"] for m in models[4:]] == [31, 32, 33]
     # The base model's instructions and tools come along.
     assert sol["base_instructions"] == "six sol"
     # The endpoint refuses "ultra".
@@ -77,7 +85,6 @@ def test_extend_catalog_copies_the_base_entry():
     assert sol["default_service_tier"] is None
     assert sol["service_tiers"] == [] and sol["additional_speed_tiers"] == []
 
-    old = models[4]
     assert old["upgrade"] is None
     # A field that the base entry does not have is not added.
     assert "default_service_tier" not in old
@@ -85,10 +92,28 @@ def test_extend_catalog_copies_the_base_entry():
     assert [lvl["effort"] for lvl in old["supported_reasoning_levels"]] == ["low", "high"]
     assert old["default_reasoning_level"] == "low"
 
+    # Daybreak Red: a copy of Codex's own hidden Red entry, with the
+    # context window of the endpoint.
+    assert red["display_name"] == "GPT-5.6 Cyber Daybreak Red"
+    assert red["description"] == "GPT-5.6 Cyber for authorized cybersecurity research."
+    assert red["visibility"] == "list"
+    assert red["base_instructions"] == "red" and red["model_specialty"] == "cyber"
+    assert red["context_window"] == red["max_context_window"] == 272_000
+    assert [lvl["effort"] for lvl in red["supported_reasoning_levels"]] == [
+        "low", "medium", "high", "max",
+    ]
+    assert red["default_reasoning_level"] == "medium"
+    # A copy without a context window of its own keeps the base entry's, and a
+    # field that the base entry does not have is not added.
+    assert "context_window" not in sol
+
 
 def test_extend_catalog_without_a_copy_to_add():
     # A catalog that lists the model keeps its own entry.
-    own = [*_bundled(), {"slug": _SOL, "priority": 3}, {"slug": _OLD_SOL, "priority": 4}]
+    own = [
+        *_bundled(), {"slug": _SOL, "priority": 3}, {"slug": _OLD_SOL, "priority": 4},
+        {"slug": _RED, "priority": 5},
+    ]
     assert extend_catalog(own) is None
     # No base entry to copy.
     assert extend_catalog([{"slug": "gpt-5.5", "priority": 1}]) is None
@@ -106,7 +131,9 @@ def test_write_catalog_replaces_the_file(tmp_path):
 
 def test_read_bundled_catalog(tmp_path, monkeypatch):
     models = read_bundled_catalog(FAKE_BIN)
-    assert [m["slug"] for m in models] == ["gpt-5.6-sol", "gpt-6-sol", "codex-auto-review"]
+    assert [m["slug"] for m in models] == [
+        "gpt-5.6-sol", "gpt-6-sol", "gpt-daybreak-red-latest", "codex-auto-review",
+    ]
     monkeypatch.setenv("FAKE_CODEX_NO_BUNDLED", "1")
     assert read_bundled_catalog(FAKE_BIN) is None
     assert read_bundled_catalog(str(tmp_path / "missing-codex")) is None
@@ -186,13 +213,17 @@ async def test_daybreak_models_reach_the_menu_and_sessions(tmp_path, monkeypatch
 
     status = await backend.preflight(force=True)
     assert status["available"] is True, status
-    # Default menu: GPT-6 Sol Daybreak Blue is copied. The fake's bundled
-    # catalog has no GPT-6 Luna to copy.
-    assert _SOL in status["models"] and _LUNA not in status["models"]
-    assert _SOL in status["catalog_models"]
+    # Default menu: GPT-6 Sol Daybreak Blue and Daybreak Red are copied. The
+    # fake's bundled catalog has no GPT-6 Luna to copy.
+    assert _SOL in status["models"] and _RED in status["models"]
+    assert _LUNA not in status["models"]
+    assert _SOL in status["catalog_models"] and _RED in status["catalog_models"]
     path = tmp_path / "codex-home" / "nerve-managed" / "gateway-model-catalog.json"
     slugs = [m["slug"] for m in json.loads(path.read_text())["models"]]
-    assert slugs == ["gpt-5.6-sol", "gpt-6-sol", "codex-auto-review", _SOL, _OLD_SOL]
+    assert slugs == [
+        "gpt-5.6-sol", "gpt-6-sol", "gpt-daybreak-red-latest", "codex-auto-review",
+        _SOL, _OLD_SOL, _RED,
+    ]
     assert _catalog_override(backend.endpoint_overrides()) == str(path)
 
     # A "max" turn maps to "ultra", which the copy does not list.

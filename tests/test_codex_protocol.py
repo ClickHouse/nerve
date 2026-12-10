@@ -196,13 +196,16 @@ def test_default_pricing_covers_the_menu_models():
     # Longest-substring matching keeps GPT-6.2 apart from GPT-6.
     assert match_pricing("gpt-6.2-astra", _DEFAULT_CODEX_PRICING)["input"] == 8.0
     assert match_pricing("gpt-6-astra", _DEFAULT_CODEX_PRICING)["input"] == 10.0
-    # The Daybreak Blue models have the gateway's Bedrock prices, not the
-    # prices of the models that they are editions of.
+    # The Daybreak models have the gateway's Bedrock prices, not the prices
+    # of the models that they are editions of.
     assert _DEFAULT_CODEX_PRICING["gpt-daybreak-blue-6-sol"] == {
         "input": 2.0, "cached_input": 0.2, "output": 10.0,
     }
     assert match_pricing("gpt-daybreak-blue-6-luna", _DEFAULT_CODEX_PRICING)["cached_input"] == 0.01
     assert match_pricing("gpt-daybreak-blue-5.6-sol", _DEFAULT_CODEX_PRICING)["input"] == 4.0
+    assert _DEFAULT_CODEX_PRICING["gpt-daybreak-red-5.6-cyber"] == {
+        "input": 12.5, "cached_input": 1.25, "output": 75.0,
+    }
 
 
 def test_clamp_effort_uses_the_catalog_as_a_ceiling():
@@ -244,7 +247,7 @@ def test_catalog_offers_the_configured_models_it_serves(tmp_path):
     # The whole catalog, plus the configured models it does not serve.
     assert cat["allowed"] == sorted({
         *cat["listed"], "gpt-6.1-terra", "gpt-6-luna",
-        "gpt-daybreak-blue-6-sol", "gpt-daybreak-blue-6-luna",
+        "gpt-daybreak-blue-6-sol", "gpt-daybreak-blue-6-luna", "gpt-daybreak-red-5.6-cyber",
     })
     assert cat["efforts"]["gpt-5.6-sol"] == ["low", "ultra"]
     assert cat["efforts"]["internal-preview"] == []
@@ -268,7 +271,7 @@ def test_catalog_offers_the_configured_models_it_serves(tmp_path):
 def test_codex_models_config_parsing():
     tiers = [
         "gpt-6.2-astra", "gpt-6.2-sol", "gpt-6.1-terra", "gpt-6-luna",
-        "gpt-daybreak-blue-6-sol", "gpt-daybreak-blue-6-luna",
+        "gpt-daybreak-blue-6-sol", "gpt-daybreak-blue-6-luna", "gpt-daybreak-red-5.6-cyber",
     ]
     assert CodexConfig.from_dict({}).models == tiers
     assert CodexConfig().models == tiers
