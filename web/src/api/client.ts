@@ -11,6 +11,9 @@ import type { PullRequestResult } from '../types/github';
 import type { McpAppResource, McpAppTool, McpAppsConfig, McpCallToolResult } from '../types/mcpApps';
 import type { PreviewBundle, ViewerPreview } from '../types/preview';
 import type { PublishedArtifact, ViewerArtifacts } from '../types/artifacts';
+import type {
+  ChatShareList, ChatSharePreparation, ChatShareRequest, ChatShareResult,
+} from '../types/chatShares';
 import type { NotificationSettingValues, NotificationSettings, NotificationTestResult } from './settings';
 import {
   gatewayDeletePushDevice, gatewayPushDevices, gatewaySavePushDevice,
@@ -2146,6 +2149,25 @@ export const api = {
     request<PublishedArtifact>('/artifacts/publish', {
       method: 'POST',
       body: JSON.stringify({ path, title, ...(artifactId ? { artifact_id: artifactId } : {}) }),
+    }),
+  /** The shares of a chat, with the last version of each (hosted mode with `artifacts.publish`). */
+  listChatShares: (sessionId: string) =>
+    request<ChatShareList>(`/sessions/${encodeURIComponent(sessionId)}/shares`),
+  /** What a share of the chat (`messageId` null) or of one answer holds, before the person shares. */
+  prepareChatShare: (sessionId: string, messageId: number | null) =>
+    request<ChatSharePreparation>(`/sessions/${encodeURIComponent(sessionId)}/shares/prepare`, {
+      method: 'POST',
+      body: JSON.stringify({ message_id: messageId }),
+    }),
+  /**
+   * Share the chat or one answer for the members of this agent, with the
+   * pictures that the browser drew. With an earlier share of the same chat
+   * or answer, a new version of its artifact.
+   */
+  shareChat: (sessionId: string, body: ChatShareRequest) =>
+    request<ChatShareResult>(`/sessions/${encodeURIComponent(sessionId)}/shares`, {
+      method: 'POST',
+      body: JSON.stringify(body),
     }),
   /** The document of the view at a `ui://` address of `server`. */
   getMcpAppResource: (sessionId: string, server: string, uri: string, signal?: AbortSignal) =>

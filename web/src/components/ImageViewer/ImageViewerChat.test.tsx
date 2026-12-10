@@ -1,4 +1,5 @@
-import { act, configure, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, configure, fireEvent, render as renderAlone, screen, waitFor, within } from '@testing-library/react';
+import type { ReactElement } from 'react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ChatMessage, ToolCallBlockData } from '../../types/chat';
@@ -6,6 +7,10 @@ import { BlockRenderer } from '../Chat/BlockRenderer';
 import { SendFileBlock } from '../Chat/tools/SendFileBlock';
 import { UserMessage } from '../Chat/UserMessage';
 import { ImageViewerHost } from './ImageViewerHost';
+import { AppMessageView } from '../Chat/view/AppMessageView';
+
+// The message components take the environment of the app from its provider.
+const render = (ui: ReactElement) => renderAlone(ui, { wrapper: AppMessageView });
 
 /**
  * jsdom loads no image: each one loads at once at 640 × 480, or when the

@@ -451,6 +451,9 @@ class SessionStore:
             # The proposals of the session to the skills library: their
             # decisions go into this session only.
             await self.db.execute("DELETE FROM library_proposals WHERE session_id = ?", (session_id,))
+            # The records of the session's shares. The artifacts stay on the
+            # platform until a person unpublishes them or they expire.
+            await self.db.execute("DELETE FROM chat_shares WHERE session_id = ?", (session_id,))
             await self.db.execute("DELETE FROM messages WHERE session_id = ?", (session_id,))
             await self.db.execute("DELETE FROM sessions WHERE id = ?", (session_id,))
             if row is not None:

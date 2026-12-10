@@ -64,13 +64,14 @@ export interface PageConnection {
 
 /**
  * Connect a kit page to its host: post `ready` now and as the answer to
- * each `hello`, call `window.print()` on `print` when the page can print,
- * and give each other host message to `onMessage`.
+ * each `hello`, call `print` (by default `window.print()`) on `print` when
+ * the page can print, and give each other host message to `onMessage`.
  */
 export function connectPage(
   state: () => Ready,
   onMessage: (message: HostMessage) => void = () => {},
   win: Window = window,
+  print: () => void = () => win.print(),
 ): PageConnection {
   const listener = (event: MessageEvent) => {
     if (!framed(win) || event.source !== win.parent) return;
@@ -78,7 +79,7 @@ export function connectPage(
     if (!message) return;
     if (message.type === 'hello') postToHost(state(), win);
     else if (message.type === 'print') {
-      if (state().canPrint) win.print();
+      if (state().canPrint) print();
     } else onMessage(message);
   };
   win.addEventListener('message', listener);

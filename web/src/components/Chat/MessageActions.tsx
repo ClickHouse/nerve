@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { Check, Copy, GitBranch } from '../ui/icons';
+import { Check, Copy, GitBranch, Share } from '../ui/icons';
 import { copyToClipboard } from '../../utils/clipboard';
 import { messageText } from '../../utils/messageText';
 import type { ChatMessage } from '../../types/chat';
@@ -13,10 +13,12 @@ import type { ChatMessage } from '../../types/chat';
  * Hidden below `md`: there is no hover on touch, and a persistent toolbar
  * per message would be noise.
  */
-export function MessageActions({ message, onFork }: {
+export function MessageActions({ message, onFork, onShare }: {
   message: ChatMessage;
   /** Present only when this message is a valid fork anchor. */
   onFork?: () => void;
+  /** Present only for a stored assistant message while a person can share. */
+  onShare?: () => void;
 }) {
   const [copied, setCopied] = useState(false);
   const resetTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -35,7 +37,7 @@ export function MessageActions({ message, onFork }: {
     resetTimer.current = setTimeout(() => setCopied(false), 1500);
   };
 
-  if (!text && !onFork) return null;
+  if (!text && !onFork && !onShare) return null;
 
   return (
     <div
@@ -63,6 +65,17 @@ export function MessageActions({ message, onFork }: {
           className="p-1.5 rounded-md text-text-faint hover:text-hue-violet hover:bg-surface-hover cursor-pointer transition-colors"
         >
           <GitBranch size={13} />
+        </button>
+      )}
+      {onShare && (
+        <button
+          type="button"
+          onClick={onShare}
+          title="Share this answer: this reply and the message before it, as an artifact"
+          aria-label="Share this answer"
+          className="p-1.5 rounded-md text-text-faint hover:text-hue-blue hover:bg-surface-hover cursor-pointer transition-colors"
+        >
+          <Share size={13} />
         </button>
       )}
     </div>

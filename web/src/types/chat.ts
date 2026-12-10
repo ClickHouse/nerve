@@ -75,11 +75,16 @@ export interface ImageBlockData {
   media_type: string;
 }
 
+/** Why a shared chat has no copy of a file. */
+export type FileNote = 'not_included' | 'missing' | 'outside';
+
 export interface FileBlockData {
   type: 'file';
   url: string;
   filename: string;
   size?: number;
+  /** Only in a shared chat, which has no copy of the file: why. */
+  note?: FileNote;
 }
 
 /** Leading marker on a turn that fired from a self-scheduled ScheduleWakeup. */

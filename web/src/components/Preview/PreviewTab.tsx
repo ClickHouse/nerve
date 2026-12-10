@@ -283,6 +283,7 @@ export function PreviewTab({ tab }: { tab: PanelTab }) {
       lastSlide.current = message.slide;
       setContent(c => (c ? { ...c, slide: message.slide, slides: message.slides } : c));
     }
+    // `open` asks for a tab with another artifact: the Preview shows no other artifact.
   }, [send, download]);
 
   const onFail = useCallback((reason: string) => setFrameError(reason), []);

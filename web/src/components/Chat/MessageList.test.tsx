@@ -1,4 +1,5 @@
-import { act, fireEvent, render, screen } from '@testing-library/react';
+import { act, fireEvent, render as renderAlone, screen } from '@testing-library/react';
+import type { ReactElement } from 'react';
 import type { ChatMessage } from '../../types/chat';
 import { MemoryRouter } from 'react-router-dom';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -31,6 +32,10 @@ const { makeState, step, withStep } = await import('../../test/setupFixtures');
 const { makeQueueEntry } = await import('../../test/agentFixtures');
 const { MessageList } = await import('./MessageList');
 const { ImageViewerHost } = await import('../ImageViewer/ImageViewerHost');
+const { AppMessageView } = await import('./view/AppMessageView');
+
+// The message components take the environment of the app from its provider.
+const render = (ui: ReactElement) => renderAlone(ui, { wrapper: AppMessageView });
 
 function renderEmpty() {
   return render(

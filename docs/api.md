@@ -110,7 +110,8 @@ member is absent, and the web UI shows no preview.
 In external mode with `artifacts.publish` or `artifacts.viewer_origin`
 set, the answer also has
 `"artifacts": { "publish": true, "viewer_origin": "https://artifacts.example.test" }`:
-whether the Preview tab has the **Publish** button (`artifacts.publish`), and
+whether the Preview tab has the **Publish** button and the chat has **Share
+chat** and **Share this answer** (`artifacts.publish`), and
 the origin of the artifact viewer (`artifacts.viewer_origin`, `null` when it
 is not set). In local mode, and in external mode with neither setting, the
 member is absent. See
@@ -2604,6 +2605,84 @@ is not the described file when it is opened for the upload) or a refusal
 reason of the platform (for example
 `restricted_egress` or `limit_tenant_storage`). No answer holds an upload
 link.
+
+### Chat shares
+
+A person shares a chat, or one answer of it (the assistant message and
+the nearest user message before it), as an artifact. The runtime exports
+the chat as data for the kit page `nerve-kit/chat.js`: the texts, one line
+for each tool call (the name and the state, never the input or the
+output), the images of the uploads and of `send_file`, a line for each
+other file, and SVG pictures of the diagrams and charts that the browser of
+the person drew. Thinking is never in a share. The routes exist only where
+`POST /api/artifacts/publish` exists. Any member of the agent may share any
+chat, and may list the shares. Only a person prepares and makes a share: a
+system or MCP token gets 403 `person_required`. `message_id` is `null` for
+the whole chat. Errors are as for `POST /api/artifacts/publish`, and also
+404 `session_not_found`, 400 `invalid_scope` (the message is not an
+assistant message of this chat), 400 `invalid_arguments` (a body that is
+not JSON, or a title that is empty, longer than 200 characters, or has a
+control character), 413 `too_large` (a share body above 33 MiB or a
+prepare body above 64 KiB: refused by its `Content-Length` before it is
+read, or when a body without a length passes the limit; a request that is
+not of a person gets 403 before its body is read) and 422 `too_large`
+(more than 500 images, where each image of a message counts, more than
+200 MiB of image files together, more than 200 diagrams and charts, pictures
+of more than 32 MiB together, or more than 20 MiB of data).
+
+The images are the images of the uploads of the chat and the images that
+`send_file` sent from below the workspace. An image that `files.exclude`
+hides (see [Files page](config.md#files-page)) is not in a share, as the download route
+refuses it; the uploads are not checked against `files.exclude`, as their
+route does not check them.
+
+#### `GET /api/sessions/{session_id}/shares`
+The shares of a chat, with the last version of each.
+
+```json
+Response: { "shares": [{ "message_id": null, "artifact_id": "7d1c2b3a-...", "version": 2,
+  "viewer_url": "https://artifacts.example.test/t/<tenant>/a/7d1c2b3a-...", "title": "Q3 review",
+  "updated_at": "2026-12-09T10:00:00+00:00" }] }
+```
+
+#### `POST /api/sessions/{session_id}/shares/prepare`
+What a share holds, before the person shares. `existing` is the earlier
+share of the same chat or answer, or `null`. `warnings` counts the texts
+that look like a credential (GitHub, AWS, Anthropic, OpenAI and Slack keys
+and tokens, private keys, JSON Web Tokens); no value is in the answer.
+`pictures` are the diagrams and charts for the browser to draw as SVG.
+
+```json
+Request: { "message_id": null }
+Response: {
+  "title": "Q3 review",
+  "existing": { "artifact_id": "7d1c2b3a-...", "version": 2, "viewer_url": "https://...", "title": "Q3 review" },
+  "counts": { "messages": 12, "images": 3, "pictures": 2, "tool_calls": 40 },
+  "left_out": { "files": 1, "images": 0, "widgets": 1 },
+  "names": ["Alice", "Bob"],
+  "warnings": [{ "kind": "github_token", "label": "GitHub token", "count": 1 }],
+  "pictures": [{ "kind": "mermaid", "source": "graph TD; A-->B" }],
+  "limits": { "max_pictures": 200, "max_picture_bytes": 2097152, "max_picture_total_bytes": 33554432 }
+}
+```
+
+#### `POST /api/sessions/{session_id}/shares`
+Share the chat or the answer. The export runs again, so a message that
+came after the prepare is in the share. A picture goes into the share only
+when its `kind` and `source` are those of a diagram or chart of this
+export, and its `svg` starts with `<svg` (after white space and an XML
+declaration) and has at most 2 MiB; else the diagram shows as code. With an
+earlier share, the share is a new version of that artifact; when the
+platform does not know that artifact any more (unpublished or expired),
+the share is a new artifact and `new_artifact` is `true`. One share of a
+chat or answer runs at a time: a second request waits for the first. The
+person is named to the platform as the publisher.
+
+```json
+Request: { "message_id": null, "title": "Q3 review", "pictures": [{ "kind": "mermaid", "source": "graph TD; A-->B", "svg": "<svg ...>" }] }
+Response: { "message_id": null, "artifact_id": "7d1c2b3a-...", "version": 3, "viewer_url": "https://...",
+  "expires_at": "2026-12-25T10:00:00Z", "title": "Q3 review", "changed_after": false, "new_artifact": false }
+```
 
 ### Memory Files
 

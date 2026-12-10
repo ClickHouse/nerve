@@ -1,6 +1,7 @@
 import { useContext, useEffect, useLayoutEffect, useRef, useCallback, useState, memo } from 'react';
 import { Link } from 'react-router-dom';
 import type { ChatMessage, Session } from '../../types/chat';
+import type { ChatShare } from '../../types/chatShares';
 import { useVisibleActorIds } from '../../stores/actorStore';
 import { useAgentStore } from '../../stores/agentStore';
 import { useAuthStore } from '../../stores/authStore';
@@ -15,11 +16,14 @@ import { SelectionToolbar } from './SelectionToolbar';
 import { MessageActions } from './MessageActions';
 import { MessageChatContext } from './messageChat';
 import { SessionOriginLine } from './SessionOrigin';
+import { SharedMarker } from './share/ShareControls';
 import { GitBranch } from '../ui/icons';
 import { followScrollEnd } from '../../utils/followScrollEnd';
 import { recentMessageStart } from '../../utils/recentMessageWindow';
 
-function MessageListImpl({ messages, isStreaming, onForkMessage, messageForks, unlistedSession }: {
+function MessageListImpl({
+  messages, isStreaming, onForkMessage, messageForks, onShareMessage, messageShares, unlistedSession,
+}: {
   messages: ChatMessage[];
   isStreaming: boolean;
   /** The open session's row when no loaded session list has it, for the
@@ -31,6 +35,11 @@ function MessageListImpl({ messages, isStreaming, onForkMessage, messageForks, u
   /** Existing forks of this session keyed by their anchor message id —
       renders a "branched here" pill under those messages. */
   messageForks?: Map<string, { id: string; title: string }[]>;
+  /** Share one answer (undefined = a person cannot share here). */
+  onShareMessage?: (messageId: number) => void;
+  /** The shares of answers keyed by their message id: a "Shared" marker
+      under those messages. */
+  messageShares?: Map<number, ChatShare>;
 }) {
   const endRef = useRef<HTMLDivElement>(null);
   // The chat of the page, for a row that this tab made itself (see below).
@@ -220,13 +229,19 @@ function MessageListImpl({ messages, isStreaming, onForkMessage, messageForks, u
         // rows that Nerve wrote: no turn of the model to fork from or act on.
         const nerveRow = msg.channel === 'review-loop' || msg.channel === 'library';
         const canFork = !!onForkMessage && msg.id != null && hasForkAnchors && !nerveRow;
+        // A share of one answer names a stored assistant message of this chat.
+        const ownAnswer = msg.id != null && msg.role === 'assistant' && !nerveRow
+          && (!msg.session_id || msg.session_id === activeSession);
+        const canShare = !!onShareMessage && ownAnswer;
         const actions = nerveRow ? undefined : (
           <MessageActions
             message={msg}
             onFork={canFork ? () => onForkMessage!(msg.id!) : undefined}
+            onShare={canShare ? () => onShareMessage!(msg.id!) : undefined}
           />
         );
         const forks = msg.id != null ? messageForks?.get(String(msg.id)) : undefined;
+        const shared = ownAnswer ? messageShares?.get(msg.id!) : undefined;
         return (
           <div key={msg.id ?? i + visibleStart} className="chat-row">
             {/* What is in a message belongs to the chat of that message: the
@@ -243,10 +258,11 @@ function MessageListImpl({ messages, isStreaming, onForkMessage, messageForks, u
                 : <AssistantMessage message={msg} actions={actions} />
               }
             </MessageChatContext.Provider>
-            {forks && forks.length > 0 && (
+            {(shared || (forks && forks.length > 0)) && (
               <div className="px-5 -mt-2 pb-2">
                 <div className="max-w-[var(--chat-width)] mx-auto pl-10 flex flex-wrap gap-1.5">
-                  {forks.map(f => (
+                  {shared && <SharedMarker share={shared} />}
+                  {forks?.map(f => (
                     <Link
                       key={f.id}
                       to={`/chat/${f.id}`}

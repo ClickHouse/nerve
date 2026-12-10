@@ -17,8 +17,8 @@ export const ARTIFACT_CHANNEL = 'nerve-artifact';
 export const ARTIFACT_PROTOCOL_VERSION = 1;
 
 /** What a content page says it is. */
-export type ContentKind = 'deck' | 'table' | 'markdown';
-const CONTENT_KINDS: ReadonlySet<string> = new Set<ContentKind>(['deck', 'table', 'markdown']);
+export type ContentKind = 'deck' | 'table' | 'markdown' | 'chat';
+const CONTENT_KINDS: ReadonlySet<string> = new Set<ContentKind>(['deck', 'table', 'markdown', 'chat']);
 
 /** The most slides that a deck can say it has. */
 export const MAX_SLIDES = 10_000;
@@ -26,15 +26,21 @@ export const MAX_SLIDES = 10_000;
 /**
  * From the content: `ready` when it has loaded and as the answer to
  * `hello`; `slide` when the slide changes (slides count from 1);
- * `download` when the person asks for the source file of a table or
- * Markdown page. A content frame cannot start a download itself, so the
- * host downloads the file of the bundle with the fixed name of the kind
- * of the bundle (`DOWNLOAD_FILES`). The message has no data.
+ * `download` when the person asks for the source file of a table,
+ * Markdown or chat page. A content frame cannot start a download itself,
+ * so the host downloads the file of the bundle with the fixed name of the
+ * kind of the bundle (`DOWNLOAD_FILES`). The message has no data. `open`
+ * when the person asks to open another artifact (the Open button of a
+ * published artifact in a shared chat): a content frame cannot open a tab
+ * itself. The message has only the ID of the artifact, a canonical
+ * lower-case UUID; the host builds the address itself. The Preview tab
+ * shows no other artifact and ignores it.
  */
 export type ContentMessage =
   | { type: 'ready'; kind: ContentKind; canPrint: boolean; slides?: number; slide?: number }
   | { type: 'slide'; slide: number; slides: number }
-  | { type: 'download' };
+  | { type: 'download' }
+  | { type: 'open'; artifact: string };
 
 /**
  * The file of a bundle that a `download` message gets, by the kind of the
@@ -57,6 +63,9 @@ export type HostMessage =
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
+
+/** A canonical UUID: lower-case hexadecimal digits in groups of 8-4-4-4-12. */
+const CANONICAL_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
 function isSlideCount(value: unknown): value is number {
   return typeof value === 'number' && Number.isInteger(value) && value >= 1 && value <= MAX_SLIDES;
@@ -89,6 +98,11 @@ export function readContentMessage(data: unknown): ContentMessage | null {
     return { type: 'slide', slide: data.slide, slides: data.slides };
   }
   if (data.type === 'download') return { type: 'download' };
+  if (data.type === 'open') {
+    return typeof data.artifact === 'string' && CANONICAL_UUID.test(data.artifact)
+      ? { type: 'open', artifact: data.artifact }
+      : null;
+  }
   return null;
 }
 
