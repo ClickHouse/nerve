@@ -3010,13 +3010,13 @@ fresh.
 ```typescript
 // Send a chat message. client_msg_id (optional) identifies it: a resend
 // with the same id runs once, and the queue entry and started turn carry it.
-// mode "steer": while a turn of the web chat runs on a runtime that can
-// steer (AgentCapabilities.steer), the message goes into that turn. The
-// model reads it at its next step. It is listed in queue_update.steering
-// until then, and steer_delivered marks where it went in. Where the turn
-// cannot take it (a turn from a channel, the API or a schedule, whose reply
-// goes to its own sender; a compact; a stop that started; a refusal), it is
-// queued, as with mode "queue" (the default). A steered message that its turn
+// mode "steer": while a turn that a message of this WebSocket started runs
+// on a runtime that can steer (AgentCapabilities.steer), the message goes
+// into that turn. The model reads it at its next step. It is listed in
+// queue_update.steering until then, and steer_delivered marks where it went
+// in. Where the turn cannot take it (a turn from a channel, POST /api/chat
+// or a schedule, whose reply goes to its own sender; a compact; a stop that
+// started; a refusal), it is queued, as with mode "queue" (the default). A steered message that its turn
 // did not read (the turn was interrupted first) is queued when the turn
 // ends. A steer without client_msg_id gets one from the server ("srv_…"),
 // in its echo and its delivery.

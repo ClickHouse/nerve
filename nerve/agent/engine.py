@@ -403,6 +403,8 @@ class _Steer:
     accepted: bool = False
     # The model read it (SteerDelivered).
     delivered: bool = False
+    # Its turn (or the attempt it went to) ended before it was delivered.
+    turn_over: bool = False
 
 
 @dataclass
@@ -472,6 +474,12 @@ class _TurnState:
     # and its blocks start at ``block_floor``.
     parts: list[_TurnPart] = field(default_factory=list)
     block_floor: int = 0
+
+
+def _log_write_failure(task: asyncio.Future) -> None:
+    """Log the failure of a write that its caller may no longer await."""
+    if not task.cancelled() and task.exception() is not None:
+        logger.error("The rows of a turn with steered messages were not stored: %s", task.exception())
 
 
 def _db_timestamp() -> str:
@@ -3552,14 +3560,12 @@ class AgentEngine:
             for s in pending.get(session_id, ())
         ]
 
-    def _open_steering(self, session_id: str, client: Any, channel: str | None) -> None:
+    def _open_steering(self, session_id: str, client: Any) -> None:
         """The running turn of ``client`` takes steered messages from now on
-        (its ``start_turn`` returned). Only a client that can steer, only a
-        turn of the web chat (the reply of a channel or API turn goes to its
-        sender, who must not get what a person in the chat steered in), and
-        not a turn that a stop reached already (it can come during
-        ``start_turn``)."""
-        if channel != "web" or not getattr(client, "supports_steer", False):
+        (its ``start_turn`` returned). Only a client that can steer, and not
+        a turn that a stop reached already (it can come during
+        ``start_turn``). The caller opens it only for a turn of the web chat."""
+        if not getattr(client, "supports_steer", False):
             return
         if self.__dict__.get("_steer_stopped", {}).get(session_id) is asyncio.current_task():
             return
@@ -3575,14 +3581,20 @@ class AgentEngine:
             if turn is not None:
                 self.__dict__.setdefault("_steer_stopped", {})[session_id] = turn
 
-    async def _end_steering(self, session_id: str) -> None:
-        """The turn ended: close steering, and queue each steered message
-        that the runtime took but the model did not read (Codex drops such
-        input when a turn is interrupted). Stop does not touch queued
-        messages, so such a message runs after the turn, as a queued one."""
+    async def _end_steering(self, session_id: str, *, run_ended: bool) -> None:
+        """The turn (or, with ``run_ended`` False, one attempt of it: a crash
+        retry) ended: close steering, and queue each steered message that the
+        runtime took but the model did not read (Codex drops such input when
+        a turn is interrupted). Stop does not touch queued messages, so such
+        a message runs after the turn, as a queued one. A steer whose request
+        has not returned yet is marked: :meth:`_try_steer` queues it when the
+        runtime took it. The stop mark of the turn ends with the run only."""
         self._close_steering(session_id)
-        self.__dict__.get("_steer_stopped", {}).pop(session_id, None)
+        if run_ended:
+            self.__dict__.get("_steer_stopped", {}).pop(session_id, None)
         _targets, pending = self._steer_state()
+        for steer in pending.get(session_id, ()):
+            steer.turn_over = True
         left = [s for s in pending.get(session_id, ()) if s.accepted]
         if left:
             self._requeue_steers(session_id, left)
@@ -3677,8 +3689,9 @@ class AgentEngine:
             return False
         steer.accepted = True
         if steer in listed:
-            if targets.get(session_id) is not client:
-                # The turn ended while the request ran.
+            if steer.turn_over:
+                # The turn ended while the request ran: its end did not
+                # queue this one.
                 self._requeue_steers(session_id, [steer])
             await self._emit_queue_update(session_id)
         return True
@@ -3766,6 +3779,29 @@ class AgentEngine:
             "retracted_text": retracted,
         })
         await self._emit_queue_update(session_id)
+
+    async def _store_turn_rows(self, session_id: str, rows: list[dict]) -> None:
+        """Write the rows of a turn with steered messages: one transaction,
+        tried again after a failure (the failed one stored nothing), and
+        finished also when a stop cancels the turn meanwhile: the runtime
+        has the steered messages, so the transcript must have them too."""
+        async def _write() -> None:
+            for attempt in range(3):
+                try:
+                    await self.sessions.add_messages(session_id, rows)
+                    return
+                except Exception as e:  # noqa: BLE001 (tried again, then raised)
+                    if attempt == 2:
+                        raise
+                    logger.warning(
+                        "Session %s: the rows of the turn were not stored (%s); trying again",
+                        session_id, e,
+                    )
+                    await asyncio.sleep(0.5 * (attempt + 1))
+
+        write = asyncio.ensure_future(_write())
+        write.add_done_callback(_log_write_failure)
+        await asyncio.shield(write)
 
     @staticmethod
     def _turn_part_rows(
@@ -5016,7 +5052,7 @@ class AgentEngine:
         }
         if st.parts:
             # The steered messages and the reply around them: one write.
-            await self.sessions.add_messages(session_id, [
+            await self._store_turn_rows(session_id, [
                 *self._turn_part_rows(st, channel, bump_updated_at),
                 *([last] if persist_message else []),
             ])
@@ -5518,6 +5554,11 @@ class AgentEngine:
                 drop_leading_thinking=drop_leading_thinking,
                 compact=compact,
                 on_user_message=record.start,
+                # A message of the web chat's socket: its reply goes to the
+                # chat only. The reply of a channel, API or scheduled turn
+                # goes to its own sender, who must not get what a person in
+                # the chat steered in.
+                takes_steers=origin == "web" and channel == "web" and not internal,
             )
             await record.end(result.outcome.status, result.outcome.error)
             return result
@@ -5549,6 +5590,7 @@ class AgentEngine:
         drop_leading_thinking: bool = False,
         compact: bool = False,
         on_user_message: Callable[[int], Awaitable[None]] | None = None,
+        takes_steers: bool = False,
     ) -> TurnResult:
         """The turn of :meth:`run`, with the run lock held: framing
         (buffering, running state, ``session_running``) around
@@ -5592,10 +5634,11 @@ class AgentEngine:
                     cause_id=cause_id,
                     drop_leading_thinking=drop_leading_thinking,
                     on_user_message=on_user_message,
+                    takes_steers=takes_steers,
                 )
             finally:
                 # Steered messages that the turn did not read run next.
-                await self._end_steering(session_id)
+                await self._end_steering(session_id, run_ended=True)
                 self.sessions.mark_not_running(session_id)
                 self._active_channel.pop(session_id, None)
                 # Backstop: if _run_inner exited without broadcasting
@@ -5696,6 +5739,7 @@ class AgentEngine:
         cause_id: str | None,
         drop_leading_thinking: bool = False,
         on_user_message: Callable[[int], Awaitable[None]] | None = None,
+        takes_steers: bool = False,
     ) -> TurnResult:
         # Ensure session exists in DB. ``cause_id`` applies only if the row
         # is created here.
@@ -5914,7 +5958,8 @@ class AgentEngine:
                     turn_input = _with_session_preamble(turn_input)
                     try:
                         await client.start_turn(turn_input)
-                        self._open_steering(session_id, client, channel)
+                        if takes_steers:
+                            self._open_steering(session_id, client)
                     except TransportDiedError as _qerr:
                         if _attempt > 0:
                             raise
@@ -5999,7 +6044,7 @@ class AgentEngine:
                         )
                         # The new client knows nothing of what was steered
                         # into this attempt: those messages are queued.
-                        await self._end_steering(session_id)
+                        await self._end_steering(session_id, run_ended=False)
                         self._stop_idle_watcher(session_id)
                         self.sessions.remove_client(session_id, reason="process_exit")
                         unregister_handler(session_id)
@@ -6058,7 +6103,7 @@ class AgentEngine:
                     "actor": None,   # the model's own partial output
                 }
                 if st.parts:
-                    await self.sessions.add_messages(
+                    await self._store_turn_rows(
                         session_id, [*self._turn_part_rows(st, channel), last],
                     )
                 else:
