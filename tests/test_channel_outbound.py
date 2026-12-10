@@ -309,18 +309,6 @@ class TestToolVisibility:
         excluded = config_excluded_tools(cfg)
         assert ("send_channel_message" not in excluded) is offered
 
-    def test_the_prompt_stops_advertising_it_too(self):
-        # Two places name the tool: the session's MCP server and the
-        # system-prompt tool list. Hiding one and not the other tells the
-        # model about a tool it cannot call.
-        from nerve.agent.prompts import _format_tool_list
-
-        full = _format_tool_list()
-        filtered = _format_tool_list({"send_channel_message"})
-
-        assert "mcp__nerve__send_channel_message" in full
-        assert "mcp__nerve__send_channel_message" not in filtered
-
     def test_the_registry_still_holds_it(self):
         # The gate is per session, not per registry: an install that turns
         # outbound on mid-run gets the tool at the next session.

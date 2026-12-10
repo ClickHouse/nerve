@@ -210,8 +210,8 @@ _TOOLS_MEMORY = (
 )
 
 _TOOLS_CALL = (
-    "Call tools as `mcp__nerve__<name>`. The system prompt lists what is live; this is the grouped reference.",
-    "Call Nerve's tools as `mcp__nerve__<name>` and Loom's as `mcp__loom__<name>`. The system prompt lists what is live; this is the grouped reference.",
+    "Call tools as `mcp__nerve__<name>`. Each session gets the live tools with their descriptions; this is the grouped reference.",
+    "Call Nerve's tools as `mcp__nerve__<name>` and Loom's as `mcp__loom__<name>`. Each session gets the live tools with their descriptions; this is the grouped reference.",
 )
 
 _AGENTS_CALL = (

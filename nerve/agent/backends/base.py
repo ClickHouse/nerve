@@ -115,8 +115,7 @@ class SessionSpec:
     inference_origin: str | None = None
     # Registry tools this session is not offered, beyond the backend's own
     # exclusions: the ones of no use on the surface the session is read on
-    # (nerve.agent.prompts.surface_excluded_tools), which the system prompt
-    # leaves out of its list as well.
+    # (nerve.agent.prompts.surface_excluded_tools).
     excluded_tools: frozenset[str] = frozenset()
     extra: dict[str, Any] = field(default_factory=dict)
 

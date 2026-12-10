@@ -2,7 +2,7 @@
 
 ## Nerve platform
 
-Call tools as `mcp__nerve__<name>`. The system prompt lists what is live; this is the grouped reference.
+Call tools as `mcp__nerve__<name>`. Each session gets the live tools with their descriptions; this is the grouped reference.
 
 ### Tools
 

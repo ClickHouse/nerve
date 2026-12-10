@@ -13,7 +13,6 @@ from typing import Any
 from zoneinfo import ZoneInfo
 
 from nerve.agent.sessions import INTERACTIVE_SOURCES
-from nerve.agent.tools import build_default_registry
 from nerve.memory import loom_prompts
 from nerve.skills.library_proposals import (
     LIBRARY_GUIDANCE,
@@ -42,52 +41,11 @@ logger = logging.getLogger(__name__)
 # Module-level reference set during engine initialization
 _skill_manager: Any = None
 
-# Tool registry used purely for system-prompt listing. The engine has
-# its own ``self.registry``; this one is built lazily on first use so
-# importing ``prompts`` doesn't force handlers' optional imports to run.
-_PROMPT_TOOL_REGISTRY = None
-
-
-def _get_prompt_tool_registry():
-    global _PROMPT_TOOL_REGISTRY
-    if _PROMPT_TOOL_REGISTRY is None:
-        _PROMPT_TOOL_REGISTRY = build_default_registry()
-    return _PROMPT_TOOL_REGISTRY
-
 
 def set_skill_manager(manager: Any) -> None:
     """Set the skill manager reference for system prompt building."""
     global _skill_manager
     _skill_manager = manager
-
-
-def _format_tool_list(excluded_tools: "set[str] | None" = None) -> str:
-    """Generate tool list for system prompt from the default registry.
-
-    Tool names are prefixed with ``mcp__nerve__`` because that's how both
-    runtimes expose them: the MCP server is named "nerve", and MCP tools
-    are namespaced as ``mcp__<server>__<name>`` (Claude CLI and Codex use
-    the same convention). Calling the bare ``spec.name`` fails.
-
-    HoA tools are excluded — they don't usefully appear in the prompt
-    when houseofagents is disabled, and including them when enabled
-    bloats the prompt with rarely-used surface. The model still
-    discovers them via the MCP tools/list call on first turn.
-
-    ``excluded_tools`` mirrors the active backend's tool exclusions so
-    the prompt never advertises a tool the session's MCP server doesn't
-    serve (e.g. ``schedule_wakeup`` on the Claude backend, which has the
-    ScheduleWakeup built-in instead).
-    """
-    excluded = excluded_tools or set()
-    lines = []
-    for spec in _get_prompt_tool_registry().list(include_hoa=False):
-        if spec.name in excluded:
-            continue
-        # Take the first sentence of the description as the summary
-        desc = spec.description.split("\n")[0].rstrip(".")
-        lines.append(f"- `mcp__nerve__{spec.name}` — {desc}")
-    return "\n".join(lines)
 
 
 # Files loaded in order; missing files are silently skipped
@@ -1279,8 +1237,15 @@ def build_system_prompt(
     """Build the system prompt for the agent.
 
     Loads identity files from the workspace, adds the session-context
-    block, the tool list and the skills summary. A ``platform.md`` in
-    ``config_dir`` follows ``TOOLS.md`` (see :func:`_read_platform_notes`).
+    block and the skills summary. A ``platform.md`` in ``config_dir``
+    follows ``TOOLS.md`` (see :func:`_read_platform_notes`).
+
+    The prompt does not list Nerve's tools. Each session gets them, with
+    their names and full descriptions, from its MCP server: on the Claude
+    backend the in-process server, which loads before the first turn
+    (``alwaysLoad``, see
+    :func:`~nerve.agent.tools.claude_sdk_adapter.build_session_mcp_server`),
+    and on Codex the MCP endpoint.
 
     ``rendering_source`` is the source the session is *read* on, for the
     context block's "Rendering" line (:func:`rendering_note`) and for the
@@ -1316,12 +1281,14 @@ def build_system_prompt(
     the configuration and the gateway's catalog only, so the prompt stays
     static across sessions.
 
-    The tool list leaves out ``excluded_tools`` and the tools of no use on
-    the surface the session is read on (:func:`surface_excluded_tools`).
-    The guidance for the skills library (:data:`LIBRARY_GUIDANCE`) follows the
-    skills summary only while the tool list has the tools of the library:
-    ``excluded_tools`` of the engine leaves them out while Nerve has no
-    library document, and then the prompt has no text of the library.
+    ``excluded_tools`` are the tools the session's MCP server does not
+    serve, with the tools of no use on the surface the session is read on
+    (:func:`surface_excluded_tools`). Text that names a tool follows them:
+    the ``session_context`` pointer, and the guidance for the skills library
+    (:data:`LIBRARY_GUIDANCE`), which follows the skills summary only while
+    the session has the tools of the library. ``excluded_tools`` of the
+    engine leaves them out while Nerve has no library document, and then
+    the prompt has no text of the library.
     """
     excluded_tools = set(excluded_tools or ()) | surface_excluded_tools(rendering_source or source)
     parts: list[str] = []
@@ -1371,20 +1338,14 @@ def build_system_prompt(
 
 Per-session details — this session's id and the memories recalled at \
 session start — are in the `<{SESSION_CONTEXT_TAG}>` block at the top of \
-this conversation's first user message.{live}
-
-You have access to the following custom tools:
-{_format_tool_list(excluded_tools)}"""
+this conversation's first user message.{live}"""
     else:
         context = f"""# Session Context
 - **Session ID:** {session_id}
 - **Source:** {source}
 {rendering_note(rendering_source or source, widgets, previews)}
 - **Current date:** {today}
-- **Workspace:** {workspace}
-
-You have access to the following custom tools:
-{_format_tool_list(excluded_tools)}"""
+- **Workspace:** {workspace}"""
     parts.append(context)
 
     if memory_backend == "loom":

@@ -1174,7 +1174,7 @@ class TestWhereTheToolsExist:
     async def test_the_backends_and_the_prompt_follow_the_document(self, tmp_path, db, monkeypatch, offered):
         """The library server is in neither catalog: the document alone
         decides."""
-        from nerve.agent.prompts import _format_tool_list
+        from nerve.agent.prompts import build_system_prompt
         from tests.test_external_mode_mcp import _engine
         from tests.test_mcp_gateway import FakeGateway
         from tests.test_mcp_gateway import _document as _catalog_document
@@ -1191,9 +1191,10 @@ class TestWhereTheToolsExist:
             for backend in ("claude", "codex"):
                 excluded = engine._backends[backend].excluded_tools()
                 assert (not LIBRARY_TOOLS & excluded) is offered, backend
-            prompt = _format_tool_list(engine._backends["claude"].excluded_tools())
-            for name in LIBRARY_TOOLS:
-                assert (f"mcp__nerve__{name}" in prompt) is offered, name
+            prompt = build_system_prompt(
+                tmp_path, excluded_tools=engine._backends["claude"].excluded_tools(),
+            )
+            assert (LIBRARY_GUIDANCE in prompt) is offered
         finally:
             await engine.shutdown()
 
@@ -1284,7 +1285,7 @@ class TestWhereTheToolsExist:
     @pytest.mark.parametrize("source", ["web", "telegram", "cron"])
     def test_without_the_tools_the_prompt_has_no_byte_of_the_guidance(self, tmp_path, monkeypatch, static, source):
         """The prompt without the tools of the library is the prompt with
-        them, less the guidance and the lines of the four tools."""
+        them, less the guidance."""
         from nerve.agent.prompts import build_system_prompt
         from nerve.workspace import initialize_workspace
 
@@ -1302,11 +1303,7 @@ class TestWhereTheToolsExist:
         on = prompt(_library(tmp_path))
         off = prompt(_library(tmp_path, absent=True))
         assert on.count(LIBRARY_GUIDANCE) == 1
-        expected = on.replace("\n\n---\n\n" + LIBRARY_GUIDANCE, "")
-        for name in sorted(LIBRARY_TOOLS):
-            line = next(line for line in expected.splitlines() if line.startswith(f"- `mcp__nerve__{name}`"))
-            expected = expected.replace(line + "\n", "")
-        assert off == expected
+        assert off == on.replace("\n\n---\n\n" + LIBRARY_GUIDANCE, "")
         assert "library" not in off.lower()
 
     @pytest.mark.asyncio

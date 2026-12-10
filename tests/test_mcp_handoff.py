@@ -21,7 +21,6 @@ from claude_agent_sdk import AssistantMessage, ResultMessage, TextBlock
 from nerve.agent import interactive
 from nerve.agent.backends.claude import translate_message
 from nerve.agent.backends.events import TurnCompleted
-from nerve.agent.prompts import _format_tool_list
 from nerve.agent.streaming import broadcaster
 from nerve.agent.tools import build_default_registry
 from nerve.agent.turn_records import TURN_EVENT, TurnRecord
@@ -149,12 +148,9 @@ async def _settle(instance, session_id: str) -> None:
 
 
 def test_the_agents_own_sessions_do_not_get_them():
-    # The registry of the in-process tools of a session, and of the list of
-    # tools in the system prompt.
+    # The registry of the in-process tools of a session.
     names = {spec.name for spec in build_default_registry().list(include_hoa=True)}
     assert not HANDOFF & names
-    tool_list = _format_tool_list()
-    assert AGENT_SEND not in tool_list and AGENT_SESSION not in tool_list
 
 
 @pytest.mark.asyncio
