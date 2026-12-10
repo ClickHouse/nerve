@@ -43,7 +43,8 @@ Unknown and disabled accounts fail with `401`; unavailable startup identity
 state fails with `503`. See [Accounts and identity](accounts.md) for token
 types and legacy-session compatibility. In external mode, the gateway names the
 person in the `X-Nerve-Actor-Context` header and session tokens are refused; see
-[External mode](accounts.md#external-mode).
+[External mode](accounts.md#external-mode). The MCP endpoint (`/mcp/v1`) has
+rules of its own: see [External MCP server](external-mcp.md).
 
 When a session is more than halfway to expiry, the response includes a refreshed
 token in `X-Nerve-Token`. Replace the current token with it. The header also
@@ -1124,7 +1125,9 @@ Session payloads also carry where the session comes from:
   (`/api/chat`, other REST callers, webhooks), `slack`, `telegram`, `email`,
   `cron` (cron jobs and "Run later" with a delay), `plan` (plan implementation and planner
   sessions), `workflow` (workflow runs and review loop legs), `external` (MCP
-  satellite sessions and imported threads), `system` (the autonomous
+  satellite sessions, also the sessions of a person's MCP client in external
+  mode and the sessions that its `agent_send` starts, and imported threads),
+  `system` (the autonomous
   onboarding) and `unknown`. The code path that
   creates the session sets it once; it does not come from `source`. A
   session from before this field gets a value derived from `source`, its id
@@ -1133,7 +1136,11 @@ Session payloads also carry where the session comes from:
   `"Started from Slack #general"` or `"Started by cron job daily-digest"`.
 - `origin_detail`: an object with the details that apply, each optional:
   `channel`, `channel_name`, `thread`, `cron_job`, `run_later`, `plan_id`,
-  `task_id`, `fork_of`, `workflow_run`, `client`, `hook`.
+  `task_id`, `fork_of`, `workflow_run`, `client`, `hook`, `tool` (the MCP tool
+  that started the session: `agent_send`, see
+  [The hand-off tools](external-mcp.md#the-hand-off-tools)),
+  `idempotency_key` (the key of the `agent_send` message that started the
+  session, when it had one).
 
 `POST /api/sessions` gives `chat` when `source` is `web` (the default) and
 `api` for another `source`. `POST /api/chat` with a new `session_id` gives

@@ -62,6 +62,8 @@ DETAIL_TASK_ID = "task_id"
 DETAIL_FORK_OF = "fork_of"            # the session that the fork copies
 DETAIL_WORKFLOW_RUN = "workflow_run"
 DETAIL_CLIENT = "client"              # name of the external client
+DETAIL_TOOL = "tool"                  # the MCP tool that started the session (agent_send)
+DETAIL_IDEMPOTENCY_KEY = "idempotency_key"  # the key of the message that started it
 DETAIL_HOOK = "hook"
 
 # Channel name (and ``source``) of a channel session, to its trigger.

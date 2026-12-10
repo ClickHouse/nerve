@@ -138,8 +138,13 @@ Not covered by a lease:
   the CLI process, not in the gateway.
 - **Work inside a turn or a request.** The `memorize` tool, memory recall, and
   other tool calls run inside a turn, which is already reported as running.
-  Calls to the external MCP endpoint from other agents are requests to the
-  gateway, not turns, and are not reported.
+  Calls to the external MCP endpoint are requests to the gateway, not turns,
+  and are not reported: the calls of other agents, and in external mode the
+  calls of a person's MCP client (see
+  [External MCP server](external-mcp.md#calls-from-a-person-in-external-mode)).
+  A web request of a person is not reported either. The platform passes each
+  such request of a person to Nerve, so it can count the request as activity
+  itself, as it counts the person's web requests.
 - **Startup memorization** of sessions left active by the previous process runs
   before the reporter starts.
 - **A background task reported in the last few seconds** that has no agent

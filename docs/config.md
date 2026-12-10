@@ -1102,10 +1102,19 @@ Setup for `auth: chatgpt`: run `CODEX_HOME=~/.nerve/codex codex login` once,
 then `nerve codex doctor` to verify CLI version, authentication, the live
 model list, protocol, and managed plugin state before flipping any backend
 default. Codex sessions reach Nerve tools through a dedicated plaintext ASGI
-listener bound to an ephemeral `127.0.0.1` port. Its bearer token is scoped to
-the owning session, expires after eight hours, and exists only in the spawned
-process environment. `mcp_endpoint.enabled` must stay on; the public gateway
-mount and the loopback listener share the same authenticated MCP manager.
+listener bound to an ephemeral `127.0.0.1` port (the loopback listener). In
+external mode, when the main listener serves plain HTTP (no `gateway.ssl`) and
+`gateway.host` is `127.0.0.1`, `localhost` or `0.0.0.0`, Codex sessions and
+their Ultracode workers use the main listener at
+`http://127.0.0.1:<gateway.port>`, and the loopback listener does not start.
+Then a Codex policy can allow Nerve's server at one fixed address. The bearer
+token of a Codex session is scoped to the owning session, expires after eight
+hours, and exists only in the spawned process environment.
+`mcp_endpoint.enabled` must stay on; the public gateway mount and the loopback
+listener share the same authenticated MCP manager. The loopback listener
+refuses each request with the `X-Nerve-Actor-Context` header. In external
+mode, both read the token only from the `Authorization` header (see
+[External MCP server](external-mcp.md#authentication)).
 
 External/user-launched Codex uses `bearer_token_env_var = "NERVE_MCP_TOKEN"`
 instead of storing a credential in TOML. Refresh it with:
@@ -3667,12 +3676,19 @@ Nerve checks the header of an HTTP request when the request arrives, before it
 reads the body, and the header of a WebSocket upgrade when it accepts the
 socket.
 
+The MCP endpoint (`/mcp/v1`) serves a request with the header only when this
+file is set, only when the header passes the check on this request (also
+with `verification: log`), and only for a person who signed in at the gateway
+with an API token. The person's client gets only the tools that the payload
+names in `mcp_tools`, and `mcp_client` names the client. See
+[Calls from a person in external mode](external-mcp.md#calls-from-a-person-in-external-mode).
+
 | Result | Response |
 |---|---|
 | All checks pass | The request acts as `principal_id`, with `profile.display_name`, as without the check |
 | A check fails | `401`. The reason, the `kid` and the request ID go to the log, never the header |
 | No usable key set: the file cannot be read or used, or an `auth.external` setting is invalid | `503` |
-| A check fails, or no usable key set, with `verification: log` | Nerve logs the failure and reads the header without the check |
+| A check fails, or no usable key set, with `verification: log` | Nerve logs the failure and reads the header without the check. The MCP endpoint refuses a person's request with `403` |
 
 The server accepts a WebSocket before it authenticates it, so a failed check
 and a missing key set both close the socket with `4001`.

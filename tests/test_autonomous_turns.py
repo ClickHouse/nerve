@@ -62,6 +62,8 @@ def _make_engine() -> AgentEngine:
     engine._observed_models = {}
     engine.agents = AgentRegistry.for_tests()
     engine._turn_watches = {}
+    # The drain writes a turn record of each framed autonomous turn.
+    engine.db = SimpleNamespace(log_session_event=AsyncMock(return_value=1))
     return engine
 
 

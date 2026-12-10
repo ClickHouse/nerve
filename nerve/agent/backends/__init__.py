@@ -8,6 +8,7 @@ through :class:`BackendDeps` to avoid engine↔backend import cycles.
 
 from __future__ import annotations
 
+from collections.abc import Awaitable
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Callable
 
@@ -42,6 +43,10 @@ if TYPE_CHECKING:
     from nerve.db import Database
 
 
+async def _serving_now() -> None:
+    """The default of :attr:`BackendDeps.mcp_serving`: no wait."""
+
+
 @dataclass
 class BackendDeps:
     """Collaborators a backend may need, provided by the engine.
@@ -67,6 +72,9 @@ class BackendDeps:
     # Codex tool-bridge collaborators (None until the gateway wires them):
     gateway_port: Callable[[], int | None] = field(default=lambda: None)
     mint_session_token: Callable[[str], str] | None = None
+    # Returns when the listener at ``gateway_port`` serves, or after a bounded
+    # wait. Codex awaits it before a session's process starts.
+    mcp_serving: Callable[[], Awaitable[None]] = field(default=_serving_now)
     # External mode: every server in ``external_mcp_servers`` comes from the
     # MCP gateway's catalog (see nerve.mcp_gateway).
     managed_mcp: bool = False

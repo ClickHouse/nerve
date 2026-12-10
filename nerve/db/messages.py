@@ -390,6 +390,17 @@ class MessageStore:
                 return row["id"]
         return None
 
+    async def last_message_of_role(self, session_id: str, role: str) -> dict | None:
+        """The message of ``role`` that the session stored last (by message
+        ID, not by time) whose content is not empty, or ``None``."""
+        async with self.db.execute(
+            "SELECT * FROM messages WHERE session_id = ? AND role = ?"
+            " AND TRIM(COALESCE(content, '')) != '' ORDER BY id DESC LIMIT 1",
+            (session_id, role),
+        ) as cursor:
+            row = await cursor.fetchone()
+        return dict(row) if row else None
+
     async def get_messages(
         self, session_id: str, limit: int = 500, offset: int = 0
     ) -> list[dict]:

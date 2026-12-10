@@ -22,7 +22,7 @@ import secrets
 import time
 import weakref
 from collections import OrderedDict
-from collections.abc import Iterator
+from collections.abc import Awaitable, Callable, Iterator
 from dataclasses import dataclass, field, replace as dc_replace
 from datetime import datetime, timedelta, timezone
 from typing import Any
@@ -87,6 +87,7 @@ from nerve.agent.tools import (
     ToolRegistry,
     build_default_registry,
 )
+from nerve.agent.turn_records import TurnRecord, end_unfinished_turns
 # Legacy back-compat: ``init_tools`` populates ``nerve.agent.tools``'s
 # module globals so test fixtures that patch them and the shared
 # ``plan_service`` helper (which builds its ctx via ``_legacy_ctx``)
@@ -147,6 +148,12 @@ logger = logging.getLogger(__name__)
 
 
 _SURROGATE_RE = re.compile(r"[\ud800-\udfff]")
+
+#: How long a Codex session waits at most for the listener at the published
+#: MCP port to serve. Only the main listener can be late: uvicorn binds it
+#: when the gateway's startup ends. Without the signal of that bind (a test
+#: client, another ASGI server), a session starts after this wait.
+CODEX_MCP_SERVING_WAIT_SECONDS = 30.0
 
 # Injected as an internal turn when a session is resumed after a
 # ``nerve restart --resume`` (see AgentEngine.resume_enrolled_sessions).
@@ -461,6 +468,10 @@ class AgentEngine:
     # its partial turn as interrupted by the gateway, not stopped by a user.
     # Class-level so engines built with ``__new__`` (test doubles) read False.
     _shutting_down: bool = False
+    # The highest session event ID after the startup check of the turns that
+    # the last process left running (see nerve.agent.turn_records), or None
+    # when this engine made no check.
+    _turns_checked_through: int | None = None
     # Runtime client generation counter (see _get_or_create_client).
     _client_gen: int = 0
     # How long a stop waits for an interrupted turn to end before it cancels
@@ -581,10 +592,16 @@ class AgentEngine:
         self._observed_models: dict[str, str] = {}
         self._router = None  # ChannelRouter — lazy-initialized via .router property
         self._channel_runtimes: dict[str, Any] = {}
-        # Gateways expose an ephemeral plaintext MCP listener on loopback for
-        # co-located Codex processes. The gateway fills this after the listener
-        # starts; the callable passed to CodexBackend reads it lazily.
-        self._mcp_loopback_port: int | None = None
+        # The port on 127.0.0.1 where co-located Codex processes reach the MCP
+        # endpoint: the main listener's, or the port of the loopback listener
+        # (see nerve.mcp_server.loopback). The gateway fills this after the
+        # endpoint starts; the callable passed to CodexBackend reads it lazily.
+        self._codex_mcp_port: int | None = None
+        # Set while the listener at that port serves, or when nothing must
+        # wait for it. Clear only between the publication of the main
+        # listener's port and the start of that listener.
+        self._codex_mcp_serving = asyncio.Event()
+        self._codex_mcp_serving.set()
         # External mode: the MCP gateway's catalog is the only source of MCP
         # servers besides Nerve's own, and Nerve loads no Claude Code plugin.
         # The mode and the gateway URL change only with a restart.
@@ -662,6 +679,7 @@ class AgentEngine:
                 claude_plugins=lambda: self._claude_code_plugins,
                 gateway_port=self._gateway_port,
                 mint_session_token=self._mint_mcp_session_token,
+                mcp_serving=self._wait_codex_mcp_serving,
                 managed_mcp=self._managed_mcp,
                 library=lambda: self._library,
             )
@@ -791,14 +809,47 @@ class AgentEngine:
         return self._session_skill_sets.get(session_id)
 
     def _gateway_port(self) -> int | None:
-        """Port for the loopback MCP listener (Codex tool access)."""
+        """The port on 127.0.0.1 where Codex sessions reach the MCP endpoint
+        (Codex tool access), or ``None`` when this process does not serve it."""
         if not self.config.mcp_endpoint.enabled:
             return None
-        return self._mcp_loopback_port
+        return self._codex_mcp_port
 
-    def set_mcp_loopback_port(self, port: int | None) -> None:
-        """Publish the local MCP listener port to backends."""
-        self._mcp_loopback_port = port
+    def set_codex_mcp_port(self, port: int | None, *, serving: bool = True) -> None:
+        """Publish to the backends the port where Codex reaches the MCP endpoint.
+
+        ``serving=False``: the listener does not serve yet (the main listener
+        during the gateway's startup). Codex sessions then wait for
+        :meth:`mark_codex_mcp_serving` before their process starts.
+        """
+        self._codex_mcp_port = port
+        if serving:
+            self._codex_mcp_serving.set()
+        else:
+            self._codex_mcp_serving.clear()
+
+    def mark_codex_mcp_serving(self) -> None:
+        """The listener at the published port serves: waiting sessions start."""
+        self._codex_mcp_serving.set()
+
+    async def _wait_codex_mcp_serving(self) -> None:
+        """Return when the listener at the published port serves, at most
+        after :data:`CODEX_MCP_SERVING_WAIT_SECONDS`. After that wait, log a
+        warning and wait no more: the session starts, and its connection to
+        Nerve's MCP server can fail."""
+        serving = self._codex_mcp_serving
+        if serving.is_set():
+            return
+        try:
+            await asyncio.wait_for(serving.wait(), CODEX_MCP_SERVING_WAIT_SECONDS)
+        except TimeoutError:
+            if not serving.is_set():
+                serving.set()
+                logger.warning(
+                    "The listener at 127.0.0.1:%s did not report that it serves "
+                    "within %ss; Codex sessions start without that wait",
+                    self._codex_mcp_port, CODEX_MCP_SERVING_WAIT_SECONDS,
+                )
 
     @property
     def managed_mcp(self) -> bool:
@@ -1367,6 +1418,9 @@ class AgentEngine:
         # died with the last process), then start its writer, emitter and
         # sweeper. Before orphan recovery, like every other startup reconcile.
         await self.agents.start(reconcile=reconcile_agents)
+        if reconcile_agents:
+            # The turns that the last process left running ended with it.
+            self._turns_checked_through = await end_unfinished_turns(self.db)
 
         # Recover orphaned sessions from previous crash
         try:
@@ -3310,6 +3364,14 @@ class AgentEngine:
         """Whether this ``client_msg_id`` was already seen for the session
         (the last 64 ids within 10 minutes); records it otherwise. A client
         that retries a send after a dropped socket must not run it twice."""
+        return self.client_msg_seen(session_id, client_msg_id, record=True)
+
+    def client_msg_seen(
+        self, session_id: str, client_msg_id: str, *, record: bool = False,
+    ) -> bool:
+        """Whether a run of the session took this ``client_msg_id`` (the last
+        64 ids within 10 minutes). A run with an ID that was taken runs
+        nothing. With ``record``, an ID that was not taken is taken now."""
         _queues, _started, msgs = self._queue_state()
         seen: OrderedDict = msgs.setdefault(session_id, OrderedDict())
         now = time.monotonic()
@@ -3320,6 +3382,8 @@ class AgentEngine:
             seen.pop(oldest_id)
         if client_msg_id in seen:
             return True
+        if not record:
+            return False
         seen[client_msg_id] = now
         while len(seen) > _RECENT_IDS_KEPT:
             seen.popitem(last=False)
@@ -4860,6 +4924,35 @@ class AgentEngine:
             drop_leading_thinking=drop_leading_thinking,
         )).text
 
+    async def run_turn(
+        self,
+        session_id: str,
+        user_message: str,
+        source: str = "web",
+        channel: str | None = None,
+        *,
+        actor: Actor | None,
+        client_msg_id: str | None = None,
+        origin: str | None = None,
+    ) -> TurnResult:
+        """:meth:`run` for a message, and how the turn of this run ended.
+
+        The arguments are those of :meth:`run`. The outcome is the one of this
+        run's own turn: ``interrupted`` when its sender cancelled it while it
+        waited in the queue, or when it was dropped as a repeated message
+        (it stored nothing then), else the outcome of the turn that it
+        stored. Raises what :meth:`run` raises.
+        """
+        return await self._run_turn(
+            session_id=session_id,
+            user_message=user_message,
+            source=source,
+            channel=channel,
+            actor=actor,
+            client_msg_id=client_msg_id,
+            origin=origin,
+        )
+
     async def _run_turn(
         self,
         session_id: str,
@@ -4881,7 +4974,11 @@ class AgentEngine:
         compact: bool = False,
     ) -> TurnResult:
         """``run()`` plus how the invocation's turn ended. ``compact``: the
-        turn is the compact of :meth:`compact_session`, not a message."""
+        turn is the compact of :meth:`compact_session`, not a message.
+
+        The engine records the start and the end of each run that is not a
+        repeated message, in the session event ``turn`` (see
+        :mod:`nerve.agent.turn_records`)."""
         # Resolved before the lock: an invalid cause fails here, before the
         # session is marked as running.
         cause_id = resolve_cause(actor, cause)
@@ -4894,6 +4991,65 @@ class AgentEngine:
                 "queue_id": None, "client_msg_id": client_msg_id, "reason": "duplicate",
             }])
             return TurnResult("", TurnOutcome("interrupted", "dropped as a repeated message"))
+        record = TurnRecord(
+            self.db, session_id, checked_through=self._turns_checked_through,
+        )
+        try:
+            result = await self._run_recorded(
+                session_id, user_message, source, channel, model,
+                effort_override=effort_override, internal=internal,
+                images=images, image_refs=image_refs,
+                bump_updated_at=bump_updated_at, actor=actor,
+                cause_id=cause_id, client_msg_id=client_msg_id, origin=origin,
+                drop_leading_thinking=drop_leading_thinking,
+                compact=compact, record=record,
+            )
+        except asyncio.CancelledError:
+            # A run that ends before it holds the run lock (a turn that ran
+            # has its end already).
+            await record.end("interrupted", self._cancelled_turn_reason())
+            raise
+        except Exception as e:
+            await record.end("failed", str(e))
+            raise
+        await record.end(result.outcome.status, result.outcome.error)
+        return result
+
+    @property
+    def turns_checked_through(self) -> int | None:
+        """The highest session event ID after this process's startup check of
+        the turns that the last process left running, or ``None`` when this
+        engine made no check: an event with a higher ID is of this process."""
+        return self._turns_checked_through
+
+    def _cancelled_turn_reason(self) -> str:
+        return "gateway shutdown" if self._shutting_down else "cancelled"
+
+    async def _run_recorded(
+        self,
+        session_id: str,
+        user_message: str,
+        source: str,
+        channel: str | None,
+        model: str | None,
+        *,
+        effort_override: str | None,
+        internal: bool,
+        images: list[dict[str, Any]] | None,
+        image_refs: list[dict[str, Any]] | None,
+        bump_updated_at: bool,
+        actor: Actor | None,
+        cause_id: str | None,
+        client_msg_id: str | None,
+        origin: str | None,
+        drop_leading_thinking: bool,
+        compact: bool,
+        record: TurnRecord,
+    ) -> TurnResult:
+        """The run of :meth:`_run_turn`: the queue, the run lock and the turn.
+        ``record`` writes the start of the turn, and, with the run lock
+        still held, its end: the session has turn work until the end of its
+        turn is recorded, however the turn ends."""
         if not self._accepting_turns:
             await self._refuse_turn(session_id, client_msg_id=client_msg_id)
         # Serialize runs per session — messages for the same session wait
@@ -4963,7 +5119,11 @@ class AgentEngine:
                     "queue_id": entry.queue_id if entry is not None else None,
                     "client_msg_id": client_msg_id, "reason": "started",
                 }])
-            return await self._run_locked(
+            if internal or compact:
+                # A turn that stores no message starts here; a turn of a
+                # message starts when _run_inner stores the message.
+                await record.start()
+            result = await self._run_locked(
                 session_id, user_message, source, channel, model,
                 effort_override=effort_override, internal=internal,
                 images=images, image_refs=image_refs,
@@ -4971,7 +5131,16 @@ class AgentEngine:
                 cause_id=cause_id,
                 drop_leading_thinking=drop_leading_thinking,
                 compact=compact,
+                on_user_message=record.start,
             )
+            await record.end(result.outcome.status, result.outcome.error)
+            return result
+        except asyncio.CancelledError:
+            await record.end("interrupted", self._cancelled_turn_reason())
+            raise
+        except Exception as e:
+            await record.end("failed", str(e))
+            raise
         finally:
             self.sessions.clear_turn_task(session_id, turn_task)
             self._pass_run_lock(session_id, lock)
@@ -4993,6 +5162,7 @@ class AgentEngine:
         cause_id: str | None,
         drop_leading_thinking: bool = False,
         compact: bool = False,
+        on_user_message: Callable[[int], Awaitable[None]] | None = None,
     ) -> TurnResult:
         """The turn of :meth:`run`, with the run lock held: framing
         (buffering, running state, ``session_running``) around
@@ -5035,6 +5205,7 @@ class AgentEngine:
                     actor=actor,
                     cause_id=cause_id,
                     drop_leading_thinking=drop_leading_thinking,
+                    on_user_message=on_user_message,
                 )
             finally:
                 self.sessions.mark_not_running(session_id)
@@ -5136,6 +5307,7 @@ class AgentEngine:
         actor: Actor | None,
         cause_id: str | None,
         drop_leading_thinking: bool = False,
+        on_user_message: Callable[[int], Awaitable[None]] | None = None,
     ) -> TurnResult:
         # Ensure session exists in DB. ``cause_id`` applies only if the row
         # is created here.
@@ -5187,11 +5359,13 @@ class AgentEngine:
                 if img_count:
                     suffix = f"\n[{img_count} image(s) attached]"
                     db_text = (user_message + suffix) if user_message else suffix.strip()
-            await self.sessions.add_message(
+            message_id = await self.sessions.add_message(
                 session_id, "user", db_text, channel=channel,
                 blocks=image_refs,
                 actor=actor,
             )
+            if on_user_message is not None:
+                await on_user_message(message_id)
 
         # Turn accumulator — shared shape with the autonomous-turn drain.
         st = _TurnState(drop_leading_thinking=drop_leading_thinking)
@@ -5689,6 +5863,10 @@ class AgentEngine:
         controls session-level run framing (mark_running/session_running/
         buffering, and the Stop target): the idle watcher passes True;
         ``run()`` passes False because its own framing is already open.
+        With ``manage_framing``, each framed turn also gets its own turn
+        record (see :mod:`nerve.agent.turn_records`): the start when it
+        frames, the end when it closes, is stopped or fails, all with the
+        run lock held. Without it, the record of the run covers the turn.
 
         Returns the number of completed autonomous turns processed.
         """
@@ -5703,6 +5881,13 @@ class AgentEngine:
         pending_model: ModelObserved | None = None
         idle_batches = 0                    # batches read while st is None
         deferred = False                    # an idle-timeout deferral was logged
+        record: TurnRecord | None = None    # the record of the framed turn
+
+        async def _end_record(status: str, error: str | None) -> None:
+            nonlocal record
+            if record is not None:
+                ended, record = record, None
+                await ended.end(status, error)
 
         def _new_state() -> _TurnState:
             s = _TurnState()
@@ -5713,12 +5898,17 @@ class AgentEngine:
 
         async def _frame() -> None:
             """Announce a real main-chain autonomous turn."""
-            nonlocal st, framed, session_framing, tentative_deadline, pending_model
+            nonlocal st, framed, session_framing, tentative_deadline, pending_model, record
             if st is None:
                 st = _new_state()
             if framed:
                 return
             framed, tentative_deadline = True, None
+            if manage_framing:
+                record = TurnRecord(
+                    self.db, session_id, checked_through=self._turns_checked_through,
+                )
+                await record.start()
             # What woke the orchestrator: agents settled since its last turn.
             triggers, more = self.agents.take_turn_triggers(session_id)
             marker: dict[str, Any] = {"type": "auto"}
@@ -5752,13 +5942,22 @@ class AgentEngine:
                     # Autonomous turn: the runtime resumed on its own (a
                     # background task settled). Continuation of work already
                     # in the list, so it must not re-sort the sidebar.
-                    await self._finalize_turn(
-                        session_id, st, channel, bump_updated_at=False,
-                        persist_message=visible,
-                    )
+                    try:
+                        await self._finalize_turn(
+                            session_id, st, channel, bump_updated_at=False,
+                            persist_message=visible,
+                        )
+                    except asyncio.CancelledError:
+                        await _end_record("interrupted", "stopped while saving the turn")
+                        raise
+                    except Exception as e:
+                        await _end_record("failed", f"turn not persisted: {e}")
+                        raise
                     turns += 1
                 # Nothing at all — dropped; the finally backstop ships a
                 # synthetic done if framing opened.
+                # The record of the turn ends in both cases.
+                await _end_record(st.status, st.error)
             st, framed = None, False
 
         try:
@@ -5897,6 +6096,10 @@ class AgentEngine:
                     # ToolOutputDelta) is dropped.
 
         except asyncio.CancelledError:
+            await _end_record(
+                "interrupted",
+                "gateway shutdown" if self._shutting_down else "stopped by user",
+            )
             # /stop (or teardown) cancelled the drain mid-turn — persist
             # what we have so the partial turn isn't lost.
             if st is not None and framed and (
@@ -5927,6 +6130,11 @@ class AgentEngine:
                     await broadcaster.broadcast(session_id, {
                         "type": "stopped", "session_id": session_id,
                     })
+            raise
+        except Exception as e:
+            # The framed turn of a drain that raises ends as failed. A
+            # timeout closed its turn before it raised: no record is open.
+            await _end_record("failed", f"Agent error: {e}")
             raise
         finally:
             if manage_framing and session_framing:
