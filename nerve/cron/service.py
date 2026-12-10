@@ -1178,9 +1178,10 @@ class CronService:
 
     def _wire_source_runners(self, runners: list) -> None:
         """Have each runner make the cursors of the jobs gated on its source
-        live before it stores records (:meth:`_start_gate_cursors`)."""
+        live before it stores a batch of records
+        (:meth:`_start_gate_cursors`)."""
         for runner in runners:
-            runner.before_ingest = functools.partial(
+            runner.before_store = functools.partial(
                 self._start_gate_cursors, runner.source.source_name,
             )
 
@@ -1189,14 +1190,15 @@ class CronService:
         through a ``messages`` gate that names it
         (:meth:`MessagesGate.start_cursor`).
 
-        A runner awaits this before it stores records
-        (:attr:`SourceRunner.before_ingest`), whatever started the run: its
+        A runner awaits this right before it stores a batch of records
+        (:attr:`SourceRunner.before_store`), whatever started the run: its
         schedule, a delivery, a manual sync. A record is then unread for every
         job that is on the schedule when the record is stored. That includes a
-        job added or switched on a moment ago, and one whose cursor expired in
-        a quiet spell: the check of the run that the record's delivery starts
-        would otherwise start the cursor past the record. A failure raises,
-        and the runner stops before it fetches, so the next run tries again.
+        job added or switched on a moment ago, also while the run was going,
+        and one whose cursor expired in a quiet spell: the check of the run
+        that the record's delivery starts would otherwise start the cursor
+        past the record. A failure raises, and the runner does not store the
+        batch, so the next run fetches it again.
         """
         from nerve.cron.gates import MessagesGate
 

@@ -325,6 +325,8 @@ spell in which the cursor expired: on a platform that parks an idle machine,
 nothing checks the gate in such a spell. Otherwise the check of the run that
 the record's delivery starts would start the cursor past the record (see
 [Runs on delivery](#runs-on-delivery)). What a source stored before stays read.
+`nerve sync` on the command line runs a source outside the gateway and does not
+do this: for its records, the gate's own checks decide as before.
 
 > **Legacy shorthand.** The older `skip_when_idle: [<sources>]` /
 > `idle_consumer: <name>` fields still work — they are translated into an

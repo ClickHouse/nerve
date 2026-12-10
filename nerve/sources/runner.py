@@ -235,10 +235,10 @@ class SourceRunner:
         self._condense_client: Any | None = None
         self.health = SourceHealth()
         self._notification_service: Any | None = None
-        # Awaited before a run stores anything. The cron service sets it, to
-        # make the cursors live that the jobs gated on this source read
-        # (CronService._start_gate_cursors).
-        self.before_ingest: Callable[[], Awaitable[None]] | None = None
+        # Awaited before each batch of records is stored. The cron service
+        # sets it, to make the cursors live that the jobs gated on this source
+        # read (CronService._start_gate_cursors).
+        self.before_store: Callable[[], Awaitable[None]] | None = None
 
     def set_notification_service(self, service: Any) -> None:
         """Set the notification service for degradation alerts."""
@@ -332,9 +332,6 @@ class SourceRunner:
         stopping at the bound leaves progress durable and the next run resumes
         there.
         """
-        error = await self._call_before_ingest()
-        if error:
-            return IngestResult(records_ingested=0, error=error)
         cursor = await self.db.get_sync_cursor(self.source.source_name)
         if cursor is None:
             error = await self._seed_consumer_cursors()
@@ -379,24 +376,24 @@ class SourceRunner:
             records_ingested=total_ingested, records_dropped=total_dropped,
         )
 
-    async def _call_before_ingest(self) -> str | None:
-        """Await :attr:`before_ingest`, when it is set.
+    async def _call_before_store(self) -> str | None:
+        """Await :attr:`before_store`, when it is set.
 
         Returns the error text of a failure, else ``None``. On a failure the
-        run stops before the fetch, as for :meth:`_seed_consumer_cursors`: the
-        source then stores nothing, so the next run tries again with nothing
+        batch is not stored and the source's cursor does not advance, as when
+        storing fails: the next run fetches the batch again, with nothing
         lost.
         """
-        if self.before_ingest is None:
+        if self.before_store is None:
             return None
         try:
-            await self.before_ingest()
+            await self.before_store()
         except Exception as e:  # noqa: BLE001
             logger.error(
-                "Source %s: the call before the run stores records failed: %s",
+                "Source %s: the call before records are stored failed: %s",
                 self.source.source_name, e, exc_info=True,
             )
-            return f"could not prepare the run: {e}"
+            return f"could not prepare to store the records: {e}"
         return None
 
     async def _seed_consumer_cursors(self) -> str | None:
@@ -485,6 +482,13 @@ class SourceRunner:
                     )
             records = kept
         dropped_count = len(dropped)
+
+        # 1c. Right before anything of this batch is stored, so that it is
+        # unread for every job on the schedule at this moment, also for one
+        # that came onto the schedule while the run was going.
+        error = await self._call_before_store()
+        if error:
+            return IngestResult(records_ingested=0, records_dropped=dropped_count, error=error)
 
         # 2. Persist to inbox (post-preprocess, pre-condense — human-readable)
         try:

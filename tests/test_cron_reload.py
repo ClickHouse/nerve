@@ -749,7 +749,7 @@ class TestSourceReloadIsAllOrNothing:
     async def test_a_reload_wires_each_runner_to_the_jobs_gated_on_its_source(
         self, sources, monkeypatch,
     ):
-        """Before a runner stores records it makes the cursors live that the
+        """Before a runner stores a batch it makes the cursors live that the
         jobs on the schedule read on its source. A runner that is not
         scheduled is wired too: a manual sync runs it."""
         service, registry = sources
@@ -763,9 +763,9 @@ class TestSourceReloadIsAllOrNothing:
         service.scheduler.add_job(lambda: None, "interval", hours=1, id="triage")
 
         await service.reload_sources()
-        await gmail.before_ingest()
+        await gmail.before_store()
         assert service.db.peek_consumer_cursor.await_args_list == []
-        await ghost.before_ingest()
+        await ghost.before_store()
 
         assert [call.args for call in service.db.peek_consumer_cursor.await_args_list] == [
             ("triage", "ghost"),

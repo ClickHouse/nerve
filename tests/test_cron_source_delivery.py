@@ -25,7 +25,8 @@ from nerve.platform.activity import LEASE_DELIVERY, held_leases
 from nerve.sources.github import GitHubSource
 from nerve.sources.github_hosted import HostedGitHubSource
 from nerve.sources.github_repos import GitHubReposSource
-from nerve.sources.models import IngestResult
+from nerve.sources.base import Source
+from nerve.sources.models import FetchResult, IngestResult
 from nerve.sources.runner import SourceRunner
 from tests.actor_rows import FAKE_SYSTEM_ACTOR, mock_system_principal
 from tests.test_cron_gates import _expiry, _message, _read_up_to_date
@@ -705,6 +706,37 @@ async def test_a_job_switched_on_later_hears_of_the_next_record(real):
 
     assert await real.db.peek_consumer_cursor("late", SOURCE_NAME) == first
     assert await unread(real, late) is True
+
+
+class _TwoBatches(Source):
+    """One run, two batches; ``between`` is called before the second is fetched."""
+
+    source_name = SOURCE_NAME
+
+    def __init__(self, between) -> None:
+        self.between = between
+        self.fetches = 0
+
+    async def fetch(self, cursor: str | None, limit: int = 100) -> FetchResult:
+        self.fetches += 1
+        if self.fetches == 1:
+            return FetchResult(records=[_record("a")], next_cursor="1", has_more=True)
+        self.between()
+        return FetchResult(records=[_record("b")], next_cursor="2")
+
+
+async def test_a_job_switched_on_during_a_run_hears_of_what_is_stored_after_it(real):
+    """A long drain stores batch after batch. The cursors are made live before
+    each batch, not once before the run."""
+    late: list[CronJob] = []
+    real.runner.source = _TwoBatches(lambda: late.append(schedule(real, "late")))
+
+    result = await real.runner.run()
+
+    assert result.error is None and result.records_ingested == 2
+    newest = await real.db.get_source_max_rowid(SOURCE_NAME)
+    assert await real.db.peek_consumer_cursor("late", SOURCE_NAME) == newest - 1
+    assert await unread(real, late[0]) is True
 
 
 async def test_a_cursor_that_expired_in_a_quiet_spell_starts_again_before_the_next_record(real):
