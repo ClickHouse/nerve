@@ -677,6 +677,8 @@ class ChannelStream:
             return text
         ruled = wide.ruled_providers()
         if ruled:
+            from nerve.channels.hosted.sources import rules_setting  # imports this module
+
             text, still = self._encoded_subscriptions(wide.without_providers(ruled), request_id)
             if text is not None:
                 logger.error(
@@ -684,7 +686,7 @@ class ChannelStream:
                     "the subscriptions exceed the gateway's bounds or frame limit (%s), and a "
                     "source with rules is never sent without them. The gateway stores nothing "
                     "for these providers until %s are shorter; nerve doctor checks them",
-                    self.id, ", ".join(ruled), problem, ", ".join(f"sync.{p}.rules" for p in ruled),
+                    self.id, ", ".join(ruled), problem, ", ".join(rules_setting(p) for p in ruled),
                 )
                 return text
         logger.warning(

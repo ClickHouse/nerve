@@ -242,7 +242,7 @@ A reload is always explicit. Two things cause one:
 | Cron jobs (`config/cron/*.yaml`) | ✅ |
 | Custom cron gate plugins (new, edited *and* deleted `.py` files) | ✅ the registry is rebuilt from the directory |
 | Cron file locations (`cron.jobs_file`, `system_file`, `gate_plugins_dir`) | ✅ re-read from the new config |
-| Cron sources: `sync.telegram`, `.gmail`, `.github`, `.github_events`, `.github_repos`, `.linear`, `.message_ttl_days`, and each source's `schedule` | ✅ runners are rebuilt and rescheduled, all or nothing: a `schedule` the scheduler will not take refuses the source reload with the running sources on their old triggers, and reports the error rather than `ok`. In hosted mode the GitHub filters, `pr_watch`, `thread_items`, `inbox` and the repository watch (`sync.github_repos`) are published to the gateway again, and so are the Linear settings and rules. **`sync.codex` and `sync.github.mode` are not among these**; see the restart table |
+| Cron sources: `sync.telegram`, `.gmail`, `.github`, `.github_events`, `.github_repos`, `.linear`, `.hosted_sources`, `.message_ttl_days`, and each source's `schedule` | ✅ runners are rebuilt and rescheduled, all or nothing: a `schedule` the scheduler will not take refuses the source reload with the running sources on their old triggers, and reports the error rather than `ok`. In hosted mode the GitHub filters, `pr_watch`, `thread_items`, `inbox` and the repository watch (`sync.github_repos`) are published to the gateway again, and so are the Linear settings and rules and those of each entry of `sync.hosted_sources`. **`sync.codex` and `sync.github.mode` are not among these**; see the restart table |
 | `cron.delivery_debounce_seconds`, `cron.delivery_min_interval_seconds` | ✅ read for each delivery |
 | MCP servers (`mcp_servers`) | ✅ new sessions get the new set |
 | Skills (`skills/`, and the platform skills in `skills/` in the config directory) | ✅ re-scanned |
@@ -302,7 +302,8 @@ reload cannot inspect, and are documented here only.
 | `mcp_gateway_url` | the catalog reader is built at startup. See [MCP servers in external mode](#mcp-servers-in-external-mode) |
 | `slack.mode`, `channels.hosted.*` | the hosted channels, the email channel included, their stream endpoint, and their token verifier are built at startup. A reload reads the file that `gateway_jwks_file` names again, but not a changed path. Changing `mode` to `socket` reports a Slack reload error until a restart, because the hosted channel still holds the `slack` name. Changing it to `hosted` stops the Socket Mode connection at once, and the stream endpoint opens after a restart |
 | `sync.github.mode` | the GitHub sources (`github` and the repository watch, `github_repos`), and in hosted mode the stream endpoint and the consumers of the gateway's records, are chosen at startup. Until a restart the sources keep the mode they started with, and so does the `github_pr_activity` gate. The filters, `pr_watch`, `thread_items`, `inbox` and `sync.github_repos` do follow a reload: in hosted mode the reload publishes them to the gateway again. To go back to `poll`, set `enabled: false` (and `sync.github_repos.enabled: false`) and reload first (see [sources.md](sources.md#hosted-github-source)) |
-| Turning `sync.linear.enabled` **on** | the consumer of the gateway's Linear records is built at startup, only while the source is on. Turning it **off** is hot: the reload tells the gateway that Nerve takes no Linear records. The events, the other settings and the rules follow a reload |
+| Turning `sync.linear.enabled` **on** | the consumer of the gateway's Linear records is built at startup, only while the source is on. Turning it **off** is hot: the reload tells the gateway that Nerve takes no Linear records. The events, the other settings and the rules follow a reload. A reload that turns it on reports it under `restart_required` |
+| Turning `sync.hosted_sources.<provider>.enabled` **on** | as for Linear: the consumer of the provider's records is built at startup, only while the entry is on, and so is an entry that a reload adds. Turning it **off**, or removing it, is hot: the reload tells the gateway that Nerve takes no records of the provider. The schemas, the settings and the rules follow a reload. A reload that turns an entry on, or adds one that is on, reports it under `restart_required` |
 | `auth.jwt_secret` | pinned at startup for every consumer, web gateway and MCP endpoint alike. A reload that changes or removes it is reported and changes nothing live: removing the key must not reopen the instance, and rotating it must not swap the key under live sessions half-way. The next restart applies it (with the key removed, the secret generated into `nerve.db` takes over) |
 | `workflows.enabled`, `workflows.review_loop.enabled` | each service is created at startup and only when its flag is on. Turning one **off** does not stop the service already running, and turning it **on** creates nothing for a reload to reach |
 | `workflows.poll_interval_seconds`, `workflows.review_loop.reconcile_interval_seconds` | both loops were handed their interval when they started. Everything else under `workflows.*` is read per use (see the table above) |
@@ -1764,7 +1765,9 @@ own: Slack need not be hosted too. See
 [Hosted GitHub source](sources.md#hosted-github-source) and
 [Hosted repository watch](sources.md#hosted-repository-watch). With
 `sync.linear.enabled` the gateway also polls Linear with the agent's Linear
-connector (see [Linear](sources.md#linear-hosted)). They also
+connector (see [Linear](sources.md#linear-hosted)), and with an entry of
+`sync.hosted_sources` any other generic source that it serves (see
+[Generic hosted sources](sources.md#generic-hosted-sources)). They also
 carry the mail that members send to the agent: the usable `channels.hosted`
 settings give the email channel, which `email.enabled` switches on (see
 [Email](#email)).
@@ -2346,6 +2349,31 @@ the source on needs a restart:
 | `sync.linear.schedule` | cron | `*/15 * * * *` | Fallback cadence of the drain, which also runs on every delivery |
 | `sync.linear.batch_size` | int | `50` | Max records per drain |
 | `sync.linear.condense` | bool | `false` | LLM-condense long records via `memory.fast_model` |
+
+**Generic hosted sources** (`sync.hosted_sources`; see
+[sources.md](sources.md#generic-hosted-sources)): a mapping from a provider
+name on the deployment's channel gateway to its entry, at most 8 entries.
+They need the `channels.hosted` settings. A name refuses to load, also for an
+entry that is off, when it is not a provider name of the contract (lowercase
+letters, digits, `_`, `-`, `.`), a closed provider of the contract (`github`,
+`github_repos`, `email`, `github_thread_items`, `platform`), `linear` (use
+`sync.linear`), a hosted chat provider (`slack`, `email`), or the name of one
+of Nerve's own sources (`telegram`, `gmail`, `imap`, `github`, `github_events`,
+`github_repos`). While an entry is on, a value the gateway
+would refuse refuses to load. While it is off, one warning names such values
+and the entry loads: its schemas are kept as written, and invalid settings or
+rules are left out; switching the entry on then refuses to load until they
+are fixed.
+
+| Key | Type | Default | Description |
+|-----|------|---------|-------------|
+| `sync.hosted_sources.<provider>.enabled` | bool | `false` | Take the provider's records from the channel gateway. Switching it on takes effect at the next restart; switching it off follows a reload |
+| `sync.hosted_sources.<provider>.schemas` | list | `[]` | The record schemas that the agent reads, 1 to 16 while the entry is on, each `<provider>.<name>/<major>` (such as `example.note/1`) and each once, sent in the order given |
+| `sync.hosted_sources.<provider>.settings` | map | not set | The provider's own settings, sent to the gateway as a JSON object as they are: only JSON values, at most 8 KiB in canonical JSON and 8 levels. Nerve gives them no meaning. Not set, the subscription carries none and the provider's defaults apply |
+| `sync.hosted_sources.<provider>.rules` | list | `[]` | The rules of `sync.linear.rules`: at most 16, each a `path` into the record data and one `allow` or `deny` list of globs, applied by the gateway and again here. Rules too large for the gateway's frame leave the entry out (`nerve doctor` reports it) |
+| `sync.hosted_sources.<provider>.schedule` | cron | `*/15 * * * *` | Fallback cadence of the drain, which also runs on every delivery |
+| `sync.hosted_sources.<provider>.batch_size` | int | `50` | Max records per drain |
+| `sync.hosted_sources.<provider>.condense` | bool | `false` | LLM-condense long records via `memory.fast_model` |
 
 `cron.delivery_debounce_seconds` (int, default `60`) spaces the job runs that a
 hosted delivery starts; a negative value reads as `0`, and a value above `600`

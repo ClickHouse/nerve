@@ -1756,17 +1756,10 @@ def _github_repos_lines(config, warnings: list[str]) -> list[str]:
     return [line]
 
 
-def _linear_lines(config, errors: list[str]) -> list[str]:
-    """Doctor lines for the Linear source (``sync.linear``).
-
-    Linear records come only from the channel gateway, so the source needs
-    usable ``channels.hosted`` settings and a key file that can be read.
-    """
-    linear = config.sync.linear
-    if not linear.enabled:
-        return ["[--] Linear source off (sync.linear.enabled is false)"]
+def _hosted_settings_problems(config) -> list[str]:
+    """What keeps the channel gateway's streams from working: the
+    ``channels.hosted`` settings and a key file that can be read."""
     from nerve.channels.hosted.auth import KeyFileError, read_key_file
-    from nerve.config import LINEAR_EVENTS
 
     hosted = config.channels.hosted
     problems = hosted.problems()
@@ -1775,27 +1768,69 @@ def _linear_lines(config, errors: list[str]) -> list[str]:
             read_key_file(hosted.gateway_jwks_file)
         except KeyFileError as error:
             problems = [f"channels.hosted.gateway_jwks_file: {error}"]
+    return problems
+
+
+def _left_out_ruled_sources(config, errors: list[str]) -> set[str]:
+    """The generic sources whose subscriptions the stream leaves out, with one error.
+
+    The stream leaves every subscription with rules out of the frame at once
+    when the frame does not fit with them, rather than send one without
+    them. This measures the frame that the runtime sends: the hosted sources
+    and the hosted chat providers that it names. The error lists each ruled
+    setting with the bytes of its rules in the frame, largest first.
+    """
+    if _hosted_settings_problems(config):
+        return set()
+    import dataclasses
+
+    from nerve.channels.hosted.contract import MAX_FRAME_BYTES
+    from nerve.channels.hosted.contract.model import byte_length
+    from nerve.channels.hosted.contract.wire import dumps
+    from nerve.channels.hosted.providers import hosted_chat_providers
+    from nerve.channels.hosted.runtime import published_subscriptions
+    from nerve.channels.hosted.sources import hosted_sources, rules_setting, subscriptions_frame_bytes
+
+    body = published_subscriptions(config, hosted_sources(config), hosted_chat_providers(config))
+    wide = body.without_filters()
+    ruled = [source for source in wide.sources if source.rules]
+    frame = subscriptions_frame_bytes(wide) if ruled else 0
+    if frame <= MAX_FRAME_BYTES:
+        return set()
+    sizes = sorted(
+        ((byte_length(dumps(source)) - byte_length(dumps(dataclasses.replace(source, rules=()))),
+          rules_setting(source.provider)) for source in ruled),
+        key=lambda size: -size[0],
+    )
+    errors.append(
+        f"[ERR] Hosted sources: the subscriptions with rules do not fit the subscriptions frame "
+        f"together (about {frame} bytes, above the {MAX_FRAME_BYTES} that the channel gateway "
+        f"takes), so Nerve leaves all of them out and the gateway stores no records of "
+        f"{', '.join(source.provider for source in ruled)}. The rules, largest first: "
+        + ", ".join(f"{setting} ({size} bytes)" for size, setting in sizes)
+        + ". Shorten the largest until the frame fits"
+    )
+    return {source.provider for source in ruled}
+
+
+def _linear_lines(config, errors: list[str], left_out: set[str]) -> list[str]:
+    """Doctor lines for the Linear source (``sync.linear``).
+
+    Linear records come only from the channel gateway, so the source needs
+    usable ``channels.hosted`` settings and a key file that can be read.
+    *left_out* names the sources whose rules do not fit the frame.
+    """
+    linear = config.sync.linear
+    if not linear.enabled:
+        return ["[--] Linear source off (sync.linear.enabled is false)"]
+    from nerve.channels.hosted.sources import LINEAR
+    from nerve.config import LINEAR_EVENTS
+
+    problems = _hosted_settings_problems(config)
     if problems:
         errors.extend(f"[ERR] Linear is on but {problem}" for problem in problems)
         return []
-    # The stream leaves a subscription with rules out of the frame when the
-    # rules do not fit, rather than send it without them.
-    from nerve.channels.hosted.contract import MAX_FRAME_BYTES
-    from nerve.channels.hosted.providers import hosted_chat_providers
-    from nerve.channels.hosted.runtime import published_subscriptions
-    from nerve.channels.hosted.sources import hosted_sources, subscriptions_frame_bytes
-
-    # The frame that the runtime sends: the hosted sources and the hosted
-    # chat providers that it names.
-    body = published_subscriptions(config, hosted_sources(config), hosted_chat_providers(config))
-    frame = subscriptions_frame_bytes(body.without_filters())
-    if frame > MAX_FRAME_BYTES:
-        errors.append(
-            f"[ERR] Linear: with sync.linear.rules the subscriptions frame has about {frame} "
-            f"bytes, above the {MAX_FRAME_BYTES} that the channel gateway takes, so Nerve does "
-            "not send the Linear subscription and the gateway stores no Linear records. "
-            "Shorten sync.linear.rules"
-        )
+    if LINEAR in left_out:
         return []
     events = "all" if len(linear.events) == len(LINEAR_EVENTS) else ", ".join(linear.events)
     # Unset and true are the same at the gateway: the Linear server decides.
@@ -1808,6 +1843,32 @@ def _linear_lines(config, errors: list[str]) -> list[str]:
         f"{'dropped' if linear.drop_own_actions else 'kept'}; "
         f"{count} {'rule' if count == 1 else 'rules'}"
     ]
+
+
+def _hosted_source_lines(config, errors: list[str], left_out: set[str]) -> list[str]:
+    """Doctor lines for the entries of ``sync.hosted_sources``, one each, by name."""
+    lines: list[str] = []
+    problems = None
+    for provider, entry in sorted(config.sync.hosted_sources.items()):
+        where = f"sync.hosted_sources.{provider}"
+        if not entry.enabled:
+            lines.append(f"[--] Hosted source {provider} off ({where}.enabled is false)")
+            continue
+        if problems is None:
+            problems = _hosted_settings_problems(config)
+        if problems:
+            errors.extend(f"[ERR] Hosted source {provider} is on but {problem}" for problem in problems)
+            continue
+        if provider in left_out:
+            continue
+        schemas, rules = len(entry.schemas), len(entry.rules)
+        lines.append(
+            f"[OK] Hosted source {provider}: records come from the channel gateway; "
+            f"{schemas} {'schema' if schemas == 1 else 'schemas'} ({', '.join(entry.schemas)}); "
+            f"settings {'sent' if entry.settings is not None else 'none'}; "
+            f"{rules} {'rule' if rules == 1 else 'rules'}"
+        )
+    return lines
 
 
 def _source_suffix(config, path: str) -> str:
@@ -2364,7 +2425,9 @@ def doctor_report(config, config_source: str = "", check_api: bool = False) -> s
         lines.append("[--] Slack disabled")
     lines.extend(_hosted_github_lines(config, errors, warnings))
     lines.extend(_github_repos_lines(config, warnings))
-    lines.extend(_linear_lines(config, errors))
+    left_out = _left_out_ruled_sources(config, errors)
+    lines.extend(_linear_lines(config, errors, left_out))
+    lines.extend(_hosted_source_lines(config, errors, left_out))
     lines.extend(_email_lines(config, errors, warnings))
 
     # Check SSL

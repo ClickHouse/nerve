@@ -15,6 +15,9 @@ channel traffic. The hosted sources:
   defines (record schema ``linear.issue_event/1``), and its subscription
   carries provider ``settings``, the record ``schemas`` that Nerve reads,
   and ``rules`` on the data.
+- Any other generic source that the deployment's gateway serves, with an
+  entry of ``sync.hosted_sources`` named by its provider: the same, with the
+  entry's settings, schemas and rules as they are written.
 
 :class:`HostedSourceConsumer` takes a provider's records from the inbox reader
 and writes each one to the local ``channel_observations`` buffer under the
@@ -34,6 +37,7 @@ such as ``email``, while they are switched on.
 from __future__ import annotations
 
 import asyncio
+import copy
 import inspect
 import logging
 from collections.abc import Callable, Iterable
@@ -74,7 +78,14 @@ from nerve.channels.hosted.intake import Disposition
 from nerve.config import LINEAR_EVENTS
 
 if TYPE_CHECKING:
-    from nerve.config import GitHubReposSyncConfig, GitHubSyncConfig, LinearSyncConfig, NerveConfig
+    from nerve.config import (
+        GitHubReposSyncConfig,
+        GitHubSyncConfig,
+        HostedSourceConfig,
+        LinearSyncConfig,
+        NerveConfig,
+        SourceRuleConfig,
+    )
     from nerve.db import Database
 
 logger = logging.getLogger(__name__)
@@ -99,12 +110,32 @@ def hosted_sources(config: NerveConfig) -> list[str]:
     GitHub is hosted as a whole: ``sync.github.mode: hosted`` makes the
     repository watch (``github_repos``) hosted too, switched on or not.
     Linear is hosted only (``sync.linear.mode``), and is a hosted source
-    while ``sync.linear.enabled`` is on when the process starts.
+    while ``sync.linear.enabled`` is on when the process starts; so is each
+    entry of ``sync.hosted_sources`` (see :func:`hosted_source_entries`).
     """
     providers = [GITHUB, GITHUB_REPOS] if config.sync.github.mode == "hosted" else []
     if config.sync.linear.enabled:
         providers.append(LINEAR)
+    providers.extend(provider for provider, _ in hosted_source_entries(config))
     return providers
+
+
+def hosted_source_entries(config: NerveConfig) -> list[tuple[str, HostedSourceConfig]]:
+    """The entries of ``sync.hosted_sources`` that are switched on, by provider name.
+
+    Every place that serves these generic sources reads them here: the hosted
+    providers, the subscriptions, the source runners and ``nerve doctor``.
+    They come after Linear, in the order of their names.
+    """
+    return sorted(
+        ((provider, entry) for provider, entry in config.sync.hosted_sources.items() if entry.enabled),
+        key=lambda item: item[0],
+    )
+
+
+def rules_setting(provider: str) -> str:
+    """The setting that holds the rules of the generic source of *provider*."""
+    return "sync.linear.rules" if provider == LINEAR else f"sync.hosted_sources.{provider}.rules"
 
 
 # ---------------------------------------------------------------------- #
@@ -139,6 +170,10 @@ def subscriptions_for(config: NerveConfig, providers: Iterable[str]) -> Subscrip
             sources.append(watch)
     if LINEAR in providers and config.sync.linear.enabled:
         sources.append(linear_subscription(config.sync.linear))
+    sources.extend(
+        hosted_source_subscription(provider, entry)
+        for provider, entry in hosted_source_entries(config) if provider in providers
+    )
     return Subscriptions(version=SUBSCRIPTIONS_VERSION, sources=tuple(sources))
 
 
@@ -318,11 +353,24 @@ def linear_subscription(settings: LinearSyncConfig) -> SourceSubscription:
         provider=LINEAR,
         settings=provider_settings or None,
         schemas=LINEAR_SCHEMAS,
-        rules=tuple(
-            SourceRule(path=rule.path, allow=tuple(rule.allow), deny=tuple(rule.deny))
-            for rule in settings.rules
-        ),
+        rules=_source_rules(settings.rules),
     )
+
+
+def hosted_source_subscription(provider: str, entry: HostedSourceConfig) -> SourceSubscription:
+    """The generic subscription of an entry of ``sync.hosted_sources``: its
+    settings as they are (none when absent), its schemas in the order given,
+    and its rules. The config refuses what the gateway would refuse."""
+    return SourceSubscription(
+        provider=provider,
+        settings=copy.deepcopy(entry.settings),
+        schemas=tuple(entry.schemas),
+        rules=_source_rules(entry.rules),
+    )
+
+
+def _source_rules(rules: Iterable[SourceRuleConfig]) -> tuple[SourceRule, ...]:
+    return tuple(SourceRule(path=rule.path, allow=tuple(rule.allow), deny=tuple(rule.deny)) for rule in rules)
 
 
 def _patterns(values: object) -> list[str]:
@@ -503,9 +551,12 @@ __all__ = [
     "chat_subscription",
     "github_repos_subscription",
     "github_subscription",
+    "hosted_source_entries",
+    "hosted_source_subscription",
     "hosted_sources",
     "linear_subscription",
     "repo_watch_types",
+    "rules_setting",
     "subscriptions_for",
     "subscriptions_frame_bytes",
 ]

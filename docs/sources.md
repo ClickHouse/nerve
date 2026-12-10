@@ -761,8 +761,9 @@ reads them, also while Nerve is not running.
   process.
 - **Switching it on needs a restart.** The consumer of the gateway's Linear
   records is built at startup, so `enabled: true` takes effect at the next
-  restart. Switching it off follows a reload: Nerve tells the gateway that it
-  takes no Linear records. The other settings follow a reload.
+  restart. A reload that switches it on says so under `restart_required`.
+  Switching it off follows a reload: Nerve tells the gateway that it takes no
+  Linear records. The other settings follow a reload.
 
 ```yaml
 sync:
@@ -775,6 +776,92 @@ sync:
 ```
 
 `nerve doctor` reports the source and checks the hosted settings.
+
+Linear has a block of its own, with typed settings and a card on the Sources
+page; any other generic source of the gateway is configured with
+[`sync.hosted_sources`](#generic-hosted-sources).
+
+### Generic hosted sources
+- **Adapter:** `nerve/sources/hosted.py` (`HostedSource`), as for Linear. This process makes no calls to the provider.
+
+A deployment's channel gateway can serve generic sources of the channel
+contract besides Linear: providers whose records carry a record `schema` and
+`data`, a JSON object that the provider defines. An entry of
+`sync.hosted_sources`, named by the provider, subscribes the agent to one of
+them, with nothing of that provider in Nerve. The deployment's documentation
+names the providers that its gateway serves, with their record schemas, their
+settings and the members of their data; the examples here use the contract's
+test provider `example` and its schema `example.note/1`.
+
+```yaml
+sync:
+  hosted_sources:
+    example:                      # the provider's name on the channel gateway
+      enabled: true
+      schemas: [example.note/1]   # the record schemas that the agent reads
+      settings:                   # the provider's own settings, sent as they are
+        projects: [alpha]
+      rules:                      # as sync.linear.rules
+        - path: /event
+          allow: [created]
+      schedule: "*/15 * * * *"    # fallback cadence of the drain
+      condense: false
+      batch_size: 50
+```
+
+- **The name** is the provider's name on the gateway, and the source's name
+  here: the runner is `source:example`, and the records are stored, polled
+  and gated as `example`. It cannot be a closed provider of the contract,
+  `linear` (use `sync.linear`), a hosted chat provider, or the name of one of
+  Nerve's own sources; see [config.md](config.md#sources-sync). At
+  most 8 entries.
+- **`schemas`** are the versions of the data that the agent reads, 1 to 16,
+  each `<provider>.<name>/<major>`. For each record type the gateway sends the
+  highest major version that the list names and that it produces.
+- **`settings`** go to the gateway as a JSON object, as they are written.
+  Nerve gives them no meaning: the deployment's documentation says what the
+  provider takes. Without them the subscription carries none, and the
+  provider's defaults apply.
+- **Nothing answers a subscription.** Nerve cannot tell which providers a
+  gateway serves: an entry whose provider the gateway does not serve, or
+  whose settings the provider refuses, loads and delivers nothing. Take the
+  name, the schemas and the settings from the deployment's documentation.
+- **`rules`** are the [rules of generic hosted sources](#rules-of-generic-hosted-sources),
+  as for Linear: the gateway applies them before it stores a record and the
+  guardrail here applies them again. The subscription is never sent without
+  them: if the frame does not fit with them, Nerve leaves the entry out, logs
+  an error that names `sync.hosted_sources.example.rules`, and `nerve doctor`
+  reports it.
+- **A record** is stored with its metadata `{"schema": ..., "data": ...}`,
+  every member of the data kept. The poll tools show it to the agent as a
+  `Schema:` line and a `Data:` line of JSON after its summary, and the Sources
+  page shows its content with the record data.
+- **Runs on delivery** work as for the other hosted sources: the runner drains
+  the buffer as records are delivered, and a job gated on the provider's
+  messages runs then:
+
+  ```yaml
+  jobs:
+    - id: note-triage
+      schedule: "0 * * * *"
+      prompt: "Read the new example notes and act on them"
+      run_if:
+        - type: messages
+          sources: [example]
+  ```
+- **Switching an entry on needs a restart**, as for Linear: the consumer of
+  the gateway's records is built at startup. A reload that switches an entry
+  on, or adds one, says so under `restart_required`, and until the restart
+  Nerve sends no subscription for it. Switching it off follows a reload, and
+  so do the schemas, the settings and the rules.
+- **`nerve config validate`** checks an entry as it checks the other
+  sources, its `schedule` included.
+- **The order of the frame:** the GitHub subscriptions, then Linear, then the
+  entries by name, then the hosted chat providers. Without an entry that is
+  on, the frame is the same as without the block.
+
+`nerve doctor` reports each entry: on with its schemas, settings and rules,
+off, or missing hosted settings.
 
 ### Telegram account sync
 - **Adapter:** `nerve/sources/telegram.py` — uses Telethon (user account API).

@@ -746,8 +746,8 @@ class TestFrameLimit:
         report = doctor_report(config)
 
         assert frame_bytes(config) > MAX_FRAME_BYTES
-        assert "[ERR] Linear: with sync.linear.rules the subscriptions frame has about" in report
-        assert "the gateway stores no Linear records. Shorten sync.linear.rules" in report
+        assert "[ERR] Hosted sources: the subscriptions with rules do not fit the subscriptions frame" in report
+        assert "the gateway stores no records of linear. The rules, largest first: sync.linear.rules (" in report
         assert "[OK] Linear records" not in report
 
     async def test_the_doctor_measures_the_frame_with_the_hosted_chat_providers(self, tmp_path):
@@ -761,7 +761,7 @@ class TestFrameLimit:
         report = doctor_report(config)
 
         assert frame_bytes(config) == MAX_FRAME_BYTES and config.sync.linear.rules == rules
-        assert "[ERR] Linear: with sync.linear.rules the subscriptions frame has about" in report
+        assert "[ERR] Hosted sources: the subscriptions with rules do not fit" in report
         assert "[OK] Linear records" not in report
 
 
