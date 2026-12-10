@@ -168,6 +168,13 @@ def _write_requests(gateway: FakeLibraryGateway) -> list[httpx.Request]:
     return [r for r in gateway.requests if r.url.path.startswith("/library/installs/")]
 
 
+def _paths_without_report(gateway: FakeLibraryGateway) -> list[str]:
+    """The paths of the gateway's requests, without the engine's report of
+    the applied skills. The engine sends its first report in a background
+    task after startup, so the report can arrive at any time in a test."""
+    return [r.url.path for r in gateway.requests if r.url.path != "/library/applied"]
+
+
 @asynccontextmanager
 async def _api(engine, db, monkeypatch, bypass_auth):
     from nerve.gateway import server
@@ -874,7 +881,7 @@ class TestInstallRemove:
             assert engine.library.catalog.item(DECK) is None
         assert removed.status_code == 200
         assert removed.json() == {"id": DECK, "installed_by": None, "enabled": None}
-        assert [r.url.path for r in gateway.requests] == [f"/library/installs/{DECK}", "/library"]
+        assert _paths_without_report(gateway) == [f"/library/installs/{DECK}", "/library"]
 
     @pytest.mark.asyncio
     async def test_an_older_read_after_a_write_does_not_roll_it_back(
@@ -1308,10 +1315,7 @@ class TestDetail:
             # from the cache.
             gateway.requests.clear()
             again = await http.get(f"/api/skills/library/items/{PLAN}")
-            # The report of the engine can go at any time.
-            assert [r.url.path for r in gateway.requests if r.url.path != "/library/applied"] == [
-                "/library/browse",
-            ]
+            assert _paths_without_report(gateway) == ["/library/browse"]
             # When the organization stops offering the item, the cached
             # files are not shown.
             gateway.items[PLAN]["availability"] = "not_available"
@@ -1564,7 +1568,7 @@ class TestDetail:
             answer = await http.get(f"/api/skills/library/items/{DECK}")
         assert answer.json()["installed_by"] == "default"
         assert answer.json()["files"][0]["path"] == "SKILL.md"
-        assert gateway.requests == []
+        assert _paths_without_report(gateway) == []
 
     @pytest.mark.asyncio
     async def test_an_archive_that_is_not_the_item_is_refused(
