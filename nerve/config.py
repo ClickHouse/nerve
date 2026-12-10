@@ -4363,12 +4363,13 @@ _DEFAULT_CODEX_PRICING: dict[str, dict[str, float]] = {
     "gpt-5.6-sol":    {"input": 5.0,  "cached_input": 0.5,  "output": 30.0},
     "gpt-5.6-terra":  {"input": 2.5,  "cached_input": 0.25, "output": 15.0},
     "gpt-5.6-luna":   {"input": 1.0,  "cached_input": 0.1,  "output": 6.0},
-    # Daybreak Blue through an inference gateway that serves Amazon Bedrock
-    # (Global Standard rates). Bedrock also bills cache writes, at 1.25x input; the
-    # cost does not include them.
-    "gpt-daybreak-blue-6-sol":   {"input": 2.0, "cached_input": 0.2,  "output": 10.0},
-    "gpt-daybreak-blue-6-luna":  {"input": 0.1, "cached_input": 0.01, "output": 0.5},
-    "gpt-daybreak-blue-5.6-sol": {"input": 4.0, "cached_input": 0.4,  "output": 20.0},
+    # Daybreak Blue and Daybreak Red through an inference gateway that serves
+    # Amazon Bedrock (Global Standard rates). Bedrock also bills cache writes, at
+    # 1.25x input; the cost does not include them.
+    "gpt-daybreak-blue-6-sol":    {"input": 2.0,  "cached_input": 0.2,  "output": 10.0},
+    "gpt-daybreak-blue-6-luna":   {"input": 0.1,  "cached_input": 0.01, "output": 0.5},
+    "gpt-daybreak-blue-5.6-sol":  {"input": 4.0,  "cached_input": 0.4,  "output": 20.0},
+    "gpt-daybreak-red-5.6-cyber": {"input": 12.5, "cached_input": 1.25, "output": 75.0},
 }
 
 # The OpenAI models of the composer's model menu when ``codex.models`` is
@@ -4378,9 +4379,9 @@ _DEFAULT_CODEX_PRICING: dict[str, dict[str, float]] = {
 # 0.166.0 or newer, and the catalog of codex-cli 0.155.1 has none of these
 # models, so its menu shows only ``codex.model``. See ``TESTED_CLI_VERSION``
 # in nerve/agent/backends/codex/backend.py. After them, the newest Daybreak
-# Blue model of each tier: only an inference endpoint (``codex.base_url``)
-# serves them, and Nerve adds their catalog entries when the endpoint lists
-# them (nerve/agent/backends/codex/gateway_models.py).
+# Blue model of each tier, then Daybreak Red: only an inference endpoint
+# (``codex.base_url``) serves them, and Nerve adds their catalog entries in
+# endpoint mode (nerve/agent/backends/codex/gateway_models.py).
 _DEFAULT_CODEX_MODELS: tuple[str, ...] = (
     "gpt-6.2-astra",
     "gpt-6.2-sol",
@@ -4388,6 +4389,7 @@ _DEFAULT_CODEX_MODELS: tuple[str, ...] = (
     "gpt-6-luna",
     "gpt-daybreak-blue-6-sol",
     "gpt-daybreak-blue-6-luna",
+    "gpt-daybreak-red-5.6-cyber",
 )
 
 
