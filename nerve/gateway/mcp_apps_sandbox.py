@@ -312,24 +312,35 @@ class SandboxDocument:
         return Response(body, media_type="text/html", headers=sandbox_headers(policy))
 
 
-def serves_sandbox(config: Any, web_dist: Path) -> bool:
-    """Whether this gateway serves the sandbox document, and with it shows
-    the views of MCP Apps and widgets. Decided once, at startup.
+def shows_views() -> bool:
+    """Whether the views of MCP servers are shown where MCP Apps is on: in
+    local mode only.
 
-    False when ``mcp_apps.enabled`` is off, and in external mode, with a
-    warning: behind a gateway that signs in every request the feature is not
-    turned on (this is the switch for the backend; the web UI has its own in
-    ``web/src/stores/mcpAppsStore.ts``). ``web_dist`` is the built web UI,
-    which holds the document: when it is missing the feature is on and the
-    log says that no view can load.
+    In external mode a gateway in front signs in each request with a session
+    cookie, and no view is shown: the CLI is not told to host
+    (``nerve/agent/backends/claude.py``), the routes of a view answer 404
+    (``nerve/gateway/routes/mcp_apps.py``), and the ``csp`` parameter of the
+    sandbox document does not count, so the document always has the policy
+    that allows no origin. Widgets are drawn in both modes
+    (:func:`serves_sandbox`).
+    """
+    return not is_external_mode()
+
+
+def serves_sandbox(config: Any, web_dist: Path) -> bool:
+    """Whether this gateway serves the sandbox document for MCP Apps: for
+    widgets, and in local mode for the views of MCP servers too
+    (:func:`shows_views`). Decided once, at startup.
+
+    False when ``mcp_apps.enabled`` is off. In local mode and in external
+    mode: a widget is HTML that the agent wrote, and it gets what a preview
+    gets (:func:`serves_preview`): the document with the policy that allows
+    no origin (a widget sends no ``csp``), and inside it a frame without an
+    origin and without network. ``web_dist`` is the built web UI, which holds
+    the document: when it is missing the feature is on and the log says that
+    nothing can load.
     """
     if not config.mcp_apps_active:
-        return False
-    if is_external_mode():
-        logger.warning(
-            "MCP Apps stays off: it is for local mode only, and the "
-            "authentication mode is external",
-        )
         return False
     document = Path(web_dist) / SANDBOX_DOCUMENT
     if not document.is_file():
@@ -337,7 +348,15 @@ def serves_sandbox(config: Any, web_dist: Path) -> bool:
             "MCP Apps: the sandbox document %s is missing, so no view can load; %s",
             document, _BUILD_HINT,
         )
-    logger.info("MCP Apps is on: the sandbox document is served at %s", SANDBOX_PATH)
+    if shows_views():
+        logger.info("MCP Apps is on: the sandbox document is served at %s", SANDBOX_PATH)
+    else:
+        logger.info(
+            "MCP Apps is on for widgets: the sandbox document is served at %s. "
+            "The authentication mode is external, where no view of an MCP "
+            "server is shown",
+            SANDBOX_PATH,
+        )
     return True
 
 

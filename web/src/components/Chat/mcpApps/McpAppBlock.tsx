@@ -119,7 +119,7 @@ export function McpAppBlock({ block, app, chrome }: {
   /** The ordinary card of the call (name, input, text result), shown folded above the view. */
   chrome: ReactNode;
 }) {
-  const enabled = useMcpAppsStore(s => s.enabled);
+  const enabled = useMcpAppsStore(s => s.views);
   const theme = useThemeStore(s => s.resolved);
   // The call belongs to the chat of its message (when the block appeared).
   // Where no message says so, to the chat on screen.

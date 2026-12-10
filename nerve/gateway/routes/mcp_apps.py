@@ -7,7 +7,8 @@ through these routes, always for one session: the session's live Claude CLI
 is what reaches the MCP servers.
 
 Errors are ``{"detail": "<code or message>"}``. Every route but the config
-answers 404 ``mcp_apps_disabled`` while the feature is off.
+answers 404 ``mcp_apps_disabled`` while the feature is off, and in external
+mode, where widgets are drawn and no view is shown.
 """
 
 from __future__ import annotations
@@ -21,6 +22,7 @@ from typing import Any
 from fastapi import APIRouter, Depends, HTTPException, Request
 
 from nerve.gateway.auth import require_auth
+from nerve.gateway.mcp_apps_sandbox import shows_views
 from nerve.gateway.routes._deps import get_deps
 from nerve.mcp_apps import (
     NERVE_SERVER,
@@ -49,12 +51,15 @@ _NOT_FOUND = re.compile(r"not found|unknown resource|no such resource|-32002", r
 
 def _enabled(deps: Any) -> bool:
     """MCP Apps is on in the configuration and the gateway serves its
-    sandbox document (decided at startup: on, in local mode)."""
+    sandbox document (decided at startup). The switch of widgets, in local
+    mode and in external mode."""
     return bool(deps.engine.config.mcp_apps_active and deps.mcp_apps_serving)
 
 
-def _require_enabled(deps: Any) -> None:
-    if not _enabled(deps):
+def _require_views(deps: Any) -> None:
+    """The routes of a view: MCP Apps is on, and this gateway shows views
+    (local mode: :func:`nerve.gateway.mcp_apps_sandbox.shows_views`)."""
+    if not (_enabled(deps) and shows_views()):
         raise HTTPException(status_code=404, detail="mcp_apps_disabled")
 
 
@@ -121,8 +126,9 @@ async def _connected_server(deps: Any, session_id: str, server: str) -> tuple[An
 
 @router.get("/api/mcp-apps/config")
 async def mcp_apps_config():
-    """Whether this instance shows MCP Apps (and widgets). The frame of a
-    view loads the sandbox document from the address of this API, at
+    """Whether MCP Apps is on in this instance: it draws widgets, and in
+    local mode it shows the views of MCP servers. The frame of a widget and
+    of a view loads the sandbox document from the address of this API, at
     ``/mcp-app-sandbox.html``."""
     return {"enabled": _enabled(get_deps())}
 
@@ -145,7 +151,7 @@ async def read_app_resource(session_id: str, server: str = "", uri: str = ""):
     server that was taken out is not run again from an old chat.
     """
     deps = get_deps()
-    _require_enabled(deps)
+    _require_views(deps)
     server = _server_name(server)
     if not uri.startswith(UI_SCHEME) or len(uri) > URI_MAX_CHARS:
         raise HTTPException(status_code=400, detail="bad_uri")
@@ -221,7 +227,7 @@ async def list_app_tools(session_id: str, server: str = ""):
     reads (``annotations.readOnlyHint``), who may call it (``visibility``:
     ``model``, ``app``) and the view it is linked to."""
     deps = get_deps()
-    _require_enabled(deps)
+    _require_views(deps)
     server = _server_name(server)
     await _require_session(deps, session_id)
     _, found = await _connected_server(deps, session_id, server)
@@ -239,7 +245,7 @@ async def call_app_tool(session_id: str, request: Request):
     is the web UI's decision: this route cannot tell the views apart.
     """
     deps = get_deps()
-    _require_enabled(deps)
+    _require_views(deps)
     body = await _json_object(request)
     server = _server_name(body.get("server"))
     tool_name = body.get("tool")

@@ -2221,14 +2221,17 @@ has a result (see [Server → Client](#server--client)).
 
 Errors are `{"detail": "<code or message>"}`. While the feature is off, the
 config route says so and the session routes answer 404 `mcp_apps_disabled`.
+In external mode no view is shown: the session routes answer the same 404
+while the config route says that the feature is on, for widgets.
 The session routes reach the MCP servers through the session's live Claude
 CLI: without one they answer 409 `session_not_running`.
 
 #### `GET /api/mcp-apps/config`
-Whether this instance shows MCP Apps (and widgets). `enabled` is true only
-when `mcp_apps.enabled` was set when the gateway started, in local mode. The
-frame of a view loads `/mcp-app-sandbox.html?csp=<url-encoded JSON>` from
-the address of this API.
+Whether MCP Apps is on in this instance: it draws widgets, and in local mode
+it shows the views of MCP servers. `enabled` is true only when
+`mcp_apps.enabled` was set when the gateway started. The frame of a view
+loads `/mcp-app-sandbox.html?csp=<url-encoded JSON>` from the address of
+this API, and the frame of a widget the same path without `csp`.
 
 ```json
 Response: { "enabled": true }
@@ -2362,7 +2365,7 @@ pair, comes back as it went in.
 
 Errors are `{"detail": "<code>"}`. The routes need authentication like the
 other session routes. They answer 404 `widgets_disabled` while this instance
-draws no widgets (`mcp_apps` is off, or the gateway runs in external mode), and
+draws no widgets (`mcp_apps` is off), and
 404 `session_not_found` for a session that does not exist. No route answers
 with the state of a chat other than the one in its path.
 

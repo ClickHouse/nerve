@@ -170,7 +170,6 @@ class TestConfig:
 
     @pytest.mark.asyncio
     async def test_off_when_the_gateway_decided_at_startup_not_to_serve_it(self, api):
-        """In external mode, for one."""
         api.deps.mcp_apps_serving = False
         assert (await api.http.get("/api/mcp-apps/config")).json() == {"enabled": False}
 
@@ -193,6 +192,22 @@ class TestGate:
             )
         else:
             api.deps.mcp_apps_serving = False
+        for r in (
+            await api.http.get(RESOURCE, params=_resource()),
+            await api.http.get(TOOLS, params={"server": SERVER}),
+            await api.http.post(CALL, json=_call()),
+        ):
+            assert (r.status_code, r.json()) == (404, {"detail": "mcp_apps_disabled"})
+        assert api.sdk.requests == []
+
+    @pytest.mark.asyncio
+    async def test_in_external_mode_the_feature_is_on_and_the_routes_of_a_view_do_not_exist(self, api):
+        """Behind a gateway that signs in every request MCP Apps draws
+        widgets and shows no view."""
+        from nerve.gateway.auth import AUTH_MODE_EXTERNAL, pin_auth_mode
+
+        pin_auth_mode(AUTH_MODE_EXTERNAL)
+        assert (await api.http.get("/api/mcp-apps/config")).json() == {"enabled": True}
         for r in (
             await api.http.get(RESOURCE, params=_resource()),
             await api.http.get(TOOLS, params={"server": SERVER}),

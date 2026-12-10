@@ -64,6 +64,7 @@ from nerve.gateway.mcp_apps_sandbox import (
     SandboxDocument,
     serves_preview as _serves_preview_sandbox,
     serves_sandbox as _serves_mcp_apps_sandbox,
+    shows_views as _shows_mcp_app_views,
 )
 from nerve.gateway.routes import (
     init_deps,
@@ -645,11 +646,12 @@ async def lifespan(app: FastAPI):
                 except Exception as e:
                     logger.error("Failed to start Codex MCP loopback listener: %s", e)
 
-        # MCP Apps: this gateway serves the sandbox document that the views
-        # of MCP tools and widgets run in, at a path of its own address (see
-        # nerve/gateway/mcp_apps_sandbox.py). Only with mcp_apps.enabled, in
-        # local mode: decided here, once, and the log says why not. Until
-        # then, and without it, the routes take the feature as off.
+        # MCP Apps: this gateway serves the sandbox document that widgets
+        # and the views of MCP tools run in, at a path of its own address
+        # (see nerve/gateway/mcp_apps_sandbox.py). Only with
+        # mcp_apps.enabled: decided here, once. In external mode it is for
+        # widgets alone, and no view is shown. Until then, and without it,
+        # the routes take the feature as off.
         if _serves_mcp_apps_sandbox(config, WEB_DIST):
             set_mcp_apps_serving(True)
         # The Preview tab shows a page of the workspace in the same sandbox
@@ -1770,7 +1772,8 @@ def create_app() -> FastAPI:
     # nerve/gateway/mcp_apps_sandbox.py), also the 404 while both features are
     # off and the answer to another method, so the path never holds a
     # document with the origin of the web UI. The ``csp`` parameter of a view
-    # counts only while MCP Apps serves: a preview declares no origin. No
+    # counts only while views are shown (MCP Apps, in local mode): a widget
+    # and a preview declare no origin. No
     # authentication, like the files of the web UI: the document is static
     # and holds nothing, and a frame's load carries no token. Registered ahead
     # of the SPA fallback, which never serves the file (see _bundle_file).
@@ -1783,9 +1786,11 @@ def create_app() -> FastAPI:
     )
     async def mcp_app_sandbox(request: Request):
         sandbox_document.host = get_config().gateway.host
-        views = _mcp_apps_serving()
+        widgets = _mcp_apps_serving()
         return await sandbox_document.respond(
-            request, serving=views or _preview_serving(), declared=views,
+            request,
+            serving=widgets or _preview_serving(),
+            declared=widgets and _shows_mcp_app_views(),
         )
 
     # Every API path that no router claimed answers 404 JSON — registered

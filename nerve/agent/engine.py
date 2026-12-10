@@ -142,6 +142,7 @@ from nerve.skills.library_proposals import (
 from nerve.skills.library_report import LibraryReporter
 from nerve.skills.manager import SessionSkillSet, SkillManager
 from nerve.utils.llm import response_text
+from nerve.widget_state import widgets_drawn
 
 logger = logging.getLogger(__name__)
 
@@ -2297,8 +2298,8 @@ class AgentEngine:
                 # turn of a web session is still read in the web chat.
                 rendering_source=(session or {}).get("source"),
                 # The web chat draws ```widget blocks in the MCP Apps
-                # sandbox, which runs in local mode only.
-                widgets=bool(self.config.mcp_apps_active) and not self._managed_mcp,
+                # sandbox, in local mode and in external mode.
+                widgets=widgets_drawn(self.config),
                 # The web chat shows a sent .html, .md or .csv file as a page
                 # under its card while artifacts.preview is on.
                 previews=bool(self.config.artifacts_preview_active),

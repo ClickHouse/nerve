@@ -13,8 +13,9 @@ tools of its own server through Nerve.
 
 Off by default. Claude backend only: a Codex session shows the tool call
 without a view. Local mode only: in
-[external mode](config.md#authentication-mode) the feature stays off.
-Telegram and Slack never show a view.
+[external mode](config.md#authentication-mode) no view is shown, and the
+same setting draws [widgets](widgets.md#external-mode) alone. Telegram and
+Slack never show a view.
 
 ## Enabling
 
@@ -267,11 +268,13 @@ What the first points rest on:
 Two deployments are outside this:
 
 - External mode, where a gateway in front of Nerve signs in every request to
-  the address with a session cookie. Nerve keeps MCP Apps off there and logs
-  a warning at startup. The Preview tab (`artifacts.preview`) uses the same
-  sandbox document in external mode, without the `csp` parameter: a preview
-  declares no origin, and its document has a policy of its own that allows
-  no network. See [Preview](web-ui.md#preview).
+  the address with a session cookie. Nerve shows no view there, and the log
+  says so at startup: the CLI is not told to host, no tool call is marked,
+  and the routes of a view answer 404. Widgets and the Preview tab
+  (`artifacts.preview`) use the same sandbox document in external mode,
+  without the `csp` parameter: neither declares an origin, and the document
+  of each has a policy of its own that allows no network. See
+  [Widgets](widgets.md#external-mode) and [Preview](web-ui.md#preview).
 - A deployment that signs in with a `nerve_token` cookie. Nerve sets none,
   but the API accepts one when a request names no token itself. Do not
   enable MCP Apps there.
@@ -343,7 +346,7 @@ another page on the host name can.
 
 | Sign | Cause |
 |------|-------|
-| `MCP Apps stays off: it is for local mode only …` (warning) | The authentication mode is external. |
+| `MCP Apps is on for widgets … no view of an MCP server is shown` (info) | The authentication mode is external: widgets are drawn, and no view is shown. |
 | `the sandbox document … is missing` | The web UI is not built, or the build in `web/dist` is of a version of Nerve without MCP Apps. The path answers 503 until it is built. |
 | "The app sandbox does not answer" | The frame got no sandbox document in 8 seconds: `/mcp-app-sandbox.html` of the web UI's own address is not answered by this gateway (a proxy in front answers for it, or the web UI is not built). Retry asks again. |
 | "The app sandbox refused to start: this page was served without its sandbox policy" | The sandbox document arrived without the gateway's `Content-Security-Policy` header: something between the gateway and the browser dropped or replaced it. Nothing of a view runs until the header comes through. |
@@ -352,4 +355,4 @@ another page on the host name can.
 | A click on a view does nothing, the next one works | The first press woke the view: the pointer had not moved onto it since the person typed. |
 | "The session is asleep" | The session has no CLI process (a restart, a long idle time) and Nerve kept no copy of the view's document. Send a message, then press Retry. |
 | `GET /api/mcp-apps/config` says `enabled: false` | One of the above, or the configuration was changed without a restart. |
-| A tool call shows no view | The server did not link the tool to a `ui://` resource, the session is a Codex session, or the session's CLI was started before the feature was turned on. |
+| A tool call shows no view | The server did not link the tool to a `ui://` resource, the session is a Codex session, the session's CLI was started before the feature was turned on, or the authentication mode is external. |

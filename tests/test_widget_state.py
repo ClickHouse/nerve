@@ -361,6 +361,17 @@ class TestRoutes:
         assert (await api.http.get(_states())).json()["widgets"] == []
         assert (await api.http.delete(_state())).json() == {"deleted": False}
 
+    async def test_the_routes_answer_in_external_mode_too(self, api):
+        """Behind a gateway that signs in every request widgets are drawn,
+        and what they save is kept the same way."""
+        from nerve.gateway.auth import AUTH_MODE_EXTERNAL, pin_auth_mode
+
+        pin_auth_mode(AUTH_MODE_EXTERNAL)
+        written = await api.http.put(_state(), json={"items": TICKS})
+        assert written.status_code == 200
+        assert [w["items"] for w in (await api.http.get(_states())).json()["widgets"]] == [TICKS]
+        assert (await api.http.delete(_state())).json() == {"deleted": True}
+
     async def test_one_read_answers_for_every_widget_of_the_chat_newest_first(self, api):
         for widget, items in ((W1, [["n", "1"]]), (W2, [["n", "2"]]), (W3, [["n", "3"]])):
             await api.http.put(_state(widget), json={"items": items})
@@ -481,7 +492,7 @@ class TestRoutes:
         if how == "config":
             api.engine.config = NerveConfig.from_dict({"workspace": str(api.engine.config.workspace)})
         else:
-            # The gateway decided not to serve the sandbox document (external mode, for one).
+            # The gateway decided not to serve the sandbox document.
             api.deps.mcp_apps_serving = False
         for r in await _every_route(api):
             assert (r.status_code, r.json()) == (404, {"detail": "widgets_disabled"})
@@ -653,13 +664,14 @@ class TestWhereTheToolIsOffered:
             config = NerveConfig.from_dict({"workspace": str(tmp_path), "mcp_apps": section})
             assert WIDGET_STATE_TOOL in config_excluded_tools(config), section
 
-    def test_not_in_external_mode_whatever_the_flag_says(self, tmp_path, monkeypatch):
+    def test_in_external_mode_as_in_local_mode(self, tmp_path, monkeypatch):
         from nerve.gateway.auth import AUTH_MODE_ENV
 
         monkeypatch.setenv(AUTH_MODE_ENV, "external")
+        off = NerveConfig.from_dict({"workspace": str(tmp_path)})
         on = NerveConfig.from_dict({"workspace": str(tmp_path), "mcp_apps": SANDBOX_ON})
-        assert not widgets_drawn(on)
-        assert WIDGET_STATE_TOOL in config_excluded_tools(on)
+        assert not widgets_drawn(off) and WIDGET_STATE_TOOL in config_excluded_tools(off)
+        assert widgets_drawn(on) and WIDGET_STATE_TOOL not in config_excluded_tools(on)
 
     def test_the_prompt_and_both_tool_surfaces_follow_the_configuration(self, tmp_path):
         """The session's own tool server, the HTTP endpoint and the prompt's
