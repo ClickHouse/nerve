@@ -256,7 +256,7 @@ async def get_skill_detail(skill_id: str):
     ``references`` are the files under ``references/``, as paths relative
     to it. ``files`` are the files that ``skill_get`` lists: each file of
     the skill folder other than ``SKILL.md`` and ``scripts/``, as paths
-    relative to the skill folder.
+    relative to the skill folder, at most 200 in path order.
 
     A library skill is answered from one document, read before the first
     ``await``: the text, the files and the library fields are of the
@@ -274,7 +274,7 @@ async def get_skill_detail(skill_id: str):
     stats = await deps.db.get_skill_stats(skill_id)
     usage = await deps.db.get_skill_usage(skill_id, limit=20)
     refs = await mgr.list_references(skill_id, skill_set)
-    files = await mgr.list_files(skill_id, skill_set)
+    files = (await mgr.list_files(skill_id, skill_set)).paths
     library = (
         {**_library_fields(catalog, skill.id), "changes_allowed": not is_locked()}
         if skill.source == SOURCE_LIBRARY else {}

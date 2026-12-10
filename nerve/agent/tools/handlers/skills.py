@@ -22,6 +22,7 @@ from nerve.skills.manager import (
     SOURCE_WORKSPACE,
     SkillContentError,
     SkillExistsError,
+    SkillFileList,
     SkillNotInSessionError,
 )
 
@@ -39,6 +40,21 @@ def _read_only_mark(source: str | None) -> str:
     if not source or source == SOURCE_WORKSPACE:
         return ""
     return f"[{source}, read only] "
+
+
+def _more_files(listing: SkillFileList) -> str | None:
+    """The line after the files that skill_get names, for the files of the
+    skill that it does not name; ``None`` when it names all of them."""
+    if listing.complete:
+        if not listing.more:
+            return None
+        return f"  - and {listing.more} more {'file' if listing.more == 1 else 'files'}"
+    stopped = (
+        f"Nerve stopped the count after {listing.walked} files and folders of the skill folder"
+    )
+    if listing.more:
+        return f"  - and at least {listing.more} more files: {stopped}"
+    return f"  - {stopped}, so the skill can have more files"
 
 
 async def skill_summaries(ctx: ToolContext) -> list[dict]:
@@ -98,14 +114,17 @@ async def skill_get_handler(ctx: ToolContext, args: dict) -> ToolResult:
         parts.append(f"Source: {source}\n")
         parts.append(skill.content)
 
-        files = await ctx.skill_manager.list_files(skill_id, ctx.skill_set)
-        if files:
+        listing = await ctx.skill_manager.list_files(skill_id, ctx.skill_set)
+        more = _more_files(listing)
+        if listing.paths or more:
             parts.append(
                 "\n**Files of the skill** (paths relative to the skill folder; use "
                 "`skill_read_reference` to load one):"
             )
-            for f in files:
+            for f in listing.paths:
                 parts.append(f"  - `{f}`")
+            if more:
+                parts.append(more)
 
         if skill.has_scripts:
             scripts = await ctx.skill_manager.list_scripts(skill_id, ctx.skill_set)

@@ -2942,6 +2942,10 @@ gives the content of one version: an uncompressed POSIX tar archive.
   it is.
 - `skill_get` lists the other files of the release as paths relative to
   the skill folder (`guide.md`, `references/guide.md`, `assets/logo.png`).
+  For any skill, it names at most 200 files in path order, then the number
+  of the other files ("and 3 more files"). It looks at no more than 10000
+  files and folders of a skill folder; for a larger folder it says that it
+  stopped the count.
   `skill_read_reference` gives the text of a text file. For an image it
   gives the size and the path of the file in the cache, and no content, so
   that the agent can open or copy it with its file tools.

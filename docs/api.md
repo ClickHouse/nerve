@@ -1980,7 +1980,8 @@ Get full skill content, metadata (including `source`), references, and usage sta
 `files` lists the files that `skill_get` names: each file of the skill
 folder other than `SKILL.md` and the files under `scripts/`, as paths
 relative to the skill folder, sorted. Names that start with a dot are left
-out.
+out. The list has at most 200 paths, and Nerve looks at no more than 10000
+files and folders of the skill folder.
 
 #### `POST /api/skills`
 Create a new skill.

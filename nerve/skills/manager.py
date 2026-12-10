@@ -35,6 +35,7 @@ import asyncio
 import datetime
 import errno
 import io
+import itertools
 import logging
 import os
 import re
@@ -83,6 +84,7 @@ __all__ = [
     "SkillCopyError",
     "SkillExistsError",
     "SkillFile",
+    "SkillFileList",
     "SkillIdError",
     "SkillManager",
     "SkillMeta",
@@ -480,26 +482,71 @@ def _files_under(root: Path) -> list[str]:
 
 # The folder of a skill whose files skill_run_script runs.
 SCRIPTS_DIR = "scripts"
+# The most files of a skill that skill_get names, in path order.
+MAX_LISTED_FILES = 200
+# The most entries (files and folders) of a skill folder that one listing
+# looks at. A larger folder is not read in full.
+MAX_WALKED_ENTRIES = 10_000
 
 
-def _skill_files(folder: Path) -> list[str]:
+class SkillFileList(NamedTuple):
+    """The files of a skill folder that the skill tools name
+    (:meth:`SkillManager.list_files`). ``paths`` are the first
+    :data:`MAX_LISTED_FILES` of them in path order, and ``more`` is the
+    number of the other files that the walk found. ``walked`` is the number
+    of entries that the walk looked at. ``complete`` is false when the walk
+    stopped at its bound before it looked at the whole folder: then the
+    folder can have more files than ``paths`` and ``more`` count."""
+
+    paths: list[str]
+    more: int
+    complete: bool
+    walked: int
+
+
+def _skill_files(folder: Path, max_entries: int) -> SkillFileList:
     """The files of the skill folder ``folder`` that the skill tools name:
     each file other than ``SKILL.md`` and the files under ``scripts/``, as
-    paths relative to the folder, sorted. A file or folder whose name
-    starts with a dot is left out, and so is all that a hidden folder
-    holds."""
+    paths relative to the folder. A file or folder whose name starts with a
+    dot is left out, and so is all that a hidden folder holds. A link to a
+    folder is not followed. The walk looks at no more than ``max_entries``
+    entries. Blocking."""
     files: list[str] = []
-    for root, dirs, names in os.walk(folder):
-        here = Path(root).relative_to(folder)
-        dirs[:] = [
-            name for name in dirs
-            if not name.startswith(".") and not (here == Path(".") and name == SCRIPTS_DIR)
-        ]
-        for name in names:
-            rel = (here / name).as_posix()
-            if not name.startswith(".") and rel != "SKILL.md":
+    left = max_entries
+    complete = True
+    # The folders to read, as (path relative to the skill folder, path).
+    pending: list[tuple[str, str]] = [("", os.fspath(folder))]
+    while pending and complete:
+        here, path = pending.pop()
+        try:
+            with os.scandir(path) as scan:
+                # One more than is left, to see that the bound is passed.
+                entries = list(itertools.islice(scan, left + 1))
+        except OSError:
+            continue
+        if len(entries) > left:
+            entries, complete = entries[:left], False
+        left -= len(entries)
+        # The last folder in name order goes on the stack first.
+        for entry in sorted(entries, key=lambda e: e.name, reverse=True):
+            if entry.name.startswith("."):
+                continue
+            rel = f"{here}/{entry.name}" if here else entry.name
+            try:
+                is_folder = entry.is_dir()
+                linked = entry.is_symlink()
+            except OSError:
+                is_folder = linked = False
+            if is_folder:
+                if not linked and rel != SCRIPTS_DIR:
+                    pending.append((rel, entry.path))
+            elif rel != "SKILL.md":
                 files.append(rel)
-    return sorted(files)
+    files.sort()
+    return SkillFileList(
+        paths=files[:MAX_LISTED_FILES], more=max(0, len(files) - MAX_LISTED_FILES),
+        complete=complete, walked=max_entries - left,
+    )
 
 
 class SkillManager:
@@ -1206,15 +1253,17 @@ class SkillManager:
 
     async def list_files(
         self, skill_id: str, skill_set: SessionSkillSet | None = None,
-    ) -> list[str]:
+    ) -> SkillFileList:
         """The files of a skill that ``skill_read_reference`` reads: each
         file of the skill folder other than ``SKILL.md`` and the files under
-        ``scripts/``, as paths relative to the skill folder, sorted. Hidden
-        names are left out."""
+        ``scripts/``, as paths relative to the skill folder. Hidden names are
+        left out. At most :data:`MAX_LISTED_FILES` paths in path order, and
+        the walk looks at no more than :data:`MAX_WALKED_ENTRIES` entries
+        (:class:`SkillFileList`)."""
         entry = self.resolve(skill_id, skill_set)
         if entry is None:
-            return []
-        return await asyncio.to_thread(_skill_files, entry.path)
+            return SkillFileList(paths=[], more=0, complete=True, walked=0)
+        return await asyncio.to_thread(_skill_files, entry.path, MAX_WALKED_ENTRIES)
 
     async def list_scripts(
         self, skill_id: str, skill_set: SessionSkillSet | None = None,
