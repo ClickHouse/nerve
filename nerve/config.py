@@ -3170,6 +3170,11 @@ class MemoryConfig:
     sqlite_dsn: str = ""
     semantic_dedup_threshold: float = 0.85  # Cosine similarity threshold for semantic dedup
     knowledge_filter: bool = False  # Post-extraction LLM filter for generic knowledge (extra API call)
+    # The size MEMORY.md should keep to, in bytes. Every session loads the
+    # file whole; when it is larger, the system prompt says so after the
+    # file, `nerve doctor` warns, and the built-in memory-maintenance job
+    # trims it. Nothing is cut from what a session loads. 0: no budget.
+    hot_budget_bytes: int = 16384
     categories: list[MemoryCategoryConfig] = field(default_factory=list)
     loom: LoomMemoryConfig = field(default_factory=LoomMemoryConfig)
 
@@ -3197,6 +3202,7 @@ class MemoryConfig:
             sqlite_dsn=d.get("sqlite_dsn", default_dsn),
             semantic_dedup_threshold=d.get("semantic_dedup_threshold", 0.85),
             knowledge_filter=d.get("knowledge_filter", False),
+            hot_budget_bytes=int(d.get("hot_budget_bytes", 16384)),
             categories=categories,
             loom=LoomMemoryConfig.from_dict(raw_loom or {}),
         )

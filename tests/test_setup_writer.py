@@ -1597,6 +1597,34 @@ class TestEarlierPromptsOfTheReviserAndThePlanner:
         assert setup_writer.current_values_of_shipped_job(job_id, prompt="Mine.") == {}
 
 
+class TestMemoryMaintenanceBeforeItTrimmedHotMemory:
+    """memory-maintenance gained a part that trims MEMORY.md when the file is
+    over memory.hot_budget_bytes. An install with either earlier wording
+    gets the current prompt."""
+
+    @pytest.mark.parametrize("earlier", [
+        setup_writer._MEMORY_MAINTENANCE_BEFORE_HOT_BUDGET,
+        setup_writer._LOOM_MEMORY_MAINTENANCE_BEFORE_HOT_BUDGET,
+    ], ids=["memu", "loom"])
+    def test_an_earlier_prompt_becomes_the_current_one(self, earlier: str) -> None:
+        current = _shipped_job("memory-maintenance")["prompt"]
+        assert "MEMORY.md" not in earlier and "## Phase 4: MEMORY.md" in current
+        assert setup_writer.current_values_of_shipped_job(
+            "memory-maintenance", prompt=earlier,
+        ) == {"prompt": current}
+
+    def test_under_loom_the_current_prompt_runs_in_its_loom_wording(self) -> None:
+        from nerve.memory import loom_prompts
+
+        shipped = _shipped_job("memory-maintenance")
+        reworded = setup_writer.loom_wording_of_shipped_job(
+            "memory-maintenance", shipped["prompt"], shipped["description"],
+        )
+        assert reworded is not None and reworded[0] == loom_prompts.MAINTENANCE_PROMPT
+        assert "MEMORY.md is over its budget" in loom_prompts.MAINTENANCE_PROMPT
+        assert "loom_memory_set" in loom_prompts.MAINTENANCE_PROMPT
+
+
 class TestAChangedBuiltInJobNeedsItsEarlierValue:
     """An install keeps the schedule, the description and the prompt that its
     system.yaml was written with, unless the earlier value is in the table of
@@ -1604,7 +1632,7 @@ class TestAChangedBuiltInJobNeedsItsEarlierValue:
 
     # sha256 of the stripped value, 16 hex digits: schedule, description, prompt.
     DIGESTS = {
-        "memory-maintenance": ("d9fdb8516ce96c9a", "fce1b81d52afe073", "6479ac370490bf6f"),
+        "memory-maintenance": ("d9fdb8516ce96c9a", "fce1b81d52afe073", "77eed3e2fe5a3735"),
         "inbox-processor": ("03cec5ca8e0d93cd", "07583577c07d5d08", "234047458c87472d"),
         "task-planner": ("641898abf01533c3", "f22747568bf437d6", "13ca985f3570e5c6"),
         "skill-extractor": ("d9fdb8516ce96c9a", "c152e537f9adad0a", "510639628dc38b0e"),
@@ -1634,6 +1662,7 @@ class TestRewritingAnEarlierSystemFile:
     release wrote, when writing it again loses nothing."""
 
     WRITTEN = {
+        "memory-maintenance": ("prompt",),
         "skill-extractor": ("description", "prompt", "schedule"),
         "skill-reviser": ("prompt",),
         "task-planner": ("prompt",),

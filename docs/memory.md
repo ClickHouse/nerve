@@ -29,6 +29,8 @@ workspace/
 
 HOT memory — the agent's L1 cache. Loaded into the system prompt of every session, so size directly impacts token cost. Contains only frequently accessed, currently relevant context: active projects, upcoming deadlines, operational lessons. Each entry carries a lifecycle tag (`[added YYYY-MM-DD]`, `[updated YYYY-MM-DD]`, `[stable]`, `[dormant YYYY-MM-DD]`) or a provenance tag such as `[operator directive YYYY-MM-DD]` for human rulings. Stale entries (>2 weeks, not accessed) get moved to memU via `memorize` and removed.
 
+The file has a budget, `memory.hot_budget_bytes` (16 KB by default). Nerve loads the whole file into every session, also when it is larger, and then adds one line after it that gives the file's size and the budget. `nerve doctor` warns about it, and the built-in `memory-maintenance` job trims the file by the rules in its header: stubs of at most five lines, long bodies moved word for word to `memory/contexts/<slug>.md`, finished entries saved to long-term memory and removed, human directives and operational lessons kept.
+
 Day-to-day conventions for the tiers — keeping the hot file lean with annotation stubs, warm `memory/contexts/<slug>.md` workstream files read on demand, recall before work and memorize as you go — are in [Personal Best Practices](personal-best-practices.md) and [Worker Best Practices](worker-best-practices.md).
 
 ## memU Integration

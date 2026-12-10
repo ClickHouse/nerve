@@ -347,7 +347,15 @@ MAINTENANCE_PROMPT = (
     "2. For a finding on a key in your home namespace: fix it as its `detail` says when that is one of your Loom tools — a stale or wrong value with loom_memory_update under the same key, never a second copy.\n"
     "3. Leave conflicts to their owners (Loom's review queue) and everything in team or org namespaces alone: shared memories are read-only for you.\n"
     "4. Do not delete memories as cleanup: Loom merges duplicates itself, and a wrong fact is corrected, not deleted.\n"
-    "5. Save nothing about this run. Notify only when a finding needs the human (an error that keeps coming back, a conflict you cannot judge), once, with the keys involved.\n"
+    "5. Save nothing about this run. Notify only when a finding needs the human (an error that keeps coming back, a conflict you cannot judge), once, with the keys involved.\n\n"
+    "6. Only when the system prompt says that MEMORY.md is over its budget: every session loads the file whole, "
+    "so trim it by the rules in its own header. Where the header says nothing: an Active Context entry is a stub "
+    "of at most 5 lines (what it is, its status or rule, and where the detail is); a longer body moves word for "
+    "word to memory/contexts/<slug>.md, and the stub points to it; an entry whose work is finished (its task done, "
+    "its pull request merged or closed) leaves the file after its lasting facts are saved with loom_memory_set; a "
+    "human directive or an operational lesson is never removed or shortened; change only the entries you trim. "
+    "If the file is still over its budget and what is left needs a person's ruling, notify once, with the file's "
+    "size and the entries in question.\n"
 )
 
 # The inbox processor's line about saving facts: memU's, then Loom's.

@@ -1457,6 +1457,17 @@ class TestAnEntryOfAnEarlierRelease:
     and is never brought up to date. The files are the ones earlier releases
     wrote for a worker."""
 
+    # Both files hold the memory-maintenance prompt from before the job
+    # trimmed MEMORY.md, which a load also names.
+    MEMORY_MAINTENANCE = (
+        "Cron job memory-maintenance: its prompt in system.yaml is "
+        "what an earlier release shipped; the job is loaded with this release's"
+    )
+    MEMORY_MAINTENANCE_IN_JOBS = (
+        "Cron job memory-maintenance: its prompt in jobs.yaml is "
+        "what an earlier release shipped; the job is loaded as that file has it"
+    )
+
     @staticmethod
     def _before() -> list[dict]:
         return yaml.safe_load(_BEFORE_DAILY.read_text(encoding="utf-8"))["jobs"]
@@ -1503,8 +1514,8 @@ class TestAnEntryOfAnEarlierRelease:
         # reviser's prompts changed too: the three are brought up to date.
         earlier = {line.split(":")[0].removeprefix("Cron job ") for line in said}
         assert earlier == (
-            {"skill-extractor"} if file is _BEFORE_DAILY
-            else {"skill-extractor", "skill-reviser", "task-planner"}
+            {"skill-extractor", "memory-maintenance"} if file is _BEFORE_DAILY
+            else {"skill-extractor", "skill-reviser", "task-planner", "memory-maintenance"}
         )
         # The file's other keys, and every other job, are as the file has them.
         assert job.enabled is before["skill-extractor"]["enabled"]
@@ -1613,9 +1624,10 @@ class TestAnEntryOfAnEarlierRelease:
         assert job.schedule == "0 */12 * * *" and "(max 2)" in job.prompt
         assert job.description.startswith("Every 12 hours")
         assert said == [
+            self.MEMORY_MAINTENANCE,
             "Cron job skill-extractor: its description, prompt, schedule in jobs.yaml are "
             "what an earlier release shipped; the job is loaded as that file has it "
-            "(this release ships schedule 0 5 * * *)"
+            "(this release ships schedule 0 5 * * *)",
         ]
 
     def test_an_earlier_prompt_in_jobs_yaml_is_named_beside_a_schedule_of_its_own(self, tmp_path, caplog):
@@ -1625,8 +1637,9 @@ class TestAnEntryOfAnEarlierRelease:
 
         assert loaded["skill-extractor"].schedule == "0 9 * * 1" and "(max 2)" in loaded["skill-extractor"].prompt
         assert said == [
+            self.MEMORY_MAINTENANCE,
             "Cron job skill-extractor: its description, prompt in jobs.yaml are "
-            "what an earlier release shipped; the job is loaded as that file has it"
+            "what an earlier release shipped; the job is loaded as that file has it",
         ]
 
     def test_the_earlier_schedule_can_be_chosen_in_jobs_yaml(self, tmp_path, caplog):
@@ -1637,7 +1650,7 @@ class TestAnEntryOfAnEarlierRelease:
             loaded, said = _loaded_and_said(caplog, tmp_path, _BEFORE_DAILY, [mine])
 
             assert (loaded["skill-extractor"].schedule, loaded["skill-extractor"].prompt) == ("0 */12 * * *", prompt)
-            assert not said
+            assert said == [self.MEMORY_MAINTENANCE]
 
     def test_a_jobs_yaml_entry_that_does_not_load_replaces_nothing(self, tmp_path, caplog):
         """It has no prompt. The system.yaml entry runs, brought up to date."""
@@ -1648,7 +1661,8 @@ class TestAnEntryOfAnEarlierRelease:
         job = loaded["skill-extractor"]
         assert job.metadata["_source"] == "system"
         assert (job.schedule, job.prompt) == (self._shipped()["schedule"], self._shipped()["prompt"])
-        assert len(said) == 1 and "in system.yaml are" in said[0]
+        assert said[0] == self.MEMORY_MAINTENANCE
+        assert len(said) == 2 and "skill-extractor" in said[1] and "in system.yaml are" in said[1]
 
     def test_built_in_jobs_kept_in_jobs_yaml_alone_are_loaded_as_written_too(self, tmp_path, caplog):
         """An old install with every job in jobs.yaml and no system.yaml."""
@@ -1660,7 +1674,7 @@ class TestAnEntryOfAnEarlierRelease:
         loaded, said = _loaded_and_said(caplog, tmp_path, None, _BEFORE_DAILY)
 
         assert loaded["skill-extractor"].schedule == "0 */12 * * *" and "(max 2)" in loaded["skill-extractor"].prompt
-        assert said == [line]
+        assert said == [self.MEMORY_MAINTENANCE_IN_JOBS, line]
 
         # Every entry of that file is loaded, two with one id too: each is
         # spoken of, whichever of them the scheduler then runs.
@@ -1735,6 +1749,8 @@ class TestTheSchedulerWritesTheSystemFile:
         jobs = {job["id"]: job for job in yaml.safe_load(system.read_text(encoding="utf-8"))["jobs"]}
         assert jobs["skill-extractor"]["schedule"] == "0 5 * * *"
         assert sorted(_said(caplog)) == [
+            "Cron job memory-maintenance: its prompt in system.yaml was "
+            "what an earlier release shipped; the file now has this release's",
             "Cron job skill-extractor: its description, prompt, schedule in system.yaml were "
             "what an earlier release shipped; the file now has this release's",
             "Cron job skill-reviser: its prompt in system.yaml was "

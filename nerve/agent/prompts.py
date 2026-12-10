@@ -1056,6 +1056,24 @@ def current_time_str(timezone_name: str = "America/New_York") -> str:
         return datetime.now().strftime("%Y-%m-%d %H:%M")
 
 
+def _kilobytes(size: int) -> str:
+    return f"{max(1, round(size / 1024))} KB"
+
+
+def memory_budget_note(size: int, budget: int) -> str | None:
+    """The line after ``MEMORY.md`` when its ``size`` in bytes is over
+    ``budget`` (``memory.hot_budget_bytes``); ``None`` within the budget or
+    with no budget (0)."""
+    if budget <= 0 or size <= budget:
+        return None
+    return (
+        f"MEMORY.md is {_kilobytes(size)}, over its budget of {_kilobytes(budget)}. "
+        "Every session loads all of it, on every request. Add to it only what "
+        "most sessions need; put detail in a task, a context file or long-term "
+        "memory. The built-in memory-maintenance job trims the file."
+    )
+
+
 def _read_if_exists(path: Path) -> str | None:
     """Read file content if it exists, otherwise return None."""
     try:
@@ -1275,6 +1293,7 @@ def build_system_prompt(
     widgets: bool = False,
     previews: bool = False,
     code_indexes: list[str] | None = None,
+    memory_budget_bytes: int = 0,
 ) -> str:
     """Build the system prompt for the agent.
 
@@ -1308,6 +1327,11 @@ def build_system_prompt(
     ``code_indexes`` (the Loom backend's lines, one per code index the agent
     may read) go where the memories go: rendered in the legacy shape only.
 
+    ``memory_budget_bytes`` (``memory.hot_budget_bytes``): when ``MEMORY.md``
+    is larger, the line of :func:`memory_budget_note` follows the file. The
+    file itself is never cut. The line changes only with the file's size, so
+    the prompt stays static across sessions.
+
     ``memory_backend`` ``loom`` adds the memory section that names Loom's
     tools in place of Nerve's (:data:`nerve.memory.loom_prompts.SYSTEM_PROMPT_SECTION`),
     or, when ``memory_tools`` says Loom's tools do not reach the session, a
@@ -1338,9 +1362,13 @@ def build_system_prompt(
 
     # MEMORY.md is loaded whole, like the other workspace files: a cut by
     # line count keeps the rules at the end of the file out of every session.
+    # A file over its budget gets a line that says so (memory_budget_note).
     memory_content = _read_if_exists(workspace / "MEMORY.md")
     if memory_content:
         parts.append(memory_content)
+        over = memory_budget_note(len(memory_content.encode("utf-8")), memory_budget_bytes)
+        if over:
+            parts.append(over)
 
     # Session context. Deliberately date-resolution only: a minute-level
     # timestamp here changes the system-prompt bytes on every client

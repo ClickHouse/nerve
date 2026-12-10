@@ -22,7 +22,17 @@ jobs:
     \ delete entries about people, relationships, or preferences unless exact duplicates\n\
     - Never delete actionable/pending items\n- Updating is better than deleting\n\
     - When in doubt, keep the memory\n- Do NOT log or memorize anything about this\
-    \ maintenance run\n"
+    \ maintenance run\n\n## Phase 4: MEMORY.md\n\nOnly when the system prompt says\
+    \ that MEMORY.md is over its budget. Every session loads the file whole, so trim\
+    \ it by the rules in its own header. Where the header says nothing:\n- An Active\
+    \ Context entry is a stub of at most 5 lines: what it is, its status or rule,\
+    \ and where the detail is\n- Move a longer body word for word to memory/contexts/<slug>.md\
+    \ and point the stub to it\n- An entry whose work is finished (its task done,\
+    \ its pull request merged or closed) leaves the file; save its lasting facts with\
+    \ memorize first\n- Never remove or shorten a human directive or an operational\
+    \ lesson\n- Change only the entries you trim\n\nIf the file is still over its\
+    \ budget and what is left needs a person's ruling, notify once, with the file's\
+    \ size and the entries in question.\n"
   description: "Daily memory cleanup \u2014 dedup, prune stale entries, improve wording"
   model: ''
   session_mode: isolated
