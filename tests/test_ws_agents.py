@@ -122,7 +122,10 @@ async def test_the_initial_bind_always_sends_status_with_agents(ws):
     assert (status["session_id"], status["is_running"]) == (SID, False)
     assert "buffered_events" not in status           # idle: nothing to replay
     snap = status["agents"]
-    assert set(snap) == {"session_id", "agents", "summary", "capabilities", "queue", "generated_at"}
+    assert set(snap) == {
+        "session_id", "agents", "summary", "capabilities", "queue", "steering",
+        "generated_at",
+    }
     assert [a["id"] for a in snap["agents"]] == [rec.id]
     assert snap["summary"]["live"] == 1
 

@@ -139,6 +139,8 @@ class BackendCapabilities:
     # (AgentClient.context_usage) and can compact the conversation
     # (AgentClient.start_compact).
     supports_compact: bool = False
+    # A message can go into the running turn (AgentClient.steer).
+    supports_steer: bool = False
 
 
 @runtime_checkable
@@ -175,6 +177,19 @@ class AgentClient(Protocol):
         to wake the orchestrator). Backends without such a queue ignore it.
         """
         ...
+
+    async def steer(self, turn: TurnInput, client_msg_id: str) -> bool:
+        """Add a message to the running turn: the model reads it at its next
+        step. Returns ``False`` when the runtime did not take it (no turn,
+        a turn that cannot take input, a refusal); the engine then queues
+        the message. When the model reads it, :meth:`receive_turn` yields
+        ``SteerDelivered`` with ``client_msg_id``. The default: unsupported."""
+        return False
+
+    @property
+    def supports_steer(self) -> bool:
+        """Whether :meth:`steer` works on this client."""
+        return False
 
     async def stop_task(self, task_id: str) -> None:
         """Stop one background task (sub-agent, shell, workflow) of the

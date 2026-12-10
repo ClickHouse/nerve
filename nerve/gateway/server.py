@@ -1476,6 +1476,9 @@ def create_app() -> FastAPI:
                     # dropped socket runs once, and every tab matches the
                     # queue entry and the started turn by it.
                     client_msg_id = _client_msg_id(data.get("client_msg_id"))
+                    # "steer": into the running turn where the runtime can
+                    # take it; anything else waits for the turn to end.
+                    send_mode = "steer" if data.get("mode") == "steer" else "queue"
 
                     if session_id != active_session:
                         # Switch sessions. The web UI creates a session before
@@ -1557,6 +1560,7 @@ def create_app() -> FastAPI:
                             actor=connection.actor,
                             client_msg_id=client_msg_id,
                             origin="web",
+                            mode=send_mode,
                         )
                     )
                     _ws_runs.add(task)

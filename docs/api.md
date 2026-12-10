@@ -1502,9 +1502,11 @@ stops mean. Errors are `{"detail": {"code": "<code>", "message": "<text>"}}`
 
 **AgentSummary**: `{"total", "live", "starting", "running", "stopping", "completed", "failed", "stopped", "interrupted", "lost", "attention", "shells_live", "tokens", "cost_usd", "oldest_live_started_at"}` (housekeeping tasks excluded).
 
-**AgentCapabilities**: `{"stop_task", "transcript", "output", "interrupt_spares_background", "quiet_after_minutes"}`. `interrupt_spares_background` is false when Stop would end background agents (the UI then asks first).
+**AgentCapabilities**: `{"stop_task", "transcript", "output", "interrupt_spares_background", "steer", "quiet_after_minutes"}`. `interrupt_spares_background` is false when Stop would end background agents (the UI then asks first). `steer` is true when a message can go into the running turn (Codex; see the WebSocket `message` with `mode: "steer"`).
 
 **QueueEntryView**: `{"queue_id": "q_9c1d2e3f", "client_msg_id": "4b6f…", "preview": "also run the e2e suite", "source": "web", "internal": false, "actor_id": "…", "created_at": "…"}`. Internal entries (scheduled wakeups and runs) show a fixed label as `preview`.
+
+**SteeringEntryView**: `{"client_msg_id": "4b6f…", "preview": "also check the logs", "source": "web", "actor_id": "…", "created_at": "…"}`. A message that went into the running turn and that the model has not read yet, in send order. It cannot be edited or cancelled.
 
 **AgentBrief**: `{"id", "label", "kind", "status", "started_at", "tokens"}`.
 
@@ -1516,6 +1518,7 @@ capabilities and the turn queue. `404 session_not_found`.
 ```json
 Response: { "session_id": "s-1234", "agents": [AgentView], "summary": AgentSummary,
             "capabilities": AgentCapabilities, "queue": [QueueEntryView],
+            "steering": [SteeringEntryView],
             "generated_at": "2026-02-27T02:06:01.000Z" }
 ```
 
@@ -1618,10 +1621,11 @@ Queued messages are never touched. Errors: `404 session_not_found`;
 
 #### `GET /api/sessions/{id}/queue`
 Messages waiting for the session's current turn to end, in run order (the
-first one runs next).
+first one runs next), and the steered messages that the model has not read
+yet.
 
 ```json
-Response: { "items": [QueueEntryView] }
+Response: { "items": [QueueEntryView], "steering": [SteeringEntryView] }
 ```
 
 `404 session_not_found`.
@@ -3006,7 +3010,14 @@ fresh.
 ```typescript
 // Send a chat message. client_msg_id (optional) identifies it: a resend
 // with the same id runs once, and the queue entry and started turn carry it.
-{ type: "message", content: "Hello", session_id: "main", file_ids?: [], model?: "…", client_msg_id?: "4b6f…" }
+// mode "steer": while a turn of the session runs on a runtime that can steer
+// (AgentCapabilities.steer), the message goes into that turn. The model
+// reads it at its next step. It is listed in queue_update.steering until
+// then, and steer_delivered marks where it went in. Where the turn cannot
+// take it (a compact, a stop that started, a refusal), it is queued, as with
+// mode "queue" (the default). A steered message that its turn did not read
+// (the turn was interrupted first) is queued when the turn ends.
+{ type: "message", content: "Hello", session_id: "main", file_ids?: [], model?: "…", client_msg_id?: "4b6f…", mode?: "steer" | "queue" }
 
 // Stop the session's turn; background agents keep running (records a
 // stop_requested session event for the connection's person). The web UI
@@ -3078,6 +3089,13 @@ those for another session. Events marked *global* go to every socket.
 // Live output of a running command (Codex)
 { type: "tool_output", session_id: "main", tool_use_id: "toolu_...", content: "..." }
 
+// The model read a steered message (mode "steer"). The reply before this
+// point is one assistant message, then this user message, then the rest of
+// the turn: the stored rows are in the same order. retracted_text is reply
+// text that was streamed just before and that is not in the conversation
+// (the runtime stopped that answer): remove it from the end of the reply.
+{ type: "steer_delivered", session_id: "main", client_msg_id: "4b6f…", content: "also check the logs", blocks: null, actor_id: "…", retracted_text: "" }
+
 // Turn complete (context usage). After a compact, usage also has
 // context_tokens: the measured context use, which the context bar shows.
 { type: "done", session_id: "main", usage?: { input_tokens: 1234, output_tokens: 567, cache_read_input_tokens: 890, cache_creation_input_tokens: 0, context_tokens?: 20662 }, max_context_tokens?: 1048576, num_turns?: 1 }
@@ -3132,8 +3150,9 @@ those for another session. Events marked *global* go to every socket.
 { type: "agent_event", session_id: "s-1234", agent_id: "ag_3f9a1c2b7d4e", item: AgentEventItem }
 // Live-agent counts changed between turns (global, debounced 1 s)
 { type: "session_agents", session_id: "s-1234", background_count: 5, has_background_tasks: true }
-// The turn queue: the full queue, plus what just left it (never buffered)
-{ type: "queue_update", session_id: "s-1234", queue: [QueueEntryView], removed?: [{ queue_id: "q_9c1d2e3f" | null, client_msg_id: "4b6f…" | null, reason: "started" | "cancelled" | "duplicate" | "refused" }] }
+// The turn queue: the full queue, the steered messages that the model has
+// not read yet, plus what just left the queue (never buffered)
+{ type: "queue_update", session_id: "s-1234", queue: [QueueEntryView], steering: [SteeringEntryView], removed?: [{ queue_id: "q_9c1d2e3f" | null, client_msg_id: "4b6f…" | null, reason: "started" | "cancelled" | "duplicate" | "refused" }] }
 // "refused": Nerve is shutting down and did not run the message (an error event follows)
 // Kept for one release for tabs from before the agent roster (ignored by
 // the current UI): status is running | done | failed
