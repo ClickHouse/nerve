@@ -24,7 +24,7 @@ from nerve.coerce import as_bool as _as_bool
 from nerve.coerce import coerced as _coerced
 from nerve.coerce import lenient_int as _lenient_int
 from nerve.inference_principal import direct_client_headers, has_custom_header_line
-from nerve.sources.source_json import pointer_tokens
+from nerve.sources.source_json import SourceJSONError, check_source_json_object, pointer_tokens
 
 import yaml
 
@@ -2789,6 +2789,181 @@ class LinearSyncConfig:
         )
 
 
+# Generic hosted sources (sync.hosted_sources): at most this many entries,
+# each with at most this many record schemas and settings whose canonical
+# JSON form has at most this many bytes. The bounds of the schemas and of
+# the settings are the channel contract's for a subscription.
+HOSTED_SOURCES_MAX = 8
+HOSTED_SOURCE_SCHEMAS_MAX = 16
+HOSTED_SOURCE_SETTINGS_MAX_BYTES = 8 * 1024
+
+
+@dataclass
+class HostedSourceConfig:
+    """One entry of ``sync.hosted_sources``: a generic source of the channel gateway.
+
+    The entry's name is the provider's name on the deployment's channel
+    gateway, which polls the provider for the agent and streams its records.
+    ``schemas`` are the record schemas that the agent reads, ``settings`` the
+    provider's own settings, which go to the gateway as they are (the runtime
+    gives their members no meaning), and ``rules`` keep or drop records by
+    their data, at the gateway and again in the inbox guardrail. Switching an
+    entry on needs a restart; switching it off follows a reload. See
+    docs/sources.md "Generic hosted sources".
+    """
+    enabled: bool = False
+    schemas: list[str] = field(default_factory=list)
+    # A JSON object, or None for no settings in the subscription.
+    settings: dict[str, Any] | None = None
+    rules: list[SourceRuleConfig] = field(default_factory=list)
+    schedule: str = "*/15 * * * *"
+    condense: bool = False
+    batch_size: int = 50
+
+    @classmethod
+    @_coerced
+    def from_dict(cls, provider: str, d: dict) -> HostedSourceConfig:
+        """Read the entry of *provider*.
+
+        While the entry is on, a value that the gateway would refuse refuses
+        to load. While it is off, such a value is left out (the schemas are
+        kept as written) and named in one warning, as for the repository
+        watch.
+        """
+        where = f"sync.hosted_sources.{provider}"
+        if d is None:
+            d = {}
+        if not isinstance(d, dict):
+            raise ValueError(f"{where} must be a mapping, got {str(d)!r}")
+        enabled = _switched_on(d.get("enabled", False))
+        problems: list[str] = []
+
+        def refuse(problem: str) -> None:
+            if enabled:
+                raise ValueError(f"{where}.{problem}")
+            problems.append(problem)
+
+        schemas = _hosted_source_schemas(provider, d.get("schemas"), refuse, enabled=enabled)
+        settings = _hosted_source_settings(d.get("settings"), refuse)
+        try:
+            rules = _source_rules(d.get("rules"), f"{where}.rules")
+        except ValueError as error:
+            if enabled:
+                raise
+            problems.append(str(error).removeprefix(f"{where}."))
+            rules = []
+        if problems:
+            logger.warning(
+                "%s is off, and parts of it are not valid (left out): %s", where, "; ".join(problems),
+            )
+        return cls(
+            enabled=d.get("enabled", False),
+            schemas=schemas,
+            settings=settings,
+            rules=rules,
+            schedule=d.get("schedule", "*/15 * * * *"),
+            condense=d.get("condense", False),
+            batch_size=d.get("batch_size", 50),
+        )
+
+
+def _hosted_source_schemas(provider: str, value: object, refuse, *, enabled: bool) -> list[str]:
+    """``schemas`` of a hosted source entry: 1 to :data:`HOSTED_SOURCE_SCHEMAS_MAX`
+    schemas of *provider* (``<provider>.<name>/<major>``), each once, in the
+    order given. A single value is a list of one; blank entries are dropped."""
+    from nerve.channels.hosted.contract import Rejected
+    from nerve.channels.hosted.contract.model import schema_record_type
+
+    if value is None or (isinstance(value, str) and not value.strip()):
+        value = []
+    entries = value if isinstance(value, (list, tuple)) else [value]
+    schemas = [text for text in (str(entry).strip() for entry in entries if entry is not None) if text]
+    accepted = (
+        f"a record schema of {provider} such as {provider}.note/1 (the provider, a dot, a name of "
+        "lowercase letters, digits and '_', a slash, and a major version without a leading zero)"
+    )
+    if not schemas and enabled:
+        refuse(f"schemas must name at least one schema, each {accepted}")
+    if len(schemas) > HOSTED_SOURCE_SCHEMAS_MAX:
+        refuse(f"schemas must name at most {HOSTED_SOURCE_SCHEMAS_MAX} schemas, got {len(schemas)}")
+    for schema in schemas:
+        try:
+            schema_record_type(provider, schema)
+        except Rejected:
+            refuse(f"schemas must each be {accepted}, got {schema[:80]!r}")
+    if len(set(schemas)) < len(schemas):
+        refuse("schemas name a schema twice")
+    return schemas
+
+
+def _hosted_source_settings(value: object, refuse) -> dict[str, Any] | None:
+    """``settings`` of a hosted source entry: a JSON object within the gateway's
+    bounds (:data:`HOSTED_SOURCE_SETTINGS_MAX_BYTES` in its canonical form, at
+    most 8 levels), or ``None`` when absent. A refused value is ``None``."""
+    if value is None:
+        return None
+    if not isinstance(value, dict):
+        refuse(f"settings must be a mapping of the provider's settings, got {str(value)[:80]!r}")
+        return None
+    try:
+        check_source_json_object(value, HOSTED_SOURCE_SETTINGS_MAX_BYTES)
+        # A plain JSON object: lists for tuples, and nothing that JSON cannot hold.
+        return json.loads(json.dumps(value, allow_nan=False))
+    except (SourceJSONError, ValueError, TypeError) as error:
+        limit = f" (at most {HOSTED_SOURCE_SETTINGS_MAX_BYTES} bytes as canonical JSON and 8 levels)"
+        refuse(f"settings must be a JSON object that the gateway takes{limit}: it {error}")
+        return None
+
+
+def _hosted_source_name_problem(name: object) -> str | None:
+    """Why *name* cannot be an entry of ``sync.hosted_sources``, or ``None``.
+
+    It must be a provider name of the channel contract, and not one of a
+    closed provider of the contract, of Linear (which has its own block), of
+    a hosted chat provider (which the contract would count as generic, and
+    which is never subscribed as a source), or of one of the runtime's own
+    sources, whose stored messages, runner and cursors it would share.
+    """
+    from nerve.channels.hosted.contract.model import CLOSED_PROVIDERS, valid_provider
+    from nerve.channels.hosted.providers import HOSTED_CHAT_PROVIDERS
+    from nerve.channels.hosted.sources import LINEAR
+    from nerve.sources.registry import RUNTIME_SOURCE_NAMES
+
+    if not isinstance(name, str) or not valid_provider(name):
+        return (
+            "is not a provider name: lowercase letters, digits, '_', '-' and '.', "
+            "at most 64 bytes, such as example"
+        )
+    if name in CLOSED_PROVIDERS:
+        return "is a closed provider of the channel contract, which has a block of its own or no records"
+    if name == LINEAR:
+        return "is the Linear source, which has its own block: use sync.linear"
+    if name in {provider.name for provider in HOSTED_CHAT_PROVIDERS}:
+        return "is a hosted chat provider, which is never subscribed as a source"
+    if name in RUNTIME_SOURCE_NAMES:
+        return "is the name of one of Nerve's own sources, whose messages and cursors it would share"
+    return None
+
+
+def _hosted_sources(value: object) -> dict[str, HostedSourceConfig]:
+    """``sync.hosted_sources``: at most :data:`HOSTED_SOURCES_MAX` entries by
+    provider name. A name that :func:`_hosted_source_name_problem` refuses
+    refuses to load, also for an entry that is off."""
+    if value is None or value == "":
+        return {}
+    if not isinstance(value, dict):
+        raise ValueError(f"sync.hosted_sources must map provider names to their entries, got {str(value)!r}")
+    if len(value) > HOSTED_SOURCES_MAX:
+        raise ValueError(f"sync.hosted_sources must have at most {HOSTED_SOURCES_MAX} entries, got {len(value)}")
+    entries: dict[str, HostedSourceConfig] = {}
+    for name, entry in value.items():
+        problem = _hosted_source_name_problem(name)
+        if problem:
+            raise ValueError(f"sync.hosted_sources: {str(name)!r} {problem}")
+        entries[name] = HostedSourceConfig.from_dict(name, entry)
+    return entries
+
+
 @dataclass
 class CodexOriginConfig:
     """A single Codex thread sync origin.
@@ -2892,6 +3067,8 @@ class SyncConfig:
     github_events: GitHubEventsSyncConfig = field(default_factory=GitHubEventsSyncConfig)
     github_repos: GitHubReposSyncConfig = field(default_factory=GitHubReposSyncConfig)
     linear: LinearSyncConfig = field(default_factory=LinearSyncConfig)
+    # Generic sources of the channel gateway, by provider name.
+    hosted_sources: dict[str, HostedSourceConfig] = field(default_factory=dict)
     codex: CodexSyncConfig = field(default_factory=CodexSyncConfig)
     message_ttl_days: int = 7           # How long to keep source messages in the inbox
     consumer_cursor_ttl_days: int = 2   # Consumer cursors expire after N days of inactivity
@@ -2907,6 +3084,7 @@ class SyncConfig:
             github_events=GitHubEventsSyncConfig.from_dict(d.get("github_events", {})),
             github_repos=GitHubReposSyncConfig.from_dict(d.get("github_repos", {})),
             linear=LinearSyncConfig.from_dict(d.get("linear", {})),
+            hosted_sources=_hosted_sources(d.get("hosted_sources")),
             codex=CodexSyncConfig.from_dict(d.get("codex", {})),
             message_ttl_days=d.get("message_ttl_days", 7),
             consumer_cursor_ttl_days=d.get("consumer_cursor_ttl_days", 2),
@@ -5857,6 +6035,10 @@ def validate_config_keys(merged: dict) -> list[str]:
             nested = _resolve_dataclass(ftype)
             if nested is not None and isinstance(value, dict):
                 _walk(value, nested, dotted)
+            elif dotted == "sync.hosted_sources" and isinstance(value, dict):
+                for name, entry in value.items():
+                    if isinstance(entry, dict):
+                        _walk(entry, HostedSourceConfig, f"{dotted}.{name}")
 
     def _resolve_dataclass(ftype: Any) -> type | None:
         """Map a (possibly string) field annotation to a dataclass type."""

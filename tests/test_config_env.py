@@ -277,6 +277,10 @@ class TestDefaultTimezone:
 # sweeps below check that such a field refuses the arbitrary probe, then probe
 # it with an entry it takes. (sync.github_repos.repos is checked only while the
 # watch is on, so with the probe's defaults it keeps any entry.)
+# What a two-argument builder needs besides the probed field: an entry of
+# sync.hosted_sources that is switched on names a schema of its provider.
+_PROBE_BASE = {"HostedSourceConfig": {"schemas": ["probe.note/1"]}}
+
 _CHECKED_LIST_ENTRIES = {
     ("GitHubReposSyncConfig", "types"): "release",
     ("LinearSyncConfig", "events"): "commented",
@@ -537,7 +541,7 @@ class TestScalarCoercion:
             # splitting it) turn this into more than one entry.
             str: [("alpha,beta", "alpha,beta")],
         }
-        two_arg = {"McpServerConfig"}  # from_dict(cls, name, d)
+        two_arg = {"McpServerConfig", "HostedSourceConfig"}  # from_dict(cls, name, d)
         broken, checked = [], 0
         for _name, klass in sorted(vars(cfg).items()):
             if not (inspect.isclass(klass) and dataclasses.is_dataclass(klass)):
@@ -561,7 +565,7 @@ class TestScalarCoercion:
                 for raw, want in field_probes:
                     value = [raw] if kind == "list" else raw
                     expected = [want] if kind == "list" else want
-                    args = ("probe", {f.name: value}) if klass.__name__ in two_arg \
+                    args = ("probe", {**_PROBE_BASE.get(klass.__name__, {}), f.name: value}) if klass.__name__ in two_arg \
                         else ({f.name: value},)
                     got = getattr(from_dict(*args), f.name)
                     if got != expected or (
@@ -578,7 +582,7 @@ class TestScalarCoercion:
                     # a comma split is two, and once either has happened nothing
                     # downstream can tell the result from a genuine list.
                     if kind == "list":
-                        args = ("probe", {f.name: raw}) if klass.__name__ in two_arg \
+                        args = ("probe", {**_PROBE_BASE.get(klass.__name__, {}), f.name: raw}) if klass.__name__ in two_arg \
                             else ({f.name: raw},)
                         got = getattr(from_dict(*args), f.name)
                         if got != [want]:
@@ -592,7 +596,7 @@ class TestScalarCoercion:
                 # case that separates them: the decorator logs and keeps it, an
                 # eager cast raises out of load_config.
                 if kind == "list" and base is not str:
-                    args = ("probe", {f.name: ["not-a-number"]}) \
+                    args = ("probe", {**_PROBE_BASE.get(klass.__name__, {}), f.name: ["not-a-number"]}) \
                         if klass.__name__ in two_arg else ({f.name: ["not-a-number"]},)
                     try:
                         got = getattr(from_dict(*args), f.name)
@@ -610,7 +614,7 @@ class TestScalarCoercion:
                             )
                 # A bare `key:` in YAML must not be read as "use the default".
                 if kind == "scalar" and base is bool:
-                    args = ("probe", {f.name: None}) if klass.__name__ in two_arg \
+                    args = ("probe", {**_PROBE_BASE.get(klass.__name__, {}), f.name: None}) if klass.__name__ in two_arg \
                         else ({f.name: None},)
                     got = getattr(from_dict(*args), f.name)
                     if got is not False:
@@ -646,7 +650,7 @@ class TestScalarCoercion:
             float: ("1.5", [1.5]),
             bool: ("true", [True]),
         }
-        two_arg = {"McpServerConfig"}  # from_dict(cls, name, d)
+        two_arg = {"McpServerConfig", "HostedSourceConfig"}  # from_dict(cls, name, d)
         broken, checked, skipped = [], 0, []
         for _name, klass in sorted(vars(cfg).items()):
             if not (inspect.isclass(klass) and dataclasses.is_dataclass(klass)):
@@ -669,7 +673,7 @@ class TestScalarCoercion:
                 if entry is not None:
                     raw, expected = entry, [entry]
                 checked += 1
-                call = ("probe", {f.name: raw}) if klass.__name__ in two_arg \
+                call = ("probe", {**_PROBE_BASE.get(klass.__name__, {}), f.name: raw}) if klass.__name__ in two_arg \
                     else ({f.name: raw},)
                 got = getattr(from_dict(*call), f.name)
                 if got != expected:
@@ -711,7 +715,7 @@ class TestScalarCoercion:
 
         import nerve.config as cfg
 
-        two_arg = {"McpServerConfig"}  # from_dict(cls, name, d)
+        two_arg = {"McpServerConfig", "HostedSourceConfig"}  # from_dict(cls, name, d)
         broken, checked = [], 0
         for _name, klass in sorted(vars(cfg).items()):
             if not (inspect.isclass(klass) and dataclasses.is_dataclass(klass)):

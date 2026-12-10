@@ -18,6 +18,31 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
+# The names of the sources that build_source_runners registers from their own
+# blocks (the part before ":" of a compound name such as gmail:<account>). A
+# generic hosted source may not take one: it would share their stored
+# messages, runner and cursors.
+RUNTIME_SOURCE_NAMES = frozenset({"telegram", "gmail", "imap", "github", "github_events", "github_repos"})
+
+
+def _hosted_source_runner(db: Database, provider: str, block: Any, **common: Any) -> SourceRunner:
+    """The runner of a generic hosted source: it drains the buffer of
+    *provider* with the rules of *block* as the guardrail, which the gateway
+    applied before it stored the records."""
+    from nerve.sources.filters import DataRule, InboxFilter
+    from nerve.sources.hosted import HostedSource
+
+    return SourceRunner(
+        source=HostedSource(db, provider),
+        db=db,
+        batch_size=block.batch_size,
+        condense=block.condense,
+        inbox_filter=InboxFilter(rules=[
+            DataRule(rule.path, allow=tuple(rule.allow), deny=tuple(rule.deny)) for rule in block.rules
+        ]),
+        **common,
+    )
+
 
 def build_source_runners(
     config: NerveConfig,
@@ -291,30 +316,32 @@ def build_source_runners(
     # the rules of sync.linear as the guardrail, which the gateway applied
     # before it stored them.
     linear = config.sync.linear
+    hosted_common = {
+        "condense_model": condense_model, "condense_client_factory": condense_factory, "ttl_days": ttl_days,
+    }
     if linear.enabled:
         from nerve.channels.hosted.sources import LINEAR
-        from nerve.sources.filters import DataRule, InboxFilter
-        from nerve.sources.hosted import HostedSource
 
-        runners.append(SourceRunner(
-            source=HostedSource(db, LINEAR),
-            db=db,
-            batch_size=linear.batch_size,
-            condense=linear.condense,
-            condense_model=condense_model,
-            condense_client_factory=condense_factory,
-            ttl_days=ttl_days,
-            inbox_filter=InboxFilter(rules=[
-                DataRule(rule.path, allow=tuple(rule.allow), deny=tuple(rule.deny))
-                for rule in linear.rules
-            ]),
-        ))
+        runners.append(_hosted_source_runner(db, LINEAR, linear, **hosted_common))
         logger.info(
             "Registered source: linear (hosted) (batch=%d, events=%s, inbox=%s, "
             "include_bots=%s, drop_own_actions=%s, rules=%d)",
             linear.batch_size, linear.events, linear.inbox, linear.include_bots,
             linear.drop_own_actions, len(linear.rules),
         )
+
+    # Generic hosted sources (sync.hosted_sources): the same runner, named by
+    # the provider, with the entry's own schedule.
+    if config.sync.hosted_sources:
+        from nerve.channels.hosted.sources import hosted_source_entries
+
+        for provider, entry in hosted_source_entries(config):
+            runners.append(_hosted_source_runner(db, provider, entry, schedule=entry.schedule, **hosted_common))
+            logger.info(
+                "Registered source: %s (hosted) (batch=%d, schemas=%s, settings=%s, rules=%d)",
+                provider, entry.batch_size, entry.schemas, "set" if entry.settings is not None else "none",
+                len(entry.rules),
+            )
 
     # Channel source drains. Not a poll: the channel transport already
     # delivered and buffered these events. This only moves them into the

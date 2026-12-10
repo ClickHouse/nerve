@@ -416,6 +416,20 @@ sync:
   #     - path: /issue/team/key    # applied by the gateway and again here
   #       allow: ["ENG*"]
 
+  # Any other generic source that the deployment's channel gateway serves,
+  # named by its provider (the deployment's documentation names them). The
+  # settings go to the gateway as they are. Switching one on needs a restart.
+  # See docs/sources.md "Generic hosted sources".
+  # hosted_sources:
+  #   example:
+  #     enabled: false
+  #     schemas: [example.note/1]  # the record schemas the agent reads
+  #     settings:                  # the provider's own settings
+  #       projects: [alpha]
+  #     rules:                     # as sync.linear.rules
+  #       - path: /event
+  #         allow: [created]
+
 # Memory (memU)
 memory:
   recall_model: claude-sonnet-5-5

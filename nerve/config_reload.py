@@ -457,6 +457,39 @@ def _email_reload_notes(new_config, engine) -> tuple[str | None, str | None]:
     return note, "email.enabled: the email channel starts at the next restart"
 
 
+def _hosted_source_restart_lines(new_config, engine) -> list[str]:
+    """The restart lines of a reload for the generic hosted sources that are
+    switched on but have no consumer in this process: ``sync.linear`` and the
+    entries of ``sync.hosted_sources``.
+
+    The consumer of a provider's records is built only at startup. A source
+    that a reload switches on, or an entry that it adds, therefore takes no
+    record and sends no subscription until a restart, and without this line
+    the reload would look complete. Nothing for a source whose consumer runs,
+    and nothing without usable ``channels.hosted`` settings: a restart would
+    not help then, and ``nerve doctor`` names what is missing.
+    """
+    from nerve.channels.hosted.sources import LINEAR, hosted_source_entries
+
+    try:
+        wanted = [LINEAR] if new_config.sync.linear.enabled else []
+        wanted += [provider for provider, _ in hosted_source_entries(new_config)]
+        if not wanted or new_config.channels.hosted.problems():
+            return []
+    except AttributeError:  # a stand-in config without these sections
+        return []
+    try:
+        runtime = engine.get_channel_runtime("hosted") if engine is not None else None
+    except Exception:  # noqa: BLE001 - a stand-in engine without runtimes
+        runtime = None
+    running = getattr(runtime, "sources", None) or {}
+    return [
+        f"{'sync.linear' if provider == LINEAR else f'sync.hosted_sources.{provider}'}.enabled: "
+        f"the {provider} source starts at the next restart"
+        for provider in wanted if provider not in running
+    ]
+
+
 async def reload_all(engine, cron_service, config_dir: Path) -> dict:
     """Re-read config and hot-reload all reloadable subsystems.
 
@@ -493,6 +526,7 @@ async def reload_all(engine, cron_service, config_dir: Path) -> dict:
             summary["email"] = email
         if email_restart is not None:
             pending.append(email_restart)
+        pending.extend(_hosted_source_restart_lines(new_config, engine))
         if pending:
             summary["restart_required"] = "; ".join(pending)
             logger.warning(
