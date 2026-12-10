@@ -15,7 +15,7 @@ import json
 import logging
 import re
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta, timezone, tzinfo
 from pathlib import Path
@@ -718,6 +718,7 @@ class CronService:
             )
 
         # Register cron jobs with persistent timer alignment
+        scheduled: list[CronJob] = []
         for job in self._jobs:
             if not job.enabled:
                 continue
@@ -752,6 +753,11 @@ class CronService:
                 replace_existing=True,
             )
             logger.info("Scheduled job: %s (%s)", job.id, job.schedule)
+            scheduled.append(job)
+
+        # Before a source runs: what it stores from here on is unread for
+        # the jobs gated on it.
+        await self._start_gate_cursors(scheduled)
 
         # Register source runners (pure ingestors — no engine needed)
         self._register_source_runners()
@@ -884,8 +890,38 @@ class CronService:
             # After the load, which raises when the reload is refused: such
             # a reload must leave the files as they are.
             self._rewrite_system_file()
+            # A job the reload added, or whose gate now names another source
+            # or consumer, has its cursors from here on.
+            await self._start_gate_cursors(
+                job for job in self._jobs
+                if job.enabled and self.scheduler.get_job(job.id) is not None
+            )
         self._schedule_changed()
         return summary
+
+    async def _start_gate_cursors(self, jobs: Iterable[CronJob]) -> None:
+        """Start the consumer cursors that the ``messages`` gates of *jobs*
+        read and that are not there yet (:meth:`MessagesGate.start_cursors`).
+
+        Called for the jobs put on the schedule, at start and at a reload. The
+        records that arrive from then on are unread for a job, also the first
+        one: the run that its delivery starts is the first check of the job's
+        gate, and a check starts a missing cursor at the newest record. Best
+        effort: a failure is logged, and the first check starts the cursor
+        instead.
+        """
+        from nerve.cron.gates import MessagesGate
+
+        for job in jobs:
+            for gate in job.gates:
+                if not isinstance(gate, MessagesGate):
+                    continue
+                try:
+                    await gate.start_cursors(self._gate_context(job))
+                except Exception as e:  # noqa: BLE001 — the first check starts them
+                    logger.warning(
+                        "Could not start the consumer cursors of cron job %s: %s", job.id, e,
+                    )
 
     async def _reload_locked(self) -> dict:
         """Reload under the lock, undoing the one change that isn't local.
@@ -2679,9 +2715,22 @@ class CronService:
             task.add_done_callback(functools.partial(self._delivery_run_done, job.id))
 
     async def _run_after_delivery(self, job_id: str, delay: float) -> None:
-        """The pending delivery run of *job_id*: wait out the window, then run,
-        unless the records are left to the job's schedule
-        (:meth:`_left_to_schedule`)."""
+        """The pending delivery run of *job_id* (:meth:`_delivery_run`), under
+        the keep-awake lease :data:`~nerve.platform.activity.LEASE_DELIVERY`
+        from the delivery to the end of the run.
+
+        The window before the run is not on the schedule, so a platform that
+        parks an idle machine would otherwise be free to park it there, and
+        the run would wait for whatever wakes the machine next.
+        """
+        from nerve.platform.activity import LEASE_DELIVERY, keep_awake
+
+        with keep_awake(LEASE_DELIVERY):
+            await self._delivery_run(job_id, delay)
+
+    async def _delivery_run(self, job_id: str, delay: float) -> None:
+        """Wait out the window, then run *job_id*, unless the records are left
+        to the job's schedule (:meth:`_left_to_schedule`)."""
         if delay > 0:
             await asyncio.sleep(delay)
         while True:

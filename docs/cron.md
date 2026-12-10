@@ -308,6 +308,13 @@ of the new source (see [sources.md](sources.md)). A consumer that reads only som
 sources with `poll_source` does not get one. For such a job, name its sources in
 `sources`.
 
+With `sources`, the gate reads one cursor for each source. Nerve starts the
+missing ones when it puts the job on the schedule, at start and at a reload,
+at each source's newest message. So a record that arrives after that is unread
+for the job. That holds for the first record too, whose delivery is the first
+check of the gate (see [Runs on delivery](#runs-on-delivery)). Records that
+were there before stay read.
+
 Checking the gate keeps the consumer's cursors from expiring: each check renews
 the TTL (`sync.consumer_cursor_ttl_days`) of the live cursors it reads. A cursor
 expires when nothing reads it for that long, and an expired cursor starts again at
@@ -1104,6 +1111,12 @@ parse is not) whose gates include a `messages` gate naming that source, or
 naming no source, runs once `cron.delivery_debounce_seconds` after the first
 delivery of a burst. Later deliveries in that window add nothing: one burst,
 one run.
+
+From the delivery to the end of that run, the instance holds the keep-awake
+lease `nerve-delivery` (see
+[Keep-awake leases](platform-activity.md#keep-awake-leases)). The wait before
+the run is not a scheduled task, so a platform that parks an idle machine could
+otherwise park it there, and the run would start only after the next wake.
 
 A delivery starts no run of a job that ran a short while ago and that its
 schedule is about to run again. Both have to hold: the job's last run started

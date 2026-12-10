@@ -21,6 +21,7 @@ from nerve.config import NerveConfig
 from nerve.cron.jobs import CronJob
 from nerve.cron.service import CronService, _Forecast, _parse_timestamp
 from nerve.identity import attribution_for
+from nerve.platform.activity import LEASE_DELIVERY, held_leases
 from nerve.sources.github import GitHubSource
 from nerve.sources.github_hosted import HostedGitHubSource
 from nerve.sources.github_repos import GitHubReposSource
@@ -602,3 +603,56 @@ async def test_the_last_start_of_a_job_is_its_latest_run_that_started(db):
     started_at = await db.get_last_cron_start("pr-monitor")
 
     assert abs((datetime.now(UTC) - _parse_timestamp(started_at)).total_seconds()) < 60
+
+
+class TestKeepsTheMachineAwake:
+    """The window before a delivery run is not on the schedule, so a platform
+    that parks an idle machine is told to keep it up: by a keep-awake lease."""
+
+    async def test_the_lease_is_held_from_the_delivery_to_the_end_of_the_run(self, svc):
+        svc.config.cron.delivery_debounce_seconds = 1
+        install(svc, job("pr-monitor", sources=["github"]))
+        release = svc.runs.hold["pr-monitor"] = asyncio.Event()
+
+        await svc.on_source_delivered("github")
+
+        await eventually(lambda: LEASE_DELIVERY in held_leases())
+        assert svc.runs.ids() == []  # still in the window
+        await eventually(lambda: svc.runs.ids() == ["pr-monitor"])
+        assert LEASE_DELIVERY in held_leases()  # and while the job runs
+        release.set()
+        await eventually(lambda: LEASE_DELIVERY not in held_leases())
+
+    async def test_a_run_that_never_starts_gives_the_lease_back(self, svc):
+        svc.config.cron.delivery_debounce_seconds = 600
+        install(svc, job("pr-monitor", sources=["github"]))
+
+        await svc.on_source_delivered("github")
+        await eventually(lambda: LEASE_DELIVERY in held_leases())
+        await svc.stop()
+
+        assert LEASE_DELIVERY not in held_leases()
+        assert svc.runs.ids() == []
+
+
+async def test_a_job_hears_of_the_first_record_after_it_was_scheduled(db):
+    """The gate, the cursors and the database as they are. The run that a
+    record's delivery starts is the first check of a new job's gate, and a
+    check starts a missing cursor at the newest record. A job whose cursors
+    were started when it was put on the schedule finds the record unread; one
+    whose cursors were not does not."""
+    service = CronService(NerveConfig(), AsyncMock(), db)
+    scheduled = CronJob(
+        id="ci-failures", schedule=NEVER, prompt="do it",
+        run_if=[{"type": "messages", "sources": ["github"], "consumer": "ci-failures"}],
+    )
+    unscheduled = CronJob(
+        id="late", schedule=NEVER, prompt="do it",
+        run_if=[{"type": "messages", "sources": ["github"], "consumer": "late"}],
+    )
+
+    await service._start_gate_cursors([scheduled])
+    await db.insert_source_messages([_message("1")], "github")
+
+    assert await scheduled.gates[0].is_satisfied(service._gate_context(scheduled)) is True
+    assert await unscheduled.gates[0].is_satisfied(service._gate_context(unscheduled)) is False

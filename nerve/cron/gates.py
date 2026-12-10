@@ -271,6 +271,24 @@ class MessagesGate(CronGate):
         # a quiet inbox's cursors pass their TTL.
         return await ctx.db.consumer_has_unread(self.consumer)
 
+    async def start_cursors(self, ctx: GateContext) -> None:
+        """Start the cursors of a gate that names its sources, where they are
+        missing or expired.
+
+        A check starts such a cursor at the source's newest message, so a job
+        whose first check comes after a message never hears of that message.
+        The run that a delivery starts
+        (:meth:`CronService.on_source_delivered`) is such a check: it comes
+        after the message that caused it. The cron service therefore calls
+        this when it puts the job on the schedule, and every message that
+        arrives from then on is unread for the job. A live cursor stays as it
+        is. A gate that names no source has nothing to start: its consumer's
+        cursors start before a source's first run
+        (:meth:`SourceRunner._seed_consumer_cursors`).
+        """
+        for source in self.sources:
+            await ctx.db.get_consumer_cursor(self.consumer, source)
+
     async def _keep_cursors_alive(self, ctx: GateContext) -> None:
         """Renew the TTL of the live cursors this gate reads (see the class).
 

@@ -109,6 +109,24 @@ class TestReload:
         assert result["enabled"] == 1
 
     @pytest.mark.asyncio
+    async def test_a_reload_starts_the_cursors_of_a_gate_that_names_its_sources(self, svc):
+        """So the first record that arrives after the job was added is unread
+        for it: the run that its delivery starts is the gate's first check."""
+        service, jobs_file = svc
+        _write_jobs(jobs_file, [
+            _job_dict("ci", run_if=[{"type": "messages", "sources": ["builds"], "consumer": "ci"}]),
+            _job_dict("inbox", run_if=[{"type": "messages"}]),
+            _job_dict("off", enabled=False, run_if=[
+                {"type": "messages", "sources": ["mail"], "consumer": "off"},
+            ]),
+        ])
+
+        await service.reload()
+
+        started = [call.args for call in service.db.get_consumer_cursor.await_args_list]
+        assert started == [("ci", "builds")]
+
+    @pytest.mark.asyncio
     async def test_remove_job(self, svc):
         service, jobs_file = svc
         _write_jobs(jobs_file, [_job_dict("j1")])

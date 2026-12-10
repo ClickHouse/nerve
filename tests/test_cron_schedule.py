@@ -617,6 +617,19 @@ async def test_the_earliest_pending_wakeup_counts(held):
 
 
 @pytest.mark.asyncio
+async def test_the_start_starts_the_cursors_of_a_gate_that_names_its_sources(held):
+    """Before a source runs, so its first record is unread for the job."""
+    db = _mock_db()
+    await held([
+        _job("ci", run_if=[{"type": "messages", "sources": ["builds"], "consumer": "ci"}]),
+        _job("inbox", run_if=[{"type": "messages"}]),
+        _job("off", enabled=False, run_if=[{"type": "messages", "sources": ["mail"], "consumer": "off"}]),
+    ], db=db)
+
+    assert [call.args for call in db.get_consumer_cursor.await_args_list] == [("ci", "builds")]
+
+
+@pytest.mark.asyncio
 async def test_nothing_beyond_the_horizon_counts(held):
     now = datetime.now(UTC)
     db = _mock_db(pending_wakeups=[
