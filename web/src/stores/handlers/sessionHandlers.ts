@@ -141,9 +141,15 @@ export function handleSessionStatus(
       set((s) => ({ sessions: s.sessions.map(patch), searchResults: s.searchResults?.map(patch) ?? null }));
     }
   }
-  if (!msg.is_running) {
-    // No turn: no message of this tab waits for one any more.
+  // The bind's snapshot is the server's queue and steering now: a send of
+  // this tab that it listed before and lists no more ran or left.
+  if (msg.agents) {
+    const listed = [...(msg.agents.queue ?? []).map(q => q.client_msg_id), ...(msg.agents.steering ?? []).map(e => e.client_msg_id)];
+    useAgentStore.getState().dropConfirmedSends(new Set(listed.filter((id): id is string => !!id)));
+  } else if (!msg.is_running) {
     useAgentStore.getState().dropConfirmedSends();
+  }
+  if (!msg.is_running) {
     // The turn on screen ended while the socket was down (a phone that slept,
     // a dropped network), so its done never came. Leave streaming mode and
     // read the stored reply, which replaces the part that streamed. A

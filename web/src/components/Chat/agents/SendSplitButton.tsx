@@ -84,6 +84,7 @@ export function SendSplitButton({ onSend, onQueue, disabled }: {
             size="sm"
             fullWidth
             onClick={queue}
+            disabled={disabled}
             className="justify-start items-start gap-2.5 px-3 py-1.5 rounded-none text-left"
           >
             <Clock size={14} className="mt-0.5 shrink-0" aria-hidden="true" />

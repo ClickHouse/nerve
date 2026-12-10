@@ -22,7 +22,7 @@ import { loadVirtualSession, persistVirtualSession, clearVirtualSession } from '
 import { onViewerStorageChange } from './helpers/viewerStorage';
 import { registerSessionsLoader, reloadSessionsSoon } from './helpers/sessionsReload';
 // Handlers
-import { discardStreamDeltas, flushStreamDeltas, handleThinking, handleToken, handleToolUse, handleToolResult, handleToolOutput, handleSteerDelivered, handleDone, handleStopped, handleError, handleWakeup, handleAutoTurn, handleModelChanged } from './handlers/streamingHandlers';
+import { discardStreamDeltas, flushStreamDeltas, handleThinking, handleToken, handleToolUse, handleToolResult, handleToolOutput, handleSteerDelivered, handleDone, turnEndCount, handleStopped, handleError, handleWakeup, handleAutoTurn, handleModelChanged } from './handlers/streamingHandlers';
 import { handleSessionUpdated, handleSessionStatus, handleSessionSwitched, handleSessionNotFound, handleSessionForked, handleSessionResumed, handleSessionArchived, handleSessionRunning, handleSessionAwaitingInput, handleAnswerInjected, handleUserMessage, handleLibraryDecision, handleReviewLoopUpdate, emptyChatView, exitStreaming } from './handlers/sessionHandlers';
 import { handlePlanUpdate, handleWorkflowProgress } from './handlers/panelHandlers';
 import { handleInteraction, handleInteractionResolved, handlePlanSummary, handleFileChanged, handleNotification, handleNotificationAnswered, handleNotificationExpired, handleNotificationDismissed } from './handlers/auxiliaryHandlers';
@@ -998,6 +998,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
     // Note: opening a chat deliberately does NOT touch updated_at (locally or
     // server-side) — updated_at means "last message activity", so browsing
     // never reorders the session list.
+    const endsBefore = turnEndCount();
     try {
       const data = await api.getMessages(id);
       // The person opened another chat while this one's history was on its
@@ -1019,6 +1020,8 @@ export const useChatStore = create<ChatState>((set, get) => ({
       // Restore Claude Code 2.1+ task panel from history
       update.currentCCTasks = extractCCTasksFromMessages(history);
       set(update);
+      // A turn ended during the read: its rows are newer than the read.
+      if (turnEndCount() !== endsBefore) void get().catchUp();
       // Fetch the modified files and the tasks of this session (non-blocking)
       get().fetchModifiedFiles(id);
       void get().fetchSessionTasks(id);
@@ -1058,7 +1061,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
         // them all.
         const page = data.messages.map(hydrateMessage);
         const older = rowsBeforePage(page, before);
-        if (sameRows([...(older ?? []), ...mergeCatchUp(page, before)], before)) return;
+        if (sameRows([...(older ?? []), ...mergeCatchUp(page, before, get().isStreaming)], before)) return;
         // The server can change a stored row later (a late tool result, a
         // workflow snapshot), so read the pages before the newest page back
         // to the first loaded stored row.
@@ -1093,11 +1096,11 @@ export const useChatStore = create<ChatState>((set, get) => ({
         if (failed) {
           // Without the earlier pages, the loaded rows before the newest
           // page stay as they are.
-          update = { messages: [...(older ?? []), ...mergeCatchUp(page, before)] };
+          update = { messages: [...(older ?? []), ...mergeCatchUp(page, before, get().isStreaming)] };
         } else {
           // The rows before the first loaded row stay out of the view.
           const start = first == null ? -1 : stored.findIndex(m => m.id === first);
-          const merged = mergeCatchUp(start > 0 ? stored.slice(start) : stored, before);
+          const merged = mergeCatchUp(start > 0 ? stored.slice(start) : stored, before, get().isStreaming);
           update = { messages: merged, messagesHasMore: start > 0 || hasMore };
         }
         // While a turn runs, its replayed events own the todos and the usage.
@@ -1698,7 +1701,10 @@ export const useChatStore = create<ChatState>((set, get) => ({
 
   sendMessage: async (content: string, fileIds?: string[], imageBlocks?: Array<{ url: string; filename: string; media_type: string }>, opts?: { queue?: boolean }) => {
     let session = get().activeSession;
-    const mode: SendMode = opts?.queue ? 'queue' : 'steer';
+    // Only a send while a turn streams goes into it. A send while idle that
+    // reaches the server during a turn (a socket that reconnects, another
+    // tab's turn) waits for that turn.
+    const mode: SendMode = get().isStreaming && !opts?.queue ? 'steer' : 'queue';
     const blocks: import('../types/chat').MessageBlock[] = [];
     if (content) blocks.push({ type: 'text', content });
     if (imageBlocks) {

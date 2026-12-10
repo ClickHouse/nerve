@@ -137,6 +137,18 @@ describe('the instruction field of a quote', () => {
   });
 });
 
+describe('the queue item of Send', () => {
+  it('waits for an upload as Send does', async () => {
+    const { SendSplitButton } = await import('./agents/SendSplitButton');
+    const onQueue = vi.fn();
+    const user = userEvent.setup();
+    const view = render(<SendSplitButton onSend={vi.fn()} onQueue={onQueue} disabled={false} />);
+    await user.click(screen.getByRole('button', { name: 'Send options' }));
+    view.rerender(<SendSplitButton onSend={vi.fn()} onQueue={onQueue} disabled />);
+    expect(screen.getByRole('button', { name: /Queue for after this turn/ })).toBeDisabled();
+  });
+});
+
 describe('without steering', () => {
   it('sends on Ctrl+Enter when no turn runs', async () => {
     const user = userEvent.setup();

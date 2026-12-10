@@ -828,7 +828,7 @@ describe('starting a chat from the Inbox', () => {
     expect(started).toEqual({ sessionId: 'n-1', sent: true });
     // No backend, model, work directory or review loop: the defaults.
     expect(api.createSession).toHaveBeenCalledWith();
-    expect(ws.sendMessage).toHaveBeenCalledWith('Plan my week', 'n-1', undefined, expect.any(String), 'steer');
+    expect(ws.sendMessage).toHaveBeenCalledWith('Plan my week', 'n-1', undefined, expect.any(String), 'queue');
     const s = useChatStore.getState();
     expect(s.activeSession).toBe('n-1');
     expect(s.sessions.map(r => r.id)).toEqual(['n-1']);
@@ -857,7 +857,7 @@ describe('starting a chat from the Inbox', () => {
     expect(await useChatStore.getState().startChat('Plan my week', 'n-1')).toEqual({ sessionId: 'n-1', sent: true });
 
     expect(api.createSession).toHaveBeenCalledTimes(1);
-    expect(ws.sendMessage).toHaveBeenLastCalledWith('Plan my week', 'n-1', undefined, expect.any(String), 'steer');
+    expect(ws.sendMessage).toHaveBeenLastCalledWith('Plan my week', 'n-1', undefined, expect.any(String), 'queue');
     expect(useChatStore.getState().sessions.map(r => r.id)).toEqual(['n-1']);
   });
 
@@ -919,6 +919,20 @@ describe('opening a chat whose turn has a steered message', () => {
       ['user', { type: 'text', content: 'also check the logs' }],
     ]);
     expect(useChatStore.getState().streamingBlocks).toEqual([{ type: 'text', content: 'The logs' }]);
+  });
+});
+
+describe('a turn that ends while the history of the chat is read', () => {
+  it('reads the history again', async () => {
+    onSession();
+    let answer: (v: { messages: unknown[]; has_more: boolean }) => void = () => {};
+    vi.mocked(api.getMessages).mockImplementationOnce(() => new Promise(r => { answer = r as typeof answer; }) as never);
+    const opening = useChatStore.getState().switchSession('s-next');
+    useChatStore.setState({ isStreaming: true, streamingBlocks: [{ type: 'text', content: 'Done.' }] });
+    dispatch({ type: 'done', session_id: 's-next' });
+    answer({ messages: [{ id: 1, role: 'user', content: 'first', created_at: '2026-01-01 10:00:00' }], has_more: false });
+    await opening;
+    await vi.waitFor(() => expect(api.getMessages).toHaveBeenCalledTimes(2));
   });
 });
 

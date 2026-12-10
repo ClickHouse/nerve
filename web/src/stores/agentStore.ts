@@ -86,10 +86,11 @@ export interface AgentStoreState {
   dropPendingSend(clientMsgId: string): void;
   /** The model read a steered message: it leaves the steering rows, and this tab's send of it is done. */
   steerDelivered(clientMsgId: string): void;
-  /** The session has no turn (a reconnect found it idle): the sends that the
-   *  server listed ran or left while the socket was down. Sends it never
-   *  listed stay: the socket may still hold them. */
-  dropConfirmedSends(): void;
+  /** A bind's snapshot lists the session's queue and steering: a send that
+   *  the server listed before and that is not in `keep` ran or left while
+   *  the socket was down. Sends it never listed stay: the socket may still
+   *  hold them. */
+  dropConfirmedSends(keep?: ReadonlySet<string>): void;
   /** Drop a pending send that the server refused and put its text back in the composer. False if this tab has no such send. */
   refusePendingSend(clientMsgId: string): boolean;
   openTranscript(agentId: string): Promise<void>;
@@ -580,9 +581,9 @@ export const useAgentStore = create<AgentStoreState>((set, get) => {
       return true;
     },
 
-    dropConfirmedSends: () => {
+    dropConfirmedSends: (keep) => {
       const s = get();
-      const left = Object.fromEntries(Object.entries(s.pendingSends).filter(([, p]) => !p.confirmed));
+      const left = Object.fromEntries(Object.entries(s.pendingSends).filter(([id, p]) => !p.confirmed || keep?.has(id)));
       if (Object.keys(left).length !== Object.keys(s.pendingSends).length) set({ pendingSends: left });
     },
 

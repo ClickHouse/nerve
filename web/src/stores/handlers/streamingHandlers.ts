@@ -465,11 +465,19 @@ export function finalizeRunningPanels(get: Get): void {
   }
 }
 
+/** Turns that ended on screen (done or stopped) since the page loaded. A
+ *  history read that one ended during is older than the rows on screen. */
+let turnEnds = 0;
+export function turnEndCount(): number {
+  return turnEnds;
+}
+
 export function handleDone(
   msg: Extract<WSMessage, { type: 'done' }>,
   get: Get,
   set: Set,
 ): void {
+  turnEnds += 1;
   const state = get();
   const doneUpdate: Record<string, unknown> = {
     agentStatus: { state: 'idle' },
@@ -517,6 +525,7 @@ export function handleStopped(
   get: Get,
   set: Set,
 ): void {
+  turnEnds += 1;
   const state = get();
   const finalBlocks = state.streamingBlocks.map(b =>
     b.type === 'tool_call' && b.status === 'running'

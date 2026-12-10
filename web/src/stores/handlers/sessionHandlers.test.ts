@@ -325,6 +325,24 @@ describe('handleSessionStatus: sends that ran while the socket was down', () => 
   });
 });
 
+describe('handleSessionStatus: sends that the snapshot of a running turn no longer lists', () => {
+  it('drops them and keeps the ones it lists', () => {
+    useAgentStore.setState(fx.makeAgentStoreSeed([], {
+      pendingSends: {
+        ran: { clientMsgId: 'ran', content: 'x', blocks: [], at: 1, confirmed: true },
+        waits: { clientMsgId: 'waits', content: 'y', blocks: [], at: 2, confirmed: true },
+      },
+    }));
+    const store = fakeStore([row(fx.FX_SESSION_ID)], fx.FX_SESSION_ID);
+    store.set({ panels: [], activePanelId: null, panelVisible: false, planSummaries: {} });
+    handleSessionStatus({
+      type: 'session_status', session_id: fx.FX_SESSION_ID, is_running: true,
+      agents: fx.makeSnapshot([], { queue: [fx.makeQueueEntry({ client_msg_id: 'waits' })] }),
+    }, store.get, store.set);
+    expect(Object.keys(useAgentStore.getState().pendingSends)).toEqual(['waits']);
+  });
+});
+
 describe('handleSessionStatus: a turn that ended while the socket was down', () => {
   const idle: Extract<WSMessage, { type: 'session_status' }> = {
     type: 'session_status', session_id: 's1', is_running: false,
