@@ -24,7 +24,7 @@ import tempfile
 from collections import OrderedDict
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
-from typing import TYPE_CHECKING, Any, Callable
+from typing import TYPE_CHECKING, Any, Awaitable, Callable
 
 from nerve.cron.jobs import RESERVED_JOB_ID_PREFIX
 from nerve.sources.models import IngestResult, SourceRecord, cursor_text
@@ -235,6 +235,10 @@ class SourceRunner:
         self._condense_client: Any | None = None
         self.health = SourceHealth()
         self._notification_service: Any | None = None
+        # Awaited before a run stores anything. The cron service sets it, to
+        # make the cursors live that the jobs gated on this source read
+        # (CronService._start_gate_cursors).
+        self.before_ingest: Callable[[], Awaitable[None]] | None = None
 
     def set_notification_service(self, service: Any) -> None:
         """Set the notification service for degradation alerts."""
@@ -328,6 +332,9 @@ class SourceRunner:
         stopping at the bound leaves progress durable and the next run resumes
         there.
         """
+        error = await self._call_before_ingest()
+        if error:
+            return IngestResult(records_ingested=0, error=error)
         cursor = await self.db.get_sync_cursor(self.source.source_name)
         if cursor is None:
             error = await self._seed_consumer_cursors()
@@ -371,6 +378,26 @@ class SourceRunner:
         return IngestResult(
             records_ingested=total_ingested, records_dropped=total_dropped,
         )
+
+    async def _call_before_ingest(self) -> str | None:
+        """Await :attr:`before_ingest`, when it is set.
+
+        Returns the error text of a failure, else ``None``. On a failure the
+        run stops before the fetch, as for :meth:`_seed_consumer_cursors`: the
+        source then stores nothing, so the next run tries again with nothing
+        lost.
+        """
+        if self.before_ingest is None:
+            return None
+        try:
+            await self.before_ingest()
+        except Exception as e:  # noqa: BLE001
+            logger.error(
+                "Source %s: the call before the run stores records failed: %s",
+                self.source.source_name, e, exc_info=True,
+            )
+            return f"could not prepare the run: {e}"
+        return None
 
     async def _seed_consumer_cursors(self) -> str | None:
         """Before a source's first run, start a cursor on it for each consumer

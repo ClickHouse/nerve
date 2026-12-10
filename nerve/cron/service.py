@@ -15,7 +15,7 @@ import json
 import logging
 import re
 import time
-from collections.abc import Callable, Iterable
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta, timezone, tzinfo
 from pathlib import Path
@@ -718,7 +718,6 @@ class CronService:
             )
 
         # Register cron jobs with persistent timer alignment
-        scheduled: list[CronJob] = []
         for job in self._jobs:
             if not job.enabled:
                 continue
@@ -753,11 +752,6 @@ class CronService:
                 replace_existing=True,
             )
             logger.info("Scheduled job: %s (%s)", job.id, job.schedule)
-            scheduled.append(job)
-
-        # Before a source runs: what it stores from here on is unread for
-        # the jobs gated on it.
-        await self._start_gate_cursors(scheduled)
 
         # Register source runners (pure ingestors — no engine needed)
         self._register_source_runners()
@@ -890,38 +884,8 @@ class CronService:
             # After the load, which raises when the reload is refused: such
             # a reload must leave the files as they are.
             self._rewrite_system_file()
-            # A job the reload added, or whose gate now names another source
-            # or consumer, has its cursors from here on.
-            await self._start_gate_cursors(
-                job for job in self._jobs
-                if job.enabled and self.scheduler.get_job(job.id) is not None
-            )
         self._schedule_changed()
         return summary
-
-    async def _start_gate_cursors(self, jobs: Iterable[CronJob]) -> None:
-        """Start the consumer cursors that the ``messages`` gates of *jobs*
-        read and that are not there yet (:meth:`MessagesGate.start_cursors`).
-
-        Called for the jobs put on the schedule, at start and at a reload. The
-        records that arrive from then on are unread for a job, also the first
-        one: the run that its delivery starts is the first check of the job's
-        gate, and a check starts a missing cursor at the newest record. Best
-        effort: a failure is logged, and the first check starts the cursor
-        instead.
-        """
-        from nerve.cron.gates import MessagesGate
-
-        for job in jobs:
-            for gate in job.gates:
-                if not isinstance(gate, MessagesGate):
-                    continue
-                try:
-                    await gate.start_cursors(self._gate_context(job))
-                except Exception as e:  # noqa: BLE001 — the first check starts them
-                    logger.warning(
-                        "Could not start the consumer cursors of cron job %s: %s", job.id, e,
-                    )
 
     async def _reload_locked(self) -> dict:
         """Reload under the lock, undoing the one change that isn't local.
@@ -1207,9 +1171,41 @@ class CronService:
             from nerve.sources.registry import build_source_runners
 
             self._source_runners = build_source_runners(self._source_config(), self.db)
+            self._wire_source_runners(self._source_runners)
             self._schedule_source_runners(self._source_runners)
         except Exception as e:  # noqa: BLE001 — boot must not fail on a bad source
             logger.warning("Failed to register source runners: %s", e, exc_info=True)
+
+    def _wire_source_runners(self, runners: list) -> None:
+        """Have each runner make the cursors of the jobs gated on its source
+        live before it stores records (:meth:`_start_gate_cursors`)."""
+        for runner in runners:
+            runner.before_ingest = functools.partial(
+                self._start_gate_cursors, runner.source.source_name,
+            )
+
+    async def _start_gate_cursors(self, source: str) -> None:
+        """Make the cursors on *source* live that the jobs on the schedule read
+        through a ``messages`` gate that names it
+        (:meth:`MessagesGate.start_cursor`).
+
+        A runner awaits this before it stores records
+        (:attr:`SourceRunner.before_ingest`), whatever started the run: its
+        schedule, a delivery, a manual sync. A record is then unread for every
+        job that is on the schedule when the record is stored. That includes a
+        job added or switched on a moment ago, and one whose cursor expired in
+        a quiet spell: the check of the run that the record's delivery starts
+        would otherwise start the cursor past the record. A failure raises,
+        and the runner stops before it fetches, so the next run tries again.
+        """
+        from nerve.cron.gates import MessagesGate
+
+        for job in self._jobs:
+            if not job.enabled or self.scheduler.get_job(job.id) is None:
+                continue
+            for gate in job.gates:
+                if isinstance(gate, MessagesGate) and source in gate.sources:
+                    await gate.start_cursor(self._gate_context(job), source)
 
     async def reload_sources(self) -> dict:
         """Rebuild source runners from config and reschedule them without a
@@ -1249,6 +1245,7 @@ class CronService:
                 if self.scheduler.get_job(jid) is not None:
                     self.scheduler.remove_job(jid)
             self._source_runners = new_runners
+            self._wire_source_runners(new_runners)
             self._apply_source_runners(planned)
             new_ids = {runner.job_id for runner, _, _ in planned}
         self._schedule_changed()

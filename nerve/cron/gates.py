@@ -271,23 +271,31 @@ class MessagesGate(CronGate):
         # a quiet inbox's cursors pass their TTL.
         return await ctx.db.consumer_has_unread(self.consumer)
 
-    async def start_cursors(self, ctx: GateContext) -> None:
-        """Start the cursors of a gate that names its sources, where they are
-        missing or expired.
+    async def start_cursor(self, ctx: GateContext, source: str) -> None:
+        """Make this gate's cursor on *source* live: start a missing or
+        expired one at the source's newest message, and renew a live one.
 
-        A check starts such a cursor at the source's newest message, so a job
-        whose first check comes after a message never hears of that message.
-        The run that a delivery starts
-        (:meth:`CronService.on_source_delivered`) is such a check: it comes
-        after the message that caused it. The cron service therefore calls
-        this when it puts the job on the schedule, and every message that
-        arrives from then on is unread for the job. A live cursor stays as it
-        is. A gate that names no source has nothing to start: its consumer's
-        cursors start before a source's first run
+        A check starts a missing or expired cursor at the newest message too,
+        so a job whose check comes after a message never hears of that
+        message. The check of the run that a delivery starts
+        (:meth:`CronService.on_source_delivered`) comes after the message that
+        caused it. And a cursor expires while nothing checks the gate, which
+        on a machine that a platform parks while idle is every quiet spell
+        longer than the TTL. So the cron service calls this for the jobs on
+        the schedule before a source stores records
+        (:meth:`CronService._start_gate_cursors`): what the source stores next
+        is unread for them. A gate that names no source reads the cursors its
+        consumer has; those start before a source's first run
         (:meth:`SourceRunner._seed_consumer_cursors`).
         """
-        for source in self.sources:
-            await ctx.db.get_consumer_cursor(self.consumer, source)
+        ttl_days = _consumer_cursor_ttl_days()
+        if await ctx.db.peek_consumer_cursor(self.consumer, source) is None:
+            await ctx.db.set_consumer_cursor(
+                self.consumer, source, await ctx.db.get_source_max_rowid(source),
+                ttl_days=ttl_days,
+            )
+        else:
+            await ctx.db.keep_consumer_cursors_alive(self.consumer, [source], ttl_days=ttl_days)
 
     async def _keep_cursors_alive(self, ctx: GateContext) -> None:
         """Renew the TTL of the live cursors this gate reads (see the class).

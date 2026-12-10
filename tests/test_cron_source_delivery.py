@@ -26,8 +26,10 @@ from nerve.sources.github import GitHubSource
 from nerve.sources.github_hosted import HostedGitHubSource
 from nerve.sources.github_repos import GitHubReposSource
 from nerve.sources.models import IngestResult
+from nerve.sources.runner import SourceRunner
 from tests.actor_rows import FAKE_SYSTEM_ACTOR, mock_system_principal
-from tests.test_cron_gates import _message, _read_up_to_date
+from tests.test_cron_gates import _expiry, _message, _read_up_to_date
+from tests.test_source_runner_persistence import SOURCE_NAME, _FixedSource, _record
 
 pytestmark = pytest.mark.asyncio
 
@@ -635,24 +637,110 @@ class TestKeepsTheMachineAwake:
         assert svc.runs.ids() == []
 
 
-async def test_a_job_hears_of_the_first_record_after_it_was_scheduled(db):
-    """The gate, the cursors and the database as they are. The run that a
-    record's delivery starts is the first check of a new job's gate, and a
-    check starts a missing cursor at the newest record. A job whose cursors
-    were started when it was put on the schedule finds the record unread; one
-    whose cursors were not does not."""
+@pytest_asyncio.fixture
+async def real(db):
+    """A service on the real database with its scheduler paused, and a real
+    runner of one source, wired as a start or a sources reload wires it."""
     service = CronService(NerveConfig(), AsyncMock(), db)
-    scheduled = CronJob(
-        id="ci-failures", schedule=NEVER, prompt="do it",
-        run_if=[{"type": "messages", "sources": ["github"], "consumer": "ci-failures"}],
-    )
-    unscheduled = CronJob(
-        id="late", schedule=NEVER, prompt="do it",
-        run_if=[{"type": "messages", "sources": ["github"], "consumer": "late"}],
-    )
+    service.scheduler.start(paused=True)
+    service.source = _FixedSource([])
+    service.runner = SourceRunner(service.source, db)
+    service._source_runners = [service.runner]
+    service._wire_source_runners(service._source_runners)
+    try:
+        yield service
+    finally:
+        await service.stop()
 
-    await service._start_gate_cursors([scheduled])
-    await db.insert_source_messages([_message("1")], "github")
 
-    assert await scheduled.gates[0].is_satisfied(service._gate_context(scheduled)) is True
-    assert await unscheduled.gates[0].is_satisfied(service._gate_context(unscheduled)) is False
+def schedule(service: CronService, job_id: str, *, enabled: bool = True) -> CronJob:
+    """Put a job on the schedule whose gate names the source, as a start, a
+    reload or the switch in the web UI does."""
+    item = CronJob(
+        id=job_id, schedule=NEVER, prompt="do it", enabled=enabled,
+        run_if=[{"type": "messages", "sources": [SOURCE_NAME], "consumer": job_id}],
+    )
+    service._jobs = [*service._jobs, item]
+    if enabled:
+        service.scheduler.add_job(
+            service._run_job_wrapper, CronTrigger.from_crontab(NEVER), args=[item], id=item.id,
+        )
+    return item
+
+
+async def store(service: CronService, record_id: str) -> int:
+    """A run of the source that stores one record; the newest rowid after it."""
+    service.source.records = [_record(record_id)]
+    result = await service.runner.run()
+    assert result.error is None and result.records_ingested == 1
+    return await service.db.get_source_max_rowid(SOURCE_NAME)
+
+
+async def unread(service: CronService, item: CronJob) -> bool:
+    """What the check of the run that a delivery starts answers."""
+    return await item.gates[0].is_satisfied(service._gate_context(item))
+
+
+async def test_a_job_on_the_schedule_hears_of_the_first_record(real):
+    """The check of the run that a record's delivery starts comes after the
+    record, and a check starts a missing cursor at the newest record. The
+    cursor of a job on the schedule is started before the source stores the
+    record. A job that is not on the schedule gets none."""
+    monitor = schedule(real, "ci-failures")
+    off = schedule(real, "off", enabled=False)
+
+    await store(real, "a")
+
+    assert await unread(real, monitor) is True
+    assert await unread(real, off) is False
+
+
+async def test_a_job_switched_on_later_hears_of_the_next_record(real):
+    """However it came onto the schedule: the jobs are read when the source
+    runs. What the source stored before stays read."""
+    first = await store(real, "a")
+    late = schedule(real, "late")
+
+    await store(real, "b")
+
+    assert await real.db.peek_consumer_cursor("late", SOURCE_NAME) == first
+    assert await unread(real, late) is True
+
+
+async def test_a_cursor_that_expired_in_a_quiet_spell_starts_again_before_the_next_record(real):
+    """Nothing checks the gate of a job whose runs are forecast to be skipped
+    on a machine that is parked while idle, so its cursor expires in a quiet
+    spell longer than the TTL. The check after the next record would start
+    the cursor past that record."""
+    monitor = schedule(real, "ci-failures")
+    first = await store(real, "a")
+    await _read_up_to_date(real.db, "ci-failures", SOURCE_NAME, timedelta(hours=-1))
+
+    await store(real, "b")
+
+    assert await real.db.peek_consumer_cursor("ci-failures", SOURCE_NAME) == first
+    assert await unread(real, monitor) is True
+
+
+async def test_a_started_cursor_lives_as_long_as_the_setting_says(real, monkeypatch):
+    monkeypatch.setattr("nerve.cron.gates._consumer_cursor_ttl_days", lambda: 3)
+    schedule(real, "ci-failures")
+
+    await store(real, "a")
+
+    left = await _expiry(real.db, "ci-failures", SOURCE_NAME) - datetime.now(UTC)
+    assert timedelta(days=2, hours=23) < left <= timedelta(days=3)
+
+
+async def test_a_live_cursor_is_renewed_and_keeps_its_place(real):
+    """So it cannot expire between the source's run and the check of the run
+    that the delivery starts."""
+    monitor = schedule(real, "ci-failures")
+    first = await store(real, "a")
+    await _read_up_to_date(real.db, "ci-failures", SOURCE_NAME, timedelta(minutes=1))
+
+    await store(real, "b")
+
+    assert await real.db.peek_consumer_cursor("ci-failures", SOURCE_NAME) == first
+    assert await _expiry(real.db, "ci-failures", SOURCE_NAME) > datetime.now(UTC) + timedelta(days=1)
+    assert await unread(real, monitor) is True

@@ -109,24 +109,6 @@ class TestReload:
         assert result["enabled"] == 1
 
     @pytest.mark.asyncio
-    async def test_a_reload_starts_the_cursors_of_a_gate_that_names_its_sources(self, svc):
-        """So the first record that arrives after the job was added is unread
-        for it: the run that its delivery starts is the gate's first check."""
-        service, jobs_file = svc
-        _write_jobs(jobs_file, [
-            _job_dict("ci", run_if=[{"type": "messages", "sources": ["builds"], "consumer": "ci"}]),
-            _job_dict("inbox", run_if=[{"type": "messages"}]),
-            _job_dict("off", enabled=False, run_if=[
-                {"type": "messages", "sources": ["mail"], "consumer": "off"},
-            ]),
-        ])
-
-        await service.reload()
-
-        started = [call.args for call in service.db.get_consumer_cursor.await_args_list]
-        assert started == [("ci", "builds")]
-
-    @pytest.mark.asyncio
     async def test_remove_job(self, svc):
         service, jobs_file = svc
         _write_jobs(jobs_file, [_job_dict("j1")])
@@ -762,6 +744,32 @@ class TestSourceReloadIsAllOrNothing:
         assert service.scheduler.get_job("source:ghost") is None
         assert result["sources"] == ["source:gmail"]
         assert result["removed"] == ["source:github"]
+
+    @pytest.mark.asyncio
+    async def test_a_reload_wires_each_runner_to_the_jobs_gated_on_its_source(
+        self, sources, monkeypatch,
+    ):
+        """Before a runner stores records it makes the cursors live that the
+        jobs on the schedule read on its source. A runner that is not
+        scheduled is wired too: a manual sync runs it."""
+        service, registry = sources
+        gmail, ghost = _source_runner("gmail"), _source_runner("ghost")
+        monkeypatch.setattr(registry, "build_source_runners", lambda config, db: [gmail, ghost])
+        triage = CronJob(
+            id="triage", schedule="1h", prompt="p",
+            run_if=[{"type": "messages", "sources": ["ghost"], "consumer": "triage"}],
+        )
+        service._jobs = [triage]
+        service.scheduler.add_job(lambda: None, "interval", hours=1, id="triage")
+
+        await service.reload_sources()
+        await gmail.before_ingest()
+        assert service.db.peek_consumer_cursor.await_args_list == []
+        await ghost.before_ingest()
+
+        assert [call.args for call in service.db.peek_consumer_cursor.await_args_list] == [
+            ("triage", "ghost"),
+        ]
 
     @pytest.mark.asyncio
     async def test_a_reload_it_can_carry_out_still_applies(self, sources):

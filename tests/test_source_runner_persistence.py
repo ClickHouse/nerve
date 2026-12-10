@@ -332,3 +332,38 @@ async def test_a_failure_to_start_the_consumer_cursors_fails_the_run_before_the_
     for sources in ([], [SOURCE_NAME]):
         assert await MessagesGate(sources=sources).is_satisfied(_inbox_gate_context(db))
     assert "Record a" in await _poll_inbox(db)
+
+
+@pytest.mark.asyncio
+async def test_the_call_before_a_run_comes_before_anything_is_fetched_or_stored(db):
+    source = _FixedSource([_record("a")])
+    runner = SourceRunner(source, db)
+    seen: list[tuple[int, int]] = []
+
+    async def before() -> None:
+        seen.append((source.fetches, await db.get_source_max_rowid(SOURCE_NAME)))
+
+    runner.before_ingest = before
+    result = await runner.run()
+
+    assert result.records_ingested == 1
+    assert seen == [(0, 0)]
+
+
+@pytest.mark.asyncio
+async def test_a_failure_of_the_call_before_a_run_stops_it_before_the_fetch(db):
+    """As a failure to start the consumers' cursors does: the source stores
+    nothing, so the next run tries again with nothing lost."""
+    source = _FixedSource([_record("a")])
+    runner = SourceRunner(source, db)
+
+    async def before() -> None:
+        raise RuntimeError("database is locked")
+
+    runner.before_ingest = before
+    result = await runner.run()
+
+    assert result.records_ingested == 0
+    assert "database is locked" in result.error
+    assert source.fetches == 0
+    assert await db.get_source_max_rowid(SOURCE_NAME) == 0

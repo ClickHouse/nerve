@@ -308,19 +308,23 @@ of the new source (see [sources.md](sources.md)). A consumer that reads only som
 sources with `poll_source` does not get one. For such a job, name its sources in
 `sources`.
 
-With `sources`, the gate reads one cursor for each source. Nerve starts the
-missing ones when it puts the job on the schedule, at start and at a reload,
-at each source's newest message. So a record that arrives after that is unread
-for the job. That holds for the first record too, whose delivery is the first
-check of the gate (see [Runs on delivery](#runs-on-delivery)). Records that
-were there before stay read.
-
 Checking the gate keeps the consumer's cursors from expiring: each check renews
 the TTL (`sync.consumer_cursor_ttl_days`) of the live cursors it reads. A cursor
 expires when nothing reads it for that long, and an expired cursor starts again at
 the source's newest message. So without the renewal, a source that stayed quiet
 for a few days would lose its first new message to the restart. A cursor that has
 already expired still starts again at the newest message, as a new one does.
+
+For a job on the schedule whose gate names its sources, that start does not
+cost the next record. Before a source stores records, Nerve makes the job's
+cursor on it live: it starts a missing or expired cursor at the source's
+newest message, and it renews a live one. So a record is unread for a job that
+was on the schedule when the record was stored. That holds for the first record
+after the job was added or switched on, and for the first one after a quiet
+spell in which the cursor expired: on a platform that parks an idle machine,
+nothing checks the gate in such a spell. Otherwise the check of the run that
+the record's delivery starts would start the cursor past the record (see
+[Runs on delivery](#runs-on-delivery)). What a source stored before stays read.
 
 > **Legacy shorthand.** The older `skip_when_idle: [<sources>]` /
 > `idle_consumer: <name>` fields still work — they are translated into an
