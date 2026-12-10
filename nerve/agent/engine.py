@@ -415,6 +415,8 @@ class _TurnPart:
     block_start: int
     block_end: int
     steer: _Steer
+    # When the model read the message (_db_timestamp): the time of both rows.
+    at: str
 
 
 def _accepts_cancel_queued(client: Any) -> bool:
@@ -468,6 +470,12 @@ class _TurnState:
     # and its blocks start at ``block_floor``.
     parts: list[_TurnPart] = field(default_factory=list)
     block_floor: int = 0
+
+
+def _db_timestamp() -> str:
+    """Now, in the format of the database's ``CURRENT_TIMESTAMP`` (UTC):
+    messages sort by this text, so another format would sort out of order."""
+    return datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
 
 
 def _user_db_text(user_message: str, images: list[dict[str, Any]] | None) -> str:
@@ -3727,6 +3735,7 @@ class AgentEngine:
             block_start=st.block_floor,
             block_end=len(st.ordered_blocks),
             steer=steer,
+            at=_db_timestamp(),
         ))
         st.full_response_text = ""
         st.thinking_text = ""
@@ -3759,6 +3768,7 @@ class AgentEngine:
                     blocks=blocks or None,
                     bump_updated_at=bump_updated_at,
                     actor=None,
+                    created_at=part.at,
                 )
             steer = part.steer
             await self.sessions.add_message(
@@ -3766,6 +3776,7 @@ class AgentEngine:
                 channel=steer.channel,
                 blocks=steer.image_refs,
                 actor=steer.actor,
+                created_at=part.at,
             )
 
     def _agent_capabilities(self, session_id: str) -> dict:

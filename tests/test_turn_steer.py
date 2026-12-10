@@ -438,3 +438,26 @@ async def test_the_snapshot_says_whether_a_new_chat_can_steer(db, tmp_path, back
     await engine.sessions.get_or_create("s-new", title="t", source="web", backend=backend, actor=None)
     snap = await engine.agent_snapshot("s-new")
     assert snap["capabilities"]["steer"] is steer
+
+
+@pytest.mark.asyncio
+async def test_the_rows_of_a_steer_have_the_time_the_model_read_it(db, tmp_path, monkeypatch):
+    alice = db.system_actor
+    client = _Client()
+    engine = await _engine(db, tmp_path, client)
+    first = await _first_turn(engine, client, alice)
+    monkeypatch.setattr("nerve.agent.engine._db_timestamp", lambda: "2000-01-01 00:00:01")
+    try:
+        client.push(ev.TextDelta(text="Before."))
+        await engine.run(SID, "second", actor=alice, client_msg_id="m2", mode="steer")
+        client.push(ev.SteerDelivered(client_msg_id="m2"), ev.TextDelta(text="After."))
+        client.end()
+        await asyncio.wait_for(first, timeout=5)
+    finally:
+        await _settle(client, first)
+    # Rows sort by created_at: the turn's first message is newer than the
+    # fixed time, so the order is read by id here.
+    rows = sorted(await db.get_messages(SID), key=lambda r: r["id"])
+    assert [(r["content"], r["created_at"] == "2000-01-01 00:00:01") for r in rows] == [
+        ("first", False), ("Before.", True), ("second", True), ("After.", False),
+    ]
