@@ -416,8 +416,8 @@ export function settleLiveParts(messages: ChatMessage[]): ChatMessage[] {
 
 /**
  * The model read a steered message. The reply so far becomes a row, the
- * message's bubble goes after it (this tab's send, another tab's echo, or a
- * new one), and the reply streams on below. Text that the runtime took back
+ * message's bubble goes after it (in place of another tab's echo), and the
+ * reply streams on below. Text that the runtime took back
  * goes from the end of the reply first. The server stores the turn in the
  * same order.
  */
@@ -430,13 +430,11 @@ export function handleSteerDelivered(
   const id = msg.client_msg_id;
   const now = new Date().toISOString();
   const blocks = withoutRetracted(state.streamingBlocks, msg.retracted_text ?? '');
-  const pending = useAgentStore.getState().pendingSends[id];
-  const echo = state.messages.find(m => m.role === 'user' && m.client_msg_id === id);
-  const bubble: ChatMessage = echo
-    ? { ...echo, created_at: now }
-    : pending
-      ? { role: 'user', blocks: pending.blocks, created_at: now, actor_id: msg.actor_id ?? null }
-      : hydrateMessage({ role: 'user', content: msg.content, blocks: msg.blocks ?? undefined, created_at: now, actor_id: msg.actor_id ?? null });
+  // Made from the event, as another tab's echo and the stored row are: the
+  // send of this tab holds no blocks for files other than images.
+  const bubble = hydrateMessage({
+    role: 'user', content: msg.content, blocks: msg.blocks ?? undefined, created_at: now, actor_id: msg.actor_id ?? null,
+  });
   const kept = state.messages.filter(m => !(m.role === 'user' && m.client_msg_id === id));
   const part: ChatMessage[] = blocks.length > 0
     ? [{ role: 'assistant', blocks, created_at: now, livePart: true }]

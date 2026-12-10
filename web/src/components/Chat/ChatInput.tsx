@@ -846,7 +846,7 @@ export function ChatInput({ onSend, onStop, isStreaming, disabled, seed = null }
                   instructionRef={idx === quotes.length - 1 ? lastInstructionRef : undefined}
                   onRemove={() => removeQuote(quote.id)}
                   onUpdateInstruction={(v) => updateQuoteInstruction(quote.id, v)}
-                  onSend={canSend ? handleSend : undefined}
+                  onSend={canSend ? (queued) => handleSend(steerable && queued ? { queue: true } : undefined) : undefined}
                 />
               ))}
             </div>
@@ -1186,7 +1186,8 @@ function QuoteCard({ quote, instructionRef, onRemove, onUpdateInstruction, onSen
   instructionRef?: React.RefObject<HTMLInputElement | null>;
   onRemove: () => void;
   onUpdateInstruction: (v: string) => void;
-  onSend?: () => void;
+  /** `queued`: Cmd/Ctrl+Enter, which queues while a turn that takes steering runs. */
+  onSend?: (queued: boolean) => void;
 }) {
   const config = ACTION_CONFIG[quote.action];
   const Icon = config.icon;
@@ -1214,7 +1215,7 @@ function QuoteCard({ quote, instructionRef, onRemove, onUpdateInstruction, onSen
             ref={instructionRef}
             value={quote.instruction}
             onChange={(e) => onUpdateInstruction(e.target.value)}
-            onKeyDown={(e) => { if (e.key === 'Enter' && onSend) { e.preventDefault(); onSend(); } }}
+            onKeyDown={(e) => { if (e.key === 'Enter' && onSend) { e.preventDefault(); onSend(e.metaKey || e.ctrlKey); } }}
             enterKeyHint="send"
             placeholder={config.placeholder}
             className="mt-1.5 py-0.5 text-sm text-text-secondary border-b border-border transition-colors"

@@ -187,6 +187,15 @@ const VIEW_SCOPED_EVENTS = new Set<WSMessage['type']>([
   'interaction_resolved', 'file_changed',
 ]);
 
+/** Bind the agent store to a session that the view moved to without
+ *  switchSession (a chat that its first message creates, a Run Later chat).
+ *  The socket sends no session_status for it, so its snapshot (capabilities
+ *  such as steering) comes over REST. */
+function adoptAgentSession(id: string): void {
+  useAgentStore.getState().reset(id);
+  void useAgentStore.getState().loadSnapshot(id);
+}
+
 /** The singleton Agents roster tab. */
 export const AGENTS_PANEL_ID = 'agents-panel';
 /** The singleton tab of the open session's tasks. */
@@ -996,7 +1005,9 @@ export const useChatStore = create<ChatState>((set, get) => ({
       if (get().activeSession !== id) return;
       const hydrated = data.messages.map(hydrateMessage);
       const update: Record<string, unknown> = {
-        messages: hydrated,
+        // The rows that steered messages made in the running turn are stored
+        // at its end: the replay may have made them before this read.
+        messages: [...hydrated, ...get().messages.filter(m => m.livePart)],
         messagesHasMore: !!data.has_more,
         loading: false,
       };
@@ -1251,12 +1262,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
       };
     });
     // The agent roster now belongs to the server's id.
-    if (get().activeSession === real.id) {
-      // The socket sends no session_status for a chat that its first message
-      // creates: the snapshot (capabilities such as steering) comes over REST.
-      useAgentStore.getState().reset(real.id);
-      void useAgentStore.getState().loadSnapshot(real.id);
-    }
+    if (get().activeSession === real.id) adoptAgentSession(real.id);
     return real.id;
   },
 
@@ -1886,7 +1892,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
     });
     if (vs) clearVirtualSession();
     // The view moved to the new session without switchSession.
-    if (get().activeSession === real.id) useAgentStore.getState().reset(real.id);
+    if (get().activeSession === real.id) adoptAgentSession(real.id);
   },
 
   stopSession: async () => {

@@ -67,6 +67,17 @@ export function applyStreamEvent(blocks: MessageBlock[], event: WSMessage): Mess
       }
       break;
     }
+    case 'tool_output': {
+      // As live (handleToolOutput): the call's output so far.
+      for (let i = 0; i < result.length; i++) {
+        const b = result[i];
+        if (b.type === 'tool_call' && b.toolUseId === event.tool_use_id) {
+          result[i] = { ...b, result: `${b.result ?? ''}${event.content}`, status: 'running' as const };
+          break;
+        }
+      }
+      break;
+    }
     case 'workflow_progress': {
       for (let i = result.length - 1; i >= 0; i--) {
         const b = result[i];
@@ -132,7 +143,7 @@ export function replayTurn(events: WSMessage[]): {
       blocks = [];
       continue;
     }
-    if ((event.type === 'tool_result' || event.type === 'workflow_progress')
+    if ((event.type === 'tool_result' || event.type === 'tool_output' || event.type === 'workflow_progress')
         && !hasToolCall(blocks, event.tool_use_id)) {
       const at = lastPartWithCall(parts, event.tool_use_id);
       if (at >= 0) {

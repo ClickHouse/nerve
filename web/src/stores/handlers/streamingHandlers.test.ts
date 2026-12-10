@@ -336,13 +336,26 @@ describe('a steered message', () => {
     send(token('Reply. '));
     send(delivered());
     const s = useChatStore.getState();
+    // One bubble, after the reply so far, made from the delivery.
     expect(s.messages.map(m => m.blocks[0])).toEqual([
       { type: 'text', content: 'first' },
       { type: 'text', content: 'Reply. ' },
-      { type: 'text', content: 'echo' },
+      { type: 'text', content: 'also check the logs' },
     ]);
     expect(useAgentStore.getState().steering).toEqual([]);
     expect(useAgentStore.getState().pendingSends).toEqual({});
+  });
+
+  it('shows the files of this tab’s send, from the delivery', () => {
+    useAgentStore.setState({
+      pendingSends: { m2: { clientMsgId: 'm2', content: '', blocks: [], at: 0 } },
+    });
+    send(delivered({ content: '', blocks: [{ type: 'file', url: '/api/files/uploads/f1', filename: 'report.pdf', size: 10 }] }));
+    const bubble = useChatStore.getState().messages.at(-1)!;
+    expect(bubble.blocks).toEqual([
+      { type: 'text', content: '' },
+      { type: 'file', url: '/api/files/uploads/f1', filename: 'report.pdf', size: 10 },
+    ]);
   });
 
   it('puts the result of a call that started before the message on that call', () => {

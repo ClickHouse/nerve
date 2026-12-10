@@ -311,6 +311,20 @@ describe('handleSessionStatus: a running turn with a steered message', () => {
   });
 });
 
+describe('handleSessionStatus: sends that ran while the socket was down', () => {
+  it('drops the confirmed sends of a session with no turn', () => {
+    useAgentStore.setState(fx.makeAgentStoreSeed([], {
+      pendingSends: {
+        done: { clientMsgId: 'done', content: 'x', blocks: [], at: 1, confirmed: true },
+        unsent: { clientMsgId: 'unsent', content: 'y', blocks: [], at: 2 },
+      },
+    }));
+    const store = fakeStore([row(fx.FX_SESSION_ID)], fx.FX_SESSION_ID);
+    handleSessionStatus({ type: 'session_status', session_id: fx.FX_SESSION_ID, is_running: false }, store.get, store.set);
+    expect(Object.keys(useAgentStore.getState().pendingSends)).toEqual(['unsent']);
+  });
+});
+
 describe('handleSessionStatus: a turn that ended while the socket was down', () => {
   const idle: Extract<WSMessage, { type: 'session_status' }> = {
     type: 'session_status', session_id: 's1', is_running: false,

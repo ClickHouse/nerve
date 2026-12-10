@@ -53,6 +53,22 @@ describe('mergeCatchUp', () => {
     expect(mergeCatchUp(stored, shown)).toBe(stored);
   });
 
+  it('keeps the rows of the running turn that steered messages made, until they are stored', () => {
+    const shown = [
+      user('first', { id: 1 }),
+      reply('Working on it.', { livePart: true }),
+      user('also check the logs', { client_msg_id: 'c-2', livePart: true }),
+    ];
+    const running = [user('first', { id: 1 })];
+    expect(mergeCatchUp(running, shown)).toEqual([running[0], shown[1], shown[2]]);
+
+    const ended = [
+      user('first', { id: 1 }), reply('Working on it.', { id: 2 }),
+      user('also check the logs', { id: 3 }), reply('The logs are clean.', { id: 4 }),
+    ];
+    expect(mergeCatchUp(ended, shown)).toBe(ended);
+  });
+
   it('drops the rows that only this tab had', () => {
     const shown = [user('hi', { id: 1 }), reply('Error: Nerve is shutting down')];
     const stored = [user('hi', { id: 1 })];

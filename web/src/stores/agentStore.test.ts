@@ -527,6 +527,23 @@ describe('steering', () => {
   });
 });
 
+describe('sends confirmed by the server', () => {
+  const pending = (clientMsgId: string) => ({ clientMsgId, content: clientMsgId, blocks: [], at: 1 });
+
+  it('drops the sends that the server listed when the session has no turn, and keeps the others', () => {
+    store().addPendingSend(pending('steered'));
+    store().addPendingSend(pending('queued'));
+    store().addPendingSend(pending('in-the-socket'));
+    store().applyQueueUpdate({
+      type: 'queue_update', session_id: SID,
+      queue: [fx.makeQueueEntry({ client_msg_id: 'queued' })],
+      steering: [fx.makeSteeringEntry({ client_msg_id: 'steered' })],
+    });
+    store().dropConfirmedSends();
+    expect(Object.keys(store().pendingSends)).toEqual(['in-the-socket']);
+  });
+});
+
 describe('reorderQueue', () => {
   const ids = () => store().queue.map(q => q.queue_id);
   const [a, b, c] = ['q_a', 'q_b', 'q_c'].map(queue_id => fx.makeQueueEntry({ queue_id }));

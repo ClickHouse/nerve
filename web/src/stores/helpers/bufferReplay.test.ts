@@ -128,3 +128,20 @@ describe('replaying a turn with steered messages', () => {
     expect(withoutRetracted(blocks, 'Hello')).toEqual([]);
   });
 });
+
+describe('replaying the live output of a command', () => {
+  it('puts the output on the call, also on a call before a steered message', () => {
+    const call: WSMessage = { type: 'tool_use', session_id: SID, tool: 'Bash', input: { command: 'make' }, tool_use_id: 't1' };
+    const out = (content: string): WSMessage => ({ type: 'tool_output', session_id: SID, tool_use_id: 't1', content });
+    expect(replay([call, out('a'), out('b')])).toEqual([
+      expect.objectContaining({ toolUseId: 't1', result: 'ab', status: 'running' }),
+    ]);
+    const { parts, blocks } = replayTurn([
+      call, out('a'),
+      { type: 'steer_delivered', session_id: SID, client_msg_id: 'm2', content: 'and then deploy', blocks: null, actor_id: null, retracted_text: '' },
+      out('b'),
+    ]);
+    expect(parts[0].blocks).toEqual([expect.objectContaining({ toolUseId: 't1', result: 'ab' })]);
+    expect(blocks).toEqual([]);
+  });
+});

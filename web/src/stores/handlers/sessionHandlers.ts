@@ -142,6 +142,8 @@ export function handleSessionStatus(
     }
   }
   if (!msg.is_running) {
+    // No turn: no message of this tab waits for one any more.
+    useAgentStore.getState().dropConfirmedSends();
     // The turn on screen ended while the socket was down (a phone that slept,
     // a dropped network), so its done never came. Leave streaming mode and
     // read the stored reply, which replaces the part that streamed. A

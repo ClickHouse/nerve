@@ -29,7 +29,8 @@ export interface TranscriptState {
   detail?: AgentDetail;             // prompt + result, lazily loaded
   error?: string;
 }
-export interface PendingSend { clientMsgId: string; content: string; blocks: MessageBlock[]; at: number }
+/** `confirmed`: the server listed it, in the queue or as steering. */
+export interface PendingSend { clientMsgId: string; content: string; blocks: MessageBlock[]; at: number; confirmed?: boolean }
 export type EscalationState =
   | { kind: 'not_stopped'; wouldEnd: AgentBrief[]; shellCount: number }
   | { kind: 'needs_confirmation'; wouldEnd: AgentBrief[]; shellCount: number };
@@ -85,6 +86,10 @@ export interface AgentStoreState {
   dropPendingSend(clientMsgId: string): void;
   /** The model read a steered message: it leaves the steering rows, and this tab's send of it is done. */
   steerDelivered(clientMsgId: string): void;
+  /** The session has no turn (a reconnect found it idle): the sends that the
+   *  server listed ran or left while the socket was down. Sends it never
+   *  listed stay: the socket may still hold them. */
+  dropConfirmedSends(): void;
   /** Drop a pending send that the server refused and put its text back in the composer. False if this tab has no such send. */
   refusePendingSend(clientMsgId: string): boolean;
   openTranscript(agentId: string): Promise<void>;
@@ -544,6 +549,14 @@ export const useAgentStore = create<AgentStoreState>((set, get) => {
           restore.push(pending.content);
         }
       }
+      // A send that the server lists is confirmed.
+      const listed = [...(msg.queue ?? []).map(q => q.client_msg_id), ...(msg.steering ?? []).map(e => e.client_msg_id)];
+      for (const id of listed) {
+        const pending = id ? pendingSends[id] : undefined;
+        if (!pending || pending.confirmed) continue;
+        if (pendingSends === s.pendingSends) pendingSends = { ...s.pendingSends };
+        pendingSends[pending.clientMsgId] = { ...pending, confirmed: true };
+      }
       set({
         queue: msg.queue ?? [],
         steering: (msg.steering ?? []).filter(e => !deliveredSteers.has(e.client_msg_id)),
@@ -565,6 +578,12 @@ export const useAgentStore = create<AgentStoreState>((set, get) => {
       get().dropPendingSend(clientMsgId);
       if (pending.content) get().prefillComposer(pending.content, 'append');
       return true;
+    },
+
+    dropConfirmedSends: () => {
+      const s = get();
+      const left = Object.fromEntries(Object.entries(s.pendingSends).filter(([, p]) => !p.confirmed));
+      if (Object.keys(left).length !== Object.keys(s.pendingSends).length) set({ pendingSends: left });
     },
 
     steerDelivered: (clientMsgId) => {

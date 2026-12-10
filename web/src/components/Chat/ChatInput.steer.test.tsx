@@ -124,6 +124,19 @@ describe('a turn that takes steering', () => {
   });
 });
 
+describe('the instruction field of a quote', () => {
+  it('sends into the turn on Enter, and queues on Ctrl+Enter', async () => {
+    useChatStore.setState({ quotes: [{ id: 'q1', text: 'a quoted line', action: 'add', instruction: '' }] });
+    const user = userEvent.setup();
+    await renderComposer(true);
+    const field = screen.getByPlaceholderText('Instructions...');
+    await user.type(field, 'use this{Enter}');
+    act(() => useChatStore.setState({ quotes: [{ id: 'q2', text: 'another line', action: 'add', instruction: '' }] }));
+    await user.type(await screen.findByPlaceholderText('Instructions...'), 'and this{Control>}{Enter}{/Control}');
+    expect(onSend.mock.calls.map(([, , , opts]) => opts)).toEqual([{ queue: false }, { queue: true }]);
+  });
+});
+
 describe('without steering', () => {
   it('sends on Ctrl+Enter when no turn runs', async () => {
     const user = userEvent.setup();
