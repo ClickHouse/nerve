@@ -187,13 +187,26 @@ const VIEW_SCOPED_EVENTS = new Set<WSMessage['type']>([
   'interaction_resolved', 'file_changed',
 ]);
 
+/** History reads (a chat's first read and the catch-ups): an answer older
+ *  than the one on screen for the same chat is not shown. */
+let historyReads = 0;
+let historyShown: { session: string; read: number } | null = null;
+
+/** Whether the answer of history read `read` of `session` may be shown:
+ *  then it is the newest shown one. */
+function takeHistoryRead(session: string, read: number): boolean {
+  if (historyShown?.session === session && read < historyShown.read) return false;
+  historyShown = { session, read };
+  return true;
+}
+
 /** Bind the agent store to a session that the view moved to without
  *  switchSession (a chat that its first message creates, a Run Later chat).
  *  The socket sends no session_status for it, so its snapshot (capabilities
  *  such as steering) comes over REST. */
 function adoptAgentSession(id: string): void {
   useAgentStore.getState().reset(id);
-  void useAgentStore.getState().loadSnapshot(id);
+  void useAgentStore.getState().loadCapabilities(id);
 }
 
 /** The singleton Agents roster tab. */
@@ -999,11 +1012,17 @@ export const useChatStore = create<ChatState>((set, get) => ({
     // server-side) — updated_at means "last message activity", so browsing
     // never reorders the session list.
     const endsBefore = turnEndCount();
+    const read = ++historyReads;
     try {
       const data = await api.getMessages(id);
       // The person opened another chat while this one's history was on its
       // way: the answer is not that chat's, and must not take its place.
       if (get().activeSession !== id) return;
+      // A catch-up that started later showed a newer history already.
+      if (!takeHistoryRead(id, read)) {
+        set({ loading: false });
+        return;
+      }
       const hydrated = data.messages.map(hydrateMessage);
       const update: Record<string, unknown> = {
         // The rows that steered messages made in the running turn are stored
@@ -1047,6 +1066,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
       for (let attempt = 0; attempt < 3; attempt++) {
         run.again = false;
         const before = get().messages;
+        const read = ++historyReads;
         let data: Awaited<ReturnType<typeof api.getMessages>>;
         try {
           data = await api.getMessages(session);
@@ -1110,6 +1130,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
           update.currentTodos = extractTodosFromMessages(history);
           update.currentCCTasks = extractCCTasksFromMessages(history);
         }
+        if (!takeHistoryRead(session, read)) return;
         set(update);
         get().fetchModifiedFiles(session);
         return;

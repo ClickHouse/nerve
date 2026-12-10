@@ -936,6 +936,26 @@ describe('a turn that ends while the history of the chat is read', () => {
   });
 });
 
+describe('an older history read', () => {
+  it('does not replace a newer one of the same chat', async () => {
+    onSession();
+    let first: (v: { messages: unknown[]; has_more: boolean }) => void = () => {};
+    vi.mocked(api.getMessages).mockImplementationOnce(() => new Promise(r => { first = r as typeof first; }) as never);
+    const opening = useChatStore.getState().switchSession('s-next');
+    vi.mocked(api.getMessages).mockResolvedValueOnce({
+      messages: [
+        { id: 1, role: 'user', content: 'first', created_at: '2026-01-01 10:00:00' },
+        { id: 2, role: 'assistant', content: 'Done.', blocks: [{ type: 'text', content: 'Done.' }], created_at: '2026-01-01 10:00:05' },
+      ],
+      has_more: false,
+    } as never);
+    await useChatStore.getState().catchUp();
+    first({ messages: [{ id: 1, role: 'user', content: 'first', created_at: '2026-01-01 10:00:00' }], has_more: false });
+    await opening;
+    expect(useChatStore.getState().messages.map(m => m.id)).toEqual([1, 2]);
+  });
+});
+
 describe('a chat that is left while its history is on its way', () => {
   const row = (id: number, session: string) => ({
     id, role: 'assistant', session_id: session, blocks: [{ type: 'text', content: `of ${session}` }],
@@ -1447,6 +1467,24 @@ describe('per-chat effort', () => {
 
     expect(api.getSessionAgents).toHaveBeenCalledWith('real-4');
     expect(useAgentStore.getState().sessionId).toBe('real-4');
+  });
+
+  it('keeps the live queue of a new chat when its snapshot comes later', async () => {
+    useChatStore.setState({
+      virtualSession: { id: 'v-6', title: '', source: 'web', status: 'created', updated_at: NOW, is_running: false },
+      activeSession: 'v-6',
+    });
+    vi.mocked(api.createSession).mockResolvedValueOnce({ id: 'real-6', title: 'New chat', source: 'web', backend: 'codex' });
+    let answer: (v: unknown) => void = () => {};
+    vi.mocked(api.getSessionAgents).mockImplementationOnce(() => new Promise(r => { answer = r; }) as never);
+
+    await useChatStore.getState().ensureRealSession(true);
+    const live = fx.makeQueueEntry({ client_msg_id: 'c-live' });
+    useAgentStore.getState().applyQueueUpdate({ type: 'queue_update', session_id: 'real-6', queue: [live] });
+    answer(fx.makeSnapshot([], { session_id: 'real-6', capabilities: { ...fx.FX_CAPABILITIES, steer: true }, queue: [] }));
+    await vi.waitFor(() => expect(useAgentStore.getState().capabilities.steer).toBe(true));
+
+    expect(useAgentStore.getState().queue).toEqual([live]);
   });
 
   it('loads the agent snapshot of a Run Later chat', async () => {

@@ -77,6 +77,10 @@ export interface AgentStoreState {
   reset(sessionId: string | null): void;
   hydrate(snapshot: AgentSnapshot): void;
   loadSnapshot(sessionId: string): Promise<void>;
+  /** Only the capabilities of the session's snapshot: for a session that the
+   *  view moved to without switchSession, whose live queue events can come
+   *  before the answer. */
+  loadCapabilities(sessionId: string): Promise<void>;
   applyAgentUpdate(msg: Extract<AgentWSMessage, { type: 'agent_update' }>): void;
   applyAgentEvent(msg: Extract<AgentWSMessage, { type: 'agent_event' }>): void;
   applyQueueUpdate(msg: Extract<AgentWSMessage, { type: 'queue_update' }>): { started: PendingSend[]; cancelled: PendingSend[] };
@@ -86,11 +90,11 @@ export interface AgentStoreState {
   dropPendingSend(clientMsgId: string): void;
   /** The model read a steered message: it leaves the steering rows, and this tab's send of it is done. */
   steerDelivered(clientMsgId: string): void;
-  /** A bind's snapshot lists the session's queue and steering: a send that
-   *  the server listed before and that is not in `keep` ran or left while
-   *  the socket was down. Sends it never listed stay: the socket may still
-   *  hold them. */
-  dropConfirmedSends(keep?: ReadonlySet<string>): void;
+  /** A bind's snapshot lists the session's queue and steering (`listed`):
+   *  a send that it lists is confirmed, and a send that the server listed
+   *  before and that is not in it ran or left while the socket was down.
+   *  Sends it never listed stay: the socket may still hold them. */
+  dropConfirmedSends(listed?: ReadonlySet<string>): void;
   /** Drop a pending send that the server refused and put its text back in the composer. False if this tab has no such send. */
   refusePendingSend(clientMsgId: string): boolean;
   openTranscript(agentId: string): Promise<void>;
@@ -488,6 +492,17 @@ export const useAgentStore = create<AgentStoreState>((set, get) => {
       }
     },
 
+    loadCapabilities: async (sessionId) => {
+      const gen = generation;
+      try {
+        const snapshot = await api.getSessionAgents(sessionId);
+        if (gen !== generation || get().sessionId !== sessionId || snapshot.session_id !== sessionId) return;
+        set({ capabilities: snapshot.capabilities ?? DEFAULT_AGENT_CAPABILITIES });
+      } catch (e) {
+        console.warn('Failed to load the capabilities of the session:', e);
+      }
+    },
+
     applyAgentUpdate: (msg) => {
       const s = get();
       if (!s.sessionId || msg.session_id !== s.sessionId) return;
@@ -581,10 +596,14 @@ export const useAgentStore = create<AgentStoreState>((set, get) => {
       return true;
     },
 
-    dropConfirmedSends: (keep) => {
+    dropConfirmedSends: (listed) => {
       const s = get();
-      const left = Object.fromEntries(Object.entries(s.pendingSends).filter(([id, p]) => !p.confirmed || keep?.has(id)));
-      if (Object.keys(left).length !== Object.keys(s.pendingSends).length) set({ pendingSends: left });
+      const left = Object.fromEntries(Object.entries(s.pendingSends)
+        .filter(([id, p]) => !p.confirmed || listed?.has(id))
+        .map(([id, p]) => [id, listed?.has(id) && !p.confirmed ? { ...p, confirmed: true } : p]));
+      const changed = Object.keys(left).length !== Object.keys(s.pendingSends).length
+        || Object.entries(left).some(([id, p]) => p !== s.pendingSends[id]);
+      if (changed) set({ pendingSends: left });
     },
 
     steerDelivered: (clientMsgId) => {

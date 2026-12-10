@@ -106,6 +106,20 @@ describe('NerveWebSocket', () => {
     expect(MockWebSocket.instances).toHaveLength(3);
   });
 
+  it('queues a steer that has to wait for the socket', () => {
+    const client = new NerveWebSocket();
+    client.connect();
+    const socket = MockWebSocket.instances[0];
+
+    // Still connecting: the turn that the sender saw can be over at open.
+    expect(client.sendMessage('also this', 's-1234', undefined, 'c-1', 'steer')).toBe('queued');
+    socket.open();
+
+    expect(socket.send.mock.calls.map(([frame]) => JSON.parse(frame))).toContainEqual(
+      { type: 'message', content: 'also this', session_id: 's-1234', client_msg_id: 'c-1', mode: 'queue' },
+    );
+  });
+
   it('sends the client id with a message only when given', () => {
     const client = new NerveWebSocket();
     client.connect();

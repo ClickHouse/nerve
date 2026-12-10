@@ -265,6 +265,11 @@ export class NerveWebSocket {
     this._pending = [];
   }
 
+  /** Whether a frame goes out at once (not into the outbox). */
+  private canSendNow(): boolean {
+    return this.ws?.readyState === WebSocket.OPEN && !this.checking;
+  }
+
   send(data: Record<string, unknown>): SendStatus {
     if (isHosted() && !hostedSessionActive()) return 'dropped';
     if (this.ws?.readyState === WebSocket.OPEN && !this.checking) {
@@ -286,8 +291,10 @@ export class NerveWebSocket {
 
   sendMessage(content: string, sessionId: string, fileIds?: string[], clientMsgId?: string, mode?: SendMode): SendStatus {
     const msg: Record<string, unknown> = { type: 'message', content, session_id: sessionId };
-    // Without a mode the server queues a message sent while a turn runs.
-    if (mode) msg.mode = mode;
+    // Without a mode the server queues a message sent while a turn runs. A
+    // steer that has to wait for the socket is queued: the turn that the
+    // sender saw can be over when it gets there.
+    if (mode) msg.mode = mode === 'steer' && !this.canSendNow() ? 'queue' : mode;
     if (fileIds && fileIds.length > 0) {
       msg.file_ids = fileIds;
     }

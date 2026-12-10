@@ -544,6 +544,19 @@ describe('sends confirmed by the server', () => {
   });
 });
 
+describe('the capabilities of a session that the view moved to', () => {
+  it('takes only the capabilities from the snapshot', async () => {
+    const live = fx.makeQueueEntry({ client_msg_id: 'c-live' });
+    store().applyQueueUpdate({ type: 'queue_update', session_id: SID, queue: [live] });
+    vi.mocked(api.getSessionAgents).mockResolvedValueOnce(fx.makeSnapshot([], {
+      capabilities: { ...fx.FX_CAPABILITIES, steer: true }, queue: [],
+    }));
+    await store().loadCapabilities(SID);
+    expect(store().capabilities.steer).toBe(true);
+    expect(store().queue).toEqual([live]);
+  });
+});
+
 describe('reorderQueue', () => {
   const ids = () => store().queue.map(q => q.queue_id);
   const [a, b, c] = ['q_a', 'q_b', 'q_c'].map(queue_id => fx.makeQueueEntry({ queue_id }));
