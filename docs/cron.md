@@ -315,6 +315,19 @@ the source's newest message. So without the renewal, a source that stayed quiet
 for a few days would lose its first new message to the restart. A cursor that has
 already expired still starts again at the newest message, as a new one does.
 
+For a job on the schedule whose gate names its sources, that start does not
+cost the next record. Before a source stores records, Nerve makes the job's
+cursor on it live: it starts a missing or expired cursor at the source's
+newest message, and it renews a live one. So a record is unread for a job that
+was on the schedule when the record was stored. That holds for the first record
+after the job was added or switched on, and for the first one after a quiet
+spell in which the cursor expired: on a platform that parks an idle machine,
+nothing checks the gate in such a spell. Otherwise the check of the run that
+the record's delivery starts would start the cursor past the record (see
+[Runs on delivery](#runs-on-delivery)). What a source stored before stays read.
+`nerve sync` on the command line runs a source outside the gateway and does not
+do this: for its records, the gate's own checks decide as before.
+
 > **Legacy shorthand.** The older `skip_when_idle: [<sources>]` /
 > `idle_consumer: <name>` fields still work — they are translated into an
 > equivalent `messages` gate at load time. Prefer `run_if` for new jobs.
@@ -1104,6 +1117,12 @@ parse is not) whose gates include a `messages` gate naming that source, or
 naming no source, runs once `cron.delivery_debounce_seconds` after the first
 delivery of a burst. Later deliveries in that window add nothing: one burst,
 one run.
+
+From the delivery to the end of that run, the instance holds the keep-awake
+lease `nerve-delivery` (see
+[Keep-awake leases](platform-activity.md#keep-awake-leases)). The wait before
+the run is not a scheduled task, so a platform that parks an idle machine could
+otherwise park it there, and the run would start only after the next wake.
 
 A delivery starts no run of a job that ran a short while ago and that its
 schedule is about to run again. Both have to hold: the job's last run started
