@@ -253,8 +253,13 @@ async def toggle_skill(skill_id: str, req: SkillToggleRequest):
 async def get_skill_detail(skill_id: str):
     """Get full skill content + metadata + usage stats.
 
+    ``references`` are the files under ``references/``, as paths relative
+    to it. ``files`` are the files that ``skill_get`` lists: each file of
+    the skill folder other than ``SKILL.md`` and ``scripts/``, as paths
+    relative to the skill folder, at most 200 in path order.
+
     A library skill is answered from one document, read before the first
-    ``await``: the text, the references and the library fields are of the
+    ``await``: the text, the files and the library fields are of the
     release that Nerve served at that moment."""
     deps = get_deps()
     mgr = _require_skill_manager()
@@ -269,6 +274,7 @@ async def get_skill_detail(skill_id: str):
     stats = await deps.db.get_skill_stats(skill_id)
     usage = await deps.db.get_skill_usage(skill_id, limit=20)
     refs = await mgr.list_references(skill_id, skill_set)
+    files = (await mgr.list_files(skill_id, skill_set)).paths
     library = (
         {**_library_fields(catalog, skill.id), "changes_allowed": not is_locked()}
         if skill.source == SOURCE_LIBRARY else {}
@@ -290,6 +296,7 @@ async def get_skill_detail(skill_id: str):
         "content": skill.content,
         "raw": skill.raw,
         "references": refs,
+        "files": files,
         "stats": stats[0] if stats else {"total_invocations": 0, "success_count": 0, "avg_duration_ms": None, "last_used": None},
         "recent_usage": usage,
         "created_at": db_row.get("created_at") if db_row else None,

@@ -303,6 +303,12 @@ catalog. It keeps the last good document in `<NERVE_HOME>/library/catalog.json`
 and the content of each version, checked against its SHA-256, in a read-only
 folder `<NERVE_HOME>/library/cache/<digest>/`.
 
+- `nerve/skills/library_files.py` holds the file rule of a version: the
+  paths, the kind of each file from its path (text: `SKILL.md`, `.md`,
+  `.svg`; image: `.png`, `.jpg`, `.jpeg`, `.gif`, `.webp`), the content
+  rule of each kind, and the JSON form of the content (base64 for an
+  image). The archive check, the reads of the cache and the proposals use
+  it.
 - The name, the description and the version of a library skill come from the
   document. `SkillEntry` carries them from the source to the scan. The
   source does not read frontmatter (`SkillSource.reads_frontmatter`): Nerve

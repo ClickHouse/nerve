@@ -625,7 +625,11 @@ SKILL_READ_REFERENCE_SCHEMA = {
         "name": {"type": "string", "description": "Skill ID, as in the skill list: a name such as `deploy`, or `@scope/name`"},
         "path": {
             "type": "string",
-            "description": "Relative path within the skill's references/ directory",
+            "description": (
+                "The path of a file of the skill, relative to the skill folder, as skill_get lists "
+                "it (for example references/guide.md or assets/logo.png). A path relative to "
+                "references/ works too"
+            ),
         },
     },
     "required": ["name", "path"],
@@ -1109,7 +1113,8 @@ LIBRARY_PROPOSE_CHANGE_SCHEMA = {
             "type": "string",
             "description": (
                 "The folder of the candidate, relative to the workspace, for example "
-                "library-proposals/<slug>: SKILL.md and .md files under references/ only. A folder "
+                "library-proposals/<slug>: SKILL.md, .md and .svg files, and .png, .jpg, .jpeg, .gif "
+                "and .webp images, at most 5 names deep. A folder "
                 "under skills/ is accepted too"
             ),
         },

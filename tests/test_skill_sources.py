@@ -213,7 +213,7 @@ class TestQualifiedIdsInTheTools:
 
         assert "- **alpha** (`@test/alpha`): [test, read only] Skill alpha." in listed
         assert "Source: test (read only)" in got and "Do the thing." in got
-        assert "`guide.md`" in got and "`run.sh`" in got
+        assert "`references/guide.md`" in got and "`run.sh`" in got
         assert ref == "the guide"
         assert out.strip() == "from-alpha"
         assert TEST_READ_ONLY in update

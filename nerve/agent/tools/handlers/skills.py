@@ -22,6 +22,7 @@ from nerve.skills.manager import (
     SOURCE_WORKSPACE,
     SkillContentError,
     SkillExistsError,
+    SkillFileList,
     SkillNotInSessionError,
 )
 
@@ -39,6 +40,21 @@ def _read_only_mark(source: str | None) -> str:
     if not source or source == SOURCE_WORKSPACE:
         return ""
     return f"[{source}, read only] "
+
+
+def _more_files(listing: SkillFileList) -> str | None:
+    """The line after the files that skill_get names, for the files of the
+    skill that it does not name; ``None`` when it names all of them."""
+    if listing.complete:
+        if not listing.more:
+            return None
+        return f"  - and {listing.more} more {'file' if listing.more == 1 else 'files'}"
+    stopped = (
+        f"Nerve stopped the count after {listing.walked} files and folders of the skill folder"
+    )
+    if listing.more:
+        return f"  - and at least {listing.more} more files: {stopped}"
+    return f"  - {stopped}, so the skill can have more files"
 
 
 async def skill_summaries(ctx: ToolContext) -> list[dict]:
@@ -98,12 +114,17 @@ async def skill_get_handler(ctx: ToolContext, args: dict) -> ToolResult:
         parts.append(f"Source: {source}\n")
         parts.append(skill.content)
 
-        if skill.has_references:
-            refs = await ctx.skill_manager.list_references(skill_id, ctx.skill_set)
-            if refs:
-                parts.append("\n**References available** (use `skill_read_reference` to load):")
-                for r in refs:
-                    parts.append(f"  - `{r}`")
+        listing = await ctx.skill_manager.list_files(skill_id, ctx.skill_set)
+        more = _more_files(listing)
+        if listing.paths or more:
+            parts.append(
+                "\n**Files of the skill** (paths relative to the skill folder; use "
+                "`skill_read_reference` to load one):"
+            )
+            for f in listing.paths:
+                parts.append(f"  - `{f}`")
+            if more:
+                parts.append(more)
 
         if skill.has_scripts:
             scripts = await ctx.skill_manager.list_scripts(skill_id, ctx.skill_set)
@@ -138,10 +159,16 @@ async def skill_read_reference_handler(ctx: ToolContext, args: dict) -> ToolResu
     try:
         if not await ctx.skill_manager.is_enabled(skill_id):
             return _skill_off(skill_id)
-        content = await ctx.skill_manager.read_reference(skill_id, rel_path, ctx.skill_set)
-        if content is None:
+        file = await ctx.skill_manager.read_reference(skill_id, rel_path, ctx.skill_set)
+        if file is None:
             return ToolResult.text(f"Reference not found: {skill_id}/{rel_path}")
-        return ToolResult.text(content)
+        if file.text is not None:
+            return ToolResult.text(file.text)
+        return ToolResult.text(
+            f"The file {file.rel} of the skill {skill_id} is a binary file of {file.size} bytes, "
+            f"so this tool does not show it as text. The file is at {file.path}. Open or copy it "
+            "with your file tools."
+        )
     except SkillNotInSessionError as e:
         return ToolResult.text(str(e))
     except Exception as e:
@@ -250,7 +277,12 @@ SKILL_GET_SPEC = ToolSpec(
 
 SKILL_READ_REFERENCE_SPEC = ToolSpec(
     name="skill_read_reference",
-    description="Read a reference file from a skill's references/ directory. Load only when you need specific documentation.",
+    description=(
+        "Read a file of a skill: a path that skill_get lists, relative to the skill folder (for "
+        "example references/guide.md). A path relative to references/ works too. A text file "
+        "gives its text. An image or another binary file gives its size and its path on disk, "
+        "for your file tools. Load only when you need specific documentation."
+    ),
     input_schema=SKILL_READ_REFERENCE_SCHEMA,
     handler=skill_read_reference_handler,
 )

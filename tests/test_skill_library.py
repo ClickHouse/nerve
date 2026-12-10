@@ -9,6 +9,7 @@ sorted by path, mode 0644, time 0, owner 0.
 from __future__ import annotations
 
 import asyncio
+import base64
 import gzip
 import hashlib
 import io
@@ -53,6 +54,14 @@ from nerve.skills.library import (
     parse_library,
     unpack_archive,
 )
+from nerve.skills.library_files import (
+    KIND_IMAGE,
+    KIND_TEXT,
+    content_problem,
+    file_kind,
+    path_allowed,
+    wire_content,
+)
 from nerve.skills.manager import ReadOnlySkillError, RequiredSkillError, SkillManager
 from tests.test_external_mode_mcp import _NoMemory
 from tests.test_skill_sources import _RecordingBackend
@@ -66,6 +75,9 @@ EXAMPLE = FIXTURES / "document.json"
 EXAMPLE_EMPTY = FIXTURES / "document_empty.json"
 EXAMPLE_ARCHIVE = FIXTURES / "archive.tar"
 EXAMPLE_FILES = FIXTURES / "archive.json"
+# A version with a file of each kind (README.md of the fixtures).
+WIDE_ARCHIVE = FIXTURES / "archive_wide.tar"
+WIDE_FILES = FIXTURES / "archive_wide.json"
 DECK = "@nerve/deck"
 READ_ONLY = "This skill is provided by your organization and cannot be changed here."
 
@@ -339,6 +351,31 @@ def _folder_files(folder: Path) -> dict[str, str]:
         str(f.relative_to(folder)): f.read_text(encoding="utf-8")
         for f in sorted(folder.rglob("*")) if f.is_file()
     }
+
+
+def _folder_bytes(folder: Path) -> dict[str, bytes]:
+    return {str(f.relative_to(folder)): f.read_bytes() for f in sorted(folder.rglob("*")) if f.is_file()}
+
+
+def _stored(wire: dict) -> dict[str, bytes]:
+    """The bytes of the files of a JSON example: the base64 of an image
+    (strict), the UTF-8 of a text."""
+    return {
+        f["path"]: base64.b64decode(f["content"], validate=True)
+        if file_kind(f["path"]) == KIND_IMAGE else f["content"].encode("utf-8")
+        for f in wire["files"]
+    }
+
+
+# The smallest content of each image type that the rule takes: the
+# signature of the type. Nerve parses nothing else of an image.
+PNG = base64.b64decode(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==",
+)
+JPEG = b"\xff\xd8\xff\xe0rest"
+GIF87 = b"GIF87a\x01\x00"
+GIF89 = b"GIF89a\x01\x00"
+WEBP = b"RIFF\x10\x00\x00\x00WEBPVP8 "
 
 
 @pytest.fixture
@@ -739,6 +776,60 @@ class TestParse:
 # --- The archive -----------------------------------------------------------
 
 
+class TestTheFileRule:
+    @pytest.mark.parametrize(("path", "kind"), [
+        ("SKILL.md", KIND_TEXT), ("a.md", KIND_TEXT), ("a/b/logo.svg", KIND_TEXT),
+        ("a.png", KIND_IMAGE), ("a.jpg", KIND_IMAGE), ("a.jpeg", KIND_IMAGE),
+        ("a.gif", KIND_IMAGE), ("b/a.webp", KIND_IMAGE),
+        ("a.MD", None), ("a.PNG", None), ("a.Svg", None), ("a.txt", None), ("a", None),
+        (".md", None), ("a.md/b", None), ("a.png.gz", None),
+    ])
+    def test_the_kind_comes_from_the_suffix_of_the_path(self, path, kind):
+        assert file_kind(path) == kind
+
+    def test_the_path_rule(self):
+        assert path_allowed("SKILL.md") and not path_allowed("SKILL.md", folder=True)
+        assert path_allowed("a/b/c/d/e.md") and not path_allowed("a/b/c/d/e/f.md")
+        assert path_allowed("a/b/c/d", folder=True) and not path_allowed("a/b/c/d/e", folder=True)
+        assert path_allowed("assets", folder=True) and not path_allowed("assets")
+        at_the_bound = "a/" + "p" * 95 + ".md"
+        assert len(at_the_bound) == 100 and path_allowed(at_the_bound)
+        assert not path_allowed("a/" + "p" * 96 + ".md")
+        for nested in ("references/SKILL.md", "a/skill.md", "skill.md", "sKiLl.mD/a.md", "a/Skill.md/b.png"):
+            assert not path_allowed(nested), nested
+        assert not path_allowed("skill.md", folder=True) and not path_allowed("a/SKILL.MD", folder=True)
+        for broken in ("", "/a.md", "a//b.md", "./a.md", "a/../b.md", "a b.md", "ä.md", ".a.md", "a\\b.md"):
+            assert not path_allowed(broken), broken
+
+    @pytest.mark.parametrize(("path", "content", "problem"), [
+        ("a.png", PNG, None), ("a.jpg", JPEG, None), ("a.jpeg", JPEG, None),
+        ("a.gif", GIF87, None), ("a.gif", GIF89, None), ("a.webp", WEBP, None),
+        ("a.png", b"", "is an empty image"),
+        ("a.png", JPEG, "does not start with the signature of a PNG image"),
+        ("a.jpg", PNG, "does not start with the signature of a JPEG image"),
+        ("a.jpeg", GIF89, "does not start with the signature of a JPEG image"),
+        ("a.gif", PNG, "does not start with the signature of a GIF image"),
+        ("a.webp", b"RIFF\x00\x00\x00\x00WAVE", "does not start with the signature of a WebP image"),
+        ("a.md", b"", None), ("a.svg", "<svg/>".encode(), None), ("SKILL.md", "ü".encode(), None),
+        ("a.md", b"\xff", "is not UTF-8 text"), ("a.svg", b"a\x00b", "has a NUL byte"),
+        ("a.md", b"x" * (128 * 1024 + 1), "is larger than 131072 bytes"),
+        ("a.png", PNG + b"x" * (128 * 1024), "is larger than 131072 bytes"),
+    ])
+    def test_the_content_rule_of_each_kind(self, path, content, problem):
+        assert content_problem(path, content) == problem
+
+    def test_the_json_content_of_a_file(self):
+        """The path decides: the standard base64 of an image, with padding
+        and no line breaks; the text of a text file."""
+        [dot] = [f for f in json.loads(WIDE_FILES.read_bytes())["files"] if f["path"] == "assets/dot.png"]
+        assert wire_content("assets/dot.png", PNG) == dot["content"]
+        large = wire_content("a.gif", GIF89 + b"\xfb" * 1001)
+        assert "\n" not in large and large.endswith("=") and "-" not in large and "_" not in large
+        assert base64.b64decode(large, validate=True) == GIF89 + b"\xfb" * 1001
+        assert wire_content("a.md", "ü\n") == "ü\n"
+        assert wire_content("a.svg", b"<svg/>") == "<svg/>"
+
+
 class TestArchive:
     def test_the_contract_archive(self, tmp_path):
         """archive.tar of the contract: the files of archive.json, built by
@@ -751,6 +842,52 @@ class TestArchive:
         assert _archive(files) == data
         unpack_archive(data, tmp_path)
         assert _folder_files(tmp_path) == files
+
+    def test_the_wide_contract_archive(self, tmp_path):
+        """archive_wide.tar: a file of each kind, the deepest path, and an
+        image whose content is base64 in archive_wide.json."""
+        example = json.loads(WIDE_FILES.read_bytes())
+        data = WIDE_ARCHIVE.read_bytes()
+        files = _stored(example)
+        assert (_digest(data), len(data)) == (example["digest"], example["size"])
+        assert _archive(files) == data
+        unpack_archive(data, tmp_path)
+        assert _folder_bytes(tmp_path) == files
+        assert {file_kind(path) for path in files} == {KIND_TEXT, KIND_IMAGE}
+
+    @pytest.mark.parametrize(("path", "content"), [
+        ("guide.md", b"# Guide\n"),
+        ("README.md", b"x"),
+        ("assets/a.md", b"x"),
+        ("scripts/run.md", b"x"),
+        ("references/a/b/c/d.md", b"x"),
+        ("a/b/c/d/e.md", b"x"),
+        ("a/b/c/d/" + "p" * (100 - len("a/b/c/d/") - 3) + ".md", b"x"),
+        ("logo.svg", b"<svg/>"),
+        ("assets/empty.svg", b""),
+        ("assets/i.png", PNG),
+        ("assets/i.jpg", JPEG),
+        ("assets/i.jpeg", JPEG),
+        ("assets/i87.gif", GIF87),
+        ("assets/i89.gif", GIF89),
+        ("assets/i.webp", WEBP),
+        ("i.png", PNG),
+        ("SKILL.md.md", b"x"),
+        ("skill-md.md", b"x"),
+    ], ids=lambda value: value if isinstance(value, str) else None)
+    def test_a_file_of_each_kind_at_any_allowed_path(self, tmp_path, path, content):
+        unpack_archive(_raw_archive((_entry(path), content)), tmp_path)
+        assert _folder_bytes(tmp_path)[path] == content
+
+    def test_folder_entries_up_to_4_names(self, tmp_path):
+        data = _raw_archive(
+            (_entry("scripts", tarfile.DIRTYPE), None),
+            (_entry("a", tarfile.DIRTYPE), None),
+            (_entry("a/b/c/d", tarfile.DIRTYPE), None),
+            (_entry("a/b/c/d/e.md"), b"x"),
+        )
+        unpack_archive(data, tmp_path)
+        assert _folder_files(tmp_path) == {"SKILL.md": "Use it.\n", "a/b/c/d/e.md": "x"}
 
     def test_files_and_folders_are_unpacked_read_only(self, tmp_path):
         data = _raw_archive(
@@ -810,12 +947,39 @@ class TestArchive:
             {"SKILL.md": "s", **{f"references/f{i:02d}.md": "x" for i in range(64)}},
         ), id="too many files"),
         pytest.param(_raw_archive((_entry("scripts/run.sh"), b"echo hi")), id="scripts"),
-        pytest.param(_raw_archive((_entry("scripts/run.md"), b"x")), id="scripts md"),
-        pytest.param(_raw_archive((_entry("scripts", tarfile.DIRTYPE), None)), id="scripts folder"),
-        pytest.param(_raw_archive((_entry("assets/a.md"), b"x")), id="assets"),
-        pytest.param(_raw_archive((_entry("README.md"), b"x")), id="other top file"),
         pytest.param(_raw_archive((_entry("references/a.txt"), b"x")), id="not md"),
         pytest.param(_raw_archive((_entry("references/a.MD"), b"x")), id="upper case MD"),
+        pytest.param(_raw_archive((_entry("a.PNG"), PNG)), id="upper case PNG"),
+        pytest.param(_raw_archive((_entry("a.Svg"), b"<svg/>")), id="mixed case svg"),
+        pytest.param(_raw_archive((_entry("a.pdf"), b"%PDF")), id="pdf"),
+        pytest.param(_raw_archive((_entry("a.bmp"), b"BM")), id="bmp"),
+        pytest.param(_raw_archive((_entry("assets/md"), b"x")), id="no suffix"),
+        pytest.param(_raw_archive((_entry("references/SKILL.md"), b"x")), id="nested SKILL.md"),
+        pytest.param(_raw_archive((_entry("a/skill.md"), b"x")), id="nested skill.md"),
+        pytest.param(_raw_archive((_entry("skill.md"), b"x")), id="skill.md at the root"),
+        pytest.param(_raw_archive((_entry("Skill.md"), b"x")), id="Skill.md at the root"),
+        pytest.param(_raw_archive((_entry("SKILL.md/a.md"), b"x")), id="SKILL.md as a folder"),
+        pytest.param(_raw_archive((_entry("a/skill.MD", tarfile.DIRTYPE), None)), id="skill.MD folder"),
+        pytest.param(_raw_archive((_entry("a/b/c/d/e/f.md"), b"x")), id="6 names"),
+        pytest.param(_raw_archive(
+            (_entry("a/b/c/d/" + "p" * (101 - len("a/b/c/d/") - 3) + ".md"), b"x"),
+            fmt=tarfile.PAX_FORMAT,
+        ), id="5 names over 100 bytes"),
+        pytest.param(_raw_archive((_entry("a.png"), JPEG)), id="png with jpeg bytes"),
+        pytest.param(_raw_archive((_entry("a.png"), PNG[:7])), id="png signature cut"),
+        pytest.param(_raw_archive((_entry("a.jpg"), b"\xff\xd8\xfe")), id="jpg signature"),
+        pytest.param(_raw_archive((_entry("a.jpeg"), PNG)), id="jpeg with png bytes"),
+        pytest.param(_raw_archive((_entry("a.gif"), b"GIF88a")), id="gif signature"),
+        pytest.param(_raw_archive((_entry("a.webp"), b"RIFF\x10\x00\x00\x00WEBQ")), id="webp signature"),
+        pytest.param(_raw_archive((_entry("a.webp"), b"RIFFWEBP")), id="webp without size"),
+        pytest.param(_raw_archive((_entry("a.png"), b"")), id="empty png"),
+        pytest.param(_raw_archive((_entry("a.jpg"), b"")), id="empty jpg"),
+        pytest.param(_raw_archive((_entry("a.gif"), b"")), id="empty gif"),
+        pytest.param(_raw_archive((_entry("a.webp"), b"")), id="empty webp"),
+        pytest.param(_raw_archive((_entry("a.png"), b"plain text")), id="png with text"),
+        pytest.param(_raw_archive((_entry("a.svg"), b"\xff<svg/>")), id="svg not utf-8"),
+        pytest.param(_raw_archive((_entry("a.svg"), b"<svg>\x00</svg>")), id="svg nul byte"),
+        pytest.param(_raw_archive((_entry("a.png"), PNG + b"x" * (128 * 1024))), id="image too big"),
         pytest.param(_raw_archive((_entry("references"), b"x")), id="references as a file"),
         pytest.param(_raw_archive((_entry("references/a/b/c/d/e.md"), b"x")), id="too deep"),
         pytest.param(_raw_archive(
@@ -922,7 +1086,7 @@ class TestReader:
             "2", True,
         )
         assert (await mgr.get_skill("@nerve/slide-deck")).content.startswith("# Slide deck")
-        assert await mgr.read_reference("@nerve/slide-deck", "layouts.md") == (
+        assert (await mgr.read_reference("@nerve/slide-deck", "layouts.md")).text == (
             "# Layouts\n\nUse one idea for each slide. Put the details in the speaker notes.\n"
         )
 
@@ -1729,12 +1893,37 @@ class TestSource:
         assert (skill.name, skill.content, skill.digest) == ("Catalog deck", "Use deck 1.", digest)
         result = _text(await skill_get_handler(_ctx(env.mgr, env.mgr.session_skill_set()), {"name": DECK}))
         assert result.startswith("# Skill: Catalog deck (v1)\n\nSource: library (read only)")
-        assert "  - `guide.md`" in result
+        assert "  - `references/guide.md`" in result
         [usage] = await env.db.get_skill_usage(DECK)
         assert (usage["source"], usage["version"], usage["digest"]) == ("library", "1", digest)
         assert _text(await skill_read_reference_handler(
             _ctx(env.mgr), {"name": DECK, "path": "guide.md"},
         )) == "Guide."
+
+    @pytest.mark.asyncio
+    async def test_the_tools_list_and_read_each_file_of_the_wide_version(self, env):
+        """skill_get lists each file other than SKILL.md, as a path relative
+        to the skill folder. skill_read_reference gives the text of a text
+        file at any depth, and the path and the size of an image."""
+        files = _stored(json.loads(WIDE_FILES.read_bytes()))
+        digest = env.gateway.publish("deck", archive=WIDE_ARCHIVE.read_bytes())
+        await env.library.refresh()
+        await env.mgr.discover()
+        ctx = _ctx(env.mgr, env.mgr.session_skill_set())
+        result = _text(await skill_get_handler(ctx, {"name": DECK}))
+        listed = [line[len("  - `"):-1] for line in result.splitlines() if line.startswith("  - `")]
+        assert listed == ["assets/dot.png", "assets/logo.svg", "docs/a/b/c/deep.md", "guide.md"]
+
+        async def read(path: str) -> str:
+            return _text(await skill_read_reference_handler(ctx, {"name": DECK, "path": path}))
+
+        for path in ("guide.md", "docs/a/b/c/deep.md", "assets/logo.svg"):
+            assert await read(path) == files[path].decode("utf-8")
+        image = await read("assets/dot.png")
+        real = (env.library.folder(digest) / "assets" / "dot.png").resolve()
+        assert f"assets/dot.png of the skill {DECK} is a binary file of 70 bytes" in image
+        assert f"The file is at {real}." in image
+        assert await read("../../outside.md") == f"Reference not found: {DECK}/../../outside.md"
 
     @pytest.mark.asyncio
     async def test_items_of_both_scopes_are_served(self, env):

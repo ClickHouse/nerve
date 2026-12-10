@@ -1123,6 +1123,23 @@ export interface LibraryBrowseAnswer {
   pages: number;
 }
 
+/** A text file of a library item (`SKILL.md`, `.md`, `.svg`): its text. */
+export interface LibraryTextFile {
+  path: string;
+  content: string;
+  binary?: undefined;
+}
+
+/** An image of a library item (`.png`, `.jpg`, `.jpeg`, `.gif`, `.webp`):
+ * its size in bytes, and no content. */
+export interface LibraryBinaryFile {
+  path: string;
+  size: number;
+  binary: true;
+}
+
+export type LibraryItemFile = LibraryTextFile | LibraryBinaryFile;
+
 export interface LibraryItemDetail {
   id: string;
   name: string;
@@ -1135,8 +1152,8 @@ export interface LibraryItemDetail {
   /** `null` for an item of this agent's set. */
   agents: number | null;
   installed_by: LibraryInstalledBy | null;
-  /** `SKILL.md` first, then the files under `references/`. */
-  files: Array<{ path: string; content: string }>;
+  /** `SKILL.md` first, then the other files in byte order of their paths. */
+  files: LibraryItemFile[];
 }
 
 export interface LibraryChange {
@@ -1175,7 +1192,8 @@ export interface LibraryOffer {
   id: string;
   served: LibraryRelease;
   latest: LibraryRelease;
-  /** `SKILL.md` first, then the other paths. */
+  /** `SKILL.md` first, then the other paths. The diff of an image has
+   * `binary` true and no lines. */
   files: FileDiff[];
 }
 

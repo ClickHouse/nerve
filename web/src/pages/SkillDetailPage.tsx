@@ -31,6 +31,7 @@ export function SkillDetailPage() {
   const [saveError, setSaveError] = useState<string | null>(null);
   const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
   const switchNoteId = useId();
+  const filesHeadingId = useId();
 
   useEffect(() => {
     if (skillId) loadSkill(decodeURIComponent(skillId));
@@ -251,16 +252,16 @@ export function SkillDetailPage() {
             </div>
           </div>
 
-          {/* References */}
-          {selectedSkill.references.length > 0 && (
-            <div className="p-4 border-b border-border">
-              <h3 className="text-xs font-medium text-text-muted mb-2">References</h3>
-              <div className="space-y-1">
-                {selectedSkill.references.map(ref => (
-                  <div key={ref} className="text-xs text-accent font-mono truncate">{ref}</div>
+          {/* Files: each file other than SKILL.md and scripts/ */}
+          {selectedSkill.files.length > 0 && (
+            <section aria-labelledby={filesHeadingId} className="p-4 border-b border-border">
+              <h3 id={filesHeadingId} className="text-xs font-medium text-text-muted mb-2">Files</h3>
+              <ul className="space-y-1">
+                {selectedSkill.files.map(path => (
+                  <li key={path} className="text-xs text-accent font-mono truncate">{path}</li>
                 ))}
-              </div>
-            </div>
+              </ul>
+            </section>
           )}
 
           {/* Recent Usage */}
