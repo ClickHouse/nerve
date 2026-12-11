@@ -50,6 +50,43 @@ describe('SendFileBlock', () => {
     }
   });
 
+  const COPY = '/api/files/uploads/0123456789abcdef';
+  const KEPT = 'Sent file: chart one.png (2,048 bytes). The chat keeps copy 0123456789abcdef.';
+
+  it.each(BACKENDS)('shows the copy that the call kept, with its download (%s)', (_, result) => {
+    render(<SendFileBlock block={call('/ws/shots/chart one.png', { result: result(KEPT) })} />);
+    expect(screen.getByRole('img', { name: 'chart one.png' })).toHaveAttribute('src', COPY);
+    expect(screen.getByRole('link', { name: 'Download chart one.png' })).toHaveAttribute('href', `${COPY}?download=1`);
+  });
+
+  it('opens the copy in the image viewer', async () => {
+    vi.stubGlobal('Image', LoadedImage);
+    try {
+      render(<><ImageViewerHost /><SendFileBlock block={call('/ws/shots/chart one.png', { result: claude(KEPT) })} /></>);
+      await userEvent.click(screen.getByRole('link', { name: 'chart one.png' }));
+      const dialog = await screen.findByRole('dialog', { name: 'chart one.png' });
+      expect(dialog.querySelector('img')).toHaveAttribute('src', COPY);
+      expect(within(dialog).getByRole('link', { name: 'Download' })).toHaveAttribute('href', `${COPY}?download=1`);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('shows each of two sends of one path as its own copy', () => {
+    const first = call('/ws/a.png', { toolUseId: 'tu-1', result: claude('Sent file: a.png (3 bytes). The chat keeps copy 1111111111111111.') });
+    const second = call('/ws/a.png', { toolUseId: 'tu-2', result: claude('Sent file: a.png (4 bytes). The chat keeps copy 2222222222222222.') });
+    render(<><SendFileBlock block={first} /><SendFileBlock block={second} /></>);
+    expect(screen.getAllByRole('img', { name: 'a.png' }).map((img) => img.getAttribute('src'))).toEqual([
+      '/api/files/uploads/1111111111111111', '/api/files/uploads/2222222222222222',
+    ]);
+  });
+
+  it('takes no copy from the file name', () => {
+    const name = 'x The chat keeps copy 0123456789abcdef..png';
+    render(<SendFileBlock block={call(`/ws/${name}`, { result: claude(`Sent file: ${name} (3 bytes)`) })} />);
+    expect(screen.getByRole('img', { name })).toHaveAttribute('src', `/api/files/download?path=${encodeURIComponent(`/ws/${name}`)}`);
+  });
+
   it.each(['report.csv', 'notes.md', 'archive.tar.zst'])('shows %s as a download card', (name) => {
     render(<SendFileBlock block={call(`/ws/${name}`)} />);
     expect(screen.queryByRole('img')).not.toBeInTheDocument();

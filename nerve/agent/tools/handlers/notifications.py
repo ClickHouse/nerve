@@ -444,7 +444,13 @@ async def send_file_handler(ctx: ToolContext, args: dict) -> ToolResult:
     Workspace containment is enforced via :py:meth:`Path.relative_to` —
     a string-prefix check would let ``/srv/ws-evil/secret.txt`` slip past
     a workspace of ``/srv/ws``.
+
+    For an image, the session keeps a copy of the file as it is sent
+    (:func:`~nerve.channels.uploads.keep_sent_copy`), and the result ends
+    with the sentence that names the copy. The web chat shows the copy.
     """
+    from nerve.channels.uploads import keep_sent_copy, sent_copy_note
+
     file_path = args.get("file_path", "")
     if not file_path:
         return ToolResult.text("Error: file_path is required.")
@@ -462,6 +468,13 @@ async def send_file_handler(ctx: ToolContext, args: dict) -> ToolResult:
     filename = resolved.name
     file_size = resolved.stat().st_size
 
+    copy_note = ""
+    if ctx.workspace:
+        db = ctx.db if ctx.db is not None else getattr(ctx.engine, "db", None)
+        copy_id = await keep_sent_copy(db, ctx.workspace, ctx.session_id, resolved)
+        if copy_id:
+            copy_note = sent_copy_note(copy_id)
+
     delivered = False
     if ctx.engine is not None:
         try:
@@ -474,11 +487,13 @@ async def send_file_handler(ctx: ToolContext, args: dict) -> ToolResult:
             delivered = False
 
     if delivered:
-        return ToolResult.text(f"Sent file: {filename} ({file_size:,} bytes)")
+        sent = f"Sent file: {filename} ({file_size:,} bytes)"
+        return ToolResult.text(f"{sent}.{copy_note}" if copy_note else sent)
 
     return ToolResult.text(
         f"File ready: {filename} ({file_size:,} bytes). "
         "Native delivery not available on this channel — open the web panel to download."
+        + copy_note
     )
 
 
@@ -699,7 +714,8 @@ SEND_FILE_SPEC = ToolSpec(
     description=(
         "Send a file to the user as a downloadable attachment in the chat. "
         "On Telegram the file is delivered as a document. On the web panel an image (PNG, JPEG, "
-        "GIF, WebP, AVIF, SVG) shows in the chat, and another file shows as a download card; "
+        "GIF, WebP, AVIF, SVG) shows in the chat as it is when you send it (send it again after "
+        "a change), and another file shows as a download card; "
         "where the Rendering line of the session context says so, an .html, .md or .csv file "
         "also shows as a page under its card. Use this when the user asks you to share, export, "
         "or send them a file, or to show them an image such as a screenshot or a chart, or a "

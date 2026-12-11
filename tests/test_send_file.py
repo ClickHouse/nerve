@@ -621,3 +621,98 @@ class TestWebChannel:
         text = result["content"][0]["text"]
         assert text.startswith("Sent file: test.csv")
         assert "Native delivery not available" not in text
+
+
+@pytest.mark.asyncio
+class TestSentCopy:
+    """send_file keeps a copy of an image as it is sent, in the session's
+    uploads, and the result names it: the web chat shows the copy, so a
+    later change of the file does not change the message."""
+
+    @staticmethod
+    async def _send(tmp_path, db, name: str, data: bytes, *, session: bool = True, channel: str | None = "web"):
+        from nerve.agent import tools
+
+        engine, workspace = TestWebChannel._engine(tmp_path, db)
+        if session and await db.get_session("sess") is None:
+            await db.create_session("sess", source="web", actor=None)
+        path = workspace / name
+        path.write_bytes(data)
+        engine._active_channel["sess"] = channel
+        with patch.object(tools, "_workspace", workspace), patch.object(tools, "_engine", engine), \
+                patch.object(tools, "_db", db):
+            result = await tools._send_file_impl({"file_path": str(path)}, "sess")
+        return result["content"][0]["text"], workspace
+
+    async def test_an_image_keeps_a_copy_as_it_is_sent(self, tmp_path, db):
+        from nerve.channels.uploads import sent_copy_id
+
+        first, workspace = await self._send(tmp_path, db, "chart.png", b"one")
+        copy = sent_copy_id(first)
+        assert copy is not None
+        assert first == f"Sent file: chart.png (3 bytes). The chat keeps copy {copy}."
+        record = await db.get_uploaded_file(copy)
+        assert (record["session_id"], record["filename"], record["media_type"]) == ("sess", "chart.png", "image/png")
+        kept = Path(record["disk_path"])
+        assert kept.parent == (workspace / ".uploads" / "sess").resolve()
+        assert kept.read_bytes() == b"one"
+
+        second, _ = await self._send(tmp_path, db, "chart.png", b"two!")
+        again = sent_copy_id(second)
+        assert again is not None and again != copy
+        assert kept.read_bytes() == b"one"
+        assert Path((await db.get_uploaded_file(again))["disk_path"]).read_bytes() == b"two!"
+
+    async def test_the_same_image_sent_twice_keeps_one_copy(self, tmp_path, db):
+        from nerve.channels.uploads import sent_copy_id
+
+        first, workspace = await self._send(tmp_path, db, "a.svg", b"<svg/>")
+        second, _ = await self._send(tmp_path, db, "a.svg", b"<svg/>")
+        assert sent_copy_id(first) == sent_copy_id(second) is not None
+        assert len(list((workspace / ".uploads" / "sess").iterdir())) == 1
+        assert (await db.get_uploaded_file(sent_copy_id(first)))["media_type"] == "image/svg+xml"
+
+    async def test_a_send_that_is_not_delivered_names_the_copy_too(self, tmp_path, db):
+        from nerve.channels.uploads import sent_copy_id
+
+        text, _ = await self._send(tmp_path, db, "a.png", b"png", channel=None)
+        assert text.startswith("File ready: a.png")
+        assert sent_copy_id(text) is not None
+
+    async def test_no_copy_of_another_file(self, tmp_path, db):
+        text, workspace = await self._send(tmp_path, db, "table.csv", b"a,b\n")
+        assert text == "Sent file: table.csv (4 bytes)"
+        assert not (workspace / ".uploads").exists()
+
+    async def test_no_copy_of_an_image_over_the_limit(self, tmp_path, db):
+        from nerve.channels import uploads
+
+        with patch.object(uploads, "MAX_SENT_COPY_BYTES", 2):
+            text, workspace = await self._send(tmp_path, db, "big.png", b"png")
+        assert text == "Sent file: big.png (3 bytes)"
+        assert not (workspace / ".uploads").exists()
+
+    async def test_no_copy_without_a_session(self, tmp_path, db):
+        text, workspace = await self._send(tmp_path, db, "a.png", b"png", session=False)
+        assert text == "Sent file: a.png (3 bytes)"
+        assert not (workspace / ".uploads").exists()
+
+    async def test_deleting_the_session_deletes_the_copy(self, tmp_path, db):
+        from nerve.channels.uploads import sent_copy_id
+        from nerve.gateway.routes.sessions import _cleanup_uploaded_files
+
+        text, _ = await self._send(tmp_path, db, "a.png", b"png")
+        kept = Path((await db.get_uploaded_file(sent_copy_id(text)))["disk_path"])
+        await _cleanup_uploaded_files(db, "sess")
+        assert not kept.exists()
+
+
+def test_only_the_last_sentence_of_a_result_names_a_copy():
+    from nerve.channels.uploads import sent_copy_id
+
+    assert sent_copy_id("Sent file: a.png (3 bytes). The chat keeps copy 0123456789abcdef.") == "0123456789abcdef"
+    assert sent_copy_id("Sent file: a.png (3 bytes). The chat keeps copy 0123456789abcdef.\n") == "0123456789abcdef"
+    # A file name that holds the sentence names no copy.
+    assert sent_copy_id("Sent file: x The chat keeps copy 0123456789abcdef..png (3 bytes)") is None
+    assert sent_copy_id("Sent file: a.png (3 bytes). The chat keeps copy 0123.") is None
+    assert sent_copy_id("Sent file: a.png (3 bytes)") is None
