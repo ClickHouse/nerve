@@ -27,6 +27,8 @@ from nerve.widget_state import WIDGET_STATE_TOOL, widgets_drawn
 SnapshotFn = Callable[[str, str, "str | None"], Awaitable[None]]
 # async (session_id, tool_input) -> None
 WakeupFn = Callable[[str, dict], Awaitable[Any]]
+# async (session_id, {"agent_id", "agent_type", "effort"}) -> None
+ObserveEffortFn = Callable[[str, dict], Awaitable[None]]
 
 
 class BackendError(Exception):
@@ -92,6 +94,10 @@ class SessionSpec:
     interactive: Any = None          # InteractionHub (typed Any to avoid cycles)
     snapshot: SnapshotFn | None = None
     record_wakeup: WakeupFn | None = None
+    # Called with (session_id, details) the first time the runtime reports
+    # the effort a turn or a sub-agent runs at (details: agent_id, agent_type,
+    # effort). Optional: a backend that can't observe it never calls it.
+    observe_effort: ObserveEffortFn | None = None
     cache_ttl: str = "5m"
     max_turns: int = 1000            # 0 = no cap
     idle_timeout: float = 900.0
@@ -133,6 +139,11 @@ class BackendCapabilities:
     # (AgentClient.context_usage) and can compact the conversation
     # (AgentClient.start_compact).
     supports_compact: bool = False
+    # A message can go into the running turn (AgentClient.steer).
+    supports_steer: bool = False
+    # A chat on this backend can be forked (POST /api/sessions/fork): the
+    # runtime can branch its native conversation.
+    supports_fork: bool = True
 
 
 @runtime_checkable
@@ -169,6 +180,25 @@ class AgentClient(Protocol):
         to wake the orchestrator). Backends without such a queue ignore it.
         """
         ...
+
+    async def steer(self, turn: TurnInput, client_msg_id: str) -> bool:
+        """Add a message to the running turn: the model reads it at its next
+        step. Returns ``False`` when the runtime did not take it (no turn,
+        a turn that cannot take input, a refusal); the engine then queues
+        the message. When the model reads it, :meth:`receive_turn` yields
+        ``SteerDelivered`` with ``client_msg_id``. The default: unsupported."""
+        return False
+
+    @property
+    def supports_steer(self) -> bool:
+        """Whether :meth:`steer` works on this client."""
+        return False
+
+    def arrived_steers(self) -> set[str]:
+        """The ids of steered messages that the model has, also when
+        :meth:`receive_turn` did not yield their ``SteerDelivered`` yet (its
+        consumer was stopped). The default: none."""
+        return set()
 
     async def stop_task(self, task_id: str) -> None:
         """Stop one background task (sub-agent, shell, workflow) of the
@@ -292,7 +322,7 @@ class AgentBackend(Protocol):
         ...
 
 
-def config_excluded_tools(config: Any) -> set[str]:
+def config_excluded_tools(config: Any, library: Any = None) -> set[str]:
     """Registry tools the configuration leaves nothing to serve.
 
     Separate from a backend's own exclusions, which turn on the runtime
@@ -301,16 +331,24 @@ def config_excluded_tools(config: Any) -> set[str]:
 
     A tool that is offered but can only refuse costs a turn to find that
     out. ``send_channel_message`` is the case: outbound is off by default,
-    and with it off no destination is reachable. The memory tools are the
-    other: they serve memU, and with ``memory.backend: loom`` the agent
+    and with it off no destination is reachable. ``list_channel_conversations``
+    needs a channel that can list (``listing_channels``), and only hosted
+    Slack that is switched on can. The memory tools are another case:
+    they serve memU, and with ``memory.backend: loom`` the agent
     uses Loom's own tools from the MCP gateway's catalog instead.
     ``widget_state`` reads what the web chat's widgets saved, and without
     the sandbox that draws widgets there is no widget. ``publish_artifact``
-    exists only in external mode with ``artifacts.publish`` on.
+    exists only in external mode with ``artifacts.publish`` on. The tools
+    of the skills library (``library_search``, ``library_propose_change``,
+    ``library_proposals``) exist only where Nerve reads a library and
+    ``library`` (the engine's :class:`~nerve.skills.library.GatewayLibrary`)
+    has a library document; with no ``library`` they are left out.
     """
     excluded: set[str] = set()
     if not config.outbound_channels:
         excluded.add("send_channel_message")
+    if not config.listing_channels:
+        excluded.add("list_channel_conversations")
     if not widgets_drawn(config):
         excluded.add(WIDGET_STATE_TOOL)
     if config.memory.backend == "loom":
@@ -321,6 +359,9 @@ def config_excluded_tools(config: Any) -> set[str]:
 
     if not publish_active(config):
         excluded.add(PUBLISH_TOOL)
+    from nerve.skills.library_proposals import excluded_library_tools
+
+    excluded.update(excluded_library_tools(config, library))
     return excluded
 
 

@@ -5,6 +5,8 @@ from __future__ import annotations
 import json
 from datetime import datetime, timezone
 
+from nerve.agent.effort import METADATA_KEY as EFFORT_METADATA_KEY
+from nerve.agent.effort import effort_from_metadata
 from nerve.identity import (
     CAUSE_FROM_ACTOR,
     UNATTRIBUTED,
@@ -446,6 +448,12 @@ class SessionStore:
             await self.db.execute("DELETE FROM channel_sessions WHERE session_id = ?", (session_id,))
             # What the session's widgets saved goes with it.
             await self.db.execute("DELETE FROM widget_states WHERE session_id = ?", (session_id,))
+            # The proposals of the session to the skills library: their
+            # decisions go into this session only.
+            await self.db.execute("DELETE FROM library_proposals WHERE session_id = ?", (session_id,))
+            # The records of the session's shares. The artifacts stay on the
+            # platform until a person unpublishes them or they expire.
+            await self.db.execute("DELETE FROM chat_shares WHERE session_id = ?", (session_id,))
             await self.db.execute("DELETE FROM messages WHERE session_id = ?", (session_id,))
             await self.db.execute("DELETE FROM sessions WHERE id = ?", (session_id,))
             if row is not None:
@@ -474,6 +482,32 @@ class SessionStore:
             row = await cursor.fetchone()
             return dict(row) if row else None
 
+    async def session_ids_with_prefix(self, prefix: str) -> list[str]:
+        """The IDs that start with ``prefix`` (not empty): of the sessions,
+        and of the deleted sessions that ``session_deletions`` records.
+
+        A range of the primary keys, so that no character of the prefix is
+        a wildcard."""
+        upper = prefix[:-1] + chr(ord(prefix[-1]) + 1)
+        async with self.db.execute(
+            "SELECT id FROM sessions WHERE id >= ? AND id < ?"
+            " UNION SELECT session_id FROM session_deletions"
+            " WHERE session_id >= ? AND session_id < ?",
+            (prefix, upper, prefix, upper),
+        ) as cursor:
+            return [row[0] async for row in cursor]
+
+    async def sessions_with_prefix(self, prefix: str) -> list[dict]:
+        """The ``id``, ``status`` and ``created_by_actor_id`` of the sessions
+        whose ID starts with ``prefix`` (not empty). A range of the primary
+        keys, as :meth:`session_ids_with_prefix`."""
+        upper = prefix[:-1] + chr(ord(prefix[-1]) + 1)
+        async with self.db.execute(
+            "SELECT id, status, created_by_actor_id FROM sessions WHERE id >= ? AND id < ?",
+            (prefix, upper),
+        ) as cursor:
+            return [dict(row) async for row in cursor]
+
     async def closed_session_reason(self, session_id: str) -> str | None:
         """``archived`` for an archived session, ``deleted`` for an id that
         has no row and a ``session_deletions`` record, else ``None``."""
@@ -492,6 +526,12 @@ class SessionStore:
         Both updates run in one transaction (the column sync is inlined —
         calling :meth:`update_session_fields` here would deadlock on the
         non-reentrant write lock).
+
+        The session's effort pick (``metadata["effort"]``) is not this
+        method's to change: :meth:`set_session_effort` owns it. The stored
+        value is kept whatever ``metadata`` says, so a caller that read the
+        metadata before an effort change and writes its copy back afterwards
+        cannot undo the change.
         """
         col_sync: dict[str, str | None] = {}
         if "sdk_session_id" in metadata:
@@ -500,12 +540,44 @@ class SessionStore:
             col_sync["connected_at"] = metadata["connected_at"]
         built = self._build_session_fields_update(session_id, col_sync)
         async with self._atomic():
+            async with self.db.execute(
+                "SELECT metadata FROM sessions WHERE id = ?", (session_id,),
+            ) as cursor:
+                row = await cursor.fetchone()
+            stored_effort = effort_from_metadata(row["metadata"] if row else None)
+            out = {
+                k: v for k, v in metadata.items() if k != EFFORT_METADATA_KEY
+            }
+            if stored_effort is not None:
+                out[EFFORT_METADATA_KEY] = stored_effort
             await self.db.execute(
                 "UPDATE sessions SET metadata = ? WHERE id = ?",
-                (json.dumps(metadata), session_id),
+                (json.dumps(out), session_id),
             )
             if built is not None:
                 await self.db.execute(*built)
+
+    async def session_ids_with_metadata_flag(self, key: str) -> list[str]:
+        """Ids of the sessions whose metadata holds ``key`` set to ``true``.
+
+        ``LIKE`` narrows the rows and the JSON decides, so a row with
+        metadata that is not valid JSON is skipped rather than failing the
+        query.
+        """
+        async with self.db.execute(
+            "SELECT id, metadata FROM sessions WHERE metadata LIKE ?",
+            (f'%"{key}"%',),
+        ) as cursor:
+            rows = await cursor.fetchall()
+        ids: list[str] = []
+        for session_id, raw in rows:
+            try:
+                metadata = json.loads(raw or "{}")
+            except (TypeError, ValueError):
+                continue
+            if isinstance(metadata, dict) and metadata.get(key) is True:
+                ids.append(session_id)
+        return ids
 
     @staticmethod
     def _build_session_fields_update(
@@ -635,6 +707,58 @@ class SessionStore:
                 written.append(event_type)
         return written
 
+    async def set_session_effort(
+        self,
+        session_id: str,
+        effort: str | None,
+        *,
+        attribution: Attribution = UNATTRIBUTED,
+    ) -> bool:
+        """Set the session's effort pick, or clear it with ``None`` (Default).
+
+        The only writer of ``metadata["effort"]`` (``update_session_metadata``
+        keeps the stored value). ``effort`` must already be a valid level or
+        ``None`` (see :func:`nerve.agent.effort.normalize_effort`). In the
+        same transaction a change records an ``effort_changed`` session event
+        with ``attribution``; its details hold the new value and the
+        ``previous`` one, ``None`` standing for Default.
+
+        Returns whether the stored value changed. An unknown session returns
+        ``False`` and writes nothing.
+        """
+        async with self._atomic():
+            async with self.db.execute(
+                "SELECT metadata FROM sessions WHERE id = ?", (session_id,),
+            ) as cursor:
+                row = await cursor.fetchone()
+            if row is None:
+                return False
+            try:
+                meta = json.loads(row["metadata"] or "{}")
+            except (TypeError, ValueError):
+                meta = {}
+            if not isinstance(meta, dict):
+                meta = {}
+            previous = effort_from_metadata(meta)
+            if previous == effort:
+                return False
+            if effort is None:
+                meta.pop(EFFORT_METADATA_KEY, None)
+            else:
+                meta[EFFORT_METADATA_KEY] = effort
+            await self.db.execute(
+                "UPDATE sessions SET metadata = ? WHERE id = ?",
+                (json.dumps(meta), session_id),
+            )
+            await self.db.execute(
+                _SESSION_EVENT_SQL,
+                _session_event_params(
+                    session_id, "effort_changed",
+                    {"effort": effort, "previous": previous}, attribution,
+                ),
+            )
+        return True
+
     async def change_session_status(
         self,
         session_id: str,
@@ -762,12 +886,17 @@ class SessionStore:
         return result.lastrowid
 
     async def get_session_events(
-        self, session_id: str, limit: int = 50,
+        self, session_id: str, limit: int = 50, *, event_type: str | None = None,
     ) -> list[dict]:
-        """Get lifecycle events for a session, newest first."""
+        """Get lifecycle events for a session, newest first; with
+        ``event_type``, only the events of that type."""
+        where, params = "session_id = ?", [session_id]
+        if event_type is not None:
+            where += " AND event_type = ?"
+            params.append(event_type)
         async with self.db.execute(
-            "SELECT * FROM session_events WHERE session_id = ? ORDER BY created_at DESC LIMIT ?",
-            (session_id, limit),
+            f"SELECT * FROM session_events WHERE {where} ORDER BY created_at DESC LIMIT ?",
+            (*params, limit),
         ) as cursor:
             rows = [dict(row) async for row in cursor]
         for row in rows:
@@ -777,6 +906,92 @@ class SessionStore:
                 except (json.JSONDecodeError, TypeError):
                     pass
         return rows
+
+    async def latest_session_events(
+        self, session_id: str, *, event_type: str, limit: int = 50,
+    ) -> list[dict]:
+        """The newest events of ``event_type`` of a session, by event ID (the
+        order in which they were written), newest first. Not by
+        ``created_at``: two events can have the same time, and the clock can
+        step back."""
+        async with self.db.execute(
+            "SELECT * FROM session_events WHERE session_id = ? AND event_type = ?"
+            " ORDER BY id DESC LIMIT ?",
+            (session_id, event_type, limit),
+        ) as cursor:
+            rows = [dict(row) async for row in cursor]
+        for row in rows:
+            if row.get("details"):
+                try:
+                    row["details"] = json.loads(row["details"])
+                except (json.JSONDecodeError, TypeError):
+                    pass
+        return rows
+
+    async def session_ids_with_origin_detail(
+        self, *, created_by_actor_id: str, trigger: str, detail: dict[str, str],
+        limit: int = 2,
+    ) -> list[str]:
+        """The IDs of the sessions that ``created_by_actor_id`` created with
+        ``trigger`` and each ``detail`` value in their origin details, the
+        session inserted last first. The keys of ``detail`` are ``DETAIL_*``
+        names."""
+        where = ["created_by_actor_id = ?", "trigger = ?"]
+        params: list[object] = [created_by_actor_id, trigger]
+        for key, value in detail.items():
+            if not key.isidentifier():
+                raise ValueError(f"not an origin detail name: {key!r}")
+            where.append("json_extract(origin_detail, ?) = ?")
+            params.extend((f"$.{key}", value))
+        async with self.db.execute(
+            f"SELECT id FROM sessions WHERE {' AND '.join(where)}"
+            " ORDER BY rowid DESC LIMIT ?",
+            (*params, limit),
+        ) as cursor:
+            return [row[0] async for row in cursor]
+
+    async def session_events_after(
+        self, after_id: int, *, event_type: str, session_id: str | None = None,
+        limit: int = -1,
+    ) -> list[dict]:
+        """The events of ``event_type`` with an ID above ``after_id``, of all
+        sessions or of ``session_id``, oldest first (by ID), at most ``limit``
+        (``-1``: all)."""
+        where, params = "id > ? AND event_type = ?", [after_id, event_type]
+        if session_id is not None:
+            where += " AND session_id = ?"
+            params.append(session_id)
+        async with self.db.execute(
+            f"SELECT * FROM session_events WHERE {where} ORDER BY id LIMIT ?",
+            (*params, limit),
+        ) as cursor:
+            rows = [dict(row) async for row in cursor]
+        for row in rows:
+            if row.get("details"):
+                try:
+                    row["details"] = json.loads(row["details"])
+                except (json.JSONDecodeError, TypeError):
+                    pass
+        return rows
+
+    async def newest_session_event_detail(self, event_type: str, key: str) -> object:
+        """The value of ``key`` in the details of the newest event of
+        ``event_type`` that has it, of all sessions, or ``None``."""
+        path = f"$.{key}"
+        async with self.db.execute(
+            "SELECT json_extract(details, ?) FROM session_events"
+            " WHERE event_type = ? AND json_extract(details, ?) IS NOT NULL"
+            " ORDER BY id DESC LIMIT 1",
+            (path, event_type, path),
+        ) as cursor:
+            row = await cursor.fetchone()
+        return row[0] if row else None
+
+    async def max_session_event_id(self) -> int:
+        """The highest session event ID, or 0."""
+        async with self.db.execute("SELECT MAX(id) FROM session_events") as cursor:
+            row = await cursor.fetchone()
+        return int(row[0] or 0) if row else 0
 
     # --- Channel session mapping (V3) ---
 

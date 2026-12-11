@@ -50,6 +50,27 @@ class FileStore:
             by_id = {row["id"]: dict(row) async for row in cursor}
         return [by_id[fid] for fid in dict.fromkeys(file_ids) if fid in by_id]
 
+    async def uploaded_files_bytes(self, file_type: str) -> int:
+        """The bytes of all uploaded files of *file_type* together."""
+        async with self.db.execute(
+            "SELECT COALESCE(SUM(file_size), 0) FROM uploaded_files WHERE file_type = ?",
+            (file_type,),
+        ) as cursor:
+            row = await cursor.fetchone()
+            return int(row[0])
+
+    async def oldest_uploaded_files(self, file_type: str, limit: int) -> list[dict]:
+        """At most *limit* records of *file_type*, the oldest first."""
+        async with self.db.execute(
+            "SELECT id, disk_path, file_size FROM uploaded_files WHERE file_type = ? "
+            "ORDER BY created_at, id LIMIT ?",
+            (file_type, limit),
+        ) as cursor:
+            return [dict(row) async for row in cursor]
+
+    async def delete_uploaded_file(self, file_id: str) -> None:
+        await self._write("DELETE FROM uploaded_files WHERE id = ?", (file_id,))
+
     async def delete_uploaded_files(self, session_id: str) -> list[str]:
         """Delete all uploaded file records for a session. Returns disk paths for cleanup."""
         async with self.db.execute(

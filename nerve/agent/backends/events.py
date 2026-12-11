@@ -162,11 +162,18 @@ class SubagentUsage:
     usage: dict[str, Any]
 
 
+# The model name on a message that the Claude CLI wrote itself (the text of
+# an API error, for one). No model answered it, so it is no observation of
+# the serving model.
+SYNTHETIC_MODEL = "<synthetic>"
+
+
 @dataclass
 class ModelObserved:
     """The serving model was observed/changed mid-stream.
 
-    Claude: ``AssistantMessage.model`` on main-agent messages.
+    Claude: ``AssistantMessage.model`` on main-agent messages, except the
+    CLI's own (``SYNTHETIC_MODEL``).
     Codex: resolved thread model at turn start + ``model/rerouted``.
     Feeds ``st.last_model`` / serving-model change detection.
     """
@@ -186,6 +193,22 @@ class SystemEvent:
 
     subtype: str
     data: dict[str, Any] = field(default_factory=dict)
+
+
+@dataclass
+class SteerDelivered:
+    """The model read a message that went into the running turn
+    (``AgentClient.steer``). It comes at the point of the stream where the
+    message is in the conversation.
+
+    ``retracted_text``: reply text that was streamed before this point and
+    that is not in the conversation. Codex stops the answer that it is
+    writing when a steered message arrives, and writes a new one. The
+    engine and the UI remove this text from the end of the streamed reply.
+    """
+
+    client_msg_id: str
+    retracted_text: str = ""
 
 
 TurnStatus = Literal["completed", "interrupted", "failed"]
@@ -229,5 +252,6 @@ AgentEvent = (
     | SubagentUsage
     | ModelObserved
     | SystemEvent
+    | SteerDelivered
     | TurnCompleted
 )

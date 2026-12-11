@@ -1,13 +1,13 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Button, IconButton } from '../ui';
-import { Check, ChevronDown, ChevronRight, Sparkle, SquareTerminal, Star } from '../ui/icons';
+import { Check, ChevronDown, ChevronRight, Rocket, Sparkle, SquareTerminal, Star } from '../ui/icons';
 import { groupModels, modelGroupKey, modelLabel, providerLabel, type ModelEntry } from '../../utils/modelNames';
 import { starKey, useStarredModels } from '../../stores/starredModelsStore';
 
 /**
  * The composer's model menu. One control picks the model and, in a new chat,
  * the agent backend with it. The top level has one row per provider (Claude,
- * ChatGPT, Ollama), and each belongs to one backend. A provider opens a
+ * ChatGPT, Gemini, Ollama), and each belongs to one backend. A provider opens a
  * submenu with its models, in the configured order. Starred models, when
  * there are any, come first.
  *
@@ -28,13 +28,15 @@ export interface BackendChoice {
 const BACKEND_ICONS: Record<string, { icon: typeof Sparkle; color: string }> = {
   claude: { icon: Sparkle, color: 'text-hue-orange' },
   codex: { icon: SquareTerminal, color: 'text-hue-teal' },
+  antigravity: { icon: Rocket, color: 'text-hue-blue' },
 };
 
 // The provider of a backend's own models. Its name is the backend's name in
-// this menu: "ChatGPT" for the Codex backend.
+// this menu: "ChatGPT" for the Codex backend, "Gemini" for Antigravity.
 const BACKEND_PROVIDERS: Record<string, string> = {
   claude: 'anthropic',
   codex: 'openai',
+  antigravity: 'google',
 };
 
 function BackendIcon({ backend }: { backend: string }) {

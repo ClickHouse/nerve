@@ -9,17 +9,20 @@ import uuid
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
 
 from nerve.agent.backends.base import BackendError
 from nerve.agent.backends.codex import daybreak
+from nerve.agent.effort import normalize_effort, session_effort
 from nerve.agent.interactive import get_awaiting_ids
 from nerve.config import get_config
 from nerve.gateway.auth import require_auth
 from nerve.gateway.routes._deps import get_deps
 from nerve.gateway.routes.files import session_upload_dir
+from nerve.transcription import transcript_cache_path
 from nerve.identity import Actor, attribution_for
+from nerve.observability import langfuse as lf_observability
 from nerve.platform.activity import LEASE_MEMORIZE, keep_awake
 from nerve.session_origin import (
     DETAIL_RUN_LATER,
@@ -34,6 +37,9 @@ logger = logging.getLogger(__name__)
 
 router = APIRouter()
 
+# The names of the agent backends in error messages.
+_BACKEND_LABELS = {"claude": "Claude", "codex": "Codex", "antigravity": "Antigravity"}
+
 
 async def _cleanup_uploaded_files(db: object, session_id: str) -> None:
     """Delete uploaded files from DB and disk for a deleted session."""
@@ -42,6 +48,8 @@ async def _cleanup_uploaded_files(db: object, session_id: str) -> None:
         for p in disk_paths:
             try:
                 Path(p).unlink(missing_ok=True)
+                # A voice message's transcript, kept beside it.
+                transcript_cache_path(Path(p)).unlink(missing_ok=True)
             except Exception:
                 pass
         # Try to remove session upload dir if empty
@@ -92,7 +100,7 @@ class ReviewLoopRequest(BaseModel):
 class SessionCreateRequest(BaseModel):
     title: str | None = None
     source: str = "web"
-    # Agent backend for this session ("claude" | "codex"). Persisted
+    # Agent backend for this session ("claude" | "codex" | "antigravity"). Persisted
     # immediately; metadata keeps the override only for old readers.
     backend: str | None = None
     # Model for this session's turns (the composer's picker choice).
@@ -100,6 +108,11 @@ class SessionCreateRequest(BaseModel):
     # header's model badge is right from the first render — per-message
     # overrides on the WS path can still change it later.
     model: str | None = None
+    # Reasoning effort for this session ("low" | "medium" | "high" | "xhigh" |
+    # "max"); empty/None = Default (agent.effort, or agent.cron_effort for
+    # cron/hook turns). Kept in metadata["effort"]; sub-agents the runtime
+    # starts inherit it unless a call asks for its own level.
+    effort: str | None = None
     cwd: str | None = None
     # The Daybreak switch of a new Codex chat (the composer's toggle). Off
     # when omitted; refused for another backend, and for a model without a
@@ -255,6 +268,28 @@ def _stamp_daybreak(session: dict) -> dict:
     return session
 
 
+def _langfuse_trace(session: dict) -> bool:
+    """Whether a session row has its Langfuse tracing switch on."""
+    metadata = session.get("metadata")
+    if isinstance(metadata, str):
+        if lf_observability.TRACE_METADATA_KEY not in metadata:
+            return False  # the usual case, without a parse
+        try:
+            metadata = json.loads(metadata)
+        except ValueError:
+            return False
+    return isinstance(metadata, dict) and metadata.get(lf_observability.TRACE_METADATA_KEY) is True
+
+
+def _stamp_langfuse(session: dict) -> dict:
+    """Add ``langfuse_trace``, the session's Langfuse tracing switch, to the
+    payload of a session that is not a Codex chat. Langfuse traces the Claude
+    backend only, so a Codex chat has no switch."""
+    if not _is_codex(session):
+        session["langfuse_trace"] = _langfuse_trace(session)
+    return session
+
+
 async def _daybreak_programs(deps) -> dict[str, str] | None:
     """Model id → Daybreak program of the signed-in Codex account, from the
     Codex backend's (cached) preflight of the live catalog. ``None`` when the
@@ -343,6 +378,13 @@ async def _pending_wakeup_map(deps) -> dict[str, dict]:
     return {r["session_id"]: r for r in rows if r.get("session_id")}
 
 
+def _with_effort(session: dict) -> dict:
+    """Expose the session's effort pick as a top-level ``effort`` field
+    (``None`` = Default), so clients never parse the metadata JSON."""
+    session["effort"] = session_effort(session)
+    return session
+
+
 async def _decorate(deps, sessions: list[dict], *, add_needs_you: bool = False) -> list[dict]:
     """Attach the live per-row bits every sidebar list needs.
 
@@ -365,6 +407,7 @@ async def _decorate(deps, sessions: list[dict], *, add_needs_you: bool = False) 
     wakeups = await _pending_wakeup_map(deps)
     for s in sessions:
         s["attention"] = dict(attention.get(s["id"], _NO_ATTENTION))
+        _with_effort(s)
         s["is_running"] = s["id"] in running_ids
         s["awaiting_input"] = s["attention"]["awaiting_input"]
         wakeup = wakeups.get(s["id"]) or {}
@@ -379,6 +422,7 @@ async def _decorate(deps, sessions: list[dict], *, add_needs_you: bool = False) 
         if s["id"] in loops:
             s["review_loop"] = _loop_summary(loops[s["id"]])
         _stamp_daybreak(s)
+        _stamp_langfuse(s)
     await _attach_origins(deps, sessions)
     return sessions
 
@@ -455,6 +499,10 @@ async def list_system_sessions(offset: int = 0, actor: Actor = Depends(require_a
 @router.post("/api/sessions")
 async def create_session(req: SessionCreateRequest, actor: Actor = Depends(require_auth)):
     deps = get_deps()
+    try:
+        effort = normalize_effort(req.effort)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e)) from e
     metadata = None
     if req.backend:
         backend = req.backend.strip().lower()
@@ -467,12 +515,14 @@ async def create_session(req: SessionCreateRequest, actor: Actor = Depends(requi
         metadata = {"backend_override": backend}
     else:
         backend = deps.engine.config.agent.backend
-    if backend == "codex":
-        preflight = await deps.engine._backends["codex"].preflight()
+    run_preflight = getattr(deps.engine._backends[backend], "preflight", None)
+    if run_preflight is not None:
+        preflight = await run_preflight()
         if not preflight.get("available"):
+            label = _BACKEND_LABELS.get(backend, backend)
             raise HTTPException(
                 status_code=503,
-                detail=f"Codex is unavailable: {preflight.get('reason', 'preflight failed')}",
+                detail=f"{label} is unavailable: {preflight.get('reason', 'preflight failed')}",
             )
     cwd = str(deps.engine.config.workspace)
     if req.cwd:
@@ -506,6 +556,8 @@ async def create_session(req: SessionCreateRequest, actor: Actor = Depends(requi
         await _validate_daybreak(deps, backend == "codex", model, req.codex_daybreak)
         if req.codex_daybreak:
             metadata = {**(metadata or {}), daybreak.METADATA_KEY: True}
+    if effort is not None:
+        metadata = {**(metadata or {}), "effort": effort}
     session_id = str(uuid.uuid4())[:8]
     session = await deps.engine.sessions.get_or_create(
         session_id, title=req.title, source=req.source, metadata=metadata,
@@ -517,7 +569,7 @@ async def create_session(req: SessionCreateRequest, actor: Actor = Depends(requi
     if req.review_loop is not None:
         session = await _attach_review_loop(deps, session, session_id, cwd, req, actor)
     await _attach_origins(deps, [session])
-    return _stamp_daybreak(session)
+    return _stamp_langfuse(_with_effort(_stamp_daybreak(dict(session))))
 
 
 async def _attach_review_loop(
@@ -583,19 +635,46 @@ async def get_session(session_id: str, actor: Actor = Depends(require_auth)):
     if not session:
         raise HTTPException(status_code=404, detail="Session not found")
     await _attach_origins(deps, [session])
-    return _stamp_daybreak(session)
+    return _stamp_langfuse(_with_effort(_stamp_daybreak(dict(session))))
+
+
+# The todo and task panels of the web panel read the tool calls of this
+# number of last messages of a chat.
+HISTORY_CALLS_SCOPE = 100
 
 
 @router.get("/api/sessions/{session_id}/messages")
-async def get_messages(session_id: str, limit: int = 500, actor: Actor = Depends(require_auth)):
+async def get_messages(
+    session_id: str,
+    limit: int = 500,
+    before: int | None = None,
+    max_blocks: int | None = Query(default=None, ge=1),
+    max_bytes: int | None = Query(default=None, ge=1),
+    actor: Actor = Depends(require_auth),
+):
     """The last ``limit`` messages of a session, oldest first.
 
     The response leaves out the ``thinking`` column. The client renders
     thinking from the ``thinking`` blocks in ``blocks`` and does not read the
     column, which adds megabytes to the response of a long chat.
+
+    With ``before``, ``max_blocks`` or ``max_bytes``, the response is a page
+    (see ``Database.get_message_page``): ``limit`` is then the maximum number
+    of messages, ``before`` is the id of the message after the page, and
+    ``has_more`` tells if older messages exist. A page without ``before``
+    also has ``history_calls``: the TodoWrite and task tool calls of the
+    older messages among the last ``HISTORY_CALLS_SCOPE`` messages. Without
+    these parameters, the response has only ``messages`` and ``last_usage``.
     """
     deps = get_deps()
-    messages = await deps.db.get_messages(session_id, limit=limit)
+    paged = before is not None or max_blocks is not None or max_bytes is not None
+    if paged:
+        messages, has_more = await deps.db.get_message_page(
+            session_id, limit=limit, before=before,
+            max_blocks=max_blocks, max_bytes=max_bytes,
+        )
+    else:
+        messages = await deps.db.get_messages(session_id, limit=limit)
     for message in messages:
         message.pop("thinking", None)
     session = await deps.db.get_session(session_id)
@@ -606,7 +685,19 @@ async def get_messages(session_id: str, limit: int = 500, actor: Actor = Depends
         meta = json.loads(session.get("metadata") or "{}")
         last_usage = meta.get("last_usage")
 
-    return {"messages": messages, "last_usage": last_usage}
+    if not paged:
+        return {"messages": messages, "last_usage": last_usage}
+    page = {"messages": messages, "last_usage": last_usage, "has_more": has_more}
+    if before is None:
+        page["history_calls"] = (
+            await deps.db.get_history_calls(
+                session_id,
+                (messages[0]["created_at"], messages[0]["id"]),
+                scope=HISTORY_CALLS_SCOPE,
+            )
+            if has_more else []
+        )
+    return page
 
 
 async def _would_create_cycle(db, child_id: str, new_parent_id: str) -> bool:
@@ -631,8 +722,15 @@ async def _would_create_cycle(db, child_id: str, new_parent_id: str) -> bool:
 
 @router.patch("/api/sessions/{session_id}")
 async def update_session(session_id: str, req: dict, actor: Actor = Depends(require_auth)):
-    """Update session fields (title, starred, model, parent_session_id,
-    codex_daybreak).
+    """Update session fields (title, starred, model, effort,
+    parent_session_id, codex_daybreak, langfuse_trace).
+
+    ``langfuse_trace`` turns Langfuse tracing of this session on or off (with
+    ``langfuse.sessions: opt_in``). On applies from the session's next turn;
+    off at once, also during a running turn (spans that end after it are
+    dropped). 400 for a Codex chat, which Langfuse does not trace, and for a
+    value that is not a boolean. Every web client gets a
+    ``session_langfuse`` event.
 
     ``parent_session_id`` is the sidebar drag-to-nest relationship (null clears
     it → top-level). It is display-only: guarded against self/cycle links and
@@ -648,6 +746,13 @@ async def update_session(session_id: str, req: dict, actor: Actor = Depends(requ
     has no Daybreak program for the signed-in Codex account). A ``model``
     change to a model without a program turns the switch off; the response
     then carries ``codex_daybreak_notice``.
+
+    ``effort`` works the same way: a level sets this session's reasoning
+    effort, ``null`` or ``""`` goes back to Default. The next turn rebuilds
+    the runtime with it (the CLI takes ``--effort`` at start), and the
+    sub-agents it starts inherit it. Like a model switch it is refused with
+    409 ``live_background_agents`` while agents run, and a change records an
+    ``effort_changed`` session event.
 
     When ``sessions.star_project_hook`` is enabled (default off), a ``starred``
     0<->1 transition fires a one-shot internal turn in that same session so the
@@ -701,6 +806,29 @@ async def update_session(session_id: str, req: dict, actor: Actor = Depends(requ
             except BackendError as e:
                 raise HTTPException(status_code=400, detail=str(e)) from e
         fields["model"] = requested_model
+    new_effort: str | None = None
+    effort_change = False
+    if "effort" in req:
+        try:
+            new_effort = normalize_effort(req["effort"])
+        except ValueError as e:
+            raise HTTPException(status_code=400, detail=str(e)) from e
+        if new_effort != session_effort(session):
+            # An effort switch recreates the runtime like a model switch,
+            # so the same guard applies.
+            agents = getattr(deps.engine, "agents", None)
+            if agents is not None and agents.has_live(session_id):
+                live = agents.live_count(session_id)
+                raise HTTPException(status_code=409, detail={
+                    "code": "live_background_agents",
+                    "message": (
+                        f"{live} background agent(s) are still running in this "
+                        "session; changing the effort restarts its runtime and "
+                        "would stop them. Stop them or wait for them to finish."
+                    ),
+                    "live": live,
+                })
+            effort_change = True
     if "parent_session_id" in req:
         raw = req["parent_session_id"]
         new_parent = str(raw).strip() if raw not in (None, "") else None
@@ -714,8 +842,21 @@ async def update_session(session_id: str, req: dict, actor: Actor = Depends(requ
         # Display only: a fork branches from the source that fork_session
         # stored on its row, not from its parent.
         fields["parent_session_id"] = new_parent
+    langfuse_trace: bool | None = None
+    if "langfuse_trace" in req:
+        if not isinstance(req["langfuse_trace"], bool):
+            raise HTTPException(
+                status_code=400, detail="langfuse_trace must be true or false",
+            )
+        if _is_codex(session):
+            raise HTTPException(
+                status_code=400,
+                detail="Langfuse traces Claude sessions only; this is a Codex chat",
+            )
+        langfuse_trace = req["langfuse_trace"]
     switch, notice = await _daybreak_change(deps, session, req, fields.get("model"))
-    if not fields and "codex_daybreak" not in req:
+    if (not fields and "codex_daybreak" not in req and "effort" not in req
+            and langfuse_trace is None):
         raise HTTPException(status_code=400, detail="No valid fields to update")
     old_starred = int(session.get("starred") or 0)
     attribution = attribution_for(actor)
@@ -728,9 +869,16 @@ async def update_session(session_id: str, req: dict, actor: Actor = Depends(requ
         else:
             fields["status"] = "idle"
             fields["archived_at"] = None
-    await deps.db.change_session_fields(session_id, fields, attribution=attribution)
+    if fields:
+        await deps.db.change_session_fields(session_id, fields, attribution=attribution)
     if switch is not None:
         await deps.engine.set_session_daybreak(session_id, switch)
+    if effort_change:
+        await deps.db.set_session_effort(
+            session_id, new_effort, attribution=attribution,
+        )
+    if langfuse_trace is not None:
+        await deps.engine.set_langfuse_trace(session_id, langfuse_trace)
     updated = await deps.db.get_session(session_id)
     # Star = opt-in project registration (sessions.star_project_hook, default
     # off). On a starred transition fire a one-shot internal turn. An
@@ -762,7 +910,8 @@ async def update_session(session_id: str, req: dict, actor: Actor = Depends(requ
         except Exception as e:  # a hook failure must never break the PATCH
             logger.warning("star-project hook failed for %s: %s", session_id, e)
     if updated:
-        _stamp_daybreak(updated)
+        _with_effort(_stamp_daybreak(updated))
+        _stamp_langfuse(updated)
         if notice:
             updated["codex_daybreak_notice"] = notice
     return updated
@@ -901,7 +1050,7 @@ async def fork_session(req: ForkRequest, actor: Actor = Depends(require_auth)):
             actor=actor,
         )
         await _attach_origins(deps, [fork])
-        return _stamp_daybreak(fork)
+        return _stamp_langfuse(_with_effort(_stamp_daybreak(dict(fork))))
     except ValueError as e:
         status = 404 if "not found" in str(e).lower() else 409
         raise HTTPException(status_code=status, detail=str(e))
@@ -1050,7 +1199,7 @@ async def resume_session(session_id: str, actor: Actor = Depends(require_auth)):
         session = await deps.engine.resume_session(
             session_id, attribution=attribution_for(actor),
         )
-        return _stamp_daybreak(session) if session else session
+        return _stamp_langfuse(_with_effort(_stamp_daybreak(session))) if session else session
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
 

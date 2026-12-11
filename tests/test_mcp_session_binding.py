@@ -279,3 +279,26 @@ class TestCtxBinding:
         cfg = NerveConfig.from_dict({"workspace": str(tmp_path)})
         cfg.auth.jwt_secret = ""
         assert mcp_http._bound_session_from_request(cfg, None) is None
+
+    @pytest.mark.asyncio
+    async def test_a_query_token_binds_in_local_mode_only(self, tmp_path, monkeypatch):
+        """In external mode the mount refuses a token in the query, and the
+        binding does not read one either."""
+        from types import SimpleNamespace
+
+        from nerve.config import NerveConfig
+        from nerve.gateway.auth import AUTH_MODE_ENV, AUTH_MODE_EXTERNAL, pin_auth_mode
+        from nerve.mcp_server import http as mcp_http
+
+        cfg = NerveConfig.from_dict({"workspace": str(tmp_path)})
+        cfg.auth.jwt_secret = SECRET
+        token = create_mcp_session_token(SECRET, "engine-sess-9")
+        rctx = SimpleNamespace(
+            request=SimpleNamespace(headers={}, query_params={"token": token}),
+            session=None,
+        )
+        assert mcp_http._bound_session_from_request(cfg, rctx) == "engine-sess-9"
+
+        monkeypatch.setenv(AUTH_MODE_ENV, AUTH_MODE_EXTERNAL)
+        pin_auth_mode(AUTH_MODE_EXTERNAL)
+        assert mcp_http._bound_session_from_request(cfg, rctx) is None

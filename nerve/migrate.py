@@ -244,6 +244,8 @@ _MACHINE_LOCAL_PATHS = frozenset({
     "docker",
     "telegram.enabled",
     "slack.enabled",
+    # The voice model is installed on this box (nerve.transcription).
+    "transcription",
     "sync.gmail.accounts",
     # Written into config.yaml after the fact, once the wizard has paired the
     # external agents this box runs. The gateway also rewrites it on every

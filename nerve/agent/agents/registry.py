@@ -77,6 +77,9 @@ CLIENT_GONE_END_REASONS = {
     "idle_reap": "process_ended",
     "deleted": "process_ended",
     "model_switch": "model_switch",
+    # The engine defers an effort switch while agents run, so this only
+    # labels a record that slipped through: a generic runtime end.
+    "effort_switch": "process_ended",
     "force_stop": "force_stop",
     "archived": "archived",
     "gateway_restart": "gateway_restart",
@@ -1908,6 +1911,7 @@ class AgentRegistry:
             "transcript": bool(caps.get("transcript")),
             "output": bool(caps.get("output")),
             "interrupt_spares_background": bool(caps.get("interrupt_spares_background")),
+            "steer": bool(caps.get("steer")),
             "quiet_after_minutes": quiet,
         }
 
@@ -2106,9 +2110,11 @@ def empty_snapshot(session_id: str, *, quiet_after_minutes: int = 10) -> dict[st
         "capabilities": {
             "stop_task": False, "transcript": False, "output": False,
             "interrupt_spares_background": False,
+            "steer": False,
             "quiet_after_minutes": int(quiet_after_minutes),
         },
         "queue": [],
+        "steering": [],
         "generated_at": m.iso_z(time.time()),
     }
 

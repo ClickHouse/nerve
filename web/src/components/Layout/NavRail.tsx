@@ -9,6 +9,7 @@ import { IconButton } from '../ui';
 import { LogOut, Settings } from '../ui/icons';
 import { useSetupStore } from '../../stores/setupStore';
 import { ThemeToggle } from './ThemeToggle';
+import { AgentIcon } from '../AgentIcon';
 import { NAV_ITEMS, visibleNavItems } from './navItems';
 
 export function NavRail() {
@@ -36,7 +37,11 @@ export function NavRail() {
 
   return (
     <div className="w-14 bg-surface border-r border-border flex flex-col items-center py-3 shrink-0">
-      <div className="text-accent font-bold text-xs mb-4 tracking-wider">N</div>
+      {/* rounded-md: the corner radius of the agent icon tile at this size. */}
+      <AgentIcon
+        className="w-7 h-7 rounded-md mb-4 shrink-0"
+        fallback={<div className="text-accent font-bold text-xs mb-4 tracking-wider">N</div>}
+      />
 
       <div className="flex-1 flex flex-col gap-1">
         {visibleItems.map(({ path, icon: Icon, label }) => {

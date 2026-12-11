@@ -89,6 +89,7 @@ const { rememberWidgetHeight, resetWidgetHeights, widgetKey } = await import('./
 const { MessageChatContext } = await import('../messageChat');
 const { resetWidgetChats, widgetId } = await import('./storage');
 const { WidgetBlock } = await import('./WidgetBlock');
+const { AppMessageView } = await import('../view/AppMessageView');
 
 const SOURCE = '<button id="b">Hi</button>\n<script>document.getElementById("b").onclick = () => {}</script>';
 const everyCall = () => Object.entries(api as unknown as Record<string, ReturnType<typeof vi.fn>>)
@@ -106,7 +107,11 @@ const noButton = (name: string | RegExp) => screen.queryByRole('button', { name 
 /** The chat page around what a test shows: its session, or null where there is no chat. */
 let chatAround: string | null = null;
 function ChatAround({ children }: { children: ReactNode }) {
-  return <MessageChatContext.Provider value={chatAround}>{children}</MessageChatContext.Provider>;
+  return (
+    <AppMessageView>
+      <MessageChatContext.Provider value={chatAround}>{children}</MessageChatContext.Provider>
+    </AppMessageView>
+  );
 }
 /** Everything a test shows is shown as the chat page shows it: told which chat it is in. */
 const render = (ui: ReactElement) => renderAlone(ui, { wrapper: ChatAround });

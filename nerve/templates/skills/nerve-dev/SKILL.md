@@ -58,7 +58,7 @@ Run the commands below from the repository root (wherever you cloned it).
 <repo>/
 ├── nerve/                  # Python backend (FastAPI + agent backends)
 │   ├── cli.py              # Click CLI: init/start/stop/restart/status/logs/doctor/upgrade/reload/backup/
-│   │                       #   restore/pair/sync/cron/migrate/migrate-openclaw/backfill-timestamps/setup-telegram
+│   │                       #   restore/pair/sync/cron/migrate/migrate-openclaw/backfill-timestamps/setup-telegram/setup-transcription
 │   │                       #   + groups `config`, `codex`, `db`, `workflow`
 │   ├── config.py           # Config dataclasses + three-layer loader, ${VAR} interpolation
 │   ├── config_validate.py  # `nerve config validate` (also used by sync and config PRs)
@@ -95,6 +95,7 @@ Run the commands below from the repository root (wherever you cloned it).
 │   ├── memory/             # files.py, memu_bridge.py (memU), loom.py (Loom), xmemory_bridge.py
 │   ├── skills/             # SkillManager — filesystem skills + DB index
 │   ├── tasks/              # task markdown files + manager
+│   ├── transcription/      # local Whisper for voice messages: host, installer, worker (own venv), service
 │   ├── notifications/      # NotificationService, silences, approval dispatch
 │   ├── workflows/          # workflow runs (service.py) and review loops (review_loop.py)
 │   ├── mcp_server/         # external MCP endpoint (/mcp/v1) + Codex loopback listener
@@ -235,8 +236,8 @@ gh pr create --repo https://github.com/ClickHouse/nerve \
 # Install / resync exactly what uv.lock says (what CI does)
 uv sync --locked --extra test
 
-# Run all tests (~1 minute)
-.venv/bin/pytest tests/ -v
+# Run all tests, one pytest-xdist worker for each CPU (about 4 minutes on 4 CPUs)
+.venv/bin/pytest tests/ -n auto -q
 
 # Run one file, one class, or a keyword selection
 .venv/bin/pytest tests/test_sessions.py -v
@@ -255,8 +256,10 @@ python3 scripts/check_migration_numbers.py origin/main
 .venv/bin/nerve doctor
 ```
 
-`tests/conftest.py` points `NERVE_HOME` at a temp directory, so the suite never
-touches a live install. The live Slack tests (`tests/test_slack_live*.py`) skip
+`tests/conftest.py` gives the suite a HOME of its own and each test a temp
+`NERVE_HOME`, and removes the shell's other `NERVE_*`, proxy and GitHub token
+variables, so the suite never touches a live install and runs the same on a
+hosted agent. The live Slack tests (`tests/test_slack_live*.py`) skip
 unless `NERVE_SLACK_TEST_*` variables are set — see `docs/testing-slack.md`.
 
 ### Frontend

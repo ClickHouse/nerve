@@ -11,6 +11,7 @@ import inspect
 import logging
 import os
 import re
+import secrets
 import socket
 import sys
 import uuid
@@ -74,10 +75,11 @@ from nerve.gateway.routes import (
     set_preview_serving,
 )
 from nerve.mcp_server import build_manager as _build_mcp_manager, mount_deferred as _mount_mcp_deferred
-from nerve.mcp_server.loopback import McpLoopbackServer
+from nerve.mcp_server.loopback import McpLoopbackServer, codex_uses_main_listener
 from nerve.observability.langfuse import (
     flush as langfuse_flush,
     init_langfuse,
+    load_traced_sessions,
 )
 from nerve.platform.activity import LEASE_BACKUP, keep_awake
 from nerve.setup_checks import scrub_secrets as _scrub
@@ -101,8 +103,8 @@ _engine: AgentEngine | None = None
 _cron_service = None  # CronService
 _workflow_run_service = None  # WorkflowRunService (nerve.workflows)
 _review_loop_service = None  # ReviewLoopService (nerve.workflows.review_loop)
-# StreamableHTTPSessionManager assigned during lifespan when
-# config.mcp_endpoint.enabled. The /mcp/v1 mount handler reads it; until
+# The MCP endpoint's session managers (McpManagers), assigned during lifespan
+# when config.mcp_endpoint.enabled. The /mcp/v1 mount handler reads it; until
 # lifespan finishes building it, the mount returns 503.
 _mcp_manager = None
 # CodexThreadSyncService assigned during lifespan when sync.codex.enabled.
@@ -300,6 +302,16 @@ async def _agent_snapshot(session_id: str) -> dict:
     return empty_snapshot(session_id)
 
 
+def _serving_model(session_record: dict | None) -> str | None:
+    """The model that answers the session in place of its own (None while
+    its own does, and when the engine cannot answer)."""
+    serving = getattr(_engine, "serving_model", None)
+    if session_record is None or serving is None:
+        return None
+    value = serving(session_record)
+    return value if isinstance(value, str) else None
+
+
 async def _send_session_status(
     websocket: WebSocket,
     session_id: str,
@@ -315,13 +327,16 @@ async def _send_session_status(
     roster (``agents``, the session's ``AgentSnapshot``) even when no turn
     runs. When the session is running, the accumulated stream buffer is
     attached so the client can rebuild ``streamingBlocks``, panels, todos,
-    and interaction state without waiting for new events.
+    and interaction state without waiting for new events. ``serving_model``
+    is the model that answers in place of the session's own: a client that
+    was not bound when it changed has missed the ``model_changed`` event.
     """
     status_msg: dict = {
         "type": "session_status",
         "session_id": session_id,
         "is_running": is_running,
         "status": session_record.get("status") if session_record else "unknown",
+        "serving_model": _serving_model(session_record),
     }
     if is_running:
         status_msg["buffered_events"] = broadcaster.get_buffer(session_id)
@@ -544,6 +559,9 @@ async def lifespan(app: FastAPI):
         # in place when the SDK initializes its OTEL tracer provider. Failures
         # are logged inside init_langfuse() and never propagate.
         init_langfuse(config)
+        # The sessions whose tracing switch is on (langfuse.sessions: opt_in),
+        # before the first turn can end a span.
+        await load_traced_sessions(db)
 
         # Initialize agent engine. Register the shutdown before the await:
         # initialize() starts memU's non-daemon thread before database writes
@@ -585,6 +603,8 @@ async def lifespan(app: FastAPI):
         # Start the external MCP manager and its Codex-facing loopback listener
         # before cron scheduling. The loopback listener serves the ASGI app
         # directly and is independent of the public gateway socket/TLS setup.
+        # When Codex sessions use the main listener (codex_uses_main_listener),
+        # the loopback listener has no user and does not start.
         mcp_run_ctx = None
         mcp_loopback_server = None
         if config.mcp_endpoint.enabled:
@@ -604,7 +624,17 @@ async def lifespan(app: FastAPI):
                 mcp_run_ctx = None
                 _mcp_manager = None
 
-            if _mcp_manager is not None:
+            if _mcp_manager is not None and codex_uses_main_listener(config):
+                # uvicorn binds this port when the lifespan startup ends, so
+                # the port is not serving yet: a Codex session that starts
+                # before that waits until _DrainingServer.startup() reports
+                # the listener (bounded, see CODEX_MCP_SERVING_WAIT_SECONDS).
+                _engine.set_codex_mcp_port(config.gateway.port, serving=False)
+                logger.info(
+                    "Codex sessions reach the MCP endpoint on the main listener, "
+                    "127.0.0.1:%d", config.gateway.port,
+                )
+            elif _mcp_manager is not None:
                 try:
                     from nerve.gateway.routes.codex import router as codex_router
 
@@ -620,7 +650,7 @@ async def lifespan(app: FastAPI):
                     startup_cleanups.append(
                         ("MCP loopback listener", mcp_loopback_server.close),
                     )
-                    _engine.set_mcp_loopback_port(mcp_loopback_server.port)
+                    _engine.set_codex_mcp_port(mcp_loopback_server.port)
                     logger.info(
                         "Codex MCP loopback listener live on 127.0.0.1:%d",
                         mcp_loopback_server.port,
@@ -1079,14 +1109,15 @@ async def lifespan(app: FastAPI):
     _engine.stop_accepting_turns()
 
     # Stop the loopback listener before the manager so no new requests
-    # arrive while the MCP task group is shutting down.
+    # arrive while the MCP task group is shutting down. The main listener
+    # stops before the lifespan shutdown starts.
     if mcp_loopback_server is not None:
         try:
             await mcp_loopback_server.close()
         except Exception as e:
             logger.warning("MCP loopback listener shutdown raised: %s", e)
-        if _engine is not None:
-            _engine.set_mcp_loopback_port(None)
+    if _engine is not None:
+        _engine.set_codex_mcp_port(None)
 
     # Shutdown: stop MCP manager before the engine it depends on.
     if mcp_run_ctx is not None:
@@ -1253,6 +1284,20 @@ def create_app() -> FastAPI:
     @app.exception_handler(PlatformSkillError)
     async def _platform_skill_handler(request, exc: PlatformSkillError):  # noqa: ANN001
         return JSONResponse(status_code=403, content={"detail": str(exc)})
+
+    # A required skill stays on: the organization that provides it decides.
+    from nerve.skills.manager import RequiredSkillError
+
+    @app.exception_handler(RequiredSkillError)
+    async def _required_skill_handler(request, exc: RequiredSkillError):  # noqa: ANN001
+        return JSONResponse(status_code=409, content={"detail": str(exc)})
+
+    # A create never replaces a skill: the id's folder already exists.
+    from nerve.skills.manager import SkillExistsError
+
+    @app.exception_handler(SkillExistsError)
+    async def _skill_exists_handler(request, exc: SkillExistsError):  # noqa: ANN001
+        return JSONResponse(status_code=409, content={"detail": str(exc)})
 
     # Setup field errors render as ``{"detail", "field"}`` so the wizard can
     # attach the message to the input it is about.
@@ -1432,6 +1477,18 @@ def create_app() -> FastAPI:
                     # dropped socket runs once, and every tab matches the
                     # queue entry and the started turn by it.
                     client_msg_id = _client_msg_id(data.get("client_msg_id"))
+                    # "steer": into the running turn where the runtime can
+                    # take it; anything else waits for the turn to end.
+                    send_mode = "steer" if data.get("mode") == "steer" else "queue"
+                    # The steering window open now: the message goes into
+                    # that turn only, not into one that starts while this
+                    # handler waits (for the echo below, for example).
+                    steer_window = _engine.steer_window(session_id) if send_mode == "steer" else None
+                    if send_mode == "steer" and steer_window is None:
+                        send_mode = "queue"
+                    if send_mode == "steer" and client_msg_id is None:
+                        # Other tabs match the echo and the delivery by it.
+                        client_msg_id = "srv_" + secrets.token_hex(8)
 
                     if session_id != active_session:
                         # Switch sessions. The web UI creates a session before
@@ -1513,6 +1570,8 @@ def create_app() -> FastAPI:
                             actor=connection.actor,
                             client_msg_id=client_msg_id,
                             origin="web",
+                            mode=send_mode,
+                            steer_window=steer_window,
                         )
                     )
                     _ws_runs.add(task)
@@ -1649,6 +1708,7 @@ def create_app() -> FastAPI:
                         result=data.get("result"),
                         denied=data.get("denied", False),
                         deny_message=data.get("message", ""),
+                        actor=connection.actor,
                     )
 
                 elif msg_type == "ping":
@@ -2110,6 +2170,13 @@ class _DrainingServer(uvicorn.Server):
         # shutdown.
         if not self.should_exit:
             super().handle_exit(self._drain_signal, None)
+
+    async def startup(self, sockets: list[socket.socket] | None = None) -> None:
+        await super().startup(sockets)
+        # The listeners accept connections now. Codex sessions that wait for
+        # the main listener (main-listener mode) start.
+        if self.started and _engine is not None:
+            _engine.mark_codex_mcp_serving()
 
     async def shutdown(self, sockets: list[socket.socket] | None = None) -> None:
         if self._drain_task is not None and not self._drain_task.done():

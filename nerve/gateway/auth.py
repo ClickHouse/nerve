@@ -484,18 +484,11 @@ class ActorContextError(ValueError):
     """The actor context header cannot be read."""
 
 
-def decode_actor_context(value: str) -> tuple[str, str | None]:
-    """Return the principal ID and display name in an actor context header.
+def _actor_context_claims(value: str) -> dict:
+    """Return the payload of an actor context header, without a check.
 
-    The value is a compact JWS. This function decodes the payload and does
-    not check the signature. Every reader of the header calls
-    :func:`read_actor_context`, which checks the signature and the claims
-    first when ``auth.external.gateway_jwks_file`` is set. Without it, Nerve
-    trusts every caller that can reach it, and external mode needs the
-    gateway to be the only caller.
-
-    The principal ID is returned as a canonical lower-case UUID string.
-    Raises :class:`ActorContextError` when the value cannot be read.
+    Raises :class:`ActorContextError` when the value is not a compact JWS
+    with a base64url JSON object as its payload.
     """
     parts = value.split(".")
     if len(parts) != 3:
@@ -510,6 +503,23 @@ def decode_actor_context(value: str) -> tuple[str, str | None]:
         raise ActorContextError("The actor context payload is not base64url JSON") from e
     if not isinstance(claims, dict):
         raise ActorContextError("The actor context payload is not a JSON object")
+    return claims
+
+
+def decode_actor_context(value: str) -> tuple[str, str | None]:
+    """Return the principal ID and display name in an actor context header.
+
+    The value is a compact JWS. This function decodes the payload and does
+    not check the signature. Every reader of the header calls
+    :func:`read_actor_context`, which checks the signature and the claims
+    first when ``auth.external.gateway_jwks_file`` is set. Without it, Nerve
+    trusts every caller that can reach it, and external mode needs the
+    gateway to be the only caller.
+
+    The principal ID is returned as a canonical lower-case UUID string.
+    Raises :class:`ActorContextError` when the value cannot be read.
+    """
+    claims = _actor_context_claims(value)
 
     principal = claims.get("principal_id")
     if not isinstance(principal, str):
@@ -535,6 +545,88 @@ def decode_actor_context(value: str) -> tuple[str, str | None]:
     except UnicodeEncodeError as e:
         raise ActorContextError("The actor context display name is not valid UTF-8") from e
     return principal_id, display_name
+
+
+def actor_context_credential(value: str) -> tuple[str | None, str | None]:
+    """Return the ``source`` and ``authentication_method`` in an actor context header.
+
+    They tell how the person signed in at the gateway: ``web`` and
+    ``gateway_session`` for a browser session, ``api`` and ``api_token`` for
+    a personal API token. A claim that is not a string is ``None``. As
+    :func:`decode_actor_context`, this function does not check the
+    signature: give it only a value that :func:`read_actor_context` accepted.
+    Raises :class:`ActorContextError` when the value cannot be read.
+    """
+    claims = _actor_context_claims(value)
+    source = claims.get("source")
+    method = claims.get("authentication_method")
+    return (
+        source if isinstance(source, str) else None,
+        method if isinstance(method, str) else None,
+    )
+
+
+# The actor context member that names the tools of a person's MCP client for
+# the request (see nerve.mcp_server.person). The gateway sets it only on a
+# person's request to the MCP endpoint.
+MCP_TOOLS_CLAIM = "mcp_tools"
+MAXIMUM_MCP_TOOLS = 64
+_MCP_TOOL_NAME = re.compile(r"[A-Za-z0-9_.-]{1,128}")
+
+
+def actor_context_mcp_tools(value: str) -> frozenset[str] | None:
+    """Return the tool names in the ``mcp_tools`` member of an actor context header.
+
+    ``None`` when the member is absent. The member must be a JSON array of
+    at most :data:`MAXIMUM_MCP_TOOLS` different strings, and each string
+    must match ``[A-Za-z0-9_.-]{1,128}``. As
+    :func:`decode_actor_context`, this function does not check the
+    signature: give it only a value that :func:`read_actor_context` accepted.
+    Raises :class:`ActorContextError` when the value cannot be read or the
+    member has another form.
+    """
+    claims = _actor_context_claims(value)
+    if MCP_TOOLS_CLAIM not in claims:
+        return None
+    names = claims[MCP_TOOLS_CLAIM]
+    if not isinstance(names, list):
+        raise ActorContextError("The actor context mcp_tools is not a JSON array")
+    if len(names) > MAXIMUM_MCP_TOOLS:
+        raise ActorContextError(
+            f"The actor context mcp_tools has more than {MAXIMUM_MCP_TOOLS} names"
+        )
+    if not all(isinstance(name, str) and _MCP_TOOL_NAME.fullmatch(name) for name in names):
+        raise ActorContextError("The actor context mcp_tools has a name that is not a tool name")
+    tools = frozenset(names)
+    if len(tools) != len(names):
+        raise ActorContextError("The actor context mcp_tools has a name more than once")
+    return tools
+
+
+# The actor context member that names the client of a person's MCP request
+# (for example ``claude-code``), on the requests that have ``mcp_tools``. The
+# client says its name itself: it names the person's satellite session and
+# grants nothing.
+MCP_CLIENT_CLAIM = "mcp_client"
+_MCP_CLIENT_NAME = re.compile(r"[A-Za-z0-9_.-]{1,64}")
+
+
+def actor_context_mcp_client(value: str) -> str | None:
+    """Return the client name in the ``mcp_client`` member of an actor context header.
+
+    ``None`` when the member is absent. The member must be a string that
+    matches ``[A-Za-z0-9_.-]{1,64}``. As :func:`decode_actor_context`, this
+    function does not check the signature: give it only a value that
+    :func:`read_actor_context` accepted. Raises :class:`ActorContextError`
+    when the value cannot be read or the member has another form.
+    """
+    claims = _actor_context_claims(value)
+    if MCP_CLIENT_CLAIM not in claims:
+        return None
+    name = claims[MCP_CLIENT_CLAIM]
+    if not isinstance(name, str) or not _MCP_CLIENT_NAME.fullmatch(name):
+        raise ActorContextError("The actor context mcp_client is not a client name")
+    return name
 
 
 NO_ACTOR_KEYS_DETAIL = (
@@ -599,8 +691,13 @@ def _request_target(scope: Scope) -> str:
 def _check_actor_context(
     value: str, scope: Scope, settings: ExternalAuthConfig,
 ) -> tuple[str, str | None]:
-    """Verify *value* against the request in *scope*, then decode it."""
+    """Verify *value* against the request in *scope*, then decode it.
+
+    When the check passes, the scope state of the request records it (see
+    :func:`actor_context_verified`).
+    """
     websocket = scope["type"] == "websocket"
+    verified = False
     try:
         actor_context_verifier(settings).verify(
             value,
@@ -608,6 +705,7 @@ def _check_actor_context(
             target=_request_target(scope),
             websocket=websocket,
         )
+        verified = True
     except (AssertionRejected, KeysUnavailable) as e:
         if settings.verification != EXTERNAL_VERIFICATION_LOG:
             logger.warning("%s refused: %s", ACTOR_CONTEXT_HEADER, e)
@@ -618,12 +716,32 @@ def _check_actor_context(
             "%s check failed; it is used anyway, because "
             "auth.external.verification is log: %s", ACTOR_CONTEXT_HEADER, e,
         )
-    return decode_actor_context(value)
+    identity = decode_actor_context(value)
+    if verified:
+        scope.setdefault("state", {})[ACTOR_CONTEXT_VERIFIED_STATE] = True
+    return identity
 
 
 # Where ActorContextMiddleware leaves the outcome of the check in the scope
 # state: the principal ID and display name, or the error to raise.
 ACTOR_CONTEXT_STATE = "nerve_actor_context"
+
+# Where _check_actor_context records in the scope state that the actor context
+# of the request passed the check. A header that ``verification: log`` lets
+# through after a failed check has no record.
+ACTOR_CONTEXT_VERIFIED_STATE = "nerve_actor_context_verified"
+
+
+def actor_context_verified(scope: Scope) -> bool:
+    """Return ``True`` when the actor context of the request in *scope* passed
+    the check of the gateway's signature and claims on this request.
+
+    ``False`` without ``auth.external.gateway_jwks_file``, and for a header
+    that ``verification: log`` lets through after a failed check or without
+    a usable key set.
+    """
+    state = scope.get("state")
+    return isinstance(state, dict) and state.get(ACTOR_CONTEXT_VERIFIED_STATE) is True
 
 
 class ActorContextMiddleware:
@@ -773,6 +891,13 @@ async def require_auth(request: Request) -> Actor:
         if refreshed:
             request.state.refreshed_token = refreshed
     return actor
+
+
+def refuse_non_person(actor: Actor, detail: object) -> None:
+    """Answer 403 with ``detail`` for an actor that is not a person: a
+    system or MCP token. For a change that only a person makes."""
+    if not actor.is_human:
+        raise HTTPException(status_code=403, detail=detail)
 
 
 async def authenticate_websocket(websocket: WebSocket) -> Actor | None:

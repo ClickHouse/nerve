@@ -27,6 +27,7 @@ from nerve.gateway.routes import (
     actors,
     artifacts,
     agents,
+    chat_shares,
     auth,
     setup,
     settings,
@@ -35,6 +36,7 @@ from nerve.gateway.routes import (
     tasks,
     plans,
     skills,
+    skills_library,
     mcp_servers,
     mcp_apps,
     memory,
@@ -92,6 +94,8 @@ def register_all_routes() -> APIRouter:
     router.include_router(agents.router)
     router.include_router(tasks.router)
     router.include_router(plans.router)
+    # Before the skill routes, whose /api/skills/{skill_id:path} takes any rest.
+    router.include_router(skills_library.router)
     router.include_router(skills.router)
     router.include_router(mcp_servers.router)
     router.include_router(mcp_apps.router)
@@ -100,9 +104,11 @@ def register_all_routes() -> APIRouter:
     # Only with artifacts.preview: with the switch off no preview route exists.
     if get_config().artifacts_preview_active:
         router.include_router(preview.router)
-    # Only in external mode with artifacts.publish: the Publish button.
+    # Only in external mode with artifacts.publish: the Publish button and
+    # the shares of chats.
     if publish_active(get_config()):
         router.include_router(artifacts.router)
+        router.include_router(chat_shares.router)
     router.include_router(diagnostics.router)
     router.include_router(cron.router)
     router.include_router(sources.router)

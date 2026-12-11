@@ -48,7 +48,7 @@ from nerve.agent.backends.base import (
     config_excluded_tools,
     runtime_only_catalog_tools,
 )
-from nerve.agent.backends.codex import daybreak
+from nerve.agent.backends.codex import daybreak, gateway_models
 from nerve.agent.backends.codex.appserver import (
     CodexAppServerClient,
     CodexRpcError,
@@ -71,6 +71,7 @@ from nerve.inference_principal import (
     session_inference_headers,
     system_inference_headers,
 )
+from nerve.skills.library_proposals import LIBRARY_TOOLS
 
 logger = logging.getLogger(__name__)
 
@@ -213,6 +214,10 @@ _ENDPOINT_HEADER_ENVS = {
     INFERENCE_ORIGIN_HEADER: "NERVE_CODEX_INFERENCE_ORIGIN",
 }
 
+# Endpoint mode: the catalog file with the Daybreak models (see
+# ``gateway_models``), under ``<CODEX_HOME>/nerve-managed``.
+_CATALOG_FILE_NAME = "gateway-model-catalog.json"
+
 
 def _inherited_env() -> dict[str, str]:
     """The environment of Nerve for a Codex process, without inference headers.
@@ -309,6 +314,7 @@ class CodexBackend:
         supports_cache_ttl=False,
         interactive_builtins=True,
         reports_context_window=True,
+        supports_steer=True,
     )
 
     def __init__(self, deps: Any):
@@ -329,6 +335,9 @@ class CodexBackend:
         self._cli_version: tuple[int, ...] | None = None
         # The not-fatal ``cli_version_problem`` of that version, if any.
         self._cli_warning: str | None = None
+        # Endpoint mode: the Codex binary and version that the catalog file
+        # was built for, and its path (``None``: no file).
+        self._catalog: tuple[tuple[str, str] | None, str | None] = (None, None)
 
     def catalog(self, entries: list[dict]) -> dict[str, Any]:
         """Digest a ``model/list`` (``includeHidden``) result.
@@ -433,8 +442,20 @@ class CodexBackend:
             return self.codex.cron_model
         return self.codex.model
 
+    def nerve_tools_served(self) -> bool:
+        """Whether a session reaches Nerve's tools: this process serves the
+        MCP endpoint at a port on 127.0.0.1 (the main listener's or the
+        loopback listener's) and Nerve mints session tokens. The same check
+        decides the ``nerve`` server of :meth:`build_config_overrides`.
+        :meth:`create_client` waits until that listener serves."""
+        return bool(self._deps.gateway_port()) and self._deps.mint_session_token is not None
+
     def excluded_tools(self) -> set[str]:
-        return config_excluded_tools(self.config)
+        excluded = config_excluded_tools(self.config, self._deps.library())
+        if not self.nerve_tools_served():
+            # The guidance of the library in the prompt follows these tools.
+            excluded |= LIBRARY_TOOLS
+        return excluded
 
     async def validate_model(self, model: str) -> None:
         """Reject obvious cross-backend model leakage before spawning Codex.
@@ -478,10 +499,41 @@ class CodexBackend:
 
     # -- client construction --------------------------------------------- #
 
+    async def build_model_catalog(self, version: str) -> None:
+        """With ``codex.base_url``, write the catalog file with the Daybreak
+        models (see ``gateway_models``), once for each Codex binary and
+        *version*. A failed build changes nothing, and the next preflight or
+        session builds again. Never raises: without a file, Codex uses its
+        bundled catalog."""
+        key = (self.codex.bin_path, version)
+        if not self.codex.base_url or self._catalog[0] == key:
+            return
+        path: str | None = None
+        try:
+            bundled = await asyncio.to_thread(
+                gateway_models.read_bundled_catalog, self.codex.bin_path,
+            )
+            if bundled is None:
+                return
+            models = gateway_models.extend_catalog(bundled)
+            if models is not None:
+                file = Path(self._home_dir()) / "nerve-managed" / _CATALOG_FILE_NAME
+                await asyncio.to_thread(gateway_models.write_catalog, file, models)
+                path = str(file)
+        except Exception as e:  # never fail a preflight or a session for it
+            logger.warning("Could not write the Codex model catalog file: %s", e)
+            return
+        self._catalog = (key, path)
+
     async def create_client(self, spec: SessionSpec) -> "CodexClient":
-        await self._check_cli_version()
+        await self.build_model_catalog(await self._check_cli_version())
         if self.codex.ultracode.enabled:
             await ensure_ultracode_installed(self.config)
+        if self.nerve_tools_served():
+            # The ``nerve`` server is required: Codex fails the thread when
+            # it cannot connect. The main listener serves only after the
+            # gateway's startup, so a session that starts earlier waits.
+            await self._deps.mcp_serving()
         client = CodexClient(self, spec)
         try:
             await client.connect()
@@ -532,6 +584,7 @@ class CodexBackend:
         async with self._preflight_lock:
             try:
                 version = await self._check_cli_version()
+                await self.build_model_catalog(version)
                 async def _decline(method: str, params: dict) -> dict:
                     if method.endswith("requestApproval"):
                         return {"decision": "decline"}
@@ -712,8 +765,8 @@ class CodexBackend:
             pass
 
         # Nerve tools over the gateway's Streamable HTTP MCP endpoint.
-        port = self._deps.gateway_port()
-        if port and self._deps.mint_session_token is not None:
+        if self.nerve_tools_served():
+            port = self._deps.gateway_port()
             base = "mcp_servers.nerve"
             # Requests to the mounted app's root must retain the trailing
             # slash.  Respect a customized endpoint path instead of silently
@@ -928,7 +981,8 @@ class CodexBackend:
         hold an OpenAI key, and the endpoint is a different service. With a
         key, the provider reads it from the child environment (``env_key``),
         so the key is never in argv. Without a key, Codex sends no
-        credential.
+        credential. When :meth:`build_model_catalog` wrote a catalog file,
+        ``model_catalog_json`` names it.
 
         ``headers``: the inference headers that each request of the process
         names, by header name (see :meth:`_endpoint_headers`). The provider
@@ -946,6 +1000,8 @@ class CodexBackend:
         ]
         if self.codex.api_key:
             overrides.append(f"{base}.env_key={_toml_str(_ENDPOINT_KEY_ENV)}")
+        if self._catalog[1]:
+            overrides.append(f"model_catalog_json={_toml_str(self._catalog[1])}")
         named = self._endpoint_headers(headers)
         if named:
             # A table value: for a header name in a quoted part of a dotted
@@ -1043,6 +1099,20 @@ class CodexClient(AgentClient):
         # item id -> item payload from item/started (approval correlation
         # + fileChange fan-out bookkeeping).
         self._items: dict[str, dict] = {}
+        # agentMessage item id -> its text so far, until item/completed. A
+        # steered message stops the answer that Codex writes: the item never
+        # completes, and its text goes back (SteerDelivered.retracted_text).
+        self._open_messages: dict[str, str] = {}
+        # agentMessage items that a steered message stopped: later deltas of
+        # them are dropped.
+        self._dropped_messages: set[str] = set()
+        # clientUserMessageId of each message that steer() sent in this turn
+        # and that is not in the conversation yet.
+        self._steer_ids: set[str] = set()
+        # The ids of steered messages whose userMessage item reached the
+        # transport, also while the consumer of the turn lags behind.
+        self._arrived_steers: set[str] = set()
+        self._transport.on_notification = self._note_arrival
         # Latest thread/tokenUsage/updated for the active turn.
         self._turn_usage: dict | None = None
         # Cumulative `total` from the latest tokenUsage notification on this
@@ -1366,6 +1436,10 @@ class CodexClient(AgentClient):
         self._last_error = None
         self._cyber_refusal = False
         self._items.clear()
+        self._open_messages.clear()
+        self._dropped_messages.clear()
+        self._steer_ids.clear()
+        self._arrived_steers.clear()
         self._ultracode_usage = None
         self._ultracode_estimated_cost = 0.0
         self._ultracode_worker_count = 0
@@ -1535,7 +1609,12 @@ class CodexClient(AgentClient):
 
         if method == "item/agentMessage/delta":
             delta = params.get("delta") or params.get("text") or ""
-            if delta:
+            item_id = str(params.get("itemId") or "")
+            if delta and item_id not in self._dropped_messages:
+                if item_id:
+                    self._open_messages[item_id] = (
+                        self._open_messages.get(item_id, "") + str(delta)
+                    )
                 out.append(ev.TextDelta(text=str(delta)))
 
         elif method in (
@@ -1668,7 +1747,9 @@ class CodexClient(AgentClient):
             self._items[item_id] = item
         out: list[ev.AgentEvent] = []
 
-        if item_type == "commandExecution":
+        if item_type == "userMessage":
+            out.extend(self._steer_delivered(item))
+        elif item_type == "commandExecution":
             out.append(ev.ToolUse(
                 tool_use_id=item_id or None,
                 name="Bash",
@@ -1754,7 +1835,11 @@ class CodexClient(AgentClient):
         started = self._items.pop(item_id, None)
         out: list[ev.AgentEvent] = []
 
-        if item_type == "commandExecution":
+        if item_type == "agentMessage":
+            self._open_messages.pop(item_id, None)
+        elif item_type == "userMessage":
+            out.extend(self._steer_delivered(item))
+        elif item_type == "commandExecution":
             exit_code = item.get("exitCode")
             is_error = isinstance(exit_code, int) and exit_code != 0
             output = str(item.get("aggregatedOutput") or "")
@@ -1831,6 +1916,37 @@ class CodexClient(AgentClient):
             ))
         # agentMessage completion: text was already streamed via deltas.
         return out
+
+    def _note_arrival(self, note: dict) -> None:
+        """Remember a steered message's userMessage item when the transport
+        gets it (see :meth:`arrived_steers`)."""
+        if note.get("method") not in ("item/started", "item/completed"):
+            return
+        item = (note.get("params") or {}).get("item") or {}
+        client_id = str(item.get("clientId") or "") if isinstance(item, dict) else ""
+        if item.get("type") == "userMessage" and client_id in self._steer_ids:
+            self._arrived_steers.add(client_id)
+
+    def arrived_steers(self) -> set[str]:
+        """The ids of the steered messages that are in the conversation:
+        their userMessage item reached the transport, whether or not
+        :meth:`receive_turn` yielded their ``SteerDelivered`` yet."""
+        return set(self._arrived_steers)
+
+    def _steer_delivered(self, item: dict) -> list[ev.AgentEvent]:
+        """``SteerDelivered`` for the ``userMessage`` item of a message that
+        :meth:`steer` sent (its ``clientId``), once. The turn's own input has
+        no ``clientId``. The answer that Codex was writing at this point
+        never completes: its text goes back, and its later deltas are
+        dropped."""
+        client_id = str(item.get("clientId") or "")
+        if not client_id or client_id not in self._steer_ids:
+            return []
+        self._steer_ids.discard(client_id)
+        retracted = "".join(self._open_messages.values())
+        self._dropped_messages.update(self._open_messages)
+        self._open_messages.clear()
+        return [ev.SteerDelivered(client_msg_id=client_id, retracted_text=retracted)]
 
     async def _snapshot_pre_image(self, path: str, change: dict) -> None:
         """Capture the BEFORE-content of a changed file (once per path).
@@ -2468,6 +2584,43 @@ class CodexClient(AgentClient):
                 }, timeout=10.0)
             except (CodexRpcError, TransportDiedError) as e:
                 logger.debug("codex interrupt failed: %s", e)
+
+    async def steer(self, turn: TurnInput, client_msg_id: str) -> bool:
+        """``turn/steer`` into the current turn. Codex refuses it when the
+        turn has ended or is another one, and for review and compact turns:
+        then ``False``. When the request gets no answer (the app-server is
+        slow or ended), Codex can have the message: then ``True``, and the
+        delivery stays known by its id. The engine queues a message that its
+        turn did not deliver when the turn ends, so it runs once either way."""
+        if not self._thread_id or not self._turn_id or not client_msg_id:
+            return False
+        # Known before the request: the userMessage item can come before
+        # the response is read.
+        self._steer_ids.add(client_msg_id)
+        try:
+            await self._transport.request("turn/steer", {
+                "threadId": self._thread_id,
+                "expectedTurnId": self._turn_id,
+                "clientUserMessageId": client_msg_id,
+                "input": self._build_input_items(turn),
+            }, timeout=10.0)
+        except CodexRpcError as e:
+            self._steer_ids.discard(client_msg_id)
+            logger.info(
+                "Codex session %s: steer not taken: %s",
+                self._spec.session_id[:8], e,
+            )
+            return False
+        except TransportDiedError as e:
+            logger.warning(
+                "Codex session %s: steer without an answer, delivery unknown: %s",
+                self._spec.session_id[:8], e,
+            )
+        return True
+
+    @property
+    def supports_steer(self) -> bool:
+        return True
 
     async def stop_task(self, task_id: str) -> None:
         # The app-server has no per-agent stop: collab agents end with the

@@ -127,6 +127,22 @@ describe('ImageViewerHost', () => {
     open.mockRestore();
   });
 
+  it('without file actions, closes on a file that does not load as an image and opens nothing', async () => {
+    const open = vi.spyOn(window, 'open').mockImplementation(() => null);
+    render(<><ImageViewerHost fileActions={false} /><Message urls={['/u/a.png', '/u/broken.png']} /></>);
+    await clickImage('broken.png');
+    await act(async () => {});
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    // A step to it from an image that loads closes the viewer too.
+    await clickImage('a.png');
+    const viewer = await screen.findByRole('dialog');
+    expect(within(viewer).queryByRole('link')).toBeNull();
+    await userEvent.click(within(viewer).getByRole('button', { name: /next/i }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+    expect(open).not.toHaveBeenCalled();
+    open.mockRestore();
+  });
+
   it('gives an SVG file with no size of its own the size of a CSS image, 300 × 150', async () => {
     class SizelessImage extends FakeImage {
       naturalWidth = 0;

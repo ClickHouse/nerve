@@ -17,6 +17,7 @@ from __future__ import annotations
 import dataclasses
 import logging
 import uuid
+from collections.abc import Iterable
 from typing import TYPE_CHECKING, Any, Callable
 
 from nerve.channels.hosted.auth import GatewayTokenVerifier
@@ -30,7 +31,7 @@ from nerve.channels.hosted.contract import (
 from nerve.channels.hosted.intake import EventConsumer, InboxReader, ReaderSettings
 from nerve.channels.hosted.manager import StreamManager
 from nerve.channels.hosted.operations import OperationRunner, OperationTiming
-from nerve.channels.hosted.providers import hosted_chat_providers
+from nerve.channels.hosted.providers import HostedChatProvider, hosted_chat_providers
 from nerve.channels.hosted.sources import (
     HostedSourceConsumer,
     chat_subscription,
@@ -50,7 +51,7 @@ logger = logging.getLogger(__name__)
 
 # What Nerve accepts from the gateway on every stream. The whole protocol
 # frame keeps every admitted event deliverable, and the transfer limit is the
-# largest file a read can return.
+# largest range of a file that one read can return.
 RECEIVE_LIMITS = StreamLimits(
     frame_bytes=MAX_FRAME_BYTES,
     transfer_bytes=MAX_TRANSFER_BYTES,
@@ -72,11 +73,26 @@ def hosted_channel_providers(config: NerveConfig) -> list[str]:
 def hosted_providers(config: NerveConfig) -> list[str]:
     """Every provider whose traffic comes from the gateway: chat, then sources.
 
-    A hosted source that is switched off is included too: the gateway is
-    told that the agent subscribes to nothing, and the records already on
-    their way are kept for when it is switched on.
+    A hosted GitHub source that is switched off is included too: the gateway
+    is told that the agent subscribes to nothing, and the records already on
+    their way are kept for when it is switched on. Linear is included while
+    it is switched on (see :func:`~nerve.channels.hosted.sources.hosted_sources`).
     """
     return hosted_channel_providers(config) + hosted_sources(config)
+
+
+def published_subscriptions(
+    config: NerveConfig, sources: Iterable[str], chat_providers: Iterable[HostedChatProvider],
+) -> Subscriptions:
+    """The ``subscriptions`` payload: the hosted *sources* that are switched
+    on, then each of the *chat_providers* that the frame names
+    (``subscribes``) while it is switched on."""
+    body = subscriptions_for(config, sources)
+    chat = tuple(
+        chat_subscription(provider.name)
+        for provider in chat_providers if provider.subscribes and provider.switched_on(config)
+    )
+    return dataclasses.replace(body, sources=body.sources + chat) if chat else body
 
 
 class HostedChannelRuntime:
@@ -204,13 +220,7 @@ class HostedChannelRuntime:
         """
         if not self._publishes:
             return None
-        config = self._config()
-        body = subscriptions_for(config, self.sources)
-        chat = tuple(
-            chat_subscription(provider.name)
-            for provider in self._subscribing if provider.switched_on(config)
-        )
-        return dataclasses.replace(body, sources=body.sources + chat) if chat else body
+        return published_subscriptions(self._config(), self.sources, self._subscribing)
 
     async def republish_subscriptions(self) -> str | None:
         """Send the subscriptions again on every open stream, after a reload.

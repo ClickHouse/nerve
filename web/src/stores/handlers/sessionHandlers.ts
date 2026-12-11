@@ -1,6 +1,6 @@
 import type { WSMessage } from '../../api/websocket';
 import type { PanelTab, Session } from '../../types/chat';
-import { applyStreamEvent, rebuildPanelTabsFromBuffer, deriveStatus, extractTodosFromBuffer, extractCCTasksFromBuffer } from '../helpers/bufferReplay';
+import { rebuildPanelTabsFromBuffer, deriveStatus, extractTodosFromBuffer, extractCCTasksFromBuffer, replayTurn } from '../helpers/bufferReplay';
 import { hydrateMessage } from '../../utils/hydrateMessage';
 import { reloadSessionsSoon } from '../helpers/sessionsReload';
 import { useAgentStore } from '../agentStore';
@@ -18,8 +18,9 @@ const KEPT_ON_REPLAY: ReadonlySet<PanelTab['type']> = new Set(['agents', 'agent'
  */
 export function emptyChatView(): Partial<ChatState> {
   return {
-    messages: [], streamingBlocks: [], isStreaming: false,
-    agentStatus: { state: 'idle' }, contextUsage: null, backendStatus: null,
+    messages: [], messagesHasMore: false, loadingEarlier: false,
+    streamingBlocks: [], isStreaming: false,
+    agentStatus: { state: 'idle' }, contextUsage: null, backendStatus: null, servingModel: null,
     currentTodos: [], currentCCTasks: [], pendingInteraction: null,
     planSummaries: {}, planEditRequest: null,
     panels: [], activePanelId: null, panelVisible: false,
@@ -123,6 +124,10 @@ export function handleSessionStatus(
   // The server bound the socket to this session, so it has it: a session
   // that was missing a connect ago exists now.
   if (get().missingSession === msg.session_id) set({ missingSession: null });
+  // The model that answers in place of the session's own, for the header's
+  // badge. Its change events reach a session only while it is on screen, so
+  // every bind says where the session is now.
+  if (msg.serving_model !== undefined) set({ servingModel: msg.serving_model });
   // The roster snapshot rides on every bind and switch, idle sessions included.
   if (msg.agents) {
     useAgentStore.getState().hydrate(msg.agents);
@@ -135,6 +140,14 @@ export function handleSessionStatus(
         : sess;
       set((s) => ({ sessions: s.sessions.map(patch), searchResults: s.searchResults?.map(patch) ?? null }));
     }
+  }
+  // The bind's snapshot is the server's queue and steering now: a send of
+  // this tab that it listed before and lists no more ran or left.
+  if (msg.agents) {
+    const listed = [...(msg.agents.queue ?? []).map(q => q.client_msg_id), ...(msg.agents.steering ?? []).map(e => e.client_msg_id)];
+    useAgentStore.getState().dropConfirmedSends(new Set(listed.filter((id): id is string => !!id)));
+  } else if (!msg.is_running) {
+    useAgentStore.getState().dropConfirmedSends();
   }
   if (!msg.is_running) {
     // The turn on screen ended while the socket was down (a phone that slept,
@@ -162,11 +175,15 @@ export function handleSessionStatus(
   }
   const bufferedEvents = msg.buffered_events;
   if (bufferedEvents) {
-    // Reset blocks and rebuild from buffer
-    blocks = [];
-    for (const event of bufferedEvents) {
-      blocks = applyStreamEvent(blocks, event);
-    }
+    // Reset blocks and rebuild from buffer. The rows that steered messages
+    // made in this turn are made again: the replay holds the whole turn.
+    const replayed = replayTurn(bufferedEvents);
+    blocks = replayed.blocks;
+    const messages = [
+      ...get().messages.filter(m => !m.livePart && !(m.role === 'user' && m.client_msg_id && replayed.steered.has(m.client_msg_id))),
+      ...replayed.parts,
+    ];
+    for (const id of replayed.steered) useAgentStore.getState().steerDelivered(id);
     // Rebuild panel tabs from buffered events
     const restored = rebuildPanelTabsFromBuffer(bufferedEvents);
 
@@ -258,6 +275,7 @@ export function handleSessionStatus(
     const shown = restored.panels.filter(p => p.id !== quietPlanId);
     const update: Record<string, unknown> = {
       isStreaming: true,
+      messages,
       streamingBlocks: blocks,
       agentStatus: deriveStatus(blocks),
       panels,
@@ -463,6 +481,21 @@ export function handleAnswerInjected(
       }],
     }));
   }
+}
+
+export function handleLibraryDecision(
+  msg: Extract<WSMessage, { type: 'library_decision' }>,
+  get: Get,
+  set: Set,
+): void {
+  // Nerve wrote a decision of the skills library into the transcript of this
+  // session. The event carries the stored row with its id, so a history read
+  // that has it already keeps one card.
+  if (msg.session_id !== get().activeSession) return;
+  const id = msg.message?.id;
+  if (typeof id !== 'number' || get().messages.some(m => m.id === id)) return;
+  const hydrated = hydrateMessage(msg.message);
+  set(s => ({ messages: [...s.messages, hydrated] }));
 }
 
 export function handleUserMessage(

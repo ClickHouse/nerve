@@ -17,7 +17,7 @@ import re
 import sys
 from queue import Queue
 from types import SimpleNamespace
-from unittest.mock import MagicMock
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
@@ -35,6 +35,11 @@ def _reset_lf_state(monkeypatch):
     lf._auth_ok = False
     lf._usage_rewriter = False
     lf._client = None
+    lf._session_mode = lf.SESSIONS_ALL
+    lf._traced_sessions = frozenset()
+    lf._spans_sent = 0
+    lf._spans_dropped = 0
+    lf._unpatched_receive_messages = None
     for var in (
         "LANGFUSE_PUBLIC_KEY", "LANGFUSE_SECRET_KEY", "LANGFUSE_HOST",
         "LANGFUSE_BASE_URL",
@@ -45,6 +50,9 @@ def _reset_lf_state(monkeypatch):
     lf._enabled = False
     lf._redact_patterns = []
     lf._client = None
+    lf._session_mode = lf.SESSIONS_ALL
+    lf._traced_sessions = frozenset()
+    lf._unpatched_receive_messages = None
 
 
 def _config_with(**kwargs):
@@ -1014,3 +1022,531 @@ def test_flush_swallows_errors(monkeypatch):
     fakes.client.flush.side_effect = RuntimeError("network gone")
     # Must not raise.
     lf.flush()
+
+
+# ---------------------------------------------------------------------------
+# langfuse.sessions — tracing only the sessions whose switch is on
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("value, mode", [
+    ("all", "all"), ("opt_in", "opt_in"), (" OPT_IN ", "opt_in"), ("All", "all"),
+])
+def test_session_mode_values(value, mode):
+    assert lf.resolve_session_mode(value) == mode
+
+
+@pytest.mark.parametrize("value", ["opt-in", "everything", "", None, "true", 1])
+def test_unknown_session_mode_is_opt_in(value, caplog):
+    with caplog.at_level("WARNING", logger=lf.__name__):
+        assert lf.resolve_session_mode(value) == lf.SESSIONS_OPT_IN
+    assert "langfuse.sessions" in caplog.text
+
+
+def _ended_span(session_id=None):
+    """A span as the processor passes it to the filter when it ends."""
+    attributes = {"session.id": session_id} if session_id else {}
+    return SimpleNamespace(end_time=1, attributes=attributes)
+
+
+def _starting_span(session_id=None):
+    """A span as the processor passes it to the filter when it starts."""
+    attributes = {"session.id": session_id} if session_id else {}
+    return SimpleNamespace(end_time=None, attributes=attributes)
+
+
+def _init_with_mode(monkeypatch, sessions):
+    fakes = _install_fake_langfuse(monkeypatch, auth_ok=True)
+    propagation = MagicMock()
+    monkeypatch.setattr(lf, "_install_session_propagation", propagation)
+    cfg = _config_with(public_key="pk-lf-x", secret_key="sk-lf-x", sessions=sessions)
+    assert lf.init_langfuse(cfg) is True
+    return fakes, propagation, fakes.constructor.call_args.kwargs["should_export_span"]
+
+
+def test_default_mode_traces_every_session_as_before(monkeypatch):
+    fakes, propagation, should_export = _init_with_mode(monkeypatch, "all")
+
+    assert lf.get_status()["mode"] == "all"
+    propagation.assert_not_called()
+    assert should_export(_ended_span()) is True
+    assert should_export(_ended_span("s-anything")) is True
+    fakes.span_filter.return_value = False
+    assert should_export(_ended_span("s-anything")) is False
+
+
+def test_opt_in_sends_only_spans_of_traced_sessions(monkeypatch):
+    _, propagation, should_export = _init_with_mode(monkeypatch, "opt_in")
+    propagation.assert_called_once()
+    lf.set_traced_sessions(["s-on"])
+
+    assert should_export(_ended_span("s-on")) is True
+    assert should_export(_ended_span("s-off")) is False
+    assert should_export(_ended_span()) is False   # no session: dropped
+    status = lf.get_status()
+    assert (status["mode"], status["traced_sessions"]) == ("opt_in", 1)
+    assert (status["spans_sent"], status["spans_dropped"]) == (1, 2)
+
+
+def test_opt_in_start_time_answer_ignores_the_session(monkeypatch):
+    """The processor asks at span start to mark the trace's root. That answer
+    must not depend on the switch, and is not counted."""
+    _, _, should_export = _init_with_mode(monkeypatch, "opt_in")
+
+    assert should_export(_starting_span("s-off")) is True
+    assert should_export(_starting_span()) is True
+    status = lf.get_status()
+    assert (status["spans_sent"], status["spans_dropped"]) == (0, 0)
+
+
+def test_spans_the_default_filter_drops_are_not_counted(monkeypatch):
+    fakes, _, should_export = _init_with_mode(monkeypatch, "opt_in")
+    lf.set_traced_sessions(["s-on"])
+    fakes.span_filter.return_value = False
+
+    assert should_export(_ended_span("s-on")) is False
+    assert (lf.get_status()["spans_sent"], lf.get_status()["spans_dropped"]) == (0, 0)
+
+
+def test_an_unknown_mode_filters_like_opt_in(monkeypatch):
+    _, propagation, should_export = _init_with_mode(monkeypatch, "everything")
+
+    assert lf.get_status()["mode"] == "opt_in"
+    propagation.assert_called_once()
+    assert should_export(_ended_span("s-1")) is False
+    lf.set_session_traced("s-1", True)
+    assert should_export(_ended_span("s-1")) is True
+
+
+def test_mode_is_reported_without_keys():
+    assert lf.init_langfuse(_config_with(sessions="opt_in")) is False
+    status = lf.get_status()
+    assert (status["enabled"], status["mode"], status["traced_sessions"]) == (False, "opt_in", 0)
+
+
+def test_init_disabled_when_the_session_filter_cannot_be_installed(monkeypatch):
+    fakes = _install_fake_langfuse(monkeypatch, auth_ok=True)
+    monkeypatch.setattr(
+        lf, "_install_session_propagation", MagicMock(side_effect=AttributeError("layout")),
+    )
+    cfg = _config_with(public_key="pk-lf-x", secret_key="sk-lf-x", sessions="opt_in")
+
+    assert lf.init_langfuse(cfg) is False
+    assert lf.is_enabled() is False
+    assert fakes.constructor.call_args.kwargs["should_export_span"](_ended_span()) is False
+    fakes.client.shutdown.assert_called_once()
+    fakes.configure.assert_not_called()
+
+
+def test_switch_on_off_and_repeated():
+    lf.set_session_traced("s1", True)
+    lf.set_session_traced("s1", True)
+    lf.set_session_traced("s2", True)
+    assert lf._traced_sessions == {"s1", "s2"}
+    lf.set_session_traced("s1", False)
+    lf.set_session_traced("s1", False)
+    assert lf._traced_sessions == {"s2"}
+
+
+def test_session_traced_follows_mode_and_switch():
+    assert lf.session_traced("s1") is False          # Langfuse off
+    lf._enabled = True
+    lf._session_mode = lf.SESSIONS_OPT_IN
+    assert lf.session_traced("s1") is False
+    lf.set_session_traced("s1", True)
+    assert lf.session_traced("s1") is True
+    assert lf.session_traced(None) is False
+    lf._session_mode = lf.SESSIONS_ALL
+    assert lf.session_traced("s2") is True
+
+
+@pytest.mark.asyncio
+async def test_load_traced_sessions_replaces_the_set():
+    lf.set_traced_sessions(["stale"])
+    db = SimpleNamespace(session_ids_with_metadata_flag=AsyncMock(return_value=["a", "b"]))
+
+    await lf.load_traced_sessions(db)
+
+    db.session_ids_with_metadata_flag.assert_awaited_once_with("langfuse_trace")
+    assert lf._traced_sessions == {"a", "b"}
+
+
+@pytest.mark.asyncio
+async def test_load_failure_traces_nothing(caplog):
+    lf.set_traced_sessions(["stale"])
+    db = SimpleNamespace(session_ids_with_metadata_flag=AsyncMock(side_effect=RuntimeError("db")))
+
+    with caplog.at_level("WARNING", logger=lf.__name__):
+        await lf.load_traced_sessions(db)
+
+    assert lf._traced_sessions == frozenset()
+    assert "could not read" in caplog.text
+
+
+@pytest.fixture
+def opt_in_pipeline():
+    """The export path that ``init_langfuse`` builds with
+    ``langfuse.sessions: opt_in``: a real ``LangfuseSpanProcessor`` with the
+    session filter, redaction, media handling and the session id processor."""
+    from langfuse._client.span_filter import is_default_export_span
+    from langfuse._client.span_processor import LangfuseSpanProcessor
+    from langfuse._task_manager.media_manager import MediaManager
+    from opentelemetry.sdk.trace import TracerProvider
+
+    uploads = Queue()
+    media = MediaManager(
+        api_client=MagicMock(), httpx_client=MagicMock(), media_upload_queue=uploads,
+    )
+    delegate = _RecordingExporter()
+    processor = LangfuseSpanProcessor(
+        public_key="pk-test", secret_key="sk-test", base_url="http://localhost:9",
+        span_exporter=delegate, media_manager=media,
+        should_export_span=lambda span: (
+            is_default_export_span(span) and lf._session_allows(span)
+        ),
+    )
+    provider = TracerProvider()
+    provider.add_span_processor(processor)
+    client = SimpleNamespace(_resources=SimpleNamespace(
+        tracer_provider=provider, public_key="pk-test",
+    ))
+    lf._install_redaction(client)
+    lf._install_session_propagation(client)
+    lf._session_mode = lf.SESSIONS_OPT_IN
+    lf._enabled = True   # lf.attributes() propagates only when enabled
+    try:
+        yield provider, delegate, uploads
+    finally:
+        provider.shutdown()
+
+
+def _exported(provider, delegate):
+    provider.force_flush()
+    return [span for batch in delegate.batches for span in batch]
+
+
+def test_real_pipeline_exports_only_traced_sessions(opt_in_pipeline):
+    provider, delegate, _ = opt_in_pipeline
+    lf.set_traced_sessions(["s-on"])
+    tracer = provider.get_tracer("langsmith")
+
+    for session_id in ("s-on", "s-off"):
+        with lf.attributes(session_id=session_id):
+            with tracer.start_as_current_span(f"turn {session_id}"):
+                pass
+    with tracer.start_as_current_span("no session"):
+        pass
+
+    exported = _exported(provider, delegate)
+    assert [span.name for span in exported] == ["turn s-on"]
+    assert exported[0].attributes["session.id"] == "s-on"
+    assert (lf.get_status()["spans_sent"], lf.get_status()["spans_dropped"]) == (1, 2)
+
+
+def test_real_pipeline_filter_decides_each_span_as_it_ends(opt_in_pipeline):
+    """The filter sends a span when the switch is on as it ends, and drops it
+    otherwise: switching off drops at once. (A turn that starts with the
+    switch off builds no spans in the first place: read_untraced.)"""
+    provider, delegate, _ = opt_in_pipeline
+    tracer = provider.get_tracer("langsmith")
+
+    with lf.attributes(session_id="s1"):
+        with tracer.start_as_current_span("root"):
+            with tracer.start_as_current_span("before on"):
+                pass
+            lf.set_session_traced("s1", True)
+            with tracer.start_as_current_span("while on"):
+                pass
+            with tracer.start_as_current_span("off during it"):
+                lf.set_session_traced("s1", False)
+            lf.set_session_traced("s1", True)
+            with tracer.start_as_current_span("on again"):
+                pass
+
+    exported = _exported(provider, delegate)
+    assert [span.name for span in exported] == ["while on", "on again", "root"]
+    # The trace's root stays its root although the switch was off when it started.
+    app_roots = [s.name for s in exported if s.attributes.get("langfuse.internal.is_app_root")]
+    assert app_roots == ["root"]
+
+
+def test_real_pipeline_dropped_spans_skip_redaction_and_media(opt_in_pipeline, monkeypatch):
+    provider, delegate, uploads = opt_in_pipeline
+    lf._redact_patterns = _default_patterns()
+    seen = []
+    real_redact = lf.redact_attributes
+
+    def recording_redact(attributes, patterns):
+        seen.append(dict(attributes))
+        return real_redact(attributes, patterns)
+
+    monkeypatch.setattr(lf, "redact_attributes", recording_redact)
+    tracer = provider.get_tracer("langsmith")
+    content = "data:text/plain;base64," + base64.b64encode(b"private content").decode()
+
+    with lf.attributes(session_id="s-off"):
+        with tracer.start_as_current_span("untraced") as span:
+            span.set_attribute("input", f"{content} {_FAKE_ANTHROPIC_KEY}")
+
+    assert _exported(provider, delegate) == []
+    assert seen == []
+    assert uploads.empty()
+
+    lf.set_session_traced("s-on", True)
+    with lf.attributes(session_id="s-on"):
+        with tracer.start_as_current_span("traced") as span:
+            span.set_attribute("input", f"key {_FAKE_ANTHROPIC_KEY}")
+    exported = _exported(provider, delegate)
+    assert [s.name for s in exported] == ["traced"]
+    assert exported[0].attributes["input"] == "key [REDACTED]"
+    assert len(seen) == 1
+
+
+def _langsmith_client(provider):
+    from langsmith import Client
+    return Client(tracing_mode="otel", otel_tracer_provider=provider)
+
+
+def test_langsmith_child_spans_get_the_session_id(opt_in_pipeline):
+    """LangSmith starts child spans on its background thread, outside the
+    propagated context: without the session id processor only the root of
+    the turn would carry the session id, and the filter would drop the rest."""
+    from langsmith.run_helpers import trace, tracing_context
+
+    provider, delegate, _ = opt_in_pipeline
+    lf.set_session_traced("s1", True)
+    client = _langsmith_client(provider)
+    try:
+        with tracing_context(enabled=True, client=client):
+            with lf.attributes(session_id="s1"):
+                with trace(name="claude.conversation", run_type="chain", client=client) as root:
+                    llm = root.create_child(name="claude.assistant.turn", run_type="llm")
+                    llm.post()
+                    tool = root.create_child(name="Bash", run_type="tool")
+                    tool.post()
+                    tool.end(outputs={"output": "ok"})
+                    tool.patch()
+                    llm.end(outputs={"content": "done"})
+                    llm.patch()
+                    agent = root.create_child(name="Agent", run_type="chain")
+                    agent.post()
+                    sub_llm = agent.create_child(name="claude.assistant.turn", run_type="llm")
+                    sub_llm.post()
+                    sub_llm.end(outputs={})
+                    sub_llm.patch()
+                    agent.end(outputs={})
+                    agent.patch()
+                    root.end(outputs={"final": "done"})
+        client.flush()
+        exported = _exported(provider, delegate)
+        assert sorted(span.name for span in exported) == [
+            "Agent", "Bash", "claude.assistant.turn", "claude.assistant.turn",
+            "claude.conversation",
+        ]
+        assert {span.attributes.get("session.id") for span in exported} == {"s1"}
+    finally:
+        client.close()
+
+
+def test_langsmith_spans_that_end_while_on_are_sent_with_their_root(opt_in_pipeline):
+    """Spans built in a traced turn that was switched off and on again: those
+    that end while it is on are sent, and the root stays the trace's root."""
+    from langsmith.run_helpers import trace, tracing_context
+
+    provider, delegate, _ = opt_in_pipeline
+    client = _langsmith_client(provider)
+    try:
+        with tracing_context(enabled=True, client=client):
+            with lf.attributes(session_id="s1"):
+                with trace(name="claude.conversation", run_type="chain", client=client) as root:
+                    first = root.create_child(name="Read", run_type="tool")
+                    first.post()
+                    first.end(outputs={})
+                    first.patch()
+                    client.flush()          # the first tool span ends while off
+                    lf.set_session_traced("s1", True)
+                    second = root.create_child(name="Bash", run_type="tool")
+                    second.post()
+                    second.end(outputs={})
+                    second.patch()
+                    root.end(outputs={"final": "done"})
+        client.flush()
+        exported = _exported(provider, delegate)
+        assert sorted(span.name for span in exported) == ["Bash", "claude.conversation"]
+        app_roots = [s.name for s in exported if s.attributes.get("langfuse.internal.is_app_root")]
+        assert app_roots == ["claude.conversation"]
+    finally:
+        client.close()
+
+
+def test_langsmith_untraced_session_sends_nothing(opt_in_pipeline):
+    from langsmith.run_helpers import trace, tracing_context
+
+    provider, delegate, _ = opt_in_pipeline
+    client = _langsmith_client(provider)
+    try:
+        with tracing_context(enabled=True, client=client):
+            with lf.attributes(session_id="s-off"):
+                with trace(name="claude.conversation", run_type="chain", client=client) as root:
+                    tool = root.create_child(name="Bash", run_type="tool")
+                    tool.post()
+                    tool.end(outputs={"output": _FAKE_ANTHROPIC_KEY})
+                    tool.patch()
+                    root.end(outputs={"final": "done"})
+        client.flush()
+        assert _exported(provider, delegate) == []
+        assert lf.get_status()["spans_dropped"] == 2
+    finally:
+        client.close()
+
+
+# --------------------------------------------------------------------------- #
+#  A turn that starts untraced builds no spans                                #
+# --------------------------------------------------------------------------- #
+
+
+def _fake_sdk_module(monkeypatch, instrumented: bool = False):
+    """A claude_agent_sdk whose ClaudeSDKClient LangSmith has not patched yet."""
+    async def receive_messages(self):
+        yield None
+
+    cls = type("ClaudeSDKClient", (), {"receive_messages": receive_messages})
+    if instrumented:
+        cls._langsmith_instrumented = True
+    monkeypatch.setitem(sys.modules, "claude_agent_sdk", SimpleNamespace(ClaudeSDKClient=cls))
+    return cls, receive_messages
+
+
+def test_opt_in_keeps_the_reader_before_langsmith_patches_the_class(monkeypatch):
+    fakes = _install_fake_langfuse(monkeypatch, auth_ok=True)
+    monkeypatch.setattr(lf, "_install_session_propagation", MagicMock())
+    cls, original = _fake_sdk_module(monkeypatch)
+    kept_at_configure = []
+    fakes.configure.side_effect = lambda: kept_at_configure.append(lf._unpatched_receive_messages)
+
+    cfg = _config_with(public_key="pk-lf-x", secret_key="sk-lf-x", sessions="opt_in")
+    assert lf.init_langfuse(cfg) is True
+    assert kept_at_configure == [original]
+
+
+def test_all_mode_keeps_no_reader(monkeypatch):
+    _install_fake_langfuse(monkeypatch, auth_ok=True)
+    _fake_sdk_module(monkeypatch)
+    assert lf.init_langfuse(_config_with(public_key="pk-lf-x", secret_key="sk-lf-x")) is True
+    assert lf._unpatched_receive_messages is None
+
+
+def test_a_class_patched_already_keeps_no_reader(monkeypatch, caplog):
+    _install_fake_langfuse(monkeypatch, auth_ok=True)
+    monkeypatch.setattr(lf, "_install_session_propagation", MagicMock())
+    _fake_sdk_module(monkeypatch, instrumented=True)
+    cfg = _config_with(public_key="pk-lf-x", secret_key="sk-lf-x", sessions="opt_in")
+    with caplog.at_level("WARNING", logger=lf.__name__):
+        assert lf.init_langfuse(cfg) is True
+    assert lf._unpatched_receive_messages is None
+    assert "patched before" in caplog.text
+
+
+def test_read_untraced_binds_the_kept_reader_and_end_puts_the_class_back():
+    async def unpatched(self):
+        yield "unpatched"
+
+    class Client:
+        async def receive_messages(self):
+            yield "patched"
+
+    lf._enabled = True
+    lf._session_mode = lf.SESSIONS_OPT_IN
+    lf._unpatched_receive_messages = unpatched
+    client = Client()
+
+    assert lf.read_untraced(client, "s-off") is True
+    assert client.receive_messages.__func__ is unpatched
+    lf.end_untraced(client)
+    lf.end_untraced(client)                    # twice is harmless
+    assert client.receive_messages.__func__ is Client.receive_messages
+
+    lf.set_session_traced("s-on", True)
+    assert lf.read_untraced(client, "s-on") is False
+    assert "receive_messages" not in vars(client)
+
+
+def test_no_session_reads_untraced():
+    """A turn with no session id would only build spans the filter drops."""
+    async def unpatched(self):
+        yield None
+
+    lf._enabled = True
+    lf._session_mode = lf.SESSIONS_OPT_IN
+    lf._unpatched_receive_messages = unpatched
+    client = SimpleNamespace()
+    assert lf.read_untraced(client, None) is True
+    lf.end_untraced(client)
+
+
+def _standin_class():
+    """A fresh stand-in for ClaudeSDKClient: LangSmith patches it in place."""
+    from claude_agent_sdk.types import AssistantMessage, ResultMessage, TextBlock
+
+    class StandIn:
+        def __init__(self, options=None):
+            self.options = options
+
+        async def query(self, prompt):
+            return None
+
+        async def receive_messages(self):
+            yield AssistantMessage(content=[TextBlock(text="hi")], model="claude-test")
+            yield ResultMessage(subtype="success", duration_ms=1, duration_api_ms=1,
+                                is_error=False, num_turns=1, session_id="native-1",
+                                total_cost_usd=0.0, usage={})
+
+        def receive_response(self):
+            async def gen():
+                async for m in self.receive_messages():
+                    yield m
+                    if isinstance(m, ResultMessage):
+                        return
+            return gen()
+
+    return StandIn
+
+
+@pytest.mark.asyncio
+async def test_langsmith_builds_nothing_for_an_untraced_turn(opt_in_pipeline):
+    """Through LangSmith's real instrumentation: an untraced turn creates no
+    span at all (none is built and dropped); a traced one is exported."""
+    from claude_agent_sdk import ClaudeAgentOptions
+    from langsmith.integrations.claude_agent_sdk._client import instrument_claude_client
+    from langsmith.run_helpers import tracing_context
+
+    provider, delegate, _ = opt_in_pipeline
+    StandIn = _standin_class()
+    lf._unpatched_receive_messages = StandIn.receive_messages
+    instrument_claude_client(StandIn)
+    client = _langsmith_client(provider)
+
+    async def turn(session_id):
+        sdk = StandIn(ClaudeAgentOptions())
+        with tracing_context(enabled=True, client=client), lf.attributes(session_id=session_id):
+            await sdk.query("hello")
+            untraced = lf.read_untraced(sdk, session_id)
+            try:
+                async for _ in sdk.receive_response():
+                    pass
+            finally:
+                if untraced:
+                    lf.end_untraced(sdk)
+        client.flush()
+
+    try:
+        await turn("s-off")
+        assert _exported(provider, delegate) == []
+        assert (lf.get_status()["spans_sent"], lf.get_status()["spans_dropped"]) == (0, 0)
+
+        lf.set_session_traced("s-on", True)
+        await turn("s-on")
+        names = sorted(s.name for s in _exported(provider, delegate))
+        assert names == ["claude.assistant.turn", "claude.conversation"]
+    finally:
+        client.close()

@@ -23,9 +23,11 @@ export type WSMessage =
   // link that outlived its session, or a session deleted in another tab.
   | { type: 'session_not_found'; session_id: string }
   | { type: 'session_updated'; session_id: string; title: string }
+  // A session's Langfuse tracing switch changed (any tab, or a /langfuse command).
+  | { type: 'session_langfuse'; session_id: string; langfuse_trace: boolean }
   // `agents` is the roster snapshot, sent on every bind and switch (also when
   // the session is idle); `buffered_events` only while a turn runs.
-  | { type: 'session_status'; session_id: string; is_running: boolean; status?: string; buffered_events?: WSMessage[]; agents?: AgentSnapshot }
+  | { type: 'session_status'; session_id: string; is_running: boolean; status?: string; serving_model?: string | null; buffered_events?: WSMessage[]; agents?: AgentSnapshot }
   | { type: 'session_forked'; source_id: string; fork_id: string; title: string }
   | { type: 'session_resumed'; session_id: string }
   | { type: 'session_archived'; session_id: string }
@@ -33,7 +35,8 @@ export type WSMessage =
   | { type: 'backend_status'; session_id: string; subtype: string; data: Record<string, unknown> }
   // `agent` names the subagent that asked; null or absent for the orchestrator.
   // `form` is Nerve's ask_form (tool_name `ask_form`); it is answered `{answers: {id: string | string[]}}`.
-  | { type: 'interaction'; session_id: string; interaction_id: string; interaction_type: 'question' | 'form' | 'plan_exit' | 'plan_enter' | 'command_approval' | 'file_approval' | 'permission_approval'; tool_name: string; tool_input: Record<string, unknown>; agent?: InteractionAgentRef | null }
+  // `library_install` is Nerve's library_offer_install; it is answered `{install: [ids]}` (none: Not now).
+  | { type: 'interaction'; session_id: string; interaction_id: string; interaction_type: 'question' | 'form' | 'library_install' | 'plan_exit' | 'plan_enter' | 'command_approval' | 'file_approval' | 'permission_approval'; tool_name: string; tool_input: Record<string, unknown>; agent?: InteractionAgentRef | null }
   | { type: 'interaction_resolved'; session_id: string; interaction_id: string }
   // A short summary of the plan an ExitPlanMode pause waits on (buffered for replay like `interaction`).
   | { type: 'plan_summary'; session_id: string; interaction_id: string; bullets: string[]; status: 'ok' | 'unavailable' }
@@ -57,7 +60,15 @@ export type WSMessage =
   // whenever the ingress recorded nobody, which renders exactly as before.
   // `client_msg_id` is the sending tab's id for the message, so another tab
   // can tell the bubble is still queued.
+  // A decision of the skills library that Nerve wrote into the transcript:
+  // the stored row, with its id.
+  | { type: 'library_decision'; session_id: string; message: { id: number; session_id: string; role: 'assistant'; content: string; blocks: unknown[]; channel: string; created_at: string } }
   | { type: 'user_message'; session_id: string; content: string; blocks?: { type: string; url?: string; filename?: string; media_type?: string; size?: number }[] | null; actor_id?: string | null; client_msg_id?: string | null }
+  // The model read a steered message (mode "steer"): the reply so far is one
+  // message, then this one, then the rest of the turn. retracted_text is
+  // streamed reply text that the runtime took back: it goes from the end of
+  // the reply first.
+  | { type: 'steer_delivered'; session_id: string; client_msg_id: string; content: string; blocks?: { type: string; url?: string; filename?: string; media_type?: string; size?: number }[] | null; actor_id?: string | null; retracted_text?: string }
   // pending_wakeup_at / has_background_tasks ride along with every transition:
   // a turn can end with the session still parked on scheduled or background
   // work, and the sidebar redraws that row straight from the event (it skips
@@ -98,6 +109,10 @@ type OpenHandler = () => void;
  *    the payload was discarded. Caller should surface an error.
  */
 export type SendStatus = 'sent' | 'queued' | 'dropped';
+/** What a message does while a turn of the session runs. "steer": it goes
+ *  into the turn where the runtime can take it, and is queued where it cannot.
+ *  "queue": it waits for the turn to end. */
+export type SendMode = 'steer' | 'queue';
 
 // Cap the frames other than chat messages that wait for a socket, so a long
 // disconnect with many chat switches doesn't grow the queue without bound.
@@ -250,6 +265,11 @@ export class NerveWebSocket {
     this._pending = [];
   }
 
+  /** Whether a frame goes out at once (not into the outbox). */
+  private canSendNow(): boolean {
+    return this.ws?.readyState === WebSocket.OPEN && !this.checking;
+  }
+
   send(data: Record<string, unknown>): SendStatus {
     if (isHosted() && !hostedSessionActive()) return 'dropped';
     if (this.ws?.readyState === WebSocket.OPEN && !this.checking) {
@@ -269,8 +289,12 @@ export class NerveWebSocket {
     return 'dropped';
   }
 
-  sendMessage(content: string, sessionId: string, fileIds?: string[], clientMsgId?: string): SendStatus {
+  sendMessage(content: string, sessionId: string, fileIds?: string[], clientMsgId?: string, mode?: SendMode): SendStatus {
     const msg: Record<string, unknown> = { type: 'message', content, session_id: sessionId };
+    // Without a mode the server queues a message sent while a turn runs. A
+    // steer that has to wait for the socket is queued: the turn that the
+    // sender saw can be over when it gets there.
+    if (mode) msg.mode = mode === 'steer' && !this.canSendNow() ? 'queue' : mode;
     if (fileIds && fileIds.length > 0) {
       msg.file_ids = fileIds;
     }

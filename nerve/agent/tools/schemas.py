@@ -530,12 +530,27 @@ PLAN_UPDATE_SCHEMA = {
     "required": ["plan_id", "content"],
 }
 
+# The plan statuses that plan_list filters by. No tool writes ``approved``,
+# but the web API can set it.
+PLAN_STATUSES = (
+    "pending", "implementing", "done", "failed", "declined", "superseded",
+    "closed", "approved",
+)
+# plan_list's filter for every plan.
+PLAN_LIST_ALL = "all"
+
 PLAN_LIST_SCHEMA = {
     "type": "object",
     "properties": {
         "status": {
             "type": "string",
-            "description": "Filter by status: 'pending', 'approved', 'declined', 'implementing', 'superseded', 'closed' (closed with its task, undecided), or empty for pending+implementing",
+            "enum": ["", PLAN_LIST_ALL, *PLAN_STATUSES],
+            "description": (
+                "Filter by status: 'pending', 'implementing', 'done', 'failed', "
+                "'declined', 'superseded', 'closed' (closed with its task, undecided) "
+                "or 'approved'; 'all' for every plan; empty (default) for pending "
+                "and implementing plans"
+            ),
             "default": "",
         },
     },
@@ -614,7 +629,7 @@ SKILL_LIST_SCHEMA = {
 SKILL_GET_SCHEMA = {
     "type": "object",
     "properties": {
-        "name": {"type": "string", "description": "Skill ID (directory name)"},
+        "name": {"type": "string", "description": "Skill ID, as in the skill list: a name such as `deploy`, or `@scope/name`"},
     },
     "required": ["name"],
 }
@@ -622,10 +637,14 @@ SKILL_GET_SCHEMA = {
 SKILL_READ_REFERENCE_SCHEMA = {
     "type": "object",
     "properties": {
-        "name": {"type": "string", "description": "Skill ID (directory name)"},
+        "name": {"type": "string", "description": "Skill ID, as in the skill list: a name such as `deploy`, or `@scope/name`"},
         "path": {
             "type": "string",
-            "description": "Relative path within the skill's references/ directory",
+            "description": (
+                "The path of a file of the skill, relative to the skill folder, as skill_get lists "
+                "it (for example references/guide.md or assets/logo.png). A path relative to "
+                "references/ works too"
+            ),
         },
     },
     "required": ["name", "path"],
@@ -634,7 +653,7 @@ SKILL_READ_REFERENCE_SCHEMA = {
 SKILL_RUN_SCRIPT_SCHEMA = {
     "type": "object",
     "properties": {
-        "name": {"type": "string", "description": "Skill ID (directory name)"},
+        "name": {"type": "string", "description": "Skill ID, as in the skill list: a name such as `deploy`, or `@scope/name`"},
         "path": {
             "type": "string",
             "description": "Relative path within the skill's scripts/ directory",
@@ -1076,6 +1095,111 @@ PUBLISH_ARTIFACT_SCHEMA = {
     "required": ["path", "title"],
 }
 
+LIBRARY_SEARCH_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "q": {
+            "type": "string",
+            "description": (
+                "Optional. The search words: a skill matches when each word starts a word of its "
+                "name, its slug, its description or a tag. At most 8 words and 128 bytes"
+            ),
+        },
+        "tags": {
+            "type": "array",
+            "items": {"type": "string"},
+            "maxItems": 5,
+            "description": "Optional. Only skills that have every one of these tags, at most 5",
+        },
+        "page": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 1000,
+            "description": "Optional. The page of the results, 50 on each page (default 1)",
+        },
+    },
+    "required": [],
+}
+
+LIBRARY_PROPOSE_CHANGE_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "folder": {
+            "type": "string",
+            "description": (
+                "The folder of the candidate, relative to the workspace, for example "
+                "library-proposals/<slug>: SKILL.md, .md and .svg files, and .png, .jpg, .jpeg, .gif "
+                "and .webp images, at most 5 names deep. A folder "
+                "under skills/ is accepted too"
+            ),
+        },
+        "item": {
+            "type": "string",
+            "description": (
+                "The skill of the organization to change, @org/<slug>, or the @org/<slug> of a "
+                "new skill"
+            ),
+        },
+        "rationale": {
+            "type": "string",
+            "description": "Why the organization should take this change, 1 to 4000 bytes",
+        },
+        "inputs": {
+            "type": "array",
+            "items": {"type": "string"},
+            "description": (
+                "Optional. A short description of each request that led to the change, in your "
+                "words. Do not copy what people wrote, and put no secret, credential, customer "
+                "detail or personal data in it: people of the organization read it. At most 20, "
+                "each 1 to 500 bytes"
+            ),
+        },
+    },
+    "required": ["folder", "item", "rationale"],
+}
+
+LIBRARY_PROPOSALS_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 50,
+            "description": "The most proposals to list, the newest first (default 20)",
+        },
+    },
+    "required": [],
+}
+
+#: The most skills on one install card of ``library_offer_install``.
+LIBRARY_OFFER_MAX_ITEMS = 5
+#: The longest reason of ``library_offer_install``, in characters.
+LIBRARY_OFFER_REASON_MAX = 300
+
+LIBRARY_OFFER_INSTALL_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "items": {
+            "type": "array",
+            "items": {"type": "string"},
+            "minItems": 1,
+            "maxItems": LIBRARY_OFFER_MAX_ITEMS,
+            "description": (
+                "The IDs of the skills to offer, as library_search gives them (@org/<slug> or "
+                f"@nerve/<slug>), 1 to {LIBRARY_OFFER_MAX_ITEMS}. They go on one card"
+            ),
+        },
+        "reason": {
+            "type": "string",
+            "description": (
+                "One short sentence for the person: why these skills fit their work. At most "
+                f"{LIBRARY_OFFER_REASON_MAX} characters"
+            ),
+        },
+    },
+    "required": ["items", "reason"],
+}
+
 SEND_CHANNEL_MESSAGE_SCHEMA = {
     "type": "object",
     "properties": {
@@ -1092,6 +1216,9 @@ SEND_CHANNEL_MESSAGE_SCHEMA = {
                 "Conversation to post to, in that transport's own addressing. "
                 "Slack: a conversation id such as 'C0123ABCD', or "
                 "'C0123ABCD:1700000000.000100' to reply inside a thread. "
+                "Where list_channel_conversations is offered, also a channel "
+                "name such as '#deploys', or '#deploys:1700000000.000100'; a "
+                "name that matches no channel or more than one is refused. "
                 "A successful send names the target of its own thread."
             ),
         },
@@ -1101,6 +1228,17 @@ SEND_CHANNEL_MESSAGE_SCHEMA = {
         },
     },
     "required": ["channel", "target", "text"],
+}
+
+LIST_CHANNEL_CONVERSATIONS_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "channel": {
+            "type": "string",
+            "description": "Transport whose channels to list, e.g. 'slack'.",
+        },
+    },
+    "required": ["channel"],
 }
 
 # ----- MCP admin tools -----

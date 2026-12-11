@@ -131,6 +131,7 @@ expires on its own after its lifetime.
 | `nerve-config-sync` | A [workspace sync](config.md#git-backed-workspace-sync) cycle pulls and applies, in the periodic loop and in `POST /api/config/sync`. |
 | `nerve-backup` | The scheduled backup (`backup.*`) writes and prunes bundles. |
 | `nerve-background` | Any session has a live background agent or task, that is anything still starting, running or stopping in the session's [Agents panel](agents.md): sub-agents, workflows, background shells, monitors, teammates, remote agents and MCP tasks that an agent started. The lease is held after the turn that started them has ended. A task that never ends on its own, such as a dev server in a background shell or a monitor, keeps the machine awake until it is stopped. |
+| `nerve-delivery` | A cron job waits to run for newly delivered source records, from the delivery to the end of that run (see [Runs on delivery](cron.md#runs-on-delivery)). The wait before the run is not a scheduled task, so without the lease the machine could be parked in it. |
 
 Not covered by a lease:
 
@@ -138,8 +139,13 @@ Not covered by a lease:
   the CLI process, not in the gateway.
 - **Work inside a turn or a request.** The `memorize` tool, memory recall, and
   other tool calls run inside a turn, which is already reported as running.
-  Calls to the external MCP endpoint from other agents are requests to the
-  gateway, not turns, and are not reported.
+  Calls to the external MCP endpoint are requests to the gateway, not turns,
+  and are not reported: the calls of other agents, and in external mode the
+  calls of a person's MCP client (see
+  [External MCP server](external-mcp.md#calls-from-a-person-in-external-mode)).
+  A web request of a person is not reported either. The platform passes each
+  such request of a person to Nerve, so it can count the request as activity
+  itself, as it counts the person's web requests.
 - **Startup memorization** of sessions left active by the previous process runs
   before the reporter starts.
 - **A background task reported in the last few seconds** that has no agent

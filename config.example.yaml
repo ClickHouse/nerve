@@ -140,6 +140,16 @@ gateway:
   # 0 (the default) means no wait. See "Shutdown Sequence" in docs/architecture.md.
   # drain_timeout_seconds: 0
 
+# Voice transcription — local Whisper for Telegram voice messages and video
+# notes; nothing leaves the machine. On by default: when the bot starts, the
+# model recommended for this host is installed in the background (skipped when
+# none fits). `enabled: false` installs nothing.
+# transcription:
+#   enabled: true
+#   model: ""              # "" = recommended; or tiny | base | small | medium | large-v3-turbo | large-v3
+#   language: ""           # e.g. "ru" to skip detection
+#   timeout_seconds: 300
+
 # Channels
 telegram:
   enabled: true
@@ -152,6 +162,10 @@ telegram:
   dm_policy: pairing
   # allowed_users: [123456789]   # users allowed to use the bot (or pair instead)
   stream_mode: partial           # "partial" (edit messages) or "full" (wait for complete)
+  # Files and media users send (documents, voice, audio, video, ...) are saved
+  # under <workspace>/.uploads/<session id>/ and the agent gets the path.
+  # false writes nothing to disk; photos, PDFs and text are still read inline.
+  # save_attachments: true
   #
   # Feed the source inbox from watched group chats, reaching it as the source
   # "telegram:observed". This grant is independent of allowed_users: a sender
@@ -384,6 +398,37 @@ sync:
                                    # close and reopening of the PRs it reported
     # deny_authors: []             # case-insensitive globs on the author login
     batch_size: 50
+  # Linear issue events of the agent's Linear connector in the MCP catalog.
+  # The channel gateway polls Linear with the connector's credential and
+  # project scope and streams the records (needs channels.hosted and a
+  # gateway that knows generic sources). Each record names the catalog
+  # server whose Linear tools act on it. Switching it on needs a restart.
+  # See docs/sources.md "Linear (hosted)".
+  # linear:
+  #   enabled: false
+  #   mode: hosted                 # the only mode; poll refuses to load
+  #   events: [assigned, commented, mentioned]  # default: every event
+  #   inbox: true                  # also mentions of the credential's Linear user
+  #   include_bots: false          # not set: the Linear server decides; false: no bots,
+  #                                # integrations, people outside the workspace
+  #   drop_own_actions: true       # drop the credential user's own events
+  #   rules:                       # JSON Pointers into the record data;
+  #     - path: /issue/team/key    # applied by the gateway and again here
+  #       allow: ["ENG*"]
+
+  # Any other generic source that the deployment's channel gateway serves,
+  # named by its provider (the deployment's documentation names them). The
+  # settings go to the gateway as they are. Switching one on needs a restart.
+  # See docs/sources.md "Generic hosted sources".
+  # hosted_sources:
+  #   example:
+  #     enabled: false
+  #     schemas: [example.note/1]  # the record schemas the agent reads
+  #     settings:                  # the provider's own settings
+  #       projects: [alpha]
+  #     rules:                     # as sync.linear.rules
+  #       - path: /event
+  #         allow: [created]
 
 # Memory (memU)
 memory:
@@ -393,6 +438,7 @@ memory:
   #                 # (docs/config.md "Loom memory backend"); default: memu
   # loom:
   #   dashboard_url: "https://loom.example.com"   # Optional: link people to Loom's dashboard
+  #   code_index_notice: false   # Optional: do not name Loom's code indexes to new sessions
 
 # Cron — no path keys needed. Cron config lives in <workspace>/config/cron/
 # (system.yaml, jobs.yaml, gates/) and is resolved from the workspace, with a
@@ -504,5 +550,7 @@ memory:
 #   public_key: pk-lf-...        # from your Langfuse project (set in config.local.yaml)
 #   secret_key: sk-lf-...        # from your Langfuse project (set in config.local.yaml)
 #   host: https://cloud.langfuse.com   # self-hosted: Langfuse v4.59.0 or later
+#   # sessions: opt_in           # optional — trace only sessions whose switch is on
+#   #                            # (default all: every session)
 #   # redact_patterns:           # optional — strip these regexes from spans
 #   #   - "sk-ant-[A-Za-z0-9_\\-]{20,}"

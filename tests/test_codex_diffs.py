@@ -60,3 +60,16 @@ def test_crlf_files_round_trip_with_correct_terminators():
     after = "aaa\r\nBBB\r\nccc\r\n"
     diff = _diff(before, after)
     assert reverse_apply_unified_diff(diff, after) == before
+
+
+@pytest.mark.parametrize("separator", ["\u2028", "\x85", "\x0c"])
+def test_a_line_with_another_separator_is_one_line(separator):
+    """The diff of the tool splits on line ends only, as the session diffs
+    do: a line with U+2028, U+0085 or a form feed stays one line, and the
+    snapshot gets the true before-text."""
+    from nerve.gateway.diff import split_lines
+
+    before = f"a{separator}b\nc\nd{separator}e\n"
+    after = f"a{separator}b\nC\nd{separator}e\n"
+    diff = "".join(difflib.unified_diff(split_lines(before), split_lines(after), fromfile="a", tofile="b"))
+    assert reverse_apply_unified_diff(diff, after) == before

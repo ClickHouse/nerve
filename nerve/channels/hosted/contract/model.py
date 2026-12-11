@@ -13,6 +13,7 @@ import dataclasses
 import re
 import unicodedata
 import uuid
+from collections.abc import Iterable
 from datetime import datetime, timezone
 from typing import Any
 
@@ -24,8 +25,10 @@ from nerve.channels.hosted.contract.wire import (
     omit_empty,
     parse_json,
     reject,
+    source_json,
     struct,
 )
+from nerve.sources.source_json import SourceJSONError, check_source_json_object, pointer_tokens
 
 _record = dataclasses.dataclass(frozen=True)
 
@@ -55,8 +58,17 @@ CONNECTION_SCOPED_KINDS = frozenset({"operation_result", "connection_status", "c
 OPERATION_OUTCOMES = (
     "succeeded", "unsupported", "forbidden", "rate_limited", "unavailable", "ambiguous",
 )
+# The operations that list the channels of the agent, and find them by name.
+CONVERSATION_LIST = "conversation_list"
+CONVERSATION_LOOKUP = "conversation_lookup"
+# The conversation kind of each entry of their results.
+CONVERSATION_KIND_CHANNEL = "channel"
+# The most entries that a list and a lookup give. Every listed channel has an
+# entry in the agent's channel policy, which holds at most 1000 IDs.
+MAX_LIST_RESULTS = 1000
+MAX_LOOKUP_RESULTS = 10
 # Operations that the gateway may run again without a second provider effect.
-RETRY_SAFE_OPERATIONS = frozenset({"file_read", "typing"})
+RETRY_SAFE_OPERATIONS = frozenset({"file_read", "typing", CONVERSATION_LIST, CONVERSATION_LOOKUP})
 # The event kind of a hosted source's record. It carries a ``record`` member
 # and no message.
 EVENT_KIND_SOURCE_RECORD = "source_record"
@@ -128,6 +140,38 @@ _REPO_BRANCH = re.compile(r"[A-Za-z0-9][A-Za-z0-9_./-]{0,120}")
 # A provider name is a lowercase token of at most this many bytes.
 MAX_PROVIDER_BYTES = 64
 _PROVIDER_CHARACTERS = frozenset("abcdefghijklmnopqrstuvwxyz0123456789_-.")
+# The provider of GitHub notifications and pull request activity.
+GITHUB_PROVIDER = "github"
+# The providers with a closed vocabulary: their records carry metadata from a
+# closed set of keys, and their subscriptions have members of their own.
+# Every other provider is a generic source: its records carry a schema and
+# data that the provider defines, and its subscriptions carry settings,
+# record schemas, and rules (see SourceSubscription).
+CLOSED_PROVIDERS = frozenset({
+    GITHUB_PROVIDER, REPO_WATCH_PROVIDER, EMAIL_PROVIDER, THREAD_ITEMS_PROVIDER, PLATFORM_PROVIDER,
+})
+# The closed providers that produce no record: github_thread_items names no
+# source of its own (thread items arrive from github), and platform is the
+# platform's connection, which has no events.
+RECORDLESS_PROVIDERS = frozenset({THREAD_ITEMS_PROVIDER, PLATFORM_PROVIDER})
+# The conversation kind of a tracked item, such as an issue.
+CONVERSATION_KIND_ITEM = "item"
+# Bounds of generic sources. The data of a record and the settings of a
+# subscription count the UTF-8 bytes of their canonical form.
+MAX_SOURCE_DATA_BYTES = 32 * 1024
+MAX_SOURCE_SETTINGS_BYTES = 8 * 1024
+MAX_RECORD_TYPE_BYTES = 64
+MAX_RECORD_SCHEMA_MAJOR_DIGITS = 6
+MAX_SUBSCRIPTION_SCHEMAS = 16
+MAX_SOURCE_RULES = 16
+MAX_SOURCE_RULE_PATTERNS = 64
+# The bounds of the text of a generic source record.
+MAX_RECORD_SUMMARY_BYTES = 512
+MAX_RECORD_CONTENT_BYTES = 64 * 1024
+# The name of a generic record type after its provider and "_".
+_RECORD_TYPE_NAME = re.compile(r"[a-z0-9_]+")
+# The major version of a record schema: decimal, without a leading zero.
+_MAJOR_VERSION = re.compile(rf"[1-9][0-9]{{0,{MAX_RECORD_SCHEMA_MAJOR_DIGITS - 1}}}")
 # How Nerve answers the turns of a connection's events (ConnectionBehaviour).
 ANSWER_POST = "post"
 ANSWER_TOOL = "tool"
@@ -224,6 +268,54 @@ def valid_provider(provider: str) -> bool:
         and all(character in _PROVIDER_CHARACTERS for character in provider)
         and len(provider) <= MAX_PROVIDER_BYTES
     )
+
+
+def generic_provider(provider: str) -> bool:
+    """Whether *provider* is a generic source (not in :data:`CLOSED_PROVIDERS`)."""
+    return provider not in CLOSED_PROVIDERS
+
+
+def valid_record_type(provider: str, record_type: str) -> bool:
+    """Whether a generic *provider* can produce *record_type*.
+
+    That is the provider, ``_``, and a name of lowercase ASCII letters,
+    digits and ``_``, at most :data:`MAX_RECORD_TYPE_BYTES` in total, such as
+    ``linear_issue_event``.
+    """
+    prefix = f"{provider}_"
+    return (
+        record_type.startswith(prefix)
+        and byte_length(record_type) <= MAX_RECORD_TYPE_BYTES
+        and _RECORD_TYPE_NAME.fullmatch(record_type[len(prefix):]) is not None
+    )
+
+
+def schema_record_type(provider: str, schema: str) -> str:
+    """The record type that a record schema of a generic *provider* names.
+
+    A schema is the provider, ``.``, the record type's name, ``/``, and its
+    major version (up to :data:`MAX_RECORD_SCHEMA_MAJOR_DIGITS` digits,
+    without a leading zero): ``linear.issue_event/1`` names the record type
+    ``linear_issue_event``. Anything else is malformed.
+    """
+    prefix = f"{provider}."
+    name, slash, major = schema[len(prefix):].partition("/")
+    record_type = f"{provider}_{name}"
+    if not (
+        schema.startswith(prefix) and slash and generic_provider(provider)
+        and valid_record_type(provider, record_type) and _MAJOR_VERSION.fullmatch(major)
+    ):
+        malformed(f"record schema is not a schema of provider {provider!r}")
+    return record_type
+
+
+def _validate_source_json(name: str, value: dict[str, Any], maximum_bytes: int) -> None:
+    """Check a source JSON object (the data of a record, the settings of a subscription)."""
+    try:
+        check_source_json_object(value, maximum_bytes)
+    except SourceJSONError as error:
+        reason = RejectionReason.LIMIT_EXCEEDED if error.limit else RejectionReason.MALFORMED_FRAME
+        reject(reason, f"{name} {error}")
 
 
 # ---------------------------------------------------------------------- #
@@ -434,22 +526,63 @@ class SourceRecordPayload:
 
     ``id`` is the source's own key for the record. A changed record keeps its
     ID, and Nerve stores it in place of the earlier copy.
+
+    A record of a provider in :data:`CLOSED_PROVIDERS` carries ``metadata``
+    from the closed vocabulary of its record type, and no ``schema`` or
+    ``data``. A record of a generic source carries ``schema`` and ``data``
+    and no metadata: ``data`` is a JSON object that the provider defines and
+    that the schema describes. Nerve keeps every member of it, also the ones
+    that it does not know.
     """
 
     id: str = ""
     record_type: str = ""
+    schema: str = omit_empty()
     summary: str = ""
     content: str = omit_empty()
     timestamp: datetime = ZERO_TIME
     metadata: tuple[MetadataEntry, ...] = omit_empty(())
+    data: dict[str, Any] | None = source_json()
 
-    def validate(self) -> None:
+    def validate(self, provider: str) -> None:
+        """Check the record of a source of *provider*, as the gateway does.
+
+        A provider of :data:`RECORDLESS_PROVIDERS` has no record at all. A
+        generic record is checked in the gateway's order (see
+        :meth:`_validate_generic`).
+        """
+        if generic_provider(provider):
+            self._validate_generic(provider)
+            return
+        if provider in RECORDLESS_PROVIDERS:
+            reject(RejectionReason.KIND_UNSUPPORTED, f"provider {provider!r} produces no source record")
         if not self.id or not self.record_type or not self.summary:
             malformed("source record has no ID, record type, or summary")
         if max(byte_length(self.id), byte_length(self.record_type)) > MAX_IDENTIFIER_BYTES:
             reject(RejectionReason.LIMIT_EXCEEDED, "source record ID or type exceeds the identifier limit")
         if max(byte_length(self.summary), byte_length(self.content)) > MAX_TEXT_BYTES:
             reject(RejectionReason.LIMIT_EXCEEDED, "source record text exceeds the text limit")
+        if self.schema or self.data is not None:
+            malformed(f"a {provider} source record carries a schema or data")
+
+    def _validate_generic(self, provider: str) -> None:
+        """Check a generic record: its ID, its record type, the schema that
+        names it, its summary and content, no metadata, and its data."""
+        if not valid_identifier(self.id):
+            malformed("source record ID is missing, too long, or has a control character")
+        if not valid_record_type(provider, self.record_type):
+            reject(RejectionReason.KIND_UNSUPPORTED, f"record type is not valid for provider {provider!r}")
+        if schema_record_type(provider, self.schema) != self.record_type:
+            malformed("source record schema names another record type")
+        if not valid_identifier(self.summary, MAX_RECORD_SUMMARY_BYTES):
+            malformed("source record summary is missing, too long, or has a control character")
+        if byte_length(self.content) > MAX_RECORD_CONTENT_BYTES:
+            reject(RejectionReason.LIMIT_EXCEEDED, "source record content exceeds its byte limit")
+        if self.metadata:
+            malformed("a generic source record carries metadata")
+        if self.data is None:
+            malformed("a generic source record has no data")
+        _validate_source_json("source record data", self.data, MAX_SOURCE_DATA_BYTES)
 
 
 def validate_thread_item(record: SourceRecordPayload) -> None:
@@ -532,7 +665,7 @@ class Event:
         if self.kind == EVENT_KIND_SOURCE_RECORD:
             if self.record is None:
                 malformed("source record event has no record")
-            self.record.validate()
+            self.record.validate(self.provider)
 
 
 # ---------------------------------------------------------------------- #
@@ -882,6 +1015,27 @@ class PlatformNotifyOperation:
 
 
 @_record
+class ConversationListOperation:
+    """A list of the channels that the agent can name.
+
+    It has no members. The gateway lists the channels where the bot is a
+    member and the agent's channel policy has an entry, without archived
+    channels and without channels shared with another organization.
+    """
+
+
+@_record
+class ConversationLookupOperation:
+    """The listed channels whose display name is ``name``, ignoring case.
+
+    Nerve sends the name without ``#``. Lookups by ID or by direct author
+    are members that Nerve does not send.
+    """
+
+    name: str = ""
+
+
+@_record
 class Operation:
     """A bounded provider action; ``kind`` names the payload member."""
 
@@ -897,6 +1051,8 @@ class Operation:
     file_send: FileSendOperation | None = omit_empty(None)
     typing: TypingOperation | None = omit_empty(None)
     platform_notify: PlatformNotifyOperation | None = omit_empty(None)
+    conversation_list: ConversationListOperation | None = omit_empty(None)
+    conversation_lookup: ConversationLookupOperation | None = omit_empty(None)
 
 
 @_record
@@ -907,10 +1063,20 @@ class TransferResult:
 
 @_record
 class OperationResult:
+    """The outcome of an operation and its output.
+
+    ``conversations`` are the channels of a successful list or lookup, in
+    the order of their display names, then their IDs. An empty answer
+    leaves the member out. Nerve reads ``author`` only to refuse it on a
+    list or a lookup, as the gateway's checks do.
+    """
+
     kind: str = ""
     outcome: str = ""
     target: MessageTarget | None = omit_empty(None)
     transfer: TransferResult | None = omit_empty(None)
+    conversations: tuple[ConversationReference, ...] = omit_empty(())
+    author: AuthorReference | None = omit_empty(None)
     retry_after_millis: int = omit_empty(0)
     reason_code: str = omit_empty()
 
@@ -924,6 +1090,8 @@ def validate_operation_result(operation: Operation, result: OperationResult) -> 
         reject(RejectionReason.SCOPE_MISMATCH, "result kind does not match its operation")
     if result.transfer is not None and (result.outcome != "succeeded" or operation.kind != "file_read"):
         malformed("only a successful file read carries a transfer")
+    if result.conversations and result.outcome != "succeeded":
+        malformed("only a successful operation carries conversations")
     if result.outcome != "succeeded":
         return
     if operation.kind == "send" and result.target is None:
@@ -934,6 +1102,32 @@ def validate_operation_result(operation: Operation, result: OperationResult) -> 
         malformed("successful platform notify carries a message target")
     if operation.kind == "file_read" and result.transfer is None:
         malformed("successful file read has no transfer")
+    if operation.kind in (CONVERSATION_LIST, CONVERSATION_LOOKUP):
+        if result.target is not None or result.author is not None:
+            malformed("a successful list or lookup carries a message target or an author")
+        _validate_channels(
+            result.conversations,
+            MAX_LIST_RESULTS if operation.kind == CONVERSATION_LIST else MAX_LOOKUP_RESULTS,
+        )
+
+
+def _validate_channels(conversations: tuple[ConversationReference, ...], maximum: int) -> None:
+    """Check the channels of a successful list or lookup, as the gateway sends them.
+
+    There are at most *maximum*. Each is a channel with an ID and a display
+    name that the gateway's checks take. Nerve shows them to the agent, and
+    a later operation names the ID.
+    """
+    if len(conversations) > maximum:
+        reject(RejectionReason.LIMIT_EXCEEDED, "listed conversations exceed the bound of the operation")
+    for conversation in conversations:
+        if conversation.kind != CONVERSATION_KIND_CHANNEL:
+            malformed("a listed conversation is not a channel")
+        if not (
+            valid_identifier(conversation.id)
+            and valid_identifier(conversation.display_name, MAX_DISPLAY_NAME_BYTES)
+        ):
+            malformed("a listed channel has an ID or a display name that is missing, too long, or not valid")
 
 
 def _validate_notify_target(target: MessageTarget | None) -> None:
@@ -1015,6 +1209,44 @@ class RepoWatch:
 
 
 @_record
+class SourceRule:
+    """Keeps or drops the records of a generic source by a value of their data.
+
+    ``path`` is a JSON Pointer into the data, such as ``/actor/kind``. A rule
+    has exactly one non-empty list of glob patterns, ``allow`` or ``deny``,
+    which match as the filter patterns do. A deny rule drops a record when
+    one of the values at its path matches; an allow rule drops a record when
+    none does, also when the record has no value there. The gateway applies
+    the rules before it stores a record, and Nerve's inbox guardrail applies
+    them again (:class:`nerve.sources.filters.DataRule`, which also defines
+    the values at a path).
+    """
+
+    path: str = ""
+    allow: tuple[str, ...] = omit_empty(())
+    deny: tuple[str, ...] = omit_empty(())
+
+    def validate(self) -> None:
+        """Check the rule as the gateway does.
+
+        The path is a bounded JSON Pointer (see
+        :func:`nerve.sources.source_json.pointer_tokens`), and the rule has
+        one list of 1 to :data:`MAX_SOURCE_RULE_PATTERNS` patterns, each
+        empty or one that a filter list takes.
+        """
+        if pointer_tokens(self.path) is None:
+            malformed("subscription rule path is not a bounded JSON Pointer")
+        if bool(self.allow) == bool(self.deny):
+            malformed("a subscription rule needs exactly one of allow and deny")
+        patterns = self.deny or self.allow
+        if len(patterns) > MAX_SOURCE_RULE_PATTERNS:
+            reject(RejectionReason.LIMIT_EXCEEDED, "a subscription rule has too many patterns")
+        # An empty pattern is valid: it matches only an empty value.
+        if not all(not pattern or valid_pattern(pattern) for pattern in patterns):
+            malformed("a subscription rule pattern is too long, or has a control character")
+
+
+@_record
 class SourceSubscription:
     """What the agent takes from one provider's hosted source.
 
@@ -1031,6 +1263,16 @@ class SourceSubscription:
 
     The ``email`` and ``github_thread_items`` subscriptions carry only their
     provider and empty filters.
+
+    A subscription of a generic source names its record ``schemas``: the
+    versions of the data that Nerve reads, at least one. For each record
+    type, the gateway sends the highest major version that ``schemas`` names
+    and that it produces. It then carries ``settings``, a JSON object that
+    the provider defines (absent settings are the provider's defaults), and
+    ``rules`` on the data of its records (see :class:`SourceRule`), and none
+    of the members above other than empty filters. A subscription of a
+    provider outside :data:`CLOSED_PROVIDERS` without schemas is not generic,
+    and carries no settings or rules either.
     """
 
     provider: str = ""
@@ -1038,6 +1280,9 @@ class SourceSubscription:
     pr_watch: bool = omit_empty(False)
     inbox: str = omit_empty("")
     repos: tuple[RepoWatch, ...] = omit_empty(())
+    settings: dict[str, Any] | None = source_json()
+    schemas: tuple[str, ...] = omit_empty(())
+    rules: tuple[SourceRule, ...] = omit_empty(())
 
 
 @_record
@@ -1056,9 +1301,12 @@ class Subscriptions:
 
         The version, the number of sources, each provider name and that no
         provider appears twice, each inbox, the bounds of every filter list,
-        the watched repositories, which only ``github_repos`` names (see
-        :func:`_validate_repo_watches`), and that an ``email`` or a
-        ``github_thread_items`` subscription carries nothing but its provider.
+        the watched repositories (see :func:`_validate_repo_entries`), which
+        ``github``, ``email`` and ``github_thread_items`` do not name and
+        ``github_repos`` must name, that an ``email`` or a
+        ``github_thread_items`` subscription carries nothing but its
+        provider, and the members of a generic source (see
+        :func:`_validate_generic_members`).
         """
         if self.version != SUBSCRIPTIONS_VERSION:
             reject(RejectionReason.VERSION_UNSUPPORTED, f"unknown subscriptions version {self.version!r}")
@@ -1072,28 +1320,32 @@ class Subscriptions:
                 reject(RejectionReason.LIMIT_EXCEEDED, "source subscription provider exceeds its byte limit")
             if not valid_provider(source.provider):
                 malformed("source subscription provider is not a lowercase token")
-            if source.provider in providers:
-                malformed("subscriptions repeat a provider")
-            providers.add(source.provider)
             if source.inbox not in SUBSCRIPTION_INBOXES:
                 malformed("source subscription inbox is not 'participating' or 'all'")
             for patterns in source.filters.pattern_lists().values():
                 _validate_patterns(patterns, "source filter")
-            if source.provider == REPO_WATCH_PROVIDER:
-                _validate_repo_watches(source)
-            elif source.repos:
-                malformed(f"only a {REPO_WATCH_PROVIDER} subscription names repositories")
-            if source.provider in (EMAIL_PROVIDER, THREAD_ITEMS_PROVIDER) and (
-                any(source.filters.pattern_lists().values()) or source.pr_watch or source.inbox
-            ):
-                malformed(f"the {source.provider} subscription carries filters, pr_watch or an inbox")
+            _validate_repo_entries(source.repos)
+            if not _validate_generic_members(source):
+                if source.provider == REPO_WATCH_PROVIDER:
+                    _validate_repo_watch(source)
+                elif source.repos and source.provider in (GITHUB_PROVIDER, EMAIL_PROVIDER, THREAD_ITEMS_PROVIDER):
+                    malformed(f"a {source.provider} subscription names repositories")
+                if source.provider in (EMAIL_PROVIDER, THREAD_ITEMS_PROVIDER) and (
+                    any(source.filters.pattern_lists().values()) or source.pr_watch or source.inbox
+                ):
+                    malformed(f"the {source.provider} subscription carries filters, pr_watch or an inbox")
+            if source.provider in providers:
+                malformed("subscriptions repeat a provider")
+            providers.add(source.provider)
 
     def without_filters(self) -> Subscriptions:
         """The same sources with no filter patterns.
 
         The gateway then keeps every record of those sources, and Nerve's own
         inbox filter is the only one that drops records. A watched
-        repository's ``deny_authors`` are filter patterns too.
+        repository's ``deny_authors`` are filter patterns too. The rules of a
+        generic source stay: it is never sent wider (see
+        :meth:`without_providers`).
         """
         return dataclasses.replace(self, sources=tuple(
             dataclasses.replace(
@@ -1103,6 +1355,65 @@ class Subscriptions:
             )
             for source in self.sources
         ))
+
+    def ruled_providers(self) -> tuple[str, ...]:
+        """The providers whose subscriptions carry rules, in frame order.
+
+        Such a subscription is never sent without its rules: the gateway
+        would then store the records that the rules drop.
+        """
+        return tuple(source.provider for source in self.sources if source.rules)
+
+    def without_providers(self, providers: Iterable[str]) -> Subscriptions:
+        """The same subscriptions without the sources of *providers*.
+
+        The gateway stores nothing for a provider that the frame leaves out.
+        """
+        left_out = set(providers)
+        return dataclasses.replace(
+            self, sources=tuple(source for source in self.sources if source.provider not in left_out),
+        )
+
+
+def _validate_generic_members(source: SourceSubscription) -> bool:
+    """Check ``settings``, ``schemas`` and ``rules`` as the gateway does,
+    and say whether the subscription is generic.
+
+    Their counts are bounded (:data:`MAX_SUBSCRIPTION_SCHEMAS`,
+    :data:`MAX_SOURCE_RULES`). A subscription is generic when its provider
+    is outside :data:`CLOSED_PROVIDERS` and it names at least one schema.
+    Then it has no filter pattern, ``pr_watch``, ``inbox`` or ``repos``; its
+    settings are a source JSON object within
+    :data:`MAX_SOURCE_SETTINGS_BYTES`; its schemas are distinct schemas of its
+    provider (see :func:`schema_record_type`); and its rules are valid. Any
+    other subscription names none of the three. A member with its zero value
+    counts as absent, except the settings, which count whenever they are
+    present.
+    """
+    if len(source.schemas) > MAX_SUBSCRIPTION_SCHEMAS:
+        reject(RejectionReason.LIMIT_EXCEEDED, "a subscription names too many record schemas")
+    if len(source.rules) > MAX_SOURCE_RULES:
+        reject(RejectionReason.LIMIT_EXCEEDED, "a subscription has too many rules")
+    if not (generic_provider(source.provider) and source.schemas):
+        if source.settings is not None or source.schemas or source.rules:
+            malformed(
+                "a subscription of a closed provider, or without record schemas, names "
+                "settings, record schemas, or rules"
+            )
+        return False
+    if any(source.filters.pattern_lists().values()) or source.pr_watch or source.inbox or source.repos:
+        malformed("a generic subscription names filters, a pull request watch, an inbox, or repositories")
+    if source.settings is not None:
+        _validate_source_json("subscription settings", source.settings, MAX_SOURCE_SETTINGS_BYTES)
+    seen: set[str] = set()
+    for schema in source.schemas:
+        schema_record_type(source.provider, schema)
+        if schema in seen:
+            malformed("subscription schemas repeat a schema")
+        seen.add(schema)
+    for rule in source.rules:
+        rule.validate()
+    return True
 
 
 def _validate_patterns(patterns: tuple[str, ...], what: str) -> None:
@@ -1116,33 +1427,25 @@ def _validate_patterns(patterns: tuple[str, ...], what: str) -> None:
         )
 
 
-def _validate_repo_watches(source: SourceSubscription) -> None:
-    """Check a ``github_repos`` subscription as the gateway does.
+def _validate_repo_entries(repos: tuple[RepoWatch, ...]) -> None:
+    """Check the watched repositories of any subscription, as the gateway does.
 
-    It names 1 to :data:`MAX_REPO_WATCHES` repositories, each an
-    ``owner/repo`` name (:func:`valid_repo_name`) and each once, ignoring
-    case; every one reports one or more of :data:`REPO_WATCH_TYPES`, each
-    once, and has at most :data:`MAX_SUBSCRIPTION_PATTERNS` ``deny_authors``
-    that a filter list would take, and at most
-    :data:`MAX_REPO_WATCH_BRANCHES` branches, each once and each one that
-    :func:`valid_repo_branch` takes. It carries no filters, ``pr_watch`` or
-    ``inbox``.
+    At most :data:`MAX_REPO_WATCHES`, each an ``owner/repo`` name
+    (:func:`valid_repo_name`) and each once, ignoring case; every one
+    reports one or more of :data:`REPO_WATCH_TYPES`, each once, and has at
+    most :data:`MAX_SUBSCRIPTION_PATTERNS` ``deny_authors`` that a filter
+    list would take, and at most :data:`MAX_REPO_WATCH_BRANCHES` branches,
+    each once and each one that :func:`valid_repo_branch` takes. Which
+    providers may name repositories at all is checked by the caller.
     """
-    if any(source.filters.pattern_lists().values()) or source.pr_watch or source.inbox:
-        malformed(f"a {REPO_WATCH_PROVIDER} subscription carries filters, pr_watch or an inbox")
-    if not source.repos:
-        malformed(f"a {REPO_WATCH_PROVIDER} subscription names no repository")
-    if len(source.repos) > MAX_REPO_WATCHES:
-        reject(
-            RejectionReason.LIMIT_EXCEEDED,
-            f"a {REPO_WATCH_PROVIDER} subscription names too many repositories",
-        )
+    if len(repos) > MAX_REPO_WATCHES:
+        reject(RejectionReason.LIMIT_EXCEEDED, "a subscription names too many repositories")
     names: set[str] = set()
-    for repo in source.repos:
+    for repo in repos:
         if not valid_repo_name(repo.name):
             malformed("a watched repository is not an owner/repo name")
         if repo.name.lower() in names:
-            malformed(f"a {REPO_WATCH_PROVIDER} subscription repeats a repository")
+            malformed("a subscription repeats a repository")
         names.add(repo.name.lower())
         for kind in repo.types:
             if kind not in REPO_WATCH_TYPES:
@@ -1162,6 +1465,18 @@ def _validate_repo_watches(source: SourceSubscription) -> None:
             valid_repo_branch(repo.name, branch) for branch in repo.branches
         ):
             malformed("a watched repository names a branch twice, or one the gateway does not take")
+
+
+def _validate_repo_watch(source: SourceSubscription) -> None:
+    """Check what only a ``github_repos`` subscription must hold.
+
+    It names at least one repository, and no filters, ``pr_watch`` or
+    ``inbox``.
+    """
+    if any(source.filters.pattern_lists().values()) or source.pr_watch or source.inbox:
+        malformed(f"a {REPO_WATCH_PROVIDER} subscription carries filters, pr_watch or an inbox")
+    if not source.repos:
+        malformed(f"a {REPO_WATCH_PROVIDER} subscription names no repository")
 
 
 # ---------------------------------------------------------------------- #

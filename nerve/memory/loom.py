@@ -16,6 +16,13 @@ the same agent, so Loom attributes them to that agent's credential:
   instead: Loom builds each section on its own and answers without one that
   failed, while the search fails as long as Loom does, so a failed section
   freezes nothing into the session.
+* **code indexes** — the code indexes a new session is told about:
+  ``code.repos``, which lists the ones the agent may read. Loom's default
+  tool list has no tool for it, so it runs through ``loom_op``. A code index
+  has a namespace of its own, so this call names neither
+  ``memory.loom.org`` nor ``memory.loom.namespace``. It is tried once: a
+  call that Loom or the gateway's policy refuses has nothing to name, and a
+  Loom that cannot answer leaves the session without the notice.
 * **transcript extraction** — at session close, rotation and in the
   indexing sweep: ``memory.set_from_messages`` (tool
   ``loom_memory_set_from_messages``), waiting while Loom extracts each
@@ -42,13 +49,18 @@ pass (``-32002``), a server fault, a timeout, a rate limit — raises
 without priors instead of crashing and the sweep keeps its watermark. A
 request Loom refused as invalid raises :class:`LoomRequestError`. A call the
 gateway did not send, because the session it kept with Loom had ended, is
-sent again at once, a transcript for extraction too.
+sent again at once, a transcript for extraction too. An extraction request
+Loom refuses over text it was told to forget (Loom 1.4) goes again with less
+in it, until Loom takes it or one message is left: a message that quotes the
+text is skipped, and one Loom cannot check against it is cut shorter.
 
 Recalled text is data from anyone who writes to the namespaces the agent
 reads. It reaches the session inside the ``<session-context>`` block, so the
 startup recall keeps it as Loom escapes it (``<`` and ``>`` as ``&lt;`` and
 ``&gt;``), escapes the fallback search's text the same way, and puts each
-item on one line.
+item on one line. The names in a code index's row are data as well, from
+whoever registered the repository: each index is one line, escaped the same
+way.
 """
 
 from __future__ import annotations
@@ -128,6 +140,14 @@ LOOM_CALLS: dict[str, LoomCall] = {
             "org", "namespace", "total_memories", "type_counts[].memory_type", "type_counts[].n",
         }),
     ),
+    "code.repos": LoomCall(
+        LOOM_OP,
+        frozenset(),
+        frozenset({
+            "repos[].repo", "repos[].branch", "repos[].namespace", "repos[].readable",
+            "repos[].stage",
+        }),
+    ),
 }
 
 # Ops safe to send again after a failure: reads only. A transcript is not
@@ -162,6 +182,10 @@ _BREAKER_MAX_S = 300.0
 # figure.
 _RETRY_AFTER_WAIT_S = 2.0
 _HOLD_MAX_S = 60.0
+# An op that is no memory call does not open the breaker when it gets no
+# answer in time: it alone is held, for the longest hold, so a slow listing
+# of code indexes fails no recall and no extraction.
+_HELD_ALONE_OPS = frozenset({"code.repos"})
 # A catalog without Loom is read again at most this often.
 _CATALOG_RETRY_S = 30.0
 # The health note: probed this often in the background, and probed again on
@@ -175,8 +199,26 @@ _TRANSIENT_CODES = frozenset({
 })
 # How Loom words a fault of its own it gives no code: the one fault (JSON-RPC
 # -32000) taken as possibly about the request itself. Every coded fault is
-# Loom saying "not now".
-_UNCODED_FAULT = "tool execution failed: internal error"
+# Loom saying "not now". Loom 1.4 words it the second way.
+_UNCODED_FAULTS = (
+    "tool execution failed: internal error",
+    "Loom hit an internal error while running ",
+)
+# Loom 1.4 keeps a fingerprint of text it was told to forget (memory.delete)
+# and refuses to store that text again: HTTP 422. It checks all an extraction
+# request holds: the messages, the context turns, and the tag and the date
+# Nerve adds. A request that quotes such text is refused whole with the
+# reason below. One whose check would pass Loom's work limit is refused in
+# the words of the second constant: Loom counts the work message by message,
+# from the message's length and the lengths of the deleted values, so one
+# long message can be over the limit alone.
+_REFUSED_CONTENT_STATUS = 422
+_FORGOTTEN = "forgotten"
+_UNVERIFIABLE = "too large to verify"
+# A message Loom cannot check alone is cut shorter, a quarter at a time, down
+# to this (the bytes of the turn's JSON): little of the message is left by
+# then, and a window that waits on it holds every message after it.
+_UNVERIFIABLE_MIN_BYTES = 256
 
 # What the startup recall may freeze into a session: items of this many
 # characters, this many bytes in all, from a memories section of this many
@@ -184,6 +226,9 @@ _UNCODED_FAULT = "tool execution failed: internal error"
 _ITEM_MAX_CHARS = 500
 _STARTUP_MAX_BYTES = 4000
 _STARTUP_SECTION_TOKENS = 1000
+# The code-index notice keeps to the same two bounds, an index being an item,
+# and names at most this many indexes.
+_CODE_INDEXES_MAX = 20
 
 # A window is cut into batches within a message and a byte budget. Loom
 # extracts a batch while the call waits, so a batch is what one model pass
@@ -244,9 +289,12 @@ _LOOM_TYPE_NAMES = {
 
 class LoomRequestError(RuntimeError):
     """Loom understood a request and refused it; the same request gets the
-    same answer. ``code`` is Loom's code for the refusal."""
+    same answer. ``code`` is Loom's code for the refusal, ``reason`` the
+    reason Loom gives with it (empty when it gives none)."""
 
-    def __init__(self, op: str, status: int | None, code: str, message: str) -> None:
+    def __init__(
+        self, op: str, status: int | None, code: str, message: str, reason: str = "",
+    ) -> None:
         status_text = f"HTTP {status} " if status else ""
         super().__init__(
             f"Loom refused {op} ({status_text}{code})" + (f": {message}" if message else "")
@@ -255,6 +303,17 @@ class LoomRequestError(RuntimeError):
         self.status = status
         self.code = code
         self.message = message
+        self.reason = reason
+
+    @property
+    def quotes_forgotten_text(self) -> bool:
+        """Loom refused the request because it quotes text it was told to forget."""
+        return self.status == _REFUSED_CONTENT_STATUS and self.reason == _FORGOTTEN
+
+    @property
+    def unverifiable(self) -> bool:
+        """Loom refused the request as too large to check against that text."""
+        return self.status == _REFUSED_CONTENT_STATUS and _UNVERIFIABLE in self.message
 
 
 class LoomToolRefused(MemoryBackendUnavailable):
@@ -303,7 +362,7 @@ class _OpStats:
 class LoomMetrics:
     """Per-operation counters, serialized like memU's for the same page."""
 
-    OPERATIONS = ("startup_recall", "memorize_conversation", "health")
+    OPERATIONS = ("startup_recall", "code_indexes", "memorize_conversation", "health")
 
     def __init__(self) -> None:
         self.initialized_at = ""
@@ -381,16 +440,37 @@ def _json_size(value: Any) -> int:
     return len(json.dumps(value, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
 
 
+# A cut goes back at most this far to end at a space. A longer run without
+# one (a language written without spaces, a URL, encoded data) is cut where
+# it is.
+_WORD_MAX_CHARS = 64
+
+
+def _whole_words(text: str, keep: int) -> str:
+    """The first ``keep`` characters of ``text``, less a word they would cut
+    in two, when that word began within ``_WORD_MAX_CHARS`` of the cut: part
+    of a word is a word the text does not hold, and Loom may know it as text
+    it was told to forget."""
+    head = text[:keep]
+    if keep >= len(text) or not head or head[-1].isspace() or text[keep].isspace():
+        return head
+    for back in range(1, min(_WORD_MAX_CHARS, len(head)) + 1):
+        if head[-back].isspace():
+            return head[:-back].rstrip() or head
+    return head
+
+
 def _fit_turn(turn: dict[str, Any], max_bytes: int) -> dict[str, Any]:
-    """``turn`` with its content cut until its JSON is at most ``max_bytes``."""
+    """``turn`` with its content cut, at the end of a word, until its JSON
+    is at most ``max_bytes``."""
     size = _json_size(turn)
     if size <= max_bytes:
         return turn
-    content = str(turn.get("content") or "")
+    whole = content = str(turn.get("content") or "")
     marker = " […truncated]"
     for _ in range(8):
         keep = max(0, int(len(content) * (max_bytes - 64) / max(size, 1)))
-        content = content[:keep]
+        content = _whole_words(whole, keep)
         candidate = {**turn, "content": content + marker}
         size = _json_size(candidate)
         if size <= max_bytes:
@@ -725,7 +805,9 @@ class LoomMemory:
             except GatewayCallError as e:
                 failure = self._gateway_failure(op, e)
                 no_answer = e.status is None and e.code is None
-                if no_answer:
+                if no_answer and op in _HELD_ALONE_OPS:
+                    self._held[op] = (time.monotonic() + _HOLD_MAX_S, str(e))
+                elif no_answer:
                     # The gateway was not reached, or did not answer in
                     # time: a read gives up long before the gateway's own
                     # call limit, and extraction a little after it, so the
@@ -799,7 +881,7 @@ class LoomMemory:
             return LoomRequestError(op, 413, "PAYLOAD_TOO_LARGE", str(e))
         if e.timed_out or (e.code == RETRY_LATER and e.rpc_message == UPSTREAM_TIMEOUT_MESSAGE):
             return LoomUpstreamTimeout(f"memory backend unavailable: {e}")
-        if e.code == SERVER_FAULT and e.rpc_message.startswith(_UNCODED_FAULT):
+        if e.code == SERVER_FAULT and e.rpc_message.startswith(_UNCODED_FAULTS):
             return LoomServerFault(f"memory backend unavailable: {e}")
         if e.code is not None and not e.retryable:
             # A JSON-RPC error the same call gets again (invalid params,
@@ -823,7 +905,8 @@ class LoomMemory:
                 f"memory backend unavailable: Loom refused {op} for now ({code})"
                 + (f": {message}" if message else "")
             )
-        return LoomRequestError(op, status, code, message)
+        reason = str(detail.get("reason") or data.get("reason") or "")
+        return LoomRequestError(op, status, code, message, reason)
 
     async def _tracked(self, operation: str, description: str, work: Awaitable[Any]) -> Any:
         op_id = self._metrics.begin_op(operation, description)
@@ -960,6 +1043,62 @@ class LoomMemory:
         return items
 
     # ------------------------------------------------------------------ #
+    # Code indexes
+    # ------------------------------------------------------------------ #
+
+    async def code_indexes(self) -> list[str]:
+        """The code indexes the agent may read, one line each, for the notice
+        a new session starts with; the engine freezes them for the whole
+        session. A line names the index's namespace, its repository, its
+        branch and a stage other than ``ready``. At most 20 lines of 500
+        characters and 4,000 bytes in all; one more line counts the indexes
+        left out.
+
+        One ``code.repos``, with five seconds and no second try. Only a row
+        Loom marks readable for the caller counts, and a row in which a name
+        is missing or of another type is left out. The names are data:
+        escaped and put on one line like recalled text. A call that Loom or
+        the gateway's policy refuses has nothing to name; raises when Loom
+        cannot answer, so nothing is frozen.
+        """
+        if not self._available:
+            return []
+        return await self._tracked("code_indexes", "code.repos", self._code_indexes())
+
+    async def _code_indexes(self) -> list[str]:
+        try:
+            result = await self._call("code.repos", {}, timeout=_STARTUP_TIMEOUT_S)
+        except (LoomRequestError, LoomToolRefused) as e:
+            logger.info("Loom refused code.repos (%s); no code index is named", e)
+            return []
+        rows = result.get("repos") if isinstance(result, dict) else None
+        lines: list[str] = []
+        for row in rows if isinstance(rows, list) else []:
+            if not isinstance(row, dict) or row.get("readable") is not True:
+                continue
+            # Loom leaves an empty stage out of the answer.
+            names = [row.get("namespace"), row.get("repo"), row.get("branch"), row.get("stage", "")]
+            if not all(isinstance(name, str) for name in names):
+                continue
+            namespace, repo, branch, stage = (name.strip() for name in names)
+            if not (namespace and repo and branch):
+                continue
+            state = f" (not ready: {stage})" if stage not in ("", "ready") else ""
+            lines.append(_clip(_escape_data(_one_line(f"`{namespace}`: {repo}, branch {branch}{state}"))))
+        kept: list[str] = []
+        size = 0
+        for line in lines[:_CODE_INDEXES_MAX]:
+            size += len(line.encode("utf-8"))
+            if size > _STARTUP_MAX_BYTES:
+                break
+            kept.append(line)
+        if len(kept) < len(lines):
+            kept.append(
+                f'{len(lines) - len(kept)} more are not shown: `{{"op": "code.repos"}}` lists every index'
+            )
+        return kept
+
+    # ------------------------------------------------------------------ #
     # Transcript extraction
     # ------------------------------------------------------------------ #
 
@@ -1071,14 +1210,14 @@ class LoomMemory:
 
     async def _send_window(
         self, session_id: str, turns: list[dict[str, Any]], context: list[dict[str, Any]],
+        *, plain: bool = False,
     ) -> dict[str, Any]:
-        arguments: dict[str, Any] = {
-            "session_id": session_id,
-            "messages": turns,
-            "defer": self._defer,
-            "extra_tags": [EXTRACTION_TAG],
-            "observation_date": self._observation_date(turns),
-        }
+        """One extraction request; ``plain`` leaves out the tag and the date
+        Nerve adds, so the request holds nothing but its messages."""
+        arguments: dict[str, Any] = {"session_id": session_id, "messages": turns, "defer": self._defer}
+        if not plain:
+            arguments["extra_tags"] = [EXTRACTION_TAG]
+            arguments["observation_date"] = self._observation_date(turns)
         if context:
             arguments["last_messages"] = context
         result = await self._call("memory.set_from_messages", arguments, timeout=_EXTRACT_TIMEOUT_S)
@@ -1101,6 +1240,19 @@ class LoomMemory:
         when that next batch goes through (or, at the end of the window, when
         a batch went through since the isolation began in this sweep): any
         failure first raises and skips nothing.
+
+        A request Loom refuses over text it was told to forget (it quotes
+        the text, or is too large for Loom to check against it) goes again
+        with less in it, since a refused request costs Loom no model call:
+        without its context turns; when it is refused as quoting the text,
+        also without the tag and the date Nerve adds; then with half the
+        messages, down to one. One message Loom cannot check alone is cut
+        shorter, down to ``_UNVERIFIABLE_MIN_BYTES``; refused at that, the
+        refusal raises and the window waits. One message refused as quoting
+        the text with nothing else in the request is skipped: the refusal
+        can only be about the message. No cut outlasts its request: the
+        batches double again as they go through, and after a skip or a
+        message that went cut the next one is whole.
         """
         digests = [self._turn_digest(session_id, turn) for turn in all_turns]
         todo = [n for n, digest in enumerate(digests) if not self._was_accepted(digest)]
@@ -1112,23 +1264,57 @@ class LoomMemory:
         isolate_until = 0
         went_through_since_isolating = False
         pending: tuple[int, Exception] | None = None  # (turn, error) to skip
+        # What a refusal over forgotten text has taken out of the next request.
+        fewer: int | None = None  # at most this many messages
+        bare = False  # no context turns
+        plain = False  # nor the tag and the date Nerve adds
+        cut: int | None = None  # its one message, cut to this many bytes
+        cut_short = 0  # messages that went cut
         skipped: list[int] = []
         pos = 0
         while pos < len(todo):
-            turns = self._next_batch([all_turns[n] for n in todo[pos:]], cap)
+            most = min(c for c in (cap, fewer) if c) if cap or fewer else None
+            turns = self._next_batch([all_turns[n] for n in todo[pos:]], most)
+            if cut is not None:
+                turns = [_fit_turn(turns[0], cut)]
             taken = todo[pos:pos + len(turns)]
-            context = self._context([all_turns[n] for n in range(taken[0]) if n not in left_out])
+            context = [] if bare else self._context(
+                [all_turns[n] for n in range(taken[0]) if n not in left_out],
+            )
             batch_digest = hashlib.sha256(
                 json.dumps([session_id, turns], ensure_ascii=False, sort_keys=True).encode("utf-8"),
             ).hexdigest()
             try:
-                data = await self._send_window(session_id, turns, context)
+                data = await self._send_window(session_id, turns, context, plain=plain)
             except LoomRequestError as e:
                 if e.status == 413 and self._shrink_batches(
                     "The MCP gateway refused an extraction batch as too large", lasting=True,
                 ):
                     continue  # the same turns again, in smaller batches
-                raise
+                if not (e.quotes_forgotten_text or e.unverifiable):
+                    raise
+                if context:
+                    bare = True
+                    continue  # the same turns again, without their context
+                if e.quotes_forgotten_text and not plain:
+                    plain = True
+                    continue  # and without the tag and the date: they may be what quotes it
+                if len(turns) > 1:
+                    fewer, plain = len(turns) // 2, False
+                    continue  # the first half of them
+                if e.unverifiable:
+                    size = _json_size(turns[0])
+                    if size <= _UNVERIFIABLE_MIN_BYTES:
+                        raise  # as short as a message is cut: the window waits
+                    cut = max(_UNVERIFIABLE_MIN_BYTES, size * 3 // 4)
+                    continue  # the same message, cut shorter
+                # Loom refuses the message itself: it quotes the text.
+                await self._skip_turn(session_id, all_turns[taken[0]], digests[taken[0]], e)
+                skipped.append(taken[0])
+                left_out.add(taken[0])
+                pos += 1
+                fewer, bare, plain, cut = None, False, False, None  # whole batches again
+                continue
             except LoomUpstreamTimeout:
                 # Loom may still finish this batch; the window goes again
                 # with the next sweep, in batches that fit the call limit.
@@ -1145,12 +1331,14 @@ class LoomMemory:
                     went_through_since_isolating = False
                 if len(turns) > 1:
                     cap = max(1, len(turns) // 2)
+                    bare = plain = False  # another request: nothing was refused of it
                     continue  # the same turns again, in halves
                 # The one message Loom keeps failing on: leave it out, and
                 # skip it once the next batch shows Loom working.
                 pending = (taken[0], fault)
                 left_out.add(taken[0])
                 cap, isolating = None, False
+                fewer, bare, plain, cut = None, False, False, None
                 pos += 1
                 continue
             sent += 1
@@ -1167,6 +1355,18 @@ class LoomMemory:
                 skipped.append(pending[0])
                 pending = None
             pos += len(turns)
+            if cut is not None:
+                cut_short += 1
+                fewer = None  # the message was too long, not the batch: whole batches again
+                logger.warning(
+                    "Loom could not check a message of session %s whole (%s, %s); it went cut to %d bytes",
+                    session_id, turns[0].get("role"), turns[0].get("timestamp"), _json_size(turns[0]),
+                )
+            elif fewer is not None:
+                fewer *= 2
+                if fewer >= self._batch_max_messages:
+                    fewer = None
+            bare, plain, cut = False, False, None
             if isolating and pos >= isolate_until:
                 cap, isolating = None, False
         if pending is not None:
@@ -1181,21 +1381,24 @@ class LoomMemory:
             details["queue_ids"] = queue_ids
         if skipped:
             details["skipped"] = len(skipped)
+        if cut_short:
+            details["cut"] = cut_short
         await self._audit("conversation_indexed", "resource", session_id, details)
         return True
 
     async def _skip_turn(
         self, session_id: str, turn: dict[str, Any], digest: str, error: Exception,
     ) -> None:
-        """Give up on one message Loom keeps failing on, so the rest of the
-        window is extracted: not sent again, never context again, logged,
-        and an audit row names it (not its text)."""
+        """Give up on one message Loom keeps failing on, or refuses over
+        text it was told to forget, so the rest of the window is extracted:
+        not sent again, never context again, logged, and an audit row names
+        it (not its text)."""
         self._remember_accepted(digest)
         if len(self._skipped) >= _BATCH_FAULTS_MAX:
             self._skipped.pop(next(iter(self._skipped)))
         self._skipped[digest] = None
         logger.warning(
-            "Loom keeps failing on one message of session %s (%s); it is skipped", session_id, error,
+            "Loom does not take one message of session %s (%s); it is skipped", session_id, error,
         )
         await self._audit("conversation_turn_skipped", "resource", session_id, {
             "role": turn.get("role"), "timestamp": turn.get("timestamp"), "error": str(error)[:300],

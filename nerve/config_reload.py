@@ -46,6 +46,7 @@ _RESTART_ONLY_PATHS = (
     "artifacts",
     "auth.jwt_secret",
     "channels.hosted",
+    "antigravity.home_dir",
     "codex.home_dir",
     "external_agents.enabled",
     "gateway.host",
@@ -57,6 +58,7 @@ _RESTART_ONLY_PATHS = (
     "langfuse.public_key",
     "langfuse.redact_patterns",
     "langfuse.secret_key",
+    "langfuse.sessions",
     "mcp_apps",
     "mcp_endpoint.enabled",
     "mcp_endpoint.include_hoa",
@@ -342,6 +344,30 @@ async def _reconcile_slack(new_config, engine) -> str | None:
         return f"{_ERROR_PREFIX}{detail}"
 
 
+def _reconcile_transcription(old_config, new_config, engine) -> str | None:
+    """Turned on, or another model named: try the voice model again now.
+
+    Without this, ``transcription.enabled: true`` after ``false`` would wait
+    for the next start of the Telegram bot to install a missing model (and a
+    failed attempt for a day). An installed model needs nothing: messages
+    read the setting as they arrive.
+    """
+    new = getattr(new_config, "transcription", None)
+    if engine is None or new is None or not new.enabled:
+        return None
+    old = getattr(old_config, "transcription", None)
+    if old is not None and old.enabled and old.model == new.model:
+        return None
+    try:
+        channel = engine.channel("telegram")
+        reconsider = getattr(channel, "reconsider_transcription", None)
+        return reconsider() if callable(reconsider) else None
+    except Exception as e:  # noqa: BLE001 — report the subsystem, continue reload
+        detail = str(e) or type(e).__name__
+        logger.warning("Voice transcription reload failed: %s", detail)
+        return f"{_ERROR_PREFIX}{detail}"
+
+
 def _reload_hosted_keys(engine) -> str | None:
     """Read the gateway key file of the running hosted channels again."""
     if engine is None:
@@ -432,6 +458,39 @@ def _email_reload_notes(new_config, engine) -> tuple[str | None, str | None]:
     return note, "email.enabled: the email channel starts at the next restart"
 
 
+def _hosted_source_restart_lines(new_config, engine) -> list[str]:
+    """The restart lines of a reload for the generic hosted sources that are
+    switched on but have no consumer in this process: ``sync.linear`` and the
+    entries of ``sync.hosted_sources``.
+
+    The consumer of a provider's records is built only at startup. A source
+    that a reload switches on, or an entry that it adds, therefore takes no
+    record and sends no subscription until a restart, and without this line
+    the reload would look complete. Nothing for a source whose consumer runs,
+    and nothing without usable ``channels.hosted`` settings: a restart would
+    not help then, and ``nerve doctor`` names what is missing.
+    """
+    from nerve.channels.hosted.sources import LINEAR, hosted_source_entries
+
+    try:
+        wanted = [LINEAR] if new_config.sync.linear.enabled else []
+        wanted += [provider for provider, _ in hosted_source_entries(new_config)]
+        if not wanted or new_config.channels.hosted.problems():
+            return []
+    except AttributeError:  # a stand-in config without these sections
+        return []
+    try:
+        runtime = engine.get_channel_runtime("hosted") if engine is not None else None
+    except Exception:  # noqa: BLE001 - a stand-in engine without runtimes
+        runtime = None
+    running = getattr(runtime, "sources", None) or {}
+    return [
+        f"{'sync.linear' if provider == LINEAR else f'sync.hosted_sources.{provider}'}.enabled: "
+        f"the {provider} source starts at the next restart"
+        for provider in wanted if provider not in running
+    ]
+
+
 async def reload_all(engine, cron_service, config_dir: Path) -> dict:
     """Re-read config and hot-reload all reloadable subsystems.
 
@@ -468,6 +527,7 @@ async def reload_all(engine, cron_service, config_dir: Path) -> dict:
             summary["email"] = email
         if email_restart is not None:
             pending.append(email_restart)
+        pending.extend(_hosted_source_restart_lines(new_config, engine))
         if pending:
             summary["restart_required"] = "; ".join(pending)
             logger.warning(
@@ -483,6 +543,9 @@ async def reload_all(engine, cron_service, config_dir: Path) -> dict:
         slack = await _reconcile_slack(new_config, engine)
         if slack is not None:
             summary["slack"] = slack
+        transcription = _reconcile_transcription(old_config, new_config, engine)
+        if transcription is not None:
+            summary["transcription"] = transcription
         hosted = _reload_hosted_keys(engine)
         if hosted is not None:
             summary["hosted"] = hosted

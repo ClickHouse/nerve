@@ -12,7 +12,11 @@ rate-limited, ambiguous, unavailable, and unsupported operations, a stream
 that closes during an operation, late results, and the in-flight operation
 limit. Also file uploads and attachment reads through transfers, the checks
 on read transfers, and notification cards with their answers and expiry,
-sent through ``notify`` to the conversation that the gateway chooses.
+sent through ``notify`` to the conversation that the gateway chooses. Also
+the channel list tool and ``#name`` targets: ``conversation_list`` and
+``conversation_lookup`` by name on the one connection that lists, the
+connection of a channel send without a route, and a gateway that cannot
+list.
 """
 
 from __future__ import annotations
@@ -21,18 +25,29 @@ import asyncio
 import base64
 import json
 import logging
+import re
+import threading
 import uuid
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from typing import Any
 
 import pytest
 import pytest_asyncio
 
 import nerve.config as config_module
+from nerve import cli
+from nerve.agent.backends.images import MAX_IMAGE_BYTES
 from nerve.agent.streaming import broadcaster
-from nerve.agent.tools.handlers.notifications import send_channel_message_handler
+from nerve.agent.tools.handlers.notifications import (
+    LISTED_TARGETS,
+    list_channel_conversations_handler,
+    send_channel_message_handler,
+)
 from nerve.agent.tools.registry import ToolContext
 from nerve.channels.archives import MAX_TEXT_SIZE
+from nerve.channels.base import OutboundMessage, OutboundRefused
+from nerve.channels.hosted import channel as hosted_channel_module
 from nerve.channels.hosted.contract.model import (
     MAX_TRANSFER_BYTES,
     AttachmentReference,
@@ -426,7 +441,9 @@ class TestSendTool:
         }
 
     @pytest.mark.parametrize(("target", "reason"), [
-        ("#general", "not a name"),
+        # This gateway does not advertise conversation_list.
+        ("#general", "cannot list or resolve slack channel names now; use the conversation ID"),
+        ("general", "not a name"),
         (":1700000000.000100", "no slack conversation ID"),
     ])
     async def test_a_malformed_target_is_refused_without_an_operation(self, hosted, target, reason):
@@ -657,6 +674,433 @@ class TestSendToolPolicy:
         assert hosted.gateway.operations == []
 
 
+# ---------------------------------------------------------------------- #
+#  Channel names                                                           #
+# ---------------------------------------------------------------------- #
+
+
+# The operations of an agent's own Slack app connection that lists channels.
+LISTING = [*CAPABILITIES["operations"], "conversation_list"]
+# The operations of the agent's part of a shared Slack app, which lists nothing.
+SHARED_APP = ["send", "reaction", "file_read", "file_send"]
+# The connection of the agent's own Slack app, next to the shared app's.
+OWN_APP_ID = "5e2f0c3a-8b14-4d9e-a7c2-91d0b6e4f358"
+# A connection whose capabilities later name another provider.
+FORMER_APP_ID = "9a41c7e2-3f58-4b06-8d1e-7c2b5a90e413"
+# A channel ID of the form that the Slack channel takes as an ID.
+DEPLOYS = "C0DEPLOYS"
+
+
+def found(*channels: tuple[str, str]) -> dict[str, Any]:
+    """A successful list or lookup with *channels*, each ``(id, display name)``."""
+    return {"outcome": "succeeded", "conversations": [
+        {"id": conversation, "kind": "channel", "display_name": name} for conversation, name in channels
+    ]}
+
+
+async def listing_stream(hosted: Hosted, *connections: tuple[str, list[str]]):
+    """A stream that advertises *connections*, each ``(connection ID, operations)``.
+
+    Without connections, the one sample connection lists channels.
+    """
+    connections = connections or ((CONNECTION_ID, LISTING),)
+    stream = await hosted.stream(advertise=False)
+    for connection_id, operations in connections:
+        await stream.advertise(connection_id=connection_id, operations=operations)
+    await hosted.gateway.wait_for(
+        lambda: len(hosted.runtime.streams.connections("send")) == len(connections),
+    )
+    return stream
+
+
+async def list_tool(hosted: Hosted, channel: str = "slack") -> tuple[str, bool]:
+    result = await list_channel_conversations_handler(
+        ToolContext(session_id="s1", engine=hosted.router.engine), {"channel": channel},
+    )
+    return result.content[0]["text"], result.is_error
+
+
+class TestChannelNames:
+    async def test_a_name_resolves_to_its_channel_and_the_message_goes_there(self, hosted):
+        await listing_stream(hosted)
+        hosted.gateway.script("conversation_lookup", found((DEPLOYS, "deploys")))
+
+        text, is_error = await send_tool(hosted, target="#deploys")
+
+        assert not is_error
+        assert text == (
+            f"Message sent to slack target #deploys ({DEPLOYS}). "
+            f"To reply in its thread, use target {DEPLOYS}:1700009000.000001."
+        )
+        [lookup] = records(hosted, "conversation_lookup")
+        assert lookup["operation"] == {
+            "kind": "conversation_lookup", "deadline_millis": 30000, "conversation_lookup": {"name": "deploys"},
+        }
+        assert hosted.gateway.sent_operations("send")[0]["destination"] == {"conversation": {"id": DEPLOYS}}
+
+    async def test_a_thread_suffix_stays_with_the_resolved_channel(self, hosted):
+        await listing_stream(hosted)
+        hosted.gateway.script("conversation_lookup", found((DEPLOYS, "deploys")))
+
+        text, _ = await send_tool(hosted, target="#deploys:1700000000.000100")
+
+        assert text.startswith(f"Message sent to slack target #deploys:1700000000.000100 ({DEPLOYS}:1700000000.000100).")
+        assert hosted.gateway.sent_operations("conversation_lookup") == [{"name": "deploys"}]
+        assert hosted.gateway.sent_operations("send")[0]["destination"] == {
+            "conversation": {"id": DEPLOYS}, "thread": {"id": "1700000000.000100"},
+        }
+
+    async def test_a_name_without_a_match_is_refused_without_a_send(self, hosted):
+        await listing_stream(hosted)
+
+        text, is_error = await send_tool(hosted, target="#deploys")
+
+        assert not is_error
+        assert text == (
+            "Refused: cannot send to slack target #deploys — no slack channel named #deploys that this "
+            "agent is in and may use; the bot must be a member and the channel must be in the agent's "
+            "channel settings"
+        )
+        assert records(hosted, "send") == []
+
+    async def test_a_name_of_two_channels_is_refused_and_names_both(self, hosted):
+        await listing_stream(hosted)
+        # Short IDs, as the gateway gives them.
+        hosted.gateway.script("conversation_lookup", found(("C0INC2", "incidents"), ("C0INC1", "Incidents")))
+
+        text, _ = await send_tool(hosted, target="#incidents")
+
+        assert "#incidents names more than one slack channel of this agent (C0INC1, C0INC2)" in text
+        assert text.endswith("use the conversation ID")
+        assert records(hosted, "send") == []
+
+    async def test_several_connections_that_list_are_refused(self, hosted):
+        await listing_stream(hosted, (CONNECTION_ID, LISTING), (OWN_APP_ID, LISTING))
+
+        sent, _ = await send_tool(hosted, target="#deploys")
+        listed, is_error = await list_tool(hosted)
+
+        assert sent.endswith("several slack workspaces serve this agent; use the conversation ID")
+        assert (listed, is_error) == (
+            "Cannot list the slack channels: several slack workspaces serve this agent; use the conversation ID",
+            False,
+        )
+        assert hosted.gateway.operations == []
+
+    async def test_a_channel_without_a_route_goes_through_the_connection_that_lists(self, hosted):
+        await listing_stream(hosted, (CONNECTION_ID, SHARED_APP), (OWN_APP_ID, LISTING))
+        hosted.gateway.script("conversation_lookup", found((DEPLOYS, "deploys")))
+
+        by_id, by_id_error = await send_tool(hosted, target=DEPLOYS)
+        by_name, by_name_error = await send_tool(hosted, target="#deploys")
+
+        assert not by_id_error and by_id.startswith(f"Message sent to slack target {DEPLOYS}.")
+        assert not by_name_error and by_name.startswith(f"Message sent to slack target #deploys ({DEPLOYS}).")
+        assert [record["connection_id"] for record in records(hosted, "conversation_lookup")] == [OWN_APP_ID]
+        assert [record["connection_id"] for record in records(hosted, "send")] == [OWN_APP_ID, OWN_APP_ID]
+        # A lookup records no route.
+        assert hosted.runtime.channels["slack"].connection_for(DEPLOYS) is None
+
+    async def test_a_direct_message_without_a_route_is_still_refused(self, hosted):
+        await listing_stream(hosted, (CONNECTION_ID, SHARED_APP), (OWN_APP_ID, LISTING))
+
+        text, _ = await send_tool(hosted, target="D0DIRECT01")
+
+        assert "several slack connections" in text
+        assert hosted.gateway.operations == []
+
+    async def test_a_channel_with_an_inbound_route_keeps_it(self, hosted):
+        stream = await listing_stream(hosted, (CONNECTION_ID, SHARED_APP), (OWN_APP_ID, LISTING))
+        inbox_id = hosted.gateway.store(message_event(conversation=DEPLOYS, mention_agent=True))
+        await stream.nudge("invoke")
+        await hosted.acknowledged(inbox_id)
+        await hosted.turns.wait_for(1)
+        channel = hosted.runtime.channels["slack"]
+        assert channel.connection_for(DEPLOYS) == CONNECTION
+        hosted.gateway.script("conversation_lookup", found((DEPLOYS, "deploys")))
+
+        text, is_error = await send_tool(hosted, target="#deploys")
+
+        assert not is_error and text.startswith(f"Message sent to slack target #deploys ({DEPLOYS}).")
+        assert [record["connection_id"] for record in records(hosted, "conversation_lookup")] == [OWN_APP_ID]
+        # The route of the inbound event, not the connection that lists.
+        assert {record["connection_id"] for record in records(hosted, "send")} == {CONNECTION_ID}
+
+    @pytest.mark.parametrize("answer", [
+        (DEPLOYS, "incidents"),
+        (f"{DEPLOYS}:1700000000.000100", "deploys"),
+        ("c0deploys", "deploys"),
+        ("D0DIRECT01", "deploys"),
+        ("U0MEMBER01", "deploys"),
+        ("C" + "A" * 31, "deploys"),
+    ], ids=["another_name", "id_with_a_thread", "not_a_slack_id", "direct_id", "user_id", "long_id"])
+    async def test_a_lookup_answer_that_is_not_the_named_channel_is_a_failure(self, hosted, answer):
+        stream = await listing_stream(hosted)
+        hosted.gateway.script("conversation_lookup", found(answer))
+
+        text, is_error = await send_tool(hosted, target="#deploys")
+
+        assert is_error and "conversation_lookup operation unavailable" in text
+        assert records(hosted, "send") == []
+        assert not stream.closed.is_set()
+
+    async def test_a_short_channel_id_resolves_and_is_sent_to(self, hosted):
+        await listing_stream(hosted)
+        hosted.gateway.script("conversation_lookup", found(("C0LAST", "deploys")))
+
+        text, is_error = await send_tool(hosted, target="#deploys")
+
+        assert not is_error and text.startswith("Message sent to slack target #deploys (C0LAST).")
+        assert hosted.gateway.sent_operations("send")[0]["destination"] == {"conversation": {"id": "C0LAST"}}
+
+    async def test_a_remembered_route_that_now_serves_another_provider_is_refused(self, hosted):
+        stream = await listing_stream(
+            hosted, (CONNECTION_ID, SHARED_APP), (OWN_APP_ID, LISTING), (FORMER_APP_ID, ["send", "reaction"]),
+        )
+        inbox_id = hosted.gateway.store(message_event(
+            conversation=DEPLOYS, mention_agent=True, connection_id=FORMER_APP_ID,
+        ))
+        await stream.nudge("invoke")
+        await hosted.acknowledged(inbox_id)
+        await hosted.turns.wait_for(1)
+        assert str(hosted.runtime.channels["slack"].connection_for(DEPLOYS)) == FORMER_APP_ID
+        await stream.advertise(connection_id=FORMER_APP_ID, provider="email", operations=["send"])
+        await hosted.gateway.wait_for(lambda: len(hosted.runtime.streams.connections("send", "slack")) == 2)
+        sends = len(records(hosted, "send"))
+
+        text, _ = await send_tool(hosted, target=DEPLOYS)
+
+        # As before the channel connection: the route exists, and two connections can send.
+        assert "several slack connections" in text
+        assert len(records(hosted, "send")) == sends
+        with pytest.raises(OperationFailed):
+            await hosted.runtime.channels["slack"].send(OutboundMessage(target=DEPLOYS, text="no route"))
+
+    async def test_a_private_channel_id_resolves(self, hosted):
+        await listing_stream(hosted)
+        hosted.gateway.script("conversation_lookup", found(("G0PRIVATE1", "deploys")))
+
+        text, is_error = await send_tool(hosted, target="#deploys")
+
+        assert not is_error and text.startswith("Message sent to slack target #deploys (G0PRIVATE1).")
+
+    async def test_a_name_with_a_leading_hash_matches_as_at_the_gateway(self, hosted):
+        await listing_stream(hosted)
+        hosted.gateway.script("conversation_lookup", found((DEPLOYS, "Deploys")))
+
+        text, is_error = await send_tool(hosted, target="##deploys")
+
+        assert not is_error and text.startswith(f"Message sent to slack target ##deploys ({DEPLOYS}).")
+        assert hosted.gateway.sent_operations("conversation_lookup") == [{"name": "deploys"}]
+
+    @pytest.mark.parametrize("gateway", ["older", "without_slack", "disconnected"])
+    async def test_without_a_connection_that_lists_the_answer_asks_for_the_id(self, hosted, gateway):
+        if gateway == "older":
+            await listing_stream(hosted, (CONNECTION_ID, CAPABILITIES["operations"]))
+        elif gateway == "without_slack":
+            stream = await hosted.stream(advertise=False)
+            await stream.advertise(provider="email", operations=["file_read"])
+            await hosted.gateway.wait_for(lambda: hosted.runtime.streams.connections("file_read", "email"))
+
+        sent, sent_error = await send_tool(hosted, target="#deploys")
+        listed, listed_error = await list_tool(hosted)
+
+        assert not sent_error and sent.endswith("cannot list or resolve slack channel names now; use the conversation ID")
+        assert (listed, listed_error) == ("Cannot list the slack channels: cannot list or resolve slack channel names now; use the conversation ID", False)
+        assert hosted.gateway.operations == []
+
+    async def test_a_replica_that_cannot_find_names_is_a_refusal(self, hosted):
+        await listing_stream(hosted)
+        hosted.gateway.script("conversation_lookup", {"outcome": "unsupported"})
+
+        text, is_error = await send_tool(hosted, target="#deploys")
+
+        assert not is_error and text.endswith("cannot list or resolve slack channel names now; use the conversation ID")
+        assert records(hosted, "send") == []
+
+    async def test_a_failed_lookup_is_a_failure_not_a_refusal(self, hosted):
+        await listing_stream(hosted)
+        hosted.gateway.script("conversation_lookup", {"outcome": "unavailable", "reason_code": "provider_unavailable"})
+
+        text, is_error = await send_tool(hosted, target="#deploys")
+
+        assert is_error and "conversation_lookup operation unavailable" in text
+        assert text.endswith("Nothing was sent.")
+        assert records(hosted, "send") == []
+
+    @pytest.mark.parametrize(("setting", "reason"), [
+        ("allow_outbound", "slack.allow_outbound is not enabled"),
+        ("enabled", "slack is switched off"),
+    ])
+    async def test_no_name_is_looked_up_while_the_channel_may_not_post(self, hosted, setting, reason):
+        await listing_stream(hosted)
+        setattr(hosted.config.slack, setting, False)
+
+        text, _ = await send_tool(hosted, target="#deploys")
+
+        assert reason in text
+        assert hosted.gateway.operations == []
+
+    async def test_the_local_allow_list_applies_to_the_resolved_channel(self, hosted):
+        await listing_stream(hosted)
+        hosted.config.slack.allow_channels = ["C0OTHER"]
+        hosted.gateway.script("conversation_lookup", found((DEPLOYS, "deploys")))
+
+        text, _ = await send_tool(hosted, target="#deploys")
+
+        assert text.startswith(f"Refused: cannot send to slack target #deploys ({DEPLOYS})")
+        assert "not approved by the slack channel policy" in text
+        assert records(hosted, "send") == []
+
+    @pytest.mark.parametrize("target", ["#", "#:1700000000.000100", "#" + "x" * 257, "#dep\x07loys", "#  "])
+    async def test_a_name_that_the_gateway_would_refuse_is_refused_here(self, hosted, target):
+        stream = await listing_stream(hosted)
+
+        text, _ = await send_tool(hosted, target=target)
+
+        assert "the target has no slack channel name after #" in text
+        assert hosted.gateway.operations == []
+        assert not stream.closed.is_set()
+
+    async def test_a_lookup_result_beyond_its_bound_closes_the_stream(self, hosted):
+        stream = await listing_stream(hosted)
+        hosted.gateway.script(
+            "conversation_lookup", found(*((f"C_FIXTURE_{n:02d}", "deploys") for n in range(11))),
+        )
+
+        text, is_error = await send_tool(hosted, target="#deploys")
+
+        await asyncio.wait_for(stream.closed.wait(), 5.0)
+        assert stream.close_code == 1002
+        assert is_error and records(hosted, "send") == []
+
+    async def test_a_cron_delivery_resolves_a_name_too(self, hosted):
+        await listing_stream(hosted)
+        hosted.gateway.script("conversation_lookup", found((DEPLOYS, "deploys")))
+
+        await hosted.router.deliver("slack", "#deploys", "Nightly report")
+
+        [send] = hosted.gateway.sent_operations("send")
+        assert send["destination"] == {"conversation": {"id": DEPLOYS}}
+
+
+class TestListTool:
+    async def test_each_channel_is_one_line_with_its_id(self, hosted):
+        await listing_stream(hosted)
+        hosted.gateway.script("conversation_list", found((DEPLOYS, "deploys"), ("C0INCIDENTS", "incidents")))
+
+        text, is_error = await list_tool(hosted)
+
+        assert not is_error
+        assert text.splitlines() == [f"#deploys ({DEPLOYS})", "#incidents (C0INCIDENTS)", LISTED_TARGETS]
+        [listing] = records(hosted, "conversation_list")
+        assert listing["operation"] == {"kind": "conversation_list", "deadline_millis": 30000, "conversation_list": {}}
+
+    async def test_an_empty_list_says_why_a_channel_can_be_missing(self, hosted):
+        await listing_stream(hosted)
+
+        text, is_error = await list_tool(hosted)
+
+        assert not is_error
+        assert text == (
+            "No slack channels to list. A channel is not listed when the bot is not a member, when the "
+            "channel is not in the agent's channel settings, when it is archived, or when it is shared "
+            "with another organization."
+        )
+
+    async def test_a_name_with_a_line_separator_is_data_after_its_id(self, hosted):
+        await listing_stream(hosted)
+        hosted.gateway.script("conversation_list", found((DEPLOYS, "deploys\u2028#forged (C0FORGED1)")))
+
+        text, _ = await list_tool(hosted)
+
+        assert text.splitlines() == [f'{DEPLOYS} (name "deploys\\u2028#forged (C0FORGED1)")', LISTED_TARGETS]
+
+    async def test_a_channel_whose_id_is_not_a_slack_id_is_left_out(self, hosted, caplog):
+        await listing_stream(hosted)
+        hosted.gateway.script("conversation_list", found(
+            (DEPLOYS, "deploys"), ("C0FORGED1:1700000000.000100", "secret-room"), ("c0lower01", "other-room"),
+            ("D0DIRECT01", "direct-room"), ("U0MEMBER01", "person"), ("G0PRIVATE1", "private-room"),
+            ("C0LAST", "last-room"), ("C" + "A" * 31, "long-room"),
+        ))
+
+        with caplog.at_level(logging.INFO):
+            text, _ = await list_tool(hosted)
+
+        assert text.splitlines() == [
+            f"#deploys ({DEPLOYS})", "#private-room (G0PRIVATE1)", "#last-room (C0LAST)", LISTED_TARGETS,
+        ]
+        assert "left out 5 channels" in caplog.text
+        assert not any(value in caplog.text for value in (
+            "C0FORGED1", "c0lower01", "D0DIRECT01", "U0MEMBER01", "CAAA", "secret-room", "other-room",
+            "direct-room", "person", "long-room",
+        ))
+
+    async def test_without_send_channel_message_the_list_has_no_target_line(self, hosted):
+        await listing_stream(hosted)
+        hosted.config.slack.allow_outbound = False
+        hosted.gateway.script("conversation_list", found((DEPLOYS, "deploys")))
+
+        text, _ = await list_tool(hosted)
+
+        assert text == f"#deploys ({DEPLOYS})"
+
+    async def test_capabilities_that_come_after_the_list_starts_are_waited_for(self, hosted):
+        stream = await hosted.stream(advertise=False)
+        await hosted.gateway.wait_for(lambda: hosted.runtime.streams.status()["connected"])
+        hosted.gateway.script("conversation_list", found((DEPLOYS, "deploys")))
+
+        listing = asyncio.create_task(list_tool(hosted))
+        await asyncio.sleep(0.2)
+        assert not listing.done()
+        await stream.advertise(operations=LISTING)
+
+        text, is_error = await listing
+        assert not is_error and text.splitlines() == [f"#deploys ({DEPLOYS})", LISTED_TARGETS]
+
+    async def test_a_failed_list_is_an_error(self, hosted):
+        await listing_stream(hosted)
+        hosted.gateway.script("conversation_list", {"outcome": "unavailable", "reason_code": "content_too_large"})
+
+        text, is_error = await list_tool(hosted)
+
+        assert is_error and "conversation_list operation unavailable" in text
+
+    async def test_only_a_connection_that_lists_is_asked(self, hosted):
+        await listing_stream(hosted, (CONNECTION_ID, SHARED_APP), (OWN_APP_ID, LISTING))
+        hosted.gateway.script("conversation_list", found((DEPLOYS, "deploys")))
+
+        text, _ = await list_tool(hosted)
+
+        assert text.splitlines() == [f"#deploys ({DEPLOYS})", LISTED_TARGETS]
+        assert [record["connection_id"] for record in records(hosted, "conversation_list")] == [OWN_APP_ID]
+
+    async def test_the_list_is_refused_while_the_provider_is_switched_off(self, hosted):
+        await listing_stream(hosted)
+        hosted.config.slack.enabled = False
+
+        text, _ = await list_tool(hosted)
+
+        # The tool is for a configured channel that lists; the channel itself refuses too.
+        assert text == "The slack channel cannot list its conversations."
+        with pytest.raises(OutboundRefused) as refusal:
+            await hosted.runtime.channels["slack"].list_conversations()
+        assert refusal.value.reason == "slack is switched off (slack.enabled is false)"
+        assert hosted.gateway.operations == []
+
+    async def test_a_provider_that_does_not_list_gets_a_plain_answer_at_once(self, hosted):
+        hosted.config.email.enabled = True
+        await listing_stream(hosted)
+        assert hosted.router.get_channel("email") is not None
+        loop = asyncio.get_running_loop()
+        started = loop.time()
+
+        text, is_error = await list_tool(hosted, "email")
+
+        assert (text, is_error) == ("The email channel cannot list its conversations.", False)
+        assert loop.time() - started < FAST_OPERATIONS.stream_wait
+        assert hosted.gateway.operations == []
+
 async def small_frame_stream(hosted: Hosted, **limits: int):
     """A stream whose gateway takes frames of at most 16 KiB."""
     stream = await hosted.stream(negotiate=False)
@@ -790,66 +1234,243 @@ class TestFileSend:
         assert ChannelCapability.SEND_FILES in hosted.runtime.channels["slack"].capabilities
 
 
+async def turn_with(hosted: Hosted, attachments: list[dict[str, Any]]) -> dict[str, Any]:
+    """Deliver a direct message with *attachments* and return its turn."""
+    stream = await hosted.stream()
+    inbox_id = hosted.gateway.store(attachment_event(attachments))
+    await stream.nudge("invoke")
+    await hosted.acknowledged(inbox_id)
+    await hosted.turns.wait_for(1)
+    return hosted.turns.runs[0]
+
+
+async def saved_files(hosted: Hosted, session_id: str) -> dict[str, bytes]:
+    """The files that the session's upload records name, by their names, with their bytes."""
+    async with hosted.db.db.execute(
+        "SELECT filename, disk_path FROM uploaded_files WHERE session_id = ?", (session_id,),
+    ) as cursor:
+        rows = [dict(row) async for row in cursor]
+    uploads = hosted.config.workspace / ".uploads" / session_id
+    assert all(Path(row["disk_path"]).parent == uploads.resolve() for row in rows)
+    return {row["filename"]: Path(row["disk_path"]).read_bytes() for row in rows}
+
+
+def saved_line(text: str, name: str) -> Path:
+    """The path that the line after the line of the file *name* names."""
+    lines = text.splitlines()
+    [index] = [n for n, line in enumerate(lines) if line.startswith(f"[File: {name} (")]
+    line = lines[index + 1]
+    assert line.startswith("[Saved to ") and line.endswith("]")
+    return Path(line.removeprefix("[Saved to ").removesuffix("]"))
+
+
 class TestAttachments:
-    async def test_attachments_are_read_through_the_gateway_into_the_turn(self, hosted):
-        stream = await hosted.stream()
+    async def test_attachments_are_read_through_the_gateway_into_the_turn_and_saved(self, hosted):
         image = b"\x89PNG\r\n\x1a\n" + bytes(100)
         notes = b"line one\n" * 400
         hosted.gateway.chunk_bytes = 1000
         hosted.gateway.files = {"F_NOTES": notes, "F_IMAGE": image, "F_BINARY": b"\0" * 10}
-        inbox_id = hosted.gateway.store(attachment_event([
+
+        run = await turn_with(hosted, [
             {"id": "F_NOTES", "name": "notes.txt", "media_type": "text/plain", "size_bytes": len(notes)},
             {"id": "F_IMAGE", "name": "chart.png", "media_type": "image/png", "size_bytes": len(image)},
             {"id": "F_BINARY", "name": "data.bin", "size_bytes": 10},
-        ]))
+        ])
 
-        await stream.nudge("invoke")
-        await hosted.acknowledged(inbox_id)
-        await hosted.turns.wait_for(1)
-
-        run = hosted.turns.runs[0]
         text = run["user_message"]
-        assert f"[File: notes.txt (4 KB, text/plain)]\n```\n{notes.decode()}\n```" in text
-        assert "[File: data.bin (0 KB, unknown type)]" in text
+        paths = {name: saved_line(text, name) for name in ("notes.txt", "chart.png", "data.bin")}
+        assert f"[File: notes.txt (4 KB, text/plain)]\n[Saved to {paths['notes.txt']}]\n```\n{notes.decode()}\n```" in text
+        assert f"[File: chart.png (0 KB, image/png)]\n[Saved to {paths['chart.png']}]" in text
+        assert f"[File: data.bin (0 KB, unknown type)]\n[Saved to {paths['data.bin']}]" in text
         assert text.endswith("see the files")
         assert run["images"] == [
             {"type": "base64", "media_type": "image/png", "data": base64.b64encode(image).decode()},
         ]
+        assert await saved_files(hosted, run["session_id"]) == {
+            "notes.txt": notes, "chart.png": image, "data.bin": b"\0" * 10,
+        }
+        assert {path.read_bytes() for path in paths.values()} == {notes, image, b"\0" * 10}
         reads = hosted.gateway.sent_operations("file_read")
-        assert [(read["target"]["attachment"]["id"], read["length_bytes"]) for read in reads] == [
-            ("F_NOTES", len(notes)), ("F_IMAGE", len(image)),
-        ]
+        assert [
+            (read["target"]["attachment"]["id"], read["offset_bytes"], read["length_bytes"]) for read in reads
+        ] == [("F_NOTES", 0, len(notes)), ("F_IMAGE", 0, len(image)), ("F_BINARY", 0, 10)]
         assert reads[0]["target"]["origin"]["message"] == {"id": "1700000400.000300"}
+        # A read names the file by its ID only: the sender's text stays in Nerve.
+        assert [read["target"]["attachment"] for read in reads] == [
+            {"id": "F_NOTES"}, {"id": "F_IMAGE"}, {"id": "F_BINARY"},
+        ]
 
-    async def test_a_file_of_unknown_size_is_read_one_byte_past_the_limit(self, hosted):
+    async def test_the_files_are_read_only_after_the_gateway_has_the_acknowledgement(self, hosted):
         stream = await hosted.stream()
-        hosted.gateway.files = {"F_LOG": b"a" * (MAX_TEXT_SIZE + 10)}
-        inbox_id = hosted.gateway.store(attachment_event([
-            {"id": "F_LOG", "name": "big.log", "media_type": "text/plain"},
-        ]))
+        hosted.gateway.files = {"F_DATA": b"0" * 10}
+        hosted.gateway.unavailable_acks = 1000
+        inbox_id = hosted.gateway.store(attachment_event([{"id": "F_DATA", "name": "data.bin", "size_bytes": 10}]))
 
         await stream.nudge("invoke")
+        await hosted.gateway.wait_for(lambda: len(hosted.gateway.acks) >= 3)
+        assert hosted.gateway.sent_operations("file_read") == []
+        assert hosted.turns.runs == []
+        hosted.gateway.unavailable_acks = 0
         await hosted.acknowledged(inbox_id)
         await hosted.turns.wait_for(1)
 
-        text = hosted.turns.runs[0]["user_message"]
-        assert "[File: big.log (0 KB, text/plain)]\n(Too large or not downloadable)" in text
+        assert len(hosted.gateway.sent_operations("file_read")) == 1
+
+    async def test_without_a_sticky_period_the_files_and_the_turn_share_one_session(self, hosted):
+        hosted.router.engine.sessions.sticky_period_minutes = 0
+        hosted.gateway.files = {"F_DATA": b"0" * 10}
+
+        run = await turn_with(hosted, [{"id": "F_DATA", "name": "data.bin", "size_bytes": 10}])
+
+        assert await saved_files(hosted, run["session_id"]) == {"data.bin": b"0" * 10}
+        assert [path.name for path in (hosted.config.workspace / ".uploads").iterdir()] == [run["session_id"]]
+
+    async def test_a_file_larger_than_one_transfer_is_read_in_ranges(self, hosted):
+        archive = bytes(range(256)) * ((MAX_TRANSFER_BYTES + 1000) // 256)
+        hosted.gateway.files = {"F_TAR": archive}
+
+        run = await turn_with(hosted, [
+            {"id": "F_TAR", "name": "logs.tar", "media_type": "application/x-tar", "size_bytes": len(archive)},
+        ])
+
+        reads = hosted.gateway.sent_operations("file_read")
+        assert [(read["offset_bytes"], read["length_bytes"]) for read in reads] == [
+            (0, MAX_TRANSFER_BYTES), (MAX_TRANSFER_BYTES, len(archive) - MAX_TRANSFER_BYTES),
+        ]
+        assert saved_line(run["user_message"], "logs.tar").read_bytes() == archive
+        assert run["user_message"].startswith("[File: logs.tar (16.8 MB, application/x-tar)]\n[Saved to ")
+        assert run["images"] is None
+
+    async def test_an_image_over_the_model_limit_stays_a_saved_file_and_the_turn_runs(self, hosted):
+        photo = b"\x89PNG\r\n\x1a\n" + bytes(MAX_IMAGE_BYTES)
+        hosted.gateway.files = {"F_PHOTO": photo}
+
+        run = await turn_with(hosted, [
+            {"id": "F_PHOTO", "name": "photo.png", "media_type": "image/png", "size_bytes": len(photo)},
+        ])
+
+        path = saved_line(run["user_message"], "photo.png")
+        assert run["user_message"] == (
+            f"[File: photo.png (5.2 MB, image/png)]\n[Saved to {path}]\n"
+            "(Too large to inline: 5.2 MB)\n\nsee the files"
+        )
+        assert run["images"] is None
+        assert await saved_files(hosted, run["session_id"]) == {"photo.png": photo}
+
+    async def test_a_text_file_of_unknown_size_over_the_inline_limit_is_saved_whole(self, hosted):
+        log = b"a" * (MAX_TEXT_SIZE + 10)
+        hosted.gateway.files = {"F_LOG": log}
+
+        run = await turn_with(hosted, [{"id": "F_LOG", "name": "big.log", "media_type": "text/plain"}])
+
+        text = run["user_message"]
+        assert "[File: big.log (0 KB, text/plain)]\n[Saved to " in text
+        assert "(Text file too large to inline: 512 KB)" in text
         assert "```" not in text
+        assert saved_line(text, "big.log").read_bytes() == log
+        # The first range asks for the whole limit, and brings less: the end of the file.
         [read] = hosted.gateway.sent_operations("file_read")
-        assert read["length_bytes"] == MAX_TEXT_SIZE + 1
+        assert (read["offset_bytes"], read["length_bytes"]) == (0, MAX_TRANSFER_BYTES)
 
-    async def test_a_failed_read_leaves_the_metadata_line(self, hosted):
-        stream = await hosted.stream()
-        hosted.gateway.script("file_read", {"outcome": "unavailable", "reason_code": "provider_unavailable"})
-        inbox_id = hosted.gateway.store(attachment_event([
-            {"id": "F_NOTES", "name": "notes.txt", "media_type": "text/plain", "size_bytes": 5},
-        ]))
+    @pytest.mark.parametrize("failing", ["first", "second"])
+    async def test_a_failed_read_leaves_the_metadata_line_and_saves_nothing(self, hosted, failing):
+        failure = {"outcome": "unavailable", "reason_code": "provider_unavailable"}
+        hosted.gateway.script("file_read", *([failure] if failing == "first" else [{"outcome": "succeeded"}, failure]))
+        hosted.gateway.files = {"F_DATA": bytes(MAX_TRANSFER_BYTES + 5)}
 
-        await stream.nudge("invoke")
-        await hosted.acknowledged(inbox_id)
-        await hosted.turns.wait_for(1)
+        run = await turn_with(hosted, [
+            {"id": "F_DATA", "name": "data.bin", "size_bytes": MAX_TRANSFER_BYTES + 5},
+        ])
 
-        assert hosted.turns.runs[0]["user_message"] == "[File: notes.txt (0 KB, text/plain)]\n\nsee the files"
+        assert run["user_message"] == "[File: data.bin (16.8 MB, unknown type)]\n\nsee the files"
+        assert len(hosted.gateway.sent_operations("file_read")) == (1 if failing == "first" else 2)
+        assert await saved_files(hosted, run["session_id"]) == {}
+        assert not (hosted.config.workspace / ".uploads").exists()
+
+    async def test_no_log_names_a_file_of_a_delivered_message(self, hosted, caplog):
+        hosted.gateway.files = {"F_DATA": b"0" * 10}
+
+        with caplog.at_level(logging.INFO):
+            run = await turn_with(hosted, [{"id": "F_DATA", "name": "secret-plan.bin", "size_bytes": 10}])
+
+        assert "secret-plan" in run["user_message"]
+        assert "Hosted slack message in D0DIRECT: 13 characters, 1 attachments" in caplog.text
+        assert "secret-plan" not in caplog.text
+        assert "see the files" not in caplog.text
+        # Tools and their logs name the saved path: it has the extension only.
+        assert re.fullmatch(r"[0-9a-f]{16}\.bin", saved_line(run["user_message"], "secret-plan.bin").name)
+        assert await saved_files(hosted, run["session_id"]) == {"secret-plan.bin": b"0" * 10}
+
+    async def test_a_verbose_daemon_logs_no_file_name_of_a_delivered_message(self, hosted, caplog, monkeypatch):
+        quieted = ("httpx", "httpx2", "httpcore", "telegram", "aiosqlite")
+        levels = {name: logging.getLogger(name).level for name in quieted}
+        monkeypatch.setattr(logging, "basicConfig", lambda **_: None)
+        hosted.gateway.files = {"F_DATA": b"0" * 10}
+        try:
+            # The logger levels of ``nerve -v start``.
+            cli.setup_logging(verbose=True)
+            with caplog.at_level(logging.DEBUG):
+                run = await turn_with(hosted, [{"id": "F_DATA", "name": "secret-plan.bin", "size_bytes": 10}])
+        finally:
+            for name, level in levels.items():
+                logging.getLogger(name).setLevel(level)
+
+        assert await saved_files(hosted, run["session_id"]) == {"secret-plan.bin": b"0" * 10}
+        assert "secret-plan" not in caplog.text
+
+    async def test_a_file_that_cannot_be_saved_keeps_its_metadata_line(self, hosted, monkeypatch, caplog):
+        def full(path: Path, data: bytes) -> None:
+            raise OSError(28, "No space left on device", str(path))
+
+        monkeypatch.setattr(hosted_channel_module, "write_saved_file", full)
+        hosted.gateway.files = {"F_DATA": b"0" * 10}
+
+        with caplog.at_level(logging.INFO):
+            run = await turn_with(hosted, [{"id": "F_DATA", "name": "secret-plan.bin", "size_bytes": 10}])
+
+        assert run["user_message"] == "[File: secret-plan.bin (0 KB, unknown type)]\n\nsee the files"
+        assert await saved_files(hosted, run["session_id"]) == {}
+        # The log names the attachment ID and the reason, never the sender's file name.
+        assert "attachment F_DATA was not saved: No space left on device" in caplog.text
+        assert "secret-plan" not in caplog.text
+
+    async def test_a_save_that_is_cancelled_finishes_its_write_and_its_record(self, hosted, monkeypatch):
+        writing, release = threading.Event(), threading.Event()
+        write = hosted_channel_module.write_saved_file
+
+        def slow(path: Path, data: bytes) -> None:
+            writing.set()
+            release.wait(5)
+            write(path, data)
+
+        monkeypatch.setattr(hosted_channel_module, "write_saved_file", slow)
+        channel = hosted.runtime.channels["slack"]
+        save = asyncio.create_task(
+            channel._save_attachment("s-cancelled", AttachmentReference(id="F1", name="data.bin"), b"data"),
+        )
+        await asyncio.to_thread(writing.wait, 5)
+
+        save.cancel()
+        await asyncio.sleep(0.1)
+        # The cancelled save waits for its write, so a join of the turn waits too.
+        assert not save.done()
+        release.set()
+        with pytest.raises(asyncio.CancelledError):
+            await save
+
+        assert await saved_files(hosted, "s-cancelled") == {"data.bin": b"data"}
+
+    async def test_a_save_that_is_not_recorded_leaves_no_file(self, hosted, monkeypatch):
+        async def refuse(**_: Any) -> None:
+            raise RuntimeError("database is locked")
+
+        monkeypatch.setattr(hosted.db, "save_uploaded_file", refuse)
+        hosted.gateway.files = {"F_DATA": b"0" * 10}
+
+        run = await turn_with(hosted, [{"id": "F_DATA", "name": "data.bin", "size_bytes": 10}])
+
+        assert run["user_message"] == "[File: data.bin (0 KB, unknown type)]\n\nsee the files"
+        assert list((hosted.config.workspace / ".uploads" / run["session_id"]).iterdir()) == []
 
 
 class TestReadTransfers:

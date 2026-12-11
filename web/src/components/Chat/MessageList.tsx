@@ -1,6 +1,7 @@
 import { useContext, useEffect, useLayoutEffect, useRef, useCallback, useState, memo } from 'react';
 import { Link } from 'react-router-dom';
 import type { ChatMessage, Session } from '../../types/chat';
+import type { ChatShare } from '../../types/chatShares';
 import { useVisibleActorIds } from '../../stores/actorStore';
 import { useAgentStore } from '../../stores/agentStore';
 import { useAuthStore } from '../../stores/authStore';
@@ -15,11 +16,14 @@ import { SelectionToolbar } from './SelectionToolbar';
 import { MessageActions } from './MessageActions';
 import { MessageChatContext } from './messageChat';
 import { SessionOriginLine } from './SessionOrigin';
+import { SharedMarker } from './share/ShareControls';
 import { GitBranch } from '../ui/icons';
 import { followScrollEnd } from '../../utils/followScrollEnd';
 import { recentMessageStart } from '../../utils/recentMessageWindow';
 
-function MessageListImpl({ messages, isStreaming, onForkMessage, messageForks, unlistedSession }: {
+function MessageListImpl({
+  messages, isStreaming, onForkMessage, messageForks, onShareMessage, messageShares, unlistedSession,
+}: {
   messages: ChatMessage[];
   isStreaming: boolean;
   /** The open session's row when no loaded session list has it, for the
@@ -31,6 +35,11 @@ function MessageListImpl({ messages, isStreaming, onForkMessage, messageForks, u
   /** Existing forks of this session keyed by their anchor message id —
       renders a "branched here" pill under those messages. */
   messageForks?: Map<string, { id: string; title: string }[]>;
+  /** Share one answer (undefined = a person cannot share here). */
+  onShareMessage?: (messageId: number) => void;
+  /** The shares of answers keyed by their message id: a "Shared" marker
+      under those messages. */
+  messageShares?: Map<number, ChatShare>;
 }) {
   const endRef = useRef<HTMLDivElement>(null);
   // The chat of the page, for a row that this tab made itself (see below).
@@ -42,15 +51,23 @@ function MessageListImpl({ messages, isStreaming, onForkMessage, messageForks, u
   // StreamingMessage subscribes to them itself.
   const streamingBlockCount = useChatStore(s => s.streamingBlocks.length);
   const activeSession = useChatStore(s => s.activeSession);
+  // The server has older messages than the loaded ones.
+  const hasMore = useChatStore(s => s.messagesHasMore);
+  const loadingEarlier = useChatStore(s => s.loadingEarlier);
+  const loadEarlierMessages = useChatStore(s => s.loadEarlierMessages);
 
   // A turn can contain thousands of blocks. Mount only a bounded tail on
-  // first load; earlier messages are already fetched, just not yet rendered.
+  // first load. "Show earlier messages" first mounts loaded rows, then reads
+  // the page of stored messages before them.
   const [revealed, setRevealed] = useState<{ session: string; start: number } | null>(null);
   const initialStart = recentMessageStart(messages);
   const visibleStart = revealed?.session === activeSession
     ? Math.min(revealed.start, initialStart) : initialStart;
   const visibleMessages = messages.slice(visibleStart);
-  const prependAnchor = useRef<{ node: HTMLElement; top: number } | null>(null);
+  const firstVisibleId = visibleMessages[0]?.id;
+  // The first row on screen before earlier rows mount, its place, and the id
+  // of the first visible message at that time.
+  const prependAnchor = useRef<{ node: HTMLElement; top: number; firstId: number | undefined } | null>(null);
 
   // Pin the initial window for this session. Recomputing the tail on every
   // append used to unmount the oldest visible message while someone read it.
@@ -69,10 +86,12 @@ function MessageListImpl({ messages, isStreaming, onForkMessage, messageForks, u
   // predating turn recording can only be forked whole (header action).
   const hasForkAnchors = messages.some(m => m.native_turn_id != null);
 
-  // A message waiting in the turn queue (an echo from another tab) shows as
-  // a queue row above the composer, not as a bubble, until it starts.
+  // A message waiting in the turn queue, or steered into the turn and not
+  // read yet (an echo from another tab), shows as a row above the composer,
+  // not as a bubble, until it starts or the model reads it.
   const queue = useAgentStore(s => s.queue);
-  const queuedMsgIds = new Set(queue.map(q => q.client_msg_id));
+  const steering = useAgentStore(s => s.steering);
+  const queuedMsgIds = new Set([...queue.map(q => q.client_msg_id), ...steering.map(e => e.client_msg_id)]);
 
   const viewerActorId = useAuthStore((s) => s.viewer?.id ?? null);
   const namedSenders = useVisibleActorIds(
@@ -98,27 +117,39 @@ function MessageListImpl({ messages, isStreaming, onForkMessage, messageForks, u
 
   const showEarlier = useCallback(() => {
     const nextStart = recentMessageStart(messages, visibleStart);
-    if (nextStart === visibleStart) return;
+    const fetchEarlier = nextStart === visibleStart;
+    if (fetchEarlier && (!hasMore || loadingEarlier)) return;
     stopFollow.current?.();
     const firstRow = containerRef.current?.querySelector<HTMLElement>('.chat-row');
     if (firstRow) {
-      prependAnchor.current = { node: firstRow, top: firstRow.getBoundingClientRect().top };
+      prependAnchor.current = { node: firstRow, top: firstRow.getBoundingClientRect().top, firstId: messages[visibleStart]?.id };
     }
-    setRevealed({ session: activeSession, start: nextStart });
-  }, [messages, visibleStart, activeSession]);
+    if (!fetchEarlier) {
+      setRevealed({ session: activeSession, start: nextStart });
+      return;
+    }
+    // The rows of the page go before the loaded rows, and all of them mount.
+    void loadEarlierMessages().then(added => {
+      if (!added) prependAnchor.current = null;
+    });
+  }, [messages, visibleStart, activeSession, hasMore, loadingEarlier, loadEarlierMessages]);
 
   // Prepending older rows must leave the previously visible message in place,
   // rather than jumping the reader up by the height of the inserted rows.
+  // The earlier rows mounted only when the first visible message has another
+  // id. A catch-up can give new objects for the same rows before that.
   useLayoutEffect(() => {
     const anchor = prependAnchor.current;
-    prependAnchor.current = null;
     const el = containerRef.current;
-    if (anchor && el) {
-      // Measure the same existing row before/after. This also avoids double
-      // adjustment when the browser performs native scroll anchoring.
-      el.scrollTop += anchor.node.getBoundingClientRect().top - anchor.top;
-    }
-  }, [visibleStart]);
+    if (!anchor || !el || firstVisibleId === anchor.firstId) return;
+    prependAnchor.current = null;
+    // A catch-up can remove the row of the anchor.
+    if (!anchor.node.isConnected) return;
+    // Measure the same existing row before/after. This also avoids double
+    // adjustment when the browser performs native scroll anchoring.
+    el.scrollTop += anchor.node.getBoundingClientRect().top - anchor.top;
+    handleScroll();
+  }, [visibleStart, firstVisibleId, handleScroll]);
 
   useEffect(() => {
     // While the end is followed after the first load, the follow scrolls.
@@ -176,14 +207,17 @@ function MessageListImpl({ messages, isStreaming, onForkMessage, messageForks, u
 
       {messages.length > 0 && <SessionOriginLine unlisted={unlistedSession} />}
 
-      {visibleStart > 0 && (
+      {messages.length > 0 && (visibleStart > 0 || hasMore) && (
         <div className="flex justify-center py-3">
           <button
             type="button"
             onClick={showEarlier}
-            className="rounded-md border border-border px-3 py-1.5 text-sm text-text-secondary hover:bg-surface-hover"
+            disabled={visibleStart === 0 && loadingEarlier}
+            className="rounded-md border border-border px-3 py-1.5 text-sm text-text-secondary hover:bg-surface-hover disabled:opacity-60"
           >
-            Show earlier messages ({visibleStart} loaded)
+            {visibleStart > 0
+              ? `Show earlier messages (${visibleStart} loaded)`
+              : loadingEarlier ? 'Loading earlier messages…' : 'Show earlier messages'}
           </button>
         </div>
       )}
@@ -193,15 +227,23 @@ function MessageListImpl({ messages, isStreaming, onForkMessage, messageForks, u
         // "Fork from here" needs a persisted row id (live-streamed messages
         // gain one on the next reload) and at least one native turn mapping
         // in the transcript to anchor the branch to.
-        const canFork = !!onForkMessage && msg.id != null && hasForkAnchors
-          && msg.channel !== 'review-loop';
-        const actions = msg.channel === 'review-loop' ? undefined : (
+        // A review loop milestone and a decision of the skills library are
+        // rows that Nerve wrote: no turn of the model to fork from or act on.
+        const nerveRow = msg.channel === 'review-loop' || msg.channel === 'library';
+        const canFork = !!onForkMessage && msg.id != null && hasForkAnchors && !nerveRow;
+        // A share of one answer names a stored assistant message of this chat.
+        const ownAnswer = msg.id != null && msg.role === 'assistant' && !nerveRow
+          && (!msg.session_id || msg.session_id === activeSession);
+        const canShare = !!onShareMessage && ownAnswer;
+        const actions = nerveRow ? undefined : (
           <MessageActions
             message={msg}
             onFork={canFork ? () => onForkMessage!(msg.id!) : undefined}
+            onShare={canShare ? () => onShareMessage!(msg.id!) : undefined}
           />
         );
         const forks = msg.id != null ? messageForks?.get(String(msg.id)) : undefined;
+        const shared = ownAnswer ? messageShares?.get(msg.id!) : undefined;
         return (
           <div key={msg.id ?? i + visibleStart} className="chat-row">
             {/* What is in a message belongs to the chat of that message: the
@@ -218,10 +260,11 @@ function MessageListImpl({ messages, isStreaming, onForkMessage, messageForks, u
                 : <AssistantMessage message={msg} actions={actions} />
               }
             </MessageChatContext.Provider>
-            {forks && forks.length > 0 && (
+            {(shared || (forks && forks.length > 0)) && (
               <div className="px-5 -mt-2 pb-2">
                 <div className="max-w-[var(--chat-width)] mx-auto pl-10 flex flex-wrap gap-1.5">
-                  {forks.map(f => (
+                  {shared && <SharedMarker share={shared} />}
+                  {forks?.map(f => (
                     <Link
                       key={f.id}
                       to={`/chat/${f.id}`}

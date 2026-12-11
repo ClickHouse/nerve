@@ -19,8 +19,11 @@ import asyncio
 import logging
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Callable, Coroutine
+from typing import TYPE_CHECKING, Any, Callable, Coroutine
 from uuid import uuid4
+
+if TYPE_CHECKING:
+    from nerve.identity import Actor
 
 logger = logging.getLogger(__name__)
 
@@ -75,6 +78,9 @@ class PendingInteraction:
     #: The ``interaction_type`` the UI was sent (``question``, ``plan_exit``,
     #: one of :data:`APPROVAL_KINDS`, …).
     interaction_type: str = ""
+    #: The actor of the connection that sent the answer, when the channel
+    #: names one (the web chat does).
+    answered_by: "Actor | None" = None
 
 
 @dataclass
@@ -88,6 +94,8 @@ class InteractionOutcome:
     timed_out: bool = False
     message: str = ""
     result: dict[str, Any] | None = None
+    #: The actor who sent the answer, ``None`` when the channel names no one.
+    answered_by: "Actor | None" = None
 
     @property
     def approved(self) -> bool:
@@ -322,7 +330,7 @@ class InteractiveToolHandler:
                     message=pending.deny_message or "Declined by user.",
                 )
 
-            return InteractionOutcome(result=pending.result)
+            return InteractionOutcome(result=pending.result, answered_by=pending.answered_by)
         finally:
             # Always drop the pending entry and refresh the waiting indicator,
             # regardless of how the wait resolved (answered, denied, timeout,
@@ -364,8 +372,17 @@ class InteractiveToolHandler:
                 self.session_id, e,
             )
 
-    def resolve(self, interaction_id: str, result: dict[str, Any] | None = None) -> bool:
+    def resolve(
+        self,
+        interaction_id: str,
+        result: dict[str, Any] | None = None,
+        answered_by: "Actor | None" = None,
+    ) -> bool:
         """Resolve a pending interaction with the user's answer.
+
+        ``answered_by`` is the actor of the connection that sent the answer.
+        The outcome carries it, for a tool that acts in the name of that
+        person (``library_offer_install``).
 
         Returns True if the interaction was found and resolved.
         """
@@ -375,6 +392,7 @@ class InteractiveToolHandler:
             return False
 
         pending.result = result
+        pending.answered_by = answered_by
         pending.denied = False
         pending.event.set()
         return True
@@ -407,10 +425,15 @@ class InteractiveToolHandler:
     def has_pending(self) -> bool:
         return len(self._pending) > 0
 
+    def pending(self) -> list[PendingInteraction]:
+        """The interactions that wait for the person, oldest first."""
+        return list(self._pending.values())
+
     def pending_interaction_types(self) -> list[str]:
         """The ``interaction_type`` of each interaction waiting for the
         person, oldest first: ``question`` (``AskUserQuestion``), ``form``
-        (Nerve's ``ask_form``), ``plan_exit`` (``ExitPlanMode``) or an
+        (Nerve's ``ask_form``), ``library_install`` (Nerve's
+        ``library_offer_install``), ``plan_exit`` (``ExitPlanMode``) or an
         approval kind. Empty when nothing waits."""
         return [pending.interaction_type for pending in list(self._pending.values())]
 
@@ -497,13 +520,14 @@ def _interaction_type(tool_name: str) -> str:
     """Map tool name to a UI-friendly interaction type.
 
     ``EnterPlanMode`` never pauses (see :data:`INTERACTIVE_TOOLS`), so there
-    is no interaction type for it. ``ask_form`` is a Nerve tool, not a CLI
-    built-in: its handler pauses through the hub itself, and the permission
-    adapters never see it as interactive."""
+    is no interaction type for it. ``ask_form`` and ``library_offer_install``
+    are Nerve tools, not CLI built-ins: their handlers pause through the hub
+    themselves, and the permission adapters never see them as interactive."""
     return {
         "AskUserQuestion": "question",
         "ExitPlanMode": "plan_exit",
         "ask_form": "form",
+        "library_offer_install": "library_install",
     }.get(tool_name, "unknown")
 
 

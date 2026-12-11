@@ -141,6 +141,52 @@ class TestBuildMcpServer:
         result = await _invoke_list_tools(server)
         assert {t.name for t in result.tools} == {"alpha"}
 
+    async def test_a_limit_lists_only_its_names(self):
+        registry = ToolRegistry()
+        for name in ("alpha", "beta", "gamma"):
+            registry.register(_make_spec(name))
+        contexts: list[Any] = []
+
+        def limit(rctx):
+            contexts.append(rctx)
+            return frozenset({"alpha", "gamma", "not_registered"})
+
+        server = build_mcp_server(
+            registry, ctx_resolver=_ctx_resolver(),
+            excluded=lambda: {"gamma"}, allowed=limit,
+        )
+
+        result = await _invoke_list_tools(server)
+        # The exclusions apply on top of the limit.
+        assert {t.name for t in result.tools} == {"alpha"}
+        assert contexts == [_FAKE_RCTX]
+
+    async def test_a_limited_tool_is_listed_only_for_a_limit_that_names_it(self):
+        registry = ToolRegistry()
+        registry.register(_make_spec("alpha"))
+        limits: list[Any] = [None]
+        server = build_mcp_server(
+            registry, ctx_resolver=_ctx_resolver(),
+            allowed=lambda rctx: limits[0], limited=[_make_spec("handoff")],
+        )
+
+        assert {t.name for t in (await _invoke_list_tools(server)).tools} == {"alpha"}
+        limits[0] = frozenset({"alpha"})
+        assert {t.name for t in (await _invoke_list_tools(server)).tools} == {"alpha"}
+        limits[0] = frozenset({"alpha", "handoff"})
+        assert {t.name for t in (await _invoke_list_tools(server)).tools} == {"alpha", "handoff"}
+
+    async def test_no_limit_lists_every_name(self):
+        registry = ToolRegistry()
+        registry.register(_make_spec("alpha"))
+        registry.register(_make_spec("beta"))
+        server = build_mcp_server(
+            registry, ctx_resolver=_ctx_resolver(), allowed=lambda rctx: None,
+        )
+
+        result = await _invoke_list_tools(server)
+        assert {t.name for t in result.tools} == {"alpha", "beta"}
+
 
 # mcp 2.x dispatches through `get_request_handler(method)`, keyed by method
 # string, and hands the handler the request context plus a params model. The
@@ -235,6 +281,57 @@ class TestCallToolDispatch:
         assert result.is_error is True
         assert "not available" in result.content[0].text
         assert seen == []
+
+    async def test_a_name_outside_the_limit_is_refused_before_the_handler(self):
+        seen: list[dict] = []
+        registry = ToolRegistry()
+        registry.register(_make_spec("alpha", seen=seen))
+        registry.register(_make_spec("beta", response_text="hello-beta"))
+        audit = AsyncMock()
+        resolved: list[Any] = []
+
+        async def resolver(rctx):
+            resolved.append(rctx)
+            return ToolContext(session_id="external:test:s1")
+
+        server = build_mcp_server(
+            registry, ctx_resolver=resolver, audit_writer=audit,
+            allowed=lambda rctx: frozenset({"beta"}),
+        )
+
+        refused = await _invoke_call_tool(server, "alpha")
+        assert refused.is_error is True
+        assert refused.content[0].text == "Tool not available: 'alpha'"
+        # Not a call: no session, no handler, no audit row.
+        assert seen == [] and resolved == []
+        audit.assert_not_awaited()
+
+        allowed = await _invoke_call_tool(server, "beta")
+        assert allowed.is_error is False
+        assert allowed.content[0].text == "hello-beta"
+
+    async def test_a_limited_tool_is_unknown_without_a_limit_that_names_it(self):
+        seen: list[dict] = []
+        limits: list[Any] = [None]
+        server = build_mcp_server(
+            ToolRegistry(), ctx_resolver=_ctx_resolver(),
+            allowed=lambda rctx: limits[0],
+            limited=[_make_spec("handoff", response_text="handed", seen=seen)],
+        )
+
+        for limit in (None, frozenset({"other"})):
+            limits[0] = limit
+            refused = await _invoke_call_tool(server, "handoff")
+            assert refused.is_error is True
+            assert refused.content[0].text in (
+                "Unknown tool: 'handoff'", "Tool not available: 'handoff'",
+            )
+        assert seen == []
+
+        limits[0] = frozenset({"handoff"})
+        result = await _invoke_call_tool(server, "handoff")
+        assert result.is_error is False
+        assert result.content[0].text == "handed"
 
     async def test_audit_writer_called_on_success(self):
         registry = ToolRegistry()

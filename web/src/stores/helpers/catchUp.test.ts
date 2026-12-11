@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { ChatMessage } from '../../types/chat';
-import { mergeCatchUp, sameRows } from './catchUp';
+import { mergeCatchUp, rowsBeforePage, sameRows } from './catchUp';
 
 const user = (text: string, extra: Partial<ChatMessage> = {}): ChatMessage =>
   ({ role: 'user', blocks: [{ type: 'text', content: text }], ...extra });
@@ -53,11 +53,51 @@ describe('mergeCatchUp', () => {
     expect(mergeCatchUp(stored, shown)).toBe(stored);
   });
 
+  it('keeps the rows that steered messages made while their turn runs', () => {
+    const shown = [
+      user('first', { id: 1 }),
+      reply('Working on it.', { livePart: true }),
+      user('also check the logs', { client_msg_id: 'c-2', livePart: true }),
+    ];
+    const running = [user('first', { id: 1 })];
+    expect(mergeCatchUp(running, shown, true)).toEqual([running[0], shown[1], shown[2]]);
+
+    const ended = [
+      user('first', { id: 1 }), reply('Working on it.', { id: 2 }),
+      user('also check the logs', { id: 3 }), reply('The logs are clean.', { id: 4 }),
+    ];
+    expect(mergeCatchUp(ended, shown, false)).toBe(ended);
+  });
+
+  it('does not take a stored message for a steered one with the same text', () => {
+    // The turn's own message was stored at its start; the steer has its text.
+    const sent = user('continue', { client_msg_id: 'c-1' });
+    const shown = [sent, reply('One.', { livePart: true }), user('continue', { client_msg_id: 'c-2', livePart: true })];
+    const stored = [user('continue', { id: 1 })];
+    expect(mergeCatchUp(stored, shown, true)).toEqual([stored[0], shown[1], shown[2]]);
+  });
+
   it('drops the rows that only this tab had', () => {
     const shown = [user('hi', { id: 1 }), reply('Error: Nerve is shutting down')];
     const stored = [user('hi', { id: 1 })];
 
     expect(mergeCatchUp(stored, shown)).toBe(stored);
+  });
+});
+
+describe('rowsBeforePage', () => {
+  it('gives the loaded stored rows before the first row of the page', () => {
+    const shown = [user('a', { id: 1 }), reply('b', { id: 2 }), user('c', { id: 3 }), reply('streamed')];
+    const page = [user('c', { id: 3 }), reply('d', { id: 4 })];
+
+    expect(rowsBeforePage(page, shown)).toEqual([user('a', { id: 1 }), reply('b', { id: 2 })]);
+  });
+
+  it('is null when no loaded row is the first row of the page', () => {
+    const shown = [user('a', { id: 1 }), reply('b', { id: 2 })];
+
+    expect(rowsBeforePage([user('e', { id: 5 })], shown)).toBeNull();
+    expect(rowsBeforePage([], shown)).toBeNull();
   });
 });
 

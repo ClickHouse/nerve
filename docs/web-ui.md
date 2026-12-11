@@ -75,6 +75,10 @@ The sidebar is collapsible (toggle in header, persists via localStorage). The si
 
 On a phone (narrower than 768 px), a bar at the bottom replaces the nav rail: **Inbox**, **Chat**, **Tasks**, **Notifs** (with the count of pending notifications) and **More** (all other pages, Plans included). On the chat page the session list is a drawer over the chat.
 
+The top of the nav rail and the avatar beside each assistant message show the icon of the browser tab (`/favicon.ico`). A hosting gateway that answers `/favicon.ico` itself gives the agent's icon there. Without one, they show the instance's [favicon](config.md#favicon), or the letter N when it has none.
+
+The browser tab title is the agent's name, and on the chat page the open session's title, then `|` and the agent's name. The agent's name comes from `NERVE_DISPLAY_NAME`, which a hosting platform sets (see [`GET /api/auth/me`](api.md#get-apiauthme)). Without it the title is `Nerve`, or the session's title alone.
+
 ## Features
 
 ### Session Management
@@ -87,7 +91,9 @@ On a phone (narrower than 768 px), a bar at the bottom replaces the nav rail: **
 - **Resumable sessions** — Sessions persist across server restarts via SDK `--resume` flag; full conversation context is restored
 - **A session that does not exist**: the address of a session is `/chat/<session ID>`, and an address can outlive its session, as a bookmark or as a link in a message. So can the address of a new chat that was reloaded before its first message. The chat page then shows "This session does not exist" with a **New chat** button in place of the messages, and no composer; the header reads "Session not found". The rest of the page works as usual. A new chat, from the button, the sidebar or the shortcut, takes along what was typed for the session, after the text that an unsent chat holds already. A tab that was open on a session when another tab deleted it shows the same after it reloads or reconnects, with nothing of the session left in the view. When the session exists at a later connect, or starts to run, the page shows it again
 - **Stop button** — While a turn streams, a split red Stop replaces send. The button stops the orchestrator's turn only: background agents keep running. Its caret offers "Stop turn and send" (stop, then send the composer's text) and "Stop all agents…". If the turn does not end within 5 s while agents run, a banner offers "Force stop…" (it restarts the runtime and lists what ends); on a runtime that cannot spare background agents, the banner asks before stopping them. See [agents.md](agents.md#stopping)
-- **Queued messages**: The composer always sends. While a turn streams, Enter queues the message: a row above the composer shows it (also in other tabs, with its source when it came from a channel or the API) until it runs, and its bubble shows at the end of the transcript when it starts, in every tab. The rows are in run order, the top one runs next; the arrows on a row move it up or down, for any queued message. Your own rows can be edited (✎: cancel it and continue editing its text in the composer) or cancelled (×); either way its text comes back into the composer, so nothing typed is lost
+- **Model and effort**: The composer's model menu and effort picker set this chat's model and reasoning effort; other chats keep theirs. A new chat binds both when it is created; in a running chat a change applies from the next message and restarts the chat's runtime (the conversation resumes), so both pickers are disabled while agents run. Effort "Default" follows `agent.effort`; levels the chosen model can't take are greyed out. Sub-agents inherit the chat's effort unless a call asks for its own (see [agents.md](agents.md#effort)). The header badge shows the effort next to the model when it isn't Default
+- **Steering**: in a chat whose runtime can take a message into the running turn (Codex), a message sent while a turn streams goes into that turn: the agent reads it after its current step. Enter and the Send button (↑) do this. To wait for the turn instead, press Cmd/Ctrl+Enter or pick **Queue for after this turn** from the caret next to Send; "Stop turn and send" also queues. Until the agent reads the message, a "Steering…" row above the composer shows it, in every tab, with no actions: the runtime has it. Then the reply so far ends, the message's bubble shows, and the reply goes on below it. Codex stops an answer that it is writing when the message arrives and writes a new one: the text of the stopped answer goes away. A message that the turn cannot take (a compact, a stop that started) is queued. A message that the agent did not read before the turn ended (it was stopped first) runs next, as a queued one. In other chats nothing changes: messages sent while a turn streams are queued
+- **Queued messages**: The composer always sends. While a turn streams in a chat without steering, Enter queues the message (with steering: Cmd/Ctrl+Enter or the caret of Send): a row above the composer shows it (also in other tabs, with its source when it came from a channel or the API) until it runs, and its bubble shows at the end of the transcript when it starts, in every tab. The rows are in run order, the top one runs next; the arrows on a row move it up or down, for any queued message. Your own rows can be edited (✎: cancel it and continue editing its text in the composer) or cancelled (×); either way its text comes back into the composer, so nothing typed is lost
 - **Attached files**: the composer takes files of up to 20 MB each. An image (PNG, JPEG, GIF, WebP) or a PDF goes to the model as an image or a document. The text of any other file goes into the message, but all files of one message together add at most 512 KB of text. For a file that does not fit (for example a HAR capture of a few MB) or that is not UTF-8 text, the message gives the model only the file's name, size and path in the workspace's `.uploads/` folder, and the agent reads the parts that it needs with its tools. A message stays in the conversation, so text that is too long for the model's context window would make every later turn of the chat fail
 - **Daybreak**: in a Codex chat, when the signed-in Codex account has Daybreak on at least one model, the composer has a **Daybreak** toggle next to the model menu. It turns Codex's Daybreak cyber access program on or off for this chat, from the chat's next message. On a model without Daybreak the toggle is greyed out and names the models that offer it. See [Daybreak](config.md#daybreak-per-chat-switch).
 
@@ -97,8 +103,8 @@ On a phone (narrower than 768 px), a bar at the bottom replaces the nav rail: **
 
 ### Context window
 - **Context bar**: the chat header shows the context use of the last turn and how full the window is (on a phone, the percentage). A `~` marks an estimate from the last turn's usage.
-- **Context popover**: a click on the bar opens it (Escape or a click outside closes it). For a Claude session with a live runtime it shows a bar with one segment per category (system prompt, system tools, MCP tools, skills, messages, and so on), the tokens of each category and the auto-compact threshold. For a Codex session, or a Claude session with no live runtime, it shows the totals only. Below that are the last turn's tokens and the session cost.
-- **Compact**: in a live Claude session, **Compact…** asks first ("Summarizes earlier messages to free context. The full transcript stays in Nerve.") and then runs the compact as a turn. Compact is available when the agent is idle; while a turn runs, the button is disabled. The popover then shows the new categories and the tokens it freed. When the runtime has nothing to compact, the popover says so; nothing goes into the chat. See [`POST /api/sessions/{id}/compact`](api.md#post-apisessionsidcompact).
+- **Context popover**: a click on the bar opens it (Escape or a click outside closes it). For a Claude session with a live runtime it shows a bar with one segment per category (system prompt, system tools, MCP tools, skills, messages, and so on), the tokens of each category and the auto-compact threshold. For a Codex session, or a Claude session with no live runtime, it shows the totals only. A Claude runtime stops after `sessions.client_idle_timeout_minutes` (default 60) without a turn and at a restart; the next message or a compact starts it again. Below that are the last turn's tokens and the session cost.
+- **Compact**: in a Claude session that has a conversation, **Compact…** asks first ("Summarizes earlier messages to free context. The full transcript stays in Nerve.") and then runs the compact as a turn. When the session has no live runtime, the compact starts one that resumes the conversation, as a message does. Compact is available when the agent is idle; while a turn runs, the button is disabled. The popover then shows the new categories and the tokens it freed. When the runtime has nothing to compact, the popover says so; nothing goes into the chat. See [`POST /api/sessions/{id}/compact`](api.md#post-apisessionsidcompact).
 
 ### Tool Call Rendering
 In the chat, each run of tool calls and thinking between two text blocks of a message is one **tool burst**. A finished burst with a tool call and at least two blocks shows as one muted line that names the work, for example "Read 3 files, ran 4 commands, searched 2 times, edited 2 files" (reads and edits count distinct files; MCP tools count per server, "used 2 nerve tools"), with "1 failed" in red when calls failed. A click opens the rows. While a turn runs, its last burst stays open, so the newest calls show; it folds when text follows or the turn ends. Question cards (`ask_user`, AskUserQuestion, `ask_form`), the ExitPlanMode decision card, files that the agent sends (`send_file`), published artifacts (`publish_artifact`) and the first card of a workflow run are never in a burst. Agent tabs and plan tabs show the rows without bursts.
@@ -116,7 +122,7 @@ Tool calls are collapsed by default with specialized renderers:
 - **ask_form** (Nerve's form tool, `mcp__nerve__ask_form`) — One card for up to six questions while the agent's tool call waits for the answers (up to an hour). The call's optional intro (Markdown, the agent's explanation of why it asks) shows above the card as chat text, and stays there after the card is answered and folds. In the card: an optional title, then each question with its label chip (`*` when required, or "Optional"), the question and the agent's reason in muted text. By kind: `choice` is option rows to pick one and `multi` option rows to pick any, each with **Other…** for the person's own words unless the agent turned it off (in `multi` the Other… text is one more answer); `text` is a two-row box that grows (Enter is a new line); `url` is checked to be http(s) with a host and no spaces; `list` is chips (a comma or Enter adds one, Backspace in the empty field removes the last, a paste splits at commas and line breaks, and leaving the field keeps the typed text); `repos` is chips like `list`, each `owner/name` (a pasted GitHub URL becomes `owner/name`; an invalid one is red with a hint and blocks Submit). Defaults are prefilled. **Submit** (or Cmd/Ctrl+Enter anywhere in the card) is enabled once every required question has an answer and nothing is invalid; Escape inside the card never stops the waiting turn. The answers go back through `answer_interaction` (`result: { answers }`), and the agent gets one line per question plus the same answers as JSON. The card answers only while its own form waits; after an answer here or in another tab, a timeout or a reload it is read-only. Answered cards fold, `ask_form` and AskUserQuestion alike: an answered or closed card shows one line per question, `LABEL → answer` (chips for a list, "—" for no answer); **Show questions** opens the full card, read-only, and **Hide** folds it again. Cards start folded, also after a reload, where the answers are read from the tool result; a card that still waits is shown in full. "Closed" means it ended without an answer (a timeout, the form was closed, or the session stopped).
 - **ask_user** (Nerve's question tool, `mcp__nerve__ask_user`): the question and its options, answerable in the chat while it waits. The card reads the question's notification, so the chat, the Notifications page and the toast show the same question with the same option list: one full-width row per option with a letter key (A, B, C). While focus is in the list, a letter or a digit 1 to 9 chooses that row. An option that ends in "(recommended)" shows first with a "Recommended" tag. The last row, **Other…**, opens a field for an answer in your own words (Enter sends, Escape closes the field). An approval (`propose_action`, on the Notifications page and in the toast) has no Other… row and says "Nothing happens until you choose."; a question does not, because the agent can continue without the answer. In an approval, Approve (green, ✓), Decline (red, ✕) and Snooze 24h (moon) show their icon in place of the letter, and the answer line shows that icon in place of `✓`. The letter keys also choose these rows. After an answer from any place (the chat, the Notifications page, the toast, Telegram, Slack), each place shows `✓ <answer>` with who answered, when, and through which channel; **Show options** opens the list, read-only. When the server refuses an answer, the card reads the question again and shows the answer from a different place, if there is one; if not, "Could not send the answer. Try again." shows under the options. While a question or an approval waits, **Dismiss** under the options in the chat and on the Notifications page ends it without an answer: the agent that asked a question gets a note, and the Telegram and Slack cards lose their buttons (see [api.md](api.md#post-apinotificationsiddismiss)). A question that expired shows "Expired without an answer"; one that was dismissed in any place shows "Dismissed without an answer". The toast shows all options and stays open until you answer or dismiss it; when the question is answered in another place, the toast shows the answer and closes after 5 seconds. A `notify` call shows as a "Notify" row.
 - **publish_artifact** (`mcp__nerve__publish_artifact`): the viewer of the platform in a frame, or a link card (see [Published artifacts](#published-artifacts)).
-- **send_file** (`mcp__nerve__send_file`): an image file (PNG, JPEG, GIF, WebP, AVIF or SVG) shows in the chat, at most 320 px high, with its name and a download link below it. A click on the image opens it in the [image viewer](#image-viewer). Another file, or an image that does not load (for example, a file that was deleted later), shows as a download card. A call that sent nothing shows "Could not send `<name>`" and the reason, for example a file outside the workspace. The image comes from `GET /api/files/download`, the same as the download card. With the Preview tab on, a sent HTML file, image, Markdown file or CSV file has the **Preview** button next to its card.
+- **send_file** (`mcp__nerve__send_file`): an image file (PNG, JPEG, GIF, WebP, AVIF or SVG) shows in the chat, at most 320 px high, with its name and a download link below it. A click on the image opens it in the [image viewer](#image-viewer). Another file, or an image that does not load (for example, a file that was deleted later), shows as a download card. A call that sent nothing shows "Could not send `<name>`" and the reason, for example a file outside the workspace. The chat shows the image as it is when the agent sends it: `send_file` keeps a copy of an image of up to 20 MB that `GET /api/files/download` serves (none of a file that `files.exclude` hides) in the session's uploads (`<workspace>/.uploads/<session>/`, deleted with the session), its result ends with "The chat keeps copy `<id>`.", and the image comes from `GET /api/files/uploads/{id}`. All copies together keep at most 1 GiB: a new copy deletes the oldest copies over that, and their messages show the download card. A larger or hidden image, or a call whose result names no copy, comes from `GET /api/files/download`, the same as the download card. With the Preview tab on, a sent HTML file, image, Markdown file or CSV file has the **Preview** button next to its card.
 - **EnterPlanMode** — A status line, "Entering plan mode…" while it runs and "Entered plan mode" when complete ("Plan mode declined" on an error), with no buttons: entering plan mode only restricts the agent, so no approval is involved (the Claude CLI switches the mode itself; if a CLI asks, the server allows it at once).
 - **ExitPlanMode** — The decision card. The agent pauses mid-turn until the person decides. The card shows an autogenerated summary, not the plan itself: up to six short bullets that the server writes with `agent.title_model` when the pause starts (the `plan_summary` event), with "Summarizing…" until they arrive and the plan's first heading and two lines when no summary can be made; the full plan (the interaction's `tool_input.plan`, which the CLI fills with the plan file's text) is in the side panel, which **Read the plan** opens. **Approve** lets the agent go on (it starts on the plan in the same turn) and closes the plan tab. **Request changes…** opens a required "What should change?" field; **Send** refuses the plan with that text, which reaches the agent verbatim: it stays in plan mode, revises the plan and asks again with a new card. **Edit**, offered when the pause carries the plan text, opens the side panel with the plan as a text field ("Edit the plan"); there **Apply edited plan** (enabled once the text changed) approves the person's text instead (`answer_interaction` with `result: { plan }`): the CLI saves it to the plan file and tells the agent the plan was approved with the person's edits. **Cancel** drops the edits. A decided card keeps its outcome line and a **Read the plan** link that opens that plan read-only (the edited text, for an edited approval). In the onboarding conversation the card is titled "Setup proposal" with **Apply setup**, **Change something…** and "Edit the setup proposal". After an approval, while that turn still runs, the card reads "Approved — applying…" ("Approved with your edits — applying…"; "Applying the setup…" in the onboarding conversation), then "Approved" or "Approved with your edits"; a change request reads "Changes requested" with the first line of the feedback, and an error that is not the person's feedback (a timeout, a stopped session, a CLI validation error) reads "Closed" with its reason.
 
@@ -387,6 +393,35 @@ and the viewer address, with **Open** (a new tab). The next publish from the
 same tab is a new version of the same artifact, at the same address. A
 refusal shows its sentence, for example "Agents with restricted internet
 access cannot publish artifacts.".
+
+**Share a chat.** A person can share a whole chat, or one answer, as an
+artifact. **Share chat** is in the chat header. **Share this answer** is in
+the toolbar of an answer (not on a phone): it shares that answer and the
+nearest user message before it. The agent cannot share a chat. The dialog shows a title, what goes
+in, what is left out, and the names that people see. It warns when a text
+looks like a token or a key. **Share** draws the diagrams and charts in the
+browser as SVG pictures (light theme), then sends
+`POST /api/sessions/{id}/shares` (see [api.md](api.md#chat-shares)). It
+draws one picture at a time and shows "Drawing diagrams 3 of 12". If that
+takes too long, **Share without the other pictures** makes the share at
+once with the pictures drawn so far; the other diagrams show as code. The
+dialog then shows the link, with **Copy link** and **Open**.
+
+- In the share: the text of the messages, the names of the people who wrote
+  them, the uploaded images and the images of `send_file`, and the diagrams
+  and charts as pictures. Each tool call is one line with its name and state.
+- Not in the share: the input and output of tools, thinking, widgets, the
+  images inside the text of a message (their alt text shows), and files that
+  are not images (their names show). A diagram that does not draw, or that
+  is larger than 2 MiB, shows as code.
+
+A share is a snapshot. After a share, the header shows "Shared · v1", a link
+to the share in the viewer, and **Update share**. A shared answer shows the
+same marker under it. **Update share** makes a new version at the same link.
+The members see the new version at once. People in the tenant keep the
+shared version until someone shares the new one in the viewer. When the
+earlier share was unpublished or expired, the dialog says so, and the share
+gets a new link.
 
 **In the chat.** A `publish_artifact` call is never in a tool burst. Its card
 reads the viewer address from the result text (the line
@@ -884,7 +919,75 @@ Uses Zustand for lightweight state management:
   memory only; same-tab account mutations refresh it, while cross-tab renames
   converge on reload
 - `chatStore` — Sessions, messages, streaming state, agent status, side panel state (tabs, visibility, width), pending interactions (mid-turn user input), sidebar collapsed state, text selection quotes, modified files tracking. WebSocket message handling is dispatched to domain-specific handler modules under `handlers/`, with stateless helpers under `helpers/`.
-- `agentStore` — The active session's agent roster (records keyed by id, newest `rev` wins), summary and capabilities, the turn queue and pending sends, open agent transcripts (live items by `seq`, gaps refetched), the stop escalation and dialogs, and the seen set. Hydrated from `session_status` and `GET /api/sessions/{id}/agents`, kept current by `agent_update`, `agent_event` and `queue_update`.
+- `agentStore` — The active session's agent roster (records keyed by id, newest `rev` wins), summary and capabilities, the turn queue, the steered messages that the agent has not read yet and pending sends, open agent transcripts (live items by `seq`, gaps refetched), the stop escalation and dialogs, and the seen set. Hydrated from `session_status` and `GET /api/sessions/{id}/agents`, kept current by `agent_update`, `agent_event` and `queue_update`.
 - `taskStore` — Task list, search, filters, detail view with content editing
 - `skillsStore` — Skills list with usage stats, detail view with SKILL.md editor, create/update/delete/toggle, filesystem sync
-  - A platform skill has a **Platform** badge. Its detail view is read only, without Save or Delete.
+  - The Skills page has two sections. **This agent's skills** holds the
+    workspace skills: a person can create, change, delete and turn them on or
+    off. **Provided** holds the read-only skills, in one group for each
+    source: first **From the platform**, then the two groups of the library
+    of the MCP gateway in external mode, **From your organization** (the
+    `@org/<slug>` skills) and **From the Nerve skills library** (the
+    `@nerve/<slug>` skills), then the other sources by name. A provided skill has a switch to turn it on or off, except a skill
+    that the organization requires (below), and no edit or delete control.
+    When a provided skill is required, the text under **Provided** says that
+    such a skill stays on. The page hides **Provided** when no source
+    provides a skill.
+  - The groups come from the `source` field of `GET /api/skills` and, for a
+    library skill, the scope of its id (`providedGroup`), with the headings
+    in `PROVIDED_SOURCES` (`web/src/pages/skillSources.ts`). A source that is
+    not in it gets the heading "From <source>".
+  - A provided skill has a badge with its group (**Platform** for a platform
+    skill, **Your organization** for an `@org` library skill, **Published by
+    Nerve** for an `@nerve` library skill). Its detail view is read only,
+    without Save or Delete. The library browser has the badge **Your
+    organization** on each `@org` result and in its detail.
+  - **Suspended**, above the two sections, lists each library skill that the
+    organization suspended (`library.suspended` of `GET /api/skills`): its
+    name, its id and the reason of the organization as plain text, with no
+    switch and no detail view. The page hides it when no skill is
+    suspended. The first-use text "No skills yet" shows only when the agent
+    has no skill and no suspended skill.
+  - A skill with `locked` (a library skill that the organization made
+    required) has a switch that is disabled, on the card and on the detail
+    view, the text "Required by ‹tenant name›", and a link to the
+    console page of `managed_by` (only an `http` or `https` URL). Another
+    library skill has no note on its card and on its detail view. A person
+    removes an install in the library browser, not on the Skills page. A
+    library skill whose files Nerve could not get (`failed`)
+    has the badge of its group and the badge **Failed**, no switch and no detail view; a required one
+    still says "Required by ‹tenant name›" with the console link.
+  - A library skill whose pin is in effect has the badge **Pinned**, and
+    "Version X is available" when the library has a newer version. A pin
+    that is not in effect says why: "Pin not in effect: the library
+    withdrew version X" or "...: ‹tenant name› requires this skill". A
+    failed pinned skill has **Update to X** and **Follow updates** on its
+    card.
+  - The detail view of a library skill has the panel **Library version**
+    (`LibraryReleasePanel`; not on a locked instance, and for a required
+    skill only while it has a pin). It says whether the skill follows
+    updates or is pinned, with **Pin this version**, **Follow updates**,
+    **Show changes** and **Update to X** for a newer version, **Update pin
+    to X** for a withdrawn pinned version, and **Make own copy**. **Show
+    changes** opens a dialog with the name and the description of both
+    versions as plain text and a `DiffView` of each changed file. **Make own
+    copy** opens a dialog that says what the copy is and that the library
+    skill goes off; after the copy the page opens the new skill. When the
+    library has another current release, the page shows the message and
+    loads the skill again.
+  - **Browse library** (shown when `library.offered` of `GET /api/skills` is
+    true) opens `/library` (`LibraryBrowserPage`). It has a search
+    field (the search runs 300 ms after the last key press), a tag filter
+    with the count of results of each tag (at most 5 tags), the results with
+    their tags, release and "Used by N agents", and pages of 50. A result
+    shows how it is on the agent ("Required", "Installed by default",
+    "Installed from the console", "Added") or has **Add** (disabled on a
+    locked instance, with the reason); an install from the console or from
+    this agent has **Remove** (except on a locked instance; the on or off
+    choice of the skill stays), and a required or default skill has no
+    **Remove**. The page shows
+    the results of the current query only: while a new search runs, and
+    after a failed one, no earlier result is shown. The name of a
+    result opens a dialog with the files of the item in a read-only viewer,
+    and **Add** or **Remove**. Each error shows the `detail.message` of
+    Nerve.

@@ -1362,7 +1362,10 @@ class TestSkillExtractor:
         assert {"status", "tag", "limit"} <= set(TASK_LIST_SCHEMA["properties"])
         assert TASK_LIST_SCHEMA["properties"]["limit"]["default"] == 100
         assert "'all' for everything" in TASK_LIST_SCHEMA["properties"]["status"]["description"]
-        assert "empty for pending+implementing" in PLAN_LIST_SCHEMA["properties"]["status"]["description"]
+        assert "empty (default) for pending and implementing plans" in (
+            PLAN_LIST_SCHEMA["properties"]["status"]["description"]
+        )
+        assert "declined" in PLAN_LIST_SCHEMA["properties"]["status"]["enum"]
         assert "'declined'" in PLAN_LIST_SCHEMA["properties"]["status"]["description"]
 
     def test_says_what_is_not_enough_for_a_proposal(self) -> None:

@@ -23,6 +23,8 @@ its status comes from the configuration and the workspace files.
 
 from __future__ import annotations
 
+from urllib.parse import urlsplit
+
 import hashlib
 import json
 import os
@@ -213,7 +215,10 @@ ETAG_FIELDS: dict[str, tuple[str, ...]] = {
         "language", "agent_name", "agent_emoji", "about_set", "user_md_pristine",
         "identity_md_pristine",
     ),
-    STEP_MEMORY: ("backend", "openai_api_key", "embeddings_chosen", "embed_model"),
+    STEP_MEMORY: (
+        "backend", "openai_api_key", "embeddings_chosen", "embed_base_url", "embed_key_set",
+        "embed_model",
+    ),
     STEP_CHANNELS: (
         "telegram.enabled", "telegram.bot_token", "telegram.dm_policy",
         "slack.enabled", "slack.mode", "slack.bot_token", "slack.app_token",
@@ -480,15 +485,25 @@ AGENT_NAME_MAX_CHARS = 40
 CONTROL_CHARS_RE = re.compile(r"[\x00-\x1f\x7f-\x9f]")
 
 
+def platform_agent_name() -> str | None:
+    """The agent's name from ``NERVE_DISPLAY_NAME``: stripped, and only when
+    it is one line without control characters (:data:`CONTROL_CHARS_RE`).
+    ``None`` otherwise. A hosted deployment sets the variable from its own
+    record of the agent; a local install has none. The web UI shows it in the
+    browser tab title."""
+    value = (os.environ.get("NERVE_DISPLAY_NAME") or "").strip()
+    if not value or CONTROL_CHARS_RE.search(value):
+        return None
+    return value
+
+
 def agent_display_name_from_environment() -> str | None:
     """The agent's display name from ``NERVE_DISPLAY_NAME``, as the profile
-    step may offer it: stripped, and only when it meets the bounds of a typed
-    name — one line without control characters (:data:`CONTROL_CHARS_RE`), at
-    most :data:`AGENT_NAME_MAX_CHARS` characters. ``None`` otherwise: a name
-    nobody chose is not cut to fit. A hosted deployment sets the variable from
-    its own record of the agent; a local install has none."""
-    value = (os.environ.get("NERVE_DISPLAY_NAME") or "").strip()
-    if not value or len(value) > AGENT_NAME_MAX_CHARS or CONTROL_CHARS_RE.search(value):
+    step may offer it: :func:`platform_agent_name`, and only when it meets the
+    bounds of a typed name, at most :data:`AGENT_NAME_MAX_CHARS` characters.
+    ``None`` otherwise: a name nobody chose is not cut to fit."""
+    value = platform_agent_name()
+    if value is None or len(value) > AGENT_NAME_MAX_CHARS:
         return None
     return value
 
@@ -1133,20 +1148,28 @@ def derive(facts: Facts) -> list[Step]:
             detail = {
                 "backend": config.memory.backend,
                 "openai_api_key": key,
-                "embeddings_chosen": bool(config.openai_api_key),
+                "embeddings_chosen": bool(config.embedding_api_key),
+                "embed_base_url": config.memory.embed_base_url,
+                # memory.embed_api_key wins over openai_api_key: the form
+                # then has no key to take and no choice to make.
+                "embed_key_set": bool(config.memory.embed_api_key),
                 "embed_model": config.memory.embed_model or "text-embedding-3-small",
             }
             # Loom embeds and recalls on its side: nothing to set up here.
             loom = config.memory.backend == "loom"
             if loom:
                 summary = "Kept in Loom"
-            elif config.openai_api_key:
+            elif config.memory.embed_base_url and config.embedding_api_key:
+                summary = f"Embeddings via {urlsplit(config.memory.embed_base_url).hostname} · vector search on"
+            elif config.memory.embed_api_key:
+                summary = "Embeddings key (memory.embed_api_key) · vector search on"
+            elif config.embedding_api_key:
                 summary = f"OpenAI key (…{key['last4']}) · vector search on" if key["last4"] else "OpenAI key · vector search on"
             elif STEP_MEMORY in answered:
                 summary = "LLM-ranked recall (chosen)"
             else:
                 summary = ""
-            done = bool(loom or config.openai_api_key or STEP_MEMORY in answered)
+            done = bool(loom or config.embedding_api_key or STEP_MEMORY in answered)
             if done:
                 status = STATUS_DONE
             elif locked:

@@ -2,7 +2,7 @@ import { create } from 'zustand';
 import { api, type SessionTask } from '../api/client';
 import { setBeforeReenter } from '../api/hosted';
 import { ws } from '../api/websocket';
-import type { WSMessage } from '../api/websocket';
+import type { SendMode, WSMessage } from '../api/websocket';
 import type { ChatMessage, MessageBlock, Session, AgentStatus, PanelTab, ModifiedFileSummary, PlanSummary } from '../types/chat';
 import type { InteractionAgentRef } from '../types/agents';
 import { hydrateMessage } from '../utils/hydrateMessage';
@@ -14,7 +14,7 @@ import { useAgentStore } from './agentStore';
 // Helpers
 import { MAX_COMPLETED_TABS } from './helpers/blockHelpers';
 import { extractTodosFromMessages, extractCCTasksFromMessages } from './helpers/bufferReplay';
-import { mergeCatchUp, sameRows } from './helpers/catchUp';
+import { mergeCatchUp, rowsBeforePage, sameRows } from './helpers/catchUp';
 import { loadDrafts, persistDraft, removeDraft, pruneDrafts } from './helpers/draftStorage';
 import { loadReads, persistRead, removeRead, loadBaseline } from './helpers/readStorage';
 import { removeSeen } from './helpers/agentSeen';
@@ -22,8 +22,8 @@ import { loadVirtualSession, persistVirtualSession, clearVirtualSession } from '
 import { onViewerStorageChange } from './helpers/viewerStorage';
 import { registerSessionsLoader, reloadSessionsSoon } from './helpers/sessionsReload';
 // Handlers
-import { discardStreamDeltas, flushStreamDeltas, handleThinking, handleToken, handleToolUse, handleToolResult, handleToolOutput, handleDone, handleStopped, handleError, handleWakeup, handleAutoTurn, handleModelChanged } from './handlers/streamingHandlers';
-import { handleSessionUpdated, handleSessionStatus, handleSessionSwitched, handleSessionNotFound, handleSessionForked, handleSessionResumed, handleSessionArchived, handleSessionRunning, handleSessionAwaitingInput, handleAnswerInjected, handleUserMessage, handleReviewLoopUpdate, emptyChatView, exitStreaming } from './handlers/sessionHandlers';
+import { discardStreamDeltas, flushStreamDeltas, handleThinking, handleToken, handleToolUse, handleToolResult, handleToolOutput, handleSteerDelivered, handleDone, turnEndCount, handleStopped, handleError, handleWakeup, handleAutoTurn, handleModelChanged } from './handlers/streamingHandlers';
+import { handleSessionUpdated, handleSessionStatus, handleSessionSwitched, handleSessionNotFound, handleSessionForked, handleSessionResumed, handleSessionArchived, handleSessionRunning, handleSessionAwaitingInput, handleAnswerInjected, handleUserMessage, handleLibraryDecision, handleReviewLoopUpdate, emptyChatView, exitStreaming } from './handlers/sessionHandlers';
 import { handlePlanUpdate, handleWorkflowProgress } from './handlers/panelHandlers';
 import { handleInteraction, handleInteractionResolved, handlePlanSummary, handleFileChanged, handleNotification, handleNotificationAnswered, handleNotificationExpired, handleNotificationDismissed } from './handlers/auxiliaryHandlers';
 
@@ -96,6 +96,19 @@ let _quoteId = 0;
 /** The catch-up read that runs (see `catchUp`); `again` asks it to read again. */
 let catchUpRun: { session: string; again: boolean } | null = null;
 
+/** The read of earlier messages that runs (see `loadEarlierMessages`). */
+let earlierRun: object | null = null;
+
+/**
+ * The rows for the todo and task panels: one assistant row with the
+ * TodoWrite and task tool calls of the older stored messages, which the
+ * page did not load (`history_calls`), then the loaded rows.
+ */
+function withHistoryCalls(rows: ChatMessage[], calls: unknown[] | undefined): ChatMessage[] {
+  if (!calls?.length) return rows;
+  return [hydrateMessage({ role: 'assistant', blocks: calls }), ...rows];
+}
+
 type LastUsage = NonNullable<Awaited<ReturnType<typeof api.getMessages>>['last_usage']>;
 
 /** The context bar's numbers from the usage of the last stored turn. */
@@ -128,6 +141,14 @@ export function daybreakPrograms(options: ChatState['backendOptions']): Record<s
 /** Whether the signed-in Codex account may run this model with Daybreak. */
 export function offersDaybreak(options: ChatState['backendOptions'], model: string | null | undefined): boolean {
   return !!model && typeof daybreakPrograms(options)[model] === 'string';
+}
+
+/**
+ * Whether a chat on this backend can be forked (`fork` of its option in
+ * GET /api/models). True until the options load.
+ */
+export function backendCanFork(options: ChatState['backendOptions'], backend: string | null | undefined): boolean {
+  return options.find(o => o.id === (backend || 'claude'))?.fork !== false;
 }
 
 /**
@@ -167,12 +188,34 @@ function chatNote(state: ChatState, sessionId: string, text: string): Partial<Ch
 // disabled composer. Sidebar/list events (session_running, session_updated,
 // session_agents, …) stay unguarded so background sessions keep updating their row.
 const VIEW_SCOPED_EVENTS = new Set<WSMessage['type']>([
-  'thinking', 'token', 'tool_use', 'tool_result', 'tool_output', 'done', 'stopped', 'error',
+  'thinking', 'token', 'tool_use', 'tool_result', 'tool_output', 'steer_delivered', 'done', 'stopped', 'error',
   'wakeup', 'auto_turn', 'model_changed', 'session_status', 'session_not_found', 'plan_update', 'plan_summary',
   'backend_status', 'workflow_progress',
   'agent_update', 'agent_event', 'queue_update', 'interaction',
   'interaction_resolved', 'file_changed',
 ]);
+
+/** History reads (a chat's first read and the catch-ups): an answer older
+ *  than the one on screen for the same chat is not shown. */
+let historyReads = 0;
+let historyShown: { session: string; read: number } | null = null;
+
+/** Whether the answer of history read `read` of `session` may be shown:
+ *  then it is the newest shown one. */
+function takeHistoryRead(session: string, read: number): boolean {
+  if (historyShown?.session === session && read < historyShown.read) return false;
+  historyShown = { session, read };
+  return true;
+}
+
+/** Bind the agent store to a session that the view moved to without
+ *  switchSession (a chat that its first message creates, a Run Later chat).
+ *  The socket sends no session_status for it, so its snapshot (capabilities
+ *  such as steering) comes over REST. */
+function adoptAgentSession(id: string): void {
+  useAgentStore.getState().reset(id);
+  void useAgentStore.getState().loadCapabilities(id);
+}
 
 /** The singleton Agents roster tab. */
 export const AGENTS_PANEL_ID = 'agents-panel';
@@ -219,6 +262,10 @@ interface ChatState {
   reads: Record<string, number>;
   readsBaseline: number;
   messages: ChatMessage[];
+  // The server has stored messages before the first loaded row.
+  messagesHasMore: boolean;
+  // A read of earlier messages runs (see loadEarlierMessages).
+  loadingEarlier: boolean;
   // Streaming state — blocks built incrementally
   streamingBlocks: MessageBlock[];
   isStreaming: boolean;
@@ -240,6 +287,11 @@ interface ChatState {
     context_tokens?: number;
   } | null;
   backendStatus:{ subtype: string; data: Record<string, unknown> } | null;
+  // The model that answers the open chat in place of its own (the provider
+  // switched it: a "Model downgraded" marker in the chat), or null while its
+  // own model answers. The header's model badge names it. From the session's
+  // status on every bind, then kept by `model_changed`.
+  servingModel: string | null;
   // TodoWrite panel state (legacy Claude Code todos)
   currentTodos: TodoItem[];
   // Claude Code 2.1+ task panel state (TaskCreate / TaskUpdate / TaskList)
@@ -262,7 +314,7 @@ interface ChatState {
   // Pending interactive tool (AskUserQuestion, ask_form, ExitPlanMode, etc.)
   pendingInteraction: {
     interactionId: string;
-    interactionType: 'question' | 'form' | 'plan_exit' | 'plan_enter' | 'command_approval' | 'file_approval' | 'permission_approval';
+    interactionType: 'question' | 'form' | 'library_install' | 'plan_exit' | 'plan_enter' | 'command_approval' | 'file_approval' | 'permission_approval';
     toolName: string;
     toolInput: Record<string, unknown>;
     /** The subagent that asked; null (or absent) for the orchestrator. */
@@ -326,9 +378,10 @@ interface ChatState {
   // current pick (null = use the server default).
   availableModels: { id: string; provider: string; backend: string }[];
   modelDefaults: Record<string, string>;
-  // Agent backends for the new-chat selector (claude / codex). Codex also
+  // Agent backends for the new-chat selector (claude / codex / antigravity). Codex also
   // lists the Daybreak program of each model that has one (daybreakPrograms).
-  backendOptions: { id: string; label: string; model: string; models?: string[]; available?: boolean; reason?: string; daybreak_programs?: Record<string, string> }[];
+  // `fork` is false for a backend whose chats cannot fork (backendCanFork).
+  backendOptions: { id: string; label: string; model: string; models?: string[]; available?: boolean; reason?: string; fork?: boolean; daybreak_programs?: Record<string, string> }[];
   backendDefault: string | null;
   // Backend picked for the CURRENT virtual (unsent) chat; null = default.
   // Bound at session materialization (ensureRealSession) and reset after.
@@ -348,6 +401,16 @@ interface ChatState {
   // session's switch lives on its row (sessions[].codex_daybreak) and is
   // changed via setSessionDaybreak.
   newChatDaybreak: boolean;
+  // Composer effort picker: the server's interactive default effort and the
+  // levels each model accepts, from GET /api/models (`[]` = effort doesn't
+  // apply to that model; a model absent from the map takes all levels).
+  effortDefault: string | null;
+  effortLevels: Record<string, string[]>;
+  // Effort picked for the CURRENT virtual (unsent) chat; null = the server's
+  // default. Bound at session materialization and reset after, like
+  // newChatModels. Real sessions keep theirs on the row (sessions[].effort),
+  // changed via setSessionEffort.
+  newChatEffort: string | null;
 
   loadSessions: () => Promise<void>;
   switchSession: (id: string) => Promise<void>;
@@ -357,6 +420,12 @@ interface ChatState {
    * one runs makes that one read the messages again.
    */
   catchUp: () => Promise<void>;
+  /**
+   * Read the page of stored messages before the first loaded row of the
+   * open chat and put it before the loaded rows. One read at a time.
+   * Resolves true when rows were added.
+   */
+  loadEarlierMessages: () => Promise<boolean>;
   /**
    * Open the unsent new chat, or make one. When the session on screen does
    * not exist (`missingSession`), what was typed for it moves into the new
@@ -403,14 +472,16 @@ interface ChatState {
   clearSearch: () => void;
   /** Trigger the sidebar to mount + focus the search input (used by Cmd+K). */
   requestSearchFocus: () => void;
-  /** Send a message. While a turn streams it is queued on the server (the
-   *  agent store tracks it as a pending send) instead of opening a turn.
-   *  Resolves to the id of the session that got the message, or null when
-   *  the message could not be sent. */
+  /** Send a message. While a turn streams it goes into that turn where the
+   *  runtime can take it, else it is queued on the server; with
+   *  `{ queue: true }` it is always queued. The agent store tracks it as a
+   *  pending send meanwhile. Resolves to the id of the session that got the
+   *  message, or null when the message could not be sent. */
   sendMessage: (
     content: string,
     fileIds?: string[],
     imageBlocks?: Array<{ url: string; filename: string; media_type: string }>,
+    opts?: { queue?: boolean },
   ) => Promise<string | null>;
   /** Start a new chat with the default backend and model, open it and send
    *  `content` to it. The unsent new chat, its draft and its settings stay
@@ -441,6 +512,14 @@ interface ChatState {
   /** Turn Daybreak on or off for ONE existing Codex session. The row takes
    *  the server's answer; a refusal shows as an error line in the chat. */
   setSessionDaybreak: (sessionId: string, enabled: boolean) => Promise<void>;
+  /** Set the effort for the current virtual chat (null → server default). */
+  setNewChatEffort: (effort: string | null) => void;
+  /** Re-point ONE existing session's effort (null → server default). */
+  setSessionEffort: (sessionId: string, effort: string | null) => Promise<void>;
+  /** Turn Langfuse tracing on or off for ONE session. The rows take the
+   *  server's answer; a refusal shows as an error line in the chat. Resolves
+   *  to whether the server stored the change. */
+  setSessionLangfuseTrace: (sessionId: string, enabled: boolean) => Promise<boolean>;
   /** Stop the turn (agents keep running where the runtime allows it). */
   stopSession: () => Promise<void>;
   handleWSMessage: (msg: WSMessage) => void;
@@ -536,12 +615,15 @@ export const useChatStore = create<ChatState>((set, get) => ({
   reads: loadReads(),
   readsBaseline: loadBaseline(),
   messages: [],
+  messagesHasMore: false,
+  loadingEarlier: false,
   streamingBlocks: [],
   isStreaming: false,
   loading: false,
   agentStatus: { state: 'idle' },
   contextUsage: null,
   backendStatus: null,
+  servingModel: null,
   currentTodos: [],
   currentCCTasks: [],
   quotes: [],
@@ -572,6 +654,9 @@ export const useChatStore = create<ChatState>((set, get) => ({
   newChatReviewLoop: null,
   newChatModels: {},
   newChatDaybreak: false,
+  effortDefault: null,
+  effortLevels: {},
+  newChatEffort: null,
 
   addQuote: (text: string, action: QuoteAction) => {
     const id = `q${++_quoteId}`;
@@ -935,23 +1020,36 @@ export const useChatStore = create<ChatState>((set, get) => ({
     // Note: opening a chat deliberately does NOT touch updated_at (locally or
     // server-side) — updated_at means "last message activity", so browsing
     // never reorders the session list.
+    const endsBefore = turnEndCount();
+    const read = ++historyReads;
     try {
       const data = await api.getMessages(id);
       // The person opened another chat while this one's history was on its
       // way: the answer is not that chat's, and must not take its place.
       if (get().activeSession !== id) return;
+      // A catch-up that started later showed a newer history already.
+      if (!takeHistoryRead(id, read)) {
+        set({ loading: false });
+        return;
+      }
       const hydrated = data.messages.map(hydrateMessage);
       const update: Record<string, unknown> = {
-        messages: hydrated,
+        // The rows that steered messages made in the running turn are stored
+        // at its end: the replay may have made them before this read.
+        messages: [...hydrated, ...get().messages.filter(m => m.livePart)],
+        messagesHasMore: !!data.has_more,
         loading: false,
       };
       // Restore context usage from last turn (for context bar)
       if (data.last_usage) update.contextUsage = contextUsageFrom(data.last_usage);
+      const history = withHistoryCalls(hydrated, data.history_calls);
       // Restore todos from last TodoWrite call in history (legacy)
-      update.currentTodos = extractTodosFromMessages(hydrated);
+      update.currentTodos = extractTodosFromMessages(history);
       // Restore Claude Code 2.1+ task panel from history
-      update.currentCCTasks = extractCCTasksFromMessages(hydrated);
+      update.currentCCTasks = extractCCTasksFromMessages(history);
       set(update);
+      // A turn ended during the read: its rows are newer than the read.
+      if (turnEndCount() !== endsBefore) void get().catchUp();
       // Fetch the modified files and the tasks of this session (non-blocking)
       get().fetchModifiedFiles(id);
       void get().fetchSessionTasks(id);
@@ -977,6 +1075,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
       for (let attempt = 0; attempt < 3; attempt++) {
         run.again = false;
         const before = get().messages;
+        const read = ++historyReads;
         let data: Awaited<ReturnType<typeof api.getMessages>>;
         try {
           data = await api.getMessages(session);
@@ -986,21 +1085,94 @@ export const useChatStore = create<ChatState>((set, get) => ({
         }
         if (get().activeSession !== session) return;
         if (run.again || get().messages !== before) continue;
-        const merged = mergeCatchUp(data.messages.map(hydrateMessage), before);
-        if (sameRows(merged, before)) return;
-        const update: Partial<ChatState> = { messages: merged };
+        // The read is the newest page. When it starts at a loaded row, the
+        // loaded rows before it are read again too; else the page replaces
+        // them all.
+        const page = data.messages.map(hydrateMessage);
+        const older = rowsBeforePage(page, before);
+        if (sameRows([...(older ?? []), ...mergeCatchUp(page, before, get().isStreaming)], before)) return;
+        // The server can change a stored row later (a late tool result, a
+        // workflow snapshot), so read the pages before the newest page back
+        // to the first loaded stored row.
+        const first = older?.[0]?.id;
+        let stored = page;
+        let hasMore = !!data.has_more;
+        let changed = false;
+        let failed = false;
+        while (first != null && hasMore && !stored.some(m => m.id === first)) {
+          const cursor = stored[0]?.id;
+          if (cursor == null) break;
+          let earlier: Awaited<ReturnType<typeof api.getMessages>> | null = null;
+          try {
+            earlier = await api.getMessages(session, cursor);
+          } catch (e) {
+            console.error('Failed to load messages:', e);
+          }
+          if (get().activeSession !== session) return;
+          if (run.again || get().messages !== before) {
+            changed = true;
+            break;
+          }
+          if (!earlier) {
+            failed = true;
+            break;
+          }
+          stored = [...earlier.messages.map(hydrateMessage), ...stored];
+          hasMore = !!earlier.has_more;
+        }
+        if (changed) continue;
+        let update: Partial<ChatState>;
+        if (failed) {
+          // Without the earlier pages, the loaded rows before the newest
+          // page stay as they are.
+          update = { messages: [...(older ?? []), ...mergeCatchUp(page, before, get().isStreaming)] };
+        } else {
+          // The rows before the first loaded row stay out of the view.
+          const start = first == null ? -1 : stored.findIndex(m => m.id === first);
+          const merged = mergeCatchUp(start > 0 ? stored.slice(start) : stored, before, get().isStreaming);
+          update = { messages: merged, messagesHasMore: start > 0 || hasMore };
+        }
         // While a turn runs, its replayed events own the todos and the usage.
         if (!get().isStreaming) {
           if (data.last_usage) update.contextUsage = contextUsageFrom(data.last_usage);
-          update.currentTodos = extractTodosFromMessages(merged);
-          update.currentCCTasks = extractCCTasksFromMessages(merged);
+          const history = withHistoryCalls(page, data.history_calls);
+          update.currentTodos = extractTodosFromMessages(history);
+          update.currentCCTasks = extractCCTasksFromMessages(history);
         }
+        if (!takeHistoryRead(session, read)) return;
         set(update);
         get().fetchModifiedFiles(session);
         return;
       }
     } finally {
       if (catchUpRun === run) catchUpRun = null;
+    }
+  },
+
+  loadEarlierMessages: async () => {
+    const { activeSession: session, messagesHasMore, loadingEarlier, messages } = get();
+    const before = messages.find(m => m.id != null)?.id;
+    if (!session || !messagesHasMore || loadingEarlier || before == null) return false;
+    const run = {};
+    earlierRun = run;
+    set({ loadingEarlier: true });
+    try {
+      const data = await api.getMessages(session, before);
+      // Another chat opened, or a catch-up replaced the rows meanwhile.
+      const current = get().messages;
+      if (get().activeSession !== session || current.find(m => m.id != null)?.id !== before) return false;
+      const loaded = new Set(current.map(m => m.id));
+      const older = data.messages.map(hydrateMessage).filter(m => !loaded.has(m.id));
+      set({ messages: [...older, ...current], messagesHasMore: !!data.has_more });
+      return older.length > 0;
+    } catch (e) {
+      console.error('Failed to load earlier messages:', e);
+      return false;
+    } finally {
+      if (earlierRun === run) {
+        earlierRun = null;
+        if (get().activeSession === session) set({ loadingEarlier: false });
+      }
     }
   },
 
@@ -1086,8 +1258,10 @@ export const useChatStore = create<ChatState>((set, get) => ({
     const pickedModel = get().newChatModels[effBackend] ?? undefined;
     // The composer's Daybreak switch, dropped when the model has no program.
     const daybreak = newChatHasDaybreak(get(), get().newChatBackend, pickedModel);
+    // Same for the effort pick: the session row carries it from creation.
+    const pickedEffort = get().newChatEffort ?? undefined;
     const real: Session = await api.createSession(
-      undefined, get().newChatBackend, rlCwd, rlPayload, pickedModel, daybreak,
+      undefined, get().newChatBackend, rlCwd, rlPayload, pickedModel, daybreak, pickedEffort,
     );
     set((state) => {
       const drafts = { ...state.drafts };
@@ -1109,6 +1283,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
         newChatBackend: null,  // bound into the created session; reset for the next chat
         newChatModels: {},     // ditto — the pick now lives on the session row
         newChatDaybreak: false,   // ditto — the switch now lives on the session row
+        newChatEffort: null,   // ditto
         newChatReviewLoop: null,  // ditto — the loop (if any) is now running server-side
         drafts,
         // POST /api/sessions returns a partial row (no updated_at); fill the
@@ -1120,14 +1295,14 @@ export const useChatStore = create<ChatState>((set, get) => ({
       };
     });
     // The agent roster now belongs to the server's id.
-    if (get().activeSession === real.id) useAgentStore.getState().reset(real.id);
+    if (get().activeSession === real.id) adoptAgentSession(real.id);
     return real.id;
   },
 
   discardVirtualSession: () => {
     const vs = get().virtualSession;
     if (!vs) return;
-    set({ newChatBackend: null, newChatModels: {}, newChatDaybreak: false, newChatReviewLoop: null });
+    set({ newChatBackend: null, newChatModels: {}, newChatDaybreak: false, newChatEffort: null, newChatReviewLoop: null });
     removeDraft(vs.id);
     clearVirtualSession();
     set((s) => {
@@ -1445,6 +1620,9 @@ export const useChatStore = create<ChatState>((set, get) => ({
           backendOptions: res.backends?.options ?? [],
           backendDefault: res.backends?.default ?? null,
           newChatModels,
+          // An older backend sends neither: no default label, every level open.
+          effortDefault: res.effort_default ?? null,
+          effortLevels: res.effort_levels ?? {},
         };
       });
     } catch (e) {
@@ -1469,10 +1647,15 @@ export const useChatStore = create<ChatState>((set, get) => ({
     // re-point the row immediately; revert if the server rejects the pick
     // (e.g. a model the session's backend can't serve).
     const prev = get().sessions.find(s => s.id === sessionId)?.model;
-    const repoint = (m: string | undefined) => set((state) => ({
+    const prevServing = get().servingModel;
+    const repoint = (m: string | undefined, serving: string | null) => set((state) => ({
       sessions: state.sessions.map(s => s.id === sessionId ? { ...s, model: m } : s),
+      ...(state.activeSession === sessionId ? { servingModel: serving } : {}),
     }));
-    repoint(model);
+    // What the provider answered with in place of the old model ends with
+    // it: the header names the pick (the server counts an observation only
+    // for the model it was made under).
+    repoint(model, model === prev ? prevServing : null);
     try {
       const updated = await api.updateSession(sessionId, { model });
       // On a model without a Daybreak program the server turns the switch of
@@ -1486,7 +1669,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
       }));
     } catch (e) {
       console.error('Failed to update session model:', e);
-      repoint(prev);
+      repoint(prev, prevServing);
     }
   },
 
@@ -1503,8 +1686,55 @@ export const useChatStore = create<ChatState>((set, get) => ({
     }
   },
 
-  sendMessage: async (content: string, fileIds?: string[], imageBlocks?: Array<{ url: string; filename: string; media_type: string }>) => {
+  setNewChatEffort: (effort: string | null) => set({ newChatEffort: effort }),
+
+  setSessionEffort: async (sessionId: string, effort: string | null) => {
+    // Optimistic, like setSessionModel: the picker and header badge read the
+    // row's effort, so re-point it now and revert if the server refuses the
+    // change (409 while agents run, 400 for a level it doesn't know). The
+    // row can sit in the feed or a lazy archived/system group, so all three
+    // lists are re-pointed.
+    const state0 = get();
+    const prev = [
+      ...state0.sessions, ...(state0.archivedSessions ?? []), ...(state0.systemSessions ?? []),
+    ].find(s => s.id === sessionId)?.effort ?? null;
+    const repoint = (e: string | null) => set((state) => {
+      const apply = (list: Session[]) => list.map(s => s.id === sessionId ? { ...s, effort: e } : s);
+      return {
+        sessions: apply(state.sessions),
+        ...(state.archivedSessions ? { archivedSessions: apply(state.archivedSessions) } : {}),
+        ...(state.systemSessions ? { systemSessions: apply(state.systemSessions) } : {}),
+      };
+    });
+    repoint(effort);
+    try {
+      await api.updateSession(sessionId, { effort });
+    } catch (e) {
+      console.error('Failed to update session effort:', e);
+      repoint(prev);
+    }
+  },
+
+  setSessionLangfuseTrace: async (sessionId: string, enabled: boolean) => {
+    // The header switch shows the new state at once and goes back when this
+    // resolves to false.
+    try {
+      const updated = await api.updateSession(sessionId, { langfuse_trace: enabled });
+      set((state) => patchSessionRow(state, sessionId, { langfuse_trace: updated?.langfuse_trace === true }));
+      return true;
+    } catch (e) {
+      console.error('Failed to update Langfuse tracing:', e);
+      set((state) => chatNote(state, sessionId, `Error: ${errorDetail(e, 'Langfuse tracing could not be changed.')}`));
+      return false;
+    }
+  },
+
+  sendMessage: async (content: string, fileIds?: string[], imageBlocks?: Array<{ url: string; filename: string; media_type: string }>, opts?: { queue?: boolean }) => {
     let session = get().activeSession;
+    // Only a send while a turn streams goes into it. A send while idle that
+    // reaches the server during a turn (a socket that reconnects, another
+    // tab's turn) waits for that turn.
+    const mode: SendMode = get().isStreaming && !opts?.queue ? 'steer' : 'queue';
     const blocks: import('../types/chat').MessageBlock[] = [];
     if (content) blocks.push({ type: 'text', content });
     if (imageBlocks) {
@@ -1517,12 +1747,14 @@ export const useChatStore = create<ChatState>((set, get) => ({
     // message in queue_update (started / cancelled) and in the queue chips.
     const clientMsgId = randomUUID();
     if (get().isStreaming && !(vs && vs.id === session)) {
-      // A turn is running: the server queues the message and runs it next. No
-      // bubble yet, and the streaming view is left alone: a "Sending…" chip
-      // shows the pending send until queue_update reports it started (it then
-      // becomes a bubble) or cancelled.
+      // A turn is running: the message goes into it (steer_delivered puts its
+      // bubble where the model read it), or the server queues it and runs it
+      // next. No bubble yet, and the streaming view is left alone: a
+      // "Sending…" chip shows the pending send until the server lists it as
+      // steering or queued, then until it is delivered, starts (it then
+      // becomes a bubble) or is cancelled.
       useAgentStore.getState().addPendingSend({ clientMsgId, content, blocks, at: Date.now() });
-      if (ws.sendMessage(content, session, fileIds, clientMsgId) === 'dropped') {
+      if (ws.sendMessage(content, session, fileIds, clientMsgId, mode) === 'dropped') {
         useAgentStore.getState().dropPendingSend(clientMsgId);
         set((state) => ({
           messages: [...state.messages, {
@@ -1571,7 +1803,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
     // No per-message model override: the session row is the source of
     // truth (bound at creation for new chats, PATCHed by setSessionModel
     // for existing ones), so a pick in another chat can never leak here.
-    const status = ws.sendMessage(content, session, fileIds, clientMsgId);
+    const status = ws.sendMessage(content, session, fileIds, clientMsgId, mode);
     if (status === 'dropped') {
       // The message could not reach the server. Revert the optimistic
       // state and surface the failure inline so the user knows to retry.
@@ -1634,8 +1866,9 @@ export const useChatStore = create<ChatState>((set, get) => ({
     };
     // Run later ALWAYS mints a brand-new session — it must never write the
     // deferred prompt into the current chat (fresh, virtual, or existing).
-    // If a composer model/backend pick is in flight for a new chat, carry it
-    // onto the created row so the header badge is right from the first render.
+    // If a composer model/backend/effort pick is in flight for a new chat,
+    // carry it onto the created row so the header badge is right from the
+    // first render.
     // Bind before the requests so the optimistic row uses the same actor as the
     // server even if the tab signs out or changes account while they run.
     const sender = bindSender();
@@ -1649,8 +1882,13 @@ export const useChatStore = create<ChatState>((set, get) => ({
     // (this backend and model) offers Daybreak.
     const daybreak = !!vs && get().activeSession === vs.id
       && newChatHasDaybreak(get(), effBackend, pickedModel);
+    // The effort pick belongs to the new chat being composed: carry it only
+    // when that chat is the one on screen.
+    const pickedEffort = vs && get().activeSession === vs.id
+      ? get().newChatEffort
+      : null;
     const real: Session = await api.createSession(
-      undefined, effBackend, undefined, null, pickedModel, daybreak,
+      undefined, effBackend, undefined, null, pickedModel, daybreak, pickedEffort,
     );
     // If auth changed, keep the server row but do not show it in this tab.
     if (!sender.stillCurrent()) return;
@@ -1672,11 +1910,14 @@ export const useChatStore = create<ChatState>((set, get) => ({
         newChatBackend: null,
         newChatModels: {},
         newChatDaybreak: false,
+        newChatEffort: null,
         newChatReviewLoop: null,
         drafts,
         streamingBlocks: [],
         isStreaming: false,
         agentStatus: { state: 'idle' as const },
+        // The new chat has no reply: what answered the chat before is not its.
+        servingModel: null,
         messages: [
           // Attribute the deferred prompt to the requester; the Nerve-generated
           // acknowledgement has no actor_id.
@@ -1687,7 +1928,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
     });
     if (vs) clearVirtualSession();
     // The view moved to the new session without switchSession.
-    if (get().activeSession === real.id) useAgentStore.getState().reset(real.id);
+    if (get().activeSession === real.id) adoptAgentSession(real.id);
   },
 
   stopSession: async () => {
@@ -1729,6 +1970,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
       case 'tool_use':     return handleToolUse(msg, get, set);
       case 'tool_result':  return handleToolResult(msg, get, set);
       case 'tool_output':  return handleToolOutput(msg, get, set);
+      case 'steer_delivered': return handleSteerDelivered(msg, get, set);
       case 'done':         return handleDone(msg, get, set);
       case 'wakeup':       return handleWakeup(msg, get, set);
       case 'auto_turn':    return handleAutoTurn(msg, get, set);
@@ -1750,6 +1992,8 @@ export const useChatStore = create<ChatState>((set, get) => ({
         return handleError(msg, get, set);
       // Sessions
       case 'session_updated':  return handleSessionUpdated(msg, get, set);
+      case 'session_langfuse':
+        return set((state) => patchSessionRow(state, msg.session_id, { langfuse_trace: msg.langfuse_trace }));
       case 'session_status':   return handleSessionStatus(msg, get, set);
       case 'session_switched': return handleSessionSwitched(msg, get, set);
       case 'session_not_found':
@@ -1764,6 +2008,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
       case 'session_awaiting_input': return handleSessionAwaitingInput(msg, get, set);
       case 'answer_injected':  return handleAnswerInjected(msg, get, set);
       case 'user_message':     return handleUserMessage(msg, get, set);
+      case 'library_decision': return handleLibraryDecision(msg, get, set);
       // Panels
       case 'plan_update':        return handlePlanUpdate(msg, get, set);
       case 'plan_summary':       return handlePlanSummary(msg, get, set);

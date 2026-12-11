@@ -27,7 +27,7 @@ if TYPE_CHECKING:
     from nerve.memory.memu_bridge import MemUBridge
     from nerve.memory.xmemory_bridge import XmemoryBridge
     from nerve.notifications.service import NotificationService
-    from nerve.skills.manager import SkillManager
+    from nerve.skills.manager import SessionSkillSet, SkillManager
 
 
 @dataclass
@@ -49,6 +49,11 @@ class ToolContext:
     person. It is a fixed value, or a callable that returns the cause when a
     handler reads it. Read it through :attr:`cause_id` or :attr:`attribution`,
     never directly.
+
+    ``skill_set`` is the session's read-only skills, taken when the engine
+    built the session's system prompt. ``None`` for a context that no session
+    prompt made (an HTTP route, an external MCP client): the skill tools then
+    read every skill live.
     """
 
     session_id: str
@@ -58,6 +63,7 @@ class ToolContext:
     xmemory_bridge: "XmemoryBridge | None" = None
     config: "NerveConfig | None" = None
     skill_manager: "SkillManager | None" = None
+    skill_set: "SessionSkillSet | None" = None
     engine: "AgentEngine | None" = None
     notification_service: "NotificationService | None" = None
     runtime_metadata: dict[str, Any] = field(default_factory=dict)

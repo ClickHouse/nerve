@@ -42,8 +42,12 @@ from nerve.gateway.auth import (
     AUTH_MODE_LOCAL,
     EXTERNAL_SESSION_DETAIL,
     JWT_ALGORITHM,
+    MAXIMUM_MCP_TOOLS,
     SESSION_TOKEN_HEADER,
     ActorContextError,
+    actor_context_credential,
+    actor_context_mcp_client,
+    actor_context_mcp_tools,
     auth_mode,
     authenticate_websocket,
     create_external_mcp_token,
@@ -367,6 +371,88 @@ class TestDecodeActorContext:
             decode_actor_context(value)
 
 
+class TestActorContextCredential:
+    def test_it_reads_the_source_and_the_method(self):
+        value = _context(ALICE, source="api", authentication_method="api_token")
+        assert actor_context_credential(value) == ("api", "api_token")
+
+    def test_a_claim_that_is_absent_or_not_a_string_is_none(self):
+        assert actor_context_credential(_context(ALICE)) == (None, None)
+        value = _context(ALICE, source=["api"], authentication_method=1)
+        assert actor_context_credential(value) == (None, None)
+
+    @pytest.mark.parametrize("value", ["", "a.b", "h.!!!.x", "h." + _b64url([ALICE]) + ".x"])
+    def test_a_malformed_value_is_refused(self, value):
+        with pytest.raises(ActorContextError):
+            actor_context_credential(value)
+
+
+class TestActorContextMcpTools:
+    def test_it_reads_the_names(self):
+        names = ["task_list", "a.b-c_D9", "x" * 128]
+        assert actor_context_mcp_tools(_context(ALICE, mcp_tools=names)) == frozenset(names)
+
+    def test_an_empty_list_names_no_tool(self):
+        assert actor_context_mcp_tools(_context(ALICE, mcp_tools=[])) == frozenset()
+
+    def test_an_absent_member_is_none(self):
+        assert actor_context_mcp_tools(_context(ALICE)) is None
+
+    def test_the_maximum_number_of_names_is_accepted(self):
+        names = [f"tool_{i}" for i in range(MAXIMUM_MCP_TOOLS)]
+        assert len(actor_context_mcp_tools(_context(ALICE, mcp_tools=names))) == MAXIMUM_MCP_TOOLS
+
+    @pytest.mark.parametrize(("member", "detail"), [
+        (None, "is not a JSON array"),
+        ("task_list", "is not a JSON array"),
+        ({"task_list": True}, "is not a JSON array"),
+        (1, "is not a JSON array"),
+        ([1], "has a name that is not a tool name"),
+        ([None], "has a name that is not a tool name"),
+        ([["task_list"]], "has a name that is not a tool name"),
+        ([""], "has a name that is not a tool name"),
+        (["x" * 129], "has a name that is not a tool name"),
+        (["task list"], "has a name that is not a tool name"),
+        (["task_list\n"], "has a name that is not a tool name"),
+        (["task/list"], "has a name that is not a tool name"),
+        (["tâsk_list"], "has a name that is not a tool name"),
+        ([f"tool_{i}" for i in range(MAXIMUM_MCP_TOOLS + 1)], "has more than 64 names"),
+        (["task_list", "task_read", "task_list"], "has a name more than once"),
+    ])
+    def test_another_form_is_refused(self, member, detail):
+        with pytest.raises(ActorContextError, match=f"^The actor context mcp_tools {detail}$"):
+            actor_context_mcp_tools(_context(ALICE, mcp_tools=member))
+
+    @pytest.mark.parametrize("value", ["", "a.b", "h.!!!.x", "h." + _b64url([ALICE]) + ".x"])
+    def test_a_malformed_value_is_refused(self, value):
+        with pytest.raises(ActorContextError):
+            actor_context_mcp_tools(value)
+
+
+class TestActorContextMcpClient:
+    @pytest.mark.parametrize("name", ["claude-code", "codex_mcp.client-2", "x" * 64])
+    def test_it_reads_the_name(self, name):
+        assert actor_context_mcp_client(_context(ALICE, mcp_client=name)) == name
+
+    def test_an_absent_member_is_none(self):
+        assert actor_context_mcp_client(_context(ALICE)) is None
+
+    @pytest.mark.parametrize("member", [
+        None, 1, True, ["claude-code"], {"name": "claude-code"}, "", "x" * 65,
+        "claude code", "claude-code\n", "claude/code", "clâude",
+    ])
+    def test_another_form_is_refused(self, member):
+        with pytest.raises(
+            ActorContextError, match="^The actor context mcp_client is not a client name$",
+        ):
+            actor_context_mcp_client(_context(ALICE, mcp_client=member))
+
+    @pytest.mark.parametrize("value", ["", "a.b", "h.!!!.x", "h." + _b64url([ALICE]) + ".x"])
+    def test_a_malformed_value_is_refused(self, value):
+        with pytest.raises(ActorContextError):
+            actor_context_mcp_client(value)
+
+
 # --------------------------------------------------------------------------- #
 #  HTTP requests                                                               #
 # --------------------------------------------------------------------------- #
@@ -473,6 +559,21 @@ class TestHttpAuthentication:
             "account": None,
         }
         assert check.json() == {"authenticated": True}
+
+    @pytest.mark.parametrize(
+        "value,want", [("  Ada  ", "Ada"), ("Ada\nLovelace", None), ("", None)],
+        ids=["named", "control-character", "empty"],
+    )
+    async def test_who_am_i_names_the_agent_from_the_platform(
+        self, install, monkeypatch, value, want,
+    ):
+        monkeypatch.setenv("NERVE_DISPLAY_NAME", value)
+        async with _client(server.create_app()) as client:
+            res = await client.get("/api/auth/me", headers=_as(ALICE, "Alice"))
+        assert res.status_code == 200
+        body = res.json()
+        assert ("agent_name" in body) == (want is not None)
+        assert body.get("agent_name") == want
 
     async def test_the_header_means_nothing_in_local_mode(
         self, tmp_path, open_identity_db, wire_identity_store,

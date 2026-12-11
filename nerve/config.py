@@ -10,6 +10,7 @@ import json
 import logging
 import os
 import re
+import unicodedata
 import uuid
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -23,6 +24,7 @@ from nerve.coerce import as_bool as _as_bool
 from nerve.coerce import coerced as _coerced
 from nerve.coerce import lenient_int as _lenient_int
 from nerve.inference_principal import direct_client_headers, has_custom_header_line
+from nerve.sources.source_json import SourceJSONError, check_source_json_object, pointer_tokens
 
 import yaml
 
@@ -1192,8 +1194,9 @@ class SubagentsConfig:
 
 @dataclass
 class AgentConfig:
-    # Agent backend for NEW sessions: "claude" (Claude Agent SDK) or
-    # "codex" (OpenAI Codex app-server; see CodexConfig). Existing
+    # Agent backend for NEW sessions: "claude" (Claude Agent SDK),
+    # "codex" (OpenAI Codex app-server; see CodexConfig) or "antigravity"
+    # (Google Antigravity SDK; see AntigravityConfig). Existing
     # sessions are sticky — the backend they were created with is stored
     # in sessions.backend and always wins over this setting.
     backend: str = "claude"
@@ -1666,6 +1669,14 @@ class TelegramConfig:
     # restores the old behaviour: a reply is context-only — it quotes the
     # replied-to message and lands in the active session, like a plain message.
     reply_routes_to_origin_session: bool = True
+    # On (the default), a file the user sends — a photo, a document of any
+    # type, a voice message, audio, a video, a video note or a GIF, on the
+    # message itself or on the message it replies to — is saved in the
+    # session's upload directory (<workspace>/.uploads/<session id>/), and
+    # the turn names the saved path, so the agent can open the file with its
+    # tools. False writes nothing to disk: the turn names the attachment and
+    # carries only what is read inline (photos, images, PDFs, text, ZIPs).
+    save_attachments: bool = True
     # Chats whose traffic feeds the inbox — see ChannelSourceConfig.
     source: ChannelSourceConfig = field(default_factory=ChannelSourceConfig)
 
@@ -1714,6 +1725,7 @@ class TelegramConfig:
             reply_routes_to_origin_session=d.get(
                 "reply_routes_to_origin_session", True,
             ),
+            save_attachments=d.get("save_attachments", True),
             source=ChannelSourceConfig.from_dict(
                 d.get("source", {}), subject="chats",
             ).outside_hosted_mode("chats"),
@@ -1875,6 +1887,37 @@ class SlackConfig:
             stream_mode=stream_mode,
             commands=_slack_commands(d.get("commands")),
             source=source,
+        )
+
+
+@dataclass
+class TranscriptionConfig:
+    """Local speech-to-text for voice messages (see nerve.transcription).
+
+    On by default and never asked about: when the Telegram bot starts, the
+    model recommended for this host is installed in the background, or
+    skipped when none fits. Nothing is sent off the machine. Machine-local,
+    as the model is installed on this box.
+    """
+
+    # False: no model is installed and voice messages stay files.
+    enabled: bool = True
+    # A faster-whisper model offered by nerve.transcription.MODELS; "" is
+    # the one recommended for this host.
+    model: str = ""
+    # An ISO 639-1 code such as "ru" to skip language detection; "" detects.
+    language: str = ""
+    # A transcription that runs longer is stopped and the file goes on alone.
+    timeout_seconds: int = 300
+
+    @classmethod
+    @_coerced
+    def from_dict(cls, d: dict) -> TranscriptionConfig:
+        return cls(
+            enabled=d.get("enabled", True),
+            model=d.get("model") or "",
+            language=d.get("language") or "",
+            timeout_seconds=d.get("timeout_seconds", 300),
         )
 
 
@@ -2556,6 +2599,372 @@ class GitHubReposSyncConfig:
         )
 
 
+# How Linear issue events reach the inbox: the channel gateway polls Linear
+# with the agent's Linear connector and streams the records here. "poll", a
+# Linear source that this process runs, does not exist.
+LINEAR_SYNC_MODES: tuple[str, ...] = ("hosted",)
+LINEAR_POLL_MODE = "poll"
+# The Linear issue events that the channel gateway reports
+# (LinearSyncConfig.events): the names of the records' data.event.
+LINEAR_EVENTS: tuple[str, ...] = (
+    "issue_created", "assigned", "unassigned", "delegated", "state_changed",
+    "priority_changed", "moved_in", "commented", "mentioned",
+)
+# The rules of a generic hosted source (LinearSyncConfig.rules): at most this
+# many rules, each with at most this many patterns of at most this many
+# UTF-8 bytes. The channel gateway's bounds too.
+SOURCE_RULES_MAX = 16
+SOURCE_RULE_PATTERNS_MAX = 64
+SOURCE_RULE_PATTERN_MAX_BYTES = 256
+_SOURCE_RULE_KEYS = frozenset({"path", "allow", "deny"})
+
+
+@dataclass
+class SourceRuleConfig:
+    """One rule of a generic hosted source (``sync.linear.rules``).
+
+    ``path`` is a JSON Pointer into the record's data, such as
+    ``/actor/kind``, and exactly one of ``allow`` and ``deny`` holds glob
+    patterns; the other is empty. :func:`_source_rules` builds them from the
+    config and refuses a rule that the channel gateway would refuse, so this
+    has no ``from_dict`` of its own.
+    """
+    path: str = ""
+    allow: list[str] = field(default_factory=list)
+    deny: list[str] = field(default_factory=list)
+
+
+def _linear_mode(value: object) -> str:
+    """``sync.linear.mode``: ``hosted``, also when unset; anything else refuses to load."""
+    mode = _setting_str(value, "hosted").lower()
+    if mode == LINEAR_POLL_MODE:
+        raise ValueError(
+            "sync.linear.mode 'poll' is not available: Linear records come only from the "
+            "hosted channel gateway, so the mode is 'hosted'"
+        )
+    if mode not in LINEAR_SYNC_MODES:
+        raise ValueError(f"sync.linear.mode must be one of {LINEAR_SYNC_MODES}, got {mode!r}")
+    return mode
+
+
+def _linear_events(value: object) -> list[str]:
+    """``sync.linear.events``, checked against :data:`LINEAR_EVENTS`.
+
+    Unset (missing, null or blank) is every event. Case does not matter, an
+    event named twice counts once, and they are kept in the order of
+    :data:`LINEAR_EVENTS`. An unknown event, or an empty list, refuses to
+    load: switch the source off with ``enabled: false`` instead.
+    """
+    if value is None or (isinstance(value, str) and not value.strip()):
+        return list(LINEAR_EVENTS)
+    chosen: set[str] = set()
+    for entry in value if isinstance(value, (list, tuple)) else [value]:
+        name = str(entry or "").strip().lower()
+        if name not in LINEAR_EVENTS:
+            raise ValueError(f"sync.linear.events must be one or more of {LINEAR_EVENTS}, got {name!r}")
+        chosen.add(name)
+    if not chosen:
+        raise ValueError(f"sync.linear.events must be one or more of {LINEAR_EVENTS}, got none")
+    return [event for event in LINEAR_EVENTS if event in chosen]
+
+
+def _source_rules(value: object, setting: str) -> list[SourceRuleConfig]:
+    """The rules of a generic hosted source, such as ``sync.linear.rules``.
+
+    Each rule is a mapping with a ``path``, a JSON Pointer into the record's
+    data such as ``/actor/kind``, and exactly one non-empty ``allow`` or
+    ``deny`` list of glob patterns. Patterns are stripped and blank ones
+    dropped; a single value is a list of one. A rule that the channel gateway
+    would refuse refuses to load, so the gateway never closes the stream over
+    one.
+    """
+    if value is None:
+        return []
+    if not isinstance(value, list):
+        raise ValueError(f"{setting} must be a list of rules, each with a path and an allow or deny list")
+    if len(value) > SOURCE_RULES_MAX:
+        raise ValueError(f"{setting} must have at most {SOURCE_RULES_MAX} rules, got {len(value)}")
+    rules: list[SourceRuleConfig] = []
+    for index, entry in enumerate(value):
+        where = f"{setting}[{index}]"
+        if not isinstance(entry, dict):
+            raise ValueError(f"{where} must be a mapping with a path and an allow or deny list")
+        unknown = sorted(str(key) for key in set(entry) - _SOURCE_RULE_KEYS)
+        if unknown:
+            raise ValueError(f"{where} has unknown keys {unknown}; a rule has path, and allow or deny")
+        path = entry.get("path")
+        if not isinstance(path, str) or pointer_tokens(path) is None:
+            raise ValueError(
+                f"{where}.path must be a JSON Pointer into the record data, such as /actor/kind "
+                "(it starts with '/', has 1 to 8 parts and at most 256 bytes without control "
+                f"characters, and writes '~' as '~0' and '/' as '~1'), got {path!r}"
+            )
+        lists: dict[str, list[str]] = {}
+        for key in ("allow", "deny"):
+            patterns = _source_rule_patterns(entry.get(key), f"{where}.{key}")
+            if patterns:
+                lists[key] = patterns
+        if len(lists) != 1:
+            raise ValueError(f"{where} needs exactly one non-empty list: allow or deny")
+        rules.append(SourceRuleConfig(path=path, **lists))
+    return rules
+
+
+def _source_rule_patterns(value: object, where: str) -> list[str]:
+    """The patterns of one rule list, stripped, without the blank ones (none when unset)."""
+    if value is None:
+        return []
+    entries = value if isinstance(value, (list, tuple)) else [value]
+    patterns = [text for text in (str(entry).strip() for entry in entries if entry is not None) if text]
+    if len(patterns) > SOURCE_RULE_PATTERNS_MAX:
+        raise ValueError(f"{where} must have at most {SOURCE_RULE_PATTERNS_MAX} patterns, got {len(patterns)}")
+    for pattern in patterns:
+        if (
+            len(pattern.encode("utf-8", "replace")) > SOURCE_RULE_PATTERN_MAX_BYTES
+            or any(unicodedata.category(character) in ("Cc", "Cs") for character in pattern)
+        ):
+            raise ValueError(
+                f"{where} patterns must have at most {SOURCE_RULE_PATTERN_MAX_BYTES} bytes and no "
+                f"control characters, got {pattern[:40]!r}"
+            )
+    return patterns
+
+
+@dataclass
+class LinearSyncConfig:
+    """Config for the Linear source: issue events of the agent's Linear connector.
+
+    The channel gateway polls Linear for the agent with the credential of the
+    agent's Linear connector in the MCP catalog, and only within the
+    connector's project scope, then streams the records to Nerve (``mode:
+    hosted``, the only mode). Each record names the catalog server, whose
+    Linear tools act on it. The settings below go to the gateway as the
+    provider settings of the subscription; the rules go too, and the inbox
+    guardrail applies them again. All of it follows a reload, but switching
+    the source on needs a restart. See docs/sources.md "Linear".
+    """
+    enabled: bool = False
+    # "hosted" only, also when unset. "poll" and any other value refuse to
+    # load. Restart-only.
+    mode: str = "hosted"
+    # The events to report (LINEAR_EVENTS); every one by default. An unknown
+    # event or an empty list refuses to load.
+    events: list[str] = field(default_factory=lambda: list(LINEAR_EVENTS))
+    # Also report the mentions of the credential's Linear user, which the
+    # gateway reads from its Linear inbox (event mentioned, via inbox). Only a
+    # credential of the agent's own (an agent API key, the agent's sign-in)
+    # has an inbox; a credential of the tenant ignores it. Assignments,
+    # comments and the other changes come from the issues of the scope.
+    inbox: bool = True
+    # The events of actors outside the workspace: bots, integrations, people
+    # outside the workspace, and changes without an actor. Unset (None), the
+    # Linear server in the MCP catalog decides; false leaves them out; true
+    # adds none that the server leaves out.
+    include_bots: bool | None = None
+    # Drop the events of the credential's own Linear user. A tenant API key
+    # belongs to a person, so its events are kept and marked
+    # (actor.credential_user) whatever this says.
+    drop_own_actions: bool = True
+    # Allow/deny glob lists on JSON Pointer paths into the record data, such
+    # as {"path": "/issue/team/key", "allow": ["ENG*"]}. At most
+    # SOURCE_RULES_MAX rules; a rule the gateway would refuse refuses to load.
+    rules: list[SourceRuleConfig] = field(default_factory=list)
+    schedule: str = "*/15 * * * *"
+    condense: bool = False
+    batch_size: int = 50
+
+    @classmethod
+    @_coerced
+    def from_dict(cls, d: dict) -> LinearSyncConfig:
+        return cls(
+            enabled=d.get("enabled", False),
+            mode=_linear_mode(d.get("mode")),
+            events=_linear_events(d.get("events")),
+            inbox=d.get("inbox", True),
+            include_bots=d.get("include_bots"),
+            drop_own_actions=d.get("drop_own_actions", True),
+            rules=_source_rules(d.get("rules"), "sync.linear.rules"),
+            schedule=d.get("schedule", "*/15 * * * *"),
+            condense=d.get("condense", False),
+            batch_size=d.get("batch_size", 50),
+        )
+
+
+# Generic hosted sources (sync.hosted_sources): at most this many entries,
+# each with at most this many record schemas and settings whose canonical
+# JSON form has at most this many bytes. The bounds of the schemas and of
+# the settings are the channel contract's for a subscription.
+HOSTED_SOURCES_MAX = 8
+HOSTED_SOURCE_SCHEMAS_MAX = 16
+HOSTED_SOURCE_SETTINGS_MAX_BYTES = 8 * 1024
+
+
+@dataclass
+class HostedSourceConfig:
+    """One entry of ``sync.hosted_sources``: a generic source of the channel gateway.
+
+    The entry's name is the provider's name on the deployment's channel
+    gateway, which polls the provider for the agent and streams its records.
+    ``schemas`` are the record schemas that the agent reads, ``settings`` the
+    provider's own settings, which go to the gateway as they are (the runtime
+    gives their members no meaning), and ``rules`` keep or drop records by
+    their data, at the gateway and again in the inbox guardrail. Switching an
+    entry on needs a restart; switching it off follows a reload. See
+    docs/sources.md "Generic hosted sources".
+    """
+    enabled: bool = False
+    schemas: list[str] = field(default_factory=list)
+    # A JSON object, or None for no settings in the subscription.
+    settings: dict[str, Any] | None = None
+    rules: list[SourceRuleConfig] = field(default_factory=list)
+    schedule: str = "*/15 * * * *"
+    condense: bool = False
+    batch_size: int = 50
+
+    @classmethod
+    @_coerced
+    def from_dict(cls, provider: str, d: dict) -> HostedSourceConfig:
+        """Read the entry of *provider*.
+
+        While the entry is on, a value that the gateway would refuse refuses
+        to load. While it is off, such a value is left out (the schemas are
+        kept as written) and named in one warning, as for the repository
+        watch.
+        """
+        where = f"sync.hosted_sources.{provider}"
+        if d is None:
+            d = {}
+        if not isinstance(d, dict):
+            raise ValueError(f"{where} must be a mapping, got {str(d)!r}")
+        enabled = _switched_on(d.get("enabled", False))
+        problems: list[str] = []
+
+        def refuse(problem: str) -> None:
+            if enabled:
+                raise ValueError(f"{where}.{problem}")
+            problems.append(problem)
+
+        schemas = _hosted_source_schemas(provider, d.get("schemas"), refuse, enabled=enabled)
+        settings = _hosted_source_settings(d.get("settings"), refuse)
+        try:
+            rules = _source_rules(d.get("rules"), f"{where}.rules")
+        except ValueError as error:
+            if enabled:
+                raise
+            problems.append(str(error).removeprefix(f"{where}."))
+            rules = []
+        if problems:
+            logger.warning(
+                "%s is off, and parts of it are not valid (left out): %s", where, "; ".join(problems),
+            )
+        return cls(
+            enabled=d.get("enabled", False),
+            schemas=schemas,
+            settings=settings,
+            rules=rules,
+            schedule=d.get("schedule", "*/15 * * * *"),
+            condense=d.get("condense", False),
+            batch_size=d.get("batch_size", 50),
+        )
+
+
+def _hosted_source_schemas(provider: str, value: object, refuse, *, enabled: bool) -> list[str]:
+    """``schemas`` of a hosted source entry: 1 to :data:`HOSTED_SOURCE_SCHEMAS_MAX`
+    schemas of *provider* (``<provider>.<name>/<major>``), each once, in the
+    order given. A single value is a list of one; blank entries are dropped."""
+    from nerve.channels.hosted.contract import Rejected
+    from nerve.channels.hosted.contract.model import schema_record_type
+
+    if value is None or (isinstance(value, str) and not value.strip()):
+        value = []
+    entries = value if isinstance(value, (list, tuple)) else [value]
+    schemas = [text for text in (str(entry).strip() for entry in entries if entry is not None) if text]
+    accepted = (
+        f"a record schema of {provider} such as {provider}.note/1 (the provider, a dot, a name of "
+        "lowercase letters, digits and '_', a slash, and a major version without a leading zero)"
+    )
+    if not schemas and enabled:
+        refuse(f"schemas must name at least one schema, each {accepted}")
+    if len(schemas) > HOSTED_SOURCE_SCHEMAS_MAX:
+        refuse(f"schemas must name at most {HOSTED_SOURCE_SCHEMAS_MAX} schemas, got {len(schemas)}")
+    for schema in schemas:
+        try:
+            schema_record_type(provider, schema)
+        except Rejected:
+            refuse(f"schemas must each be {accepted}, got {schema[:80]!r}")
+    if len(set(schemas)) < len(schemas):
+        refuse("schemas name a schema twice")
+    return schemas
+
+
+def _hosted_source_settings(value: object, refuse) -> dict[str, Any] | None:
+    """``settings`` of a hosted source entry: a JSON object within the gateway's
+    bounds (:data:`HOSTED_SOURCE_SETTINGS_MAX_BYTES` in its canonical form, at
+    most 8 levels), or ``None`` when absent. A refused value is ``None``."""
+    if value is None:
+        return None
+    if not isinstance(value, dict):
+        refuse(f"settings must be a mapping of the provider's settings, got {str(value)[:80]!r}")
+        return None
+    try:
+        check_source_json_object(value, HOSTED_SOURCE_SETTINGS_MAX_BYTES)
+        # A plain JSON object: lists for tuples, and nothing that JSON cannot hold.
+        return json.loads(json.dumps(value, allow_nan=False))
+    except (SourceJSONError, ValueError, TypeError) as error:
+        limit = f" (at most {HOSTED_SOURCE_SETTINGS_MAX_BYTES} bytes as canonical JSON and 8 levels)"
+        refuse(f"settings must be a JSON object that the gateway takes{limit}: it {error}")
+        return None
+
+
+def _hosted_source_name_problem(name: object) -> str | None:
+    """Why *name* cannot be an entry of ``sync.hosted_sources``, or ``None``.
+
+    It must be a provider name of the channel contract, and not one of a
+    closed provider of the contract, of Linear (which has its own block), of
+    a hosted chat provider (which the contract would count as generic, and
+    which is never subscribed as a source), or of one of the runtime's own
+    sources, whose stored messages, runner and cursors it would share.
+    """
+    from nerve.channels.hosted.contract.model import CLOSED_PROVIDERS, valid_provider
+    from nerve.channels.hosted.providers import HOSTED_CHAT_PROVIDERS
+    from nerve.channels.hosted.sources import LINEAR
+    from nerve.sources.registry import RUNTIME_SOURCE_NAMES
+
+    if not isinstance(name, str) or not valid_provider(name):
+        return (
+            "is not a provider name: lowercase letters, digits, '_', '-' and '.', "
+            "at most 64 bytes, such as example"
+        )
+    if name in CLOSED_PROVIDERS:
+        return "is a closed provider of the channel contract, which has a block of its own or no records"
+    if name == LINEAR:
+        return "is the Linear source, which has its own block: use sync.linear"
+    if name in {provider.name for provider in HOSTED_CHAT_PROVIDERS}:
+        return "is a hosted chat provider, which is never subscribed as a source"
+    if name in RUNTIME_SOURCE_NAMES:
+        return "is the name of one of Nerve's own sources, whose messages and cursors it would share"
+    return None
+
+
+def _hosted_sources(value: object) -> dict[str, HostedSourceConfig]:
+    """``sync.hosted_sources``: at most :data:`HOSTED_SOURCES_MAX` entries by
+    provider name. A name that :func:`_hosted_source_name_problem` refuses
+    refuses to load, also for an entry that is off."""
+    if value is None or value == "":
+        return {}
+    if not isinstance(value, dict):
+        raise ValueError(f"sync.hosted_sources must map provider names to their entries, got {str(value)!r}")
+    if len(value) > HOSTED_SOURCES_MAX:
+        raise ValueError(f"sync.hosted_sources must have at most {HOSTED_SOURCES_MAX} entries, got {len(value)}")
+    entries: dict[str, HostedSourceConfig] = {}
+    for name, entry in value.items():
+        problem = _hosted_source_name_problem(name)
+        if problem:
+            raise ValueError(f"sync.hosted_sources: {str(name)!r} {problem}")
+        entries[name] = HostedSourceConfig.from_dict(name, entry)
+    return entries
+
+
 @dataclass
 class CodexOriginConfig:
     """A single Codex thread sync origin.
@@ -2658,6 +3067,9 @@ class SyncConfig:
     github: GitHubSyncConfig = field(default_factory=GitHubSyncConfig)
     github_events: GitHubEventsSyncConfig = field(default_factory=GitHubEventsSyncConfig)
     github_repos: GitHubReposSyncConfig = field(default_factory=GitHubReposSyncConfig)
+    linear: LinearSyncConfig = field(default_factory=LinearSyncConfig)
+    # Generic sources of the channel gateway, by provider name.
+    hosted_sources: dict[str, HostedSourceConfig] = field(default_factory=dict)
     codex: CodexSyncConfig = field(default_factory=CodexSyncConfig)
     message_ttl_days: int = 7           # How long to keep source messages in the inbox
     consumer_cursor_ttl_days: int = 2   # Consumer cursors expire after N days of inactivity
@@ -2672,6 +3084,8 @@ class SyncConfig:
             github=GitHubSyncConfig.from_dict(d.get("github", {})),
             github_events=GitHubEventsSyncConfig.from_dict(d.get("github_events", {})),
             github_repos=GitHubReposSyncConfig.from_dict(d.get("github_repos", {})),
+            linear=LinearSyncConfig.from_dict(d.get("linear", {})),
+            hosted_sources=_hosted_sources(d.get("hosted_sources")),
             codex=CodexSyncConfig.from_dict(d.get("codex", {})),
             message_ttl_days=d.get("message_ttl_days", 7),
             consumer_cursor_ttl_days=d.get("consumer_cursor_ttl_days", 2),
@@ -2714,13 +3128,16 @@ class LoomMemoryConfig:
     ``dashboard_url`` is where people open Loom's dashboard (no link without
     it). ``defer_extraction`` queues conversation extraction in Loom instead
     of waiting for it: Loom then gives up on a batch after three tries within
-    about a minute, and Nerve cannot see that.
+    about a minute, and Nerve cannot see that. ``code_index_notice`` names
+    the code indexes the agent may read in a new session's context, which
+    costs one more call to Loom when a session starts.
     """
 
     org: str = ""
     namespace: str = ""
     dashboard_url: str = ""
     defer_extraction: bool = False
+    code_index_notice: bool = True
 
     @classmethod
     @_coerced
@@ -2730,7 +3147,13 @@ class LoomMemoryConfig:
             namespace=str(d.get("namespace") or "").strip(),
             dashboard_url=str(d.get("dashboard_url") or "").strip(),
             defer_extraction=d.get("defer_extraction", False),
+            code_index_notice=d.get("code_index_notice", True),
         )
+
+
+def _checked_embed_base_url(value: Any) -> str:
+    """``memory.embed_base_url``, checked and normalized like ``codex.base_url``."""
+    return _checked_http_url(value, "memory.embed_base_url")
 
 
 @dataclass
@@ -2741,6 +3164,10 @@ class MemoryConfig:
     memorize_model: str = DEFAULT_MEMORIZE_MODEL  # Extraction & preprocessing
     fast_model: str = DEFAULT_FAST_MODEL  # Category summaries, date resolution
     embed_model: str = ""
+    # OpenAI-compatible embeddings endpoint (with the version path) and its
+    # key. Empty: https://api.openai.com/v1 and the top-level openai_api_key.
+    embed_base_url: str = ""
+    embed_api_key: str = ""
     sqlite_dsn: str = ""
     semantic_dedup_threshold: float = 0.85  # Cosine similarity threshold for semantic dedup
     knowledge_filter: bool = False  # Post-extraction LLM filter for generic knowledge (extra API call)
@@ -2766,6 +3193,8 @@ class MemoryConfig:
             memorize_model=d.get("memorize_model", DEFAULT_MEMORIZE_MODEL),
             fast_model=d.get("fast_model", DEFAULT_FAST_MODEL),
             embed_model=d.get("embed_model", ""),
+            embed_base_url=_checked_embed_base_url(d.get("embed_base_url")),
+            embed_api_key=str(d.get("embed_api_key") or ""),
             sqlite_dsn=d.get("sqlite_dsn", default_dsn),
             semantic_dedup_threshold=d.get("semantic_dedup_threshold", 0.85),
             knowledge_filter=d.get("knowledge_filter", False),
@@ -3751,19 +4180,6 @@ def _viewer_origin(value: Any) -> str:
     return ""
 
 
-def _is_loopback_host(host: str) -> bool:
-    """A name or an address of this machine only: ``localhost``, a name
-    below ``.localhost``, or a loopback IP address."""
-    import ipaddress
-
-    if host == "localhost" or host.endswith(".localhost"):
-        return True
-    try:
-        return ipaddress.ip_address(host).is_loopback
-    except ValueError:
-        return False
-
-
 def upload_origin(value: str) -> tuple[str, str, int] | None:
     """The origin of an absolute ``http`` or ``https`` address as
     ``(scheme, host, port)``, or None.
@@ -3792,9 +4208,11 @@ def upload_origin(value: str) -> tuple[str, str, int] | None:
 
 def _upload_origins(value: Any) -> tuple[str, ...]:
     """``artifacts.upload_origins``: a list, or one text with the origins
-    separated by commas (the ``${VAR}`` form). Each entry is an origin and
-    nothing more. ``https`` only; ``http`` only for a loopback host (a local
-    stack). Any other entry stops the start with :class:`ConfigError`."""
+    separated by commas (the ``${VAR}`` form). Each entry is an ``https`` or
+    an ``http`` origin and nothing more, for any host. The platform sets the
+    list, and its upload service can be on a private address that the
+    machine reaches in plain ``http``. Any other entry stops the start with
+    :class:`ConfigError`."""
     if value is None or value == "":
         return ()
     items = value.split(",") if isinstance(value, str) else value
@@ -3808,14 +4226,10 @@ def _upload_origins(value: Any) -> tuple[str, ...]:
         origin = upload_origin(text)
         if origin is None or text.count("/") != 2 or "?" in text or "#" in text:
             raise ConfigError(
-                f"artifacts.upload_origins: {text!r} is not an origin (https://host[:port], nothing after it)",
+                f"artifacts.upload_origins: {text!r} is not an origin "
+                "(https://host[:port] or http://host[:port], nothing after it)",
             )
         scheme, host, port = origin
-        if scheme == "http" and not _is_loopback_host(host):
-            raise ConfigError(
-                f"artifacts.upload_origins: {text!r} is http; only https is allowed, "
-                "except for a loopback host of a local stack",
-            )
         origins.append(f"{scheme}://{f'[{host}]' if ':' in host else host}:{port}")
     return tuple(dict.fromkeys(origins))
 
@@ -3950,6 +4364,13 @@ _DEFAULT_CODEX_PRICING: dict[str, dict[str, float]] = {
     "gpt-5.6-sol":    {"input": 5.0,  "cached_input": 0.5,  "output": 30.0},
     "gpt-5.6-terra":  {"input": 2.5,  "cached_input": 0.25, "output": 15.0},
     "gpt-5.6-luna":   {"input": 1.0,  "cached_input": 0.1,  "output": 6.0},
+    # Daybreak Blue and Daybreak Red through an inference gateway that serves
+    # Amazon Bedrock (Global Standard rates). Bedrock also bills cache writes, at
+    # 1.25x input; the cost does not include them.
+    "gpt-daybreak-blue-6-sol":    {"input": 2.0,  "cached_input": 0.2,  "output": 10.0},
+    "gpt-daybreak-blue-6-luna":   {"input": 0.1,  "cached_input": 0.01, "output": 0.5},
+    "gpt-daybreak-blue-5.6-sol":  {"input": 4.0,  "cached_input": 0.4,  "output": 20.0},
+    "gpt-daybreak-red-5.6-cyber": {"input": 12.5, "cached_input": 1.25, "output": 75.0},
 }
 
 # The OpenAI models of the composer's model menu when ``codex.models`` is
@@ -3958,12 +4379,18 @@ _DEFAULT_CODEX_PRICING: dict[str, dict[str, float]] = {
 # hidden entries included. The catalog serves GPT-6.2 only to codex-cli
 # 0.166.0 or newer, and the catalog of codex-cli 0.155.1 has none of these
 # models, so its menu shows only ``codex.model``. See ``TESTED_CLI_VERSION``
-# in nerve/agent/backends/codex/backend.py.
+# in nerve/agent/backends/codex/backend.py. After them, the newest Daybreak
+# Blue model of each tier, then Daybreak Red: only an inference endpoint
+# (``codex.base_url``) serves them, and Nerve adds their catalog entries in
+# endpoint mode (nerve/agent/backends/codex/gateway_models.py).
 _DEFAULT_CODEX_MODELS: tuple[str, ...] = (
     "gpt-6.2-astra",
     "gpt-6.2-sol",
     "gpt-6.1-terra",
     "gpt-6-luna",
+    "gpt-daybreak-blue-6-sol",
+    "gpt-daybreak-blue-6-luna",
+    "gpt-daybreak-red-5.6-cyber",
 )
 
 
@@ -4173,6 +4600,201 @@ class CodexConfig:
                 f"got {self.sandbox!r}"
             )
         problems.extend(self.ultracode.validate())
+        return problems
+
+
+# $/1M tokens on the Gemini API standard tier (2026-12-11). Cached input is the
+# context-cache read rate; output includes thinking tokens. Config values under
+# antigravity.pricing REPLACE entries per model key. gemini-3.8-flash has the
+# rates that start on 2027-01-01. Google Search grounding bills per request and
+# is not in the table (the inference gateway refuses that tool).
+_DEFAULT_ANTIGRAVITY_PRICING: dict[str, dict[str, float]] = {
+    "gemini-4-carbon":   {"input": 4.0, "cached_input": 0.2,   "output": 20.0},
+    "gemini-4-argon":    {"input": 4.0, "cached_input": 0.2,   "output": 20.0},
+    "gemini-4-neon":     {"input": 3.0, "cached_input": 0.15,  "output": 15.0},
+    "gemini-4-hydrogen": {"input": 1.5, "cached_input": 0.075, "output": 7.5},
+    "gemini-3.8-flash":  {"input": 1.5, "cached_input": 0.15,  "output": 7.5},
+}
+
+# The Gemini models of the composer's model menu when ``antigravity.models``
+# is unset, largest first. With ``antigravity.base_url``, a model shows only
+# when the endpoint lists it.
+_DEFAULT_ANTIGRAVITY_MODELS: tuple[str, ...] = (
+    "gemini-4-carbon",
+    "gemini-4-neon",
+    "gemini-4-hydrogen",
+    "gemini-3.8-flash",
+)
+
+# Nerve's effort levels -> the Gemini thinking level. The Gemini API (and the
+# inference gateway in front of it) accepts minimal, low, medium and high.
+_DEFAULT_ANTIGRAVITY_EFFORT_MAP: dict[str, str] = {
+    "low": "low", "medium": "medium", "high": "high", "xhigh": "high", "max": "high",
+}
+
+# The thinking levels that the Antigravity SDK knows (ThinkingLevel).
+_ANTIGRAVITY_THINKING_LEVELS = ("minimal", "low", "medium", "high", "xhigh")
+
+
+def _model_list(raw: Any, default: tuple[str, ...]) -> list[str]:
+    """A model menu setting: unset -> ``default``; ``[]`` -> empty (only the
+    backend's ``model``); a string -> one model. Blank and repeated names are
+    dropped."""
+    if raw is None:
+        return list(default)
+    if isinstance(raw, str):
+        raw = [raw]
+    if not isinstance(raw, (list, tuple)):
+        return list(default)
+    out: list[str] = []
+    for item in raw:
+        name = str(item or "").strip()
+        if name and name not in out:
+            out.append(name)
+    return out
+
+
+@dataclass
+class AntigravityConfig:
+    """Google Antigravity backend (google-antigravity SDK, Gemini models).
+
+    Active only when ``agent.backend`` / ``agent.cron_backend`` is
+    "antigravity" (or a session was created on it). The SDK is the optional
+    extra ``antigravity``. See docs/config.md, "Antigravity backend".
+
+    Model calls go to ``base_url`` when it is set: the Gemini API surface of
+    an inference gateway (``<gateway>/gemini``), which takes ``api_key`` (a
+    gateway key) or no key when a proxy adds the credential. Without
+    ``base_url`` they go to Google: the Gemini API with ``api_key`` (or the
+    ``api_key_env`` variable), or Vertex AI with ``vertex`` and ``project`` /
+    ``location``. There is no Google-account sign-in.
+    """
+
+    model: str = "gemini-4-neon"
+    cron_model: str = ""                    # empty -> model
+    # Gemini models in the web composer's model menu, in this order. ``model``
+    # is put first when the list does not name it.
+    models: list[str] = field(default_factory=lambda: list(_DEFAULT_ANTIGRAVITY_MODELS))
+    # Gemini API base URL without the version path, for example
+    # https://gateway.example.com/gemini. Empty: Google's endpoint.
+    base_url: str = ""
+    api_key: str = ""                       # literal key (config.local.yaml)
+    api_key_env: str = "GEMINI_API_KEY"     # read when api_key is empty
+    vertex: bool = False                    # Vertex AI instead of the Gemini API
+    project: str = ""                       # Vertex AI project
+    location: str = ""                      # Vertex AI location
+    # Nerve effort level -> Gemini thinking level.
+    effort_map: dict[str, str] = field(
+        default_factory=lambda: dict(_DEFAULT_ANTIGRAVITY_EFFORT_MAP),
+    )
+    # Output token limit of each model request. 0: the SDK's default
+    # (65,535), which a model with a lower limit refuses.
+    max_output_tokens: int = 0
+    # Nerve MCP calls can wait for a person (ask_user), so the stream of an
+    # MCP call may stay open this long.
+    tool_timeout_sec: int = 3600
+    # Per-event hang detection; 0 -> agent.cli_idle_timeout_seconds.
+    turn_idle_timeout_seconds: int = 0
+    pricing: dict[str, dict[str, float]] = field(
+        default_factory=lambda: {k: dict(v) for k, v in _DEFAULT_ANTIGRAVITY_PRICING.items()},
+    )
+    # The SDK's conversation store and app data (one directory per session).
+    home_dir: str = field(default_factory=lambda: str(paths.nerve_path("antigravity")))
+
+    @classmethod
+    @_coerced
+    def from_dict(cls, d: dict) -> "AntigravityConfig":
+        pricing = {k: dict(v) for k, v in _DEFAULT_ANTIGRAVITY_PRICING.items()}
+        raw_pricing = d.get("pricing") or {}
+        if isinstance(raw_pricing, dict):
+            for model_key, prices in raw_pricing.items():
+                if not isinstance(prices, dict):
+                    continue
+                try:
+                    pricing[str(model_key)] = {
+                        str(k): float(v) for k, v in prices.items()
+                    }
+                except (TypeError, ValueError):
+                    logger.warning(
+                        "Ignoring malformed antigravity.pricing entry %r", model_key,
+                    )
+        effort_map = dict(_DEFAULT_ANTIGRAVITY_EFFORT_MAP)
+        raw_effort = d.get("effort_map") or {}
+        if isinstance(raw_effort, dict):
+            effort_map.update({str(k): str(v).strip().lower() for k, v in raw_effort.items()})
+        base_url = _checked_http_url(d.get("base_url"), "antigravity.base_url")
+        return cls(
+            model=str(d.get("model") or "gemini-4-neon"),
+            cron_model=str(d.get("cron_model") or ""),
+            models=_model_list(d.get("models"), _DEFAULT_ANTIGRAVITY_MODELS),
+            base_url=base_url.removesuffix("/"),
+            api_key=str(d.get("api_key") or ""),
+            api_key_env=str(d.get("api_key_env", "GEMINI_API_KEY") or ""),
+            vertex=d.get("vertex", False),
+            project=str(d.get("project") or ""),
+            location=str(d.get("location") or ""),
+            effort_map=effort_map,
+            max_output_tokens=_lenient_int(d.get("max_output_tokens"), 0),
+            tool_timeout_sec=_lenient_int(d.get("tool_timeout_sec"), 3600),
+            turn_idle_timeout_seconds=_lenient_int(
+                d.get("turn_idle_timeout_seconds"), 0,
+            ),
+            pricing=pricing,
+            home_dir=_setting_str(
+                d.get("home_dir"), str(paths.nerve_path("antigravity")),
+            ),
+        )
+
+    def resolve_api_key(self) -> str:
+        """The key of the model endpoint: ``api_key``, else the variable
+        ``api_key_env`` names, else empty."""
+        if self.api_key:
+            return self.api_key
+        if self.api_key_env:
+            return os.environ.get(self.api_key_env, "")
+        return ""
+
+    def credentials_problem(self) -> str | None:
+        """Why no model call can be sent with this section, or ``None``.
+
+        With ``base_url`` a key is optional: a proxy in front of the endpoint
+        can add the credential.
+        """
+        if self.base_url:
+            return None
+        if self.vertex:
+            if self.resolve_api_key() or (self.project and self.location):
+                return None
+            return (
+                "antigravity.vertex needs antigravity.project and "
+                "antigravity.location, or an API key"
+            )
+        if self.resolve_api_key():
+            return None
+        return (
+            "no model endpoint credential: set antigravity.base_url (an "
+            "inference gateway), antigravity.api_key in config.local.yaml, "
+            f"or the {self.api_key_env or 'GEMINI_API_KEY'} environment variable"
+        )
+
+    def validate(self) -> list[str]:
+        """Config-load-time validation; returns human-readable problems."""
+        problems: list[str] = []
+        for level, thinking in sorted(self.effort_map.items()):
+            if thinking not in _ANTIGRAVITY_THINKING_LEVELS:
+                problems.append(
+                    f"antigravity.effort_map.{level} must be one of "
+                    f"{_ANTIGRAVITY_THINKING_LEVELS}, got {thinking!r}"
+                )
+        if self.max_output_tokens < 0:
+            problems.append("antigravity.max_output_tokens must be 0 or more")
+        if self.tool_timeout_sec <= 0:
+            problems.append("antigravity.tool_timeout_sec must be positive")
+        if self.vertex and self.api_key and (self.project or self.location):
+            problems.append(
+                "antigravity: set an API key (Vertex express mode) or "
+                "project and location, not both"
+            )
         return problems
 
 
@@ -4389,6 +5011,11 @@ class LangfuseConfig:
     With ``public_key`` and ``secret_key`` configured Nerve traces the agent
     loop and direct Anthropic SDK calls into the Langfuse project pointed at
     by ``host``. Empty keys = no-op, zero overhead, no SDK calls.
+
+    ``sessions`` picks what is sent: ``all`` (the default) traces every
+    session; ``opt_in`` only the sessions whose tracing switch is on, and
+    nothing else. Any other value counts as ``opt_in``
+    (``nerve.observability.langfuse.resolve_session_mode``).
     """
 
     public_key: str = ""
@@ -4397,6 +5024,7 @@ class LangfuseConfig:
     redact_patterns: list[str] = field(
         default_factory=lambda: list(_DEFAULT_LANGFUSE_REDACT_PATTERNS),
     )
+    sessions: str = "all"
 
     @classmethod
     @_coerced
@@ -4412,11 +5040,16 @@ class LangfuseConfig:
         patterns = d.get("redact_patterns")
         if patterns is None:
             patterns = list(_DEFAULT_LANGFUSE_REDACT_PATTERNS)
+        # A key that is present but blank stays blank, which the
+        # observability module reads as ``opt_in``: a half-written line must
+        # not trace every session.
+        sessions = d.get("sessions", "all")
         return cls(
             public_key=d.get("public_key", ""),
             secret_key=d.get("secret_key", ""),
             host=d.get("host", "https://cloud.langfuse.com"),
             redact_patterns=_str_list(patterns),
+            sessions="" if sessions is None else str(sessions),
         )
 
 
@@ -4611,6 +5244,7 @@ class NerveConfig:
     telegram: TelegramConfig = field(default_factory=TelegramConfig)
     slack: SlackConfig = field(default_factory=SlackConfig)
     email: EmailConfig = field(default_factory=EmailConfig)
+    transcription: TranscriptionConfig = field(default_factory=TranscriptionConfig)
     sync: SyncConfig = field(default_factory=SyncConfig)
     memory: MemoryConfig = field(default_factory=MemoryConfig)
     cron: CronConfig = field(default_factory=CronConfig)
@@ -4627,6 +5261,7 @@ class NerveConfig:
     proxy: ProxyConfig = field(default_factory=ProxyConfig)
     ollama: OllamaConfig = field(default_factory=OllamaConfig)
     codex: CodexConfig = field(default_factory=CodexConfig)
+    antigravity: AntigravityConfig = field(default_factory=AntigravityConfig)
     workflows: WorkflowRunsConfig = field(default_factory=WorkflowRunsConfig)
     houseofagents: HouseOfAgentsConfig = field(default_factory=HouseOfAgentsConfig)
     langfuse: LangfuseConfig = field(default_factory=LangfuseConfig)
@@ -4676,6 +5311,16 @@ class NerveConfig:
         if self.anthropic_base_url:
             return f"{self.anthropic_base_url}/v1/"
         return "https://api.anthropic.com/v1/"
+
+    @property
+    def embedding_api_key(self) -> str:
+        """Key for memU embeddings: ``memory.embed_api_key``, else ``openai_api_key``."""
+        return self.memory.embed_api_key or self.openai_api_key
+
+    @property
+    def embedding_base_url(self) -> str:
+        """Endpoint for memU embeddings: ``memory.embed_base_url``, else OpenAI."""
+        return self.memory.embed_base_url or "https://api.openai.com/v1"
 
     @property
     def effective_api_key(self) -> str:
@@ -4749,6 +5394,18 @@ class NerveConfig:
         whether it is offered at all.
         """
         return ["slack"] if self.slack.enabled and self.slack.allow_outbound else []
+
+    @property
+    def listing_channels(self) -> list[str]:
+        """Transports that can list the channels that the agent can name.
+
+        Only hosted Slack can: the channel gateway lists them. Without usable
+        ``channels.hosted`` settings the runtime builds no hosted channel.
+        Empty means that ``list_channel_conversations`` has nothing to list,
+        so it is not offered.
+        """
+        hosted = self.slack.enabled and self.slack.mode == "hosted" and not self.channels.hosted.problems()
+        return ["slack"] if hosted else []
 
     def selectable_claude_models(
         self, discovered: list[str] | None = None,
@@ -4990,7 +5647,7 @@ class NerveConfig:
             **kwargs,
         )
 
-    _KNOWN_BACKENDS = ("claude", "codex")
+    _KNOWN_BACKENDS = ("claude", "codex", "antigravity")
 
     def _validate_backend_config(self) -> None:
         """Fail fast on unusable backend settings (called from from_dict).
@@ -5035,6 +5692,28 @@ class NerveConfig:
                     "cannot be served by the codex backend; sessions "
                     "explicitly selecting an Ollama model will fail",
                 )
+        antigravity_selected = "antigravity" in (
+            self.agent.backend, self.agent.resolved_cron_backend,
+        )
+        problems = self.antigravity.validate()
+        if problems:
+            if antigravity_selected:
+                raise ValueError("; ".join(problems))
+            for p in problems:
+                logger.warning("Inactive antigravity config problem: %s", p)
+        if antigravity_selected:
+            model = self.antigravity.model.lower()
+            if not any(key.lower() in model for key in self.antigravity.pricing):
+                logger.warning(
+                    "antigravity.model %r has no antigravity.pricing entry: "
+                    "turn costs are recorded as unknown (tokens still tracked)",
+                    self.antigravity.model,
+                )
+            problem = self.antigravity.credentials_problem()
+            if problem:
+                # A warning and not an error: the variable can be set before
+                # the first session, and the preflight reports it.
+                logger.warning("agent.backend=antigravity: %s", problem)
 
     @classmethod
     @_coerced
@@ -5116,6 +5795,7 @@ class NerveConfig:
             telegram=TelegramConfig.from_dict(d.get("telegram", {}), locked=locked),
             slack=SlackConfig.from_dict(d.get("slack", {}), locked=locked),
             email=EmailConfig.from_dict(d.get("email") or {}),
+            transcription=TranscriptionConfig.from_dict(d.get("transcription") or {}),
             sync=SyncConfig.from_dict(d.get("sync", {})),
             memory=MemoryConfig.from_dict(d.get("memory", {})),
             cron=CronConfig.from_dict(d.get("cron", {}), workspace=workspace, locked=locked),
@@ -5132,6 +5812,7 @@ class NerveConfig:
             proxy=ProxyConfig.from_dict(d.get("proxy", {})),
             ollama=OllamaConfig.from_dict(d.get("ollama", {})),
             codex=CodexConfig.from_dict(d.get("codex", {})),
+            antigravity=AntigravityConfig.from_dict(d.get("antigravity", {})),
             workflows=WorkflowRunsConfig.from_dict(d.get("workflows", {})),
             houseofagents=HouseOfAgentsConfig.from_dict(d.get("houseofagents", {})),
             langfuse=LangfuseConfig.from_dict(d.get("langfuse", {})),
@@ -5576,6 +6257,10 @@ def validate_config_keys(merged: dict) -> list[str]:
             nested = _resolve_dataclass(ftype)
             if nested is not None and isinstance(value, dict):
                 _walk(value, nested, dotted)
+            elif dotted == "sync.hosted_sources" and isinstance(value, dict):
+                for name, entry in value.items():
+                    if isinstance(entry, dict):
+                        _walk(entry, HostedSourceConfig, f"{dotted}.{name}")
 
     def _resolve_dataclass(ftype: Any) -> type | None:
         """Map a (possibly string) field annotation to a dataclass type."""

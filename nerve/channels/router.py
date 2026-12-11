@@ -243,10 +243,7 @@ class ChannelRouter:
                     msg.channel_key, session_id,
                 )
             else:
-                session_id = await self.engine.sessions.get_active_session(
-                    msg.channel_key, source=msg.channel_name, actor=msg.actor,
-                    conversation_title=msg.conversation_title,
-                )
+                session_id = await self._active_session(msg)
 
             # Store message context for reaction support
             self._note_message_context(session_id, msg)
@@ -294,6 +291,29 @@ class ChannelRouter:
                                 fut.set_result(response)
 
         return await future
+
+    async def session_for_message(self, msg: InboundMessage) -> str:
+        """The session that :meth:`handle_message` gives *msg* now.
+
+        It is the message's own session, else the channel's active session.
+        When the channel has no session in its sticky period, this call
+        creates one with the message's actor and conversation title, as
+        :meth:`handle_message` does, under the same lock. A message of the
+        channel then gets that session while it stays in its sticky period.
+        A channel uses it to save files in the session's upload directory
+        before the message is handled.
+        """
+        if msg.session_id:
+            return msg.session_id
+        async with self._resolution_locks.setdefault(msg.channel_key, asyncio.Lock()):
+            return await self._active_session(msg)
+
+    async def _active_session(self, msg: InboundMessage) -> str:
+        """The channel's session for *msg*, created when none is in its sticky period."""
+        return await self.engine.sessions.get_active_session(
+            msg.channel_key, source=msg.channel_name, actor=msg.actor,
+            conversation_title=msg.conversation_title,
+        )
 
     # ------------------------------------------------------------------ #
     #  Internal run helpers                                                #
@@ -552,8 +572,12 @@ class ChannelRouter:
         result: dict[str, Any] | None = None,
         denied: bool = False,
         deny_message: str = "",
+        actor: Actor | None = None,
     ) -> bool:
         """Route an interactive tool response to the correct handler.
+
+        ``actor`` is the person of the connection that answered; the outcome
+        of an answer carries it.
 
         Returns True if the response was delivered, False if no handler found.
         """
@@ -565,7 +589,7 @@ class ChannelRouter:
         if denied:
             handler.deny(interaction_id, deny_message)
         else:
-            handler.resolve(interaction_id, result)
+            handler.resolve(interaction_id, result, answered_by=actor)
         return True
 
     # ------------------------------------------------------------------ #
@@ -717,10 +741,13 @@ class ChannelRouter:
         ``_message_context``, so a cron run cannot spill into whatever chat
         last touched the session — the same reasoning as :meth:`send_file`.
 
-        The channel authorizes the destination first, because only it knows
-        what a target means; see :meth:`BaseChannel.authorize_outbound`.
-        Returning the :class:`~nerve.channels.access.Decision` lets a caller
-        say why nothing was sent instead of only that nothing was.
+        The channel first resolves the target, for example a channel name to
+        its conversation ID (:meth:`BaseChannel.resolve_target`). Then it
+        authorizes the resolved destination, because only it knows what a
+        target means; see :meth:`BaseChannel.authorize_outbound`. Returning
+        the :class:`~nerve.channels.access.Decision` lets a caller say why
+        nothing was sent instead of only that nothing was. Every decision
+        after the resolution names the resolved target.
 
         A transport failure propagates rather than becoming a refusal: "the
         policy said no" and "Slack was down" are different answers. A channel
@@ -732,17 +759,27 @@ class ChannelRouter:
             logger.warning("Cannot deliver to unknown channel: %s", channel_name)
             return Decision(False, f"unknown channel {channel_name!r}")
 
-        verdict = await channel.authorize_outbound(target)
+        try:
+            resolved = await channel.resolve_target(target)
+        except OutboundRefused as refusal:
+            # The reason names the target, which can hold a channel name.
+            logger.info(
+                "Refused addressed delivery to %s: the target names no single conversation",
+                channel_name,
+            )
+            return Decision(False, refusal.reason)
+
+        verdict = await channel.authorize_outbound(resolved)
         if not verdict.allowed:
             logger.info(
                 "Refused addressed delivery to %s: %s", channel_name, verdict.reason,
             )
-            return verdict
+            return replace(verdict, resolved_target=resolved)
 
         formatted = channel.format_response(message)
         try:
             thread_target = await channel.send(OutboundMessage(
-                target=target,
+                target=resolved,
                 text=formatted,
                 session_id=session_id or "",
             ))
@@ -750,8 +787,8 @@ class ChannelRouter:
             logger.info(
                 "Refused addressed delivery to %s at delivery: %s", channel_name, refusal.reason,
             )
-            return Decision(False, refusal.reason)
-        return replace(verdict, thread_target=thread_target)
+            return Decision(False, refusal.reason, resolved_target=resolved)
+        return replace(verdict, thread_target=thread_target, resolved_target=resolved)
 
     # ------------------------------------------------------------------ #
     #  Streaming adapter lifecycle                                         #

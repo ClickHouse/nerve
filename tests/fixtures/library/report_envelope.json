@@ -1,0 +1,108 @@
+{
+  "tenantId": "6b0c1d2e-3f40-4a51-8b62-7c83d94ea5f1",
+  "agentId": "2f6c8a41-5d3e-4b7a-9c10-8e2f4a6b7c90",
+  "report": {
+    "schemaVersion": 2,
+    "revision": "sha256:992dc2fa5e4931df2b68bfe5b815d533cb6e47f7dbba208fac46973b5db07f76",
+    "status": "accepted",
+    "reason": "",
+    "nerveVersion": "0.42.0",
+    "items": [
+      {
+        "id": "@nerve/code-review",
+        "installedBy": "console",
+        "state": "on",
+        "version": 2,
+        "digest": "sha256:aac3b17ac5e6445e01b192f6a953d08fe3722cf6410dad2e3ebd6cba822c79e0",
+        "pinned": true
+      },
+      {
+        "id": "@nerve/meeting-notes",
+        "installedBy": "agent",
+        "state": "off",
+        "version": 1,
+        "digest": "sha256:8282cea4282170c1d0c54fe855e5ccc149f5ab14d9d8d5b1dde1b1a038365bc5",
+        "pinned": false
+      },
+      {
+        "id": "@nerve/release-notes",
+        "installedBy": "required",
+        "state": "on",
+        "version": 3,
+        "digest": "sha256:45b4723b3cb0d4bc3f29cc86e8504e4fca41891cc4a642610067e8f9c6a3397d",
+        "pinned": false
+      },
+      {
+        "id": "@nerve/slide-deck",
+        "installedBy": "default",
+        "state": "on",
+        "version": 2,
+        "digest": "sha256:97d54c3d2ea96e68ab2cc526e8ad860bad6b1eb2d148cff210e60a8202da3942",
+        "pinned": false
+      },
+      {
+        "id": "@org/handover-notes",
+        "installedBy": "console",
+        "state": "on",
+        "version": 2,
+        "digest": "sha256:d7a3da72ffd8935daf218516d4d978c1015571212281470276987de6e8c77385",
+        "pinned": false
+      }
+    ],
+    "inUse": [
+      {
+        "id": "@nerve/code-review",
+        "digest": "sha256:aac3b17ac5e6445e01b192f6a953d08fe3722cf6410dad2e3ebd6cba822c79e0",
+        "version": 2
+      },
+      {
+        "id": "@nerve/release-notes",
+        "digest": "sha256:45b4723b3cb0d4bc3f29cc86e8504e4fca41891cc4a642610067e8f9c6a3397d",
+        "version": 3
+      },
+      {
+        "id": "@nerve/slide-deck",
+        "digest": "sha256:97d54c3d2ea96e68ab2cc526e8ad860bad6b1eb2d148cff210e60a8202da3942",
+        "version": 2
+      },
+      {
+        "id": "@nerve/slide-deck",
+        "digest": "sha256:39278437117f84180ad381c3d7edf997e977c8fbff2049916e58a120a8e9db5a",
+        "version": 1
+      },
+      {
+        "id": "@org/handover-notes",
+        "digest": "sha256:d7a3da72ffd8935daf218516d4d978c1015571212281470276987de6e8c77385",
+        "version": 2
+      }
+    ],
+    "usageSince": "2026-11-27",
+    "usageTruncated": false,
+    "usage": [
+      {
+        "id": "@nerve/code-review",
+        "digest": "sha256:aac3b17ac5e6445e01b192f6a953d08fe3722cf6410dad2e3ebd6cba822c79e0",
+        "version": 2,
+        "calls": 2
+      },
+      {
+        "id": "@nerve/slide-deck",
+        "digest": "sha256:39278437117f84180ad381c3d7edf997e977c8fbff2049916e58a120a8e9db5a",
+        "version": 1,
+        "calls": 1
+      },
+      {
+        "id": "@nerve/slide-deck",
+        "digest": "sha256:97d54c3d2ea96e68ab2cc526e8ad860bad6b1eb2d148cff210e60a8202da3942",
+        "version": 2,
+        "calls": 3
+      },
+      {
+        "id": "@org/handover-notes",
+        "digest": "sha256:d7a3da72ffd8935daf218516d4d978c1015571212281470276987de6e8c77385",
+        "version": 2,
+        "calls": 4
+      }
+    ]
+  }
+}

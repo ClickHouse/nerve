@@ -56,6 +56,11 @@ of a thread/resume or thread/fork answer has saved as ``daybreakEnabled``
 FAKE_CODEX_VERSION is the version that ``--version`` reports (0.153.3
 when unset).
 
+``debug models --bundled`` prints a small bundled catalog in the shape of
+codex-cli 0.172 (``BUNDLED_CATALOG``). With a ``model_catalog_json``
+override, model/list adds the entries of that file that it does not list
+already, as codex-cli loads such a file in place of its bundled catalog.
+
 Every request is appended to ``$CODEX_HOME/requests.jsonl`` as
 ``{"method", "params"}``, so tests can assert what nerve sent and what it
 did not.
@@ -71,6 +76,44 @@ import time
 
 if "--version" in sys.argv:
     print(f"codex-cli {os.environ.get('FAKE_CODEX_VERSION') or '0.153.3'}")
+    raise SystemExit(0)
+
+
+def _levels(*names):
+    return [{"effort": n, "description": n} for n in names]
+
+
+BUNDLED_CATALOG = [
+    {"slug": "gpt-5.6-sol", "display_name": "GPT-5.6-Sol", "visibility": "list",
+     "priority": 8, "default_reasoning_level": "low",
+     "supported_reasoning_levels": _levels("low", "medium", "high", "xhigh", "max", "ultra"),
+     "upgrade": {"model": "gpt-6-sol", "migration_markdown": "Meet GPT-6 Sol"},
+     "service_tiers": [{"id": "priority", "name": "Fast"}],
+     "additional_speed_tiers": ["fast"],
+     "base_instructions": "You are Codex (5.6 Sol)."},
+    {"slug": "gpt-6-sol", "display_name": "GPT-6-Sol", "visibility": "list",
+     "priority": 6, "default_reasoning_level": "medium",
+     "supported_reasoning_levels": _levels("low", "medium", "high", "xhigh", "max", "ultra"),
+     "upgrade": None, "default_service_tier": "priority",
+     "service_tiers": [{"id": "priority", "name": "Fast"}],
+     "additional_speed_tiers": ["fast"],
+     "base_instructions": "You are Codex (6 Sol)."},
+    {"slug": "gpt-daybreak-red-latest", "display_name": "Daybreak Red",
+     "visibility": "hide", "priority": 12, "default_reasoning_level": "medium",
+     "supported_reasoning_levels": _levels("low", "medium", "high", "xhigh", "max", "ultra"),
+     "context_window": 372000, "max_context_window": 372000,
+     "model_specialty": "cyber", "base_instructions": "You are Codex (Red)."},
+    {"slug": "codex-auto-review", "display_name": "Auto review", "visibility": "hide",
+     "priority": 30, "default_reasoning_level": "low",
+     "supported_reasoning_levels": _levels("low"),
+     "base_instructions": "Review."},
+]
+
+if sys.argv[1:4] == ["debug", "models", "--bundled"]:
+    if os.environ.get("FAKE_CODEX_NO_BUNDLED"):
+        print("error: unrecognized subcommand 'debug'", file=sys.stderr)
+        raise SystemExit(2)
+    print(json.dumps({"models": BUNDLED_CATALOG}))
     raise SystemExit(0)
 
 MODE = os.environ.get("FAKE_CODEX_MODE", "basic")
@@ -119,6 +162,25 @@ def _config_overrides() -> list[str]:
         if a == "--config" and i + 1 < len(args):
             out.append(args[i + 1])
     return out
+
+
+def _catalog_file_entries() -> list[dict]:
+    """The model/list entries of a ``model_catalog_json`` override."""
+    for value in _config_overrides():
+        if value.startswith("model_catalog_json="):
+            path = json.loads(value.split("=", 1)[1])
+            with open(path) as fh:
+                models = json.load(fh)["models"]
+            return [
+                {"id": m["slug"], "model": m["slug"],
+                 "hidden": m.get("visibility") != "list",
+                 "supportedReasoningEfforts": [
+                     {"reasoningEffort": level["effort"]}
+                     for level in m.get("supported_reasoning_levels") or []
+                 ]}
+                for m in models
+            ]
+    return []
 
 
 def _log_request(method: str, params) -> None:
@@ -420,6 +482,10 @@ def main() -> None:
                  "hidden": True,
                  "supportedReasoningEfforts": _efforts("low", "medium", "high")},
             ]
+            listed = {entry["id"] for entry in catalog}
+            for entry in _catalog_file_entries():
+                if entry["id"] not in listed:
+                    catalog.append(entry)
             if not (msg.get("params") or {}).get("includeHidden"):
                 catalog = [m for m in catalog if not m["hidden"]]
             for entry in catalog:

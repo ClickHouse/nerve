@@ -38,6 +38,9 @@ vi.mock('../api/client', () => ({
     stopSession: vi.fn(),
     createSession: vi.fn(),
     getSessionTasks: vi.fn(async () => ({ tasks: [] })),
+
+    updateSession: vi.fn(),
+    getModels: vi.fn(),
   },
   apiErrorCode: () => null,
   // chatStore reads these authStore dependencies when it stamps optimistic rows.
@@ -434,15 +437,22 @@ describe('agent events in the dispatcher', () => {
 describe('sending while a turn runs', () => {
   beforeEach(() => onSession({ isStreaming: true }));
 
-  it('queues the message as a pending send without a bubble', async () => {
+  it('sends the message as a pending send without a bubble, into the turn where it can', async () => {
     await useChatStore.getState().sendMessage('also run the e2e suite');
 
     const pending = Object.values(useAgentStore.getState().pendingSends);
     expect(pending).toHaveLength(1);
     expect(pending[0]).toMatchObject({ content: 'also run the e2e suite', blocks: [{ type: 'text', content: 'also run the e2e suite' }] });
-    expect(ws.sendMessage).toHaveBeenCalledWith('also run the e2e suite', SID, undefined, pending[0].clientMsgId);
+    expect(ws.sendMessage).toHaveBeenCalledWith('also run the e2e suite', SID, undefined, pending[0].clientMsgId, 'steer');
     expect(useChatStore.getState().messages).toEqual([]);
     expect(useChatStore.getState().isStreaming).toBe(true);
+  });
+
+  it('queues the message when asked to', async () => {
+    await useChatStore.getState().sendMessage('after this turn', undefined, undefined, { queue: true });
+
+    const [pending] = Object.values(useAgentStore.getState().pendingSends);
+    expect(ws.sendMessage).toHaveBeenCalledWith('after this turn', SID, undefined, pending.clientMsgId, 'queue');
   });
 
   it('turns the pending send into a bubble when the server starts it', async () => {
@@ -634,6 +644,168 @@ describe('catching up after a reconnect', () => {
     expect(useChatStore.getState().streamingBlocks).toEqual([]);
     await vi.waitFor(() => expect(texts()).toEqual(['hi', 'the whole reply']));
   });
+
+  it('reads the earlier loaded rows again, back to the first loaded row', async () => {
+    onSession({
+      messages: [shown(11, 'user', 'old'), shown(12, 'assistant', 'old reply'), shown(13, 'user', 'hi')],
+      messagesHasMore: true,
+    });
+    vi.mocked(api.getMessages)
+      .mockResolvedValueOnce({ messages: [userRow(13, 'hi'), replyRow(14, 'stored while away')], has_more: true })
+      .mockResolvedValueOnce({
+        messages: [userRow(10, 'not loaded'), userRow(11, 'old'), replyRow(12, 'old reply with the late result')],
+        has_more: true,
+      });
+
+    await useChatStore.getState().catchUp();
+
+    expect(api.getMessages).toHaveBeenNthCalledWith(1, SID);
+    expect(api.getMessages).toHaveBeenNthCalledWith(2, SID, 13);
+    expect(texts()).toEqual(['old', 'old reply with the late result', 'hi', 'stored while away']);
+    expect(useChatStore.getState().messagesHasMore).toBe(true);
+  });
+
+  it('shows the newest page when the read of an earlier page fails', async () => {
+    onSession({ messages: [shown(11, 'user', 'old'), shown(12, 'user', 'hi')], messagesHasMore: true });
+    vi.mocked(api.getMessages)
+      .mockResolvedValueOnce({ messages: [userRow(12, 'hi'), replyRow(13, 'stored while away')], has_more: true })
+      .mockRejectedValueOnce(new Error('offline'));
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+
+    try {
+      await useChatStore.getState().catchUp();
+    } finally {
+      error.mockRestore();
+    }
+
+    expect(texts()).toEqual(['old', 'hi', 'stored while away']);
+    expect(useChatStore.getState().messagesHasMore).toBe(true);
+  });
+
+  it('reads again when the rows change during the read of an earlier page', async () => {
+    onSession({ messages: [shown(11, 'user', 'old'), shown(12, 'user', 'hi')], messagesHasMore: false });
+    let answer: (value: { messages: unknown[]; has_more: boolean }) => void = () => {};
+    vi.mocked(api.getMessages)
+      .mockResolvedValueOnce({ messages: [userRow(12, 'hi'), replyRow(13, 'first read')], has_more: true })
+      .mockReturnValueOnce(new Promise((done) => { answer = done; }))
+      .mockResolvedValueOnce({ messages: [userRow(12, 'hi'), replyRow(13, 'second read'), userRow(14, 'next')], has_more: true })
+      .mockResolvedValueOnce({ messages: [userRow(11, 'old')], has_more: false });
+
+    const run = useChatStore.getState().catchUp();
+    await vi.waitFor(() => expect(api.getMessages).toHaveBeenCalledTimes(2));
+    dispatch({ type: 'user_message', session_id: SID, content: 'next', actor_id: null });
+    answer({ messages: [userRow(11, 'old')], has_more: false });
+    await run;
+
+    expect(api.getMessages).toHaveBeenCalledTimes(4);
+    expect(texts()).toEqual(['old', 'hi', 'second read', 'next']);
+    expect(useChatStore.getState().messagesHasMore).toBe(false);
+  });
+
+  it('drops the earlier rows when more rows arrived than one page holds', async () => {
+    onSession({ messages: [shown(1, 'user', 'old'), shown(2, 'assistant', 'old reply')], messagesHasMore: false });
+    vi.mocked(api.getMessages).mockResolvedValueOnce({
+      messages: [userRow(7, 'new'), replyRow(8, 'new reply')], has_more: true,
+    });
+
+    await useChatStore.getState().catchUp();
+
+    expect(texts()).toEqual(['new', 'new reply']);
+    expect(useChatStore.getState().messagesHasMore).toBe(true);
+    vi.mocked(api.getMessages).mockResolvedValueOnce({ messages: [], has_more: false });
+    await useChatStore.getState().loadEarlierMessages();
+    expect(api.getMessages).toHaveBeenLastCalledWith(SID, 7);
+  });
+});
+
+describe('earlier messages', () => {
+  const userRow = (id: number, text: string) => ({ id, role: 'user', content: text });
+  const shown = (id: number, text: string) =>
+    ({ id, role: 'user' as const, blocks: [{ type: 'text' as const, content: text }] });
+  const texts = () => useChatStore.getState().messages.map(m => m.blocks.map(b => ('content' in b ? b.content : '')).join(''));
+
+  it('reads the page before the first loaded row and puts it first', async () => {
+    onSession({ messages: [shown(5, 'five'), shown(6, 'six')], messagesHasMore: true, loadingEarlier: false });
+    vi.mocked(api.getMessages).mockResolvedValueOnce({
+      messages: [userRow(3, 'three'), userRow(4, 'four')], has_more: false,
+    });
+
+    await expect(useChatStore.getState().loadEarlierMessages()).resolves.toBe(true);
+
+    expect(api.getMessages).toHaveBeenCalledWith(SID, 5);
+    expect(texts()).toEqual(['three', 'four', 'five', 'six']);
+    expect(useChatStore.getState().messagesHasMore).toBe(false);
+    expect(useChatStore.getState().loadingEarlier).toBe(false);
+  });
+
+  it('reads one page at a time', async () => {
+    onSession({ messages: [shown(5, 'five')], messagesHasMore: true, loadingEarlier: false });
+    let answer: (value: { messages: unknown[]; has_more: boolean }) => void = () => {};
+    vi.mocked(api.getMessages).mockReturnValueOnce(new Promise((done) => { answer = done; }));
+
+    const first = useChatStore.getState().loadEarlierMessages();
+    expect(useChatStore.getState().loadingEarlier).toBe(true);
+    await expect(useChatStore.getState().loadEarlierMessages()).resolves.toBe(false);
+    answer({ messages: [userRow(4, 'four')], has_more: true });
+    await first;
+
+    expect(api.getMessages).toHaveBeenCalledTimes(1);
+    expect(texts()).toEqual(['four', 'five']);
+    expect(useChatStore.getState().messagesHasMore).toBe(true);
+  });
+
+  it('reads nothing when the server has no earlier rows', async () => {
+    onSession({ messages: [shown(5, 'five')], messagesHasMore: false, loadingEarlier: false });
+
+    await expect(useChatStore.getState().loadEarlierMessages()).resolves.toBe(false);
+
+    expect(api.getMessages).not.toHaveBeenCalled();
+  });
+
+  it('drops a page that arrives after the rows changed', async () => {
+    onSession({ messages: [shown(5, 'five')], messagesHasMore: true, loadingEarlier: false });
+    let answer: (value: { messages: unknown[]; has_more: boolean }) => void = () => {};
+    vi.mocked(api.getMessages).mockReturnValueOnce(new Promise((done) => { answer = done; }));
+
+    const run = useChatStore.getState().loadEarlierMessages();
+    useChatStore.setState({ messages: [shown(9, 'nine')] });
+    answer({ messages: [userRow(4, 'four')], has_more: false });
+
+    await expect(run).resolves.toBe(false);
+    expect(texts()).toEqual(['nine']);
+    expect(useChatStore.getState().loadingEarlier).toBe(false);
+  });
+});
+
+describe('the todo and task panels of a chat that opens', () => {
+  it('read the tool calls of the older messages that the page does not hold', async () => {
+    onSession({ activeSession: 's-other' });
+    vi.mocked(api.getMessages).mockResolvedValueOnce({
+      messages: [{
+        id: 10, role: 'assistant', content: '',
+        blocks: [{ type: 'tool_call', tool: 'TaskUpdate', tool_use_id: 'u3', input: { taskId: '1', status: 'in_progress' } }],
+      }],
+      has_more: true,
+      history_calls: [
+        {
+          type: 'tool_call', tool: 'TodoWrite', tool_use_id: 'u1',
+          input: { todos: [{ content: 'Write the parser', status: 'pending', activeForm: 'Writing the parser' }] },
+        },
+        {
+          type: 'tool_call', tool: 'TaskCreate', tool_use_id: 'u2',
+          input: { subject: 'Ship the parser' }, result: 'Task #1 created successfully: Ship the parser',
+        },
+      ],
+    });
+
+    await useChatStore.getState().switchSession(SID);
+
+    const state = useChatStore.getState();
+    expect(state.messages.map(m => m.id)).toEqual([10]);
+    expect(state.messagesHasMore).toBe(true);
+    expect(state.currentTodos.map(t => t.content)).toEqual(['Write the parser']);
+    expect(state.currentCCTasks.map(t => [t.id, t.subject, t.status])).toEqual([['1', 'Ship the parser', 'in_progress']]);
+  });
 });
 
 describe('starting a chat from the Inbox', () => {
@@ -656,7 +828,7 @@ describe('starting a chat from the Inbox', () => {
     expect(started).toEqual({ sessionId: 'n-1', sent: true });
     // No backend, model, work directory or review loop: the defaults.
     expect(api.createSession).toHaveBeenCalledWith();
-    expect(ws.sendMessage).toHaveBeenCalledWith('Plan my week', 'n-1', undefined, expect.any(String));
+    expect(ws.sendMessage).toHaveBeenCalledWith('Plan my week', 'n-1', undefined, expect.any(String), 'queue');
     const s = useChatStore.getState();
     expect(s.activeSession).toBe('n-1');
     expect(s.sessions.map(r => r.id)).toEqual(['n-1']);
@@ -685,7 +857,7 @@ describe('starting a chat from the Inbox', () => {
     expect(await useChatStore.getState().startChat('Plan my week', 'n-1')).toEqual({ sessionId: 'n-1', sent: true });
 
     expect(api.createSession).toHaveBeenCalledTimes(1);
-    expect(ws.sendMessage).toHaveBeenLastCalledWith('Plan my week', 'n-1', undefined, expect.any(String));
+    expect(ws.sendMessage).toHaveBeenLastCalledWith('Plan my week', 'n-1', undefined, expect.any(String), 'queue');
     expect(useChatStore.getState().sessions.map(r => r.id)).toEqual(['n-1']);
   });
 
@@ -722,6 +894,65 @@ describe('switching sessions', () => {
 
     expect(useChatStore.getState().virtualSession).toBeNull();
     expect(useChatStore.getState().newChatDaybreak).toBe(false);
+  });
+});
+
+describe('opening a chat whose turn has a steered message', () => {
+  it('keeps the rows that the replay made when the history comes after it', async () => {
+    onSession();
+    let answer: (v: { messages: unknown[]; has_more: boolean }) => void = () => {};
+    vi.mocked(api.getMessages).mockImplementationOnce(() => new Promise(r => { answer = r as typeof answer; }) as never);
+    const opening = useChatStore.getState().switchSession('s-next');
+    dispatch({
+      type: 'session_status', session_id: 's-next', is_running: true, buffered_events: [
+        { type: 'token', session_id: 's-next', content: 'Working on it.' },
+        { type: 'steer_delivered', session_id: 's-next', client_msg_id: 'm2', content: 'also check the logs', blocks: null, actor_id: null, retracted_text: '' },
+        { type: 'token', session_id: 's-next', content: 'The logs' },
+      ],
+    });
+    answer({ messages: [{ id: 1, role: 'user', content: 'first', created_at: '2026-01-01 10:00:00' }], has_more: false });
+    await opening;
+
+    expect(useChatStore.getState().messages.map(m => [m.role, m.blocks[0]])).toEqual([
+      ['user', { type: 'text', content: 'first' }],
+      ['assistant', { type: 'text', content: 'Working on it.' }],
+      ['user', { type: 'text', content: 'also check the logs' }],
+    ]);
+    expect(useChatStore.getState().streamingBlocks).toEqual([{ type: 'text', content: 'The logs' }]);
+  });
+});
+
+describe('a turn that ends while the history of the chat is read', () => {
+  it('reads the history again', async () => {
+    onSession();
+    let answer: (v: { messages: unknown[]; has_more: boolean }) => void = () => {};
+    vi.mocked(api.getMessages).mockImplementationOnce(() => new Promise(r => { answer = r as typeof answer; }) as never);
+    const opening = useChatStore.getState().switchSession('s-next');
+    useChatStore.setState({ isStreaming: true, streamingBlocks: [{ type: 'text', content: 'Done.' }] });
+    dispatch({ type: 'done', session_id: 's-next' });
+    answer({ messages: [{ id: 1, role: 'user', content: 'first', created_at: '2026-01-01 10:00:00' }], has_more: false });
+    await opening;
+    await vi.waitFor(() => expect(api.getMessages).toHaveBeenCalledTimes(2));
+  });
+});
+
+describe('an older history read', () => {
+  it('does not replace a newer one of the same chat', async () => {
+    onSession();
+    let first: (v: { messages: unknown[]; has_more: boolean }) => void = () => {};
+    vi.mocked(api.getMessages).mockImplementationOnce(() => new Promise(r => { first = r as typeof first; }) as never);
+    const opening = useChatStore.getState().switchSession('s-next');
+    vi.mocked(api.getMessages).mockResolvedValueOnce({
+      messages: [
+        { id: 1, role: 'user', content: 'first', created_at: '2026-01-01 10:00:00' },
+        { id: 2, role: 'assistant', content: 'Done.', blocks: [{ type: 'text', content: 'Done.' }], created_at: '2026-01-01 10:00:05' },
+      ],
+      has_more: false,
+    } as never);
+    await useChatStore.getState().catchUp();
+    first({ messages: [{ id: 1, role: 'user', content: 'first', created_at: '2026-01-01 10:00:00' }], has_more: false });
+    await opening;
+    expect(useChatStore.getState().messages.map(m => m.id)).toEqual([1, 2]);
   });
 });
 
@@ -1162,5 +1393,181 @@ describe('a new chat from a session that does not exist', () => {
     const { virtualSession, drafts } = useChatStore.getState();
     expect(drafts[SID]).toBe('kept here');
     expect(drafts[virtualSession!.id] ?? '').toBe('');
+  });
+});
+
+describe('per-chat effort', () => {
+  const NOW = '2026-11-05T12:00:00Z';
+  const row = (id: string, effort: string | null) =>
+    ({ id, title: id, source: 'web', updated_at: NOW, model: 'model-a', effort }) as never;
+  const models = { default: 'model-a', models: [{ id: 'model-a', provider: 'anthropic', backend: 'claude' }], ollama: { enabled: false, routable: false, available: false } };
+  let errorSpy: { mockRestore: () => void } = { mockRestore: () => {} };
+
+  beforeEach(() => {
+    localStorage.clear();
+    errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    useChatStore.setState({
+      sessions: [], archivedSessions: null, systemSessions: null, drafts: {},
+      virtualSession: null, activeSession: '', newChatBackend: null, backendDefault: null,
+      newChatModels: {}, newChatReviewLoop: null, newChatEffort: null,
+      effortDefault: null, effortLevels: {},
+    });
+  });
+
+  afterEach(() => errorSpy.mockRestore());
+
+  it('reads the default and the per-model levels from GET /api/models', async () => {
+    vi.mocked(api.getModels).mockResolvedValueOnce({
+      ...models, effort_default: 'max', effort_levels: { 'model-a': ['low', 'medium', 'high'], llama3: [] },
+    });
+
+    await useChatStore.getState().loadModels();
+
+    expect(useChatStore.getState().effortDefault).toBe('max');
+    expect(useChatStore.getState().effortLevels).toEqual({ 'model-a': ['low', 'medium', 'high'], llama3: [] });
+  });
+
+  it('tolerates an older backend that sends no effort fields', async () => {
+    useChatStore.setState({ effortDefault: 'high', effortLevels: { x: ['low'] } });
+    vi.mocked(api.getModels).mockResolvedValueOnce(models);
+
+    await useChatStore.getState().loadModels();
+
+    expect(useChatStore.getState().effortDefault).toBeNull();
+    expect(useChatStore.getState().effortLevels).toEqual({});
+  });
+
+  it("sends the new chat's effort at creation, then clears the pick", async () => {
+    useChatStore.setState({
+      virtualSession: { id: 'v-1', title: '', source: 'web', status: 'created', updated_at: NOW, is_running: false },
+      activeSession: 'v-1', newChatEffort: 'medium',
+    });
+    vi.mocked(api.createSession).mockResolvedValueOnce({ id: 'real-1', title: 'New chat', source: 'web', model: 'model-a', effort: 'medium' });
+
+    const id = await useChatStore.getState().ensureRealSession();
+
+    expect(id).toBe('real-1');
+    expect(api.createSession).toHaveBeenCalledWith(undefined, null, undefined, null, undefined, false, 'medium');
+    expect(useChatStore.getState().newChatEffort).toBeNull();
+    expect(useChatStore.getState().sessions[0]).toMatchObject({ id: 'real-1', effort: 'medium' });
+  });
+
+  it('loads the agent snapshot of the chat that its first message creates', async () => {
+    useChatStore.setState({
+      virtualSession: { id: 'v-4', title: '', source: 'web', status: 'created', updated_at: NOW, is_running: false },
+      activeSession: 'v-4',
+    });
+    vi.mocked(api.createSession).mockResolvedValueOnce({ id: 'real-4', title: 'New chat', source: 'web', backend: 'codex' });
+    vi.mocked(api.getSessionAgents).mockResolvedValueOnce(fx.makeSnapshot([], {
+      session_id: 'real-4', capabilities: { ...fx.FX_CAPABILITIES, steer: true },
+    }));
+
+    await useChatStore.getState().ensureRealSession(true);
+    await vi.waitFor(() => expect(useAgentStore.getState().capabilities.steer).toBe(true));
+
+    expect(api.getSessionAgents).toHaveBeenCalledWith('real-4');
+    expect(useAgentStore.getState().sessionId).toBe('real-4');
+  });
+
+  it('keeps the live queue of a new chat when its snapshot comes later', async () => {
+    useChatStore.setState({
+      virtualSession: { id: 'v-6', title: '', source: 'web', status: 'created', updated_at: NOW, is_running: false },
+      activeSession: 'v-6',
+    });
+    vi.mocked(api.createSession).mockResolvedValueOnce({ id: 'real-6', title: 'New chat', source: 'web', backend: 'codex' });
+    let answer: (v: unknown) => void = () => {};
+    vi.mocked(api.getSessionAgents).mockImplementationOnce(() => new Promise(r => { answer = r; }) as never);
+
+    await useChatStore.getState().ensureRealSession(true);
+    const live = fx.makeQueueEntry({ client_msg_id: 'c-live' });
+    useAgentStore.getState().applyQueueUpdate({ type: 'queue_update', session_id: 'real-6', queue: [live] });
+    answer(fx.makeSnapshot([], { session_id: 'real-6', capabilities: { ...fx.FX_CAPABILITIES, steer: true }, queue: [] }));
+    await vi.waitFor(() => expect(useAgentStore.getState().capabilities.steer).toBe(true));
+
+    expect(useAgentStore.getState().queue).toEqual([live]);
+  });
+
+  it('loads the agent snapshot of a Run Later chat', async () => {
+    useChatStore.setState({
+      virtualSession: { id: 'v-5', title: '', source: 'web', status: 'created', updated_at: NOW, is_running: false },
+      activeSession: 'v-5',
+    });
+    vi.mocked(api.createSession).mockResolvedValueOnce({ id: 'real-5', title: 'New chat', source: 'web', backend: 'codex' });
+    (api as unknown as Record<string, unknown>).runLater = vi.fn(async () => ({ ack: 'Will run later.' }));
+    vi.mocked(api.getSessionAgents).mockResolvedValueOnce(fx.makeSnapshot([], {
+      session_id: 'real-5', capabilities: { ...fx.FX_CAPABILITIES, steer: true },
+    }));
+
+    await useChatStore.getState().runLater('Tidy the notes', '1h');
+    await vi.waitFor(() => expect(useAgentStore.getState().capabilities.steer).toBe(true));
+    expect(api.getSessionAgents).toHaveBeenCalledWith('real-5');
+  });
+
+  it('sends no effort when the new chat keeps the default', async () => {
+    useChatStore.setState({
+      virtualSession: { id: 'v-2', title: '', source: 'web', status: 'created', updated_at: NOW, is_running: false },
+      activeSession: 'v-2',
+    });
+    vi.mocked(api.createSession).mockResolvedValueOnce({ id: 'real-2', title: 'New chat', source: 'web', effort: null });
+
+    await useChatStore.getState().ensureRealSession();
+
+    expect(vi.mocked(api.createSession).mock.calls[0][6]).toBeUndefined();
+  });
+
+  it('forgets the pick when the new chat is discarded', () => {
+    useChatStore.setState({
+      virtualSession: { id: 'v-3', title: '', source: 'web', status: 'created', updated_at: NOW, is_running: false },
+      activeSession: 'other', newChatEffort: 'low',
+    });
+
+    useChatStore.getState().discardVirtualSession();
+
+    expect(useChatStore.getState().newChatEffort).toBeNull();
+  });
+
+  it('re-points the row at once, then PATCHes it', async () => {
+    useChatStore.setState({ sessions: [row('s1', null), row('s2', 'low')] });
+    let resolve: (v: unknown) => void = () => {};
+    vi.mocked(api.updateSession).mockReturnValueOnce(new Promise((r) => { resolve = r; }));
+
+    const pending = useChatStore.getState().setSessionEffort('s1', 'high');
+    // Optimistic: the picker and the badge show it before the server answers.
+    expect(useChatStore.getState().sessions.map(s => s.effort)).toEqual(['high', 'low']);
+    resolve({});
+    await pending;
+
+    expect(api.updateSession).toHaveBeenCalledWith('s1', { effort: 'high' });
+    expect(useChatStore.getState().sessions.map(s => s.effort)).toEqual(['high', 'low']);
+  });
+
+  it('sends null to go back to the default', async () => {
+    useChatStore.setState({ sessions: [row('s1', 'medium')] });
+    vi.mocked(api.updateSession).mockResolvedValueOnce({});
+
+    await useChatStore.getState().setSessionEffort('s1', null);
+
+    expect(api.updateSession).toHaveBeenCalledWith('s1', { effort: null });
+    expect(useChatStore.getState().sessions[0].effort).toBeNull();
+  });
+
+  it('reverts when the server refuses the change', async () => {
+    useChatStore.setState({ sessions: [row('s1', 'medium')] });
+    vi.mocked(api.updateSession).mockRejectedValueOnce(new Error('409: live_background_agents'));
+
+    await useChatStore.getState().setSessionEffort('s1', 'max');
+
+    expect(useChatStore.getState().sessions[0].effort).toBe('medium');
+  });
+
+  it('re-points a row that sits in the archived or system group', async () => {
+    useChatStore.setState({ sessions: [], archivedSessions: [row('a1', null)], systemSessions: [row('c1', 'low')] });
+    vi.mocked(api.updateSession).mockResolvedValueOnce({}).mockResolvedValueOnce({});
+
+    await useChatStore.getState().setSessionEffort('a1', 'xhigh');
+    await useChatStore.getState().setSessionEffort('c1', null);
+
+    expect(useChatStore.getState().archivedSessions?.[0].effort).toBe('xhigh');
+    expect(useChatStore.getState().systemSessions?.[0].effort).toBeNull();
   });
 });

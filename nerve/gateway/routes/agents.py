@@ -281,7 +281,10 @@ async def get_queue(session_id: str, actor: Actor = Depends(require_auth)):
     """Messages waiting for the session's current turn to end."""
     deps = get_deps()
     await _require_session(deps, session_id)
-    return {"items": deps.engine.queue_view(session_id)}
+    return {
+        "items": deps.engine.queue_view(session_id),
+        "steering": deps.engine.steering_view(session_id),
+    }
 
 
 @router.delete("/api/sessions/{session_id}/queue/{queue_id}")

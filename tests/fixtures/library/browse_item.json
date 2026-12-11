@@ -1,0 +1,33 @@
+{
+  "schemaVersion": 2,
+  "items": [
+    {
+      "id": "@nerve/weekly-report",
+      "kind": "skill",
+      "name": "Weekly report",
+      "description": "Write a weekly report from the closed tasks.",
+      "tags": [
+        "reporting",
+        "writing"
+      ],
+      "availability": "available",
+      "version": 1,
+      "digest": "sha256:ac03580de5f92bf4aec51317dbed767338c703e19250fbdbc0cd60b1b4714dfb",
+      "size": 2048,
+      "agents": 0
+    }
+  ],
+  "tags": [
+    {
+      "tag": "reporting",
+      "count": 1
+    },
+    {
+      "tag": "writing",
+      "count": 1
+    }
+  ],
+  "total": 1,
+  "page": 1,
+  "pages": 1
+}

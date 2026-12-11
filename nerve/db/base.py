@@ -21,8 +21,10 @@ import aiosqlite
 from nerve.db.accounts import AccountStore
 from nerve.db.agents import AgentStore
 from nerve.db.audit import AuditStore
+from nerve.db.chat_shares import ChatShareStore
 from nerve.db.cron import CronStore
 from nerve.db.files import FileStore
+from nerve.db.library_proposals import LibraryProposalStore
 from nerve.db.maintenance import MaintenanceStore
 from nerve.db.mcp import McpStore
 from nerve.db.messages import MessageStore
@@ -369,6 +371,8 @@ class Database(
     OnboardingStore,
     PushSubscriptionStore,
     WidgetStateStore,
+    LibraryProposalStore,
+    ChatShareStore,
 ):
     """Async SQLite database wrapper.
 

@@ -1248,10 +1248,15 @@ class TestBuildHooksBackgroundPermissions:
         assert out["hookSpecificOutput"].get("permissionDecision") == "allow"
 
     @pytest.mark.asyncio
-    async def test_no_grant_hook_when_disabled(self):
+    async def test_no_grant_when_disabled(self):
         backend = _make_hook_backend(False)
         hooks = backend._build_hooks(_hook_spec("sess-y"))
-        assert _catch_all_grant_hook(hooks) is None
+        # The only catch-all left notes the effort and decides nothing.
+        catch_all = _catch_all_grant_hook(hooks)
+        assert catch_all is not None
+        for tool in ("Bash", "Write", "Read", "mcp__some_server__write_thing"):
+            out = await catch_all({"tool_name": tool}, "tid", None)
+            assert "permissionDecision" not in out["hookSpecificOutput"], tool
         # Snapshot + image-validator hooks stay registered regardless.
         matchers = {m.matcher for m in hooks["PreToolUse"]}
         assert "Edit|Write|NotebookEdit" in matchers
@@ -1416,6 +1421,20 @@ class TestServingModelTracking:
             )
         # Sub-agents legitimately run other models — no event, no baseline
         # pollution, and no cost-attribution model override.
+        assert st.last_model is None
+        assert st.ordered_blocks == []
+        assert "s1" not in engine._observed_models
+        bc.broadcast_model_changed.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_a_message_that_the_cli_wrote_itself_is_no_observation(self):
+        """The CLI puts ``<synthetic>`` as the model on its own messages
+        (the text of an API error). No model answered."""
+        engine = _make_model_engine()
+        st = _TurnState()
+        with patch("nerve.agent.engine.broadcaster") as bc:
+            bc.broadcast_model_changed = AsyncMock()
+            await _process_sdk_message(engine, "s1", _assistant("<synthetic>"), st)
         assert st.last_model is None
         assert st.ordered_blocks == []
         assert "s1" not in engine._observed_models
@@ -1907,8 +1926,12 @@ async def test_spawn_blocks_carry_agent_id_and_records_settle(tmp_path, db):
 async def test_agent_snapshot_has_every_contract_key(tmp_path, db):
     engine = _sidechain_engine(tmp_path, db)
     snap = await engine.agent_snapshot("s-fresh")
-    assert list(snap) == ["session_id", "agents", "summary", "capabilities", "queue", "generated_at"]
+    assert list(snap) == [
+        "session_id", "agents", "summary", "capabilities", "queue", "steering",
+        "generated_at",
+    ]
     assert snap["session_id"] == "s-fresh" and snap["agents"] == [] and snap["queue"] == []
+    assert snap["steering"] == []
     assert snap["summary"] == {
         "total": 0, "live": 0, "starting": 0, "running": 0, "stopping": 0,
         "completed": 0, "failed": 0, "stopped": 0, "interrupted": 0, "lost": 0,
@@ -1917,7 +1940,7 @@ async def test_agent_snapshot_has_every_contract_key(tmp_path, db):
     }
     assert set(snap["capabilities"]) == {
         "stop_task", "transcript", "output", "interrupt_spares_background",
-        "quiet_after_minutes",
+        "steer", "quiet_after_minutes",
     }
     assert snap["capabilities"]["quiet_after_minutes"] == 10
     assert snap["generated_at"].endswith("Z")
@@ -1954,6 +1977,7 @@ def test_build_options_forwards_subagent_text(tmp_path):
             registry=SimpleNamespace(),
             tool_ctx_factory=lambda sid: None,
             external_mcp_servers=lambda: [],
+            library=lambda: None,
             claude_plugins=lambda: [],
             managed_mcp=False,
         ))

@@ -106,3 +106,35 @@ def test_header_takes_precedence_over_query(auth_config):
     qs = b"token=bogus"
     payload = authenticate_mcp(_scope(headers=headers, query_string=qs), auth_config)
     assert payload is not None
+
+
+@pytest.fixture
+def external(monkeypatch):
+    from nerve.gateway.auth import AUTH_MODE_ENV, AUTH_MODE_EXTERNAL, pin_auth_mode
+
+    monkeypatch.setenv(AUTH_MODE_ENV, AUTH_MODE_EXTERNAL)
+    pin_auth_mode(AUTH_MODE_EXTERNAL)
+
+
+def test_external_mode_refuses_a_query_token(auth_config, external):
+    """The gateway removes the Authorization header of each request from
+    outside, but not the query: a token there can come from outside."""
+    from nerve.mcp_server.auth import QUERY_TOKEN_REFUSED_DETAIL
+
+    qs = f"token={create_system_token(_JWT_SECRET)}".encode("ascii")
+    with pytest.raises(McpAuthError) as refused:
+        authenticate_mcp(_scope(query_string=qs), auth_config)
+    assert str(refused.value) == QUERY_TOKEN_REFUSED_DETAIL
+
+
+def test_external_mode_accepts_the_header_token(auth_config, external):
+    token = create_system_token(_JWT_SECRET)
+    headers = [(b"authorization", f"Bearer {token}".encode("ascii"))]
+    qs = b"token=bogus"
+    payload = authenticate_mcp(_scope(headers=headers, query_string=qs), auth_config)
+    assert payload[TOKEN_TYPE_CLAIM] == TOKEN_TYPE_SYSTEM
+
+
+def test_external_mode_without_a_token_is_missing_token(auth_config, external):
+    with pytest.raises(McpAuthError, match="Missing token"):
+        authenticate_mcp(_scope(), auth_config)

@@ -15,7 +15,7 @@
 import {
   LIVE_STATUSES,
   type AgentCapabilities, type AgentControls, type AgentEndReason, type AgentEventItem, type AgentSnapshot,
-  type AgentSummary, type AgentView, type QueueEntryView, type AgentAttention,
+  type AgentSummary, type AgentView, type QueueEntryView, type AgentAttention, type SteeringEntryView,
 } from '../types/agents';
 import type { AgentStoreState, TranscriptState } from '../stores/agentStore';
 
@@ -178,6 +178,19 @@ export function makeQueueEntry(overrides: Partial<QueueEntryView> = {}): QueueEn
   };
 }
 
+/** A message in the running turn that the model has not read yet. */
+export function makeSteeringEntry(overrides: Partial<SteeringEntryView> = {}): SteeringEntryView {
+  const n = nextFixtureSeq();
+  return {
+    client_msg_id: `00000000-0000-4000-9000-${n.toString(16).padStart(12, '0')}`,
+    preview: 'also check the logs',
+    source: 'web',
+    actor_id: FX_OWNER_ACTOR,
+    created_at: '2026-02-27T02:06:30Z',
+    ...overrides,
+  };
+}
+
 /**
  * `n` contiguous transcript items from `startSeq`: a repeating text, tool call,
  * tool result pattern (each result answers the call just before it).
@@ -218,6 +231,7 @@ export function makeAgentStoreSeed(
     summary: makeSummary(agents),
     capabilities: FX_CAPABILITIES,
     queue: [],
+    steering: [],
     pendingSends: {},
     transcripts: {},
     seen: {},

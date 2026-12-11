@@ -30,7 +30,8 @@ What is sent:
   (``POST /v1/leases``, renewed every half ``platform.lease_ttl_seconds``,
   ``DELETE /v1/leases/<name>`` when the work ends). Work takes one with
   :func:`keep_awake`; :data:`LEASE_BACKGROUND` is held while any session has
-  a live background agent.
+  a live background agent, and :data:`LEASE_DELIVERY` while a cron job waits
+  to run for newly delivered source records.
 
 Every request is best effort: a failure is logged (at INFO the first time,
 then at DEBUG at most every few minutes) and never reaches the work it
@@ -71,6 +72,7 @@ LEASE_MEMORIZE = "nerve-memorize"
 LEASE_CONFIG_SYNC = "nerve-config-sync"
 LEASE_BACKUP = "nerve-backup"
 LEASE_BACKGROUND = "nerve-background"
+LEASE_DELIVERY = "nerve-delivery"
 LEASE_NAME_PATTERN = re.compile(r"[A-Za-z0-9._-]{1,64}")
 
 # What the socket takes as the next task's name.

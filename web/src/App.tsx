@@ -27,6 +27,7 @@ import { PlansPage } from './pages/PlansPage';
 import { PlanDetailPage } from './pages/PlanDetailPage';
 import { SkillsPage } from './pages/SkillsPage';
 import { SkillDetailPage } from './pages/SkillDetailPage';
+import { LibraryBrowserPage } from './pages/LibraryBrowserPage';
 import { McpServersPage } from './pages/McpServersPage';
 import { UltracodePage } from './pages/UltracodePage';
 import { WorkflowRunsPage } from './pages/WorkflowRunsPage';
@@ -38,11 +39,13 @@ import { SettingsPage } from './pages/SettingsPage';
 import { BrowserAlerts } from './components/Notifications/BrowserAlerts';
 import { NotificationToast } from './components/Notifications/NotificationToast';
 import { ImageViewerHost } from './components/ImageViewer/ImageViewerHost';
+import { AppMessageView } from './components/Chat/view/AppMessageView';
 import { SetupBanner } from './components/Setup/SetupBanner';
 import { SetupLanding } from './components/Setup/SetupLanding';
 import { ShortcutsModal } from './components/ShortcutsModal';
 import { useSetupStore } from './stores/setupStore';
 import { useMcpAppsStore } from './stores/mcpAppsStore';
+import { useDocumentTitle } from './stores/titleStore';
 
 function App() {
   const {
@@ -60,6 +63,8 @@ function App() {
   const reentering = useHostedStore((s) => s.reentering);
   const stopped = stopsApp(problem);
   const live = ready && authenticated && !stopped && !reentering;
+  // The browser tab title: the agent's name and the open session's title.
+  useDocumentTitle();
 
   useEffect(() => { checkAuth(); }, []);
 
@@ -109,8 +114,10 @@ function App() {
   // opening a card doesn't tear the board down.
   const background = (location.state as { background?: Location } | null)?.background;
 
+  // The message components of every page take the app's stores, API
+  // addresses and router from this one provider.
   return (
-    <>
+    <AppMessageView>
       {!hosted && sessionExpired && <SessionExpiredOverlay />}
       {hosted && problem === 'unavailable' && (
         <HostedProblemScreen
@@ -131,6 +138,7 @@ function App() {
           <Route path="/plans" element={<PlansPage />} />
           <Route path="/plans/:planId" element={<PlanDetailPage />} />
           <Route path="/skills" element={<SkillsPage />} />
+          <Route path="/library" element={<LibraryBrowserPage />} />
           <Route path="/skills/:skillId" element={<SkillDetailPage />} />
           <Route path="/ultracode" element={<UltracodePage />} />
           <Route path="/workflow-runs" element={<WorkflowRunsPage />} />
@@ -164,7 +172,7 @@ function App() {
       <SetupLanding />
       <SetupBanner />
       <ShortcutsModal />
-    </>
+    </AppMessageView>
   );
 }
 

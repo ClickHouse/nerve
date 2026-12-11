@@ -40,7 +40,9 @@ def test_the_command_shuts_its_engine_down(tmp_path, engine, argv):
     _migrated_but_unbootstrapped_db()
     result = CliRunner().invoke(main, ["-c", str(config_dir), *argv])
     assert result.exit_code == 0, result.output
-    assert engine.calls == ["initialize[('reconcile_agents', True)]", "shutdown"]
+    assert engine.calls == [
+        "initialize[('reconcile_agents', True), ('report_library', False)]", "shutdown",
+    ]
 
 
 @_COMMANDS
@@ -52,7 +54,9 @@ def test_a_running_gateway_keeps_its_live_agents(tmp_path, engine, argv, monkeyp
     _migrated_but_unbootstrapped_db()
     result = CliRunner().invoke(cli.main, ["-c", str(config_dir), *argv])
     assert result.exit_code == 0, result.output
-    assert engine.calls == ["initialize[('reconcile_agents', False)]", "shutdown"]
+    assert engine.calls == [
+        "initialize[('reconcile_agents', False), ('report_library', False)]", "shutdown",
+    ]
 
 
 def test_a_failed_shutdown_still_closes_the_database(tmp_path, engine, monkeypatch):
