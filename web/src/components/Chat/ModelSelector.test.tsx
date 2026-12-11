@@ -115,6 +115,35 @@ describe('ModelSelector', () => {
     expect(onPick).toHaveBeenCalledWith('claude', 'llama3.1:8b');
   });
 
+  it('lists the Gemini models of the Antigravity backend under Gemini', async () => {
+    const { user, onPick } = renderSelector({
+      models: [
+        ...MODELS,
+        { id: 'gemini-4-neon', provider: 'google', backend: 'antigravity' },
+        { id: 'gemini-4-hydrogen', provider: 'google', backend: 'antigravity' },
+      ],
+      backends: [...BACKENDS, { id: 'antigravity', label: 'Antigravity', available: true }],
+    });
+    await user.click(trigger());
+    await user.click(provider('Gemini'));
+    expect(modelRows()).toEqual(['Gemini 4 Neon', 'Gemini 4 Hydrogen']);
+    await user.click(screen.getByRole('button', { name: model('Gemini 4 Neon') }));
+    expect(onPick).toHaveBeenCalledWith('antigravity', 'gemini-4-neon');
+  });
+
+  it('names an unavailable Antigravity backend by its provider', async () => {
+    const { user } = renderSelector({
+      backends: [...BACKENDS, {
+        id: 'antigravity', label: 'Antigravity', available: false,
+        reason: 'needs the optional extra antigravity',
+      }],
+    });
+    await user.click(trigger());
+    const gemini = provider('Gemini');
+    expect(gemini).toHaveAttribute('aria-disabled', 'true');
+    expect(gemini).toHaveAccessibleDescription('Gemini unavailable: needs the optional extra antigravity');
+  });
+
   it('says why a backend that lists no models is missing', async () => {
     const { user } = renderSelector({
       models: MODELS.filter(m => m.backend === 'claude'),

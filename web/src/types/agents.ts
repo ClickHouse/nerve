@@ -20,7 +20,7 @@ export interface AgentControls { stop: boolean; transcript: boolean; output: boo
 export interface AgentModelChange { from: string; to: string; at: string | null }
 
 export interface AgentView {
-  id: string; session_id: string; backend: 'claude' | 'codex'; kind: AgentKind;
+  id: string; session_id: string; backend: 'claude' | 'codex' | 'antigravity'; kind: AgentKind;
   task_id: string | null; task_type: string | null; spawn_tool_use_id: string | null;
   parent_agent_id: string | null; depth: number;
   name: string | null; label: string; description: string; agent_type: string | null; command: string | null;

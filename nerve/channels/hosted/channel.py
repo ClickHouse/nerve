@@ -212,13 +212,33 @@ def _markdown(text: str) -> tuple[ContentPart, ...]:
     return (ContentPart(kind="text", text=TextContent(format="markdown", body=text)),)
 
 
+# The sign of each mention kind that keeps its ID in the prompt.
+_MENTION_SIGNS = {"user": "@", "conversation": "#"}
+
+
+def _mention_text(reference: ContentReference) -> str:
+    """One mention as prompt text.
+
+    A user or conversation mention keeps its ID in Slack's form, ``<@ID|name>``
+    or ``<#ID|name>``, and ``<@ID>`` without a name. The agent can write that
+    form in an answer, and the gateway posts it as a mention. Angle brackets
+    leave the name, so that it cannot end the form. A broadcast or group
+    mention becomes ``@name``.
+    """
+    sign = _MENTION_SIGNS.get(reference.mention_kind)
+    if sign is None:
+        return "@" + (reference.label or reference.id).lstrip("@#")
+    name = reference.label.lstrip("@#").replace("<", "").replace(">", "").strip()
+    return f"<{sign}{reference.id}|{name}>" if name else f"<{sign}{reference.id}>"
+
+
 def render_content(parts: tuple[ContentPart, ...]) -> str:
     """Turn contract content into prompt text.
 
     A mention flagged as the agent itself is left out, as the self-hosted
-    channel strips its own mention. Other mentions become ``@name`` or
-    ``#name``, and a link with a label becomes ``label (url)``. Action
-    elements are not text.
+    channel strips its own mention. Other mentions are written as
+    :func:`_mention_text` says, and a link with a label becomes
+    ``label (url)``. Action elements are not text.
     """
     out: list[str] = []
     for part in parts:
@@ -229,8 +249,7 @@ def render_content(parts: tuple[ContentPart, ...]) -> str:
             if reference.kind == "mention":
                 if reference.self:
                     continue
-                prefix = "#" if reference.mention_kind == "conversation" else "@"
-                out.append(prefix + (reference.label or reference.id).lstrip("@#"))
+                out.append(_mention_text(reference))
             elif reference.kind == "link":
                 if reference.label and reference.label != reference.url:
                     out.append(f"{reference.label} ({reference.url})")

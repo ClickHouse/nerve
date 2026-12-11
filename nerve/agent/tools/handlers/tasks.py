@@ -96,6 +96,28 @@ async def _validate_status(ctx: ToolContext, status: str) -> str | None:
     )
 
 
+async def _status_filter(ctx: ToolContext, args: dict) -> tuple[str | None, str | None]:
+    """The status filter of task_list and task_search, and an error message.
+
+    The filter is ``None`` for the open tasks (no status, ``open`` or
+    ``active``), ``"all"`` for every task (``all`` or ``any``), or a
+    configured status. A status that is not configured gives an error
+    message with the configured statuses.
+    """
+    raw = (args.get("status", "") or "").strip().lower()
+    if raw in ("", "open", "active"):
+        return None, None
+    if raw in ("all", "any"):
+        return "all", None
+    if not ctx.db or raw in await ctx.db.task_status_names():
+        return raw, None
+    return None, await _format_status_reminder(
+        ctx,
+        f"Invalid task status filter: '{raw}'. Use 'all' for every task, "
+        "'open' or no status for the tasks that are not done, or a status below.",
+    )
+
+
 def _expect_revision(args: dict) -> int | None:
     """The optional ``expect_revision`` fence, or ``None`` when it is absent.
 
@@ -269,14 +291,9 @@ async def _claim_task_id(
 
 async def task_search_handler(ctx: ToolContext, args: dict) -> ToolResult:
     query = args["query"]
-    raw_status = (args.get("status", "") or "").strip().lower()
-
-    if raw_status in ("", "open", "active"):
-        status = None  # all non-done
-    elif raw_status in ("all", "any"):
-        status = "all"
-    else:
-        status = raw_status  # specific: pending, in_progress, done, deferred
+    status, err = await _status_filter(ctx, args)
+    if err:
+        return ToolResult.text(err, is_error=True)
 
     tag = (args.get("tag", "") or "").strip().lower()
 
@@ -520,14 +537,9 @@ async def task_create_handler(ctx: ToolContext, args: dict) -> ToolResult:
 
 
 async def task_list_handler(ctx: ToolContext, args: dict) -> ToolResult:
-    raw_status = (args.get("status", "") or "").strip().lower()
-
-    if raw_status in ("", "open", "active"):
-        status = None  # all non-done
-    elif raw_status in ("all", "any"):
-        status = "all"  # everything including done
-    else:
-        status = raw_status  # specific: pending, in_progress, done, deferred
+    status, err = await _status_filter(ctx, args)
+    if err:
+        return ToolResult.text(err, is_error=True)
 
     tag = (args.get("tag", "") or "").strip().lower()
     limit = int(args.get("limit", 100))
@@ -789,8 +801,8 @@ async def task_read_handler(ctx: ToolContext, args: dict) -> ToolResult:
                 sep = "" if content.endswith("\n") else "\n"
                 return ToolResult.text(
                     f"{content}{sep}{comments}<!-- nerve: revision={task['revision']} "
-                    "(index metadata, not file content) -->",
-                    structured={"revision": task["revision"]},
+                    f"status={task['status']} (index metadata, not file content) -->",
+                    structured={"revision": task["revision"], "status": task["status"]},
                 )
 
     return ToolResult.text(f"Task file not found for: {task_id}")
@@ -1317,7 +1329,10 @@ TASK_UPDATE_SPEC = ToolSpec(
 
 TASK_READ_SPEC = ToolSpec(
     name="task_read",
-    description="Read the full content of a task's markdown file.",
+    description=(
+        "Read the full content of a task's markdown file. The last line gives "
+        "the task's revision and status."
+    ),
     input_schema=TASK_READ_SCHEMA,
     handler=task_read_handler,
 )

@@ -823,6 +823,7 @@ class AgentEngine:
             sessions.backend_models = {
                 "claude": config.agent.model,
                 "codex": config.codex.model,
+                "antigravity": config.antigravity.model,
             }
 
     def set_notification_service(self, service: Any) -> None:
@@ -4117,6 +4118,12 @@ class AgentEngine:
         parent = await self.db.get_session(source_session_id)
         if not parent:
             raise ValueError(f"Source session not found: {source_session_id}")
+        backend = self._backends.get(str(parent.get("backend") or "claude"))
+        if backend is not None and not backend.capabilities.supports_fork:
+            raise ValueError(
+                f"A chat on the {backend.name} backend cannot be forked: its "
+                "runtime cannot branch a conversation",
+            )
 
         fork = await self.sessions.fork_session(
             source_session_id, at_message_id, title, source=source,
@@ -4782,7 +4789,10 @@ class AgentEngine:
                 content = json.dumps(data, ensure_ascii=False, default=str)
             await broadcaster.broadcast_plan_update(session_id, str(content))
             return
-        if subtype in ("codex_rate_limits", "codex_status", "codex_error"):
+        if subtype in (
+            "codex_rate_limits", "codex_status", "codex_error",
+            "antigravity_status", "antigravity_error",
+        ):
             await self.db.log_session_event(
                 session_id, subtype, event.data or {},
             )

@@ -26,6 +26,12 @@ const CATEGORY_COLORS: Record<string, string> = {
 };
 const OTHER_CATEGORY_COLOR = 'var(--palette-neutral-500)';
 
+/** The backends that report no context breakdown, by id, with their names. */
+const NO_BREAKDOWN_BACKENDS: Record<string, string> = {
+  codex: 'Codex',
+  antigravity: 'Antigravity',
+};
+
 export type CompactState =
   | { step: 'idle' }
   | { step: 'confirm' }
@@ -68,7 +74,8 @@ export function ContextPopover({
     // A Claude chat that can compact but is not live has a conversation and
     // no running runtime (the idle sweep or a restart stopped it), or, rarely,
     // a runtime that did not answer.
-    if (backend === 'codex') note = 'Codex does not report a breakdown.';
+    const name = NO_BREAKDOWN_BACKENDS[backend];
+    if (name) note = `${name} does not report a breakdown.`;
     else if (context.can_compact) {
       note = 'The chat’s runtime is not running. The breakdown shows after the next message or a compact.';
     } else note = 'The breakdown shows after the next message.';

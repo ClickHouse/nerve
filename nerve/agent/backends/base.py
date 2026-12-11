@@ -141,6 +141,9 @@ class BackendCapabilities:
     supports_compact: bool = False
     # A message can go into the running turn (AgentClient.steer).
     supports_steer: bool = False
+    # A chat on this backend can be forked (POST /api/sessions/fork): the
+    # runtime can branch its native conversation.
+    supports_fork: bool = True
 
 
 @runtime_checkable

@@ -63,7 +63,7 @@ in the conversation like any other MCP toolset.
 
 The `?token=` form works in local mode only. In external mode, use
 `bearer_token_env_var` (see
-[Agent backends](config.md#agent-backends-claude--codex)), which sends the token in the
+[Agent backends](config.md#agent-backends-claude--codex--antigravity)), which sends the token in the
 `Authorization` header.
 
 ## Satellite sessions
@@ -162,7 +162,11 @@ it only there.
 
 Name only tools that act as the caller. For example, `nerve_api` makes a
 system token, so its calls act as the agent and not as the person: do not
-name it.
+name it. `plan_approve` and `plan_decline` act as the caller: they record
+the person as the reviewer of the plan (see
+[Plans](plans.md#database)). With `implement_here=true`,
+`plan_approve` names the person's satellite session as the session that
+does the work.
 
 ### The hand-off tools
 
@@ -310,7 +314,7 @@ Callers that do not send the header keep their behavior:
   the `Authorization` header and act as the system actor in their session.
   When the main listener serves plain HTTP on `127.0.0.1`, they call the
   main listener (see
-  [Agent backends](config.md#agent-backends-claude--codex)). Else they call
+  [Agent backends](config.md#agent-backends-claude--codex--antigravity)). Else they call
   the loopback listener of the Codex backend, which refuses each request
   with the header with `403`.
 - A process on the machine with a token in the `Authorization` header (a

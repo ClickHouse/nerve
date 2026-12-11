@@ -5,7 +5,7 @@ import { Button, IconButton, TextField } from '../ui';
 import type { Session, AgentStatus } from '../../types/chat';
 import { groupByDate, parseTimestamp, loadCollapsedGroups, saveCollapsedGroups, loadExpandedParents, saveExpandedParents } from '../../utils/dateGroups';
 import { useShallow } from 'zustand/react/shallow';
-import { useChatStore } from '../../stores/chatStore';
+import { backendCanFork, useChatStore } from '../../stores/chatStore';
 import { useVisibleActorIds } from '../../stores/actorStore';
 import { useAuthStore } from '../../stores/authStore';
 import { SessionCreatorMarker } from './ActorLabel';
@@ -1209,6 +1209,7 @@ function SessionItem({ session, isActive, isRunning, onDelete, onRename, onToggl
   // Unsent draft for this chat (hidden on the active one — its text is in the box).
   const hasDraft = useChatStore(s => !!(s.drafts[session.id] || '').trim());
   const regenerateSessionTitle = useChatStore(s => s.regenerateSessionTitle);
+  const canFork = useChatStore(s => backendCanFork(s.backendOptions, session.backend));
   // Unread = updated since you last opened it (client-only, see readStorage).
   // Never for the open session or a running/parked one; feed-scoped via
   // showUnread.
@@ -1488,9 +1489,9 @@ function SessionItem({ session, isActive, isRunning, onDelete, onRename, onToggl
               </Button>
             )}
             {/* Forkable = has a native conversation to branch (materializes
-                after the first completed turn). Self-contained: fork, then
-                jump into the new chat. */}
-            {session.sdk_session_id && (
+                after the first completed turn), on a backend that can
+                branch it. Self-contained: fork, then jump into the new chat. */}
+            {session.sdk_session_id && canFork && (
               <Button
                 variant="subtle"
                 size="sm"

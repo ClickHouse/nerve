@@ -37,6 +37,9 @@ logger = logging.getLogger(__name__)
 
 router = APIRouter()
 
+# The names of the agent backends in error messages.
+_BACKEND_LABELS = {"claude": "Claude", "codex": "Codex", "antigravity": "Antigravity"}
+
 
 async def _cleanup_uploaded_files(db: object, session_id: str) -> None:
     """Delete uploaded files from DB and disk for a deleted session."""
@@ -97,7 +100,7 @@ class ReviewLoopRequest(BaseModel):
 class SessionCreateRequest(BaseModel):
     title: str | None = None
     source: str = "web"
-    # Agent backend for this session ("claude" | "codex"). Persisted
+    # Agent backend for this session ("claude" | "codex" | "antigravity"). Persisted
     # immediately; metadata keeps the override only for old readers.
     backend: str | None = None
     # Model for this session's turns (the composer's picker choice).
@@ -512,12 +515,14 @@ async def create_session(req: SessionCreateRequest, actor: Actor = Depends(requi
         metadata = {"backend_override": backend}
     else:
         backend = deps.engine.config.agent.backend
-    if backend == "codex":
-        preflight = await deps.engine._backends["codex"].preflight()
+    run_preflight = getattr(deps.engine._backends[backend], "preflight", None)
+    if run_preflight is not None:
+        preflight = await run_preflight()
         if not preflight.get("available"):
+            label = _BACKEND_LABELS.get(backend, backend)
             raise HTTPException(
                 status_code=503,
-                detail=f"Codex is unavailable: {preflight.get('reason', 'preflight failed')}",
+                detail=f"{label} is unavailable: {preflight.get('reason', 'preflight failed')}",
             )
     cwd = str(deps.engine.config.workspace)
     if req.cwd:

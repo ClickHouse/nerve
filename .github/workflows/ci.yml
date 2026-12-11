@@ -65,7 +65,11 @@ jobs:
         # relock, and the relock moves the pins that this job then tests. It
         # does NOT fail merely because upstream published something new, since
         # the lock is used as-is.
-        run: uv sync --extra test --locked --python ${{ matrix.python-version }}
+        #
+        # --extra antigravity installs the google-antigravity SDK and its
+        # localharness binary, so tests/test_antigravity_harness.py runs the
+        # backend against the real harness instead of skipping.
+        run: uv sync --extra test --extra antigravity --locked --python ${{ matrix.python-version }}
 
       - name: Run test suite
         # One pytest-xdist worker for each of the runner's 4 CPUs. 8 workers
