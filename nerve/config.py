@@ -3320,6 +3320,41 @@ def _delivery_min_interval(value: object) -> int:
     )
 
 
+# The cron lane (see CronConfig.max_concurrent / pause_when_interactive_busy).
+# 4 concurrent cron runs is a generous ceiling for a shared model server and
+# a sane backstop everywhere: the pile-up it prevents measured 5-wide on a
+# real instance before the lane existed.
+DEFAULT_CRON_MAX_CONCURRENT = 4
+MAX_CRON_MAX_CONCURRENT = 64
+DEFAULT_INTERACTIVE_GRACE_MINUTES = 5
+MAX_INTERACTIVE_GRACE_MINUTES = 240
+
+
+def _cron_max_concurrent(value: object) -> int:
+    """Coerce ``cron.max_concurrent`` to at least 0 (0 = uncapped).
+
+    The ceiling is applied where it acts — the cron service holds the limit
+    at ``MAX_CRON_MAX_CONCURRENT`` at every lane decision, and
+    ``nerve config validate`` warns about anything above it — as it is for
+    the delivery knobs: the config stores what was written, the limit is
+    applied where it bites.
+    """
+    n = _lenient_int(value, DEFAULT_CRON_MAX_CONCURRENT, label="cron.max_concurrent")
+    if n < 0:
+        logger.warning("cron.max_concurrent is %r, below 0; using 0", value)
+        return 0
+    return n
+
+
+def _interactive_grace_minutes(value: object) -> int:
+    """Coerce ``cron.interactive_grace_minutes`` to at least 0; the ceiling
+    (``MAX_INTERACTIVE_GRACE_MINUTES``) is applied by the cron service at
+    every lane decision, and ``nerve config validate`` warns above it."""
+    return _seconds_from_zero(
+        value, DEFAULT_INTERACTIVE_GRACE_MINUTES, "cron.interactive_grace_minutes",
+    )
+
+
 @dataclass
 class CronConfig:
     # Bare defaults (no workspace context) point at the legacy machine-local
@@ -3341,6 +3376,24 @@ class CronConfig:
     # not become a run for each burst. 0 runs the jobs for every burst; at
     # most MAX_DELIVERY_MIN_INTERVAL_SECONDS applies. Read per delivery.
     delivery_min_interval_seconds: int = DEFAULT_DELIVERY_MIN_INTERVAL_SECONDS
+    # --- The cron lane: fairness between cron runs and the person. ---
+    # How many agent cron runs may execute at once. 0 is uncapped, the
+    # behavior before the lane existed. Where every session shares one
+    # model server — a local server, or any server that serializes — cron
+    # overlap buys no parallelism and costs latency on both sides, so a
+    # small cap turns the pile-up into a queue. Workflow jobs do not take
+    # a lane slot; they have their own cap (workflows.max_concurrent_runs).
+    max_concurrent: int = DEFAULT_CRON_MAX_CONCURRENT
+    # When a non-cron session is mid-turn, a due cron fire is held off
+    # instead of starting: the interactive session has the model. A job
+    # with on_busy: queue runs once the lane quiets; on_busy: skip waits
+    # for its next scheduled fire; on_busy: protect runs regardless and
+    # is never preempted mid-run (see CronJob.on_busy).
+    pause_when_interactive_busy: bool = False
+    # The lane counts as busy for this many minutes after an interactive
+    # turn ends: a person reads, thinks and types between turns, and the
+    # point of the pause is to keep the model where the person is.
+    interactive_grace_minutes: int = DEFAULT_INTERACTIVE_GRACE_MINUTES
 
     @classmethod
     @_coerced
@@ -3374,6 +3427,13 @@ class CronConfig:
             delivery_debounce_seconds=_delivery_debounce(d.get("delivery_debounce_seconds")),
             delivery_min_interval_seconds=_delivery_min_interval(
                 d.get("delivery_min_interval_seconds"),
+            ),
+            max_concurrent=_cron_max_concurrent(d.get("max_concurrent")),
+            pause_when_interactive_busy=_as_bool(
+                d.get("pause_when_interactive_busy"), False,
+            ),
+            interactive_grace_minutes=_interactive_grace_minutes(
+                d.get("interactive_grace_minutes"),
             ),
         )
 

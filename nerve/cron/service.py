@@ -30,7 +30,16 @@ from apscheduler.triggers.interval import IntervalTrigger
 from nerve import paths
 from nerve.agent.engine import AgentEngine, NotAcceptingTurnsError, SessionClosedError
 from nerve.agent.sessions import new_cron_run_id
-from nerve.config import ConfigError, NerveConfig, _is_within, workspace_reviewed_paths
+from nerve.config import (
+    ConfigError,
+    DEFAULT_CRON_MAX_CONCURRENT,
+    DEFAULT_INTERACTIVE_GRACE_MINUTES,
+    MAX_CRON_MAX_CONCURRENT,
+    MAX_INTERACTIVE_GRACE_MINUTES,
+    NerveConfig,
+    _is_within,
+    workspace_reviewed_paths,
+)
 from nerve.cron.jobs import (
     CronJob,
     describe_reserved_job_ids,
@@ -100,7 +109,7 @@ _PAUSED_MISS = "run skipped: came due while the machine was paused (catchup: fal
 # catch-up for fires missed while the daemon was down or the machine paused,
 # by hand (the Cron page's "Run now", the trigger API), or for source records
 # that a hosted source delivered (see CronService.on_source_delivered).
-RunOrigin = Literal["schedule", "catchup", "manual", "delivery"]
+RunOrigin = Literal["schedule", "catchup", "manual", "delivery", "deferred"]
 
 # The window of the run counts that GET /api/cron/jobs gives for each job.
 _STATS_DAYS = 7
@@ -193,6 +202,51 @@ class _RunsInFlight:
             if idle is None:
                 idle = self._idle[job_id] = asyncio.Event()
             await idle.wait()
+
+
+# How long a deferred cron run waits between re-checks of the lane (see
+# CronService._resume_deferred). A shorter scan resumes the queue sooner after
+# the last interactive turn ends; a longer one spends less of the loop on an
+# idle queue. The scan also sleeps no longer than the grace still to run.
+_DEFERRED_SCAN_SECONDS = 60
+
+
+class _CronLane:
+    """The shared cap on cron runs executing at once (see cron.max_concurrent).
+
+    The count lives here; the cap is read from the config through *limit* at
+    every decision, because the config object is hot-replaceable (config_reload)
+    and a cap baked into a semaphore at construction time would go stale — the
+    rule the config-reload notes state for every re-pointed service. An
+    *uncapped* limit (0) admits everyone at once, the behaviour from before the
+    lane. A limit lowered below what is already running takes effect from the
+    next run that has not started; one raised takes effect as soon as any run
+    releases a slot and wakes the waiters.
+    """
+
+    def __init__(self, limit: Callable[[], int]) -> None:
+        self._limit = limit
+        self._active = 0
+        self._cond = asyncio.Condition()
+
+    @property
+    def active(self) -> int:
+        return self._active
+
+    def admits_now(self) -> bool:
+        """Whether a run may take a slot without waiting."""
+        limit = self._limit()
+        return limit == 0 or self._active < limit
+
+    async def acquire(self) -> None:
+        async with self._cond:
+            await self._cond.wait_for(self.admits_now)
+            self._active += 1
+
+    async def release(self) -> None:
+        async with self._cond:
+            self._active -= 1
+            self._cond.notify_all()
 
 
 # How far ahead CronService.next_scheduled() looks by default.
@@ -682,6 +736,25 @@ class CronService:
         self._drain_again: set[str] = set()
         self._delivery_tasks: dict[str, asyncio.Task] = {}
         self._delivery_started: set[asyncio.Task] = set()
+        # The cron lane (see cron.max_concurrent / pause_when_interactive_busy):
+        # the run cap itself, the interactive (neither cron: nor workflow:)
+        # sessions mid-turn, the monotonic time the last of them ended (None
+        # until one has), the jobs waiting for the lane to quiet (job id -> the
+        # UTC time of the last deferral, in deferral order), the agent runs the
+        # lane carries (session id -> (job id, on_busy), for preemption), the
+        # sessions stopped on purpose so their run closes as missed with the
+        # yield reason rather than as failed, the resume scan, the
+        # preemptions under way, and the listener installed on the session
+        # manager (to take back on stop()).
+        self._lane = _CronLane(self._lane_limit)
+        self._interactive_running: set[str] = set()
+        self._last_interactive_end: float | None = None
+        self._deferred: dict[str, datetime] = {}
+        self._lane_sessions: dict[str, tuple[str, str]] = {}
+        self._preempted: set[str] = set()
+        self._deferred_task: asyncio.Task | None = None
+        self._preempt_tasks: set[asyncio.Task] = set()
+        self._running_listener: Callable[[str, bool], None] | None = None
         # Set when stop() begins; from then on nothing new is started, by the
         # scheduler, a catch-up or a source delivery.
         self._stopping = False
@@ -690,6 +763,297 @@ class CronService:
         """Attribution of a run that the instance starts itself: a scheduled
         run, a catch-up run, a missed run, or ``nerve cron <id>``."""
         return attribution_for(self.db.system_actor)
+
+    # -- The cron lane: fairness between cron runs and the person ----------------
+    #
+    # Where every session shares one model server — a local one, or any server
+    # that serializes requests — cron runs overlapping each other, or an
+    # interactive turn, buys no parallelism and costs latency on both sides.
+    # Two knobs, both read per decision so a config reload applies without a
+    # restart (the rule in config_reload for re-pointed services): the lane
+    # caps how many agent cron runs execute at once (cron.max_concurrent), and
+    # the pause holds a due run off while an interactive session has the model
+    # (cron.pause_when_interactive_busy, with cron.interactive_grace_minutes
+    # of quiet counted as busy after the last turn ends). A held run is
+    # deferred and runs when the lane quiets (CronJob.on_busy queue), or waits
+    # for its next fire (skip); a protect job runs regardless and is never
+    # preempted. A run already in flight when an interactive turn starts is
+    # stopped (except protect) and its row closes as missed — its next fire
+    # decides whether the work still matters.
+
+    def _lane_limit(self) -> int:
+        """``cron.max_concurrent`` (0 is uncapped), read every time a run asks
+        for a slot. A value that is not a plain int — a config built by hand,
+        say — reads as the default rather than breaking the lane."""
+        raw = getattr(getattr(self.config, "cron", None), "max_concurrent", None)
+        if isinstance(raw, bool) or not isinstance(raw, int):
+            return DEFAULT_CRON_MAX_CONCURRENT
+        return min(max(raw, 0), MAX_CRON_MAX_CONCURRENT)
+
+    def _pause_enabled(self) -> bool:
+        """``cron.pause_when_interactive_busy``, read per decision; anything
+        but a plain bool reads as off."""
+        raw = getattr(
+            getattr(self.config, "cron", None), "pause_when_interactive_busy", None,
+        )
+        return raw is True
+
+    def _grace_seconds(self) -> float:
+        """``cron.interactive_grace_minutes`` in seconds, within its bounds.
+
+        The ceiling is in minutes: clamp the value first, convert after —
+        the other order would let any value under ceiling-times-60 minutes
+        through as seconds."""
+        raw = getattr(
+            getattr(self.config, "cron", None), "interactive_grace_minutes", None,
+        )
+        if isinstance(raw, bool) or not isinstance(raw, (int, float)):
+            raw = DEFAULT_INTERACTIVE_GRACE_MINUTES
+        return min(max(float(raw), 0.0), float(MAX_INTERACTIVE_GRACE_MINUTES)) * 60.0
+
+    @staticmethod
+    def _is_interactive_session(session_id: str) -> bool:
+        """Whether a turn of this session is a person waiting on the model.
+
+        Anything that is neither a cron run (``cron:``) nor a workflow run
+        (``workflow:``). A workflow run keeps its own cap and meter
+        (workflows.max_concurrent_runs): pausing every cron for the hours one
+        can run would silence the schedule rather than share the model.
+        """
+        return not session_id.startswith(("cron:", "workflow:"))
+
+    def _interactive_busy(self) -> bool:
+        """Whether the pause counts the person as holding the model now: an
+        interactive session mid-turn, or the last interactive turn ended less
+        than the grace ago (a person reads, thinks and types between turns —
+        the point of the pause is to keep the model where the person is)."""
+        if not self._pause_enabled():
+            return False
+        if self._interactive_running:
+            return True
+        if self._last_interactive_end is None:
+            return False
+        return (time.monotonic() - self._last_interactive_end) < self._grace_seconds()
+
+    def _on_session_running(self, session_id: str, running: bool) -> None:
+        """The session manager's running listener: track interactive turns,
+        and hand the model over when one starts while cron holds it.
+
+        The listener contract is synchronous — set flags and schedule work,
+        never await — so the preemption is a task of its own. Cron sessions
+        never count as the busy that defers cron (a cron run yielding to an
+        interactive turn is not the person arriving), but their turn start is
+        still looked at: see :meth:`_preempt_cron_runs` for why a hand-over
+        scheduled on the interactive side can miss a run whose turn starts
+        later than it.
+        """
+        if not self._is_interactive_session(session_id):
+            # A cron run's own turn can start while the person is mid-turn:
+            # the preemption scheduled when their turn started already ran,
+            # and this session was not running yet to be stopped by it (a
+            # cron turn queues on the engine's semaphore before it registers
+            # as running). Cover it at the source — the cron run that starts
+            # into a busy lane gives the slot back on the spot. Only a raw
+            # running interactive counts: during the grace nobody is at the
+            # keyboard, and a late-starting cron turn has the model to itself.
+            if (
+                running
+                and session_id.startswith("cron:")
+                and self._interactive_running
+                and self._pause_enabled()
+                and not self._stopping
+            ):
+                registered = self._lane_sessions.get(session_id)
+                if registered is not None and registered[1] != "protect":
+                    self._schedule_preemption(only=session_id)
+            return
+        if running:
+            self._interactive_running.add(session_id)
+            if (
+                self._pause_enabled()
+                and not self._stopping
+                and self._lane_sessions
+            ):
+                self._schedule_preemption()
+        else:
+            self._interactive_running.discard(session_id)
+            if not self._interactive_running:
+                self._last_interactive_end = time.monotonic()
+
+    def _schedule_preemption(self, *, only: str | None = None) -> None:
+        """Put the hand-over on the loop (the listener may not await)."""
+        try:
+            task = asyncio.create_task(self._preempt_cron_runs(only=only))
+        except RuntimeError:  # no running loop (a listener off the loop)
+            logger.warning(
+                "Could not schedule the preemption of cron runs for "
+                "an interactive turn (%s)", only or "all runs",
+            )
+            return
+        self._preempt_tasks.add(task)
+        task.add_done_callback(self._preempt_tasks.discard)
+
+    async def _preempt_cron_runs(self, *, only: str | None = None) -> None:
+        """Give up the cron runs in flight because an interactive turn started.
+
+        *only* narrows the sweep to one session — the run whose turn started
+        into a busy lane (see :meth:`_on_session_running`).
+
+        ``stop_turn`` without force: a cron session of a degraded runtime —
+        one whose interrupt would end background agents — answers
+        ``needs_confirmation`` and nothing is sent, which is the right call
+        for work no person asked to stop. A session that ended in the meantime
+        is left alone. Stopped runs are marked so the run closes as missed,
+        not failed; the lane slot comes back as the run winds down.
+        """
+        attribution = self._own_attribution()
+        try:
+            running = set(self.engine.sessions.get_running_ids())
+        except TypeError:
+            running = set()
+        for session_id, (job_id, on_busy) in list(self._lane_sessions.items()):
+            if only is not None and session_id != only:
+                continue
+            if on_busy == "protect":
+                continue
+            if session_id not in running:
+                continue
+            # The mark goes up before the stop is asked for, not after it:
+            # for a cron session the turn task *is* the run's own task, so
+            # stop_turn only returns once the run has fully ended — by then
+            # it has already read its mark and written its log row. A mark
+            # set after the await would always arrive too late.
+            self._preempted.add(session_id)
+            try:
+                outcome = await self.engine.stop_turn(
+                    session_id, attribution=attribution,
+                )
+            except Exception:
+                self._preempted.discard(session_id)
+                logger.warning(
+                    "Preempting the cron run of %s (%s) failed",
+                    job_id, session_id, exc_info=True,
+                )
+                continue
+            turn = outcome.get("turn") if isinstance(outcome, dict) else None
+            if turn not in ("stopped", "killed"):
+                # Nothing was stopped — the run ended on its own, or the
+                # runtime wants a person's word first. The run keeps its own
+                # ending; the mark goes back where it came from. (When a stop
+                # did land, stop_turn returned only after the run's finally
+                # ran, and that already cleared the mark.)
+                self._preempted.discard(session_id)
+                continue
+            logger.info(
+                "Stopped the cron run of %s (%s): an interactive turn started",
+                job_id, session_id,
+            )
+
+    async def _yield_if_interactive_busy(
+        self, job: CronJob, origin: RunOrigin, log_id: int | None = None,
+    ) -> bool:
+        """Whether the pause holds this run off right now; True means handled
+        and the caller returns.
+
+        A ``queue`` job is deferred and runs when the lane quiets (see
+        :meth:`_resume_deferred`); a ``skip`` job waits for its next fire.
+        Manual runs and ``protect`` jobs never wait: the person who pressed
+        Run may know better than the session list. *log_id*, when given, is
+        the run's already-open log row — the pause catching a run a second
+        time, after it queued behind a lane slot — closed with the reason.
+        """
+        if origin == "manual" or job.on_busy == "protect" or not self._interactive_busy():
+            return False
+        if job.on_busy == "skip":
+            reason = "an interactive session holds the model (on_busy: skip)"
+            outcome = f"skipped: {reason}"
+            logger.info("Skipping cron job %s: %s", job.id, reason)
+        else:
+            reason = "an interactive session holds the model"
+            outcome = f"deferred: {reason}"
+            logger.info("Deferring cron job %s: %s", job.id, reason)
+            self._deferred[job.id] = datetime.now(UTC)
+            self._arm_deferred_resume()
+        if log_id is not None:
+            # The row closes as missed, not success: nothing ran. Interval
+            # alignment and the startup catch-up read success as the job
+            # having done its work; missed keeps both looking at the last
+            # run that really produced something — the same status
+            # log_cron_missed uses for a fire the scheduler dropped.
+            await self.db.log_cron_finish(log_id, "missed", error=outcome)
+        return True
+
+    def _arm_deferred_resume(self) -> None:
+        """One scan task at a time is enough: it re-checks the queue until it
+        is empty, and a deferral that lands while it runs is picked up by the
+        same scan."""
+        if self._stopping or not self._deferred:
+            return
+        if self._deferred_task is not None and not self._deferred_task.done():
+            return
+        try:
+            task = asyncio.create_task(self._resume_deferred())
+        except RuntimeError:
+            logger.warning("Could not schedule the resume of deferred cron runs")
+            return
+        self._deferred_task = task
+
+        def _done(finished: asyncio.Task) -> None:
+            if self._deferred_task is finished:
+                self._deferred_task = None
+
+        task.add_done_callback(_done)
+
+    async def _resume_deferred(self) -> None:
+        """Run deferred jobs, in deferral order, once the lane quiets.
+
+        The busy check is re-made before every job: an interactive turn that
+        started meanwhile re-defers the run (its own entry check), and the
+        scan keeps going while the queue is not empty — a grace period ends
+        when it ends, and new deferrals can land during the scan. Sleeping no
+        longer than the grace still to run starts the queue promptly after
+        the last turn.
+        """
+        try:
+            while self._deferred and not self._stopping:
+                if not self.engine.accepting_turns:
+                    return
+                if self._interactive_busy():
+                    wait = _DEFERRED_SCAN_SECONDS
+                    if (
+                        not self._interactive_running
+                        and self._last_interactive_end is not None
+                    ):
+                        remaining = self._grace_seconds() - (
+                            time.monotonic() - self._last_interactive_end
+                        )
+                        wait = min(wait, max(remaining, 1.0))
+                    await asyncio.sleep(wait)
+                    continue
+                job_id = next(iter(self._deferred))
+                del self._deferred[job_id]
+                job = next((j for j in self._jobs if j.id == job_id), None)
+                if job is None or not job.enabled:
+                    continue  # a reload retired it; nobody waits for it
+                logger.info("Lane quiet: running the deferred cron job %s", job_id)
+                try:
+                    await self._run_job_wrapper(job, None, origin="deferred")
+                except asyncio.CancelledError:
+                    # A deferred leg can die with its runtime: a hand-over
+                    # that ended in a kill, or the scheduler shutting down.
+                    # Only a stopping service takes the cancellation as its
+                    # own — otherwise the scan survives and the rest of the
+                    # queue still gets its turn.
+                    if self._stopping:
+                        raise
+                    logger.info(
+                        "The deferred run of %s was cancelled; the queue moves on",
+                        job_id,
+                    )
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            logger.exception("Resuming the deferred cron runs failed")
 
     async def start(self) -> None:
         """Load jobs and start the scheduler."""
@@ -783,6 +1147,21 @@ class CronService:
         self.scheduler.add_listener(
             lambda _event: self._schedule_changed(), EVENT_JOB_MAX_INSTANCES,
         )
+
+        # The cron lane hears about interactive turns here (see
+        # _on_session_running), counting sessions already mid-turn from
+        # before this service existed. One bound method: what is registered
+        # and what stop() takes back are the same object.
+        listener = self._on_session_running
+        self.engine.sessions.add_running_listener(listener)
+        self._running_listener = listener
+        try:
+            already_running = set(self.engine.sessions.get_running_ids())
+        except TypeError:  # a stand-in session manager that answers nothing
+            already_running = set()
+        self._interactive_running = {
+            s for s in already_running if self._is_interactive_session(s)
+        }
 
         self.scheduler.start()
         logger.info(
@@ -1258,27 +1637,40 @@ class CronService:
 
     async def stop(self) -> None:
         """Stop the clock watcher, the catch-ups it started, the schedule
-        listeners still running, the runs for delivered source records, and
-        the scheduler.
+        listeners still running, the runs for delivered source records, the
+        deferred-run scan and the lane's preemptions, and the scheduler.
 
         Nothing new starts once this begins: the scheduler is paused first, and
         the clock check, the catch-ups, the schedule listeners and the source
         deliveries do nothing more. The watcher, the catch-ups, the listener
-        tasks and the runs for delivered source records, pending or already
-        going, are cancelled and given ``_STOP_WAIT_SECONDS`` to wind down;
-        then the scheduler shuts down, which cancels the runs it has in
-        flight. Stopping again does nothing.
+        tasks, the deferred-run scan, the preemptions and the runs for
+        delivered source records, pending or already going, are cancelled and
+        given ``_STOP_WAIT_SECONDS`` to wind down; then the scheduler shuts
+        down, which cancels the runs it has in flight. The deferred queue is
+        machine-state, not a promise: after a restart the job's catch-up (or
+        its next fire) decides what runs. Stopping again does nothing.
         """
         if self._stopping:
             return
         self._stopping = True
         if self.scheduler.running:
             self.scheduler.pause()
+        if self._running_listener is not None:
+            try:
+                self.engine.sessions.remove_running_listener(self._running_listener)
+            except Exception:
+                logger.warning(
+                    "Could not remove the cron lane's session listener",
+                    exc_info=True,
+                )
+            self._running_listener = None
+        self._deferred.clear()
         watcher, self._clock_watch_task = self._clock_watch_task, None
         pending = {
             t for t in (
                 watcher, *self._catchup_tasks, *self._listener_tasks,
                 *self._delivery_tasks.values(), *self._delivery_started,
+                self._deferred_task, *self._preempt_tasks,
             )
             if t is not None
         }
@@ -1996,6 +2388,15 @@ class CronService:
         try:
             if not self._may_start(job.id, origin, lock=job.lock):
                 return
+            if origin != "deferred":
+                # A start that really goes through serves the job's deferred
+                # run too: the fire (or delivery, or hand start) supersedes
+                # the one that was deferred, so the resume scan does not run
+                # the job twice in a minute. Only a start that got this far
+                # earns that — a start _may_start refused says nothing about
+                # the deferred run still waiting. A deferred start consumed
+                # its queue entry before the wrapper was called.
+                self._deferred.pop(job.id, None)
             with self._runs.track(job.id, origin):
                 if job.lock:
                     lock = self._job_locks.setdefault(job.id, asyncio.Lock())
@@ -2027,6 +2428,13 @@ class CronService:
         """
         if origin == "catchup" and self._runs.running(job_id):
             logger.info("Not catching up %s: a run of it is still going", job_id)
+            return False
+        if origin == "deferred" and self._runs.running(job_id):
+            # The deferred run waited for the lane to quiet; a run of the job
+            # started meanwhile (its next fire, say) stands in for it.
+            logger.info(
+                "Not running the deferred %s: a run of it is still going", job_id,
+            )
             return False
         if origin == "schedule" and self._runs.running(job_id, "catchup"):
             logger.info(
@@ -2067,6 +2475,14 @@ class CronService:
         # catch-up after the restart sees the job as overdue.
         if not self.engine.accepting_turns:
             logger.info("Skipping cron job %s: Nerve is draining", job.id)
+            return
+
+        # The pause of the cron lane: while the person holds the model, a
+        # queue job defers to the resume scan and a skip job waits for its
+        # next fire (see _yield_if_interactive_busy). Ahead of the gates so
+        # their record_run side effects — the watermarks they advance — wait
+        # for a run that really starts.
+        if await self._yield_if_interactive_busy(job, origin):
             return
 
         # Pre-check: skip if any configured run gate is unsatisfied. A run
@@ -2112,7 +2528,38 @@ class CronService:
 
         session_id: str | None = None
 
+        # The lane takes an agent run's slot here, so a run queued behind the
+        # cron runs ahead of it reads as this open log row waiting, not as a
+        # fire that went missing. A workflow launch returned above and a
+        # source runner never reaches this method: neither holds a model turn
+        # of its own while it launches, and each has its own cap.
         try:
+            await self._lane.acquire()
+        except asyncio.CancelledError:
+            # Died waiting for a slot — a shutdown with runs queued behind
+            # the cap. Close the row it opened (missed, like any fire that
+            # produced nothing) rather than leave it "going" forever: an
+            # open row holds the restart's catch-up off the job. The lane
+            # was never entered, so there is no slot to give back.
+            try:
+                await self.db.log_cron_finish(
+                    log_id, "missed",
+                    error="cancelled while waiting for a slot",
+                )
+            except Exception:  # a closing database may lose the row; the shutdown goes on
+                logger.warning(
+                    "Could not close the run log of %s, which died waiting "
+                    "for a lane slot", job.id, exc_info=True,
+                )
+            raise
+        try:
+            # The pause found the lane quiet at the fire; waiting for a slot
+            # takes time, and an interactive turn may have started since.
+            # Re-ask before any session exists — the gates ran, but nothing
+            # they record has, and the open log row closes with the reason.
+            if await self._yield_if_interactive_busy(job, origin, log_id=log_id):
+                return
+
             model = job.model or self.config.agent.cron_model
             effort = job.effort or None  # per-job effort override; None = source default (cron_effort)
             rotated = False
@@ -2141,6 +2588,13 @@ class CronService:
                     "Failed to link cron log %s to session %s: %s",
                     log_id, session_id, e,
                 )
+
+            # Register the run with the lane: this session carries this job,
+            # and the job's on_busy says whether a hand-over may stop it. Any
+            # yield mark from an earlier run through a persistent session is
+            # cleared before this one starts.
+            self._preempted.discard(session_id)
+            self._lane_sessions[session_id] = (job.id, job.on_busy)
 
             if job.session_mode == "persistent":
                 # Determine prompt: full on first run, short reminder on subsequent
@@ -2194,7 +2648,21 @@ class CronService:
             output = response if len(response) <= 2000 else "…" + response[-2000:]
             if rotated:
                 output = "[context rotated] " + output
-            if result.outcome.ok:
+            if session_id in self._preempted:
+                # The run gave the model up on purpose for an interactive
+                # turn (see _preempt_cron_runs): missed, not success (the
+                # work was not done) and not error (nothing broke, no
+                # health notice) — the job's next fire decides whether the
+                # work still matters. The mark is checked first, before the
+                # outcome: an interrupted turn can come back through any of
+                # the outcome shapes, and none of them is the run's own end.
+                await self.db.log_cron_finish(
+                    log_id, "missed",
+                    error="yielded to an interactive turn",
+                    session_id=session_id,
+                )
+                logger.info("Cron job %s yielded to an interactive turn", job.id)
+            elif result.outcome.ok:
                 await self.db.log_cron_finish(
                     log_id, "success", output=output, session_id=session_id,
                 )
@@ -2210,6 +2678,29 @@ class CronService:
                     job.id, log_id, "error", error=error, session_id=session_id,
                 )
 
+        except asyncio.CancelledError:
+            # The run died with a cancellation instead of an outcome: either
+            # a hand-over the runtime could only kill (the mark went up
+            # before the stop was asked for — see _preempt_cron_runs), or the
+            # daemon going down with a run still in flight. Close the row
+            # either way — an open row reads as a run still going forever,
+            # and holds the restart's catch-up off the job — then let the
+            # cancellation travel on.
+            reason = (
+                "yielded to an interactive turn"
+                if session_id in self._preempted
+                else "cancelled while it was going"
+            )
+            try:
+                await self.db.log_cron_finish(
+                    log_id, "missed", error=reason, session_id=session_id,
+                )
+            except Exception:  # a closing database may lose the row; the shutdown goes on
+                logger.warning(
+                    "Could not close the run log of %s after its cancellation",
+                    job.id, exc_info=True,
+                )
+            raise
         except Exception as e:
             logger.error("Cron job %s failed: %s", job.id, e, exc_info=True)
             await self.db.log_cron_finish(
@@ -2218,6 +2709,16 @@ class CronService:
             await self._send_health_notice(
                 job.id, log_id, "error", error=str(e), session_id=session_id,
             )
+        finally:
+            # Whatever ended the run — done, failed, yielded, cancelled —
+            # the lane forgets it and gives the slot back. The yield mark
+            # goes with it: by here the run has read it (or died before it
+            # could), and a mark for a session that is over would only
+            # mislabel whatever next runs through that session id.
+            if session_id is not None:
+                self._lane_sessions.pop(session_id, None)
+                self._preempted.discard(session_id)
+            await self._lane.release()
 
     async def _send_gate_notices(self, job_id: str, notices: list) -> None:
         """Send the notices that the job's gates give about their own checks

@@ -330,6 +330,8 @@ def validate_config_bundle(
         _validate_source_schedules(config, result)
         _validate_delivery_debounce(config, result)
         _validate_delivery_min_interval(config, result)
+        _validate_cron_lane_limit(config, result)
+        _validate_interactive_grace(config, result)
         _validate_public_url(merged, config, result)
     # Files of the bundle that were actually opened, so "it validated" can be
     # told from "it found nothing to validate".
@@ -904,6 +906,29 @@ def _validate_delivery_min_interval(config, result: ValidationResult) -> None:
             f"{cfg.MAX_DELIVERY_MIN_INTERVAL_SECONDS}, so a hosted delivery is left "
             f"to a scheduled run for {cfg.MAX_DELIVERY_MIN_INTERVAL_SECONDS}s after a "
             f"run at most"
+        )
+
+
+def _validate_cron_lane_limit(config, result: ValidationResult) -> None:
+    """``cron.max_concurrent`` above its ceiling runs with the ceiling."""
+    limit = config.cron.max_concurrent
+    if isinstance(limit, int) and limit > cfg.MAX_CRON_MAX_CONCURRENT:
+        result.warnings.append(
+            f"cron.max_concurrent: {limit} is above the ceiling of "
+            f"{cfg.MAX_CRON_MAX_CONCURRENT}, so at most "
+            f"{cfg.MAX_CRON_MAX_CONCURRENT} agent cron runs execute at once"
+        )
+
+
+def _validate_interactive_grace(config, result: ValidationResult) -> None:
+    """``cron.interactive_grace_minutes`` above its ceiling is the ceiling."""
+    minutes = config.cron.interactive_grace_minutes
+    if isinstance(minutes, int) and minutes > cfg.MAX_INTERACTIVE_GRACE_MINUTES:
+        result.warnings.append(
+            f"cron.interactive_grace_minutes: {minutes} is above the ceiling of "
+            f"{cfg.MAX_INTERACTIVE_GRACE_MINUTES}, so the cron lane counts as "
+            f"busy for at most {cfg.MAX_INTERACTIVE_GRACE_MINUTES} minutes after "
+            "the last interactive turn ends"
         )
 
 
