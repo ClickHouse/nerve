@@ -1,0 +1,68 @@
+# Starts the job of the private code-only mirror of this repository at once,
+# so that it does not wait for its schedule. The job reads the state of the
+# repositories and decides what to do; this workflow only says "run now".
+#
+# The same file also runs in the mirror, which has the same tree.
+#
+# It does nothing until the repository has the variable
+# MIRROR_TRIGGER_CLIENT_ID and the secrets MIRROR_TRIGGER_PRIVATE_KEY and
+# MIRROR_TRIGGER_REPO (the name of the job repository). The App behind them
+# has Actions write on the job repository and nothing else. With a stolen
+# key one can start, cancel or re-run runs there and read their logs, but
+# not get the job's keys or change its code: the job checks that. No code
+# is checked out here, so no code of a pull request runs with the secrets.
+name: Mirror trigger
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    types: [opened, synchronize, edited, closed, reopened, ready_for_review, converted_to_draft]
+  pull_request_review:
+    types: [submitted, dismissed]
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+
+permissions: {}
+
+jobs:
+  trigger:
+    # In this repository: a push to main (the job syncs it), and events of
+    # the job's own pull requests from publish/ branches (the job merges
+    # them). In the mirror: events of its pull requests (the job publishes
+    # or holds them), but not a push to main, which is the sync itself.
+    if: >-
+      vars.MIRROR_TRIGGER_CLIENT_ID != '' && (
+        (github.repository == 'ClickHouse/nerve' && (
+          github.event_name == 'push' ||
+          (github.event_name == 'workflow_run' &&
+            github.event.workflow_run.head_repository.full_name == github.repository &&
+            startsWith(github.event.workflow_run.head_branch, 'publish/')) ||
+          ((github.event_name == 'pull_request' || github.event_name == 'pull_request_review') &&
+            github.event.pull_request.head.repo.full_name == github.repository &&
+            startsWith(github.event.pull_request.head.ref, 'publish/'))
+        )) ||
+        (github.repository != 'ClickHouse/nerve' &&
+          (github.event_name == 'pull_request' || github.event_name == 'pull_request_review'))
+      )
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    concurrency:
+      group: mirror-trigger
+      cancel-in-progress: true
+    steps:
+      - id: token
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ vars.MIRROR_TRIGGER_CLIENT_ID }}
+          private-key: ${{ secrets.MIRROR_TRIGGER_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: ${{ secrets.MIRROR_TRIGGER_REPO }}
+          permission-actions: write
+      - name: Start the mirror job
+        env:
+          GH_TOKEN: ${{ steps.token.outputs.token }}
+          OWNER: ${{ github.repository_owner }}
+          REPO: ${{ secrets.MIRROR_TRIGGER_REPO }}
+        run: gh workflow run mirror.yml --repo "$OWNER/$REPO" --ref main
