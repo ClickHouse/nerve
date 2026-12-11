@@ -123,6 +123,37 @@ async def test_turn_streams_text_usage_and_cost(tmp_path, fake):
 
 
 @pytest.mark.asyncio
+async def test_model_requests_carry_the_inference_headers(tmp_path, fake, monkeypatch):
+    """External mode: every model request names the session's principal,
+    trigger and origin, as the Claude and Codex backends' requests do."""
+    import nerve.inference_principal as principal_mod
+
+    monkeypatch.setattr(principal_mod, "_is_external_mode", lambda: True)
+    principal = "00000000-0000-4000-8000-000000000001"
+    client = await _backend(tmp_path, fake).create_client(_spec(
+        tmp_path,
+        inference_principal=principal,
+        inference_trigger="cron",
+        inference_origin="cron=inbox-sweep",
+    ))
+    try:
+        before = len(fake.model_requests())
+        await _turn(client, "RUN_CMD echo hi")
+        requests = fake.model_requests()[before:]
+        # The turn's first model call and the one after the tool result.
+        assert len(requests) == 2
+        for request in requests:
+            headers = request["headers"]
+            assert headers["x-nerve-inference-principal"] == principal
+            assert headers["x-nerve-inference-trigger"] == "cron"
+            assert headers["x-nerve-inference-origin"] == "cron=inbox-sweep"
+            # The placeholder key: a proxy in front of the endpoint replaces it.
+            assert headers["x-goog-api-key"] == "nerve-endpoint"
+    finally:
+        await client.disconnect()
+
+
+@pytest.mark.asyncio
 async def test_command_tool_use_and_result(tmp_path, fake):
     client = await _backend(tmp_path, fake).create_client(_spec(tmp_path))
     try:
