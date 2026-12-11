@@ -2016,11 +2016,15 @@ async def _load_uploaded_files(
             b64 = await asyncio.to_thread(
                 lambda d=data: base64.b64encode(d).decode("utf-8"),
             )
-            images.append({
+            attachment = {
                 "type": "base64",
                 "media_type": media_type,
                 "data": b64,
-            })
+            }
+            if file_type == "pdf":
+                # A backend that cannot take the PDF points the agent here.
+                attachment["path"] = str(disk_path.resolve())
+            images.append(attachment)
             image_refs.append({
                 "type": "image" if file_type == "image" else "file",
                 "url": f"/api/files/uploads/{file_id}",

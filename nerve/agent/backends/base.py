@@ -59,6 +59,8 @@ class TurnInput:
     ``{"media_type": str, "data": <base64 str>}`` or ``{"path": str}``.
     ``documents``: PDF/document blocks (Claude-native; other backends
     surface an inline unsupported-input note instead of dropping them).
+    A PDF in either list may also carry ``path``, its saved copy, which a
+    backend names to the agent when it cannot send the PDF itself.
     """
 
     text: str
