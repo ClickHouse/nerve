@@ -42,6 +42,13 @@ const STATUS_LABELS: Record<string, string> = {
   writing: 'Writing...',
 };
 
+// The colours of the header's agent backend badge, one hue per backend.
+const BACKEND_BADGE: Record<string, string> = {
+  claude: 'text-hue-orange border-hue-orange/25 bg-hue-orange/10',
+  codex: 'text-hue-teal border-hue-teal/25 bg-hue-teal/10',
+  antigravity: 'text-hue-blue border-hue-blue/25 bg-hue-blue/10',
+};
+
 /**
  * The chat page. What a widget of an answer saves is kept with its chat, so
  * everything the page shows is told which chat it is in. A stored message
@@ -410,9 +417,7 @@ function ChatPageView() {
                     // Which backend is running is identity, not status, so
                     // this stays on the `hue-*` scale.
                     className={`hidden md:inline shrink-0 text-2xs uppercase tracking-wide px-1.5 py-0.5 rounded border ${
-                      backend === 'codex'
-                        ? 'text-hue-teal border-hue-teal/25 bg-hue-teal/10'
-                        : 'text-hue-orange border-hue-orange/25 bg-hue-orange/10'
+                      BACKEND_BADGE[backend] ?? BACKEND_BADGE.claude
                     }`}
                   >
                     {backend}

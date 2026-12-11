@@ -348,7 +348,7 @@ interface ChatState {
   // current pick (null = use the server default).
   availableModels: { id: string; provider: string; backend: string }[];
   modelDefaults: Record<string, string>;
-  // Agent backends for the new-chat selector (claude / codex). Codex also
+  // Agent backends for the new-chat selector (claude / codex / antigravity). Codex also
   // lists the Daybreak program of each model that has one (daybreakPrograms).
   backendOptions: { id: string; label: string; model: string; models?: string[]; available?: boolean; reason?: string; daybreak_programs?: Record<string, string> }[];
   backendDefault: string | null;
