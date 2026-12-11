@@ -89,6 +89,12 @@ SENT_IMAGE_TYPES = {
 # The largest image that send_file keeps a copy of: the size limit of an
 # upload of the web UI. A larger image shows from its path.
 MAX_SENT_COPY_BYTES = 20 * 1024 * 1024
+# The bytes of all copies together. A new copy over it deletes the oldest
+# copies, and their messages show the file from its path.
+MAX_SENT_COPIES_BYTES = 1024 * 1024 * 1024
+# The ``file_type`` of a copy in ``uploaded_files``. It is no "image": no
+# message attaches a copy as an upload of the person.
+SENT_COPY_FILE_TYPE = "sent"
 # The end of a send_file result that names the copy. It is the last
 # sentence, after the file name, so a file name cannot name a copy. The web
 # chat (``SendFileBlock.tsx``) reads the same sentence.
@@ -113,23 +119,49 @@ def _read_bounded(path: Path, limit: int) -> bytes | None:
     return None if len(data) > limit else data
 
 
-async def keep_sent_copy(db: Any, workspace: Path, session_id: str, path: Path) -> str | None:
-    """Keep a copy of the image at *path* that send_file sends in *session_id*.
+async def _remove_oldest_copies(db: Any, kept: str) -> None:
+    """Delete the oldest copies while all copies have more than
+    :data:`MAX_SENT_COPIES_BYTES`. The copy *kept* stays. A failure only
+    leaves the copies as they are."""
+    try:
+        excess = await db.uploaded_files_bytes(SENT_COPY_FILE_TYPE) - MAX_SENT_COPIES_BYTES
+        if excess <= 0:
+            return
+        for record in await db.oldest_uploaded_files(SENT_COPY_FILE_TYPE, 1000):
+            if excess <= 0:
+                break
+            if record["id"] == kept:
+                continue
+            await asyncio.to_thread(Path(record["disk_path"]).unlink, missing_ok=True)
+            await db.delete_uploaded_file(record["id"])
+            excess -= record["file_size"] or 0
+    except Exception as e:
+        logger.warning("send_file deleted no old copies: %s", e)
 
-    The copy goes to ``<workspace>/.uploads/<session id>/`` and into
+
+async def keep_sent_copy(
+    db: Any, workspace: Path, session_id: str, asked: str, patterns: list[str],
+) -> str | None:
+    """Keep a copy of the image that send_file sends from *asked* in *session_id*.
+
+    Only of a file that ``GET /api/files/download`` serves for *asked*:
+    a file that ``files.exclude`` (*patterns*) hides gets no copy. The copy
+    goes to ``<workspace>/.uploads/<session id>/`` and into
     ``uploaded_files``, like an upload, so deleting the session deletes it.
     Its ID comes from the session, the file name and the bytes: a second
     send of the same file keeps no second copy, and a send after a change
     keeps a new one. Returns the ID, or None: the file is no image of the
-    chat or is too large, the session does not exist, or the save failed.
-    Then the message shows the file from its path.
+    chat, is hidden or too large, the session does not exist, or the save
+    failed. Then the message shows the file from its path.
     """
-    media_type = SENT_IMAGE_TYPES.get(path.suffix.lower())
-    if media_type is None or db is None:
-        return None
-    from nerve.gateway.routes.files import session_upload_dir
+    from nerve.gateway.routes.files import download_target, session_upload_dir
 
+    name_of_asked = Path(asked).name
     try:
+        path = download_target(workspace, asked, patterns)
+        media_type = SENT_IMAGE_TYPES.get(path.suffix.lower()) if path is not None else None
+        if path is None or media_type is None or db is None:
+            return None
         if await db.get_session(session_id) is None:
             return None
         directory = session_upload_dir(session_id, workspace)
@@ -153,8 +185,8 @@ async def keep_sent_copy(db: Any, workspace: Path, session_id: str, path: Path) 
             try:
                 await db.save_uploaded_file(
                     file_id=file_id, session_id=session_id, filename=name,
-                    media_type=media_type, file_type="image", file_size=len(data),
-                    disk_path=str(target),
+                    media_type=media_type, file_type=SENT_COPY_FILE_TYPE,
+                    file_size=len(data), disk_path=str(target),
                 )
             except Exception:
                 # Two sends of one file at once: the other one recorded it.
@@ -162,16 +194,19 @@ async def keep_sent_copy(db: Any, workspace: Path, session_id: str, path: Path) 
                     # Unrecorded, nothing would ever delete it.
                     target.unlink(missing_ok=True)
                     raise
+            await _remove_oldest_copies(db, file_id)
         return file_id
     except Exception as e:
-        logger.warning("send_file kept no copy of %s: %s", path.name, e)
+        logger.warning("send_file kept no copy of %s: %s", name_of_asked, e)
         return None
 
 
 __all__ = [
     "INVISIBLE_CHARS",
     "MAX_SAVED_NAME_BYTES",
+    "MAX_SENT_COPIES_BYTES",
     "MAX_SENT_COPY_BYTES",
+    "SENT_COPY_FILE_TYPE",
     "SENT_IMAGE_TYPES",
     "keep_sent_copy",
     "label_text",

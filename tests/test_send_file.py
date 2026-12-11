@@ -630,19 +630,28 @@ class TestSentCopy:
     later change of the file does not change the message."""
 
     @staticmethod
-    async def _send(tmp_path, db, name: str, data: bytes, *, session: bool = True, channel: str | None = "web"):
+    async def _call(engine, workspace, db, file_path: str) -> str:
         from nerve.agent import tools
 
+        with patch.object(tools, "_workspace", workspace), patch.object(tools, "_engine", engine), \
+                patch.object(tools, "_db", db), patch.object(tools, "_config", engine.config):
+            result = await tools._send_file_impl({"file_path": file_path}, "sess")
+        return result["content"][0]["text"]
+
+    @classmethod
+    async def _send(
+        cls, tmp_path, db, name: str, data: bytes, *, session: bool = True, channel: str | None = "web",
+        exclude: list[str] | None = None,
+    ):
         engine, workspace = TestWebChannel._engine(tmp_path, db)
+        engine.config.files.exclude = list(exclude or [])
         if session and await db.get_session("sess") is None:
             await db.create_session("sess", source="web", actor=None)
         path = workspace / name
+        path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(data)
         engine._active_channel["sess"] = channel
-        with patch.object(tools, "_workspace", workspace), patch.object(tools, "_engine", engine), \
-                patch.object(tools, "_db", db):
-            result = await tools._send_file_impl({"file_path": str(path)}, "sess")
-        return result["content"][0]["text"], workspace
+        return await cls._call(engine, workspace, db, str(path)), workspace
 
     async def test_an_image_keeps_a_copy_as_it_is_sent(self, tmp_path, db):
         from nerve.channels.uploads import sent_copy_id
@@ -652,7 +661,9 @@ class TestSentCopy:
         assert copy is not None
         assert first == f"Sent file: chart.png (3 bytes). The chat keeps copy {copy}."
         record = await db.get_uploaded_file(copy)
-        assert (record["session_id"], record["filename"], record["media_type"]) == ("sess", "chart.png", "image/png")
+        assert (record["session_id"], record["filename"], record["media_type"], record["file_type"]) == (
+            "sess", "chart.png", "image/png", "sent",
+        )
         kept = Path(record["disk_path"])
         assert kept.parent == (workspace / ".uploads" / "sess").resolve()
         assert kept.read_bytes() == b"one"
@@ -691,6 +702,63 @@ class TestSentCopy:
             text, workspace = await self._send(tmp_path, db, "big.png", b"png")
         assert text == "Sent file: big.png (3 bytes)"
         assert not (workspace / ".uploads").exists()
+
+    async def test_no_copy_of_an_image_that_files_exclude_hides(self, tmp_path, db):
+        for name in ("private/a.png", "draft.secret.png", "node_modules/pkg/logo.png"):
+            text, workspace = await self._send(tmp_path, db, name, b"png", exclude=["private", "*.secret.png"])
+            assert text == f"Sent file: {Path(name).name} (3 bytes)"
+        assert not (workspace / ".uploads").exists()
+
+    async def test_no_copy_through_a_link_to_a_hidden_image(self, tmp_path, db):
+        engine, workspace = TestWebChannel._engine(tmp_path, db)
+        engine.config.files.exclude = ["private"]
+        engine._active_channel["sess"] = "web"
+        await db.create_session("sess", source="web", actor=None)
+        (workspace / "private").mkdir()
+        (workspace / "private" / "a.png").write_bytes(b"png")
+        os.symlink(workspace / "private" / "a.png", workspace / "shown.png")
+        text = await self._call(engine, workspace, db, str(workspace / "shown.png"))
+        assert text == "Sent file: a.png (3 bytes)"
+        assert not (workspace / ".uploads").exists()
+
+    async def test_a_new_copy_over_the_budget_deletes_the_oldest_copies(self, tmp_path, db):
+        from nerve.channels import uploads
+        from nerve.channels.uploads import sent_copy_id
+
+        with patch.object(uploads, "MAX_SENT_COPIES_BYTES", 10):
+            first, _ = await self._send(tmp_path, db, "a.png", b"12345678")
+            second, _ = await self._send(tmp_path, db, "b.png", b"abcdefgh")
+        old = sent_copy_id(first)
+        new = sent_copy_id(second)
+        assert old and new
+        assert await db.get_uploaded_file(old) is None
+        assert len(list((tmp_path / "ws" / ".uploads" / "sess").iterdir())) == 1
+        assert Path((await db.get_uploaded_file(new))["disk_path"]).read_bytes() == b"abcdefgh"
+
+    async def test_a_copy_over_the_budget_on_its_own_stays(self, tmp_path, db):
+        from nerve.channels import uploads
+        from nerve.channels.uploads import sent_copy_id
+
+        with patch.object(uploads, "MAX_SENT_COPIES_BYTES", 5):
+            text, _ = await self._send(tmp_path, db, "a.png", b"12345678")
+        kept = await db.get_uploaded_file(sent_copy_id(text))
+        assert Path(kept["disk_path"]).read_bytes() == b"12345678"
+
+    async def test_the_budget_counts_only_copies(self, tmp_path, db):
+        from nerve.channels import uploads
+        from nerve.channels.uploads import sent_copy_id
+
+        await db.create_session("sess", source="web", actor=None)
+        await db.save_uploaded_file(
+            file_id="upload1", session_id="sess", filename="photo.png", media_type="image/png",
+            file_type="image", file_size=100, disk_path=str(tmp_path / "photo.png"),
+        )
+        with patch.object(uploads, "MAX_SENT_COPIES_BYTES", 10):
+            first, _ = await self._send(tmp_path, db, "a.png", b"1234")
+            second, _ = await self._send(tmp_path, db, "b.png", b"abcd")
+        assert await db.get_uploaded_file("upload1") is not None
+        assert await db.get_uploaded_file(sent_copy_id(first)) is not None
+        assert await db.get_uploaded_file(sent_copy_id(second)) is not None
 
     async def test_no_copy_without_a_session(self, tmp_path, db):
         text, workspace = await self._send(tmp_path, db, "a.png", b"png", session=False)

@@ -445,9 +445,10 @@ async def send_file_handler(ctx: ToolContext, args: dict) -> ToolResult:
     a string-prefix check would let ``/srv/ws-evil/secret.txt`` slip past
     a workspace of ``/srv/ws``.
 
-    For an image, the session keeps a copy of the file as it is sent
-    (:func:`~nerve.channels.uploads.keep_sent_copy`), and the result ends
-    with the sentence that names the copy. The web chat shows the copy.
+    For an image that the download route serves, the session keeps a copy
+    of the file as it is sent (:func:`~nerve.channels.uploads.keep_sent_copy`),
+    and the result ends with the sentence that names the copy. The web chat
+    shows the copy.
     """
     from nerve.channels.uploads import keep_sent_copy, sent_copy_note
 
@@ -469,9 +470,11 @@ async def send_file_handler(ctx: ToolContext, args: dict) -> ToolResult:
     file_size = resolved.stat().st_size
 
     copy_note = ""
-    if ctx.workspace:
+    config = ctx.config if ctx.config is not None else getattr(ctx.engine, "config", None)
+    if ctx.workspace and config is not None:
         db = ctx.db if ctx.db is not None else getattr(ctx.engine, "db", None)
-        copy_id = await keep_sent_copy(db, ctx.workspace, ctx.session_id, resolved)
+        # The path as the chat's card asks the download route for it.
+        copy_id = await keep_sent_copy(db, ctx.workspace, ctx.session_id, file_path, config.files.patterns)
         if copy_id:
             copy_note = sent_copy_note(copy_id)
 
