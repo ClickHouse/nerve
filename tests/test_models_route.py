@@ -19,8 +19,11 @@ import pytest
 
 
 class FakeCodexBackend:
-    def __init__(self, preflight: dict[str, Any]):
+    def __init__(self, preflight: dict[str, Any], *, supports_fork: bool = True):
+        from nerve.agent.backends.base import BackendCapabilities
+
         self._preflight = preflight
+        self.capabilities = BackendCapabilities(supports_fork=supports_fork)
 
     async def preflight(self) -> dict[str, Any]:
         return self._preflight
@@ -77,7 +80,7 @@ def make_client(bypass_auth):
         if codex_preflight is not None:
             backends["codex"] = FakeCodexBackend(codex_preflight)
         if antigravity_preflight is not None:
-            backends["antigravity"] = FakeCodexBackend(antigravity_preflight)
+            backends["antigravity"] = FakeCodexBackend(antigravity_preflight, supports_fork=False)
         engine = SimpleNamespace(_backends=backends)
         init_deps(engine=engine, db=None)  # type: ignore[arg-type]
 
@@ -286,12 +289,45 @@ class TestListModels:
         assert option["available"] is False
         assert option["reason"] == "needs the optional extra"
 
-    def test_antigravity_not_registered(self, make_client):
+    def test_antigravity_not_registered_is_not_listed(self, make_client):
         data = make_client().get("/api/models").json()
+
+        assert "antigravity" not in [o["id"] for o in data["backends"]["options"]]
+        assert data["backends"]["default"] == "claude"
+
+    def test_antigravity_without_its_sdk_is_not_listed(self, make_client):
+        client = make_client(antigravity_preflight={
+            "available": False, "installed": False, "reason": "needs the optional extra",
+        })
+        data = client.get("/api/models").json()
+
+        assert "antigravity" not in [o["id"] for o in data["backends"]["options"]]
+        assert [m for m in data["models"] if m["backend"] == "antigravity"] == []
+
+    @pytest.mark.parametrize("key", ["backend", "cron_backend"])
+    def test_antigravity_without_its_sdk_is_listed_when_selected(self, make_client, key):
+        from nerve.config import NerveConfig
+
+        cfg = NerveConfig.from_dict({"agent": {key: "antigravity"}})
+        client = make_client(cfg=cfg, antigravity_preflight={
+            "available": False, "installed": False, "reason": "needs the optional extra",
+        })
+        data = client.get("/api/models").json()
 
         option = next(o for o in data["backends"]["options"] if o["id"] == "antigravity")
         assert option["available"] is False
+        assert option["reason"] == "needs the optional extra"
         assert data["backends"]["default"] == "claude"
+
+    def test_options_say_whether_a_backend_can_fork(self, make_client):
+        client = make_client(
+            codex_preflight={"available": True, "models": ["gpt-5.6-sol"]},
+            antigravity_preflight={"available": True, "models": ["gemini-4-neon"]},
+        )
+        data = client.get("/api/models").json()
+
+        forks = {o["id"]: o["fork"] for o in data["backends"]["options"]}
+        assert forks == {"claude": True, "codex": True, "antigravity": False}
 
     def test_codex_option_carries_the_daybreak_programs(self, make_client):
         """The composer's Daybreak switch reads which Codex models the
@@ -304,7 +340,7 @@ class TestListModels:
 
         options = {o["id"]: o for o in data["backends"]["options"]}
         assert options["codex"]["daybreak_programs"] == {"gpt-6-sol": "daybreakBlue"}
-        assert set(options["claude"]) == {"id", "label", "model", "models", "available"}
+        assert set(options["claude"]) == {"id", "label", "model", "models", "available", "fork"}
         assert all(set(m) == {"id", "provider", "backend"} for m in data["models"])
 
     def test_daybreak_programs_name_only_offered_models(self, make_client):

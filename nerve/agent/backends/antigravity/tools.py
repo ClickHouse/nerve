@@ -36,6 +36,7 @@ _NAME_MAP: dict[str, str] = {
     "write_to_file": "Write",
     "edit_file": "Edit",
     "replace_file_content": "Edit",
+    "multi_replace_file_content": "Edit",
     "search_web": "WebSearch",
     "read_url_content": "WebFetch",
 }
@@ -104,6 +105,13 @@ def nerve_tool(
         shaped["file_path"] = _path(_first(args, used, "TargetFile", "file_path", "path")) or ""
         old = _first(args, used, "TargetContent", "old_string")
         new = _first(args, used, "ReplacementContent", "new_string")
+        # multi_replace_file_content: several (TargetContent,
+        # ReplacementContent) chunks; the first one is shown, all stay in
+        # native_ReplacementChunks.
+        chunks = args.get("ReplacementChunks")
+        if old is None and isinstance(chunks, list) and chunks and isinstance(chunks[0], dict):
+            old = chunks[0].get("TargetContent")
+            new = chunks[0].get("ReplacementContent")
         if isinstance(old, str):
             shaped["old_string"] = old
         if isinstance(new, str):
@@ -118,6 +126,26 @@ def nerve_tool(
         if key not in used:
             shaped.setdefault(f"native_{key}", value)
     return nerve_name, shaped
+
+
+# The argument names of a file that a built-in tool writes.
+_WRITE_PATH_KEYS = ("TargetFile", "target_file", "output_path")
+
+
+def written_path(name: str, server: str | None, args: dict[str, Any] | None) -> str | None:
+    """The file that a built-in tool call writes, for a tool that
+    :func:`nerve_tool` does not map to ``Write`` or ``Edit``: a tool of a
+    newer harness, which the lockdown check must still see. ``None`` for an
+    MCP tool and for a tool without such an argument."""
+    if server or not args:
+        return None
+    if _NAME_MAP.get(str(getattr(name, "value", name) or "")) in ("Write", "Edit"):
+        return None
+    for key in _WRITE_PATH_KEYS:
+        path = _path(args.get(key))
+        if path:
+            return path
+    return None
 
 
 def result_text(value: Any) -> str:

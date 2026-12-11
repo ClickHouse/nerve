@@ -2,8 +2,8 @@
 
 The model is a fake Gemini API on 127.0.0.1 (tests/antigravity_fake_gemini.py),
 reached through ``antigravity.base_url`` as an inference gateway would be.
-Skipped when the optional extra ``antigravity`` is not installed (CI installs
-only ``test``); run with ``uv sync --extra test --extra antigravity``.
+Skipped when the optional extra ``antigravity`` is not installed. CI
+installs it: ``uv sync --extra test --extra antigravity``.
 """
 
 from __future__ import annotations
@@ -18,7 +18,11 @@ pytest.importorskip("google.antigravity")
 
 from nerve.agent.backends import events as ev  # noqa: E402
 from nerve.agent.backends.antigravity import AntigravityBackend  # noqa: E402
-from nerve.agent.backends.antigravity.backend import _harness_process  # noqa: E402
+from nerve.agent.backends.antigravity.backend import (  # noqa: E402
+    HARNESS_MARKER_ENV,
+    _harness_process,
+    _kill_marked_processes,
+)
 from nerve.agent.backends.base import SessionSpec, TurnInput  # noqa: E402
 from nerve.config import NerveConfig  # noqa: E402
 from tests.antigravity_fake_gemini import FakeGemini, FakeMcp  # noqa: E402
@@ -278,6 +282,24 @@ async def test_resume_and_resume_miss(tmp_path, fake):
         assert done.status == "completed" and done.native_session_id == missing.native_session_id
     finally:
         await missing.disconnect()
+
+
+@pytest.mark.asyncio
+async def test_the_harness_and_its_commands_carry_the_marker(tmp_path, fake):
+    """The marker finds a harness that a failed start or teardown leaves behind."""
+    client = await _backend(tmp_path, fake).create_client(_spec(tmp_path))
+    try:
+        events = await _turn(client, f"RUN_CMD printenv {HARNESS_MARKER_ENV}")
+        result = next(e for e in events if isinstance(e, ev.ToolResult))
+        assert client._marker in result.content
+        process = _harness_process(client._agent)
+        environ = Path(f"/proc/{process.pid}/environ").read_bytes().split(b"\0")
+        assert f"{HARNESS_MARKER_ENV}={client._marker}".encode() in environ
+        assert _kill_marked_processes(client._marker) >= 1
+        process.wait(timeout=10)
+        assert not client.is_alive()
+    finally:
+        await client.disconnect()
 
 
 @pytest.mark.asyncio
