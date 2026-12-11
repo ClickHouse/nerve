@@ -137,13 +137,18 @@ async def test_model_requests_carry_the_inference_headers(tmp_path, fake, monkey
         inference_origin="cron=inbox-sweep",
     ))
     try:
+        # Nerve chose the conversation's id: it is known before any request.
+        native = client.native_session_id
+        assert native and len(native) == 32
         before = len(fake.model_requests())
         await _turn(client, "RUN_CMD echo hi")
         requests = fake.model_requests()[before:]
         # The turn's first model call and the one after the tool result.
         assert len(requests) == 2
+        assert client.native_session_id == native
         for request in requests:
             headers = request["headers"]
+            assert headers["session-id"] == native
             assert headers["x-nerve-inference-principal"] == principal
             assert headers["x-nerve-inference-trigger"] == "cron"
             assert headers["x-nerve-inference-origin"] == "cron=inbox-sweep"
@@ -258,6 +263,7 @@ async def test_resume_and_resume_miss(tmp_path, fake):
         assert resumed.native_session_id == native and not resumed.resume_dropped
         events = await _turn(resumed, "hello again")
         assert events[-1].native_session_id == native
+        assert fake.model_requests()[-1]["headers"]["session-id"] == native
         # The cumulative usage of the first turn is not counted again.
         assert events[-1].usage.input_tokens == 60
         contents = fake.model_requests()[-1]["body"]["contents"]
@@ -267,7 +273,9 @@ async def test_resume_and_resume_miss(tmp_path, fake):
     missing = await backend.create_client(_spec(tmp_path, resume_native_id="0" * 32))
     try:
         assert missing.resume_dropped
-        assert (await _turn(missing, "hello"))[-1].status == "completed"
+        assert missing.native_session_id not in (None, "0" * 32)
+        done = (await _turn(missing, "hello"))[-1]
+        assert done.status == "completed" and done.native_session_id == missing.native_session_id
     finally:
         await missing.disconnect()
 

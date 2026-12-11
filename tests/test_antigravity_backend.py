@@ -432,12 +432,34 @@ class TestTranslation:
         decision = await client._pre_tool(call)
         assert decision.allow is True
         client._exit_codes["false"] = 1
-        client._post_tool(SimpleNamespace(id="call-1", step_id="t:2", result="", error=None))
-        client._post_tool(SimpleNamespace(id="call-1", step_id="t:2", result="again", error=None))
+        await client._post_tool(SimpleNamespace(id="call-1", step_id="t:2", result="", error=None))
+        await client._post_tool(SimpleNamespace(id="call-1", step_id="t:2", result="again", error=None))
         events = await _drain(client)
         assert [type(e).__name__ for e in events] == ["ToolUse", "ToolResult"]
         assert events[0].tool_use_id == events[1].tool_use_id == "call-1"
         assert events[1].is_error and events[1].content == "(exit code 1)"
+
+    async def test_command_result_waits_for_its_exit_code(self, tmp_path, fake_sdk):
+        """The post-tool hook can come before the step with the exit code."""
+        client = await _client(tmp_path)
+        await client._pre_tool(SimpleNamespace(id="c5", step_id=None, name="run_command", server_name=None,
+                                               args={"CommandLine": "exit 3"}))
+        late_step = _step(type=_StepType.TOOL_CALL, status=_StepStatus.DONE, tool_calls=[
+            SimpleNamespace(name="run_command", args={"command_line": "exit 3", "exit_code": 3}),
+        ])
+        asyncio.get_running_loop().call_later(0.05, client._on_step, late_step)
+        await client._post_tool(SimpleNamespace(id="c5", step_id=None, result="", error=None))
+        result = (await _drain(client))[-1]
+        assert result.is_error and result.content == "(exit code 3)"
+
+    async def test_command_without_a_step_keeps_its_output(self, tmp_path, fake_sdk, monkeypatch):
+        monkeypatch.setattr(backend_mod, "_EXIT_CODE_WAIT_SECONDS", 0.05)
+        client = await _client(tmp_path)
+        await client._pre_tool(SimpleNamespace(id="c6", step_id=None, name="run_command", server_name=None,
+                                               args={"CommandLine": "true"}))
+        await client._post_tool(SimpleNamespace(id="c6", step_id=None, result="out", error=None))
+        result = (await _drain(client))[-1]
+        assert result.content == "out" and not result.is_error
 
     async def test_tool_error_hook(self, tmp_path, fake_sdk):
         client = await _client(tmp_path)
@@ -466,7 +488,7 @@ class TestTranslation:
         assert [type(e).__name__ for e in events] == ["ToolUse", "ToolResult"]
         assert events[1].is_error
         # A late post hook of the denied call adds nothing.
-        client._post_tool(SimpleNamespace(id="c3", step_id=None, result="x", error=None))
+        await client._post_tool(SimpleNamespace(id="c3", step_id=None, result="x", error=None))
         assert await _drain(client) == []
 
     async def test_open_calls_get_a_result_at_turn_end(self, tmp_path, fake_sdk):

@@ -71,6 +71,10 @@ INSTALL_HINT = (
 
 # The key sent to ``antigravity.base_url`` when none is configured.
 ENDPOINT_KEY_PLACEHOLDER = "nerve-endpoint"
+# The header that names the conversation on each request to
+# ``antigravity.base_url``. The inference gateway takes a request's session
+# ID from it (Codex sends the same header).
+SESSION_HEADER = "Session-Id"
 
 # Upper bound of the start of a harness (spawn, handshake, MCP servers).
 _CONNECT_TIMEOUT_SECONDS = 120.0
@@ -80,6 +84,10 @@ _DISCONNECT_TIMEOUT_SECONDS = 30.0
 _REQUEST_TIMEOUT_SECONDS = 30.0
 # An attachment read from a path is not read when it is larger than this.
 _MAX_ATTACHMENT_BYTES = 20 * 1024 * 1024
+# How long the post-tool hook of a command waits for the step that carries
+# its exit code. The hook's own data has only the output. The step comes
+# from the harness at about the same time, on another path.
+_EXIT_CODE_WAIT_SECONDS = 1.0
 # A conversation id is a hex string; anything else is no resume target.
 _CONVERSATION_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,128}$")
 # The harness's error for a resume target that is not in the save dir.
@@ -445,8 +453,9 @@ class AntigravityBackend:
                 logger.warning("Skipping MCP server %r for antigravity: %s", name, e)
         return servers
 
-    def endpoint(self, spec: SessionSpec) -> Any:
-        """The SDK model endpoint of a session."""
+    def endpoint(self, spec: SessionSpec, conversation_id: str | None = None) -> Any:
+        """The SDK model endpoint of a session, whose requests name the
+        conversation *conversation_id* when they go to ``base_url``."""
         sdk_types = _sdk().types
         ag = self.ag
         options_kwargs: dict[str, Any] = {}
@@ -458,10 +467,12 @@ class AntigravityBackend:
         options = sdk_types.GeminiModelOptions(**options_kwargs) if options_kwargs else None
         key = ag.resolve_api_key() or None
         if ag.base_url:
-            headers = session_inference_headers(
+            headers = dict(session_inference_headers(
                 spec.inference_principal,
                 trigger=spec.inference_trigger, origin=spec.inference_origin,
-            )
+            ))
+            if conversation_id:
+                headers[SESSION_HEADER] = conversation_id
             cls = sdk_types.VertexEndpoint if ag.vertex else sdk_types.GeminiAPIEndpoint
             # The harness refuses to start a Gemini API model without a key.
             # Without one, a proxy in front of the endpoint adds the
@@ -486,14 +497,16 @@ class AntigravityBackend:
         return {name: "" for name in sorted(names)}
 
     def agent_config(
-        self, spec: SessionSpec, model: str, hooks: list[Any], resume_id: str | None,
+        self, spec: SessionSpec, model: str, hooks: list[Any], conversation_id: str,
+        *, resume: bool,
     ) -> Any:
-        """The SDK ``LocalAgentConfig`` of a session."""
+        """The SDK ``LocalAgentConfig`` of a session: it resumes the
+        conversation *conversation_id*, or creates it with that id."""
         sdk = _sdk()
         from google.antigravity.hooks import policy  # noqa: PLC0415 - optional extra
 
         sdk_types = sdk.types
-        endpoint = self.endpoint(spec)
+        endpoint = self.endpoint(spec, conversation_id)
         models = [
             sdk_types.ModelTarget(name=model, types=[sdk_types.ModelType.TEXT], endpoint=endpoint),
             # The image model is never called (generate_image is off), but the
@@ -508,10 +521,10 @@ class AntigravityBackend:
         )
         save_dir = _private_dir(self.save_dir())
         app_data = _private_dir(self.app_data_dir(spec.session_id))
-        kwargs: dict[str, Any] = {}
-        if resume_id:
-            kwargs["conversation_id"] = resume_id
-            kwargs["session_continuation_mode"] = sdk_types.SessionContinuationMode.RESUME
+        mode = (
+            sdk_types.SessionContinuationMode.RESUME if resume
+            else sdk_types.SessionContinuationMode.CREATE_ONLY
+        )
         servers = self.mcp_servers(spec)
         return sdk.LocalAgentConfig(
             models=models,
@@ -528,7 +541,8 @@ class AntigravityBackend:
             env=self.harness_env(),
             save_dir=str(save_dir),
             app_data_dir=str(app_data),
-            **kwargs,
+            conversation_id=conversation_id,
+            session_continuation_mode=mode,
         )
 
 
@@ -586,28 +600,39 @@ class AntigravityClient(AgentClient):
             )
             self._resume_dropped = True
             resume_id = None
+        # A new conversation gets its id from Nerve, so the id is known
+        # before the first request names it (SESSION_HEADER) and the engine
+        # can persist it from the start.
+        conversation_id = resume_id or uuid.uuid4().hex
         try:
-            await self._thread.run(self._start(resume_id), timeout=_CONNECT_TIMEOUT_SECONDS)
-        except Exception as e:
-            if resume_id and _MISSING_CONVERSATION_RE.search(str(e)):
+            try:
+                await self._thread.run(
+                    self._start(conversation_id, resume=bool(resume_id)),
+                    timeout=_CONNECT_TIMEOUT_SECONDS,
+                )
+            except Exception as e:
+                if not (resume_id and _MISSING_CONVERSATION_RE.search(str(e))):
+                    raise
                 logger.warning(
                     "Antigravity could not resume %s for session %s; starting a new one",
                     resume_id[:12], self._spec.session_id,
                 )
                 self._resume_dropped = True
-                await self._thread.run(self._start(None), timeout=_CONNECT_TIMEOUT_SECONDS)
-            elif isinstance(e, BackendError):
-                raise
-            else:
-                raise BackendError(f"Antigravity harness did not start: {e}") from e
-        if resume_id and not self._resume_dropped:
-            self._native_id = resume_id
+                conversation_id = uuid.uuid4().hex
+                await self._thread.run(
+                    self._start(conversation_id, resume=False), timeout=_CONNECT_TIMEOUT_SECONDS,
+                )
+        except BackendError:
+            raise
+        except Exception as e:
+            raise BackendError(f"Antigravity harness did not start: {e}") from e
+        self._native_id = conversation_id
 
-    async def _start(self, resume_id: str | None) -> None:
+    async def _start(self, conversation_id: str, *, resume: bool) -> None:
         """Start the SDK agent (on the client's own loop)."""
         sdk = _sdk()
         config = self._backend.agent_config(
-            self._spec, self.model, self._hooks(), resume_id,
+            self._spec, self.model, self._hooks(), conversation_id, resume=resume,
         )
         agent = sdk.Agent(config)
         await agent.__aenter__()
@@ -625,7 +650,7 @@ class AntigravityClient(AgentClient):
 
         class _PostTool(sdk_hooks.PostToolCallHook):
             async def run(self, context: Any, data: Any) -> None:
-                client._post_tool(data)
+                await client._post_tool(data)
 
         class _ToolError(sdk_hooks.OnToolErrorHook):
             async def run(self, context: Any, data: Any) -> None:
@@ -830,7 +855,7 @@ class AntigravityClient(AgentClient):
             entry = self._open_calls.pop(call_id, None)
         return (entry[0], entry[1]) if entry else None
 
-    def _post_tool(self, result: Any) -> None:
+    async def _post_tool(self, result: Any) -> None:
         call_id = str(result.id or result.step_id or "")
         entry = self._take_call(call_id)
         if entry is None:
@@ -841,13 +866,22 @@ class AntigravityClient(AgentClient):
         if is_error:
             text = text or str(result.error)
         if name == "Bash":
-            code = self._exit_codes.get(str(tool_input.get("command") or ""))
+            code = await self._exit_code(str(tool_input.get("command") or ""))
             if isinstance(code, int) and code != 0:
                 is_error = True
                 text = (text.rstrip("\n") + "\n" if text else "") + f"(exit code {code})"
         self._post(ev.ToolResult(
             tool_use_id=call_id, content=text.rstrip("\n") or "(no output)", is_error=is_error,
         ))
+
+    async def _exit_code(self, command: str) -> int | None:
+        """The exit code of *command* from its run_command step. The hook and
+        the step reader run on the same loop, so the wait lets the reader
+        take a step that is already queued."""
+        deadline = time.monotonic() + _EXIT_CODE_WAIT_SECONDS
+        while command not in self._exit_codes and time.monotonic() < deadline:
+            await asyncio.sleep(0.01)
+        return self._exit_codes.get(command)
 
     def _tool_error(self, error: Any) -> None:
         call_id = str(getattr(error, "call_id", None) or getattr(error, "step_id", None) or "")
