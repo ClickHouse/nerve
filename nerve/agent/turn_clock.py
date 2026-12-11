@@ -14,9 +14,13 @@ a note given to a sub-agent does not hold back the note of the main loop.
 
 from __future__ import annotations
 
+import logging
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, tzinfo
 from zoneinfo import ZoneInfo
+
+logger = logging.getLogger(__name__)
 
 # The key of the main loop. A sub-agent's key is its agent id.
 MAIN_AGENT = ""
@@ -39,11 +43,21 @@ def format_time(moment: datetime, zone: tzinfo | None) -> str:
     return moment.astimezone().strftime("%Y-%m-%d %H:%M")
 
 
-def next_run_sentence(next_run: datetime | None, zone: tzinfo | None) -> str:
-    """The sentence about the next scheduled run of a cron job, or ``""``."""
-    if next_run is None:
+# Reads the next scheduled run of the cron job that runs the turn, when a
+# note is built: the scheduler moves it on while the turn runs.
+NextRunFn = Callable[[], "datetime | None"]
+
+
+def next_run_sentence(next_run: datetime | None, zone: tzinfo | None, now: datetime) -> str:
+    """The sentence about the next scheduled run of a cron job, or ``""``
+    for no time or a time that is not after ``now``. The next run never
+    stops the current one, and the sentence says so: it is no deadline."""
+    if next_run is None or next_run <= now:
         return ""
-    return f" The next scheduled run of this job is at {format_time(next_run, zone)}."
+    return (
+        f" The next scheduled run of this job is at {format_time(next_run, zone)}; "
+        "it does not stop this run."
+    )
 
 
 @dataclass
@@ -53,9 +67,20 @@ class TurnClock:
     started: datetime
     interval: timedelta
     zone: tzinfo | None = None
-    # The next scheduled run of the cron job that started the turn.
-    next_run: datetime | None = None
+    # Reads the next scheduled run of the cron job that started the turn.
+    next_run: NextRunFn | None = None
     _last_note: dict[str, datetime] = field(default_factory=dict)
+
+    def next_run_time(self) -> datetime | None:
+        """The next scheduled run now, or ``None`` (no cron job, or the
+        scheduler cannot say)."""
+        if self.next_run is None:
+            return None
+        try:
+            return self.next_run()
+        except Exception:  # noqa: BLE001 (a note never fails a tool)
+            logger.debug("next scheduled run unknown", exc_info=True)
+            return None
 
     def note(self, agent: str = MAIN_AGENT, now: datetime | None = None) -> str | None:
         """The note for a tool call of ``agent``, or ``None`` when it is too
@@ -71,5 +96,5 @@ class TurnClock:
             f"Current time: {format_time(now, self.zone)}. This turn started at "
             f"{format_time(self.started, self.zone)}, "
             f"{minutes} minute{'' if minutes == 1 else 's'} ago."
-            + next_run_sentence(self.next_run, self.zone)
+            + next_run_sentence(self.next_run_time(), self.zone, now)
         )

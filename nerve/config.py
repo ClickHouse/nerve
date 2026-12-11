@@ -1379,7 +1379,7 @@ class AgentConfig:
             ),
             static_system_prompt=d.get("static_system_prompt", True),
             cli_idle_timeout_seconds=d.get("cli_idle_timeout_seconds", 900),
-            time_note_minutes=int(d.get("time_note_minutes", 10)),
+            time_note_minutes=d.get("time_note_minutes", 10),
             cli_max_message_bytes=int(
                 d.get("cli_max_message_bytes", 64 * 1024 * 1024)
             ),

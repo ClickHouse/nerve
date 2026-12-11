@@ -20,7 +20,7 @@ ZONE = ZoneInfo("Europe/Amsterdam")
 START = datetime(2026, 3, 2, 9, 0, tzinfo=timezone.utc)  # 10:00 CET
 
 
-def _clock(minutes: int = 10, next_run: datetime | None = None) -> TurnClock:
+def _clock(minutes: int = 10, next_run=None) -> TurnClock:
     return TurnClock(
         started=START, interval=timedelta(minutes=minutes), zone=ZONE, next_run=next_run,
     )
@@ -66,11 +66,37 @@ class TestTurnClock:
     def test_zero_turns_the_notes_off(self):
         assert _clock(minutes=0).note(now=START + timedelta(hours=5)) is None
 
-    def test_a_cron_turn_names_the_next_run(self):
-        clock = _clock(next_run=datetime(2026, 3, 2, 10, 0, tzinfo=timezone.utc))
+    def test_a_cron_turn_names_the_next_run_and_that_it_is_no_deadline(self):
+        clock = _clock(next_run=lambda: datetime(2026, 3, 2, 10, 0, tzinfo=timezone.utc))
         note = clock.note(now=START + timedelta(minutes=30))
         assert note is not None
-        assert note.endswith("The next scheduled run of this job is at 2026-03-02 11:00 CET.")
+        assert note.endswith(
+            "The next scheduled run of this job is at 2026-03-02 11:00 CET; "
+            "it does not stop this run."
+        )
+
+    def test_the_next_run_is_read_when_the_note_is_built(self):
+        """The scheduler moves the time on when it fires the job or skips a
+        fire, so a long run names the fire after the one it outlasted."""
+        fire = [START + timedelta(minutes=15)]
+        clock = _clock(next_run=lambda: fire[0])
+        first = clock.note(now=START + timedelta(minutes=10))
+        assert first is not None and "is at 2026-03-02 10:15 CET;" in first
+        fire[0] = START + timedelta(minutes=25)
+        second = clock.note(now=START + timedelta(minutes=20))
+        assert second is not None and "is at 2026-03-02 10:25 CET;" in second
+
+    def test_a_time_that_is_not_ahead_is_left_out(self):
+        clock = _clock(next_run=lambda: START + timedelta(minutes=5))
+        note = clock.note(now=START + timedelta(minutes=10))
+        assert note is not None and "next scheduled run" not in note
+
+    def test_a_scheduler_that_cannot_say_is_left_out(self):
+        def boom():
+            raise RuntimeError("scheduler stopped")
+
+        note = _clock(next_run=boom).note(now=START + timedelta(minutes=10))
+        assert note is not None and "next scheduled run" not in note
 
     def test_an_unknown_zone_falls_back_to_local_time(self):
         assert local_zone("Not/AZone") is None
@@ -153,12 +179,15 @@ def _engine(minutes: int = 10) -> AgentEngine:
 class TestEngine:
     def test_a_turn_starts_a_clock_with_the_configured_interval(self):
         engine = _engine(minutes=7)
-        next_run = datetime(2026, 3, 2, 10, 0, tzinfo=timezone.utc)
+
+        def next_run():
+            return datetime(2026, 3, 2, 10, 0, tzinfo=timezone.utc)
+
         clock = engine._start_turn_clock("s1", next_run=next_run)
         assert engine._turn_clocks["s1"] is clock
         assert clock.interval == timedelta(minutes=7)
         assert clock.zone == ZONE
-        assert clock.next_run == next_run
+        assert clock.next_run is next_run
 
     def test_the_note_function_reads_the_current_turn(self):
         engine = _engine()
@@ -177,6 +206,12 @@ class TestEngine:
 
     def test_the_default_interval_is_ten_minutes(self):
         assert NerveConfig.from_dict({}).agent.time_note_minutes == 10
+
+    def test_a_value_that_is_no_number_falls_back_to_the_default(self):
+        for value in ("", None, "soon"):
+            config = NerveConfig.from_dict({"agent": {"time_note_minutes": value}})
+            assert config.agent.time_note_minutes == 10, value
+        assert NerveConfig.from_dict({"agent": {"time_note_minutes": "5"}}).agent.time_note_minutes == 5
 
 
 class TestCronNextRun:
@@ -227,9 +262,9 @@ async def test_the_first_message_has_the_time_and_a_cron_run_the_next_run(tmp_pa
     backend = _RecordingBackend(config)
     engine._backends["claude"] = backend
 
-    fire = datetime(2026, 3, 2, 10, 0, tzinfo=timezone.utc)
+    fire = datetime.now(timezone.utc).replace(second=0, microsecond=0) + timedelta(hours=1)
     if cron:
-        await engine.run_cron("daily", "Do the job.", next_run=fire)
+        await engine.run_cron("daily", "Do the job.", next_run=lambda: fire)
         sid = backend.specs[-1].session_id
     else:
         sid = "s-web"
@@ -238,7 +273,10 @@ async def test_the_first_message_has_the_time_and_a_cron_run_the_next_run(tmp_pa
     assert ("\n\nDo the job.\n\n" if cron else "\n\nhello\n\n") in text
     reminder = text[text.index("<system-reminder>Current time: "):].split("</system-reminder>")[0]
     if cron:
-        assert reminder.endswith(". The next scheduled run of this job is at 2026-03-02 11:00 CET.")
+        assert reminder.endswith(
+            f". The next scheduled run of this job is at {format_time(fire, ZONE)}; "
+            "it does not stop this run."
+        )
     else:
         assert "next scheduled run" not in reminder
         assert reminder.endswith(("CET", "CEST"))
@@ -263,7 +301,8 @@ async def test_a_cron_run_gets_the_next_fire_time(persistent):
     job = _pers_job() if persistent else _make_job()
     await service._run_job_inner(job)
     run = service.engine.run_persistent_cron if persistent else service.engine.run_cron
-    assert run.await_args.kwargs["next_run"] == fire
+    # A function: the notes read the time again while the run goes on.
+    assert run.await_args.kwargs["next_run"]() == fire
 
 
 @pytest.mark.asyncio

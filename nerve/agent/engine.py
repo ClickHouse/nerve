@@ -83,7 +83,13 @@ from nerve.agent.prompts import (
 from nerve.agent.session_titles import REPLACEABLE_SOURCES, STYLE_EXAMPLES, outcome_title
 from nerve.agent.sessions import SessionManager, SessionStatus, new_cron_run_id
 from nerve.agent.streaming import broadcaster
-from nerve.agent.turn_clock import TurnClock, format_time, local_zone, next_run_sentence
+from nerve.agent.turn_clock import (
+    NextRunFn,
+    TurnClock,
+    format_time,
+    local_zone,
+    next_run_sentence,
+)
 from nerve.agent.tools import (
     ToolContext,
     ToolRegistry,
@@ -3781,9 +3787,8 @@ class AgentEngine:
             next_run = ""
         else:
             now = format_time(clock.started, clock.zone)
-            next_run = (
-                f".{next_run_sentence(clock.next_run, clock.zone)}" if clock.next_run else ""
-            )
+            sentence = next_run_sentence(clock.next_run_time(), clock.zone, clock.started)
+            next_run = f".{sentence}" if sentence else ""
         note = f"<system-reminder>Current time: {now}{next_run}</system-reminder>"
         return f"{text}\n\n{note}" if text else note
 
@@ -5475,14 +5480,14 @@ class AgentEngine:
         mode: str = "queue",
         requeued: bool = False,
         steer_window: int | None = None,
-        next_run: datetime | None = None,
+        next_run: NextRunFn | None = None,
     ) -> TurnResult:
         """``run()`` plus how the invocation's turn ended. ``compact``: the
         turn is the compact of :meth:`compact_session`, not a message.
         ``requeued``: a steered message that its turn did not read
         (:meth:`_requeue_steers`); its ``client_msg_id`` is already taken.
-        ``next_run``: the next scheduled run of the cron job that runs the
-        turn, which its time notes name.
+        ``next_run``: reads the next scheduled run of the cron job that runs
+        the turn, which its time notes name.
 
         The engine records the start and the end of each run that is not a
         repeated message, in the session event ``turn`` (see
@@ -5563,7 +5568,7 @@ class AgentEngine:
         drop_leading_thinking: bool,
         compact: bool,
         record: TurnRecord,
-        next_run: datetime | None = None,
+        next_run: NextRunFn | None = None,
     ) -> TurnResult:
         """The run of :meth:`_run_turn`: the queue, the run lock and the turn.
         ``record`` writes the start of the turn, and, with the run lock
@@ -5689,7 +5694,7 @@ class AgentEngine:
         compact: bool = False,
         on_user_message: Callable[[int], Awaitable[None]] | None = None,
         takes_steers: bool = False,
-        next_run: datetime | None = None,
+        next_run: NextRunFn | None = None,
     ) -> TurnResult:
         """The turn of :meth:`run`, with the run lock held: framing
         (buffering, running state, ``session_running``) around
@@ -5842,7 +5847,7 @@ class AgentEngine:
         drop_leading_thinking: bool = False,
         on_user_message: Callable[[int], Awaitable[None]] | None = None,
         takes_steers: bool = False,
-        next_run: datetime | None = None,
+        next_run: NextRunFn | None = None,
     ) -> TurnResult:
         # Ensure session exists in DB. ``cause_id`` applies only if the row
         # is created here.
@@ -6714,13 +6719,13 @@ class AgentEngine:
         )
 
     def _start_turn_clock(
-        self, session_id: str, next_run: datetime | None = None,
+        self, session_id: str, next_run: NextRunFn | None = None,
     ) -> TurnClock:
         """Start the clock of a turn of ``session_id``: a message turn in
         :meth:`_run_inner`, an autonomous turn when its drain frames it.
 
-        ``next_run``: the next scheduled run of the cron job that started
-        the turn. The interval of the notes is read now, so a changed
+        ``next_run``: reads the next scheduled run of the cron job that
+        started the turn, when a note is built. The interval of the notes is read now, so a changed
         ``agent.time_note_minutes`` applies from the next turn.
         """
         clock = TurnClock(
@@ -6939,7 +6944,7 @@ class AgentEngine:
         effort: str | None = None,
         *,
         cause: CauseArg = CAUSE_FROM_ACTOR,
-        next_run: datetime | None = None,
+        next_run: NextRunFn | None = None,
     ) -> TurnResult:
         """Run an agent turn for a cron job in an isolated session.
 
@@ -6951,7 +6956,7 @@ class AgentEngine:
 
         ``cause``: the cause of the run's session: the system actor (the
         default) for a scheduled run; the person who asked for the run when
-        a person started it. ``next_run``: the job's next scheduled run,
+        a person started it. ``next_run``: reads the job's next scheduled run,
         which the turn's time notes name.
 
         Returns the run's text and how its turn ended.
@@ -6990,7 +6995,7 @@ class AgentEngine:
         effort: str | None = None,
         *,
         cause: CauseArg = CAUSE_FROM_ACTOR,
-        next_run: datetime | None = None,
+        next_run: NextRunFn | None = None,
     ) -> TurnResult:
         """Run a persistent cron job that maintains context across runs.
 

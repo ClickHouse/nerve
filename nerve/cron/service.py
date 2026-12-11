@@ -2179,7 +2179,7 @@ class CronService:
                     cache_ttl=job.cache_ttl,
                     effort=effort,
                     cause=attribution.caused_by_actor_id,
-                    next_run=self._scheduled_next_run(job.id),
+                    next_run=lambda: self._scheduled_next_run(job.id),
                 )
             else:
                 record_run()
@@ -2191,7 +2191,7 @@ class CronService:
                     cache_ttl=job.cache_ttl,
                     effort=effort,
                     cause=attribution.caused_by_actor_id,
-                    next_run=self._scheduled_next_run(job.id),
+                    next_run=lambda: self._scheduled_next_run(job.id),
                 )
 
             response = result.text
@@ -3006,9 +3006,9 @@ class CronService:
 
     def _scheduled_next_run(self, job_id: str) -> datetime | None:
         """The next time the scheduler fires ``job_id``, for the time notes
-        of the run that starts now; ``None`` for a job the scheduler does not
-        hold. A run that the scheduler fired has moved the time past itself
-        already, so this is the run after it."""
+        of a run of it; ``None`` for a job the scheduler does not hold. The
+        notes read it again each time, because the scheduler moves the time
+        on when it fires the job or skips a fire."""
         try:
             sched_job = self.scheduler.get_job(job_id)
         except Exception:  # noqa: BLE001 (a note never stops a run)
