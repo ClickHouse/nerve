@@ -146,13 +146,6 @@ class TestExcludedTools:
         # Read per session off the live config, so a reload is enough.
         assert "schedule_wakeup" in engine._backends["claude"].excluded_tools()
 
-    def test_prompt_tool_list_respects_exclusions(self):
-        from nerve.agent.prompts import _format_tool_list
-        full = _format_tool_list()
-        filtered = _format_tool_list({"schedule_wakeup"})
-        assert "mcp__nerve__schedule_wakeup" in full
-        assert "mcp__nerve__schedule_wakeup" not in filtered
-
     def test_claude_session_server_drops_excluded(self):
         from nerve.agent.tools import ToolContext, build_default_registry
         from nerve.agent.tools.claude_sdk_adapter import build_session_mcp_server

@@ -177,8 +177,8 @@ spec to that module's `*_SPECS` list — `handlers/__init__.py::build_default_re
 registers every list. Handlers read state only from the `ToolContext` they are
 handed and return a `ToolResult`. The same registry serves the in-process MCP
 server of Claude sessions, the Codex loopback listener and the external
-`/mcp/v1` endpoint, and the system prompt lists every served tool
-automatically. Then document the tool in `docs/` and, if users should know it,
+`/mcp/v1` endpoint, and each serves the tool with its description to the
+model, so the system prompt does not list tools. Then document the tool in `docs/` and, if users should know it,
 in the `TOOLS.md` templates under `nerve/templates/`.
 
 ## Development Workflow

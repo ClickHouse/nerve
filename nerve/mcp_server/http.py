@@ -339,8 +339,9 @@ def build_manager(
         include_hoa=config.mcp_endpoint.include_hoa,
         # Read off the engine's live config, not the snapshot above: a
         # Codex session takes its nerve tools from this endpoint, and its
-        # tool list has to agree with the system prompt the same config
-        # builds. Satellite clients read one list per connection.
+        # tool list has to agree with the text of the system prompt that
+        # names tools, which the same config builds. Satellite clients read
+        # one list per connection.
         excluded=lambda: config_excluded_tools(engine.config, engine.library),
         # A person's client gets only the tools that the actor context of
         # the request names. Of the hand-off tools, which no other caller

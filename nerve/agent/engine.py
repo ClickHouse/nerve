@@ -2415,10 +2415,10 @@ class AgentEngine:
             skill_set = self._skill_manager.session_skill_set() if self._skill_manager else None
 
             # Render the system prompt (engine-owned: identity files,
-            # skills; the tool list respects the backend's exclusions so
-            # the prompt never advertises a tool this session's MCP server
-            # doesn't serve). In static mode the id and the frozen recall
-            # are ignored here and go into the preamble below.
+            # skills; text that names a tool follows the backend's
+            # exclusions, so the prompt never names a tool this session's
+            # MCP server does not serve). In static mode the id and the
+            # frozen recall are ignored here and go into the preamble below.
             system_prompt = build_system_prompt(
                 workspace=self.config.workspace,
                 session_id=session_id,
@@ -2537,8 +2537,7 @@ class AgentEngine:
                 # Where the session comes from (its cron job, channel, ...),
                 # also fixed for the session.
                 inference_origin=inference_origin(session_origin(session or {})),
-                # The tools of no use on the surface the session is read on:
-                # the system prompt above leaves them out of its list as well.
+                # The tools of no use on the surface the session is read on.
                 excluded_tools=frozenset(surface_excluded_tools(
                     (session or {}).get("source") or source,
                 )),

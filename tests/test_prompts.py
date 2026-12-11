@@ -4,30 +4,23 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
-from nerve.agent import prompts
 from nerve.agent.prompts import (
     AUTOMATION_OFFER_SECTION,
     SESSION_CONTEXT_TAG,
     _format_skills_list,
-    _format_tool_list,
     build_session_preamble,
     build_system_prompt,
     prepend_session_preamble,
 )
 
 
-def test_format_tool_list_uses_mcp_prefix():
-    """Tools must be advertised with the ``mcp__nerve__`` prefix.
-
-    The Claude Agent SDK exposes Nerve's in-process MCP server tools as
-    ``mcp__nerve__<name>``. If the prompt names the bare ``spec.name``
-    instead, the agent calls the short form and the CLI returns
-    "No such tool available". Regression test for that.
-    """
-    out = _format_tool_list()
-    assert out, "tool list must not be empty"
-    for line in out.splitlines():
-        assert line.startswith("- `mcp__nerve__"), f"unprefixed tool in prompt: {line!r}"
+def test_the_prompt_lists_no_tools(tmp_path: Path):
+    """Each session gets Nerve's tools, with their full descriptions, from
+    its MCP server. The system prompt does not copy them."""
+    for static in (True, False):
+        prompt = build_system_prompt(workspace=tmp_path, session_id="t1", source="web", static=static)
+        assert "You have access to the following custom tools" not in prompt
+        assert re.search(r"(?m)^- `mcp__nerve__\w+`", prompt) is None
 
 
 def test_format_skills_list_uses_mcp_prefix():
@@ -49,7 +42,6 @@ def test_format_skills_list_returns_none_for_empty():
 def test_build_system_prompt_smoke(tmp_path: Path):
     """Sanity check: full prompt builder includes the prefixed tool names."""
     # Reset cached registry so previous tests don't influence this one
-    prompts._PROMPT_TOOL_REGISTRY = None
 
     prompt = build_system_prompt(workspace=tmp_path, session_id="t1", source="web")
     assert "# Session Context" in prompt
@@ -67,7 +59,6 @@ def test_build_system_prompt_smoke(tmp_path: Path):
 
 def test_static_prompt_identical_across_sessions(tmp_path: Path):
     """Different ids and different recalled memories → the same bytes."""
-    prompts._PROMPT_TOOL_REGISTRY = None
     (tmp_path / "SOUL.md").write_text("# Soul\nBe useful.\n", encoding="utf-8")
 
     a = build_system_prompt(
@@ -127,7 +118,6 @@ def test_prepend_session_preamble_wraps_and_leads():
 
 def test_static_false_restores_legacy_shape(tmp_path: Path):
     """``agent.static_system_prompt: false`` → id and recall inline again."""
-    prompts._PROMPT_TOOL_REGISTRY = None
     p = build_system_prompt(
         workspace=tmp_path, session_id="sess-old", source="web",
         recalled_memories=["old fact"], static=False,
@@ -149,7 +139,6 @@ def test_static_false_restores_legacy_shape(tmp_path: Path):
 
 
 def _workspace_and_config_dir(tmp_path: Path) -> tuple[Path, Path]:
-    prompts._PROMPT_TOOL_REGISTRY = None
     ws, config_dir = tmp_path / "ws", tmp_path / "cfg"
     ws.mkdir()
     config_dir.mkdir()
@@ -206,7 +195,6 @@ def _rendering_line(prompt: str) -> str:
 
 def test_web_prompt_names_the_fence_languages_the_chat_renders(tmp_path: Path):
     """``web`` sessions, and the ``api`` sessions the web UI shows as well."""
-    prompts._PROMPT_TOOL_REGISTRY = None
     for source in ("web", "api"):
         line = _rendering_line(build_system_prompt(workspace=tmp_path, source=source))
         assert "renders" in line, source
@@ -215,7 +203,6 @@ def test_web_prompt_names_the_fence_languages_the_chat_renders(tmp_path: Path):
 
 
 def test_text_channels_are_told_not_to_draw(tmp_path: Path):
-    prompts._PROMPT_TOOL_REGISTRY = None
     for source in ("telegram", "slack", "cron"):
         prompt = build_system_prompt(workspace=tmp_path, source=source)
         assert f"- **Source:** {source}" in prompt
@@ -224,7 +211,6 @@ def test_text_channels_are_told_not_to_draw(tmp_path: Path):
 
 def test_rendering_follows_the_session_surface_not_the_turn(tmp_path: Path):
     """A wakeup turn of a web session is still read in the web chat."""
-    prompts._PROMPT_TOOL_REGISTRY = None
     prompt = build_system_prompt(workspace=tmp_path, source="wakeup", rendering_source="web")
     assert "- **Source:** wakeup" in prompt
     assert "renders fenced ```mermaid" in _rendering_line(prompt)
@@ -241,7 +227,6 @@ def test_rendering_follows_the_session_surface_not_the_turn(tmp_path: Path):
 
 
 def test_chat_sessions_are_told_to_offer_automation(tmp_path: Path):
-    prompts._PROMPT_TOOL_REGISTRY = None
     for source in ("web", "telegram", "slack"):
         for static in (True, False):
             prompt = build_system_prompt(workspace=tmp_path, source=source, static=static)
@@ -250,7 +235,6 @@ def test_chat_sessions_are_told_to_offer_automation(tmp_path: Path):
 
 def test_sessions_without_a_person_get_no_automation_offer(tmp_path: Path):
     """A cron, hook or workflow session has no person to answer the offer."""
-    prompts._PROMPT_TOOL_REGISTRY = None
     for source in ("cron", "hook", "wakeup", "workflow", "api"):
         prompt = build_system_prompt(workspace=tmp_path, source=source)
         assert "# Offer to automate" not in prompt, source
@@ -258,7 +242,6 @@ def test_sessions_without_a_person_get_no_automation_offer(tmp_path: Path):
 
 def test_automation_offer_follows_the_session_surface_not_the_turn(tmp_path: Path):
     """A wakeup turn of a web session gets the offer; one of a cron session does not."""
-    prompts._PROMPT_TOOL_REGISTRY = None
     web = build_system_prompt(workspace=tmp_path, source="wakeup", rendering_source="web")
     assert AUTOMATION_OFFER_SECTION in web
     cron = build_system_prompt(workspace=tmp_path, source="wakeup", rendering_source="cron")
@@ -266,7 +249,6 @@ def test_automation_offer_follows_the_session_surface_not_the_turn(tmp_path: Pat
 
 
 def test_automation_offer_comes_before_the_skills(tmp_path: Path):
-    prompts._PROMPT_TOOL_REGISTRY = None
     prompt = build_system_prompt(
         workspace=tmp_path, source="web",
         skill_summaries=[{"id": "s1", "name": "S1", "description": "Does a thing."}],

@@ -2579,8 +2579,8 @@ MCP server, so Loom's tools are `mcp__loom__<tool>` (`loom_search`,
 Loom's `core` list). Nerve's nine memory tools (`memorize`, `memory_recall`,
 `memory_update`, `memory_delete`, `conversation_history`,
 `memory_records_by_date`, `memory_expand_category`, `category_update`,
-`session_context`) are not offered: not in the prompt's tool list, not on
-Nerve's MCP server, and not to external MCP clients. When the session gets the
+`session_context`) are not offered: not on Nerve's MCP server, and not to
+external MCP clients. When the session gets the
 `loom` server, the system prompt gets a section that names Loom's tools and
 explains home and shared namespaces (shared memories are read-only for the
 agent, which proposes a change instead of editing), write verdicts and

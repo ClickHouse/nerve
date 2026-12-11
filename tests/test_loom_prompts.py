@@ -56,8 +56,8 @@ def _loom_config() -> NerveConfig:
 
 
 # main's memU system prompt for a workspace holding only `SOUL.md` ("Be kind.")
-# and one tool offered, frozen before the Loom backend: the date, the
-# workspace path and the tool's description are normalized away. The
+# and only `session_context` offered, frozen before the Loom backend: the
+# date and the workspace path are normalized away. The
 # "Rendering" line and the automation offer of web sessions came later and
 # are the same for both backends.
 MAIN_STATIC_PROMPT = (
@@ -66,29 +66,27 @@ MAIN_STATIC_PROMPT = (
     "- **Workspace:** <workspace>\n\nPer-session details — this session's id and the memories "
     "recalled at session start — are in the `<session-context>` block at the top of this "
     "conversation's first user message. `mcp__nerve__session_context` returns them live if "
-    "that message is no longer in context.\n\nYou have access to the following custom tools:\n"
-    f"- <tool>\n\n---\n\n{AUTOMATION_OFFER_SECTION}"
+    f"that message is no longer in context.\n\n---\n\n{AUTOMATION_OFFER_SECTION}"
 )
 MAIN_LEGACY_PROMPT = (
     "Be kind.\n\n---\n\n# Session Context\n- **Session ID:** s1\n- **Source:** web\n"
     f"{RICH_RENDERING_NOTE}\n- **Current date:** <date>\n- **Workspace:** <workspace>\n\n"
-    f"You have access to the following custom tools:\n- <tool>\n\n---\n\n{AUTOMATION_OFFER_SECTION}"
+    f"---\n\n{AUTOMATION_OFFER_SECTION}"
     "\n\n---\n\n# Recalled Memories\n\n- a fact"
 )
 
 
 def _normalized(prompt: str, workspace: Path) -> str:
     prompt = re.sub(r"\*\*Current date:\*\* .*", "**Current date:** <date>", prompt)
-    prompt = re.sub(r"(?m)^- `mcp__nerve__\w+` — .*$", "- <tool>", prompt)
     return prompt.replace(str(workspace), "<workspace>")
 
 
 def test_the_memu_prompt_is_mains(tmp_path: Path) -> None:
     """The memU prompt, in both shapes, is the one main rendered."""
-    from nerve.agent.prompts import _get_prompt_tool_registry
+    from nerve.agent.tools import build_default_registry
 
     (tmp_path / "SOUL.md").write_text("Be kind.\n", encoding="utf-8")
-    others = {spec.name for spec in _get_prompt_tool_registry().list(include_hoa=True)}
+    others = {spec.name for spec in build_default_registry().list(include_hoa=True)}
     others.discard("session_context")
     for static, expected in ((True, MAIN_STATIC_PROMPT), (False, MAIN_LEGACY_PROMPT)):
         prompt = build_system_prompt(
@@ -105,8 +103,7 @@ def test_the_loom_prompt_names_loom_tools_and_offers_no_memu_tool(tmp_path: Path
     excluded = config_excluded_tools(_loom_config())
     prompt = build_system_prompt(tmp_path, excluded_tools=excluded, memory_backend="loom")
     assert loom_prompts.SYSTEM_PROMPT_SECTION in prompt
-    tool_list = prompt.split("You have access to the following custom tools:", 1)[1].split("# Memory: Loom")[0]
-    assert "mcp__nerve__memorize" not in tool_list and "mcp__nerve__memory_recall" not in tool_list
+    assert "mcp__nerve__memorize" not in prompt and "mcp__nerve__memory_recall" not in prompt
     assert "mcp__nerve__session_context" not in prompt
     # The section is static per configuration: the prompt cache keeps working.
     assert prompt == build_system_prompt(tmp_path, excluded_tools=excluded, memory_backend="loom")

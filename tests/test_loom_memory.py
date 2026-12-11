@@ -300,7 +300,6 @@ def test_the_prompt_lists_no_memory_tool_under_loom(tmp_path) -> None:
     for name in MEMORY_TOOLS:
         assert f"mcp__nerve__{name}`" not in prompt
     memu = build_system_prompt(tmp_path, excluded_tools=config_excluded_tools(NerveConfig()))
-    assert "`mcp__nerve__memory_recall`" in memu
     assert "`mcp__nerve__session_context` returns them live" in memu
 
 
