@@ -2098,7 +2098,11 @@ class CronService:
             gate_notes = decision.notes
 
         attribution = attribution or self._own_attribution()
-        log_id = await self.db.log_cron_start(job.id, attribution=attribution)
+        # A catch-up stands in for the run at ``as_of``: the agent_activity
+        # window of the next run starts there.
+        log_id = await self.db.log_cron_start(
+            job.id, attribution=attribution, as_of=as_of,
+        )
         logger.info("Running cron job: %s (mode=%s)", job.id, job.session_mode)
 
         if job.workflow is not None:

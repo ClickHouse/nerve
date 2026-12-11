@@ -509,12 +509,16 @@ class TestCatchupMissedJobs:
             _make_cron_log(_hours_ago(6))
         )
 
+        before = datetime.now(timezone.utc)
         await cron_service._catchup_missed_jobs()
 
-        # A catch-up run is the instance's own work.
+        # A catch-up run is the instance's own work, and stands in for the
+        # moment that its gates were asked about: the start of the catch-up.
         cron_service.db.log_cron_start.assert_called_once_with(
-            "overdue-job", attribution=attribution_for(FAKE_SYSTEM_ACTOR),
+            "overdue-job", attribution=attribution_for(FAKE_SYSTEM_ACTOR), as_of=ANY,
         )
+        as_of = cron_service.db.log_cron_start.call_args.kwargs["as_of"]
+        assert before <= as_of <= datetime.now(timezone.utc)
         cron_service.engine.run_cron.assert_called_once()
 
     @pytest.mark.asyncio
@@ -1081,7 +1085,7 @@ class TestRunGates:
         await cron_service._run_job_inner(job)
 
         cron_service.db.log_cron_start.assert_called_once_with(
-            "planner", attribution=attribution_for(FAKE_SYSTEM_ACTOR),
+            "planner", attribution=attribution_for(FAKE_SYSTEM_ACTOR), as_of=None,
         )
         cron_service.engine.run_cron.assert_called_once()
 
