@@ -1319,7 +1319,10 @@ antigravity:               # active when an antigravity backend is selected
   `api_key` is the gateway key. Without a key, Nerve sends the placeholder
   `nerve-endpoint`, for a proxy that adds the credential. In external mode,
   each request names the principal, the trigger and the origin of the work
-  (see [Inference principal header](#inference-principal-header)). The
+  (see [Inference principal header](#inference-principal-header)). Each
+  request also names its conversation in a `Session-Id` header, which an
+  inference gateway records as the request's session ID; Nerve chooses the
+  id of a new conversation. The
   preflight reads `GET <base_url>/v1beta/models` and shows only the models
   of `antigravity.models` that the endpoint lists. When the list cannot be
   read, the menu keeps `antigravity.models`.

@@ -310,7 +310,7 @@ def test_antigravity_prompt_travels_in_the_harness_config_not_argv(tmp_path, mon
         session_id="sess-1234", source="web", model="gemini-4-neon", effort="high",
         system_prompt=MARKER, cwd=str(tmp_path),
     )
-    strategy = backend.agent_config(spec, "gemini-4-neon", [], None).create_strategy(
+    strategy = backend.agent_config(spec, "gemini-4-neon", [], "c" * 32, resume=False).create_strategy(
         tool_runner=None, hook_runner=None,
     )
     spawned: list = []
