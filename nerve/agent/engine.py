@@ -6450,8 +6450,12 @@ class AgentEngine:
                 return
             framed, tentative_deadline = True, None
             # An autonomous turn has its own clock: its notes count from now,
-            # not from the message turn before it.
-            self._start_turn_clock(session_id)
+            # not from the message turn before it. It continues the work of
+            # that turn, so its notes name the same cron job's next run.
+            previous = self._turn_clocks.get(session_id)
+            self._start_turn_clock(
+                session_id, next_run=previous.next_run if previous else None,
+            )
             if manage_framing:
                 record = TurnRecord(
                     self.db, session_id, checked_through=self._turns_checked_through,
