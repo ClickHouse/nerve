@@ -48,11 +48,8 @@ class StreamAdapter:
         self._last_edit: float = 0.0
         self._edit_lock = asyncio.Lock()
 
-        # Tool label grouping (collapse consecutive same-tool calls)
-        self._last_tool_name: str | None = None
-        self._tool_run_count: int = 0
-        self._tool_label_start: int = 0
-        self._tool_label_prefix: str = "\n\n"
+        # Set by a tool call: the next text starts a new paragraph.
+        self._tool_since_text: bool = False
 
         # Precompute capability checks
         self._supports_streaming = (
@@ -91,19 +88,8 @@ class StreamAdapter:
             await self._handle_token(message.get("content", ""))
 
         elif msg_type == "tool_use":
-            tool_name = message.get("tool", "unknown")
-            if self._supports_streaming and self._supports_edit:
-                if tool_name == self._last_tool_name:
-                    self._tool_run_count += 1
-                    self._buffer = self._buffer[:self._tool_label_start]
-                    self._buffer += f"{self._tool_label_prefix}`[{tool_name}] x{self._tool_run_count}`\n"
-                else:
-                    after_tool = self._last_tool_name is not None
-                    self._last_tool_name = tool_name
-                    self._tool_run_count = 1
-                    self._tool_label_start = len(self._buffer)
-                    self._tool_label_prefix = "" if after_tool else "\n\n"
-                    self._buffer += f"{self._tool_label_prefix}`[{tool_name}]`\n"
+            # A channel reply does not show tool calls.
+            self._tool_since_text = True
 
         elif msg_type == "done":
             await self._handle_done()
@@ -123,10 +109,9 @@ class StreamAdapter:
     # ------------------------------------------------------------------ #
 
     async def _handle_token(self, content: str) -> None:
-        if self._last_tool_name is not None:
-            # Transitioning from tool block to text — add blank line separator
-            self._buffer += "\n"
-        self._last_tool_name = None  # Reset tool grouping
+        if self._tool_since_text and self._buffer:
+            self._buffer += "\n\n"
+        self._tool_since_text = False
         self._buffer += content
 
         if not self._supports_streaming or not self._supports_edit:
