@@ -162,7 +162,11 @@ it only there.
 
 Name only tools that act as the caller. For example, `nerve_api` makes a
 system token, so its calls act as the agent and not as the person: do not
-name it.
+name it. `plan_approve` and `plan_decline` act as the caller: they record
+the person as the reviewer of the plan (see
+[Plans](plans.md#database)). With `implement_here=true`,
+`plan_approve` names the person's satellite session as the session that
+does the work.
 
 ### The hand-off tools
 

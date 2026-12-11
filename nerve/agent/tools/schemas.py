@@ -530,12 +530,27 @@ PLAN_UPDATE_SCHEMA = {
     "required": ["plan_id", "content"],
 }
 
+# The plan statuses that plan_list filters by. No tool writes ``approved``,
+# but the web API can set it.
+PLAN_STATUSES = (
+    "pending", "implementing", "done", "failed", "declined", "superseded",
+    "closed", "approved",
+)
+# plan_list's filter for every plan.
+PLAN_LIST_ALL = "all"
+
 PLAN_LIST_SCHEMA = {
     "type": "object",
     "properties": {
         "status": {
             "type": "string",
-            "description": "Filter by status: 'pending', 'approved', 'declined', 'implementing', 'superseded', 'closed' (closed with its task, undecided), or empty for pending+implementing",
+            "enum": ["", PLAN_LIST_ALL, *PLAN_STATUSES],
+            "description": (
+                "Filter by status: 'pending', 'implementing', 'done', 'failed', "
+                "'declined', 'superseded', 'closed' (closed with its task, undecided) "
+                "or 'approved'; 'all' for every plan; empty (default) for pending "
+                "and implementing plans"
+            ),
             "default": "",
         },
     },
