@@ -1,5 +1,5 @@
 version = 1
-revision = 3
+revision = 5
 requires-python = ">=3.13"
 resolution-markers = [
     "python_full_version >= '3.14'",
@@ -3293,15 +3293,15 @@ wheels = [
 
 [[package]]
 name = "xmemory-ai"
-version = "0.23.0"
+version = "1.0.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "httpx" },
     { name = "pydantic" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/49/d2/40b9219edec43536b6080da01b31ab11f9bd278d87481a3c9341c07a8a15/xmemory_ai-0.23.0.tar.gz", hash = "sha256:32e820ec1849c2373ba6ca8ba39fe0433f2ac4a1c34f0f3368d92bfde775bccd", size = 98331, upload-time = "2026-10-19T17:04:43.049Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/7b/e4/80aa1e984715762d07a5b94240876544b17c803cd25e1cfd0f709394196f/xmemory_ai-1.0.0.tar.gz", hash = "sha256:ed13d6e21e623ce4b76f8113045ba05eb8a02536847ae64ce40ebfcdf00139b5", size = 120840, upload-time = "2026-12-03T14:08:47.774Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/ec/c8/251c32ed98e95fc87bd73825dc56eefb70ceabcd98c13437da176680ef9a/xmemory_ai-0.23.0-py3-none-any.whl", hash = "sha256:854e2868860f2960b4f95dd24a278526bf60426d2e0a9649af24fe045c0efff7", size = 53025, upload-time = "2026-10-19T17:04:41.768Z" },
+    { url = "https://files.pythonhosted.org/packages/24/ad/0fbf57eb4c818e13bec2a42e892b6e13976d6a6c8b55e067122cbfeb90d1/xmemory_ai-1.0.0-py3-none-any.whl", hash = "sha256:72ae090166fc8d9e55b4345305e500d2a9ec5e7a9c199d58b22db84ea4b957da", size = 61440, upload-time = "2026-12-03T14:08:46.593Z" },
 ]
 
 [[package]]
