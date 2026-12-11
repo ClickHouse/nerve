@@ -175,7 +175,10 @@ async def test_a_waiting_run_is_listed_and_leaves_when_it_starts(db, tmp_path):
             assert (view["internal"], view["actor_id"]) == (False, alice.actor_id)
             assert view["created_at"].endswith("Z")
             listed = _queue_updates(seen)[-1]
-            assert listed == {"type": "queue_update", "session_id": SID, "queue": [view]}
+            assert listed == {
+                "type": "queue_update", "session_id": SID, "queue": [view],
+                "steering": [],
+            }
             # The snapshot carries the queue too.
             assert (await engine.agent_snapshot(SID))["queue"] == [view]
 
@@ -487,6 +490,7 @@ async def test_the_new_order_is_the_run_order(db, tmp_path):
             # Every client gets the new order.
             assert _queue_updates(seen)[-1] == {
                 "type": "queue_update", "session_id": SID, "queue": view,
+                "steering": [],
             }
             await _drain(client, first, *queued)
             assert client.prompts == ["first", "d", "b", "c"]

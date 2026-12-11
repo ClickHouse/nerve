@@ -18,27 +18,32 @@ function storedText(message: ChatMessage): string {
 /**
  * Merge the stored messages of the open chat with the messages on screen,
  * after the socket was down. The stored messages replace the rows on screen,
- * with one exception: a message that a tab sent (it has a client_msg_id and
- * no stored id) stays when the server has not stored it yet. The server
- * stores a message only when its turn starts, so the read can come first.
+ * with two exceptions:
+ * - A message that a tab sent (it has a client_msg_id and no stored id)
+ *   stays when the server has not stored it yet. The server stores a
+ *   message only when its turn starts, so the read can come first.
+ * - While the turn on screen runs (`turnRunning`), the rows that steered
+ *   messages made in it (`livePart`) stay: the server stores them only at
+ *   the end of the turn.
  *
  * The server does not store the client_msg_id. A sent message counts as
  * stored when a stored user message that this tab did not show before has
  * the same text.
  */
-export function mergeCatchUp(stored: ChatMessage[], shown: ChatMessage[]): ChatMessage[] {
+export function mergeCatchUp(stored: ChatMessage[], shown: ChatMessage[], turnRunning = false): ChatMessage[] {
   const shownIds = new Set(shown.flatMap(m => (m.id != null ? [m.id] : [])));
   const newTexts = stored
     .filter(m => m.role === 'user' && m.id != null && !shownIds.has(m.id))
     .map(storedText);
   const notStored: ChatMessage[] = [];
   for (const m of shown) {
-    if (m.id != null || m.role !== 'user' || !m.client_msg_id) continue;
+    if (m.livePart || m.id != null || m.role !== 'user' || !m.client_msg_id) continue;
     const i = newTexts.indexOf(textOf(m));
     if (i >= 0) newTexts.splice(i, 1);
     else notStored.push(m);
   }
-  return notStored.length > 0 ? [...stored, ...notStored] : stored;
+  const keep = [...(turnRunning ? shown.filter(m => m.livePart) : []), ...notStored];
+  return keep.length > 0 ? [...stored, ...keep] : stored;
 }
 
 /**

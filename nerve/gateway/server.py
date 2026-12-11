@@ -11,6 +11,7 @@ import inspect
 import logging
 import os
 import re
+import secrets
 import socket
 import sys
 import uuid
@@ -1476,6 +1477,18 @@ def create_app() -> FastAPI:
                     # dropped socket runs once, and every tab matches the
                     # queue entry and the started turn by it.
                     client_msg_id = _client_msg_id(data.get("client_msg_id"))
+                    # "steer": into the running turn where the runtime can
+                    # take it; anything else waits for the turn to end.
+                    send_mode = "steer" if data.get("mode") == "steer" else "queue"
+                    # The steering window open now: the message goes into
+                    # that turn only, not into one that starts while this
+                    # handler waits (for the echo below, for example).
+                    steer_window = _engine.steer_window(session_id) if send_mode == "steer" else None
+                    if send_mode == "steer" and steer_window is None:
+                        send_mode = "queue"
+                    if send_mode == "steer" and client_msg_id is None:
+                        # Other tabs match the echo and the delivery by it.
+                        client_msg_id = "srv_" + secrets.token_hex(8)
 
                     if session_id != active_session:
                         # Switch sessions. The web UI creates a session before
@@ -1557,6 +1570,8 @@ def create_app() -> FastAPI:
                             actor=connection.actor,
                             client_msg_id=client_msg_id,
                             origin="web",
+                            mode=send_mode,
+                            steer_window=steer_window,
                         )
                     )
                     _ws_runs.add(task)

@@ -2,7 +2,7 @@ import { create } from 'zustand';
 import { api, type SessionTask } from '../api/client';
 import { setBeforeReenter } from '../api/hosted';
 import { ws } from '../api/websocket';
-import type { WSMessage } from '../api/websocket';
+import type { SendMode, WSMessage } from '../api/websocket';
 import type { ChatMessage, MessageBlock, Session, AgentStatus, PanelTab, ModifiedFileSummary, PlanSummary } from '../types/chat';
 import type { InteractionAgentRef } from '../types/agents';
 import { hydrateMessage } from '../utils/hydrateMessage';
@@ -22,7 +22,7 @@ import { loadVirtualSession, persistVirtualSession, clearVirtualSession } from '
 import { onViewerStorageChange } from './helpers/viewerStorage';
 import { registerSessionsLoader, reloadSessionsSoon } from './helpers/sessionsReload';
 // Handlers
-import { discardStreamDeltas, flushStreamDeltas, handleThinking, handleToken, handleToolUse, handleToolResult, handleToolOutput, handleDone, handleStopped, handleError, handleWakeup, handleAutoTurn, handleModelChanged } from './handlers/streamingHandlers';
+import { discardStreamDeltas, flushStreamDeltas, handleThinking, handleToken, handleToolUse, handleToolResult, handleToolOutput, handleSteerDelivered, handleDone, turnEndCount, handleStopped, handleError, handleWakeup, handleAutoTurn, handleModelChanged } from './handlers/streamingHandlers';
 import { handleSessionUpdated, handleSessionStatus, handleSessionSwitched, handleSessionNotFound, handleSessionForked, handleSessionResumed, handleSessionArchived, handleSessionRunning, handleSessionAwaitingInput, handleAnswerInjected, handleUserMessage, handleLibraryDecision, handleReviewLoopUpdate, emptyChatView, exitStreaming } from './handlers/sessionHandlers';
 import { handlePlanUpdate, handleWorkflowProgress } from './handlers/panelHandlers';
 import { handleInteraction, handleInteractionResolved, handlePlanSummary, handleFileChanged, handleNotification, handleNotificationAnswered, handleNotificationExpired, handleNotificationDismissed } from './handlers/auxiliaryHandlers';
@@ -188,12 +188,34 @@ function chatNote(state: ChatState, sessionId: string, text: string): Partial<Ch
 // disabled composer. Sidebar/list events (session_running, session_updated,
 // session_agents, …) stay unguarded so background sessions keep updating their row.
 const VIEW_SCOPED_EVENTS = new Set<WSMessage['type']>([
-  'thinking', 'token', 'tool_use', 'tool_result', 'tool_output', 'done', 'stopped', 'error',
+  'thinking', 'token', 'tool_use', 'tool_result', 'tool_output', 'steer_delivered', 'done', 'stopped', 'error',
   'wakeup', 'auto_turn', 'model_changed', 'session_status', 'session_not_found', 'plan_update', 'plan_summary',
   'backend_status', 'workflow_progress',
   'agent_update', 'agent_event', 'queue_update', 'interaction',
   'interaction_resolved', 'file_changed',
 ]);
+
+/** History reads (a chat's first read and the catch-ups): an answer older
+ *  than the one on screen for the same chat is not shown. */
+let historyReads = 0;
+let historyShown: { session: string; read: number } | null = null;
+
+/** Whether the answer of history read `read` of `session` may be shown:
+ *  then it is the newest shown one. */
+function takeHistoryRead(session: string, read: number): boolean {
+  if (historyShown?.session === session && read < historyShown.read) return false;
+  historyShown = { session, read };
+  return true;
+}
+
+/** Bind the agent store to a session that the view moved to without
+ *  switchSession (a chat that its first message creates, a Run Later chat).
+ *  The socket sends no session_status for it, so its snapshot (capabilities
+ *  such as steering) comes over REST. */
+function adoptAgentSession(id: string): void {
+  useAgentStore.getState().reset(id);
+  void useAgentStore.getState().loadCapabilities(id);
+}
 
 /** The singleton Agents roster tab. */
 export const AGENTS_PANEL_ID = 'agents-panel';
@@ -450,14 +472,16 @@ interface ChatState {
   clearSearch: () => void;
   /** Trigger the sidebar to mount + focus the search input (used by Cmd+K). */
   requestSearchFocus: () => void;
-  /** Send a message. While a turn streams it is queued on the server (the
-   *  agent store tracks it as a pending send) instead of opening a turn.
-   *  Resolves to the id of the session that got the message, or null when
-   *  the message could not be sent. */
+  /** Send a message. While a turn streams it goes into that turn where the
+   *  runtime can take it, else it is queued on the server; with
+   *  `{ queue: true }` it is always queued. The agent store tracks it as a
+   *  pending send meanwhile. Resolves to the id of the session that got the
+   *  message, or null when the message could not be sent. */
   sendMessage: (
     content: string,
     fileIds?: string[],
     imageBlocks?: Array<{ url: string; filename: string; media_type: string }>,
+    opts?: { queue?: boolean },
   ) => Promise<string | null>;
   /** Start a new chat with the default backend and model, open it and send
    *  `content` to it. The unsent new chat, its draft and its settings stay
@@ -996,14 +1020,23 @@ export const useChatStore = create<ChatState>((set, get) => ({
     // Note: opening a chat deliberately does NOT touch updated_at (locally or
     // server-side) — updated_at means "last message activity", so browsing
     // never reorders the session list.
+    const endsBefore = turnEndCount();
+    const read = ++historyReads;
     try {
       const data = await api.getMessages(id);
       // The person opened another chat while this one's history was on its
       // way: the answer is not that chat's, and must not take its place.
       if (get().activeSession !== id) return;
+      // A catch-up that started later showed a newer history already.
+      if (!takeHistoryRead(id, read)) {
+        set({ loading: false });
+        return;
+      }
       const hydrated = data.messages.map(hydrateMessage);
       const update: Record<string, unknown> = {
-        messages: hydrated,
+        // The rows that steered messages made in the running turn are stored
+        // at its end: the replay may have made them before this read.
+        messages: [...hydrated, ...get().messages.filter(m => m.livePart)],
         messagesHasMore: !!data.has_more,
         loading: false,
       };
@@ -1015,6 +1048,8 @@ export const useChatStore = create<ChatState>((set, get) => ({
       // Restore Claude Code 2.1+ task panel from history
       update.currentCCTasks = extractCCTasksFromMessages(history);
       set(update);
+      // A turn ended during the read: its rows are newer than the read.
+      if (turnEndCount() !== endsBefore) void get().catchUp();
       // Fetch the modified files and the tasks of this session (non-blocking)
       get().fetchModifiedFiles(id);
       void get().fetchSessionTasks(id);
@@ -1040,6 +1075,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
       for (let attempt = 0; attempt < 3; attempt++) {
         run.again = false;
         const before = get().messages;
+        const read = ++historyReads;
         let data: Awaited<ReturnType<typeof api.getMessages>>;
         try {
           data = await api.getMessages(session);
@@ -1054,7 +1090,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
         // them all.
         const page = data.messages.map(hydrateMessage);
         const older = rowsBeforePage(page, before);
-        if (sameRows([...(older ?? []), ...mergeCatchUp(page, before)], before)) return;
+        if (sameRows([...(older ?? []), ...mergeCatchUp(page, before, get().isStreaming)], before)) return;
         // The server can change a stored row later (a late tool result, a
         // workflow snapshot), so read the pages before the newest page back
         // to the first loaded stored row.
@@ -1089,11 +1125,11 @@ export const useChatStore = create<ChatState>((set, get) => ({
         if (failed) {
           // Without the earlier pages, the loaded rows before the newest
           // page stay as they are.
-          update = { messages: [...(older ?? []), ...mergeCatchUp(page, before)] };
+          update = { messages: [...(older ?? []), ...mergeCatchUp(page, before, get().isStreaming)] };
         } else {
           // The rows before the first loaded row stay out of the view.
           const start = first == null ? -1 : stored.findIndex(m => m.id === first);
-          const merged = mergeCatchUp(start > 0 ? stored.slice(start) : stored, before);
+          const merged = mergeCatchUp(start > 0 ? stored.slice(start) : stored, before, get().isStreaming);
           update = { messages: merged, messagesHasMore: start > 0 || hasMore };
         }
         // While a turn runs, its replayed events own the todos and the usage.
@@ -1103,6 +1139,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
           update.currentTodos = extractTodosFromMessages(history);
           update.currentCCTasks = extractCCTasksFromMessages(history);
         }
+        if (!takeHistoryRead(session, read)) return;
         set(update);
         get().fetchModifiedFiles(session);
         return;
@@ -1258,7 +1295,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
       };
     });
     // The agent roster now belongs to the server's id.
-    if (get().activeSession === real.id) useAgentStore.getState().reset(real.id);
+    if (get().activeSession === real.id) adoptAgentSession(real.id);
     return real.id;
   },
 
@@ -1692,8 +1729,12 @@ export const useChatStore = create<ChatState>((set, get) => ({
     }
   },
 
-  sendMessage: async (content: string, fileIds?: string[], imageBlocks?: Array<{ url: string; filename: string; media_type: string }>) => {
+  sendMessage: async (content: string, fileIds?: string[], imageBlocks?: Array<{ url: string; filename: string; media_type: string }>, opts?: { queue?: boolean }) => {
     let session = get().activeSession;
+    // Only a send while a turn streams goes into it. A send while idle that
+    // reaches the server during a turn (a socket that reconnects, another
+    // tab's turn) waits for that turn.
+    const mode: SendMode = get().isStreaming && !opts?.queue ? 'steer' : 'queue';
     const blocks: import('../types/chat').MessageBlock[] = [];
     if (content) blocks.push({ type: 'text', content });
     if (imageBlocks) {
@@ -1706,12 +1747,14 @@ export const useChatStore = create<ChatState>((set, get) => ({
     // message in queue_update (started / cancelled) and in the queue chips.
     const clientMsgId = randomUUID();
     if (get().isStreaming && !(vs && vs.id === session)) {
-      // A turn is running: the server queues the message and runs it next. No
-      // bubble yet, and the streaming view is left alone: a "Sending…" chip
-      // shows the pending send until queue_update reports it started (it then
-      // becomes a bubble) or cancelled.
+      // A turn is running: the message goes into it (steer_delivered puts its
+      // bubble where the model read it), or the server queues it and runs it
+      // next. No bubble yet, and the streaming view is left alone: a
+      // "Sending…" chip shows the pending send until the server lists it as
+      // steering or queued, then until it is delivered, starts (it then
+      // becomes a bubble) or is cancelled.
       useAgentStore.getState().addPendingSend({ clientMsgId, content, blocks, at: Date.now() });
-      if (ws.sendMessage(content, session, fileIds, clientMsgId) === 'dropped') {
+      if (ws.sendMessage(content, session, fileIds, clientMsgId, mode) === 'dropped') {
         useAgentStore.getState().dropPendingSend(clientMsgId);
         set((state) => ({
           messages: [...state.messages, {
@@ -1760,7 +1803,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
     // No per-message model override: the session row is the source of
     // truth (bound at creation for new chats, PATCHed by setSessionModel
     // for existing ones), so a pick in another chat can never leak here.
-    const status = ws.sendMessage(content, session, fileIds, clientMsgId);
+    const status = ws.sendMessage(content, session, fileIds, clientMsgId, mode);
     if (status === 'dropped') {
       // The message could not reach the server. Revert the optimistic
       // state and surface the failure inline so the user knows to retry.
@@ -1885,7 +1928,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
     });
     if (vs) clearVirtualSession();
     // The view moved to the new session without switchSession.
-    if (get().activeSession === real.id) useAgentStore.getState().reset(real.id);
+    if (get().activeSession === real.id) adoptAgentSession(real.id);
   },
 
   stopSession: async () => {
@@ -1927,6 +1970,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
       case 'tool_use':     return handleToolUse(msg, get, set);
       case 'tool_result':  return handleToolResult(msg, get, set);
       case 'tool_output':  return handleToolOutput(msg, get, set);
+      case 'steer_delivered': return handleSteerDelivered(msg, get, set);
       case 'done':         return handleDone(msg, get, set);
       case 'wakeup':       return handleWakeup(msg, get, set);
       case 'auto_turn':    return handleAutoTurn(msg, get, set);

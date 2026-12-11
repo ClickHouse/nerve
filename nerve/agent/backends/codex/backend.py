@@ -314,6 +314,7 @@ class CodexBackend:
         supports_cache_ttl=False,
         interactive_builtins=True,
         reports_context_window=True,
+        supports_steer=True,
     )
 
     def __init__(self, deps: Any):
@@ -1098,6 +1099,20 @@ class CodexClient(AgentClient):
         # item id -> item payload from item/started (approval correlation
         # + fileChange fan-out bookkeeping).
         self._items: dict[str, dict] = {}
+        # agentMessage item id -> its text so far, until item/completed. A
+        # steered message stops the answer that Codex writes: the item never
+        # completes, and its text goes back (SteerDelivered.retracted_text).
+        self._open_messages: dict[str, str] = {}
+        # agentMessage items that a steered message stopped: later deltas of
+        # them are dropped.
+        self._dropped_messages: set[str] = set()
+        # clientUserMessageId of each message that steer() sent in this turn
+        # and that is not in the conversation yet.
+        self._steer_ids: set[str] = set()
+        # The ids of steered messages whose userMessage item reached the
+        # transport, also while the consumer of the turn lags behind.
+        self._arrived_steers: set[str] = set()
+        self._transport.on_notification = self._note_arrival
         # Latest thread/tokenUsage/updated for the active turn.
         self._turn_usage: dict | None = None
         # Cumulative `total` from the latest tokenUsage notification on this
@@ -1421,6 +1436,10 @@ class CodexClient(AgentClient):
         self._last_error = None
         self._cyber_refusal = False
         self._items.clear()
+        self._open_messages.clear()
+        self._dropped_messages.clear()
+        self._steer_ids.clear()
+        self._arrived_steers.clear()
         self._ultracode_usage = None
         self._ultracode_estimated_cost = 0.0
         self._ultracode_worker_count = 0
@@ -1590,7 +1609,12 @@ class CodexClient(AgentClient):
 
         if method == "item/agentMessage/delta":
             delta = params.get("delta") or params.get("text") or ""
-            if delta:
+            item_id = str(params.get("itemId") or "")
+            if delta and item_id not in self._dropped_messages:
+                if item_id:
+                    self._open_messages[item_id] = (
+                        self._open_messages.get(item_id, "") + str(delta)
+                    )
                 out.append(ev.TextDelta(text=str(delta)))
 
         elif method in (
@@ -1723,7 +1747,9 @@ class CodexClient(AgentClient):
             self._items[item_id] = item
         out: list[ev.AgentEvent] = []
 
-        if item_type == "commandExecution":
+        if item_type == "userMessage":
+            out.extend(self._steer_delivered(item))
+        elif item_type == "commandExecution":
             out.append(ev.ToolUse(
                 tool_use_id=item_id or None,
                 name="Bash",
@@ -1809,7 +1835,11 @@ class CodexClient(AgentClient):
         started = self._items.pop(item_id, None)
         out: list[ev.AgentEvent] = []
 
-        if item_type == "commandExecution":
+        if item_type == "agentMessage":
+            self._open_messages.pop(item_id, None)
+        elif item_type == "userMessage":
+            out.extend(self._steer_delivered(item))
+        elif item_type == "commandExecution":
             exit_code = item.get("exitCode")
             is_error = isinstance(exit_code, int) and exit_code != 0
             output = str(item.get("aggregatedOutput") or "")
@@ -1886,6 +1916,37 @@ class CodexClient(AgentClient):
             ))
         # agentMessage completion: text was already streamed via deltas.
         return out
+
+    def _note_arrival(self, note: dict) -> None:
+        """Remember a steered message's userMessage item when the transport
+        gets it (see :meth:`arrived_steers`)."""
+        if note.get("method") not in ("item/started", "item/completed"):
+            return
+        item = (note.get("params") or {}).get("item") or {}
+        client_id = str(item.get("clientId") or "") if isinstance(item, dict) else ""
+        if item.get("type") == "userMessage" and client_id in self._steer_ids:
+            self._arrived_steers.add(client_id)
+
+    def arrived_steers(self) -> set[str]:
+        """The ids of the steered messages that are in the conversation:
+        their userMessage item reached the transport, whether or not
+        :meth:`receive_turn` yielded their ``SteerDelivered`` yet."""
+        return set(self._arrived_steers)
+
+    def _steer_delivered(self, item: dict) -> list[ev.AgentEvent]:
+        """``SteerDelivered`` for the ``userMessage`` item of a message that
+        :meth:`steer` sent (its ``clientId``), once. The turn's own input has
+        no ``clientId``. The answer that Codex was writing at this point
+        never completes: its text goes back, and its later deltas are
+        dropped."""
+        client_id = str(item.get("clientId") or "")
+        if not client_id or client_id not in self._steer_ids:
+            return []
+        self._steer_ids.discard(client_id)
+        retracted = "".join(self._open_messages.values())
+        self._dropped_messages.update(self._open_messages)
+        self._open_messages.clear()
+        return [ev.SteerDelivered(client_msg_id=client_id, retracted_text=retracted)]
 
     async def _snapshot_pre_image(self, path: str, change: dict) -> None:
         """Capture the BEFORE-content of a changed file (once per path).
@@ -2523,6 +2584,43 @@ class CodexClient(AgentClient):
                 }, timeout=10.0)
             except (CodexRpcError, TransportDiedError) as e:
                 logger.debug("codex interrupt failed: %s", e)
+
+    async def steer(self, turn: TurnInput, client_msg_id: str) -> bool:
+        """``turn/steer`` into the current turn. Codex refuses it when the
+        turn has ended or is another one, and for review and compact turns:
+        then ``False``. When the request gets no answer (the app-server is
+        slow or ended), Codex can have the message: then ``True``, and the
+        delivery stays known by its id. The engine queues a message that its
+        turn did not deliver when the turn ends, so it runs once either way."""
+        if not self._thread_id or not self._turn_id or not client_msg_id:
+            return False
+        # Known before the request: the userMessage item can come before
+        # the response is read.
+        self._steer_ids.add(client_msg_id)
+        try:
+            await self._transport.request("turn/steer", {
+                "threadId": self._thread_id,
+                "expectedTurnId": self._turn_id,
+                "clientUserMessageId": client_msg_id,
+                "input": self._build_input_items(turn),
+            }, timeout=10.0)
+        except CodexRpcError as e:
+            self._steer_ids.discard(client_msg_id)
+            logger.info(
+                "Codex session %s: steer not taken: %s",
+                self._spec.session_id[:8], e,
+            )
+            return False
+        except TransportDiedError as e:
+            logger.warning(
+                "Codex session %s: steer without an answer, delivery unknown: %s",
+                self._spec.session_id[:8], e,
+            )
+        return True
+
+    @property
+    def supports_steer(self) -> bool:
+        return True
 
     async def stop_task(self, task_id: str) -> None:
         # The app-server has no per-agent stop: collab agents end with the

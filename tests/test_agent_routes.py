@@ -21,7 +21,9 @@ from nerve.config import NerveConfig
 
 SID = "s-1234"
 
-SNAPSHOT_KEYS = {"session_id", "agents", "summary", "capabilities", "queue", "generated_at"}
+SNAPSHOT_KEYS = {
+    "session_id", "agents", "summary", "capabilities", "queue", "steering", "generated_at",
+}
 AGENT_VIEW_KEYS = {
     "id", "session_id", "backend", "kind", "task_id", "task_type",
     "spawn_tool_use_id", "parent_agent_id", "depth", "name", "label",
@@ -39,7 +41,7 @@ SUMMARY_KEYS = {
 }
 CAPABILITY_KEYS = {
     "stop_task", "transcript", "output", "interrupt_spares_background",
-    "quiet_after_minutes",
+    "steer", "quiet_after_minutes",
 }
 CONTROL_KEYS = {"stop", "transcript", "output", "message"}
 QUEUE_KEYS = {"queue_id", "client_msg_id", "preview", "source", "internal", "actor_id", "created_at"}
@@ -500,7 +502,7 @@ async def test_queue_routes(api):
                 break
             await asyncio.sleep(0.01)
         body = (await api.client.get(f"/api/sessions/{SID}/queue")).json()
-        assert set(body) == {"items"}
+        assert set(body) == {"items", "steering"}
         assert [set(i) for i in body["items"]] == [QUEUE_KEYS, QUEUE_KEYS]
         own, theirs = body["items"]
         assert (own["preview"], own["client_msg_id"], own["actor_id"]) == (
@@ -675,7 +677,7 @@ async def test_the_routes_are_registered_and_need_auth(tmp_path, open_identity_d
             snap = await client.get(f"/api/sessions/{SID}/agents", headers=headers)
             assert snap.status_code == 200 and set(snap.json()) == SNAPSHOT_KEYS
             queue = await client.get(f"/api/sessions/{SID}/queue", headers=headers)
-            assert queue.json() == {"items": []}
+            assert queue.json() == {"items": [], "steering": []}
             stop = await client.post(f"/api/sessions/{SID}/stop", headers=headers, json={})
             assert stop.json() == {"scope": "turn", "turn": "not_running", "would_end": [], "shell_count": 0}
     finally:

@@ -262,6 +262,105 @@ describe('handleSessionStatus — the agent roster', () => {
   });
 });
 
+describe('handleSessionStatus: a running turn with a steered message', () => {
+  const status = (extra: Partial<Extract<WSMessage, { type: 'session_status' }>> = {}): Extract<WSMessage, { type: 'session_status' }> => ({
+    type: 'session_status', session_id: fx.FX_SESSION_ID, is_running: true, ...extra,
+  });
+  const events: WSMessage[] = [
+    { type: 'token', session_id: fx.FX_SESSION_ID, content: 'Working on it.' },
+    {
+      type: 'steer_delivered', session_id: fx.FX_SESSION_ID, client_msg_id: 'm2', content: 'also check the logs',
+      blocks: null, actor_id: null, retracted_text: '',
+    },
+    { type: 'token', session_id: fx.FX_SESSION_ID, content: 'The logs' },
+  ];
+
+  it('makes the parts again on a reconnect, without the ones the tab had', () => {
+    useAgentStore.setState(fx.makeAgentStoreSeed([], {
+      steering: [{ client_msg_id: 'm2', preview: 'also check the logs', source: 'web', actor_id: null, created_at: '' }],
+    }));
+    const store = fakeStore([row(fx.FX_SESSION_ID)], fx.FX_SESSION_ID);
+    store.set({ panels: [], activePanelId: null, panelVisible: false, planSummaries: {}, messages: [
+      { role: 'user', blocks: [{ type: 'text', content: 'first' }] },
+      { role: 'assistant', blocks: [{ type: 'text', content: 'Working' }], livePart: true },
+      { role: 'user', blocks: [{ type: 'text', content: 'also check the logs' }], client_msg_id: 'm2', livePart: true },
+    ] });
+
+    handleSessionStatus(status({ agents: fx.makeSnapshot([]), buffered_events: events }), store.get, store.set);
+
+    const s = store.current();
+    expect(s.messages.map(m => [m.role, m.blocks[0]])).toEqual([
+      ['user', { type: 'text', content: 'first' }],
+      ['assistant', { type: 'text', content: 'Working on it.' }],
+      ['user', { type: 'text', content: 'also check the logs' }],
+    ]);
+    expect(s.streamingBlocks).toEqual([{ type: 'text', content: 'The logs' }]);
+    expect(useAgentStore.getState().steering).toEqual([]);
+  });
+
+  it('moves the echo of a steered message from another tab', () => {
+    const store = fakeStore([row(fx.FX_SESSION_ID)], fx.FX_SESSION_ID);
+    store.set({ panels: [], activePanelId: null, panelVisible: false, planSummaries: {}, messages: [
+      { role: 'user', blocks: [{ type: 'text', content: 'first' }] },
+      { role: 'user', blocks: [{ type: 'text', content: 'also check the logs' }], client_msg_id: 'm2' },
+    ] });
+
+    handleSessionStatus(status({ agents: fx.makeSnapshot([]), buffered_events: events }), store.get, store.set);
+
+    expect(store.current().messages.map(m => m.role)).toEqual(['user', 'assistant', 'user']);
+  });
+});
+
+describe('handleSessionStatus: sends that ran while the socket was down', () => {
+  it('drops the confirmed sends of a session with no turn', () => {
+    useAgentStore.setState(fx.makeAgentStoreSeed([], {
+      pendingSends: {
+        done: { clientMsgId: 'done', content: 'x', blocks: [], at: 1, confirmed: true },
+        unsent: { clientMsgId: 'unsent', content: 'y', blocks: [], at: 2 },
+      },
+    }));
+    const store = fakeStore([row(fx.FX_SESSION_ID)], fx.FX_SESSION_ID);
+    handleSessionStatus({ type: 'session_status', session_id: fx.FX_SESSION_ID, is_running: false }, store.get, store.set);
+    expect(Object.keys(useAgentStore.getState().pendingSends)).toEqual(['unsent']);
+  });
+});
+
+describe('handleSessionStatus: sends that the snapshot of a running turn no longer lists', () => {
+  it('drops them and keeps the ones it lists', () => {
+    useAgentStore.setState(fx.makeAgentStoreSeed([], {
+      pendingSends: {
+        ran: { clientMsgId: 'ran', content: 'x', blocks: [], at: 1, confirmed: true },
+        waits: { clientMsgId: 'waits', content: 'y', blocks: [], at: 2, confirmed: true },
+      },
+    }));
+    const store = fakeStore([row(fx.FX_SESSION_ID)], fx.FX_SESSION_ID);
+    store.set({ panels: [], activePanelId: null, panelVisible: false, planSummaries: {} });
+    handleSessionStatus({
+      type: 'session_status', session_id: fx.FX_SESSION_ID, is_running: true,
+      agents: fx.makeSnapshot([], { queue: [fx.makeQueueEntry({ client_msg_id: 'waits' })] }),
+    }, store.get, store.set);
+    expect(Object.keys(useAgentStore.getState().pendingSends)).toEqual(['waits']);
+  });
+});
+
+describe('handleSessionStatus: a send that only a snapshot listed', () => {
+  it('is confirmed by it, and dropped by a later bind that no longer lists it', () => {
+    useAgentStore.setState(fx.makeAgentStoreSeed([], {
+      pendingSends: { waits: { clientMsgId: 'waits', content: 'x', blocks: [], at: 1 } },
+    }));
+    const store = fakeStore([row(fx.FX_SESSION_ID)], fx.FX_SESSION_ID);
+    store.set({ panels: [], activePanelId: null, panelVisible: false, planSummaries: {} });
+    const bind = (queue: ReturnType<typeof fx.makeQueueEntry>[]) => handleSessionStatus({
+      type: 'session_status', session_id: fx.FX_SESSION_ID, is_running: true,
+      agents: fx.makeSnapshot([], { queue }),
+    }, store.get, store.set);
+    bind([fx.makeQueueEntry({ client_msg_id: 'waits' })]);
+    expect(useAgentStore.getState().pendingSends.waits.confirmed).toBe(true);
+    bind([]);
+    expect(useAgentStore.getState().pendingSends).toEqual({});
+  });
+});
+
 describe('handleSessionStatus: a turn that ended while the socket was down', () => {
   const idle: Extract<WSMessage, { type: 'session_status' }> = {
     type: 'session_status', session_id: 's1', is_running: false,

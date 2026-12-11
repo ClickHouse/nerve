@@ -122,7 +122,10 @@ async def test_the_initial_bind_always_sends_status_with_agents(ws):
     assert (status["session_id"], status["is_running"]) == (SID, False)
     assert "buffered_events" not in status           # idle: nothing to replay
     snap = status["agents"]
-    assert set(snap) == {"session_id", "agents", "summary", "capabilities", "queue", "generated_at"}
+    assert set(snap) == {
+        "session_id", "agents", "summary", "capabilities", "queue", "steering",
+        "generated_at",
+    }
     assert [a["id"] for a in snap["agents"]] == [rec.id]
     assert snap["summary"]["live"] == 1
 
@@ -279,6 +282,51 @@ async def test_a_message_carries_its_client_msg_id(ws, monkeypatch):
     (echo,) = [m for m in echoes if m.get("type") == "user_message"]
     assert echo["client_msg_id"] == "4b6f0c1e-2a1d-4c8e-9a51-0e2b7c4d9f10"
     assert (echo["content"], echo["actor_id"]) == ("run the e2e suite", ws.actor_id)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("frame_mode,window,mode", [
+    ("steer", 7, "steer"), ("steer", None, "queue"), ("queue", 7, "queue"),
+    (None, 7, "queue"), ("other", 7, "queue"),
+])
+async def test_a_message_carries_its_send_mode(ws, monkeypatch, frame_mode, window, mode):
+    runs: list[dict] = []
+    done = asyncio.Event()
+
+    async def _run(**kwargs):
+        runs.append(kwargs)
+        done.set()
+        return ""
+
+    monkeypatch.setattr(ws.engine, "run", _run)
+    # The steering window open when the frame arrives: a steer goes only
+    # into it, and without one it is queued.
+    monkeypatch.setattr(ws.engine, "steer_window", lambda _sid: window)
+    echoes: list[dict] = []
+
+    async def _listener(_sid, message):
+        echoes.append(message)
+
+    frame = {"type": "message", "session_id": SID, "content": "also check the logs"}
+    if frame_mode is not None:
+        frame["mode"] = frame_mode
+    await broadcaster.register(SID, "other-tab", _listener)
+    try:
+        await ws.endpoint(_Socket(ws.token, [frame]))
+        await asyncio.wait_for(done.wait(), timeout=5)
+    finally:
+        await broadcaster.unregister(SID, "other-tab")
+
+    (run,) = runs
+    assert run["mode"] == mode
+    assert run["steer_window"] == (window if mode == "steer" else None)
+    (echo,) = [m for m in echoes if m.get("type") == "user_message"]
+    # A steer gets an id when the frame has none: the echo and the delivery
+    # carry the same one.
+    if mode == "steer":
+        assert echo["client_msg_id"] == run["client_msg_id"] and run["client_msg_id"].startswith("srv_")
+    else:
+        assert echo["client_msg_id"] is None and run["client_msg_id"] is None
 
 
 @pytest.mark.asyncio

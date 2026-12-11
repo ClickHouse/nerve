@@ -86,10 +86,12 @@ function MessageListImpl({
   // predating turn recording can only be forked whole (header action).
   const hasForkAnchors = messages.some(m => m.native_turn_id != null);
 
-  // A message waiting in the turn queue (an echo from another tab) shows as
-  // a queue row above the composer, not as a bubble, until it starts.
+  // A message waiting in the turn queue, or steered into the turn and not
+  // read yet (an echo from another tab), shows as a row above the composer,
+  // not as a bubble, until it starts or the model reads it.
   const queue = useAgentStore(s => s.queue);
-  const queuedMsgIds = new Set(queue.map(q => q.client_msg_id));
+  const steering = useAgentStore(s => s.steering);
+  const queuedMsgIds = new Set([...queue.map(q => q.client_msg_id), ...steering.map(e => e.client_msg_id)]);
 
   const viewerActorId = useAuthStore((s) => s.viewer?.id ?? null);
   const namedSenders = useVisibleActorIds(

@@ -165,6 +165,9 @@ class CodexAppServerClient:
         )
         self._stderr_tail: list[str] = []
         self._closed = False
+        # Called with each notification as the reader gets it, before the
+        # consumer of ``notifications`` does (which can lag behind).
+        self.on_notification: Callable[[dict], None] | None = None
 
     # -- lifecycle ------------------------------------------------------ #
 
@@ -410,6 +413,11 @@ class CodexAppServerClient:
                     "codex notification backlog exhausted",
                 ))
                 return
+            if self.on_notification is not None:
+                try:
+                    self.on_notification(note)
+                except Exception:  # noqa: BLE001 (a hook never breaks the reader)
+                    logger.debug("codex notification hook failed", exc_info=True)
             self.notifications.put_nowait(note)
             return
 

@@ -1,6 +1,6 @@
 import type { WSMessage } from '../../api/websocket';
 import type { PanelTab, Session } from '../../types/chat';
-import { applyStreamEvent, rebuildPanelTabsFromBuffer, deriveStatus, extractTodosFromBuffer, extractCCTasksFromBuffer } from '../helpers/bufferReplay';
+import { rebuildPanelTabsFromBuffer, deriveStatus, extractTodosFromBuffer, extractCCTasksFromBuffer, replayTurn } from '../helpers/bufferReplay';
 import { hydrateMessage } from '../../utils/hydrateMessage';
 import { reloadSessionsSoon } from '../helpers/sessionsReload';
 import { useAgentStore } from '../agentStore';
@@ -141,6 +141,14 @@ export function handleSessionStatus(
       set((s) => ({ sessions: s.sessions.map(patch), searchResults: s.searchResults?.map(patch) ?? null }));
     }
   }
+  // The bind's snapshot is the server's queue and steering now: a send of
+  // this tab that it listed before and lists no more ran or left.
+  if (msg.agents) {
+    const listed = [...(msg.agents.queue ?? []).map(q => q.client_msg_id), ...(msg.agents.steering ?? []).map(e => e.client_msg_id)];
+    useAgentStore.getState().dropConfirmedSends(new Set(listed.filter((id): id is string => !!id)));
+  } else if (!msg.is_running) {
+    useAgentStore.getState().dropConfirmedSends();
+  }
   if (!msg.is_running) {
     // The turn on screen ended while the socket was down (a phone that slept,
     // a dropped network), so its done never came. Leave streaming mode and
@@ -167,11 +175,15 @@ export function handleSessionStatus(
   }
   const bufferedEvents = msg.buffered_events;
   if (bufferedEvents) {
-    // Reset blocks and rebuild from buffer
-    blocks = [];
-    for (const event of bufferedEvents) {
-      blocks = applyStreamEvent(blocks, event);
-    }
+    // Reset blocks and rebuild from buffer. The rows that steered messages
+    // made in this turn are made again: the replay holds the whole turn.
+    const replayed = replayTurn(bufferedEvents);
+    blocks = replayed.blocks;
+    const messages = [
+      ...get().messages.filter(m => !m.livePart && !(m.role === 'user' && m.client_msg_id && replayed.steered.has(m.client_msg_id))),
+      ...replayed.parts,
+    ];
+    for (const id of replayed.steered) useAgentStore.getState().steerDelivered(id);
     // Rebuild panel tabs from buffered events
     const restored = rebuildPanelTabsFromBuffer(bufferedEvents);
 
@@ -263,6 +275,7 @@ export function handleSessionStatus(
     const shown = restored.panels.filter(p => p.id !== quietPlanId);
     const update: Record<string, unknown> = {
       isStreaming: true,
+      messages,
       streamingBlocks: blocks,
       agentStatus: deriveStatus(blocks),
       panels,
