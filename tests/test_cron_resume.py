@@ -446,7 +446,8 @@ async def test_the_message_that_woke_the_machine_starts_no_catch_up_of_a_job_tha
     agent's activity came due while it was parked, when nothing had happened.
     Its catch-up asks about that time, so the message, stored since, does not
     start the job beside the turn it began; work from before the pause does.
-    The message counts for the job's next scheduled time."""
+    The message counts for the job's next scheduled time, also when the
+    catch-up ran: it stood in for the run that came due."""
     from tests.actor_rows import ensure_system_principal
 
     await ensure_system_principal(db)
@@ -455,7 +456,8 @@ async def test_the_message_that_woke_the_machine_starts_no_catch_up_of_a_job_tha
     )
     svc = await held_service([job], db=db)
     paused, resumed = _pause_window()
-    svc.scheduler.modify_job("tidy", next_run_time=resumed - timedelta(hours=1))
+    came_due = resumed - timedelta(hours=1)
+    svc.scheduler.modify_job("tidy", next_run_time=came_due)
     for session_id in ("before", "woke-it"):
         await db.create_session(session_id, source="test", actor=None)
     if worked_before_the_pause:
@@ -466,12 +468,22 @@ async def test_the_message_that_woke_the_machine_starts_no_catch_up_of_a_job_tha
         )
         await db.db.commit()
     await db.add_message("woke-it", "user", "hello", actor=None)
+    # Some seconds before the catch-up starts: it waits for the network.
+    await db.db.execute(
+        "UPDATE sessions SET updated_at = ? WHERE id = 'woke-it'",
+        ((resumed - timedelta(seconds=5)).isoformat(),),
+    )
+    await db.db.commit()
 
     await _resume(svc, paused, resumed)
 
     assert svc.engine.run_cron.await_count == (1 if worked_before_the_pause else 0)
     forecast = {j["id"]: j["forecast"] for j in (await svc.schedule_report())["jobs"]}
     assert forecast["tidy"] == "run"
+    if worked_before_the_pause:
+        async with db.db.execute("SELECT as_of FROM cron_logs WHERE job_id = 'tidy'") as cursor:
+            rows = await cursor.fetchall()
+        assert [row[0] for row in rows] == [came_due.strftime("%Y-%m-%d %H:%M:%S")]
 
 
 @pytest.mark.asyncio

@@ -2924,6 +2924,10 @@ scheduled run, and the person for a run that a person started with
 `POST /api/cron/jobs/{job_id}/trigger`. Both are `null` on older rows. See
 [Attribution](accounts.md#attribution).
 
+`as_of` is set on the catch-up of an agent or workflow job: the moment, in
+UTC, that its gates were asked about (see
+[`agent_activity`](cron.md#agent_activity)). It is `null` for every other run.
+
 ```json
 Response: {
   "logs": [ { "id": 12, "job_id": "...", "status": "success", "session_id": "cron:...", "records": null, "actor_id": "…", "caused_by_actor_id": "…", ... } ],

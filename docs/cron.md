@@ -364,7 +364,9 @@ successful run started:
 
 A job that has not succeeded yet runs as soon as there is any work at all. A
 run that failed does not move the start of the window, so the job runs again
-at its next time.
+at its next time. After a catch-up, the window starts at the moment that the
+catch-up asked about (see below), not when it started: what was recorded in
+between did not start it, and counts for the next run.
 
 Not counted:
 

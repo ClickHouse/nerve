@@ -465,7 +465,8 @@ class AgentActivityGate(CronGate):
     turn ended or a message was stored in a session
     (:meth:`nerve.db.cron.CronStore.has_activity_since_cron_run` says exactly
     what counts). A job that has never succeeded runs as soon as there is any
-    work at all, and a run that failed does not move the start.
+    work at all, and a run that failed does not move the start. A catch-up
+    moves the start to the moment that it stood in for, not to its own start.
 
     Not counted:
 

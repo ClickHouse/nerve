@@ -29,6 +29,15 @@ _RUN_ID_GLOBS = (
 )
 
 
+def _utc_text(moment: datetime, caller: str) -> str:
+    """*moment* in UTC, in the form of SQLite's ``CURRENT_TIMESTAMP``. A
+    naive time raises ``ValueError``: it would be read as the machine's
+    local time."""
+    if moment.utcoffset() is None:
+        raise ValueError(f"{caller}() needs a timezone-aware time, not {moment!r}")
+    return moment.astimezone(UTC).strftime("%Y-%m-%d %H:%M:%S")
+
+
 def _cron_session_of(expr: str, job_id: str) -> tuple[str, list]:
     """SQL, with its parameters, that is true when *expr* is the id of a cron
     session of *job_id*: ``cron:<job>`` or ``cron:<job>:<run id>``.
@@ -131,11 +140,18 @@ class CronStore:
 
     async def log_cron_start(
         self, job_id: str, *, attribution: Attribution = UNATTRIBUTED,
+        as_of: datetime | None = None,
     ) -> int:
+        """Open a run. ``as_of``: for a catch-up, the time that its gates
+        were asked about (timezone-aware), where the ``agent_activity``
+        window of the next run starts (see :meth:`has_activity_since_cron_run`)."""
         result = await self._write(
-            "INSERT INTO cron_logs (job_id, actor_id, caused_by_actor_id) "
-            "VALUES (?, ?, ?)",
-            (job_id, attribution.actor_id, attribution.caused_by_actor_id),
+            "INSERT INTO cron_logs (job_id, actor_id, caused_by_actor_id, as_of) "
+            "VALUES (?, ?, ?, ?)",
+            (
+                job_id, attribution.actor_id, attribution.caused_by_actor_id,
+                _utc_text(as_of, "log_cron_start") if as_of is not None else None,
+            ),
         )
         return result.lastrowid
 
@@ -347,7 +363,10 @@ class CronStore:
     ) -> bool:
         """Whether the agent has worked since the job's last successful run
         started, not counting the work of the job itself or of a job of
-        ``ignore_jobs``.
+        ``ignore_jobs``. For a catch-up, the window starts at the moment that
+        it stood in for (``cron_logs.as_of``, see :meth:`log_cron_start`):
+        what was recorded after that moment, the message that woke the
+        machine above all, did not start it and counts for the next run.
 
         Two records count as work, each in a session that belongs to none of
         those jobs:
@@ -383,15 +402,14 @@ class CronStore:
         included (:func:`_sessions_of_jobs`).
         """
         async with self.db.execute(
-            "SELECT datetime(MAX(datetime(started_at)), ?) FROM cron_logs "
-            "WHERE job_id = ? AND status = 'success'",
+            "SELECT datetime(COALESCE(as_of, started_at), ?) FROM cron_logs "
+            "WHERE job_id = ? AND status = 'success' "
+            "ORDER BY datetime(started_at) DESC, id DESC LIMIT 1",
             (f"-{max(0, int(overlap_seconds))} seconds", job_id),
         ) as cursor:
             row = await cursor.fetchone()
         since = row[0] if row else None
-        if until is not None and until.utcoffset() is None:
-            raise ValueError(f"has_activity_since_cron_run() needs a timezone-aware until, not {until!r}")
-        before = until.astimezone(UTC).strftime("%Y-%m-%d %H:%M:%S") if until else None
+        before = _utc_text(until, "has_activity_since_cron_run") if until else None
 
         jobs = list(dict.fromkeys((job_id, *ignore_jobs)))
         # Both columns hold UTC. session_usage.created_at is SQLite's
