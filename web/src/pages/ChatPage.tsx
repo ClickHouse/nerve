@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useLocation, useNavigate, useParams } from 'react-router-dom';
 import { useShallow } from 'zustand/react/shallow';
-import { TASKS_PANEL_ID, useChatStore } from '../stores/chatStore';
+import { TASKS_PANEL_ID, backendCanFork, useChatStore } from '../stores/chatStore';
 import { setSessionTitle } from '../stores/titleStore';
 import { SessionSidebar } from '../components/Chat/SessionSidebar';
 import { MessageList } from '../components/Chat/MessageList';
@@ -149,8 +149,11 @@ function ChatPageView() {
     return map.size > 0 ? map : undefined;
   }, [sessions, activeSession]);
 
-  // Forkable = a real session with a native conversation to branch from.
-  const canForkSession = !!activeSessionRow?.sdk_session_id;
+  // Forkable = a real session with a native conversation to branch from, on
+  // a backend that can branch it.
+  const backendOptions = useChatStore(s => s.backendOptions);
+  const canForkSession = !!activeSessionRow?.sdk_session_id
+    && backendCanFork(backendOptions, activeSessionRow.backend);
 
   // Below `md` the session list becomes an off-canvas drawer. Its open state is
   // deliberately NOT `sidebarCollapsed`: that one is a persisted desktop
@@ -260,6 +263,7 @@ function ChatPageView() {
       combo: { mod: true, shift: true, key: 'f' },
       description: 'Fork this chat',
       section: 'chat',
+      when: () => canForkSession,
       action: () => { void handleFork(); },
     },
     {
@@ -275,7 +279,7 @@ function ChatPageView() {
         }
       },
     },
-  ], [handleFork]);
+  ], [handleFork, canForkSession]);
 
   useKeyboardShortcuts(chatShortcuts);
 

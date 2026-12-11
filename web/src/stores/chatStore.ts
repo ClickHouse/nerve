@@ -144,6 +144,14 @@ export function offersDaybreak(options: ChatState['backendOptions'], model: stri
 }
 
 /**
+ * Whether a chat on this backend can be forked (`fork` of its option in
+ * GET /api/models). True until the options load.
+ */
+export function backendCanFork(options: ChatState['backendOptions'], backend: string | null | undefined): boolean {
+  return options.find(o => o.id === (backend || 'claude'))?.fork !== false;
+}
+
+/**
  * Whether a new chat on this backend and model is created with Daybreak: the
  * person turned it on, and that model still offers it.
  */
@@ -350,7 +358,8 @@ interface ChatState {
   modelDefaults: Record<string, string>;
   // Agent backends for the new-chat selector (claude / codex / antigravity). Codex also
   // lists the Daybreak program of each model that has one (daybreakPrograms).
-  backendOptions: { id: string; label: string; model: string; models?: string[]; available?: boolean; reason?: string; daybreak_programs?: Record<string, string> }[];
+  // `fork` is false for a backend whose chats cannot fork (backendCanFork).
+  backendOptions: { id: string; label: string; model: string; models?: string[]; available?: boolean; reason?: string; fork?: boolean; daybreak_programs?: Record<string, string> }[];
   backendDefault: string | null;
   // Backend picked for the CURRENT virtual (unsent) chat; null = default.
   // Bound at session materialization (ensureRealSession) and reset after.

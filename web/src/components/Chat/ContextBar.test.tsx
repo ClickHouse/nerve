@@ -90,11 +90,14 @@ describe('ContextBar', () => {
     expect(within(popover()).getByRole('button', { name: 'Compact…' })).toBeEnabled();
   });
 
-  it('shows the totals and no Compact for a Codex session', async () => {
+  it.each([
+    ['codex', 'Codex'],
+    ['antigravity', 'Antigravity'],
+  ])('shows the totals and no Compact for a %s session', async (backend, name) => {
     getContext.mockResolvedValue(TOTALS);
-    const user = renderBar({ backend: 'codex' });
+    const user = renderBar({ backend });
     await user.click(trigger());
-    expect(await screen.findByText('Codex does not report a breakdown.')).toBeInTheDocument();
+    expect(await screen.findByText(`${name} does not report a breakdown.`)).toBeInTheDocument();
     expect(screen.queryByRole('list', { name: 'Context by category' })).toBeNull();
     expect(screen.queryByRole('button', { name: /Compact/ })).toBeNull();
     expect(within(popover()).getByText(/of 200\.0k tokens/).parentElement)
