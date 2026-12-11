@@ -31,8 +31,8 @@ jobs:
     \ its pull request merged or closed) leaves the file; save its lasting facts with\
     \ memorize first\n- Never remove or shorten a human directive or an operational\
     \ lesson\n- Change only the entries you trim\n\nIf the file is still over its\
-    \ budget and what is left needs a person's ruling, notify once, with the file's\
-    \ size and the entries in question.\n"
+    \ budget after that, leave it and notify no one: the line in the system prompt\
+    \ and nerve doctor show its size.\n"
   description: "Daily memory cleanup \u2014 dedup, prune stale entries, improve wording"
   model: ''
   session_mode: isolated

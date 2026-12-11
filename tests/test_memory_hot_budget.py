@@ -25,6 +25,27 @@ def test_the_default_budget_is_16_kb():
     assert NerveConfig.from_dict({"memory": {"hot_budget_bytes": 0}}).memory.hot_budget_bytes == 0
 
 
+def test_a_value_that_is_no_number_falls_back_to_the_default():
+    for value in ("", None, "big"):
+        config = NerveConfig.from_dict({"memory": {"hot_budget_bytes": value}})
+        assert config.memory.hot_budget_bytes == 16384, value
+    assert NerveConfig.from_dict({"memory": {"hot_budget_bytes": "8192"}}).memory.hot_budget_bytes == 8192
+
+
+def test_the_job_sends_no_notice_about_a_file_it_cannot_trim():
+    """What stays over the budget is directives and lessons, which the job
+    may not shorten: a notice would come every day the agent works."""
+    from nerve import setup_writer
+    from nerve.memory import loom_prompts
+
+    memu = setup_writer.CORE_CRONS[0]["prompt"]
+    phase = memu[memu.index("## Phase 4: MEMORY.md"):]
+    loom = loom_prompts.MAINTENANCE_PROMPT[loom_prompts.MAINTENANCE_PROMPT.index("6. "):]
+    for text in (phase, loom):
+        assert "leave it and notify no one" in text
+        assert "notify once" not in text
+
+
 def test_no_line_within_the_budget_or_without_one():
     assert memory_budget_note(16384, 16384) is None
     assert memory_budget_note(10, 0) is None

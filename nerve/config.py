@@ -3202,7 +3202,7 @@ class MemoryConfig:
             sqlite_dsn=d.get("sqlite_dsn", default_dsn),
             semantic_dedup_threshold=d.get("semantic_dedup_threshold", 0.85),
             knowledge_filter=d.get("knowledge_filter", False),
-            hot_budget_bytes=int(d.get("hot_budget_bytes", 16384)),
+            hot_budget_bytes=d.get("hot_budget_bytes", 16384),
             categories=categories,
             loom=LoomMemoryConfig.from_dict(raw_loom or {}),
         )

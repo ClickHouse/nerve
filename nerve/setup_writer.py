@@ -94,8 +94,8 @@ _HOT_MEMORY_PHASE = (
     "- An entry whose work is finished (its task done, its pull request merged or closed) leaves the file; {save} first\n"
     "- Never remove or shorten a human directive or an operational lesson\n"
     "- Change only the entries you trim\n\n"
-    "If the file is still over its budget and what is left needs a person's ruling, notify once, "
-    "with the file's size and the entries in question.\n"
+    "If the file is still over its budget after that, leave it and notify no one: the line in the system prompt "
+    "and nerve doctor show its size.\n"
 )
 
 # Core crons are always enabled and not presented for selection.

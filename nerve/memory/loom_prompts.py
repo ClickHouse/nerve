@@ -354,8 +354,8 @@ MAINTENANCE_PROMPT = (
     "word to memory/contexts/<slug>.md, and the stub points to it; an entry whose work is finished (its task done, "
     "its pull request merged or closed) leaves the file after its lasting facts are saved with loom_memory_set; a "
     "human directive or an operational lesson is never removed or shortened; change only the entries you trim. "
-    "If the file is still over its budget and what is left needs a person's ruling, notify once, with the file's "
-    "size and the entries in question.\n"
+    "If the file is still over its budget after that, leave it and notify no one: the line in the system prompt "
+    "and nerve doctor show its size.\n"
 )
 
 # The inbox processor's line about saving facts: memU's, then Loom's.
