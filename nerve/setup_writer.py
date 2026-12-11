@@ -82,6 +82,22 @@ logger = logging.getLogger(__name__)
 
 # --- Cron definitions for the wizard ---
 
+# The part of memory-maintenance that trims MEMORY.md, in both wordings
+# (memU's below, Loom's in nerve.memory.loom_prompts). The system prompt of
+# the job's session says when the file is over memory.hot_budget_bytes.
+_HOT_MEMORY_PHASE = (
+    "## Phase 4: MEMORY.md\n\n"
+    "Only when the system prompt says that MEMORY.md is over its budget. Every session loads the file whole, "
+    "so trim it by the rules in its own header. Where the header says nothing:\n"
+    "- An Active Context entry is a stub of at most 5 lines: what it is, its status or rule, and where the detail is\n"
+    "- Move a longer body word for word to memory/contexts/<slug>.md and point the stub to it\n"
+    "- An entry whose work is finished (its task done, its pull request merged or closed) leaves the file; {save} first\n"
+    "- Never remove or shorten a human directive or an operational lesson\n"
+    "- Change only the entries you trim\n\n"
+    "If the file is still over its budget after that, leave it and notify no one: the line in the system prompt "
+    "and nerve doctor show its size.\n"
+)
+
 # Core crons are always enabled and not presented for selection.
 CORE_CRONS = [
     {
@@ -111,7 +127,8 @@ CORE_CRONS = [
             "- Never delete actionable/pending items\n"
             "- Updating is better than deleting\n"
             "- When in doubt, keep the memory\n"
-            "- Do NOT log or memorize anything about this maintenance run\n"
+            "- Do NOT log or memorize anything about this maintenance run\n\n"
+            + _HOT_MEMORY_PHASE.format(save="save its lasting facts with memorize")
         ),
     },
 ]
@@ -1510,9 +1527,46 @@ _FIRST_LOOM_MEMORY_MAINTENANCE = (
     "4. Do not delete memories as cleanup: Loom merges duplicates itself, and a wrong fact is corrected, not deleted.\n"
     "5. Save nothing about this run. Notify only when a finding needs the human (an error that keeps coming back, a conflict you cannot judge), once, with the keys involved.\n"
 )
+# memory-maintenance before it trimmed MEMORY.md: memU's prompt, and the
+# Loom wording that a system.yaml written under Loom holds.
+_MEMORY_MAINTENANCE_BEFORE_HOT_BUDGET = (
+    "You are running a daily memory maintenance job. Work completely silently — do not output any text, only think.\n\n"
+    "Do the following:\n\n"
+    "## Phase 1: Gather Yesterday's Data\n\n"
+    "1. Use memory_records_by_date(date=yesterday, updated=true, limit=200) to get ALL records created or updated yesterday.\n"
+    "2. Optionally: use conversation_history(date=yesterday) for additional event context.\n\n"
+    "## Phase 2: Evaluate Each Record\n\n"
+    "For each record from yesterday, evaluate and act:\n"
+    "- **Exact duplicates**: Same fact already stored elsewhere → delete the worse copy\n"
+    "- **Category-redundant**: Adds nothing beyond category summary → delete\n"
+    "- **Stale/completed**: No longer true → delete\n"
+    "- **Generic knowledge**: Textbook facts not personal to the user → delete\n"
+    "- **Meta-noise**: Observations about the memory system itself → delete\n"
+    "- **Improvable**: Poorly worded or could be more useful → update via memory_update\n\n"
+    "## Phase 3: Category Review\n\n"
+    "If yesterday's memories revealed new important context, check whether category summaries need updating.\n\n"
+    "Rules:\n"
+    "- Never delete entries about people, relationships, or preferences unless exact duplicates\n"
+    "- Never delete actionable/pending items\n"
+    "- Updating is better than deleting\n"
+    "- When in doubt, keep the memory\n"
+    "- Do NOT log or memorize anything about this maintenance run\n"
+)
+_LOOM_MEMORY_MAINTENANCE_BEFORE_HOT_BUDGET = (
+    "You are running a daily memory check on Loom. Work completely silently — do not output any text, only think.\n\n"
+    "1. Call loom_op with {\"op\": \"namespace.validate\"} for your home namespace (read-only). It reports errors and warnings, each with sample memory keys and a `detail` naming the operation that fixes it.\n"
+    "2. For a finding on a key in your home namespace: fix it as its `detail` says when that is one of your Loom tools — a stale or wrong value with loom_memory_update under the same key, never a second copy.\n"
+    "3. Leave conflicts to their owners (Loom's review queue) and everything in team or org namespaces alone: shared memories are read-only for you.\n"
+    "4. Do not delete memories as cleanup: Loom merges duplicates itself, and a wrong fact is corrected, not deleted.\n"
+    "5. Save nothing about this run. Notify only when a finding needs the human (an error that keeps coming back, a conflict you cannot judge), once, with the keys involved.\n"
+)
 _SUPERSEDED_CRON_VALUES: dict[str, dict[str, tuple[str, ...]]] = {
     "memory-maintenance": {
-        "prompt": (_FIRST_LOOM_MEMORY_MAINTENANCE,),
+        "prompt": (
+            _FIRST_LOOM_MEMORY_MAINTENANCE,
+            _MEMORY_MAINTENANCE_BEFORE_HOT_BUDGET,
+            _LOOM_MEMORY_MAINTENANCE_BEFORE_HOT_BUDGET,
+        ),
     },
     "skill-extractor": {
         "schedule": ("0 */12 * * *",),

@@ -2442,6 +2442,7 @@ class AgentEngine:
                 # under its card while artifacts.preview is on.
                 previews=bool(self.config.artifacts_preview_active),
                 code_indexes=code_indexes or None,
+                memory_budget_bytes=self.config.memory.hot_budget_bytes,
             )
 
             # Observer sessions of a review loop get a context block so the

@@ -2042,6 +2042,24 @@ def _transcription_lines(config, warnings: list[str]) -> list[str]:
     ]
 
 
+def _memory_budget_warning(config) -> str | None:
+    """The doctor line for a ``MEMORY.md`` over ``memory.hot_budget_bytes``,
+    which every session loads whole; ``None`` within the budget, with no
+    budget or no file."""
+    budget = int(getattr(getattr(config, "memory", None), "hot_budget_bytes", 0) or 0)
+    try:
+        size = (Path(config.workspace) / "MEMORY.md").stat().st_size
+    except OSError:
+        return None
+    if budget <= 0 or size <= budget:
+        return None
+    return (
+        f"  [WARN] MEMORY.md is {max(1, round(size / 1024))} KB, over its budget of "
+        f"{max(1, round(budget / 1024))} KB (memory.hot_budget_bytes): every session "
+        "loads it whole. The memory-maintenance job trims it; see docs/memory.md"
+    )
+
+
 def doctor_report(config, config_source: str = "", check_api: bool = False) -> str:
     """Run doctor checks and return the report as a plain-text string.
 
@@ -2133,6 +2151,9 @@ def doctor_report(config, config_source: str = "", check_api: bool = False) -> s
                     lines.append(f"  [OK] {f}")
                 else:
                     warnings.append(f"  [WARN] {f} not found")
+        budget_warning = _memory_budget_warning(config)
+        if budget_warning:
+            warnings.append(budget_warning)
     elif _is_docker_mode(config):
         # The host side of a Docker deployment: config names the container's
         # path, which this host may not even stat. The files live at the mount.
