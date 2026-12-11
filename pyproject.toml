@@ -99,6 +99,14 @@ test = [
     "pytest-asyncio>=0.24,<2",
     "pytest-xdist>=3.6,<4",
 ]
+# The Antigravity agent backend (agent.backend: antigravity). Optional because
+# the wheel carries the localharness binary (about 45 MB download, 137 MB on
+# disk). Install with: uv sync --extra antigravity. The SDK is at 0.1.x and
+# changes its protocol between minor releases, so the upper bound stays until
+# a new minor is tested (nerve/agent/backends/antigravity/).
+antigravity = [
+    "google-antigravity>=0.1.24,<0.2",
+]
 
 [project.scripts]
 nerve = "nerve.cli:main"

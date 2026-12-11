@@ -58,7 +58,11 @@ def make_client(bypass_auth):
 
     created: list[Any] = []
 
-    def _make(cfg=None, codex_preflight: dict[str, Any] | None = None):
+    def _make(
+        cfg=None,
+        codex_preflight: dict[str, Any] | None = None,
+        antigravity_preflight: dict[str, Any] | None = None,
+    ):
         from fastapi import FastAPI
         from fastapi.testclient import TestClient
 
@@ -72,6 +76,8 @@ def make_client(bypass_auth):
         backends: dict[str, Any] = {}
         if codex_preflight is not None:
             backends["codex"] = FakeCodexBackend(codex_preflight)
+        if antigravity_preflight is not None:
+            backends["antigravity"] = FakeCodexBackend(antigravity_preflight)
         engine = SimpleNamespace(_backends=backends)
         init_deps(engine=engine, db=None)  # type: ignore[arg-type]
 
@@ -252,6 +258,40 @@ class TestListModels:
         )
         assert codex_opt["available"] is False
         assert codex_opt["reason"] == "codex binary not found"
+
+    def test_antigravity_models_from_preflight(self, make_client):
+        client = make_client(antigravity_preflight={
+            "available": True, "models": ["gemini-4-neon", "gemini-4-hydrogen"],
+        })
+        data = client.get("/api/models").json()
+
+        models = [m for m in data["models"] if m["backend"] == "antigravity"]
+        assert [m["id"] for m in models] == ["gemini-4-neon", "gemini-4-hydrogen"]
+        assert all(m["provider"] == "google" for m in models)
+        option = next(o for o in data["backends"]["options"] if o["id"] == "antigravity")
+        assert option["available"] is True
+        assert option["label"] == "Antigravity"
+        assert option["model"] == "gemini-4-neon"
+        assert data["defaults"]["antigravity"] == "gemini-4-neon"
+        assert data["backends"]["diagnostics"]["antigravity"]["available"] is True
+
+    def test_antigravity_unavailable_is_a_disabled_option(self, make_client):
+        client = make_client(antigravity_preflight={
+            "available": False, "reason": "needs the optional extra",
+        })
+        data = client.get("/api/models").json()
+
+        assert [m for m in data["models"] if m["backend"] == "antigravity"] == []
+        option = next(o for o in data["backends"]["options"] if o["id"] == "antigravity")
+        assert option["available"] is False
+        assert option["reason"] == "needs the optional extra"
+
+    def test_antigravity_not_registered(self, make_client):
+        data = make_client().get("/api/models").json()
+
+        option = next(o for o in data["backends"]["options"] if o["id"] == "antigravity")
+        assert option["available"] is False
+        assert data["backends"]["default"] == "claude"
 
     def test_codex_option_carries_the_daybreak_programs(self, make_client):
         """The composer's Daybreak switch reads which Codex models the
