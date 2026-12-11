@@ -85,7 +85,7 @@ class TestRenderContent:
 
         assert rendered == (
             "please summarize the release notes (https://example.com/release-notes) "
-            "for @here and post it in #announcements[Canvas: Release checklist]"
+            "for @here and post it in <#C_FIXTURE_ANNOUNCE|announcements>[Canvas: Release checklist]"
         )
 
     def test_a_mention_without_the_self_flag_stays(self):
@@ -93,15 +93,42 @@ class TestRenderContent:
         mention = parts[0]
         plain = dataclasses.replace(mention, reference=dataclasses.replace(mention.reference, self=False))
 
-        assert render_content((plain, *parts[1:])).startswith("@Nerve please summarize")
+        assert render_content((plain, *parts[1:])).startswith("<@U_FIXTURE_AGENT|Nerve> please summarize")
 
-    def test_another_member_is_named_by_label(self):
+    def test_another_member_keeps_id_and_label(self):
         assert render_content(content(MESSAGE)) == (
-            "Could someone review the deployment notes?@Reviewer"
+            "Could someone review the deployment notes?<@U_FIXTURE_REVIEWER|Reviewer>"
         )
 
     def test_multibyte_text_is_kept(self):
-        assert render_content(content(MESSAGE_UTF8)) == "Déploiement prêt — 東京 🚀@Réviseur 🧪"
+        assert render_content(content(MESSAGE_UTF8)) == "Déploiement prêt — 東京 🚀<@U_FIXTURE_MEMBER|Réviseur 🧪>"
+
+    def test_a_mention_without_a_label_keeps_its_id(self):
+        rendered = render_content(content([
+            text("who is "),
+            reference(kind="mention", mention_kind="user", id="U0123ABCD"),
+            text(" in "),
+            reference(kind="mention", mention_kind="conversation", id="C0123ABCD"),
+        ]))
+
+        assert rendered == "who is <@U0123ABCD> in <#C0123ABCD>"
+
+    def test_a_label_cannot_end_the_mention(self):
+        rendered = render_content(content([
+            reference(kind="mention", mention_kind="user", id="U1", label="@a>b <@U2>"),
+            reference(kind="mention", mention_kind="user", id="U3", label="<>"),
+        ]))
+
+        assert rendered == "<@U1|ab @U2><@U3>"
+
+    def test_broadcast_and_group_mentions_stay_names(self):
+        rendered = render_content(content([
+            reference(kind="mention", mention_kind="group", id="S0123", label="@oncall"),
+            text(" "),
+            reference(kind="mention", mention_kind="broadcast", id="channel"),
+        ]))
+
+        assert rendered == "@oncall @channel"
 
 
 class _Stream:
