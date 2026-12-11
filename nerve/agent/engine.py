@@ -823,6 +823,7 @@ class AgentEngine:
             sessions.backend_models = {
                 "claude": config.agent.model,
                 "codex": config.codex.model,
+                "antigravity": config.antigravity.model,
             }
 
     def set_notification_service(self, service: Any) -> None:
@@ -3759,8 +3760,8 @@ class AgentEngine:
     def _with_time_note(
         self, text: str, images: list[dict[str, Any]] | None,
     ) -> str:
-        """``text`` with the wall-clock reminder of a turn's input (see
-        ``_run_inner``)."""
+        """``text`` with the wall-clock reminder of a turn's input: of the
+        message that starts a turn (``_run_inner``) and of a steered one."""
         if not (text or images):
             return text
         note = (
@@ -3793,15 +3794,20 @@ class AgentEngine:
         # The model has the message: a retry would send the turn's input
         # again without it.
         st.got_content = True
+        # The text goes from the reply and from its last text block together,
+        # or stays in both: the stored content and blocks must agree.
         retracted = event.retracted_text
-        if retracted and st.full_response_text.endswith(retracted):
+        if (
+            retracted
+            and st.full_response_text.endswith(retracted)
+            and _last_block_of_part(st, "text")
+            and st.ordered_blocks[-1]["content"].endswith(retracted)
+        ):
             st.full_response_text = st.full_response_text[: -len(retracted)]
-            if _last_block_of_part(st, "text"):
-                last = st.ordered_blocks[-1]
-                if last["content"].endswith(retracted):
-                    last["content"] = last["content"][: -len(retracted)]
-                    if not last["content"]:
-                        st.ordered_blocks.pop()
+            last = st.ordered_blocks[-1]
+            last["content"] = last["content"][: -len(retracted)]
+            if not last["content"]:
+                st.ordered_blocks.pop()
         else:
             retracted = ""
         st.parts.append(_TurnPart(
@@ -4117,6 +4123,12 @@ class AgentEngine:
         parent = await self.db.get_session(source_session_id)
         if not parent:
             raise ValueError(f"Source session not found: {source_session_id}")
+        backend = self._backends.get(str(parent.get("backend") or "claude"))
+        if backend is not None and not backend.capabilities.supports_fork:
+            raise ValueError(
+                f"A chat on the {backend.name} backend cannot be forked: its "
+                "runtime cannot branch a conversation",
+            )
 
         fork = await self.sessions.fork_session(
             source_session_id, at_message_id, title, source=source,
@@ -4782,7 +4794,10 @@ class AgentEngine:
                 content = json.dumps(data, ensure_ascii=False, default=str)
             await broadcaster.broadcast_plan_update(session_id, str(content))
             return
-        if subtype in ("codex_rate_limits", "codex_status", "codex_error"):
+        if subtype in (
+            "codex_rate_limits", "codex_status", "codex_error",
+            "antigravity_status", "antigravity_error",
+        ):
             await self.db.log_session_event(
                 session_id, subtype, event.data or {},
             )
@@ -5928,16 +5943,7 @@ class AgentEngine:
             # message-tail reminder it is fresher — per turn instead of per
             # client build — and costs nothing cache-wise. Not persisted to
             # the DB message (db_text above), so the UI stays clean.
-            query_text = user_message
-            if query_text or images:
-                _time_note = (
-                    "<system-reminder>Current time: "
-                    f"{current_time_str(self.config.timezone)}"
-                    "</system-reminder>"
-                )
-                query_text = (
-                    f"{query_text}\n\n{_time_note}" if query_text else _time_note
-                )
+            query_text = self._with_time_note(user_message, images)
             # Background work that ended outside the orchestrator's control
             # since its last turn (a gateway restart, the runtime ending, a
             # force stop, a model switch): the CLI cannot tell the model, so

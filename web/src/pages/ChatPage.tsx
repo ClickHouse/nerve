@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useLocation, useNavigate, useParams } from 'react-router-dom';
 import { useShallow } from 'zustand/react/shallow';
-import { TASKS_PANEL_ID, useChatStore } from '../stores/chatStore';
+import { TASKS_PANEL_ID, backendCanFork, useChatStore } from '../stores/chatStore';
 import { setSessionTitle } from '../stores/titleStore';
 import { SessionSidebar } from '../components/Chat/SessionSidebar';
 import { MessageList } from '../components/Chat/MessageList';
@@ -40,6 +40,13 @@ import type { ChatMessage, TextBlockData } from '../types/chat';
 const STATUS_LABELS: Record<string, string> = {
   thinking: 'Thinking...',
   writing: 'Writing...',
+};
+
+// The colours of the header's agent backend badge, one hue per backend.
+const BACKEND_BADGE: Record<string, string> = {
+  claude: 'text-hue-orange border-hue-orange/25 bg-hue-orange/10',
+  codex: 'text-hue-teal border-hue-teal/25 bg-hue-teal/10',
+  antigravity: 'text-hue-blue border-hue-blue/25 bg-hue-blue/10',
 };
 
 /**
@@ -142,8 +149,11 @@ function ChatPageView() {
     return map.size > 0 ? map : undefined;
   }, [sessions, activeSession]);
 
-  // Forkable = a real session with a native conversation to branch from.
-  const canForkSession = !!activeSessionRow?.sdk_session_id;
+  // Forkable = a real session with a native conversation to branch from, on
+  // a backend that can branch it.
+  const backendOptions = useChatStore(s => s.backendOptions);
+  const canForkSession = !!activeSessionRow?.sdk_session_id
+    && backendCanFork(backendOptions, activeSessionRow.backend);
 
   // Below `md` the session list becomes an off-canvas drawer. Its open state is
   // deliberately NOT `sidebarCollapsed`: that one is a persisted desktop
@@ -253,6 +263,7 @@ function ChatPageView() {
       combo: { mod: true, shift: true, key: 'f' },
       description: 'Fork this chat',
       section: 'chat',
+      when: () => canForkSession,
       action: () => { void handleFork(); },
     },
     {
@@ -268,7 +279,7 @@ function ChatPageView() {
         }
       },
     },
-  ], [handleFork]);
+  ], [handleFork, canForkSession]);
 
   useKeyboardShortcuts(chatShortcuts);
 
@@ -410,9 +421,7 @@ function ChatPageView() {
                     // Which backend is running is identity, not status, so
                     // this stays on the `hue-*` scale.
                     className={`hidden md:inline shrink-0 text-2xs uppercase tracking-wide px-1.5 py-0.5 rounded border ${
-                      backend === 'codex'
-                        ? 'text-hue-teal border-hue-teal/25 bg-hue-teal/10'
-                        : 'text-hue-orange border-hue-orange/25 bg-hue-orange/10'
+                      BACKEND_BADGE[backend] ?? BACKEND_BADGE.claude
                     }`}
                   >
                     {backend}

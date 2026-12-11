@@ -350,6 +350,38 @@ async def test_text_that_the_runtime_took_back_is_not_stored(db, tmp_path):
 
 
 @pytest.mark.asyncio
+async def test_text_that_is_not_the_tail_of_one_block_stays_in_content_and_blocks(db, tmp_path):
+    alice = db.system_actor
+    client = _Client()
+    engine = await _engine(db, tmp_path, client)
+    async with _listening() as seen:
+        first = await _first_turn(engine, client, alice)
+        try:
+            # The text to take back spans two text blocks.
+            client.push(
+                ev.TextDelta(text="Ri"), ev.ThinkingDelta(text="hm"), ev.TextDelta(text="v"),
+            )
+            await engine.run(SID, "add KIWI", actor=alice, client_msg_id="m2", mode="steer")
+            client.push(
+                ev.SteerDelivered(client_msg_id="m2", retracted_text="Riv"),
+                ev.TextDelta(text="Rivers. KIWI"),
+            )
+            client.end()
+            await asyncio.wait_for(first, timeout=5)
+        finally:
+            await _settle(client, first)
+    rows = await db.get_messages(SID)
+    assert [(r["role"], r["content"]) for r in rows] == [
+        ("user", "first"), ("assistant", "Riv"), ("user", "add KIWI"),
+        ("assistant", "Rivers. KIWI"),
+    ]
+    texts = [b["content"] for b in rows[1]["blocks"] if b["type"] == "text"]
+    assert texts == ["Ri", "v"]
+    delivered = [m for m in seen if m.get("type") == "steer_delivered"]
+    assert delivered[0]["retracted_text"] == ""
+
+
+@pytest.mark.asyncio
 async def test_a_tool_call_across_the_steer_keeps_its_result(db, tmp_path):
     alice = db.system_actor
     client = _Client()

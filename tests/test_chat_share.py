@@ -543,6 +543,23 @@ class TestImages:
             ("file", "not_included"), ("file", "missing"),
         ]
 
+    def test_a_sent_image_is_the_copy_that_send_file_kept(self, tmp_path):
+        ws = Workspace(tmp_path)
+        ws.upload("0123456789abcdef", "q3.png", PNG + b"as-sent")
+        ws.upload("fedcba9876543210", "q3.png", PNG + b"theirs", session_id=OTHER)
+        ws.write("charts/q3.png", PNG + b"changed later")
+        kept = dict(_send("charts/q3.png"), result="Sent file: q3.png (31 bytes). The chat keeps copy 0123456789abcdef.")
+        theirs = dict(_send("charts/q3.png"), result="Sent file: q3.png (30 bytes). The chat keeps copy fedcba9876543210.")
+        rows = _rows([_row("assistant", blocks=[kept, _send("charts/q3.png"), theirs])], uploads=ws.uploads)
+        target = tmp_path / "out"
+        target.mkdir()
+        export = _export(tmp_path, rows, workspace=ws.root, images_to=target)
+        assert [(b["type"], b.get("url"), b.get("note")) for b in export.data["messages"][0]["blocks"]] == [
+            ("image", "images/1.png", None), ("image", "images/2.png", None), ("file", "", "outside"),
+        ]
+        assert (target / "1.png").read_bytes() == PNG + b"as-sent"
+        assert (target / "2.png").read_bytes() == PNG + b"changed later"
+
     def test_a_sent_image_that_files_exclude_hides_is_outside(self, tmp_path):
         from nerve.config import FilesConfig
 

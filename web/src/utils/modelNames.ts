@@ -27,7 +27,8 @@ const cap = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
 /**
  * A short display name: `claude-opus-4-5-20251101` is "Opus 4.5",
  * `claude-opus-5` is "Opus 5", `gpt-5.6-sol` is "GPT-5.6 Sol",
- * `gpt-daybreak-blue-6-sol` is "GPT-6 Sol Daybreak Blue".
+ * `gpt-daybreak-blue-6-sol` is "GPT-6 Sol Daybreak Blue",
+ * `gemini-4-neon` is "Gemini 4 Neon".
  */
 export function modelLabel(id: string): string {
   const claude = id.match(/^claude-([a-z]+)-(\d+)(?:-(\d{1,2}))?(?:-\d{8})?$/);
@@ -44,16 +45,22 @@ export function modelLabel(id: string): string {
     const variant = gpt[2].split('-').filter(Boolean).map(cap).join(' ');
     return `GPT-${gpt[1]}${variant ? ` ${variant}` : ''}`;
   }
+  const gemini = id.match(/^gemini-(\d+(?:\.\d+)?)((?:-[a-z0-9]+)*)$/i);
+  if (gemini) {
+    const variant = gemini[2].split('-').filter(Boolean).map(cap).join(' ');
+    return `Gemini ${gemini[1]}${variant ? ` ${variant}` : ''}`;
+  }
   return id;
 }
 
 const PROVIDER_LABELS: Record<string, string> = {
   anthropic: 'Claude',
   openai: 'ChatGPT',
+  google: 'Gemini',
   ollama: 'Ollama (local)',
 };
 
-/** The menu name of a provider: "Claude", "ChatGPT", "Ollama (local)". */
+/** The menu name of a provider: "Claude", "ChatGPT", "Gemini", "Ollama (local)". */
 export function providerLabel(provider: string): string {
   return PROVIDER_LABELS[provider] ?? cap(provider);
 }

@@ -69,7 +69,7 @@ HANDOFF = frozenset({"agent_send", "agent_session"})
 GATEWAY_TOOLS = frozenset({
     "task_search", "task_list", "task_read", "task_create", "task_update",
     "task_comment", "task_done", "task_status_list",
-    "plan_list", "plan_read",
+    "plan_list", "plan_read", "plan_approve", "plan_decline",
     "skill_list", "skill_get", "skill_read_reference",
     *HANDOFF,
 })
@@ -378,6 +378,31 @@ class TestAPersonsCalls:
         [created] = await instance.db.list_task_events(task["id"])
         assert created["actor_id"] == ALICE
         assert created["caused_by_actor_id"] == ALICE
+
+    async def test_plan_decisions_record_the_person(self, instance):
+        alice = instance.person()
+        sid = await instance.connect(alice)
+        plans = {}
+        for title in ("Water the plants", "Paint the fence"):
+            await instance.result(alice, sid, "task_create", {"title": title, "content": "Soon."})
+        for task in await instance.db.list_tasks():
+            plans[task["title"]] = f"plan-{task['id']}"
+            await instance.db.create_plan(plans[task["title"]], task["id"], "Do it.")
+
+        approved = await instance.result(alice, sid, "plan_approve", {
+            "plan_id": plans["Water the plants"], "implement_here": True,
+        })
+        declined = await instance.result(alice, sid, "plan_decline", {
+            "plan_id": plans["Paint the fence"], "feedback": "Not this year.",
+        })
+
+        assert not approved.get("isError") and not declined.get("isError"), (approved, declined)
+        plan = await instance.db.get_plan(plans["Water the plants"])
+        assert (plan["status"], plan["impl_session_id"]) == ("implementing", _satellite())
+        assert (plan["reviewed_by_actor_id"], plan["reviewed_caused_by_actor_id"]) == (ALICE, ALICE)
+        plan = await instance.db.get_plan(plans["Paint the fence"])
+        assert plan["status"] == "declined"
+        assert (plan["reviewed_by_actor_id"], plan["reviewed_caused_by_actor_id"]) == (ALICE, ALICE)
 
     async def test_tools_list_is_the_list_of_the_actor_context(self, instance):
         alice = instance.person()

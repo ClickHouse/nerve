@@ -1194,8 +1194,9 @@ class SubagentsConfig:
 
 @dataclass
 class AgentConfig:
-    # Agent backend for NEW sessions: "claude" (Claude Agent SDK) or
-    # "codex" (OpenAI Codex app-server; see CodexConfig). Existing
+    # Agent backend for NEW sessions: "claude" (Claude Agent SDK),
+    # "codex" (OpenAI Codex app-server; see CodexConfig) or "antigravity"
+    # (Google Antigravity SDK; see AntigravityConfig). Existing
     # sessions are sticky — the backend they were created with is stored
     # in sessions.backend and always wins over this setting.
     backend: str = "claude"
@@ -4602,6 +4603,201 @@ class CodexConfig:
         return problems
 
 
+# $/1M tokens on the Gemini API standard tier (2026-12-11). Cached input is the
+# context-cache read rate; output includes thinking tokens. Config values under
+# antigravity.pricing REPLACE entries per model key. gemini-3.8-flash has the
+# rates that start on 2027-01-01. Google Search grounding bills per request and
+# is not in the table (the inference gateway refuses that tool).
+_DEFAULT_ANTIGRAVITY_PRICING: dict[str, dict[str, float]] = {
+    "gemini-4-carbon":   {"input": 4.0, "cached_input": 0.2,   "output": 20.0},
+    "gemini-4-argon":    {"input": 4.0, "cached_input": 0.2,   "output": 20.0},
+    "gemini-4-neon":     {"input": 3.0, "cached_input": 0.15,  "output": 15.0},
+    "gemini-4-hydrogen": {"input": 1.5, "cached_input": 0.075, "output": 7.5},
+    "gemini-3.8-flash":  {"input": 1.5, "cached_input": 0.15,  "output": 7.5},
+}
+
+# The Gemini models of the composer's model menu when ``antigravity.models``
+# is unset, largest first. With ``antigravity.base_url``, a model shows only
+# when the endpoint lists it.
+_DEFAULT_ANTIGRAVITY_MODELS: tuple[str, ...] = (
+    "gemini-4-carbon",
+    "gemini-4-neon",
+    "gemini-4-hydrogen",
+    "gemini-3.8-flash",
+)
+
+# Nerve's effort levels -> the Gemini thinking level. The Gemini API (and the
+# inference gateway in front of it) accepts minimal, low, medium and high.
+_DEFAULT_ANTIGRAVITY_EFFORT_MAP: dict[str, str] = {
+    "low": "low", "medium": "medium", "high": "high", "xhigh": "high", "max": "high",
+}
+
+# The thinking levels that the Antigravity SDK knows (ThinkingLevel).
+_ANTIGRAVITY_THINKING_LEVELS = ("minimal", "low", "medium", "high", "xhigh")
+
+
+def _model_list(raw: Any, default: tuple[str, ...]) -> list[str]:
+    """A model menu setting: unset -> ``default``; ``[]`` -> empty (only the
+    backend's ``model``); a string -> one model. Blank and repeated names are
+    dropped."""
+    if raw is None:
+        return list(default)
+    if isinstance(raw, str):
+        raw = [raw]
+    if not isinstance(raw, (list, tuple)):
+        return list(default)
+    out: list[str] = []
+    for item in raw:
+        name = str(item or "").strip()
+        if name and name not in out:
+            out.append(name)
+    return out
+
+
+@dataclass
+class AntigravityConfig:
+    """Google Antigravity backend (google-antigravity SDK, Gemini models).
+
+    Active only when ``agent.backend`` / ``agent.cron_backend`` is
+    "antigravity" (or a session was created on it). The SDK is the optional
+    extra ``antigravity``. See docs/config.md, "Antigravity backend".
+
+    Model calls go to ``base_url`` when it is set: the Gemini API surface of
+    an inference gateway (``<gateway>/gemini``), which takes ``api_key`` (a
+    gateway key) or no key when a proxy adds the credential. Without
+    ``base_url`` they go to Google: the Gemini API with ``api_key`` (or the
+    ``api_key_env`` variable), or Vertex AI with ``vertex`` and ``project`` /
+    ``location``. There is no Google-account sign-in.
+    """
+
+    model: str = "gemini-4-neon"
+    cron_model: str = ""                    # empty -> model
+    # Gemini models in the web composer's model menu, in this order. ``model``
+    # is put first when the list does not name it.
+    models: list[str] = field(default_factory=lambda: list(_DEFAULT_ANTIGRAVITY_MODELS))
+    # Gemini API base URL without the version path, for example
+    # https://gateway.example.com/gemini. Empty: Google's endpoint.
+    base_url: str = ""
+    api_key: str = ""                       # literal key (config.local.yaml)
+    api_key_env: str = "GEMINI_API_KEY"     # read when api_key is empty
+    vertex: bool = False                    # Vertex AI instead of the Gemini API
+    project: str = ""                       # Vertex AI project
+    location: str = ""                      # Vertex AI location
+    # Nerve effort level -> Gemini thinking level.
+    effort_map: dict[str, str] = field(
+        default_factory=lambda: dict(_DEFAULT_ANTIGRAVITY_EFFORT_MAP),
+    )
+    # Output token limit of each model request. 0: the SDK's default
+    # (65,535), which a model with a lower limit refuses.
+    max_output_tokens: int = 0
+    # Nerve MCP calls can wait for a person (ask_user), so the stream of an
+    # MCP call may stay open this long.
+    tool_timeout_sec: int = 3600
+    # Per-event hang detection; 0 -> agent.cli_idle_timeout_seconds.
+    turn_idle_timeout_seconds: int = 0
+    pricing: dict[str, dict[str, float]] = field(
+        default_factory=lambda: {k: dict(v) for k, v in _DEFAULT_ANTIGRAVITY_PRICING.items()},
+    )
+    # The SDK's conversation store and app data (one directory per session).
+    home_dir: str = field(default_factory=lambda: str(paths.nerve_path("antigravity")))
+
+    @classmethod
+    @_coerced
+    def from_dict(cls, d: dict) -> "AntigravityConfig":
+        pricing = {k: dict(v) for k, v in _DEFAULT_ANTIGRAVITY_PRICING.items()}
+        raw_pricing = d.get("pricing") or {}
+        if isinstance(raw_pricing, dict):
+            for model_key, prices in raw_pricing.items():
+                if not isinstance(prices, dict):
+                    continue
+                try:
+                    pricing[str(model_key)] = {
+                        str(k): float(v) for k, v in prices.items()
+                    }
+                except (TypeError, ValueError):
+                    logger.warning(
+                        "Ignoring malformed antigravity.pricing entry %r", model_key,
+                    )
+        effort_map = dict(_DEFAULT_ANTIGRAVITY_EFFORT_MAP)
+        raw_effort = d.get("effort_map") or {}
+        if isinstance(raw_effort, dict):
+            effort_map.update({str(k): str(v).strip().lower() for k, v in raw_effort.items()})
+        base_url = _checked_http_url(d.get("base_url"), "antigravity.base_url")
+        return cls(
+            model=str(d.get("model") or "gemini-4-neon"),
+            cron_model=str(d.get("cron_model") or ""),
+            models=_model_list(d.get("models"), _DEFAULT_ANTIGRAVITY_MODELS),
+            base_url=base_url.removesuffix("/"),
+            api_key=str(d.get("api_key") or ""),
+            api_key_env=str(d.get("api_key_env", "GEMINI_API_KEY") or ""),
+            vertex=d.get("vertex", False),
+            project=str(d.get("project") or ""),
+            location=str(d.get("location") or ""),
+            effort_map=effort_map,
+            max_output_tokens=_lenient_int(d.get("max_output_tokens"), 0),
+            tool_timeout_sec=_lenient_int(d.get("tool_timeout_sec"), 3600),
+            turn_idle_timeout_seconds=_lenient_int(
+                d.get("turn_idle_timeout_seconds"), 0,
+            ),
+            pricing=pricing,
+            home_dir=_setting_str(
+                d.get("home_dir"), str(paths.nerve_path("antigravity")),
+            ),
+        )
+
+    def resolve_api_key(self) -> str:
+        """The key of the model endpoint: ``api_key``, else the variable
+        ``api_key_env`` names, else empty."""
+        if self.api_key:
+            return self.api_key
+        if self.api_key_env:
+            return os.environ.get(self.api_key_env, "")
+        return ""
+
+    def credentials_problem(self) -> str | None:
+        """Why no model call can be sent with this section, or ``None``.
+
+        With ``base_url`` a key is optional: a proxy in front of the endpoint
+        can add the credential.
+        """
+        if self.base_url:
+            return None
+        if self.vertex:
+            if self.resolve_api_key() or (self.project and self.location):
+                return None
+            return (
+                "antigravity.vertex needs antigravity.project and "
+                "antigravity.location, or an API key"
+            )
+        if self.resolve_api_key():
+            return None
+        return (
+            "no model endpoint credential: set antigravity.base_url (an "
+            "inference gateway), antigravity.api_key in config.local.yaml, "
+            f"or the {self.api_key_env or 'GEMINI_API_KEY'} environment variable"
+        )
+
+    def validate(self) -> list[str]:
+        """Config-load-time validation; returns human-readable problems."""
+        problems: list[str] = []
+        for level, thinking in sorted(self.effort_map.items()):
+            if thinking not in _ANTIGRAVITY_THINKING_LEVELS:
+                problems.append(
+                    f"antigravity.effort_map.{level} must be one of "
+                    f"{_ANTIGRAVITY_THINKING_LEVELS}, got {thinking!r}"
+                )
+        if self.max_output_tokens < 0:
+            problems.append("antigravity.max_output_tokens must be 0 or more")
+        if self.tool_timeout_sec <= 0:
+            problems.append("antigravity.tool_timeout_sec must be positive")
+        if self.vertex and self.api_key and (self.project or self.location):
+            problems.append(
+                "antigravity: set an API key (Vertex express mode) or "
+                "project and location, not both"
+            )
+        return problems
+
+
 @dataclass
 class McpServerConfig:
     """External MCP server configuration.
@@ -5065,6 +5261,7 @@ class NerveConfig:
     proxy: ProxyConfig = field(default_factory=ProxyConfig)
     ollama: OllamaConfig = field(default_factory=OllamaConfig)
     codex: CodexConfig = field(default_factory=CodexConfig)
+    antigravity: AntigravityConfig = field(default_factory=AntigravityConfig)
     workflows: WorkflowRunsConfig = field(default_factory=WorkflowRunsConfig)
     houseofagents: HouseOfAgentsConfig = field(default_factory=HouseOfAgentsConfig)
     langfuse: LangfuseConfig = field(default_factory=LangfuseConfig)
@@ -5450,7 +5647,7 @@ class NerveConfig:
             **kwargs,
         )
 
-    _KNOWN_BACKENDS = ("claude", "codex")
+    _KNOWN_BACKENDS = ("claude", "codex", "antigravity")
 
     def _validate_backend_config(self) -> None:
         """Fail fast on unusable backend settings (called from from_dict).
@@ -5495,6 +5692,28 @@ class NerveConfig:
                     "cannot be served by the codex backend; sessions "
                     "explicitly selecting an Ollama model will fail",
                 )
+        antigravity_selected = "antigravity" in (
+            self.agent.backend, self.agent.resolved_cron_backend,
+        )
+        problems = self.antigravity.validate()
+        if problems:
+            if antigravity_selected:
+                raise ValueError("; ".join(problems))
+            for p in problems:
+                logger.warning("Inactive antigravity config problem: %s", p)
+        if antigravity_selected:
+            model = self.antigravity.model.lower()
+            if not any(key.lower() in model for key in self.antigravity.pricing):
+                logger.warning(
+                    "antigravity.model %r has no antigravity.pricing entry: "
+                    "turn costs are recorded as unknown (tokens still tracked)",
+                    self.antigravity.model,
+                )
+            problem = self.antigravity.credentials_problem()
+            if problem:
+                # A warning and not an error: the variable can be set before
+                # the first session, and the preflight reports it.
+                logger.warning("agent.backend=antigravity: %s", problem)
 
     @classmethod
     @_coerced
@@ -5593,6 +5812,7 @@ class NerveConfig:
             proxy=ProxyConfig.from_dict(d.get("proxy", {})),
             ollama=OllamaConfig.from_dict(d.get("ollama", {})),
             codex=CodexConfig.from_dict(d.get("codex", {})),
+            antigravity=AntigravityConfig.from_dict(d.get("antigravity", {})),
             workflows=WorkflowRunsConfig.from_dict(d.get("workflows", {})),
             houseofagents=HouseOfAgentsConfig.from_dict(d.get("houseofagents", {})),
             langfuse=LangfuseConfig.from_dict(d.get("langfuse", {})),

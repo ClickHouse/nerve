@@ -18,7 +18,9 @@ stored block is copied:
   line for each other file, and the wakeup marker;
 - Nerve's ``publish_artifact``: a new result text of two lines (the title
   and the version, the viewer address) when the stored result has them;
-- Nerve's ``send_file`` of an image: an image block, with the file copied.
+- Nerve's ``send_file`` of an image: an image block, with the file copied:
+  the copy that ``send_file`` kept when its result names one, else the
+  file at its path.
 
 Thinking, the ``auto``, ``model_change`` and ``library_decision`` markers,
 the data of MCP apps, workflow snapshots, agent records and every unknown
@@ -78,6 +80,7 @@ from nerve.artifacts.bundle import (
     _open_below,
     media_type,
 )
+from nerve.channels.uploads import sent_copy_id
 
 logger = logging.getLogger(__name__)
 
@@ -774,6 +777,9 @@ def _tool_of(block: dict) -> _Block:
         if isinstance(path, str) and path and not failed:
             filename = _clean(path.split("/")[-1] or "file")
             if PurePosixPath(filename).suffix.lower() in IMAGE_SUFFIXES:
+                kept = sent_copy_id(result_text(block.get("result")))
+                if kept is not None:
+                    return _Image(filename=filename, upload=kept)
                 return _Image(filename=filename, path=path)
             return _File(filename)
         return _Tool(tool, is_error)

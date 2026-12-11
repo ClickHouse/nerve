@@ -201,6 +201,35 @@ async def get_uploaded_file(
     return file_response(disk_path, record["media_type"], record["filename"], download=download)
 
 
+def download_target(workspace: Path, path: str, patterns: list[str]) -> Path | None:
+    """The file that ``GET /api/files/download`` serves for *path*, or None.
+
+    None for a path outside *workspace*, a path that ``files.exclude``
+    (*patterns*) hides as asked or where it resolves, and a path that is
+    not a file.
+    """
+    import os
+
+    from nerve.gateway.routes.workspace import resolve_workspace_path
+
+    workspace_root = workspace.resolve()
+    resolved = Path(path).resolve()
+    if not resolved.is_relative_to(workspace_root):
+        return None
+    # Judge the path as asked (lexically, ".." folded) and where it resolves.
+    asked = Path(os.path.normpath(path))
+    rel = (
+        asked.relative_to(workspace_root) if asked.is_relative_to(workspace_root)
+        else resolved.relative_to(workspace_root)
+    )
+    # Serve only what the check approved: a symlink before a ".." makes the
+    # lexical path and the resolved one differ, and the resolved one is sent.
+    approved = resolve_workspace_path(workspace_root, rel.as_posix(), patterns)
+    if approved is None or approved != resolved or not resolved.is_file():
+        return None
+    return resolved
+
+
 @router.get("/api/files/download")
 async def download_file(
     path: str,
@@ -210,30 +239,11 @@ async def download_file(
     ``files.exclude`` applies here as on the Files page's routes: an
     excluded path, or a path that resolves to one, is not found.
     """
-    import os
-
-    from nerve.gateway.routes.workspace import resolve_workspace_path
-
     config = get_config()
-    workspace_root = config.workspace.resolve()
-
-    resolved = Path(path).resolve()
-    if not resolved.is_relative_to(workspace_root):
+    if not Path(path).resolve().is_relative_to(config.workspace.resolve()):
         raise HTTPException(status_code=403, detail="Access denied: path outside workspace")
-
-    # Judge the path as asked (lexically, ".." folded) and where it resolves.
-    asked = Path(os.path.normpath(path))
-    rel = (
-        asked.relative_to(workspace_root) if asked.is_relative_to(workspace_root)
-        else resolved.relative_to(workspace_root)
-    )
-    # Serve only what the check approved: a symlink before a ".." makes the
-    # lexical path and the resolved one differ, and the resolved one is sent.
-    approved = resolve_workspace_path(workspace_root, rel.as_posix(), config.files.patterns)
-    if approved is None or approved != resolved:
-        raise HTTPException(status_code=404, detail="File not found")
-
-    if not resolved.exists() or not resolved.is_file():
+    resolved = download_target(config.workspace, path, config.files.patterns)
+    if resolved is None:
         raise HTTPException(status_code=404, detail="File not found")
 
     import mimetypes
