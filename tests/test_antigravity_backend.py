@@ -1,8 +1,8 @@
 """The Antigravity backend without its SDK: config, policy, translation.
 
-The SDK is an optional extra that CI does not install, so these tests use a
-small stand-in for the SDK's types. tests/test_antigravity_harness.py runs
-the real binary when the extra is installed.
+The SDK is an optional extra, so these tests use a small stand-in for the
+SDK's types and run without it. tests/test_antigravity_harness.py runs the
+real binary when the extra is installed.
 """
 
 from __future__ import annotations
@@ -10,9 +10,11 @@ from __future__ import annotations
 import asyncio
 import enum
 import os
+import signal
 import subprocess
 import sys
 import time
+import uuid
 from types import SimpleNamespace
 
 import pytest
@@ -21,6 +23,7 @@ from nerve.agent.backends import events as ev
 from nerve.agent.backends.antigravity import backend as backend_mod
 from nerve.agent.backends.antigravity import pricing, tools
 from nerve.agent.backends.antigravity.backend import AntigravityBackend, AntigravityClient
+from nerve.agent.backends.antigravity.runtime import LoopThread
 from nerve.agent.backends.base import BackendError, SessionSpec
 from nerve.config import ConfigError, NerveConfig
 
@@ -265,14 +268,52 @@ class TestBackend:
         assert env == {
             "GEMINI_API_KEY": "", "GOOGLE_API_KEY": "", "GOOGLE_GEMINI_BASE_URL": "", "MY_KEY": "",
         }
+        marked = _backend(tmp_path).harness_env("m" * 32)
+        assert marked[backend_mod.HARNESS_MARKER_ENV] == "m" * 32
+
+    def test_vertex_with_a_project_ignores_the_key_variable(self, tmp_path, monkeypatch):
+        monkeypatch.setattr(backend_mod, "_sdk", lambda: SimpleNamespace(types=SimpleNamespace(
+            ThinkingLevel=str, GeminiModelOptions=lambda **kw: kw,
+            VertexEndpoint=lambda **kw: ("vertex", kw),
+            GeminiAPIEndpoint=lambda **kw: ("gemini", kw),
+        )))
+        monkeypatch.setenv("GEMINI_API_KEY", "gemini-key")
+        spec = _spec(tmp_path)
+        kind, kw = _backend(tmp_path, vertex=True, project="p", location="l").endpoint(spec)
+        assert kind == "vertex" and (kw["project"], kw["location"]) == ("p", "l")
+        assert "api_key" not in kw
+        # Without a project and a location, the key selects express mode.
+        kind, kw = _backend(tmp_path, vertex=True).endpoint(spec)
+        assert kind == "vertex" and kw["api_key"] == "gemini-key"
 
     @pytest.mark.asyncio
     async def test_preflight_without_the_sdk(self, tmp_path, monkeypatch):
         monkeypatch.setattr(backend_mod, "sdk_installed", lambda: False)
         result = await _backend(tmp_path).preflight(force=True)
-        assert result["available"] is False
+        assert result["available"] is False and result["installed"] is False
         assert "uv sync --extra antigravity" in result["reason"]
         assert result["models"][0] == "gemini-4-carbon"
+
+    @pytest.mark.asyncio
+    async def test_preflight_offers_only_listed_models(self, tmp_path, monkeypatch):
+        harness = tmp_path / "localharness"
+        harness.write_bytes(b"")
+        monkeypatch.setattr(backend_mod, "sdk_installed", lambda: True)
+        monkeypatch.setattr(backend_mod, "_harness_path", lambda: harness)
+        backend = _backend(tmp_path, base_url="http://127.0.0.1:1/gemini")
+        listed = ["gemini-4-hydrogen", "gemini-9"]
+
+        async def _list():
+            return listed, None
+
+        monkeypatch.setattr(backend, "_list_endpoint_models", _list)
+        result = await backend.preflight(force=True)
+        assert result["available"] is False
+        assert "'gemini-4-neon' is not listed" in result["reason"]
+        assert result["models"] == ["gemini-4-hydrogen"]
+        listed = ["gemini-4-neon", "gemini-9"]
+        ok = await backend.preflight(force=True)
+        assert ok["available"] is True and ok["models"] == ["gemini-4-neon"]
 
     @pytest.mark.asyncio
     async def test_preflight_names_a_missing_credential(self, tmp_path, monkeypatch):
@@ -349,6 +390,27 @@ class TestTools:
         assert tools.nerve_tool("read_url_content", None, {"Url": "https://x"}) == (
             "WebFetch", {"url": "https://x"},
         )
+
+    def test_multi_replace_is_an_edit(self):
+        chunks = [
+            {"TargetContent": "a", "ReplacementContent": "b"},
+            {"TargetContent": "c", "ReplacementContent": "d"},
+        ]
+        name, inp = tools.nerve_tool("multi_replace_file_content", None, {
+            "TargetFile": "/a/b.txt", "ReplacementChunks": chunks,
+        })
+        assert (name, inp["file_path"], inp["old_string"], inp["new_string"]) == (
+            "Edit", "/a/b.txt", "a", "b",
+        )
+        assert inp["native_ReplacementChunks"] == chunks
+
+    def test_written_path_of_an_unmapped_tool(self):
+        assert tools.written_path("patch_file", None, {"TargetFile": "file:///ws/x"}) == "/ws/x"
+        assert tools.written_path("export", None, {"output_path": "/ws/y"}) == "/ws/y"
+        # A mapped tool takes the Write and Edit checks; an MCP tool is not a file write.
+        assert tools.written_path("write_to_file", None, {"TargetFile": "/ws/x"}) is None
+        assert tools.written_path("save", "nerve", {"TargetFile": "/ws/x"}) is None
+        assert tools.written_path("view_file", None, {"AbsolutePath": "/ws/x"}) is None
 
     def test_mcp_and_unknown_tools(self):
         assert tools.nerve_tool("notify", "nerve", {"text": "hi"}) == ("mcp__nerve__notify", {"text": "hi"})
@@ -491,6 +553,24 @@ class TestTranslation:
         await client._post_tool(SimpleNamespace(id="c3", step_id=None, result="x", error=None))
         assert await _drain(client) == []
 
+    async def test_lockdown_sees_a_write_of_an_unmapped_tool(self, tmp_path, fake_sdk, monkeypatch):
+        import nerve.agent.backends.claude as claude_mod
+
+        seen = []
+
+        def _denial(name, inp):
+            seen.append((name, inp.get("file_path")))
+            return "refused: reviewed config" if name == "Write" else None
+
+        monkeypatch.setattr(claude_mod, "lockdown_denial", _denial)
+        client = await _client(tmp_path)
+        decision = await client._pre_tool(SimpleNamespace(
+            id="c7", step_id=None, name="patch_file", server_name=None,
+            args={"TargetFile": "/ws/config/x.yaml"},
+        ))
+        assert decision.allow is False
+        assert seen == [("patch_file", None), ("Write", "/ws/config/x.yaml")]
+
     async def test_open_calls_get_a_result_at_turn_end(self, tmp_path, fake_sdk):
         client = await _client(tmp_path)
         await client._pre_tool(SimpleNamespace(id="c4", step_id=None, name="run_command", server_name=None,
@@ -551,6 +631,66 @@ class TestTranslation:
         assert [m[0] for m in made] == ["image", "document"]
         assert made[1] == ("document", b"%PDF-1.4", "application/pdf")
         assert client._content(SimpleNamespace(text="plain", images=None, documents=None)) == "plain"
+
+
+# ------------------------------------------------------------------ #
+#  A harness that a failed start or teardown leaves behind             #
+# ------------------------------------------------------------------ #
+
+
+class TestReaper:
+    @pytest.mark.skipif(not os.path.isdir("/proc/self"), reason="needs /proc")
+    def test_kill_marked_processes(self):
+        marker = uuid.uuid4().hex
+        sleeper = [sys.executable, "-c", "import time; time.sleep(60)"]
+        marked = subprocess.Popen(sleeper, env={**os.environ, backend_mod.HARNESS_MARKER_ENV: marker})
+        other = subprocess.Popen(sleeper)
+        try:
+            assert backend_mod._kill_marked_processes(marker) == 1
+            assert marked.wait(timeout=10) == -signal.SIGKILL
+            assert other.poll() is None
+            assert backend_mod._kill_marked_processes("") == 0
+        finally:
+            for proc in (marked, other):
+                proc.kill()
+                proc.wait(timeout=10)
+
+    @pytest.fixture
+    def reaped(self, monkeypatch):
+        markers: list[str] = []
+        monkeypatch.setattr(
+            backend_mod, "_kill_marked_processes", lambda marker: markers.append(marker) or 1,
+        )
+        return markers
+
+    @pytest.mark.asyncio
+    async def test_a_failed_start_reaps(self, tmp_path, monkeypatch, reaped):
+        client = AntigravityClient(_backend(tmp_path, api_key="k"), _spec(tmp_path))
+
+        async def _timed_out(resume_id, conversation_id):
+            raise TimeoutError
+
+        monkeypatch.setattr(client, "_start_harness", _timed_out)
+        with pytest.raises(TimeoutError):
+            await client.connect()
+        assert reaped == [client._marker]
+        # The teardown finishes, so it does not reap again.
+        await client.disconnect()
+        assert reaped == [client._marker]
+
+    @pytest.mark.asyncio
+    async def test_a_teardown_that_does_not_finish_reaps(self, tmp_path, monkeypatch, reaped):
+        monkeypatch.setattr(backend_mod, "_DISCONNECT_TIMEOUT_SECONDS", 0.05)
+        client = AntigravityClient(_backend(tmp_path, api_key="k"), _spec(tmp_path))
+        client._thread = LoopThread("antigravity-test")
+
+        async def _hangs():
+            await asyncio.sleep(30)
+
+        monkeypatch.setattr(client, "_stop", _hangs)
+        await client.disconnect()
+        assert reaped == [client._marker]
+        assert not client._thread.is_alive()
 
 
 # ------------------------------------------------------------------ #

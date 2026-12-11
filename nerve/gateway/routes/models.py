@@ -40,6 +40,12 @@ logger = logging.getLogger(__name__)
 router = APIRouter(dependencies=[Depends(require_auth)])
 
 
+def _can_fork(deps, backend: str) -> bool:
+    """Whether a chat on *backend* can be forked (its ``supports_fork``)."""
+    caps = getattr(deps.engine._backends.get(backend), "capabilities", None)
+    return bool(getattr(caps, "supports_fork", True))
+
+
 @router.get("/api/models")
 async def list_models():
     """List selectable chat models for the composer's model picker.
@@ -82,10 +88,12 @@ async def list_models():
 
     # Advertise unavailable backends as disabled options with diagnostics, so
     # configuration problems are visible before the user's first turn.
+    # ``fork`` says whether a chat on the backend can be forked.
     options = [
         {
             "id": "claude", "label": "Claude", "model": config.agent.model,
             "models": claude_models, "available": True,
+            "fork": _can_fork(deps, "claude"),
         },
     ]
     codex_models = codex_preflight.get("models") or [config.codex.model]
@@ -96,6 +104,7 @@ async def list_models():
         "models": codex_models,
         "available": bool(codex_preflight.get("available")),
         "reason": codex_preflight.get("reason"),
+        "fork": _can_fork(deps, "codex"),
         # Model id → Daybreak program, for the offered models that the
         # signed-in Codex account may run with it. The composer shows its
         # Daybreak switch only when there is one.
@@ -111,14 +120,22 @@ async def list_models():
         else {"available": False, "reason": "Antigravity backend is not registered"}
     )
     antigravity_models = antigravity_preflight.get("models") or [config.antigravity.model]
-    options.append({
-        "id": "antigravity",
-        "label": "Antigravity",
-        "model": config.antigravity.model,
-        "models": antigravity_models,
-        "available": bool(antigravity_preflight.get("available")),
-        "reason": antigravity_preflight.get("reason"),
-    })
+    # The SDK is an optional extra. Without it the backend is not listed,
+    # unless the config selects it: then the option shows the reason.
+    antigravity_listed = antigravity_backend is not None and (
+        antigravity_preflight.get("installed") is not False
+        or "antigravity" in (config.agent.backend, config.agent.resolved_cron_backend)
+    )
+    if antigravity_listed:
+        options.append({
+            "id": "antigravity",
+            "label": "Antigravity",
+            "model": config.antigravity.model,
+            "models": antigravity_models,
+            "available": bool(antigravity_preflight.get("available")),
+            "reason": antigravity_preflight.get("reason"),
+            "fork": _can_fork(deps, "antigravity"),
+        })
     backends = {
         "default": (
             config.agent.backend
@@ -141,7 +158,7 @@ async def list_models():
             "id": model_id, "provider": "openai", "backend": "codex",
         } for model_id in codex_preflight.get("models") or [config.codex.model])
 
-    if antigravity_preflight.get("available"):
+    if antigravity_listed and antigravity_preflight.get("available"):
         models.extend({
             "id": model_id, "provider": "google", "backend": "antigravity",
         } for model_id in antigravity_models)

@@ -38,6 +38,7 @@ import logging
 import mimetypes
 import os
 import re
+import signal
 import threading
 import time
 import uuid
@@ -84,6 +85,10 @@ _DISCONNECT_TIMEOUT_SECONDS = 30.0
 _REQUEST_TIMEOUT_SECONDS = 30.0
 # An attachment read from a path is not read when it is larger than this.
 _MAX_ATTACHMENT_BYTES = 20 * 1024 * 1024
+# The variable that marks the harness of one client and the commands it
+# starts, so a harness that a failed start or teardown leaves behind can be
+# found and stopped (see _kill_marked_processes).
+HARNESS_MARKER_ENV = "NERVE_ANTIGRAVITY_CLIENT"
 # How long the post-tool hook of a command waits for the step that carries
 # its exit code. The hook's own data has only the output. The step comes
 # from the harness at about the same time, on another path.
@@ -172,6 +177,39 @@ def _harness_path() -> Path | None:
         if candidate.exists():
             return candidate
     return None
+
+
+def _kill_marked_processes(marker: str) -> int:
+    """Kill (SIGKILL) every process whose environment has
+    ``HARNESS_MARKER_ENV=<marker>``: the harness of one client and the
+    commands it started. Returns how many it killed.
+
+    For a harness that a failed start or teardown leaves behind. The SDK
+    reads the harness's first reply with a blocking read, so a harness that
+    hangs before it answers holds that read, and the client's loop thread,
+    until the harness ends. The marker is random for each client, so no
+    other process matches it. Linux only (``/proc``); elsewhere nothing is
+    killed.
+    """
+    proc = Path("/proc")
+    if not marker or not proc.is_dir():
+        return 0
+    needle = b"\0" + f"{HARNESS_MARKER_ENV}={marker}".encode() + b"\0"
+    killed = 0
+    for entry in proc.iterdir():
+        if not entry.name.isdigit() or int(entry.name) == os.getpid():
+            continue
+        try:
+            environ = (entry / "environ").read_bytes()
+        except OSError:
+            continue
+        if needle in b"\0" + environ + b"\0":
+            try:
+                os.kill(int(entry.name), signal.SIGKILL)
+                killed += 1
+            except OSError:
+                pass
+    return killed
 
 
 def _private_dir(path: Path) -> Path:
@@ -303,7 +341,7 @@ class AntigravityBackend:
             "models": self.configured_models(),
         }
         if not sdk_installed():
-            return {**base, "available": False, "reason": INSTALL_HINT}
+            return {**base, "available": False, "installed": False, "reason": INSTALL_HINT}
         version = _sdk_version()
         harness = await asyncio.to_thread(_harness_path)
         if harness is None or not harness.exists():
@@ -320,8 +358,16 @@ class AntigravityBackend:
             if listed is not None:
                 self._live_models = set(listed)
                 result["catalog_models"] = sorted(listed)
-                offered = [m for m in self.configured_models() if m in listed]
-                result["models"] = offered or [ag.model]
+                result["models"] = [m for m in self.configured_models() if m in listed]
+                if listed and ag.model not in listed:
+                    # A session would start on a model that the endpoint does
+                    # not serve (as Codex refuses an unlisted codex.model).
+                    shown = ", ".join(sorted(listed)[:12])
+                    result["available"] = False
+                    result["reason"] = (
+                        f"antigravity.model {ag.model!r} is not listed by "
+                        f"{ag.base_url} (listed: {shown})"
+                    )
             else:
                 result["catalog_error"] = error
         return result
@@ -482,23 +528,30 @@ class AntigravityBackend:
                 http_headers=headers or None, options=options,
             )
         if ag.vertex:
-            if key:
-                return sdk_types.VertexEndpoint(api_key=key, options=options)
-            return sdk_types.VertexEndpoint(project=ag.project, location=ag.location, options=options)
+            # A project and a location select the standard mode, also when
+            # the api_key_env variable holds a key: that key is for the
+            # Gemini API, not Vertex AI's express mode.
+            if ag.project and ag.location:
+                return sdk_types.VertexEndpoint(project=ag.project, location=ag.location, options=options)
+            return sdk_types.VertexEndpoint(api_key=key, options=options)
         return sdk_types.GeminiAPIEndpoint(api_key=key, options=options)
 
-    def harness_env(self) -> dict[str, str]:
+    def harness_env(self, marker: str | None = None) -> dict[str, str]:
         """Variables set for the harness, and so for its commands: the Google
-        key variables are blank. The key goes in the harness configuration,
-        and a command the agent runs does not inherit it."""
+        key variables are blank (the key goes in the harness configuration,
+        and a command the agent runs does not inherit it), and the client's
+        marker (HARNESS_MARKER_ENV)."""
         names = {"GEMINI_API_KEY", "GOOGLE_API_KEY", "GOOGLE_GEMINI_BASE_URL"}
         if self.ag.api_key_env:
             names.add(self.ag.api_key_env)
-        return {name: "" for name in sorted(names)}
+        env = {name: "" for name in sorted(names)}
+        if marker:
+            env[HARNESS_MARKER_ENV] = marker
+        return env
 
     def agent_config(
         self, spec: SessionSpec, model: str, hooks: list[Any], conversation_id: str,
-        *, resume: bool,
+        *, resume: bool, marker: str | None = None,
     ) -> Any:
         """The SDK ``LocalAgentConfig`` of a session: it resumes the
         conversation *conversation_id*, or creates it with that id."""
@@ -538,7 +591,7 @@ class AntigravityBackend:
             hooks=hooks,
             mcp_servers=servers or None,
             workspaces=[spec.cwd],
-            env=self.harness_env(),
+            env=self.harness_env(marker),
             save_dir=str(save_dir),
             app_data_dir=str(app_data),
             conversation_id=conversation_id,
@@ -577,6 +630,8 @@ class AntigravityClient(AgentClient):
         # (Nerve tool name, input, start time). Read from both threads.
         self._open_calls: dict[str, tuple[str, dict[str, Any], float]] = {}
         self._calls_lock = threading.Lock()
+        # Marks this client's harness and its commands (HARNESS_MARKER_ENV).
+        self._marker = uuid.uuid4().hex
 
     # -- protocol --------------------------------------------------------- #
 
@@ -604,6 +659,15 @@ class AntigravityClient(AgentClient):
         # before the first request names it (SESSION_HEADER) and the engine
         # can persist it from the start.
         conversation_id = resume_id or uuid.uuid4().hex
+        try:
+            await self._start_harness(resume_id, conversation_id)
+        except BaseException:
+            # A start that failed or timed out can leave the harness running,
+            # blocked before its first reply.
+            await self._reap()
+            raise
+
+    async def _start_harness(self, resume_id: str | None, conversation_id: str) -> None:
         try:
             try:
                 await self._thread.run(
@@ -633,6 +697,7 @@ class AntigravityClient(AgentClient):
         sdk = _sdk()
         config = self._backend.agent_config(
             self._spec, self.model, self._hooks(), conversation_id, resume=resume,
+            marker=self._marker,
         )
         agent = sdk.Agent(config)
         await agent.__aenter__()
@@ -818,10 +883,13 @@ class AntigravityClient(AgentClient):
             from nerve.agent.backends.claude import lockdown_denial  # noqa: PLC0415
 
             denial = lockdown_denial(name, tool_input)
+            written = tools.written_path(call.name, call.server_name, call.args)
+            if not denial and written:
+                denial = lockdown_denial("Write", {"file_path": written})
             if denial:
                 logger.info(
                     "Session %s: denying %s under lockdown (%s)",
-                    self._spec.session_id, name, tool_input.get("file_path"),
+                    self._spec.session_id, name, tool_input.get("file_path") or written,
                 )
                 self._post(ev.ToolResult(tool_use_id=call_id, content=denial, is_error=True))
                 return sdk_types.HookResult(allow=False, message=denial)
@@ -1018,15 +1086,33 @@ class AntigravityClient(AgentClient):
         thread = self._thread
         if thread is None:
             return
+        stopped = False
         if thread.is_alive():
             try:
                 await thread.run(self._stop(), timeout=_DISCONNECT_TIMEOUT_SECONDS)
+                stopped = True
             except Exception as e:  # noqa: BLE001
                 logger.warning(
                     "antigravity teardown of session %s: %s", self._spec.session_id, e,
                 )
+        if not stopped:
+            # The teardown did not finish: stop what it left running.
+            await self._reap()
         await thread.close()
         self._dead = True
+
+    async def _reap(self) -> None:
+        """Kill this client's harness and its commands (failure paths only)."""
+        try:
+            killed = await asyncio.to_thread(_kill_marked_processes, self._marker)
+        except Exception as e:  # noqa: BLE001 - best effort
+            logger.warning("antigravity: could not stop a stray harness: %s", e)
+            return
+        if killed:
+            logger.warning(
+                "antigravity: stopped %d process(es) of session %s that a failed "
+                "start or teardown left running", killed, self._spec.session_id,
+            )
 
     async def _stop(self) -> None:
         task, self._turn_task = self._turn_task, None

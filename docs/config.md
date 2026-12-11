@@ -1289,6 +1289,10 @@ Python SDK. The SDK is an optional extra, because its wheel carries the
 uv sync --extra antigravity        # or: pip install 'nerve[antigravity]'
 ```
 
+Without the extra, the composer does not offer the backend, unless
+`agent.backend` or `agent.cron_backend` selects it: then it shows the backend
+as unavailable, with the reason.
+
 ```yaml
 agent:
   backend: antigravity     # or select it per chat in the composer
@@ -1324,11 +1328,13 @@ antigravity:               # active when an antigravity backend is selected
   inference gateway records as the request's session ID; Nerve chooses the
   id of a new conversation. The
   preflight reads `GET <base_url>/v1beta/models` and shows only the models
-  of `antigravity.models` that the endpoint lists. When the list cannot be
-  read, the menu keeps `antigravity.models`.
+  of `antigravity.models` that the endpoint lists. When the endpoint does not
+  list `antigravity.model`, the backend is unavailable. When the list cannot
+  be read, the menu keeps `antigravity.models`.
 - `api_key` (or the variable that `api_key_env` names): the Gemini API.
 - `vertex: true` with `project` and `location`, or with `api_key` (Vertex AI
-  express mode).
+  express mode). A project and a location select the standard mode, also
+  when the `api_key_env` variable is set.
 
 Nerve does not offer a Google-account sign-in: section 6 of the
 [Antigravity terms](https://antigravity.google/terms) prohibits access to the
@@ -1345,7 +1351,7 @@ and skills are off. Nerve's tools come from the gateway's MCP endpoint with a
 session token, as for Codex, and every MCP tool is a normal function of the
 model (not a lazily loaded tool). The web UI shows the built-in tools as
 `Bash`, `Read`, `Write`, `Edit`, `WebFetch` and `WebSearch`. All tool calls are
-allowed; on a locked instance, `create_file` and `edit_file` refuse the
+allowed; on a locked instance, a built-in tool that writes a file refuses the
 reviewed config paths, as `Write` and `Edit` do on Claude.
 
 **System prompt.** Nerve's prompt replaces Antigravity's default prompt, with
@@ -1366,7 +1372,7 @@ per request and are not in the cost.
 go into the message text.
 
 **Not supported:** forks of a chat (the SDK cannot branch a conversation; the
-fork request answers 409), workflow runs and review loops, approvals in the
+web UI does not offer Fork, and the fork request answers 409), workflow runs and review loops, approvals in the
 web UI, prompt-cache TTLs and Claude Code plugins.
 
 ## Gateway
