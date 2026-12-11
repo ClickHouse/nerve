@@ -1102,7 +1102,9 @@ class ClaudeBackend:
         sub-agent runs at, reported once per agent via
         ``spec.observe_effort``. PostToolUse: ScheduleWakeup capture,
         recorded via ``spec.record_wakeup`` so the cron-service sweep can
-        fire it through ``engine.run(..., source="wakeup")``.
+        fire it through ``engine.run(..., source="wakeup")``; and on every
+        tool, when ``spec.elapsed_note`` gives one, a note with the time and
+        how long the turn has run, added to the tool result.
         """
         session_id = spec.session_id
         captured_files: set[str] = set()
@@ -1172,6 +1174,20 @@ class ClaudeBackend:
                         session_id, e,
                     )
             return {"hookSpecificOutput": {"hookEventName": "PostToolUse"}}
+
+        async def _elapsed_note_hook(hook_input, tool_use_id, context):
+            """PostToolUse: the time and how long the turn has run, when a
+            note is due (:mod:`nerve.agent.turn_clock`). The CLI adds the
+            note after the tool result, so no earlier message changes."""
+            output: dict = {"hookEventName": "PostToolUse"}
+            try:
+                note = spec.elapsed_note(hook_input.get("agent_id") or "")
+            except Exception:  # noqa: BLE001 (a note never fails a tool)
+                logger.debug("elapsed note failed for %s", session_id, exc_info=True)
+                note = None
+            if note:
+                output["additionalContext"] = note
+            return {"hookSpecificOutput": output}
 
         # Agents (and "" for the main loop) whose effort this client has
         # recorded: once each, so a busy sub-agent doesn't write an event per
@@ -1292,11 +1308,17 @@ class ClaudeBackend:
                 HookMatcher(matcher=None, hooks=[_observe_effort_hook])
             )
 
+        post_tool_use = [
+            HookMatcher(matcher="ScheduleWakeup", hooks=[_capture_wakeup_hook]),
+        ]
+        if spec.elapsed_note is not None:
+            post_tool_use.append(
+                HookMatcher(matcher=None, hooks=[_elapsed_note_hook])
+            )
+
         return {
             "PreToolUse": pre_tool_use,
-            "PostToolUse": [
-                HookMatcher(matcher="ScheduleWakeup", hooks=[_capture_wakeup_hook]),
-            ],
+            "PostToolUse": post_tool_use,
         }
 
     # -- thinking / effort helpers (moved verbatim from engine) ---------- #

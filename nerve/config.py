@@ -1293,6 +1293,13 @@ class AgentConfig:
     # Silence while a question or plan decision waits for the person never
     # counts (the interaction timeout bounds that wait).
     cli_idle_timeout_seconds: int = 900
+    # A turn gets the current time in the message that starts it. After a
+    # tool call of a turn that has run this many minutes since that time or
+    # since its last note, the Claude backend adds a note with the current
+    # time and the minutes the turn has run (nerve.agent.turn_clock). Each
+    # agent of the turn (the main loop, each sub-agent) gets at most one
+    # note per interval. 0 turns the notes off. Read when a turn starts.
+    time_note_minutes: int = 10
     # Upper bound on ONE stream-json message read from the CLI subprocess (the
     # Agent SDK's ``max_buffer_size``).  The SDK's own default is 1 MiB and a
     # line over it is fatal to the SDK's reader, i.e. it aborts the whole turn.
@@ -1372,6 +1379,7 @@ class AgentConfig:
             ),
             static_system_prompt=d.get("static_system_prompt", True),
             cli_idle_timeout_seconds=d.get("cli_idle_timeout_seconds", 900),
+            time_note_minutes=d.get("time_note_minutes", 10),
             cli_max_message_bytes=int(
                 d.get("cli_max_message_bytes", 64 * 1024 * 1024)
             ),

@@ -50,11 +50,14 @@ def _make_engine() -> AgentEngine:
     engine = AgentEngine.__new__(AgentEngine)
     engine.config = SimpleNamespace(
         workspace="/tmp",
+        timezone="UTC",
         agent=SimpleNamespace(
             cli_idle_timeout_seconds=2,
             context_1m=False,
+            time_note_minutes=10,
         ),
     )
+    engine._turn_clocks = {}
     engine._workflows = {}
     engine._idle_watchers = {}
     engine._session_locks = {}
@@ -438,6 +441,8 @@ async def test_drain_empty_buffer_returns_immediately():
 
     assert turns == 0
     assert finalized == []
+    # No turn, no clock.
+    assert engine._turn_clocks == {}
 
 
 @pytest.mark.asyncio
@@ -458,6 +463,12 @@ async def test_drain_processes_full_autonomous_turn():
     client = _fake_client(stream)
     finalized = _patch_finalize(engine)
 
+    # The clock of the cron turn that started the background job.
+    def next_run():
+        return None
+
+    cron_clock = engine._start_turn_clock("s1", next_run=next_run)
+
     events = []
     with patch("nerve.agent.engine.broadcaster") as bc:
         bc.broadcast = AsyncMock(side_effect=lambda sid, m: events.append(m))
@@ -474,6 +485,11 @@ async def test_drain_processes_full_autonomous_turn():
 
     assert turns == 1
     assert len(finalized) == 1
+    # The autonomous turn has its own clock for the time notes, and its
+    # notes name the next run of the cron job of the turn before it.
+    clock = engine._turn_clocks["s1"]
+    assert clock is not cron_clock
+    assert clock.next_run is next_run
     st = finalized[0]
     assert st.full_response_text == "Background job finished."
     # Leading marker block names what woke the orchestrator: the task that

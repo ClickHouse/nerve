@@ -2179,6 +2179,7 @@ class CronService:
                     cache_ttl=job.cache_ttl,
                     effort=effort,
                     cause=attribution.caused_by_actor_id,
+                    next_run=lambda: self._scheduled_next_run(job.id),
                 )
             else:
                 record_run()
@@ -2190,6 +2191,7 @@ class CronService:
                     cache_ttl=job.cache_ttl,
                     effort=effort,
                     cause=attribution.caused_by_actor_id,
+                    next_run=lambda: self._scheduled_next_run(job.id),
                 )
 
             response = result.text
@@ -3001,6 +3003,17 @@ class CronService:
         """Stop calling *callback*. One that was never added is ignored."""
         with contextlib.suppress(ValueError):
             self._schedule_listeners.remove(callback)
+
+    def _scheduled_next_run(self, job_id: str) -> datetime | None:
+        """The next time the scheduler fires ``job_id``, for the time notes
+        of a run of it; ``None`` for a job the scheduler does not hold. The
+        notes read it again each time, because the scheduler moves the time
+        on when it fires the job or skips a fire."""
+        try:
+            sched_job = self.scheduler.get_job(job_id)
+        except Exception:  # noqa: BLE001 (a note never stops a run)
+            return None
+        return getattr(sched_job, "next_run_time", None) if sched_job else None
 
     def notify_schedule_changed(self) -> None:
         """Tell the schedule listeners that what runs next may have changed,

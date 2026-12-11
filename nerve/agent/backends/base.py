@@ -29,6 +29,8 @@ SnapshotFn = Callable[[str, str, "str | None"], Awaitable[None]]
 WakeupFn = Callable[[str, dict], Awaitable[Any]]
 # async (session_id, {"agent_id", "agent_type", "effort"}) -> None
 ObserveEffortFn = Callable[[str, dict], Awaitable[None]]
+# (agent_id) -> the note for the tool result, or None
+ElapsedNoteFn = Callable[[str], "str | None"]
 
 
 class BackendError(Exception):
@@ -98,6 +100,11 @@ class SessionSpec:
     # the effort a turn or a sub-agent runs at (details: agent_id, agent_type,
     # effort). Optional: a backend that can't observe it never calls it.
     observe_effort: ObserveEffortFn | None = None
+    # Called after a tool call with the id of the agent that made it (""
+    # for the main loop): the note to add to the tool result, with the time
+    # and how long the turn has run (nerve.agent.turn_clock), or None. A
+    # backend that has no hook after a tool call never calls it.
+    elapsed_note: ElapsedNoteFn | None = None
     cache_ttl: str = "5m"
     max_turns: int = 1000            # 0 = no cap
     idle_timeout: float = 900.0
