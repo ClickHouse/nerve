@@ -46,6 +46,7 @@ _RESTART_ONLY_PATHS = (
     "artifacts",
     "auth.jwt_secret",
     "channels.hosted",
+    "antigravity.home_dir",
     "codex.home_dir",
     "external_agents.enabled",
     "gateway.host",

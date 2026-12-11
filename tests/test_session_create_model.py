@@ -50,6 +50,25 @@ class FakeCodexBackend:
             raise BackendError(f"Model {model!r} is not available")
 
 
+class FakeAntigravityBackend:
+    name = "antigravity"
+
+    def __init__(self) -> None:
+        self.available = True
+
+    def default_model(self, source: str) -> str:
+        return "gemini-4-neon"
+
+    async def preflight(self) -> dict[str, Any]:
+        if not self.available:
+            return {"available": False, "reason": "needs the optional extra"}
+        return {"available": True, "models": ["gemini-4-neon"]}
+
+    async def validate_model(self, model: str) -> None:
+        if not model.startswith("gemini-"):
+            raise BackendError(f"Model {model!r} is not available")
+
+
 class FakeSessionManager:
     def __init__(self, db: Database) -> None:
         self.db = db
@@ -86,6 +105,7 @@ async def setup(db: Database, tmp_path, bypass_auth):
         _backends={
             "claude": FakeClaudeBackend(),
             "codex": FakeCodexBackend(),
+            "antigravity": FakeAntigravityBackend(),
         },
         config=cfg,
         sessions=FakeSessionManager(db),
@@ -95,7 +115,7 @@ async def setup(db: Database, tmp_path, bypass_auth):
     app = FastAPI()
     app.include_router(sessions_router)
     bypass_auth(app)  # these routes are not about auth
-    yield SimpleNamespace(client=TestClient(app), db=db)
+    yield SimpleNamespace(client=TestClient(app), db=db, engine=engine)
 
     cfg_mod._config = None
 
@@ -140,6 +160,25 @@ class TestCreateSessionModel:
         )
         assert resp.status_code == 200
         assert resp.json()["model"] == "gpt-5.6-sol"
+
+
+    async def test_antigravity_session_takes_its_default_model(self, setup):
+        resp = setup.client.post("/api/sessions", json={"backend": "antigravity"})
+        assert resp.status_code == 200
+        assert resp.json()["model"] == "gemini-4-neon"
+        assert resp.json()["backend"] == "antigravity"
+
+    async def test_antigravity_validates_model(self, setup):
+        resp = setup.client.post(
+            "/api/sessions", json={"backend": "antigravity", "model": "gpt-5.6-sol"},
+        )
+        assert resp.status_code == 400
+
+    async def test_unavailable_backend_is_refused_with_its_reason(self, setup):
+        setup.engine._backends["antigravity"].available = False
+        resp = setup.client.post("/api/sessions", json={"backend": "antigravity"})
+        assert resp.status_code == 503
+        assert resp.json()["detail"] == "Antigravity is unavailable: needs the optional extra"
 
 
 @pytest.mark.asyncio

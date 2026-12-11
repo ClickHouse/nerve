@@ -293,6 +293,7 @@ reload cannot inspect, and are documented here only.
 | `memory.*`, `xmemory.*` | the bridges hold the config they were constructed with, and `memory.backend` picks which memory backend is built at all |
 | `anthropic_base_url` | memU builds its model clients once at startup. New sessions and the other direct calls would follow a reload and memory would not, so they would use different endpoints |
 | `codex.home_dir` | half-hot, which is why it is here: new sessions are handed the new `CODEX_HOME`, but the directory is only created when the backend is built, so nothing creates the new one. Change it and restart, rather than leaving sessions pointed somewhere that may not exist |
+| `antigravity.home_dir` | the saved conversations of existing sessions stay in the old directory, so after a change their next message starts a new conversation. Change it and restart |
 | `sync.codex.*` (`enabled`, every `origins[*]` field, `store_encrypted_reasoning`, `workspace_filter.*`) | Codex thread sync is a **different service** from the cron sources above, built once at startup with one polling worker per origin. Adding or editing an origin and reloading reports `ok` and ingests nothing |
 | `langfuse.*` | set up before the engine: the Langfuse client is built once with the keys, host, redaction patterns and session mode (`langfuse.sessions`), and keeps them for the life of the process. A session's own tracing switch (with `sessions: opt_in`) is not config: on applies from the session's next turn, off at once; see [docs/observability.md](observability.md#tracing-chosen-sessions-sessions-opt_in) |
 | `telegram.enabled`, `.bot_token`, `.allowed_users` | the bot was built with that token, and the allow-list was copied into a set when it was built. Notification *delivery* does follow a reload, so after changing `allowed_users` the two can disagree until a restart. `dm_policy` and `stream_mode` are read per update and do follow a reload (see the table above) |
@@ -1028,9 +1029,9 @@ Backups follow the same rule:
 
 **Note:** The engine uses a `can_use_tool` callback (not `bypassPermissions`) so that interactive tools (`AskUserQuestion`, `ExitPlanMode`) can pause mid-turn for user input; `EnterPlanMode` is allowed without a pause. All other tools are auto-approved. See [sdk-sessions.md](sdk-sessions.md#permissions--interactive-tools) for details.
 
-## Agent Backends (claude / codex)
+## Agent Backends (claude / codex / antigravity)
 
-Nerve can run sessions on two agent runtimes. The backend is selected per
+Nerve can run sessions on three agent runtimes. The backend is selected per
 NEW session and is **sticky**: it's stamped into `sessions.backend` at first
 client build and always wins over config afterwards, so flipping the
 defaults never crosses an existing conversation (or its wakeups) onto a
@@ -1038,7 +1039,7 @@ runtime that can't resume it. See `docs/plans/codex-backend.md`.
 
 ```yaml
 agent:
-  backend: claude          # claude | codex — new interactive sessions
+  backend: claude          # claude | codex | antigravity: new interactive sessions
   cron_backend: null       # null → backend; new cron/hook sessions only
 
 codex:                     # active when a codex backend is selected
@@ -1276,6 +1277,103 @@ Known limits:
   chat on that backend's default model, not on the model picked in the
   composer. The switch goes with the prompt only when that default model has
   a program.
+
+### Antigravity backend (Gemini)
+
+The `antigravity` backend runs Google's Antigravity agent with Gemini models,
+through the [google-antigravity](https://pypi.org/project/google-antigravity/)
+Python SDK. The SDK is an optional extra, because its wheel carries the
+`localharness` binary (about 45 MB to download, 137 MB on disk):
+
+```bash
+uv sync --extra antigravity        # or: pip install 'nerve[antigravity]'
+```
+
+Without the extra, the composer does not offer the backend, unless
+`agent.backend` or `agent.cron_backend` selects it: then it shows the backend
+as unavailable, with the reason.
+
+```yaml
+agent:
+  backend: antigravity     # or select it per chat in the composer
+
+antigravity:               # active when an antigravity backend is selected
+  model: gemini-4-neon
+  cron_model: null         # null → model
+  models: [gemini-4-carbon, gemini-4-neon, gemini-4-hydrogen, gemini-3.8-flash]
+  base_url: ""             # Gemini API of an inference gateway, e.g. https://gateway.example/gemini
+  api_key: null            # config.local.yaml; or api_key_env: GEMINI_API_KEY
+  vertex: false            # Vertex AI instead of the Gemini API (no base_url)
+  project: ""              # Vertex AI project and location
+  location: ""
+  effort_map: {low: low, medium: medium, high: high, xhigh: high, max: high}
+  max_output_tokens: 0     # 0 → the SDK's 65,535
+  tool_timeout_sec: 3600   # an MCP call (ask_user) can wait this long
+  turn_idle_timeout_seconds: null  # null → agent.cli_idle_timeout_seconds
+  home_dir: ~/.nerve/antigravity   # conversations and app data, mode 0700
+  pricing:                 # $/1M tokens; cost is None for unlisted models
+    gemini-4-neon: {input: 3.0, cached_input: 0.15, output: 15.0}
+```
+
+**Model endpoint.** Set one of these:
+
+- `base_url`: the Gemini API surface of an inference gateway, without the
+  version path (the harness sends
+  `POST <base_url>/v1beta/models/<model>:streamGenerateContent?alt=sse`).
+  `api_key` is the gateway key. Without a key, Nerve sends the placeholder
+  `nerve-endpoint`, for a proxy that adds the credential. In external mode,
+  each request names the principal, the trigger and the origin of the work
+  (see [Inference principal header](#inference-principal-header)). Each
+  request also names its conversation in a `Session-Id` header, which an
+  inference gateway records as the request's session ID; Nerve chooses the
+  id of a new conversation. The
+  preflight reads `GET <base_url>/v1beta/models` and shows only the models
+  of `antigravity.models` that the endpoint lists. When the endpoint does not
+  list `antigravity.model`, the backend is unavailable. When the list cannot
+  be read, the menu keeps `antigravity.models`.
+- `api_key` (or the variable that `api_key_env` names): the Gemini API.
+- `vertex: true` with `project` and `location`, or with `api_key` (Vertex AI
+  express mode). A project and a location select the standard mode, also
+  when the `api_key_env` variable is set.
+
+Nerve does not offer a Google-account sign-in: section 6 of the
+[Antigravity terms](https://antigravity.google/terms) prohibits access to the
+service through third-party software. The key goes in the harness
+configuration, not in its environment or arguments. The harness and the
+commands that the agent runs get `GEMINI_API_KEY`, `GOOGLE_API_KEY`,
+`GOOGLE_GEMINI_BASE_URL` and the `api_key_env` variable as empty values.
+
+**Tools.** A session has the harness's `run_command`, `view_file`,
+`create_file`, `edit_file` and `read_url_content`, and `search_web` only
+without `base_url` (an inference gateway refuses Google Search grounding,
+which `search_web` uses). Antigravity's own subagents, workflows, schedules
+and skills are off. Nerve's tools come from the gateway's MCP endpoint with a
+session token, as for Codex, and every MCP tool is a normal function of the
+model (not a lazily loaded tool). The web UI shows the built-in tools as
+`Bash`, `Read`, `Write`, `Edit`, `WebFetch` and `WebSearch`. All tool calls are
+allowed; on a locked instance, a built-in tool that writes a file refuses the
+reviewed config paths, as `Write` and `Edit` do on Claude.
+
+**System prompt.** Nerve's prompt replaces Antigravity's default prompt, with
+a short block of backend notes.
+
+**Effort.** `effort_map` maps Nerve's effort levels to Gemini thinking levels
+(`minimal`, `low`, `medium`, `high`, `xhigh`). The Gemini API accepts levels up
+to `high`, so `xhigh` and `max` map to `high`.
+
+**Costs.** The harness reports cumulative token usage and no cost. Nerve
+takes the difference for each turn, counts thinking tokens as output, and
+prices the turn from `antigravity.pricing` with `cost_basis: api_billed`.
+The default table has the Gemini API standard prices of 2026-12-11
+(`gemini-3.8-flash` at its 2027 price). Search grounding requests are billed
+per request and are not in the cost.
+
+**Attachments.** Images and PDFs go to the model as inline data. Text files
+go into the message text.
+
+**Not supported:** forks of a chat (the SDK cannot branch a conversation; the
+web UI does not offer Fork, and the fork request answers 409), workflow runs and review loops, approvals in the
+web UI, prompt-cache TTLs and Claude Code plugins.
 
 ## Gateway
 

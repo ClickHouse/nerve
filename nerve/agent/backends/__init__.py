@@ -87,18 +87,21 @@ class BackendDeps:
 def build_backends(deps: BackendDeps) -> dict[str, AgentBackend]:
     """Construct every known backend.
 
-    Both backends are always constructed (construction is cheap and has
-    no side effects beyond mkdir of the codex home): a session created on
-    codex must stay resumable even after the operator flips the config
-    default back to claude — the sticky ``sessions.backend`` column
-    routes to the stored backend regardless of current config.
+    Every backend is always constructed (construction is cheap, imports no
+    optional SDK and has no side effects beyond mkdir of the codex home): a
+    session created on codex must stay resumable even after the operator
+    flips the config default back to claude, because the sticky
+    ``sessions.backend`` column routes to the stored backend regardless of
+    current config.
     """
+    from nerve.agent.backends.antigravity import AntigravityBackend
     from nerve.agent.backends.claude import ClaudeBackend
     from nerve.agent.backends.codex import CodexBackend
 
     return {
         "claude": ClaudeBackend(deps),
         "codex": CodexBackend(deps),
+        "antigravity": AntigravityBackend(deps),
     }
 
 

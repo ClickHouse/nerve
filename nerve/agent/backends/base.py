@@ -139,6 +139,9 @@ class BackendCapabilities:
     # (AgentClient.context_usage) and can compact the conversation
     # (AgentClient.start_compact).
     supports_compact: bool = False
+    # A chat on this backend can be forked (POST /api/sessions/fork): the
+    # runtime can branch its native conversation.
+    supports_fork: bool = True
 
 
 @runtime_checkable
