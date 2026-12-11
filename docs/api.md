@@ -2487,7 +2487,8 @@ With `?inline=1`, a raster image (by extension: `.png`, `.jpg`/`.jpeg`, `.gif`,
 the Files page preview. Any other file ignores the flag and stays an attachment.
 
 #### `GET /api/files/uploads/{id}`
-A file uploaded to a chat. A raster image (PNG, JPEG, GIF, WebP, AVIF, BMP, by
+A file uploaded to a chat, or the copy of an image that `send_file` kept
+(see [web-ui.md](web-ui.md#tool-call-rendering)). A raster image (PNG, JPEG, GIF, WebP, AVIF, BMP, by
 its stored type) is sent inline with the headers above, so it opens in a tab
 instead of downloading. Any other type, SVG and HTML included, is an
 attachment, because opened as a page of the panel's origin a script in it could
@@ -2641,7 +2642,8 @@ not of a person gets 403 before its body is read) and 422 `too_large`
 of more than 32 MiB together, or more than 20 MiB of data).
 
 The images are the images of the uploads of the chat and the images that
-`send_file` sent from below the workspace. An image that `files.exclude`
+`send_file` sent from below the workspace: the copy that `send_file` kept,
+when its result names one, else the file at its path. An image that `files.exclude`
 hides (see [Files page](config.md#files-page)) is not in a share, as the download route
 refuses it; the uploads are not checked against `files.exclude`, as their
 route does not check them.

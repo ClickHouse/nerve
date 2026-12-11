@@ -11,6 +11,12 @@ import { imageLinkProps } from '../../../utils/imageLinks';
 const IMAGE_FILE = /\.(png|jpe?g|gif|webp|avif|svg)$/i;
 /** The handler gives a refused or missing file as a normal result whose text starts with this. */
 const ERROR_RESULT = /^Error:\s*/;
+/**
+ * The last sentence of a result whose call kept a copy of the image, as it
+ * was sent, in the session's uploads (`sent_copy_note` in
+ * `nerve/channels/uploads.py`).
+ */
+const COPY_RESULT = / The chat keeps copy ([0-9a-f]{16})\.$/;
 
 const CARD_CLASS = 'inline-flex items-center gap-2 px-3 py-2 rounded-lg border border-border bg-surface '
   + 'hover:bg-surface-hover transition-colors text-sm text-text-secondary';
@@ -23,10 +29,19 @@ function failure(block: ToolCallBlockData): string | null {
   return ERROR_RESULT.test(result) ? result.replace(ERROR_RESULT, '') : null;
 }
 
+/** The ID of the copy that the call kept, or null. */
+function copyOf(block: ToolCallBlockData): string | null {
+  const result = block.result ? extractResultText(block.result) : '';
+  return COPY_RESULT.exec(result.trimEnd())?.[1] ?? null;
+}
+
 /**
  * A `send_file` call. An image file shows in the chat, and a click opens it
  * in the image viewer (`ImageViewerHost`); another file shows as a download
  * card, with its preview under the card when it has one (`InlinePreview`).
+ * The image is the copy that the call kept, so a later change of the file
+ * does not change the message; a call without a copy shows the file at its
+ * path.
  */
 export function SendFileBlock({ block }: { block: ToolCallBlockData }) {
   // The file can be gone (moved, or deleted) when an old chat is read again.
@@ -74,15 +89,19 @@ export function SendFileBlock({ block }: { block: ToolCallBlockData }) {
     );
   }
 
+  const copy = copyOf(block);
+  const imagePath = copy ? `/api/files/uploads/${copy}` : downloadPath;
+  const imageDownloadPath = copy ? `${imagePath}?download=1` : downloadPath;
+
   return (
     <figure className="my-2 max-w-full">
       <a
-        {...imageLinkProps(downloadPath, filename, downloadPath)}
+        {...imageLinkProps(imagePath, filename, imageDownloadPath)}
         title="Open at full size"
         className="block w-fit max-w-full rounded-lg overflow-hidden border border-border hover:border-accent/50 transition-colors cursor-zoom-in focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/60"
       >
         <img
-          src={fileUrl}
+          src={authUrl(imagePath)}
           alt={filename}
           loading="lazy"
           onError={() => setBroken(true)}
@@ -92,7 +111,7 @@ export function SendFileBlock({ block }: { block: ToolCallBlockData }) {
       <figcaption className="mt-1 flex items-center gap-1 min-w-0 text-xs text-text-muted">
         <span className="truncate">{filename}</span>
         <a
-          href={fileUrl}
+          href={authUrl(imageDownloadPath)}
           download={filename}
           aria-label={`Download ${filename}`}
           className="shrink-0 p-1 rounded hover:text-text hover:bg-surface"
