@@ -34,6 +34,7 @@ from tests.test_skill_library import (
 from tests.test_skill_library_browse import (
     BrowsingGateway,
     _api,
+    _paths_without_report,
     _running,
 )
 
@@ -385,7 +386,7 @@ class TestPinRoutes:
             answer = await http.delete(f"/api/skills/library/pins/{DECK}")
             assert engine.library.catalog.item(DECK).pin is None
         assert answer.status_code == 200, answer.text
-        assert [r.url.path for r in gateway.requests] == [f"/library/pins/{DECK}", "/library"]
+        assert _paths_without_report(gateway) == [f"/library/pins/{DECK}", "/library"]
         assert engine.library.cached(digest)
 
     @pytest.mark.asyncio
