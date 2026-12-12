@@ -1368,6 +1368,26 @@ class Subscriptions:
             for source in self.sources
         ))
 
+    def asking_for_result(self) -> Subscriptions:
+        """The same subscriptions, followed by the ``subscriptions_result`` entry.
+
+        The entry asks the gateway for its answer
+        (:class:`SubscriptionsResult`), which holds an entry for each generic
+        subscription. The subscriptions come back as they are when they hold
+        no generic subscription, when they hold the entry already, and when
+        they have no place for one more source.
+        """
+        generic = any(generic_provider(source.provider) and source.schemas for source in self.sources)
+        if (
+            not generic
+            or len(self.sources) >= MAX_SUBSCRIPTION_SOURCES
+            or any(source.provider == SUBSCRIPTIONS_RESULT_PROVIDER for source in self.sources)
+        ):
+            return self
+        return dataclasses.replace(
+            self, sources=self.sources + (SourceSubscription(provider=SUBSCRIPTIONS_RESULT_PROVIDER),),
+        )
+
     def ruled_providers(self) -> tuple[str, ...]:
         """The providers whose subscriptions carry rules, in frame order.
 

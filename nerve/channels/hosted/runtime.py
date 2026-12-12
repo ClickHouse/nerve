@@ -26,13 +26,10 @@ from nerve.channels.hosted.channel import HostedChannel
 from nerve.channels.hosted.contract import (
     MAX_FRAME_BYTES,
     MAX_TRANSFER_BYTES,
-    SUBSCRIPTIONS_RESULT_PROVIDER,
-    SourceSubscription,
     StreamLimits,
     Subscriptions,
     SubscriptionsResult,
 )
-from nerve.channels.hosted.contract.model import MAX_SUBSCRIPTION_SOURCES, generic_provider
 from nerve.channels.hosted.intake import EventConsumer, InboxReader, ReaderSettings
 from nerve.channels.hosted.manager import StreamManager
 from nerve.channels.hosted.operations import OperationRunner, OperationTiming
@@ -94,24 +91,16 @@ def published_subscriptions(
     on, then each of the *chat_providers* that the frame names
     (``subscribes``) while it is switched on.
 
-    A payload with a generic subscription ends with the
-    ``subscriptions_result`` entry, while the frame has room for it: the
-    gateway then answers with what it decided for each generic source. A
-    gateway that does not know the entry ignores it, and a payload without
-    a generic subscription is the same as before the entry existed.
+    The stream that sends the payload adds the ``subscriptions_result``
+    entry to it when the frame has room (see
+    :meth:`ChannelStream.publish_subscriptions`).
     """
     body = subscriptions_for(config, sources)
     chat = tuple(
         chat_subscription(provider.name)
         for provider in chat_providers if provider.subscribes and provider.switched_on(config)
     )
-    entries = body.sources + chat
-    # A generic subscription: a provider outside the closed set that names a
-    # record schema.
-    generic = any(generic_provider(source.provider) and source.schemas for source in entries)
-    if generic and len(entries) < MAX_SUBSCRIPTION_SOURCES:
-        entries += (SourceSubscription(provider=SUBSCRIPTIONS_RESULT_PROVIDER),)
-    return dataclasses.replace(body, sources=entries) if entries != body.sources else body
+    return dataclasses.replace(body, sources=body.sources + chat) if chat else body
 
 
 class HostedChannelRuntime:

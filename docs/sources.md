@@ -870,8 +870,10 @@ off, or missing hosted settings.
 
 A frame with a generic subscription (Linear or an entry of
 `sync.hosted_sources`) ends with the entry `subscriptions_result`, while the
-frame has room for it. The gateway then answers the frame with what it
-decided for each generic source:
+frame has room for it: Nerve adds the entry to the frame that goes out
+anyway, and only when the frame still fits with it, so the entry never takes
+the place of a subscription or of a filter pattern. The gateway then answers
+the frame with what it decided for each generic source:
 
 - **`subscribed`**: the gateway serves the provider and took the
   subscription.
@@ -883,7 +885,8 @@ decided for each generic source:
 - **`unserved`**: the gateway serves no generic source of that name.
 
 A status that Nerve does not know is shown as it is, and the source counts
-as not subscribed. Nerve keeps the newest answer. `nerve doctor` adds it to
+as not subscribed. Nerve keeps the answer to its newest frame, and none when
+that frame carries no entry. `nerve doctor` adds it to
 the line of the source (an error for `refused`, a warning for `unserved`,
 and a plain line for a Linear source that the deployment does not serve);
 `GET /api/sources/health` gives it as the member `subscription` of the

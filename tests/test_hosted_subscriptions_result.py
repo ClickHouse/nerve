@@ -101,7 +101,7 @@ class TestContract:
         config = NerveConfig.from_dict({"sync": {"hosted_sources": {
             "example": {"enabled": True, "schemas": ["example.note/1"]},
         }}})
-        body = published_subscriptions(config, ["example"], ())
+        body = published_subscriptions(config, ["example"], ()).asking_for_result()
         body.validate()
         envelope = Envelope(
             version="1", kind="subscriptions", request_id="n-28", payload=Payload(subscriptions=body),
@@ -154,36 +154,41 @@ class TestContract:
 
 
 class TestFrame:
+    """Which subscriptions get the entry. The stream adds it to the frame
+    that goes out anyway, and only where the frame still fits with it
+    (``TestFrameLimit`` in ``test_hosted_linear_source.py``)."""
+
     def test_a_generic_source_puts_the_entry_last(self):
         config = NerveConfig.from_dict({"sync": {
             "linear": {"enabled": True},
             "hosted_sources": {"example": EXAMPLE},
         }})
-
         body = published_subscriptions(config, ["linear", "example"], ())
+        assert [source.provider for source in body.sources] == ["linear", "example"]
 
-        assert [source.provider for source in body.sources] == ["linear", "example", "subscriptions_result"]
-        assert encode_record(body.sources[-1]) == RESULT_ENTRY
+        asking = body.asking_for_result()
 
-    def test_settings_without_a_generic_source_send_no_entry(self):
+        assert [source.provider for source in asking.sources] == ["linear", "example", "subscriptions_result"]
+        assert encode_record(asking.sources[-1]) == RESULT_ENTRY
+        assert asking.asking_for_result() is asking
+
+    def test_settings_without_a_generic_source_get_no_entry(self):
         config = NerveConfig.from_dict({"sync": {"github": {"mode": "hosted"}}})
 
         body = published_subscriptions(config, ["github", "github_repos"], ())
 
-        assert body.sources and SUBSCRIPTIONS_RESULT_PROVIDER not in {s.provider for s in body.sources}
+        assert body.sources and body.asking_for_result() is body
 
-    def test_a_frame_that_holds_16_sources_gets_no_entry(self, monkeypatch):
+    def test_subscriptions_with_16_sources_get_no_entry(self):
         full = Subscriptions(version="1", sources=tuple(
             SourceSubscription(provider=f"example{n}", schemas=(f"example{n}.note/1",)) for n in range(16)
         ))
-        monkeypatch.setattr("nerve.channels.hosted.runtime.subscriptions_for", lambda config, providers: full)
-
-        assert published_subscriptions(NerveConfig(), [], ()) == full
+        assert full.asking_for_result() is full
 
         fifteen = dataclasses.replace(full, sources=full.sources[:15])
-        monkeypatch.setattr("nerve.channels.hosted.runtime.subscriptions_for", lambda config, providers: fifteen)
-        body = published_subscriptions(NerveConfig(), [], ())
-        assert len(body.sources) == 16 and body.sources[-1].provider == SUBSCRIPTIONS_RESULT_PROVIDER
+        asking = fifteen.asking_for_result()
+        assert len(asking.sources) == 16 and asking.sources[-1].provider == SUBSCRIPTIONS_RESULT_PROVIDER
+        asking.validate()
 
 
 # ---------------------------------------------------------------------- #
@@ -235,6 +240,29 @@ class TestStream:
             # read first: had the runtime taken it, it would have logged it.
             assert not [r for r in caplog.records if "refused the subscription" in r.getMessage()]
             assert stream.close_code is None
+        finally:
+            await stop(harness)
+
+    async def test_a_newest_frame_that_does_not_ask_clears_the_answer(self, tmp_path, db, monkeypatch):
+        """No answer comes for a frame without the entry, and the answer to
+        an older frame says nothing about it."""
+        harness = await start(tmp_path, db, monkeypatch)
+        try:
+            stream = await harness.stream()
+            await harness.subscriptions()
+            [frame] = stream.sent("subscriptions")
+            await stream.respond(frame["request_id"], "subscriptions_result", result(
+                {"provider": "example", "status": "refused", "reason": "settings"},
+            ))
+            await eventually(lambda: harness.runtime.subscription_report())
+
+            # The next frame has no room for the entry.
+            monkeypatch.setattr(Subscriptions, "asking_for_result", lambda self: self)
+            assert await harness.runtime.republish_subscriptions() == "published on 1 stream(s)"
+
+            _, newest = stream.sent("subscriptions")
+            assert RESULT_ENTRY not in newest["payload"]["subscriptions"]["sources"]
+            assert harness.runtime.subscription_report() == {}
         finally:
             await stop(harness)
 

@@ -32,11 +32,14 @@ does not hold up a reload. A subscription that the gateway's bounds or frame
 limit would refuse goes without its filter patterns, so it never closes the
 stream; Nerve's own inbox filter still applies to every record.
 
-A frame that asks for it (the ``subscriptions_result`` entry) gets a
+A frame with a generic subscription asks for the gateway's answer with the
+``subscriptions_result`` entry, when the frame has room for it, and gets a
 ``subscriptions_result`` frame back. Only the answer to the newest frame sent
 on the stream reaches the listener; the answer to an older one is discarded,
 because a newer frame replaced it, and one that names no ``subscriptions``
-frame of the stream closes it.
+frame of the stream closes it. When the newest frame does not ask, the
+listener gets an answer without sources, so that it does not keep the answer
+to an older frame.
 """
 
 from __future__ import annotations
@@ -54,6 +57,7 @@ from starlette.websockets import WebSocket
 from nerve.channels.hosted.contract import (
     DELIVERY_MODE_PULL,
     PROTOCOL_VERSION,
+    SUBSCRIPTIONS_VERSION,
     Capabilities,
     ConnectionStatus,
     Drain,
@@ -216,9 +220,11 @@ class ChannelStream:
         self._subscriptions = subscriptions
         self._publish_task: asyncio.Task | None = None
         # The request IDs of the subscriptions frames sent on this stream,
-        # and the newest of them, whose answer is the only one that counts.
+        # the newest of them, whose answer is the only one that counts, and
+        # those of the frames that ask for an answer.
         self._subscriptions_sent: set[str] = set()
         self._newest_subscriptions = ""
+        self._subscriptions_asking: set[str] = set()
         self.opened_at = clock()
         self.state = "negotiating"
         # The gateway sent drain: new requests go to another stream.
@@ -675,6 +681,13 @@ class ChannelStream:
                     self._subscriptions_sent.add(request_id)
                     self._newest_subscriptions = request_id
                     await self._send_locked(text)
+                    if request_id not in self._subscriptions_asking:
+                        # No answer comes for this frame, and the answer to
+                        # an older one says nothing about it: the listener
+                        # gets an answer without sources in its place.
+                        self._listener.stream_subscriptions_result(
+                            self, SubscriptionsResult(version=SUBSCRIPTIONS_VERSION),
+                        )
         except StreamClosed:
             return False
         except TimeoutError:
@@ -696,6 +709,10 @@ class ChannelStream:
         because the gateway would then store the records that they drop, so
         it leaves the frame and the gateway stores nothing for it.
 
+        The frame that goes out this way then gets the ``subscriptions_result``
+        entry, which asks the gateway for its answer, when it holds a generic
+        subscription and still fits with the entry (see :meth:`_asking`).
+
         ``None`` when there is nothing to send: no hosted sources, settings
         that cannot be read, or subscriptions that the gateway would refuse
         even so.
@@ -709,7 +726,7 @@ class ChannelStream:
             return None
         text, problem = self._encoded_subscriptions(body, request_id)
         if text is not None:
-            return text
+            return self._asking(body, text, request_id)
         wide = body.without_filters()
         text, still = self._encoded_subscriptions(wide, request_id)
         if text is not None:
@@ -717,12 +734,13 @@ class ChannelStream:
                 "Channel stream %d: source subscriptions exceed the gateway's bounds or frame "
                 "limit (%s); sending them without filter patterns", self.id, problem,
             )
-            return text
+            return self._asking(wide, text, request_id)
         ruled = wide.ruled_providers()
         if ruled:
             from nerve.channels.hosted.sources import rules_setting  # imports this module
 
-            text, still = self._encoded_subscriptions(wide.without_providers(ruled), request_id)
+            narrow = wide.without_providers(ruled)
+            text, still = self._encoded_subscriptions(narrow, request_id)
             if text is not None:
                 logger.error(
                     "Channel stream %d: the subscriptions of %s are not sent: with their rules "
@@ -731,12 +749,31 @@ class ChannelStream:
                     "for these providers until %s are shorter; nerve doctor checks them",
                     self.id, ", ".join(ruled), problem, ", ".join(rules_setting(p) for p in ruled),
                 )
-                return text
+                return self._asking(narrow, text, request_id)
         logger.warning(
             "Channel stream %d: source subscriptions not sent: the gateway would refuse them "
             "(%s)", self.id, still,
         )
         return None
+
+    def _asking(self, body: Subscriptions, text: str, request_id: str) -> str:
+        """The frame of *body* that also asks the gateway for its answer, or
+        *text*, the frame of *body* as it is.
+
+        The ``subscriptions_result`` entry is added to the subscriptions that
+        go out anyway, and only when the frame fits with it. So the entry
+        never takes the place of a subscription or of a filter pattern: a
+        frame that was sent whole without the entry is sent whole with it or
+        as it was.
+        """
+        asking = body.asking_for_result()
+        if asking is body:
+            return text
+        with_entry, _ = self._encoded_subscriptions(asking, request_id)
+        if with_entry is None:
+            return text
+        self._subscriptions_asking.add(request_id)
+        return with_entry
 
     def _encoded_subscriptions(self, body: Subscriptions, request_id: str) -> tuple[str | None, str]:
         """The frame of *body*, or ``None`` and why the gateway would refuse it."""

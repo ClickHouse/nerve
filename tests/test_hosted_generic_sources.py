@@ -524,9 +524,7 @@ class TestStreams:
                 await stream.negotiate(frame_bytes=FRAME_LIMIT)
                 await harness.subscriptions()
 
-            assert harness.gateway.subscriptions == [
-                {"version": "1", "sources": [{"provider": "subscriptions_result", "filters": {}}]},
-            ]
+            assert harness.gateway.subscriptions == [{"version": "1"}]
             assert any(
                 "sync.hosted_sources.example.rules are shorter" in record.getMessage() for record in caplog.records
             )
