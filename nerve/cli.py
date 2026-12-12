@@ -1813,12 +1813,116 @@ def _left_out_ruled_sources(config, errors: list[str]) -> set[str]:
     return {source.provider for source in ruled}
 
 
-def _linear_lines(config, errors: list[str], left_out: set[str]) -> list[str]:
+# Why the channel gateway refused a subscription, by the reason it gives.
+_REFUSAL_REASONS = {
+    "settings": "its settings are not valid",
+    "schemas": "it produces none of the record schemas that the entry names",
+}
+
+
+def _subscription_report(config, check_api: bool) -> dict[str, dict] | None:
+    """What the channel gateway decided for each generic source, by provider,
+    or ``None`` when that is not known.
+
+    A process that holds the hosted runtime reads it there. The command line
+    (*check_api*) asks the running daemon with ``GET /api/sources/health``,
+    signed as ``nerve reload`` signs its request; any failure means not known.
+    """
+    from nerve.channels.hosted.sources import hosted_source_entries
+
+    if not (config.sync.linear.enabled or hosted_source_entries(config)):
+        return None
+    server = sys.modules.get("nerve.gateway.server")
+    runtime = getattr(server, "_hosted_channels", None) if server is not None else None
+    try:
+        if runtime is not None:
+            return runtime.subscription_report()
+        if not check_api or not _get_daemon_status()[0] or _hosted_settings_problems(config):
+            return None
+        import httpx
+
+        from nerve.gateway.auth import create_system_token
+
+        secret = _signing_secret(config)
+        if not secret:
+            return None
+        response = httpx.get(
+            _gateway_url(config, "/api/sources/health"),
+            headers={"Authorization": f"Bearer {create_system_token(secret)}"},
+            verify=config.gateway.host not in _WILDCARD_BINDS,
+            timeout=3.0,
+        )
+        response.raise_for_status()
+        return {
+            name: entry["subscription"]
+            for name, entry in response.json()["health"].items()
+            if isinstance(entry, dict) and isinstance(entry.get("subscription"), dict)
+        }
+    except Exception:  # noqa: BLE001 - not known, and the line stays as it was
+        return None
+
+
+def _gateway_subscription_lines(
+    ok_line: str,
+    subject: str,
+    setting: str,
+    entry: dict | None,
+    known: bool,
+    errors: list[str],
+    warnings: list[str],
+    unserved: str = "",
+) -> list[str]:
+    """The doctor lines of a generic source, with what the channel gateway
+    decided for its subscription (*entry*, from :func:`_subscription_report`).
+
+    *known* is false when that is not known: the *ok_line* stays as it is. A
+    refused, unserved or unknown status replaces the *ok_line* with an error,
+    a warning or, for a source that the deployment does not serve, the
+    plain *unserved* line when there is one.
+    """
+    if not known:
+        return [ok_line]
+    if entry is None:
+        return [f"{ok_line}; the channel gateway has not reported on the subscription"]
+    status, reason, detail = (str(entry.get(key) or "") for key in ("status", "reason", "detail"))
+    tail = f": {detail}" if detail else ""
+    if status == "subscribed":
+        return [f"{ok_line}; the channel gateway took the subscription"]
+    if status == "refused":
+        why = _REFUSAL_REASONS.get(reason, reason) or "no reason given"
+        errors.append(
+            f"[ERR] {subject}: the channel gateway refused the subscription, so no records arrive: "
+            f"{why}{tail}. Correct {setting} and run 'nerve reload'"
+        )
+    elif status == "unserved":
+        if unserved:
+            return [unserved]
+        warnings.append(
+            f"[WARN] {subject}: the channel gateway serves no source of this name, so no records "
+            "arrive. Check the name of the entry"
+        )
+    else:
+        warnings.append(
+            f"[WARN] {subject}: the channel gateway reports the status {status}, so records may "
+            f"not arrive{tail}"
+        )
+    return []
+
+
+def _linear_lines(
+    config,
+    errors: list[str],
+    left_out: set[str],
+    warnings: list[str],
+    report: dict[str, dict] | None,
+) -> list[str]:
     """Doctor lines for the Linear source (``sync.linear``).
 
     Linear records come only from the channel gateway, so the source needs
     usable ``channels.hosted`` settings and a key file that can be read.
-    *left_out* names the sources whose rules do not fit the frame.
+    *left_out* names the sources whose rules do not fit the frame. *report*
+    is what the gateway decided for the subscription, ``None`` when that is
+    not known (see :func:`_gateway_subscription_lines`).
     """
     linear = config.sync.linear
     if not linear.enabled:
@@ -1836,17 +1940,35 @@ def _linear_lines(config, errors: list[str], left_out: set[str]) -> list[str]:
     # Unset and true are the same at the gateway: the Linear server decides.
     bots = "left out" if linear.include_bots is False else "as the server decides"
     count = len(linear.rules)
-    return [
+    ok_line = (
         "[OK] Linear records come from the channel gateway (the agent's Linear "
         f"connector): events {events}; inbox {'on' if linear.inbox else 'off'}; bots "
         f"{bots}; own actions "
         f"{'dropped' if linear.drop_own_actions else 'kept'}; "
         f"{count} {'rule' if count == 1 else 'rules'}"
-    ]
+    )
+    return _gateway_subscription_lines(
+        ok_line, "Linear", "sync.linear", (report or {}).get(LINEAR), report is not None,
+        errors, warnings,
+        unserved=(
+            "[--] Linear: the channel gateway does not serve the Linear source here, so no "
+            "Linear records arrive"
+        ),
+    )
 
 
-def _hosted_source_lines(config, errors: list[str], left_out: set[str]) -> list[str]:
-    """Doctor lines for the entries of ``sync.hosted_sources``, one each, by name."""
+def _hosted_source_lines(
+    config,
+    errors: list[str],
+    left_out: set[str],
+    warnings: list[str],
+    report: dict[str, dict] | None,
+) -> list[str]:
+    """Doctor lines for the entries of ``sync.hosted_sources``, one each, by name.
+
+    *report* is what the gateway decided for each subscription, ``None``
+    when that is not known (see :func:`_gateway_subscription_lines`).
+    """
     lines: list[str] = []
     problems = None
     for provider, entry in sorted(config.sync.hosted_sources.items()):
@@ -1862,12 +1984,16 @@ def _hosted_source_lines(config, errors: list[str], left_out: set[str]) -> list[
         if provider in left_out:
             continue
         schemas, rules = len(entry.schemas), len(entry.rules)
-        lines.append(
+        ok_line = (
             f"[OK] Hosted source {provider}: records come from the channel gateway; "
             f"{schemas} {'schema' if schemas == 1 else 'schemas'} ({', '.join(entry.schemas)}); "
             f"settings {'sent' if entry.settings is not None else 'none'}; "
             f"{rules} {'rule' if rules == 1 else 'rules'}"
         )
+        lines.extend(_gateway_subscription_lines(
+            ok_line, f"Hosted source {provider}", where, (report or {}).get(provider),
+            report is not None, errors, warnings,
+        ))
     return lines
 
 
@@ -2447,8 +2573,9 @@ def doctor_report(config, config_source: str = "", check_api: bool = False) -> s
     lines.extend(_hosted_github_lines(config, errors, warnings))
     lines.extend(_github_repos_lines(config, warnings))
     left_out = _left_out_ruled_sources(config, errors)
-    lines.extend(_linear_lines(config, errors, left_out))
-    lines.extend(_hosted_source_lines(config, errors, left_out))
+    report = _subscription_report(config, check_api)
+    lines.extend(_linear_lines(config, errors, left_out, warnings, report))
+    lines.extend(_hosted_source_lines(config, errors, left_out, warnings, report))
     lines.extend(_email_lines(config, errors, warnings))
 
     # Check SSL

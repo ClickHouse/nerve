@@ -546,7 +546,7 @@ class TestStreams:
             "filters": {},
             "schemas": ["linear.issue_event/1"],
             "rules": [{"path": "/actor/kind", "deny": ["bot"]}],
-        }]}
+        }, RESULT_ENTRY]}
 
     async def test_a_record_is_buffered_then_drained_into_the_inbox_with_its_data(self, hosted):
         stream = await hosted.stream()
@@ -646,6 +646,12 @@ class TestStreams:
 #  The frame limit: a subscription with rules is never sent without them  #
 # ---------------------------------------------------------------------- #
 
+# The entry that ends a frame with a generic subscription that has room for
+# it, which asks the gateway for its answer.
+RESULT_ENTRY = {"provider": "subscriptions_result", "filters": {}}
+# The bytes that the entry adds to a frame that holds another source.
+ENTRY_BYTES = len("," + json.dumps(RESULT_ENTRY, separators=(",", ":")))
+
 # The frame limit that these tests negotiate, the smallest that the contract
 # permits.
 FRAME_LIMIT = 16384
@@ -696,6 +702,20 @@ class TestFrameLimit:
         [source] = json.loads(text)["payload"]["subscriptions"]["sources"]
         assert source["rules"] == [{"path": rule.path, "deny": rule.deny} for rule in rules]
 
+    @pytest.mark.parametrize("room, asks", [(ENTRY_BYTES, True), (ENTRY_BYTES - 1, False)])
+    async def test_the_entry_goes_onto_the_frame_only_where_it_fits(self, hosted, room, asks):
+        """The entry never takes the place of a subscription: a frame that
+        fits without it goes whole, and with the entry only when both fit."""
+        _, nerve_side = await self.nerve_side(hosted)
+        rules = rules_of_frame(hosted.config, FRAME_LIMIT - room)
+
+        text = nerve_side._subscriptions_frame("o-9")
+
+        sources = json.loads(text)["payload"]["subscriptions"]["sources"]
+        assert sources[0]["rules"] == [{"path": rule.path, "deny": rule.deny} for rule in rules]
+        assert sources[1:] == ([RESULT_ENTRY] if asks else [])
+        assert len(text.encode("utf-8")) == (FRAME_LIMIT if asks else FRAME_LIMIT - room)
+
     async def test_one_byte_more_leaves_linear_out_and_says_what_to_shorten(self, hosted, caplog):
         _, nerve_side = await self.nerve_side(hosted)
         rules_of_frame(hosted.config, FRAME_LIMIT + 1)
@@ -732,7 +752,8 @@ class TestFrameLimit:
             await self.nerve_side(harness)
 
             [subscriptions] = harness.gateway.subscriptions
-            github, thread_items, linear = subscriptions["sources"]
+            github, thread_items, linear, entry = subscriptions["sources"]
+            assert entry == RESULT_ENTRY
             assert github == {"provider": "github", "filters": {}, "pr_watch": True}
             assert thread_items == {"provider": "github_thread_items", "filters": {}}
             assert linear["rules"] == [{"path": "/actor/kind", "deny": ["bot"]}]

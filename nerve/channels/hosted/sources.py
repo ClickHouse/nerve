@@ -133,6 +133,24 @@ def hosted_source_entries(config: NerveConfig) -> list[tuple[str, HostedSourceCo
     )
 
 
+def generic_sources(config: NerveConfig, providers: Iterable[str]) -> list[str]:
+    """Those of the hosted *providers* that :func:`subscriptions_for` publishes
+    as generic subscriptions: Linear while it is switched on, then each entry
+    of ``sync.hosted_sources`` that is switched on and names a schema.
+
+    It reads the settings alone, so a caller that only needs the names does
+    not build the frame, whose GitHub filters warn about the patterns that
+    the gateway cannot take.
+    """
+    providers = set(providers)
+    names = [LINEAR] if LINEAR in providers and config.sync.linear.enabled else []
+    names.extend(
+        provider for provider, entry in hosted_source_entries(config)
+        if provider in providers and entry.schemas
+    )
+    return names
+
+
 def rules_setting(provider: str) -> str:
     """The setting that holds the rules of the generic source of *provider*."""
     return "sync.linear.rules" if provider == LINEAR else f"sync.hosted_sources.{provider}.rules"

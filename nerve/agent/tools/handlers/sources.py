@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import logging
+import sys
 from datetime import datetime, timezone
 
 from nerve.agent.tools.registry import ToolContext, ToolResult, ToolSpec
@@ -98,8 +99,36 @@ def _format_source_batch(messages: list[dict], source: str | None = None) -> str
     return "\n".join(parts)
 
 
+def _subscription_report() -> dict[str, dict]:
+    """What the channel gateway decided for each hosted generic source, by
+    provider; empty outside the gateway process or without hosted sources."""
+    server = sys.modules.get("nerve.gateway.server")
+    runtime = getattr(server, "_hosted_channels", None) if server is not None else None
+    if runtime is None:
+        return {}
+    try:
+        return runtime.subscription_report()
+    except Exception:  # noqa: BLE001 - the status lines do not depend on it
+        logger.debug("sync_status: the hosted subscription report could not be read", exc_info=True)
+        return {}
+
+
+def _subscription_info(entry: dict | None) -> str:
+    """`` | channel gateway: <status> (<reason>): <detail>`` for a subscription
+    that the gateway did not take, otherwise empty."""
+    if not entry or entry.get("status") == "subscribed":
+        return ""
+    info = f" | channel gateway: {entry.get('status')}"
+    if entry.get("reason"):
+        info += f" ({entry['reason']})"
+    if entry.get("detail"):
+        info += f": {entry['detail']}"
+    return info
+
+
 async def sync_status_handler(ctx: ToolContext, args: dict) -> ToolResult:
     source = args.get("source", "all")
+    report = _subscription_report()
 
     if not ctx.db:
         return ToolResult.text("Database not available.")
@@ -113,7 +142,7 @@ async def sync_status_handler(ctx: ToolContext, args: dict) -> ToolResult:
         except Exception:
             pass
         # Always include the base types
-        known.update(["telegram", "github"])
+        known.update(["telegram", "github", *report])
         sources = sorted(known)
     else:
         sources = [source]
@@ -136,7 +165,7 @@ async def sync_status_handler(ctx: ToolContext, args: dict) -> ToolResult:
         else:
             run_info = "never run"
 
-        lines.append(f"- **{s}**: {cursor_info} | {run_info}")
+        lines.append(f"- **{s}**: {cursor_info} | {run_info}{_subscription_info(report.get(s))}")
 
     return ToolResult.text("\n".join(lines))
 
