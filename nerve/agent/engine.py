@@ -2123,6 +2123,9 @@ class AgentEngine:
         (``fork_source_native_id`` at ``fork_source_turn_id``, written by
         ``SessionManager.fork_session``). Every build of the session reads
         the same row, so a crash-retry forks again, whatever the status.
+        When the runtime cannot branch at that turn, the backend writes the
+        fork's conversation (:meth:`_write_fork_conversation`), and the fork
+        resumes it as its own from that build on.
         """
         lock = self.sessions.get_lock(session_id)
         async with lock:
@@ -2277,6 +2280,9 @@ class AgentEngine:
 
             is_fork = bool(fork_from) and not sdk_resume_id
             fork_last_turn_id: str | None = None
+            # True when this build wrote the fork's conversation: the client
+            # resumes it, and it is new all the same.
+            fork_written = False
             if is_fork:
                 if not backend.validate_resume_target(fork_from, session_cwd):
                     raise await self._fork_source_missing(session_id, fork_from)
@@ -2287,6 +2293,24 @@ class AgentEngine:
                     session_id, fork_from[:12],
                     f" at turn {fork_last_turn_id[:12]}" if fork_last_turn_id else "",
                 )
+                own_id = await self._write_fork_conversation(
+                    backend, fork_from, fork_last_turn_id, session_cwd,
+                )
+                if own_id:
+                    # The runtime cannot branch at this turn (claude: a
+                    # compaction of the source dropped it), so the backend
+                    # wrote the fork's conversation. The row gets its id at
+                    # once: a later build resumes it and writes no other.
+                    await self.db.update_session_fields(
+                        session_id, {"sdk_session_id": own_id},
+                    )
+                    logger.info(
+                        "Session %s: the runtime cannot branch at that turn; "
+                        "the fork resumes the conversation %s written for it",
+                        session_id, own_id[:12],
+                    )
+                    sdk_resume_id, is_fork, fork_last_turn_id = own_id, False, None
+                    fork_written = True
             elif sdk_resume_id:
                 logger.info(
                     "Resuming session %s with native session %s",
@@ -2391,6 +2415,7 @@ class AgentEngine:
             deliver_preamble = static_prompt and (
                 not sdk_resume_id
                 or is_fork
+                or fork_written
                 or not session_meta.get("preamble_sent")
             )
             if deliver_preamble and session and not session_meta.get("preamble_sent"):
@@ -2673,16 +2698,43 @@ class AgentEngine:
                         backend, fork_from if is_fork else sdk_resume_id,
                         session_cwd,
                     ),
-                    same_conversation=bool(sdk_resume_id) and not is_fork,
+                    same_conversation=(
+                        bool(sdk_resume_id) and not is_fork and not fork_written
+                    ),
                 )
 
             logger.info(
                 "Created persistent %s client for session %s%s",
                 backend.name, session_id,
-                " (resumed)" if sdk_resume_id and not is_fork else
-                " (forked)" if is_fork else "",
+                " (forked)" if is_fork or fork_written else
+                " (resumed)" if sdk_resume_id else "",
             )
             return client
+
+    async def _write_fork_conversation(
+        self, backend: AgentBackend, native_id: str, turn_id: str | None,
+        cwd: str,
+    ) -> str | None:
+        """Return the id of the conversation that the backend wrote for a
+        fork of *native_id* at the turn *turn_id*, or None when the runtime
+        branches at that turn itself
+        (``AgentBackend.write_fork_conversation``).
+
+        A failure is logged and taken as None: the runtime then gets the
+        fork, and reports what it cannot do.
+        """
+        write = getattr(backend, "write_fork_conversation", None)
+        if not turn_id or write is None:
+            return None
+        try:
+            own_id = await asyncio.to_thread(write, native_id, turn_id, cwd)
+        except Exception as e:
+            logger.warning(
+                "Failed to write the conversation of a fork of %s at turn "
+                "%s: %s", native_id[:12], turn_id[:12], e,
+            )
+            return None
+        return own_id if isinstance(own_id, str) and own_id else None
 
     async def _fork_source_missing(
         self, session_id: str, fork_from: str,

@@ -315,6 +315,20 @@ class AgentBackend(Protocol):
         """
         ...
 
+    def write_fork_conversation(
+        self, native_id: str, turn_id: str, cwd: str,
+    ) -> str | None:
+        """Write the conversation of a fork of *native_id* that ends with
+        the turn *turn_id*, when the runtime cannot branch at that turn
+        itself, and return its id: the fork then resumes that conversation
+        as its own. Return None when the runtime can branch there: the
+        client then forks (``SessionSpec.fork``).
+
+        Optional: the engine takes a backend without it to branch at every
+        turn. May read and write files, so the engine calls it in a thread.
+        """
+        ...
+
     def excluded_tools(self) -> set[str]:
         """Nerve-registry tool names NOT to expose for this backend.
 
