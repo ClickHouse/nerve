@@ -78,6 +78,18 @@ maps a UI message id to that anchor. Message forks on rows with no anchor
 (history predating this recording) are refused rather than silently forking
 the full context.
 
+**A turn before a compaction (Claude).** The CLI resumes a conversation from
+its last compaction, and `resume_session_at` finds only the entries that it
+loads: the ones after that compaction and the earlier ones that the
+compaction kept. For an older turn the CLI ends with "No message found with
+message.uuid of ...". The history file still has the entry, so
+`ClaudeBackend.write_fork_conversation()` writes the fork's conversation: a
+copy of the source's file up to the turn's last entry, under a new id. The
+engine stores that id as the fork's own `sdk_session_id`, and the fork
+resumes it (no `fork_session`). Such a fork starts with the context that the
+source had when the turn ended, which can be much larger than the source's
+context after the compaction.
+
 **Display parity.** `SessionManager.fork_session()` copies the source's
 message rows up to the fork boundary into the fork
 (`db.copy_messages_to_session`), so the forked chat shows the history the
