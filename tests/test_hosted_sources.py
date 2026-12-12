@@ -1457,7 +1457,8 @@ class TestStreams:
                 raise RuntimeError("cannot check")
 
         monkeypatch.setattr(
-            "nerve.channels.hosted.runtime.subscriptions_for", lambda config, providers: Unchecked(),
+            "nerve.channels.hosted.runtime.published_subscriptions",
+            lambda config, providers, chat_providers: Unchecked(),
         )
         caplog.set_level(logging.ERROR, logger="nerve.channels.hosted.stream")
 

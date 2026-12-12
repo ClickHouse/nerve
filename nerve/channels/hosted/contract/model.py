@@ -51,7 +51,7 @@ ZERO_TIME = datetime(1, 1, 1, tzinfo=timezone.utc)
 GATEWAY_FRAME_KINDS = frozenset({
     "nudge", "inbox_read_result", "inbox_ack_result", "operation_result",
     "connection_status", "capabilities", "heartbeat", "drain", "negotiation",
-    "transfer",
+    "transfer", "subscriptions_result",
 })
 # The frame kinds whose envelope names a logical connection.
 CONNECTION_SCOPED_KINDS = frozenset({"operation_result", "connection_status", "capabilities", "transfer"})
@@ -102,6 +102,14 @@ _PLATFORM_TOKEN = re.compile(rf"[a-z][a-z0-9_]{{0,{MAX_PLATFORM_TOKEN_BYTES - 1}
 # and description of a GitHub thread (:data:`THREAD_ITEM_RECORD_TYPE`). Its
 # subscription names only the provider, with empty filters, as for email.
 THREAD_ITEMS_PROVIDER = "github_thread_items"
+# The provider that says the runtime reads the gateway's answer to its
+# subscriptions (:class:`SubscriptionsResult`). Its subscription names only the
+# provider, with empty filters, as for github_thread_items, and a gateway that
+# does not know it ignores the entry.
+SUBSCRIPTIONS_RESULT_PROVIDER = "subscriptions_result"
+# The bounds of that answer: an open status or reason token, and a detail.
+MAX_SUBSCRIPTION_DETAIL_BYTES = 512
+_RESULT_TOKEN = re.compile(r"[a-z][a-z0-9_]{0,31}")
 # The record type of such an item. It arrives from the ``github`` provider.
 THREAD_ITEM_RECORD_TYPE = "github_thread_item"
 # The closed values of a thread item's metadata, by key.
@@ -149,11 +157,12 @@ GITHUB_PROVIDER = "github"
 # record schemas, and rules (see SourceSubscription).
 CLOSED_PROVIDERS = frozenset({
     GITHUB_PROVIDER, REPO_WATCH_PROVIDER, EMAIL_PROVIDER, THREAD_ITEMS_PROVIDER, PLATFORM_PROVIDER,
+    SUBSCRIPTIONS_RESULT_PROVIDER,
 })
-# The closed providers that produce no record: github_thread_items names no
-# source of its own (thread items arrive from github), and platform is the
-# platform's connection, which has no events.
-RECORDLESS_PROVIDERS = frozenset({THREAD_ITEMS_PROVIDER, PLATFORM_PROVIDER})
+# The closed providers that produce no record: github_thread_items and
+# subscriptions_result name no source of their own (thread items arrive from
+# github), and platform is the platform's connection, which has no events.
+RECORDLESS_PROVIDERS = frozenset({THREAD_ITEMS_PROVIDER, PLATFORM_PROVIDER, SUBSCRIPTIONS_RESULT_PROVIDER})
 # The conversation kind of a tracked item, such as an issue.
 CONVERSATION_KIND_ITEM = "item"
 # Bounds of generic sources. The data of a record and the settings of a
@@ -1261,8 +1270,8 @@ class SourceSubscription:
     ``pr_watch`` or ``inbox``. Nerve sends it only while the repository watch
     is switched on, so every other frame is unchanged.
 
-    The ``email`` and ``github_thread_items`` subscriptions carry only their
-    provider and empty filters.
+    The ``email``, ``github_thread_items`` and ``subscriptions_result``
+    subscriptions carry only their provider and empty filters.
 
     A subscription of a generic source names its record ``schemas``: the
     versions of the data that Nerve reads, at least one. For each record
@@ -1302,9 +1311,10 @@ class Subscriptions:
         The version, the number of sources, each provider name and that no
         provider appears twice, each inbox, the bounds of every filter list,
         the watched repositories (see :func:`_validate_repo_entries`), which
-        ``github``, ``email`` and ``github_thread_items`` do not name and
-        ``github_repos`` must name, that an ``email`` or a
-        ``github_thread_items`` subscription carries nothing but its
+        ``github``, ``email``, ``github_thread_items`` and
+        ``subscriptions_result`` do not name and ``github_repos`` must name,
+        that an ``email``, a ``github_thread_items`` or a
+        ``subscriptions_result`` subscription carries nothing but its
         provider, and the members of a generic source (see
         :func:`_validate_generic_members`).
         """
@@ -1328,9 +1338,11 @@ class Subscriptions:
             if not _validate_generic_members(source):
                 if source.provider == REPO_WATCH_PROVIDER:
                     _validate_repo_watch(source)
-                elif source.repos and source.provider in (GITHUB_PROVIDER, EMAIL_PROVIDER, THREAD_ITEMS_PROVIDER):
+                elif source.repos and source.provider in (
+                    GITHUB_PROVIDER, EMAIL_PROVIDER, THREAD_ITEMS_PROVIDER, SUBSCRIPTIONS_RESULT_PROVIDER,
+                ):
                     malformed(f"a {source.provider} subscription names repositories")
-                if source.provider in (EMAIL_PROVIDER, THREAD_ITEMS_PROVIDER) and (
+                if source.provider in (EMAIL_PROVIDER, THREAD_ITEMS_PROVIDER, SUBSCRIPTIONS_RESULT_PROVIDER) and (
                     any(source.filters.pattern_lists().values()) or source.pr_watch or source.inbox
                 ):
                     malformed(f"the {source.provider} subscription carries filters, pr_watch or an inbox")
@@ -1479,6 +1491,61 @@ def _validate_repo_watch(source: SourceSubscription) -> None:
         malformed(f"a {REPO_WATCH_PROVIDER} subscription names no repository")
 
 
+@_record
+class SubscriptionStatus:
+    """What the gateway decided for one generic subscription of a frame.
+
+    ``status`` is ``subscribed`` (the gateway serves the provider and took
+    the subscription), ``refused`` (it serves the provider and the
+    subscription subscribes to nothing; ``reason`` is ``settings`` or
+    ``schemas``) or ``unserved`` (it serves no generic source of that name).
+    ``status`` and ``reason`` are open tokens: Nerve shows a value that it
+    does not know as it is, and counts the source as not subscribed.
+    ``detail`` is a sentence for the agent that names a member and the rule
+    that it breaks.
+    """
+
+    provider: str = ""
+    status: str = ""
+    reason: str = omit_empty()
+    detail: str = omit_empty()
+
+
+@_record
+class SubscriptionsResult:
+    """The gateway's answer to a ``subscriptions`` frame that asked for it.
+
+    It holds one entry for each generic subscription of the answered frame,
+    in the frame's order.
+    """
+
+    version: str = ""
+    sources: tuple[SubscriptionStatus, ...] = omit_empty(())
+
+    def validate(self) -> None:
+        """Check the version, the number of entries, each provider once, the
+        status and reason tokens, and the detail's bounds."""
+        if self.version != SUBSCRIPTIONS_VERSION:
+            reject(RejectionReason.VERSION_UNSUPPORTED, f"unknown subscriptions result version {self.version!r}")
+        if len(self.sources) > MAX_SUBSCRIPTION_SOURCES:
+            reject(RejectionReason.LIMIT_EXCEEDED, "subscriptions result names too many sources")
+        providers: set[str] = set()
+        for source in self.sources:
+            if not valid_provider(source.provider):
+                malformed("subscriptions result provider is not a lowercase token")
+            if source.provider in providers:
+                malformed("subscriptions result repeats a provider")
+            providers.add(source.provider)
+            if _RESULT_TOKEN.fullmatch(source.status) is None:
+                malformed("subscriptions result status is not a lowercase token")
+            if source.reason and _RESULT_TOKEN.fullmatch(source.reason) is None:
+                malformed("subscriptions result reason is not a lowercase token")
+            if byte_length(source.detail) > MAX_SUBSCRIPTION_DETAIL_BYTES:
+                reject(RejectionReason.LIMIT_EXCEEDED, "subscriptions result detail exceeds its byte limit")
+            if any(unicodedata.category(character) == "Cc" for character in source.detail):
+                malformed("subscriptions result detail has a control character")
+
+
 # ---------------------------------------------------------------------- #
 #  Envelope                                                               #
 # ---------------------------------------------------------------------- #
@@ -1502,6 +1569,7 @@ class Payload:
     negotiation: Negotiation | None = omit_empty(None)
     transfer: TransferChunk | None = omit_empty(None)
     subscriptions: Subscriptions | None = omit_empty(None)
+    subscriptions_result: SubscriptionsResult | None = omit_empty(None)
 
 
 @_record

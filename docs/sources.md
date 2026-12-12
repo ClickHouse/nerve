@@ -823,9 +823,10 @@ sync:
   Nerve gives them no meaning: the deployment's documentation says what the
   provider takes. Without them the subscription carries none, and the
   provider's defaults apply.
-- **Nothing answers a subscription.** Nerve cannot tell which providers a
-  gateway serves: an entry whose provider the gateway does not serve, or
-  whose settings the provider refuses, loads and delivers nothing. Take the
+- **The gateway answers a subscription** (see
+  [What the gateway decided](#what-the-gateway-decided)): an entry whose
+  provider the gateway does not serve, or whose settings the provider
+  refuses, loads and delivers nothing, and `nerve doctor` says why. Take the
   name, the schemas and the settings from the deployment's documentation.
 - **`rules`** are the [rules of generic hosted sources](#rules-of-generic-hosted-sources),
   as for Linear: the gateway applies them before it stores a record and the
@@ -858,11 +859,39 @@ sync:
 - **`nerve config validate`** checks an entry as it checks the other
   sources, its `schedule` included.
 - **The order of the frame:** the GitHub subscriptions, then Linear, then the
-  entries by name, then the hosted chat providers. Without an entry that is
-  on, the frame is the same as without the block.
+  entries by name, then the hosted chat providers, then the
+  `subscriptions_result` entry (see below). Without an entry that is on, and
+  without Linear, the frame is the same as without the block.
 
 `nerve doctor` reports each entry: on with its schemas, settings and rules,
 off, or missing hosted settings.
+
+#### What the gateway decided
+
+A frame with a generic subscription (Linear or an entry of
+`sync.hosted_sources`) ends with the entry `subscriptions_result`, while the
+frame has room for it. The gateway then answers the frame with what it
+decided for each generic source:
+
+- **`subscribed`**: the gateway serves the provider and took the
+  subscription.
+- **`refused`**: the gateway serves the provider, and the subscription
+  subscribes to nothing: the provider refuses the settings (reason
+  `settings`), or produces none of the record schemas that the entry names
+  (reason `schemas`). A detail names the member and the rule, never a value
+  of the settings. Nerve logs a warning.
+- **`unserved`**: the gateway serves no generic source of that name.
+
+A status that Nerve does not know is shown as it is, and the source counts
+as not subscribed. Nerve keeps the newest answer. `nerve doctor` adds it to
+the line of the source (an error for `refused`, a warning for `unserved`,
+and a plain line for a Linear source that the deployment does not serve);
+`GET /api/sources/health` gives it as the member `subscription` of the
+source, with `status`, `reason`, `detail` and `reported_at`; and the
+`sync_status` tool adds `channel gateway: <status>` to a source that the
+gateway did not take. A gateway that does not send the answer ignores the
+entry, and these places show the source as before; `nerve doctor` only adds
+to its line that the gateway has not reported on the subscription.
 
 ### Telegram account sync
 - **Adapter:** `nerve/sources/telegram.py` — uses Telethon (user account API).
@@ -1524,6 +1553,8 @@ read_source(source="github", after_seq=1000, limit=10)    # paginate forwards
 
 ### `sync_status` (legacy)
 Check the status of sync source fetch cursors. Kept for backward compatibility.
+A hosted generic source that the channel gateway did not take shows its
+status (see [What the gateway decided](#what-the-gateway-decided)).
 
 ## CLI Usage
 
@@ -1568,6 +1599,7 @@ The Sources page (`/sources`) has three tabs:
 - `GET /api/sources/consumers` — Active consumer cursors with unread counts
 - `POST /api/sources/{source}/sync` — Trigger source sync manually
 - `POST /api/sources/sync-all` — Trigger all sources
+- `GET /api/sources/health` — Per-source circuit breaker state, and for a hosted generic source what the channel gateway decided for its subscription (`subscription`)
 
 ## Adding a New Source
 

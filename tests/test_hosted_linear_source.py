@@ -47,7 +47,7 @@ from nerve.channels.hosted.contract.model import (
     MAX_SUBSCRIPTION_PATTERN_BYTES,
 )
 from nerve.channels.hosted.contract.wire import dumps
-from nerve.channels.hosted.runtime import HostedChannelRuntime, hosted_providers
+from nerve.channels.hosted.runtime import HostedChannelRuntime, hosted_providers, published_subscriptions
 from nerve.channels.hosted.sources import (
     LINEAR,
     LINEAR_SCHEMAS,
@@ -546,7 +546,7 @@ class TestStreams:
             "filters": {},
             "schemas": ["linear.issue_event/1"],
             "rules": [{"path": "/actor/kind", "deny": ["bot"]}],
-        }]}
+        }, RESULT_ENTRY]}
 
     async def test_a_record_is_buffered_then_drained_into_the_inbox_with_its_data(self, hosted):
         stream = await hosted.stream()
@@ -646,6 +646,10 @@ class TestStreams:
 #  The frame limit: a subscription with rules is never sent without them  #
 # ---------------------------------------------------------------------- #
 
+# The entry that ends a frame with a generic subscription, which asks the
+# gateway for its answer.
+RESULT_ENTRY = {"provider": "subscriptions_result", "filters": {}}
+
 # The frame limit that these tests negotiate, the smallest that the contract
 # permits.
 FRAME_LIMIT = 16384
@@ -653,7 +657,7 @@ FRAME_LIMIT = 16384
 
 def frame_bytes(config: NerveConfig) -> int:
     """The bytes of the subscriptions frame that the Linear-only runtime sends for *config*."""
-    return subscriptions_frame_bytes(subscriptions_for(config, ["linear"]))
+    return subscriptions_frame_bytes(published_subscriptions(config, ["linear"], ()))
 
 
 def rules_of_frame(config: NerveConfig, target: int) -> list[SourceRuleConfig]:
@@ -693,7 +697,8 @@ class TestFrameLimit:
         text = nerve_side._subscriptions_frame("o-9")
 
         assert len(text.encode("utf-8")) == FRAME_LIMIT
-        [source] = json.loads(text)["payload"]["subscriptions"]["sources"]
+        [source, entry] = json.loads(text)["payload"]["subscriptions"]["sources"]
+        assert entry == RESULT_ENTRY
         assert source["rules"] == [{"path": rule.path, "deny": rule.deny} for rule in rules]
 
     async def test_one_byte_more_leaves_linear_out_and_says_what_to_shorten(self, hosted, caplog):
@@ -703,7 +708,7 @@ class TestFrameLimit:
 
         text = nerve_side._subscriptions_frame("o-9")
 
-        assert json.loads(text)["payload"]["subscriptions"] == {"version": "1"}
+        assert json.loads(text)["payload"]["subscriptions"] == {"version": "1", "sources": [RESULT_ENTRY]}
         [record] = [r for r in caplog.records if r.levelno == logging.ERROR]
         assert "the subscriptions of linear are not sent" in record.getMessage()
         assert "sync.linear.rules are shorter" in record.getMessage()
@@ -718,7 +723,7 @@ class TestFrameLimit:
         try:
             stream, _ = await self.nerve_side(harness)
 
-            assert harness.gateway.subscriptions == [{"version": "1"}]
+            assert harness.gateway.subscriptions == [{"version": "1", "sources": [RESULT_ENTRY]}]
             assert stream.close_code is None
         finally:
             await stop(harness)
@@ -732,7 +737,8 @@ class TestFrameLimit:
             await self.nerve_side(harness)
 
             [subscriptions] = harness.gateway.subscriptions
-            github, thread_items, linear = subscriptions["sources"]
+            github, thread_items, linear, entry = subscriptions["sources"]
+            assert entry == RESULT_ENTRY
             assert github == {"provider": "github", "filters": {}, "pr_watch": True}
             assert thread_items == {"provider": "github_thread_items", "filters": {}}
             assert linear["rules"] == [{"path": "/actor/kind", "deny": ["bot"]}]

@@ -31,6 +31,12 @@ as it is open; a republish gives up after a short bound, so a stalled stream
 does not hold up a reload. A subscription that the gateway's bounds or frame
 limit would refuse goes without its filter patterns, so it never closes the
 stream; Nerve's own inbox filter still applies to every record.
+
+A frame that asks for it (the ``subscriptions_result`` entry) gets a
+``subscriptions_result`` frame back. Only the answer to the newest frame sent
+on the stream reaches the listener; the answer to an older one is discarded,
+because a newer frame replaced it, and one that names no ``subscriptions``
+frame of the stream closes it.
 """
 
 from __future__ import annotations
@@ -59,6 +65,7 @@ from nerve.channels.hosted.contract import (
     RejectionReason,
     StreamLimits,
     Subscriptions,
+    SubscriptionsResult,
     decode_envelope,
     encode_envelope,
     validate_inbox_read_result,
@@ -176,6 +183,7 @@ class StreamListener(Protocol):
         self, stream: ChannelStream, connection_id: uuid.UUID, capabilities: Capabilities,
     ) -> None: ...
     def stream_changed(self, stream: ChannelStream) -> None: ...
+    def stream_subscriptions_result(self, stream: ChannelStream, result: SubscriptionsResult) -> None: ...
 
 
 class ChannelStream:
@@ -207,6 +215,10 @@ class ChannelStream:
         self._clock = clock
         self._subscriptions = subscriptions
         self._publish_task: asyncio.Task | None = None
+        # The request IDs of the subscriptions frames sent on this stream,
+        # and the newest of them, whose answer is the only one that counts.
+        self._subscriptions_sent: set[str] = set()
+        self._newest_subscriptions = ""
         self.opened_at = clock()
         self.state = "negotiating"
         # The gateway sent drain: new requests go to another stream.
@@ -457,6 +469,8 @@ class ChannelStream:
             self.connection_status[envelope.connection_id] = body
         elif kind == "transfer":
             self._receive_chunk(envelope)
+        elif kind == "subscriptions_result":
+            self._receive_subscriptions_result(envelope)
         else:
             self._resolve(envelope, frame_bytes)
 
@@ -489,6 +503,31 @@ class ChannelStream:
         if not pending.future.done():
             pending.future.set_result(Response(envelope, frame_bytes))
         self._listener.stream_changed(self)
+
+    def _receive_subscriptions_result(self, envelope: Envelope) -> None:
+        """Give the answer to the newest subscriptions frame to the listener.
+
+        A ``subscriptions`` frame stays one-way for the request accounting,
+        so its answer does not go through :meth:`_resolve`. The answer to an
+        older frame of this stream is discarded: a newer frame replaced it,
+        and the two may be answered in either order.
+        """
+        correlation_id = envelope.correlation_id
+        if envelope.request_id or envelope.connection_id is not None:
+            raise Rejected(
+                RejectionReason.MALFORMED_FRAME, "subscriptions result carries a request or a connection",
+            )
+        if correlation_id not in self._subscriptions_sent:
+            raise Rejected(
+                RejectionReason.MALFORMED_FRAME, "subscriptions result names no subscriptions frame of this stream",
+            )
+        if correlation_id != self._newest_subscriptions:
+            logger.debug(
+                "Channel stream %d: discarded the subscriptions result of an older frame %s",
+                self.id, correlation_id,
+            )
+            return
+        self._listener.stream_subscriptions_result(self, envelope.body)
 
     def _receive_chunk(self, envelope: Envelope) -> None:
         """Add one chunk to a read's transfer, and finish the read at the final chunk.
@@ -631,6 +670,10 @@ class ChannelStream:
                     text = self._subscriptions_frame(request_id)
                     if text is None:
                         return False
+                    # Recorded before the write, so an answer that arrives
+                    # at once finds its frame.
+                    self._subscriptions_sent.add(request_id)
+                    self._newest_subscriptions = request_id
                     await self._send_locked(text)
         except StreamClosed:
             return False

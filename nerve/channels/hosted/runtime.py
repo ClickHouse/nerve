@@ -18,6 +18,7 @@ import dataclasses
 import logging
 import uuid
 from collections.abc import Iterable
+from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Any, Callable
 
 from nerve.channels.hosted.auth import GatewayTokenVerifier
@@ -25,9 +26,13 @@ from nerve.channels.hosted.channel import HostedChannel
 from nerve.channels.hosted.contract import (
     MAX_FRAME_BYTES,
     MAX_TRANSFER_BYTES,
+    SUBSCRIPTIONS_RESULT_PROVIDER,
+    SourceSubscription,
     StreamLimits,
     Subscriptions,
+    SubscriptionsResult,
 )
+from nerve.channels.hosted.contract.model import MAX_SUBSCRIPTION_SOURCES, generic_provider
 from nerve.channels.hosted.intake import EventConsumer, InboxReader, ReaderSettings
 from nerve.channels.hosted.manager import StreamManager
 from nerve.channels.hosted.operations import OperationRunner, OperationTiming
@@ -35,6 +40,7 @@ from nerve.channels.hosted.providers import HostedChatProvider, hosted_chat_prov
 from nerve.channels.hosted.sources import (
     HostedSourceConsumer,
     chat_subscription,
+    generic_sources,
     hosted_sources,
     subscriptions_for,
 )
@@ -86,13 +92,26 @@ def published_subscriptions(
 ) -> Subscriptions:
     """The ``subscriptions`` payload: the hosted *sources* that are switched
     on, then each of the *chat_providers* that the frame names
-    (``subscribes``) while it is switched on."""
+    (``subscribes``) while it is switched on.
+
+    A payload with a generic subscription ends with the
+    ``subscriptions_result`` entry, while the frame has room for it: the
+    gateway then answers with what it decided for each generic source. A
+    gateway that does not know the entry ignores it, and a payload without
+    a generic subscription is the same as before the entry existed.
+    """
     body = subscriptions_for(config, sources)
     chat = tuple(
         chat_subscription(provider.name)
         for provider in chat_providers if provider.subscribes and provider.switched_on(config)
     )
-    return dataclasses.replace(body, sources=body.sources + chat) if chat else body
+    entries = body.sources + chat
+    # A generic subscription: a provider outside the closed set that names a
+    # record schema.
+    generic = any(generic_provider(source.provider) and source.schemas for source in entries)
+    if generic and len(entries) < MAX_SUBSCRIPTION_SOURCES:
+        entries += (SourceSubscription(provider=SUBSCRIPTIONS_RESULT_PROVIDER),)
+    return dataclasses.replace(body, sources=entries) if entries != body.sources else body
 
 
 class HostedChannelRuntime:
@@ -151,7 +170,12 @@ class HostedChannelRuntime:
             on_ready=self._stream_ready,
             on_nudge=self._stream_nudged,
             subscriptions=self.subscriptions if self._publishes else None,
+            on_subscriptions_result=self._subscriptions_result,
         )
+        # The newest answer of the gateway to a subscriptions frame, from any
+        # stream, and when it arrived (see subscription_report).
+        self._result: SubscriptionsResult | None = None
+        self._result_at: datetime | None = None
         self.operations = OperationRunner(self.streams, operation_timing)
         self.channels: dict[str, HostedChannel] = {
             provider.name: HostedChannel(
@@ -248,6 +272,51 @@ class HostedChannelRuntime:
             "gateway gets them when a stream connects, before Nerve reads from it, or "
             "at the next reload"
         )
+
+    def subscription_report(self) -> dict[str, dict[str, Any]]:
+        """What the gateway decided for each generic source, by provider.
+
+        Each entry is ``{"status", "reason", "detail", "reported_at"}`` from
+        the newest answer, only for the providers that the current settings
+        subscribe to as generic sources. Empty before the first answer, and
+        with a gateway that does not send one.
+        """
+        if self._result is None or self._result_at is None:
+            return {}
+        current = set(generic_sources(self._config(), self.sources))
+        reported_at = self._result_at.replace(microsecond=0).isoformat().replace("+00:00", "Z")
+        return {
+            source.provider: {
+                "status": source.status,
+                "reason": source.reason,
+                "detail": source.detail,
+                "reported_at": reported_at,
+            }
+            for source in self._result.sources if source.provider in current
+        }
+
+    def _subscriptions_result(self, stream: ChannelStream, result: SubscriptionsResult) -> None:
+        """Keep the newest answer whole, and log each provider whose answer changed."""
+        previous = {
+            source.provider: (source.status, source.reason, source.detail)
+            for source in (self._result.sources if self._result is not None else ())
+        }
+        self._result = result
+        self._result_at = datetime.now(timezone.utc)
+        for source in result.sources:
+            if previous.get(source.provider) == (source.status, source.reason, source.detail):
+                continue
+            detail = f": {source.detail}" if source.detail else ""
+            if source.status == "refused":
+                logger.warning(
+                    "Hosted source %s: the channel gateway refused the subscription (%s)%s; no records arrive",
+                    source.provider, source.reason or "no reason given", detail,
+                )
+            else:
+                logger.info(
+                    "Hosted source %s: the channel gateway reports the subscription as %s%s",
+                    source.provider, source.status, detail,
+                )
 
     def set_delivery_listener(self, listener: Callable[[str], Any] | None) -> None:
         """Call *listener* with the provider name whenever a source record is stored."""
