@@ -1693,7 +1693,11 @@ class ClaudeClient(AgentClient):
         return self._native_session_id
 
     async def connect(self) -> None:
-        await self._sdk.connect()
+        # The SDK starts the task that runs this client's hooks here. It must
+        # not keep the LangSmith run of the caller as its parent: a tool of
+        # another session can be the caller.
+        with lf_observability.new_langsmith_trace():
+            await self._sdk.connect()
 
     async def start_turn(self, turn: TurnInput) -> None:
         # Per-turn fork anchor: a turn that yields no transcript entries

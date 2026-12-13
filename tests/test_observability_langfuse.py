@@ -10,6 +10,7 @@ belongs to the SDK.
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import json
 import os
@@ -1398,6 +1399,293 @@ def test_langsmith_untraced_session_sends_nothing(opt_in_pipeline):
         assert lf.get_status()["spans_dropped"] == 2
     finally:
         client.close()
+
+
+def _ended(span):
+    """The context with which LangSmith starts a child of a run that ended
+    already: it holds only the parent's span context, with no attributes."""
+    from opentelemetry import trace as otel_trace
+    from opentelemetry.trace import NonRecordingSpan
+
+    return otel_trace.set_span_in_context(NonRecordingSpan(span.get_span_context()))
+
+
+def test_child_of_an_ended_parent_gets_the_parents_session_id(opt_in_pipeline):
+    from opentelemetry import trace as otel_trace
+    from opentelemetry.trace import NonRecordingSpan, SpanContext, TraceFlags
+
+    provider, delegate, _ = opt_in_pipeline
+    lf.set_session_traced("s1", True)
+    tracer = provider.get_tracer("langsmith")
+
+    with lf.attributes(session_id="s1"):
+        with tracer.start_as_current_span("root") as root:
+            pass
+    with tracer.start_as_current_span("child", context=_ended(root)) as child:
+        pass
+    with tracer.start_as_current_span("grandchild", context=_ended(child)):
+        pass
+    unknown = otel_trace.set_span_in_context(NonRecordingSpan(SpanContext(
+        trace_id=0x1234, span_id=0x5678, is_remote=False,
+        trace_flags=TraceFlags(TraceFlags.SAMPLED),
+    )))
+    with tracer.start_as_current_span("unknown parent", context=unknown):
+        pass
+
+    exported = _exported(provider, delegate)
+    assert [span.name for span in exported] == ["root", "child", "grandchild"]
+    assert {span.attributes.get("session.id") for span in exported} == {"s1"}
+    assert lf.get_status()["spans_dropped"] == 1
+
+
+def test_two_sessions_in_one_trace_keep_their_own_session_ids(opt_in_pipeline):
+    """Turns of two sessions under one enclosing remote parent share its
+    trace. A span of the untraced session must not get the traced
+    session's id, and a span of neither session gets none."""
+    from opentelemetry import context as otel_context
+    from opentelemetry import trace as otel_trace
+    from opentelemetry.trace import NonRecordingSpan, SpanContext, TraceFlags
+
+    provider, delegate, _ = opt_in_pipeline
+    lf.set_session_traced("s-on", True)
+    tracer = provider.get_tracer("langsmith")
+    enclosing = otel_trace.set_span_in_context(NonRecordingSpan(SpanContext(
+        trace_id=0xABC, span_id=0xDEF, is_remote=True,
+        trace_flags=TraceFlags(TraceFlags.SAMPLED),
+    )))
+
+    token = otel_context.attach(enclosing)
+    try:
+        with lf.attributes(session_id="s-off"):
+            with tracer.start_as_current_span("private root") as private_root:
+                pass
+        with lf.attributes(session_id="s-on"):
+            with tracer.start_as_current_span("traced root") as traced_root:
+                pass
+        with tracer.start_as_current_span("private child", context=_ended(private_root)):
+            pass
+        with tracer.start_as_current_span("no session"):
+            pass
+    finally:
+        otel_context.detach(token)
+
+    assert private_root.get_span_context().trace_id == traced_root.get_span_context().trace_id
+    assert [span.name for span in _exported(provider, delegate)] == ["traced root"]
+
+
+def test_child_of_an_ended_parent_gets_the_id_the_parent_ended_with(opt_in_pipeline):
+    """``propagate_attributes`` also writes the session id on the span that is
+    current when it starts, so a live span can change its session id."""
+    provider, delegate, _ = opt_in_pipeline
+    lf.set_session_traced("s-on", True)
+    tracer = provider.get_tracer("langsmith")
+
+    with lf.attributes(session_id="s-on"):
+        with tracer.start_as_current_span("parent") as parent:
+            with lf.attributes(session_id="s-off"):
+                pass
+    assert parent.attributes["session.id"] == "s-off"
+    with tracer.start_as_current_span("child", context=_ended(parent)):
+        pass
+
+    assert _exported(provider, delegate) == []
+
+
+def test_a_child_keeps_its_own_session_id(opt_in_pipeline):
+    from opentelemetry import trace as otel_trace
+
+    provider, delegate, _ = opt_in_pipeline
+    lf.set_session_traced("s-on", True)
+    tracer = provider.get_tracer("langsmith")
+
+    with lf.attributes(session_id="s-on"):
+        with tracer.start_as_current_span("parent") as parent:
+            pass
+    for context in (otel_trace.set_span_in_context(parent), _ended(parent)):
+        for session_id in ("s-off", 17, 0, ""):
+            with tracer.start_as_current_span(
+                "child", context=context, attributes={"session.id": session_id},
+            ):
+                pass
+
+    assert [span.name for span in _exported(provider, delegate)] == ["parent"]
+
+
+def test_a_remote_parent_passes_on_no_session_id(opt_in_pipeline):
+    """A span context from a header has the ids of a span of this process,
+    but the processor did not see the span end with the session id it has."""
+    from opentelemetry import trace as otel_trace
+    from opentelemetry.trace import NonRecordingSpan, SpanContext
+
+    provider, delegate, _ = opt_in_pipeline
+    lf.set_session_traced("s-on", True)
+    tracer = provider.get_tracer("langsmith")
+
+    with lf.attributes(session_id="s-on"):
+        with tracer.start_as_current_span("parent") as parent:
+            pass
+    local = parent.get_span_context()
+    remote = otel_trace.set_span_in_context(NonRecordingSpan(SpanContext(
+        trace_id=local.trace_id, span_id=local.span_id, is_remote=True,
+        trace_flags=local.trace_flags,
+    )))
+    with tracer.start_as_current_span("child", context=remote):
+        pass
+
+    assert [span.name for span in _exported(provider, delegate)] == ["parent"]
+
+
+def test_span_key_is_none_for_an_invalid_span_context():
+    from opentelemetry.trace import NonRecordingSpan, SpanContext
+
+    def key(**ids):
+        return lf._span_key(NonRecordingSpan(SpanContext(is_remote=False, **ids)))
+
+    assert key(trace_id=1, span_id=2) == (1, 2)
+    assert key(trace_id=1, span_id=0) is None
+    assert key(trace_id=1, span_id=2**64) is None
+
+
+def test_a_parent_that_stays_live_is_found_after_it_ends(monkeypatch):
+    """A long turn: many other spans end while its root is live."""
+    from opentelemetry.sdk.trace import TracerProvider
+
+    monkeypatch.setattr(lf, "_SPAN_SESSIONS_MAX", 2)
+    provider = TracerProvider()
+    lf._install_session_propagation(SimpleNamespace(
+        _resources=SimpleNamespace(tracer_provider=provider),
+    ))
+    tracer = provider.get_tracer("langsmith")
+
+    root = tracer.start_span("root", attributes={"session.id": "s1"})
+    for index in range(3):
+        tracer.start_span(f"other {index}", attributes={"session.id": "s2"}).end()
+    root.end()
+    with tracer.start_as_current_span("late child", context=_ended(root)) as child:
+        pass
+
+    assert child.attributes["session.id"] == "s1"
+    provider.shutdown()
+
+
+def test_span_sessions_keep_the_newest_records_up_to_their_bound():
+    span_sessions = lf._SpanSessions(max_spans=2)
+    span_sessions.record((1, 1), "s1")
+    span_sessions.record((1, 2), "s1")
+    assert span_sessions.get((1, 1)) == "s1"   # a lookup makes it the newest
+    span_sessions.record((2, 3), "s2")
+
+    assert len(span_sessions) == 2
+    assert span_sessions.get((1, 2)) is None
+    assert (span_sessions.get((1, 1)), span_sessions.get((2, 3))) == ("s1", "s2")
+
+
+def test_session_id_copy_and_record_never_raise():
+    from opentelemetry import trace as otel_trace
+
+    broken = MagicMock()
+    broken.attributes = {"session.id": "s1"}
+    broken.get_span_context.side_effect = RuntimeError("no context")
+    span_sessions = lf._SpanSessions(max_spans=2)
+    lf._record_session_id(broken, span_sessions)
+    assert len(span_sessions) == 0
+
+    parent = MagicMock(spec=otel_trace.Span)
+    parent.get_span_context.side_effect = RuntimeError("no context")
+    child = MagicMock()
+    child.attributes = {}
+    lf._copy_parent_session_id(child, otel_trace.set_span_in_context(parent), span_sessions)
+    parent.get_span_context.assert_called_once()
+    child.set_attribute.assert_not_called()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("tool_ended", [False, True])
+@pytest.mark.parametrize("switched_off", [False, True])
+async def test_a_turn_started_by_a_tool_of_another_session_has_its_own_id(
+    opt_in_pipeline, tool_ended, switched_off,
+):
+    """A tool of one session starts a turn of another session in a new task
+    (a plan revision does). The task inherits the tool's LangSmith run as
+    the parent, while the run is live or after it ended."""
+    from claude_agent_sdk import ClaudeAgentOptions
+    from langsmith.integrations.claude_agent_sdk._client import instrument_claude_client
+    from langsmith.run_helpers import get_current_run_tree, trace, tracing_context
+
+    provider, delegate, _ = opt_in_pipeline
+    StandIn = _standin_class()
+    lf._unpatched_receive_messages = StandIn.receive_messages
+    instrument_claude_client(StandIn)
+    client = _langsmith_client(provider)
+    lf.set_traced_sessions(["s-tool", "s-turn"])
+    start = asyncio.Event()
+
+    async def turn():
+        await start.wait()
+        # The context keeps a weak reference to the run: tool_run keeps it.
+        assert get_current_run_tree() is tool_run
+        with lf.attributes(session_id="s-turn"):
+            sdk = StandIn(ClaudeAgentOptions())
+            await sdk.query("hello")
+            async for message in sdk.receive_response():
+                if switched_off and type(message).__name__ == "AssistantMessage":
+                    lf.set_session_traced("s-turn", False)
+
+    try:
+        with tracing_context(enabled=True, client=client), lf.attributes(session_id="s-tool"):
+            with trace(name="tool", run_type="tool", client=client) as tool_run:
+                client.flush()
+                task = asyncio.create_task(turn())
+                if not tool_ended:
+                    start.set()
+                    await task
+                    client.flush()
+            client.flush()
+            start.set()
+            await task
+        client.flush()
+        exported = {
+            (span.name, span.attributes.get("session.id"))
+            for span in _exported(provider, delegate)
+        }
+        expected = {("tool", "s-tool")}
+        if not switched_off:
+            expected |= {("claude.conversation", "s-turn"), ("claude.assistant.turn", "s-turn")}
+        assert exported == expected
+    finally:
+        client.close()
+
+
+@pytest.mark.asyncio
+async def test_a_claude_client_connects_without_the_callers_langsmith_parent():
+    """The SDK starts the task that runs the client's hooks in ``connect``.
+    For an untraced turn, the hooks take the parent of a tool run from it."""
+    from claude_agent_sdk import ClaudeAgentOptions
+    from langsmith.run_helpers import (
+        get_current_run_tree, get_tracing_context, trace, tracing_context,
+    )
+    from nerve.agent.backends.base import SessionSpec
+    from nerve.agent.backends.claude import ClaudeClient
+
+    seen = []
+
+    class FakeSdk:
+        async def connect(self):
+            seen.append((get_current_run_tree(), get_tracing_context()["client"]))
+
+    spec = SessionSpec(
+        session_id="s", source="web", model="claude-test", effort="high",
+        system_prompt="x", cwd="/tmp",
+    )
+    claude_client = ClaudeClient(spec, ClaudeAgentOptions(model="claude-test"))
+    claude_client._sdk = FakeSdk()
+    langsmith_client = MagicMock()
+    lf._enabled = True
+    with tracing_context(enabled=True, client=langsmith_client):
+        with trace(name="tool", run_type="tool", client=langsmith_client):
+            await claude_client.connect()
+
+    assert seen == [(None, langsmith_client)]
 
 
 # --------------------------------------------------------------------------- #
