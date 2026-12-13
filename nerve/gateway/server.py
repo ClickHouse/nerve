@@ -36,7 +36,7 @@ from nerve.agent.engine import AgentEngine, NotAcceptingTurnsError, SessionClose
 from nerve.agent.sessions import SessionNotFoundError
 from nerve.agent.streaming import broadcaster
 from nerve.config import EXTERNAL_VERIFICATION_LOG, NerveConfig, get_config
-from nerve.db import Database, init_db, close_db
+from nerve.db import Database, close_db, connection_settings, init_db
 from nerve.db.base import check_database_file
 from nerve.artifacts.publish import pin_publish_settings
 from nerve.channels.archives import MAX_TEXT_SIZE
@@ -504,7 +504,9 @@ async def lifespan(app: FastAPI):
         # state files, a migration, the identity bootstrap), and it does not
         # need the proxy, so such a failure leaves nothing to clean up.
         db_path = paths.db_path()
-        db = await init_db(db_path, workspace=config.workspace)
+        db = await init_db(
+            db_path, workspace=config.workspace, **connection_settings(config),
+        )
         startup_cleanups.append(("database", close_db))
         logger.info("Database initialized at %s", db_path)
 

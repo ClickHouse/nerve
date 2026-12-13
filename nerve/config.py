@@ -22,6 +22,7 @@ from nerve import paths
 from nerve.coerce import FALSY, TRUTHY
 from nerve.coerce import as_bool as _as_bool
 from nerve.coerce import coerced as _coerced
+from nerve.coerce import lenient_float as _lenient_float
 from nerve.coerce import lenient_int as _lenient_int
 from nerve.inference_principal import direct_client_headers, has_custom_header_line
 from nerve.sources.source_json import SourceJSONError, check_source_json_object, pointer_tokens
@@ -3731,6 +3732,35 @@ class RetentionConfig:
         )
 
 
+@dataclass
+class DatabaseConfig:
+    """How the daemon reaches ``nerve.db``. Both values are read at start.
+
+    ``read_connections``: lists, statistics and scans run on this many
+    read-only connections instead of the main one, so a long read holds up
+    neither the other statements nor a write. ``0`` runs every read on the
+    main connection. More than two rarely helps: reads that are busy building
+    rows take turns on the interpreter lock.
+
+    ``slow_statement_seconds``: a statement or a transaction that keeps a
+    connection busy this long is logged with its text (never its parameters).
+    ``0`` switches the log off.
+    """
+
+    read_connections: int = 2
+    slow_statement_seconds: float = 3.0
+
+    @classmethod
+    @_coerced
+    def from_dict(cls, d: dict) -> DatabaseConfig:
+        return cls(
+            read_connections=max(0, _lenient_int(d.get("read_connections"), 2)),
+            slow_statement_seconds=max(
+                0.0, _lenient_float(d.get("slow_statement_seconds"), 3.0),
+            ),
+        )
+
+
 EXTERNAL_VERIFICATION_REQUIRE = "require"
 EXTERNAL_VERIFICATION_LOG = "log"
 EXTERNAL_VERIFICATION_MODES = (EXTERNAL_VERIFICATION_REQUIRE, EXTERNAL_VERIFICATION_LOG)
@@ -5267,6 +5297,7 @@ class NerveConfig:
     platform: PlatformConfig = field(default_factory=PlatformConfig)
     sessions: SessionsConfig = field(default_factory=SessionsConfig)
     retention: RetentionConfig = field(default_factory=RetentionConfig)
+    database: DatabaseConfig = field(default_factory=DatabaseConfig)
     auth: AuthConfig = field(default_factory=AuthConfig)
     setup: SetupConfig = field(default_factory=SetupConfig)
     channels: ChannelsConfig = field(default_factory=ChannelsConfig)
@@ -5818,6 +5849,7 @@ class NerveConfig:
             platform=PlatformConfig.from_dict(d.get("platform") or {}),
             sessions=SessionsConfig.from_dict(d.get("sessions", {})),
             retention=RetentionConfig.from_dict(d.get("retention", {})),
+            database=DatabaseConfig.from_dict(d.get("database") or {}),
             auth=AuthConfig.from_dict(d.get("auth", {})),
             setup=SetupConfig.from_dict(d.get("setup") or {}),
             channels=ChannelsConfig.from_dict(d.get("channels", {})),

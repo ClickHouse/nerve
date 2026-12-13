@@ -15,7 +15,7 @@ dependencies = [
     # nerve/gateway/server.py passes to each app.
     "fastapi>=0.142.0",
     "uvicorn[standard]>=0.34.0",
-    "aiosqlite>=0.21.0",
+    "aiosqlite>=0.22.1",
     "pyyaml>=6.0",
     "python-telegram-bot>=21.0",
     "slack-sdk>=3.33.0",

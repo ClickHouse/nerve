@@ -187,7 +187,7 @@ class UsageStore:
 
     async def get_usage_by_period(self, days: int = 7) -> list[dict]:
         """Daily aggregated usage for the past N days."""
-        async with self.db.execute(
+        async with self._read(
             """
             SELECT
                 DATE(created_at) as date,
@@ -212,7 +212,7 @@ class UsageStore:
 
     async def get_usage_by_source(self, days: int = 7) -> list[dict]:
         """Usage aggregated by session source (web, cron, telegram, etc.)."""
-        async with self.db.execute(
+        async with self._read(
             """
             SELECT
                 s.source,
@@ -239,7 +239,7 @@ class UsageStore:
 
     async def get_usage_by_model(self, days: int = 7) -> list[dict]:
         """Usage aggregated by model for the past N days."""
-        async with self.db.execute(
+        async with self._read(
             """
             SELECT
                 COALESCE(model, 'unknown') as model,
@@ -297,7 +297,7 @@ class UsageStore:
         average spend per run. Jobs without usage are omitted.
         """
         window = f"-{days} days"
-        async with self.db.execute(
+        async with self._read(
             """
             WITH workflow_origins AS (
                 -- The cron job or cron session that started each workflow
@@ -404,7 +404,7 @@ class UsageStore:
             """
             params = (f"-{days} days",)
 
-        async with self.db.execute(query, params) as cursor:
+        async with self._read(query, params) as cursor:
             row = await cursor.fetchone()
             total_read = row[0] or 0
             total_creation = row[1] or 0
@@ -426,7 +426,7 @@ class UsageStore:
         estimate is used only when every row predates cost-basis tracking;
         ChatGPT-credit turns must never be presented as API spend.
         """
-        async with self.db.execute(
+        async with self._read(
             """
             SELECT
                 COUNT(*) as turns,

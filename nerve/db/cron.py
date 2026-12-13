@@ -105,6 +105,11 @@ def _sessions_of_jobs(
     )
 
 
+# How many of a job's newest per-run sessions the "latest session" lookup reads.
+# Runs of one job overlap rarely, and never by this many.
+_LATEST_RUNS = 20
+
+
 def _ranked(where: str = "") -> str:
     """The rows of ``cron_logs`` (with ``where``), each with ``row_rank``: 1 for
     the latest row of its job, by start and then id, as the history lists them."""
@@ -216,7 +221,7 @@ class CronStore:
         where, params = _logs_filter(job_id, False if hide_empty else None)
         # Secondary sort on id keeps pagination stable when several runs
         # share the same started_at second.
-        async with self.db.execute(
+        async with self._read(
             f"SELECT * FROM cron_logs {where} "
             "ORDER BY started_at DESC, id DESC LIMIT ? OFFSET ?",
             (*params, limit, offset),
@@ -234,7 +239,7 @@ class CronStore:
 
     async def _count_cron_logs(self, job_id: str | None, empty: bool | None) -> int:
         where, params = _logs_filter(job_id, empty)
-        async with self.db.execute(
+        async with self._read(
             f"SELECT COUNT(*) FROM cron_logs {where}", params,
         ) as cursor:
             row = await cursor.fetchone()
@@ -247,7 +252,7 @@ class CronStore:
         every run, also one that is still going.
         """
         stats: dict[str, dict[str, int]] = {}
-        async with self.db.execute(
+        async with self._read(
             "SELECT job_id, COUNT(*) AS runs, "
             "SUM(status = 'success') AS success, SUM(status = 'error') AS error, "
             "SUM(status = 'missed') AS missed "
@@ -266,7 +271,7 @@ class CronStore:
 
         ``status`` is None while the run is going.
         """
-        async with self.db.execute(
+        async with self._read(
             f"SELECT job_id, status, started_at, finished_at FROM ({_ranked()}) "
             "WHERE row_rank = 1",
         ) as cursor:
@@ -327,7 +332,7 @@ class CronStore:
         older runs of a long streak, which then counts from its oldest row
         that is kept.
         """
-        async with self.db.execute(
+        async with self._read(
             "SELECT e.job_id, COUNT(*) AS failures, MIN(e.started_at) AS since, "
             "MAX(e.started_at) AS last_run FROM cron_logs AS e "
             "WHERE e.status = 'error' AND NOT EXISTS ("
@@ -493,25 +498,49 @@ class CronStore:
     async def get_latest_cron_session_id(self, job_id: str) -> str | None:
         """Return the most recently active session id for a cron job.
 
-        Matches both the persistent form (``cron:<job>``) and per-run
-        isolated sessions (``cron:<job>:<run>``).
+        Looks at the persistent form (``cron:<job>``) and at the job's newest
+        per-run sessions (``cron:<job>:<run id>``), :data:`_LATEST_RUNS` of
+        them. A run id starts with the UTC time the run began, so the newest
+        ids are the newest runs. A job that runs every few minutes has tens
+        of thousands of run sessions, and reading them all to find the latest
+        took seconds for each job of the list.
+
+        A run id starts with a digit, so the per-run sessions are among the
+        ids from ``cron:<job>:0`` up to, not including, ``cron:<job>::`` (the
+        character after ``9``). Written as that range the primary key finds
+        them. ``LIKE 'cron:<job>:%'`` reads every session instead: LIKE
+        ignores case and the key is ordered by bytes, so SQLite cannot use
+        the key for it. What follows the job id must then be a run id, as in
+        :func:`_cron_session_of`: ``cron:a:2b:<run id>`` is a session of the
+        job ``a:2b``, not a run of ``a``.
         """
-        escaped = (
-            job_id.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
-        )
-        async with self.db.execute(
-            """SELECT id FROM sessions
-               WHERE id = ? OR id LIKE ? ESCAPE '\\'
-               ORDER BY COALESCE(last_activity_at, updated_at, created_at) DESC
-               LIMIT 1""",
-            (f"cron:{job_id}", f"cron:{escaped}:%"),
+        runs = f"cron:{job_id}:"
+        columns = "id, last_activity_at, updated_at, created_at"
+        rest = len(runs) + 1
+        async with self._read(
+            f"""SELECT id FROM (
+                    SELECT {columns} FROM sessions WHERE id = ?
+                    UNION ALL
+                    SELECT * FROM (
+                        SELECT {columns} FROM sessions
+                        WHERE id >= ? AND id < ?
+                        AND (substr(id, ?) GLOB ? OR substr(id, ?) GLOB ?)
+                        ORDER BY id DESC LIMIT ?
+                    )
+                )
+                ORDER BY COALESCE(last_activity_at, updated_at, created_at) DESC
+                LIMIT 1""",
+            (
+                f"cron:{job_id}", runs + "0", runs + ":",
+                rest, _RUN_ID_GLOBS[0], rest, _RUN_ID_GLOBS[1], _LATEST_RUNS,
+            ),
         ) as cursor:
             row = await cursor.fetchone()
             return row["id"] if row else None
 
     async def get_recent_cron_runs(self, hours: int = 6) -> list[dict]:
         """Get all successful cron runs within the last N hours."""
-        async with self.db.execute(
+        async with self._read(
             """SELECT job_id, finished_at FROM cron_logs
                WHERE status = 'success'
                AND finished_at > datetime('now', ? || ' hours')

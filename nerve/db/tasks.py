@@ -717,7 +717,7 @@ class TaskStore:
         where = (" WHERE " + " AND ".join(conditions)) if conditions else ""
         order_clause = self._SORT_CLAUSES.get(sort, self._SORT_CLAUSES["deadline"])
         params.extend([limit, offset])
-        async with self.db.execute(
+        async with self._read(
             f"SELECT {_TASK_COLUMNS} FROM tasks t{where} ORDER BY {order_clause} LIMIT ? OFFSET ?",
             tuple(params),
         ) as cursor:
@@ -758,7 +758,7 @@ class TaskStore:
                 conditions.append("(" + " OR ".join(tag_clauses) + ")")
 
         where = (" WHERE " + " AND ".join(conditions)) if conditions else ""
-        async with self.db.execute(
+        async with self._read(
             f"SELECT COUNT(*) FROM tasks{where}", tuple(params),
         ) as cursor:
             row = await cursor.fetchone()
@@ -785,7 +785,7 @@ class TaskStore:
 
     async def count_tasks_by_status(self) -> dict[str, int]:
         """Task counts keyed by status — one query for every board lane."""
-        async with self.db.execute(
+        async with self._read(
             "SELECT status, COUNT(*) FROM tasks GROUP BY status",
         ) as cursor:
             return {row[0]: row[1] async for row in cursor}
@@ -800,7 +800,7 @@ class TaskStore:
         """
         where = "" if include_done else " WHERE status != 'done'"
         counts: dict[str, int] = {}
-        async with self.db.execute(f"SELECT tags FROM tasks{where}") as cursor:
+        async with self._read(f"SELECT tags FROM tasks{where}") as cursor:
             async for row in cursor:
                 for raw in (row[0] or "").split(","):
                     tag = raw.strip().lower()
@@ -930,7 +930,7 @@ class TaskStore:
             where_extra = (" AND " + " AND ".join(conditions)) if conditions else ""
             fts_params = [fts_query] + params + [limit]
 
-            async with self.db.execute(
+            async with self._read(
                 f"SELECT {_TASK_COLUMNS} FROM tasks t "
                 f"JOIN tasks_fts f ON f.task_id = t.id "
                 f"WHERE tasks_fts MATCH ?{where_extra} "
@@ -948,7 +948,7 @@ class TaskStore:
             remaining = limit - len(results)
             params.append(remaining)
 
-            async with self.db.execute(
+            async with self._read(
                 f"SELECT {_TASK_COLUMNS} FROM tasks t WHERE {' AND '.join(conditions)} "
                 f"ORDER BY t.updated_at DESC LIMIT ?",
                 tuple(params),
@@ -964,7 +964,7 @@ class TaskStore:
             remaining = limit - len(results)
             params.append(remaining)
 
-            async with self.db.execute(
+            async with self._read(
                 f"SELECT {_TASK_COLUMNS} FROM tasks t WHERE {' AND '.join(conditions)} "
                 f"ORDER BY t.updated_at DESC LIMIT ?",
                 tuple(params),
@@ -1025,7 +1025,7 @@ class TaskStore:
         sql += "ORDER BY f.rank LIMIT ?"
         params.append(limit)
 
-        async with self.db.execute(sql, tuple(params)) as cursor:
+        async with self._read(sql, tuple(params)) as cursor:
             return [dict(row) async for row in cursor]
 
     async def find_tasks_by_source_url(
@@ -1080,13 +1080,13 @@ class TaskStore:
     async def get_task_health_stats(self) -> dict:
         """Get task and FTS counts for diagnostics (replaces raw sqlite3 calls)."""
         try:
-            async with self.db.execute("SELECT COUNT(*) FROM tasks") as cur:
+            async with self._read("SELECT COUNT(*) FROM tasks") as cur:
                 task_count = (await cur.fetchone())[0]
-            async with self.db.execute("SELECT COUNT(*) FROM tasks_fts") as cur:
+            async with self._read("SELECT COUNT(*) FROM tasks_fts") as cur:
                 fts_count = (await cur.fetchone())[0]
-            async with self.db.execute("SELECT COUNT(*) FROM tasks WHERE status != 'done'") as cur:
+            async with self._read("SELECT COUNT(*) FROM tasks WHERE status != 'done'") as cur:
                 active_count = (await cur.fetchone())[0]
-            async with self.db.execute("SELECT COUNT(*) FROM tasks WHERE status = 'done'") as cur:
+            async with self._read("SELECT COUNT(*) FROM tasks WHERE status = 'done'") as cur:
                 done_count = (await cur.fetchone())[0]
             return {
                 "total": task_count,

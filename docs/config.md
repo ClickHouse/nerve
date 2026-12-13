@@ -308,6 +308,7 @@ reload cannot inspect, and are documented here only.
 | `auth.jwt_secret` | pinned at startup for every consumer, web gateway and MCP endpoint alike. A reload that changes or removes it is reported and changes nothing live: removing the key must not reopen the instance, and rotating it must not swap the key under live sessions half-way. The next restart applies it (with the key removed, the secret generated into `nerve.db` takes over) |
 | `workflows.enabled`, `workflows.review_loop.enabled` | each service is created at startup and only when its flag is on. Turning one **off** does not stop the service already running, and turning it **on** creates nothing for a reload to reach |
 | `workflows.poll_interval_seconds`, `workflows.review_loop.reconcile_interval_seconds` | both loops were handed their interval when they started. Everything else under `workflows.*` is read per use (see the table above) |
+| `database.*` | the connections to `nerve.db` are opened at startup with these values. See [Database](#database) |
 | `platform.*` | the activity reporter looks for its socket once, at startup, and keeps the interval and lease lifetime it started with. See [Platform activity reporting](platform-activity.md) |
 | `proxy.*` | the proxy process is started at startup, so turning it on, turning it off or moving its port needs one. The backend does read the proxy host and port per session, so those can point somewhere nothing is listening until you restart |
 | Turning `ollama.enabled` **on** while the proxy is not already running | Ollama routes through the proxy as its translation layer, and that process only starts at startup. With the proxy already up, this is read per use and follows a reload |
@@ -4127,6 +4128,41 @@ Manual commands (run regardless of `enabled`):
   what would change without mutating.
 - `nerve db vacuum` rewrites the file to reclaim freed pages. It takes a write
   lock, so stop the daemon first.
+
+## Database
+
+How the daemon reaches `nerve.db`. Both keys are read at startup.
+
+The daemon writes through one connection, which runs one statement at a time.
+The reads that can cover a large part of a table (lists, statistics, scans:
+the session and task lists, the cron page, the notification list, usage and
+MCP statistics, the periodic sweeps) run on separate read-only connections, so
+a long one holds up neither the other statements nor a write. A read on such a
+connection sees everything that was committed when it started. Lookups by key
+and everything inside a transaction stay on the main connection.
+
+While a read is running on a read connection, SQLite cannot restart its
+write-ahead log, so `nerve.db-wal` grows by what is written in that time. The
+writes that follow cut the file back to 64 MiB once no read is running.
+
+The read connections need the write-ahead log. Where SQLite cannot use it for
+the file (some network file systems), every read stays on the main connection.
+
+A statement, or a transaction, that keeps a connection busy for
+`slow_statement_seconds` is logged as a warning with its text, the time and the
+connection (`main` or `read`). The time is measured on the connection itself:
+a statement that only waited behind another one is not logged, the one it
+waited for is. Parameters are never logged.
+
+```
+Slow statement: 5.2 s on the read database connection in 40 calls: SELECT s.* FROM sessions s WHERE ...
+A transaction stayed open for 8.0 s on the main database connection; its first write was: UPDATE tasks SET ...
+```
+
+| Key | Type | Default | Description |
+|-----|------|---------|-------------|
+| `database.read_connections` | int | `2` | Read-only connections for lists, statistics and scans, opened when first needed. Two let a quick list run while a long scan does; more rarely helps, because reads that are busy building rows take turns on Python's interpreter lock. `0` runs every read on the main connection |
+| `database.slow_statement_seconds` | float | `3` | Log a statement or a transaction that keeps a connection busy this long. `0` switches the log off |
 
 ## Cron
 
