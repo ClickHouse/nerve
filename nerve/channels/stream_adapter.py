@@ -28,8 +28,9 @@ STREAMING_INDICATOR = "\n\n⏳⏳⏳"
 class StreamAdapter:
     """Translates StreamBroadcaster events into channel-specific output.
 
-    Created per inbound message by the ChannelRouter, registered as a
-    broadcaster listener, and torn down after the agent run completes.
+    Created per inbound message by the ChannelRouter. It is the listener of
+    that message's run (``TurnListener``), so it gets the events of that
+    run's turn only.
     """
 
     def __init__(

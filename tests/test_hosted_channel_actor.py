@@ -213,7 +213,6 @@ async def engine(tmp_path, db, monkeypatch):
         name="slack", capabilities=set(), format_response=lambda text: text,
     )
     monkeypatch.setattr(router, "_setup_streaming", noop)
-    monkeypatch.setattr(router, "_teardown_streaming", noop)
     monkeypatch.setattr(router, "BATCH_DEBOUNCE", 0)
     try:
         yield engine
@@ -287,7 +286,6 @@ def batching_router(recorder: Recorder, channel: Any = None) -> ChannelRouter:
         return None
 
     router._setup_streaming = noop
-    router._teardown_streaming = noop
     return router
 
 
