@@ -241,7 +241,7 @@ class SessionStore:
                 "              ORDER BY updated_at DESC LIMIT ?)"
                 " ORDER BY updated_at DESC"
             )
-        async with self.db.execute(query, (limit,)) as cursor:
+        async with self._read(query, (limit,)) as cursor:
             return [dict(row) async for row in cursor]
 
     async def list_interactive_sessions(
@@ -282,7 +282,7 @@ class SessionStore:
             f"LIMIT ? OFFSET ?"
         )
         params = (*sources, current_id or "", limit, offset)
-        async with self.db.execute(query, params) as cursor:
+        async with self._read(query, params) as cursor:
             return [dict(row) async for row in cursor]
 
     async def count_sessions(self, include_archived: bool = False) -> int:
@@ -293,22 +293,22 @@ class SessionStore:
         else:
             sql = "SELECT COUNT(*) FROM sessions WHERE status != 'archived'"
             params = ()
-        async with self.db.execute(sql, params) as cursor:
+        async with self._read(sql, params) as cursor:
             row = await cursor.fetchone()
             return row[0] if row else 0
 
     async def _page(self, sql: str, params: tuple, limit: int | None, offset: int) -> list[dict]:
         """Run a sidebar list query with an optional page window (``limit=None`` = unbounded, LIMIT/OFFSET omitted)."""
         if limit is None:
-            async with self.db.execute(sql, params) as cursor:
+            async with self._read(sql, params) as cursor:
                 return [dict(row) async for row in cursor]
-        async with self.db.execute(
+        async with self._read(
             f"{sql} LIMIT ? OFFSET ?", (*params, limit, max(0, offset)),
         ) as cursor:
             return [dict(row) async for row in cursor]
 
     async def _count(self, where: str) -> int:
-        async with self.db.execute(f"SELECT COUNT(*) FROM sessions WHERE {where}") as cursor:
+        async with self._read(f"SELECT COUNT(*) FROM sessions WHERE {where}") as cursor:
             row = await cursor.fetchone()
             return row[0] if row else 0
 
@@ -381,7 +381,7 @@ class SessionStore:
             "WHERE title LIKE ? AND status != 'archived' "
             "ORDER BY updated_at DESC LIMIT ?"
         )
-        async with self.db.execute(sql, (f"%{query}%", limit)) as cursor:
+        async with self._read(sql, (f"%{query}%", limit)) as cursor:
             return [dict(row) async for row in cursor]
 
     async def touch_session(self, session_id: str) -> None:
@@ -850,7 +850,7 @@ class SessionStore:
 
         Legacy method — prefer querying dedicated columns instead.
         """
-        async with self.db.execute("SELECT * FROM sessions") as cursor:
+        async with self._read("SELECT * FROM sessions") as cursor:
             results = []
             async for row in cursor:
                 d = dict(row)
@@ -1050,7 +1050,7 @@ class SessionStore:
     async def get_sessions_by_status(self, statuses: list[str]) -> list[dict]:
         """Find sessions with any of the given statuses."""
         placeholders = ",".join("?" for _ in statuses)
-        async with self.db.execute(
+        async with self._read(
             f"SELECT * FROM sessions WHERE status IN ({placeholders})",
             tuple(statuses),
         ) as cursor:
@@ -1095,7 +1095,7 @@ class SessionStore:
                 AND updated_at < ?
             """
             params = (before_iso,)
-        async with self.db.execute(query, params) as cursor:
+        async with self._read(query, params) as cursor:
             return [dict(row) async for row in cursor]
 
     async def get_stale_interactive_sessions(
@@ -1118,7 +1118,7 @@ class SessionStore:
               AND source IN ({src})
               AND updated_at < ?
         """
-        async with self.db.execute(query, (*sources, before_iso)) as cursor:
+        async with self._read(query, (*sources, before_iso)) as cursor:
             return [dict(row) async for row in cursor]
 
     async def count_active_sessions(self, exclude_starred: bool = False) -> int:
@@ -1131,7 +1131,7 @@ class SessionStore:
         query = "SELECT COUNT(*) FROM sessions WHERE status != 'archived'"
         if exclude_starred:
             query += " AND starred = 0"
-        async with self.db.execute(query) as cursor:
+        async with self._read(query) as cursor:
             row = await cursor.fetchone()
             return row[0] if row else 0
 
@@ -1162,7 +1162,7 @@ class SessionStore:
                 ORDER BY updated_at ASC LIMIT ?
             """
             params = (count,)
-        async with self.db.execute(query, params) as cursor:
+        async with self._read(query, params) as cursor:
             return [dict(row) async for row in cursor]
 
     async def increment_message_count(self, session_id: str) -> None:
@@ -1186,7 +1186,7 @@ class SessionStore:
         so the string comparison works correctly regardless of the stored
         format (ISO 8601 with ``T``/``Z`` or plain space-separated).
         """
-        async with self.db.execute("""
+        async with self._read("""
             SELECT s.* FROM sessions s
             WHERE s.status != 'archived'
             AND s.message_count > 0

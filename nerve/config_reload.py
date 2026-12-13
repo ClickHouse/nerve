@@ -48,6 +48,7 @@ _RESTART_ONLY_PATHS = (
     "channels.hosted",
     "antigravity.home_dir",
     "codex.home_dir",
+    "database",
     "external_agents.enabled",
     "gateway.host",
     "gateway.loop",

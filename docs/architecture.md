@@ -501,7 +501,8 @@ The database layer lives in `nerve/db/` as a Python package with domain-specific
 ```
 nerve/db/
 ├── __init__.py        # Re-exports Database, init_db, close_db, SCHEMA_VERSION
-├── base.py            # Database class (connection, _atomic, FTS check)
+├── base.py            # Database class (connection, _atomic, _read, FTS check)
+├── connections.py     # Read-only connections for long reads; the slow-statement log
 ├── migrations/        # File-based migration system
 │   ├── runner.py      # Discovers and applies vNNN_*.py files in order
 │   ├── v001_initial.py
@@ -520,6 +521,8 @@ nerve/db/
 ├── agents.py          # AgentStore mixin (session_agents, session_agent_events)
 └── audit.py           # AuditStore mixin
 ```
+
+**Which call a store method uses.** A write is `self._write(...)` (one statement) or `async with self._atomic():` (a transaction). A lookup by key, and any read inside a transaction, is `self.db.execute(...)` on the main connection. A read that can cover a large part of a table (a list, a statistic, a scan) is `async with self._read(...) as cursor:`. It runs on a read-only connection of its own, sees what was committed when it started, and holds up neither the main connection nor a write. See [Database](config.md#database) for the two settings.
 
 The `Database` class in `base.py` inherits all domain mixins, preserving a single `Database` interface. All existing imports (`from nerve.db import Database`) work unchanged via `__init__.py` re-exports.
 

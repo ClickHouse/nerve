@@ -176,7 +176,7 @@ class SkillStore:
 
     async def get_skill_usage(self, skill_id: str, limit: int = 50) -> list[dict]:
         """Get usage history for a skill."""
-        async with self.db.execute(
+        async with self._read(
             "SELECT * FROM skill_usage WHERE skill_id = ? ORDER BY created_at DESC LIMIT ?",
             (skill_id, limit),
         ) as cursor:
@@ -198,13 +198,13 @@ class SkillStore:
             {where}
             GROUP BY skill_id
         """
-        async with self.db.execute(query, tuple(params)) as cursor:
+        async with self._read(query, tuple(params)) as cursor:
             return [dict(row) async for row in cursor]
 
     async def get_all_skills_with_stats(self) -> list[dict]:
         """List all skills with aggregated usage stats. Only ``skill_get``
         calls (``action = 'get'``) count."""
-        async with self.db.execute("""
+        async with self._read("""
             SELECT s.*,
                    COALESCE(u.total_invocations, 0) as total_invocations,
                    COALESCE(u.success_count, 0) as success_count,

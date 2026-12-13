@@ -1856,10 +1856,10 @@ async def _bootstrap_with_own_connection(
     *,
     system_principal: bool = True,
 ) -> None:
-    from nerve.db import Database
+    from nerve.db import Database, connection_settings
     from nerve.gateway.auth import is_external_mode
 
-    db = Database(db_path, workspace=config.workspace)
+    db = Database(db_path, workspace=config.workspace, **connection_settings(config))
     await db.connect()
     try:
         await bootstrap_identity(
@@ -1902,9 +1902,12 @@ async def open_production_db(
     loading the secret fails, the connection is closed before the error
     propagates.
     """
-    from nerve.db import Database
+    from nerve.db import Database, connection_settings
 
-    db = Database(db_path or paths.db_path(), workspace=config.workspace)
+    db = Database(
+        db_path or paths.db_path(), workspace=config.workspace,
+        **connection_settings(config),
+    )
     await db.connect()
     report = MigrationReport()
     try:
