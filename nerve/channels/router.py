@@ -377,8 +377,10 @@ class ChannelRouter:
             if imgs:
                 all_images.extend(imgs)
 
-        # Update reaction context to the last message in the batch
-        self._note_message_context(session_id, last_msg)
+        # The last message of the batch that has a message ID (a reaction
+        # event has none) is the target of the turn's reactions and files.
+        for m, _ in pending:
+            self._note_message_context(session_id, m)
 
         listener: TurnListener | None = None
         if post_answer:

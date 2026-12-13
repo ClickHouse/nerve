@@ -155,11 +155,14 @@ async def _setup(db, tmp_path, monkeypatch, client: _Client) -> tuple[AgentEngin
 
 
 def _channel_message(
-    engine: AgentEngine, text: str, *, target: str = "C1", message_id: int = 42,
+    engine: AgentEngine, text: str, *, target: str = "C1", message_id: int | None = 42,
 ) -> asyncio.Task:
+    """A message of the chat *target*; ``message_id=None``: an event without
+    a message of its own, such as a reaction."""
+    metadata = {} if message_id is None else {"message_id": message_id}
     return asyncio.create_task(engine.router.handle_message(InboundMessage(
         channel_name="fakechat", channel_key=f"fakechat:{target}", sender_id=target,
-        text=text, session_id=SID, metadata={"message_id": message_id},
+        text=text, session_id=SID, metadata=metadata,
     )))
 
 
@@ -476,3 +479,29 @@ async def test_the_idle_watcher_of_a_client_that_a_channel_run_starts_has_its_ch
         await asyncio.wait_for(channel, timeout=5)
     finally:
         await _finish(client, channel)
+
+
+@pytest.mark.asyncio
+async def test_a_batch_that_ends_with_a_reaction_keeps_the_target_of_its_chat(
+    db, tmp_path, monkeypatch,
+):
+    client = _Client()
+    engine, chat = await _setup(db, tmp_path, monkeypatch, client)
+    first = _channel_message(engine, "first question", target="C1", message_id=11)
+    await client.wait_turns(1)
+    # A message and then a reaction of the other chat wait: one batch.
+    second = _channel_message(engine, "second question", target="C2", message_id=22)
+    reaction = _channel_message(engine, "[reacted]", target="C2", message_id=None)
+    try:
+        async def _waiting():
+            while len(engine.router._pending_batches.get(SID, [])) < 2:
+                await asyncio.sleep(0.01)
+        await asyncio.wait_for(_waiting(), timeout=5)
+        client.release()
+        await client.wait_turns(2)
+        await _react_and_sticker(engine)
+        assert chat.reactions == [("C2", 22, "\U0001f44d")]
+        client.release()
+        await asyncio.wait_for(asyncio.gather(first, second, reaction), timeout=5)
+    finally:
+        await _finish(client, first, second, reaction)
