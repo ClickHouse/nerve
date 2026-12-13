@@ -290,7 +290,7 @@ class TestReplyUnderACopy:
         report = tmp_path / "report.txt"
         report.write_text("all green")
 
-        assert await hosted.router.set_reaction(RAISED, "white_check_mark")
+        assert await hosted.router.set_reaction(RAISED, "white_check_mark", channel="slack")
         assert await hosted.router.send_file(RAISED, str(report), channel="slack")
 
         thread = in_thread(MEMBER_DM, COPY_THREAD)

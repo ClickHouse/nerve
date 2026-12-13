@@ -655,13 +655,17 @@ class AgentEngine:
         # "this was a stop" before engine.run swallows the interrupt.
         self._stop_listeners: list[Any] = []
         self._turn_watches: dict[str, list[TurnWatch]] = {}
-        # Per-session active channel — set on run() entry, cleared on exit.
-        # Read by session-scoped tools (send_file) to avoid dispatching via
-        # stale router context from a prior inbound channel.
+        # Per-session active channel: set when the run's own turn starts
+        # (after its pre-query drain), cleared on exit. Read by
+        # session-scoped tools (send_file, react, send_sticker) to avoid
+        # dispatching via stale router context from a prior inbound channel.
         self._active_channel: dict[str, str] = {}
         # The listener of the run that holds each session's run lock, when
         # that run has one (see run()).
         self._turn_listeners: dict[str, TurnListener] = {}
+        # The channel of the run that holds each session's run lock. A
+        # client that the run starts gives it to its idle watcher.
+        self._run_channels: dict[str, str] = {}
         # The clock of each session's current turn, for the notes after a
         # tool call (see _start_turn_clock). Kept until the next turn
         # starts, so that background agents of a turn that ended still get
@@ -3514,23 +3518,21 @@ class AgentEngine:
         broadcaster.remove_listener(session_id, listener)
 
     @contextlib.contextmanager
-    def _drain_apart(self, session_id: str) -> Iterator[None]:
-        """For the block, keep the listener (see run()) and the active
-        channel of the run that holds the run lock away from the session. A
-        drain of autonomous turns runs in the block: those turns are not the
-        run's turn. Their reply and files go where those of the idle
-        watcher's autonomous turns go, not to the run's channel."""
+    def _turn_listener_off(self, session_id: str) -> Iterator[None]:
+        """Keep the listener of the run that holds the run lock off the
+        session's channel for the block. A drain of autonomous turns runs in
+        the block: those turns are not the run's turn, and their reply goes
+        where the reply of the idle watcher's autonomous turns goes."""
         listener = self._turn_listeners.get(session_id)
-        channel = self._active_channel.pop(session_id, None)
-        if listener is not None:
-            broadcaster.remove_listener(session_id, listener)
+        if listener is None:
+            yield
+            return
+        broadcaster.remove_listener(session_id, listener)
         try:
             yield
         finally:
-            if listener is not None and self._turn_listeners.get(session_id) is listener:
+            if self._turn_listeners.get(session_id) is listener:
                 broadcaster.add_listener(session_id, listener)
-            if channel is not None:
-                self._active_channel[session_id] = channel
 
     async def reorder_queue(self, session_id: str, queue_ids: list[str]) -> list[dict]:
         """Put the session's queued runs in the order of ``queue_ids``; the
@@ -5837,7 +5839,7 @@ class AgentEngine:
             self.sessions.pop_stop_request(session_id)
             self.sessions.mark_running(session_id)
             if channel is not None:
-                self._active_channel[session_id] = channel
+                self._run_channels[session_id] = channel
             # Mark the turn as in flight so the finally below can
             # detect "ended without sending done/stopped/error" and
             # ship a synthetic done.  Clearing happens automatically
@@ -5867,6 +5869,7 @@ class AgentEngine:
                 # Steered messages that the turn did not read run next.
                 await self._end_steering(session_id, run_ended=True)
                 self.sessions.mark_not_running(session_id)
+                self._run_channels.pop(session_id, None)
                 self._active_channel.pop(session_id, None)
                 # Backstop: if _run_inner exited without broadcasting
                 # done/stopped/error (post-stream DB exception, hung
@@ -5909,7 +5912,7 @@ class AgentEngine:
                 client = await self._get_or_create_client(session_id, "web", None)
             # Autonomous turns that buffered since the last turn go first, as
             # before a message (see _run_inner).
-            with self._drain_apart(session_id):
+            with self._turn_listener_off(session_id):
                 await self._drain_pending_messages(
                     session_id, client, "web", channel, first_content_timeout=3.0,
                 )
@@ -6065,7 +6068,7 @@ class AgentEngine:
             # interleaves into this turn's stream (still rendered) and the
             # idle watcher self-heals the remainder.
             try:
-                with self._drain_apart(session_id):
+                with self._turn_listener_off(session_id):
                     await self._drain_pending_messages(
                         session_id, client, source, channel,
                         first_content_timeout=3.0,
@@ -6081,6 +6084,11 @@ class AgentEngine:
             # the open-turn flag set by run(); re-arm it so the synthetic-
             # done backstop still covers THIS turn.
             broadcaster.mark_turn_open(session_id)
+            # The tool calls from here on are of this turn: send_file, react
+            # and send_sticker go to its channel. A tool call of an
+            # autonomous turn that the drain ran does not.
+            if channel is not None:
+                self._active_channel[session_id] = channel
 
             # New user turn: what settled since the last turn is no longer
             # news (turn triggers, legacy chips, settled workflows).
@@ -6838,7 +6846,7 @@ class AgentEngine:
         if not backend.capabilities.supports_idle_stream:
             return
         self._stop_idle_watcher(session_id)
-        channel = self._active_channel.get(session_id)
+        channel = self._run_channels.get(session_id)
         self._idle_watchers[session_id] = asyncio.create_task(
             self._idle_stream_watcher(session_id, client, source, channel),
             name=f"idle-watcher:{session_id}",

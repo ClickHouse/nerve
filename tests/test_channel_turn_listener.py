@@ -7,7 +7,8 @@ off before the lock goes to the next run. A channel message that waits in
 the turn queue behind a web turn thus gets none of the web turn's text or
 questions, and a web turn queued behind a channel turn sends nothing to the
 channel. Autonomous turns that the run's pre-query drain runs do not go to
-the channel either.
+the channel either. The channel tools (send_file, react, send_sticker) act
+for the channel's own turn only.
 """
 
 from __future__ import annotations
@@ -20,6 +21,8 @@ import pytest
 from nerve.agent.backends import events as ev
 from nerve.agent.engine import AgentEngine
 from nerve.agent.streaming import broadcaster
+from nerve.agent.tools.handlers.notifications import react_handler, send_sticker_handler
+from nerve.agent.tools.registry import ToolContext
 from nerve.channels.base import BaseChannel, ChannelCapability, InboundMessage
 from nerve.channels.router import ChannelRouter
 from nerve.config import NerveConfig
@@ -29,11 +32,13 @@ LISTENER_ID = "fakechat:C1"
 
 
 class _Chat(BaseChannel):
-    """A chat app channel with text and buttons, without streaming."""
+    """A chat app channel with text, buttons and reactions, without streaming."""
 
     def __init__(self) -> None:
         self.sent: list[str] = []
         self.asked: list[str] = []
+        self.reactions: list[tuple[str, object, str]] = []
+        self.stickers: list[tuple[str, str]] = []
 
     @property
     def name(self) -> str:
@@ -41,7 +46,10 @@ class _Chat(BaseChannel):
 
     @property
     def capabilities(self) -> ChannelCapability:
-        return ChannelCapability.SEND_TEXT | ChannelCapability.INTERACTIVE
+        return (
+            ChannelCapability.SEND_TEXT | ChannelCapability.INTERACTIVE
+            | ChannelCapability.REACTIONS
+        )
 
     async def start(self) -> None:
         pass
@@ -54,6 +62,12 @@ class _Chat(BaseChannel):
 
     async def send_interaction(self, target, session_id, interaction_id, *args, **kwargs) -> None:
         self.asked.append(interaction_id)
+
+    async def set_reaction(self, target, message_id, emoji) -> None:
+        self.reactions.append((target, message_id, emoji))
+
+    async def send_sticker(self, target, sticker) -> None:
+        self.stickers.append((target, sticker))
 
 
 class _Client:
@@ -69,6 +83,8 @@ class _Client:
         # Called when the engine reads a buffered batch, as a tool call of
         # the autonomous turn would run then.
         self.on_idle_batch = lambda: None
+        # Called when the run gets its client, before its pre-query drain.
+        self.on_connect = lambda: None
 
     def release(self) -> None:
         if self._turn_end is not None:
@@ -121,6 +137,7 @@ async def _setup(db, tmp_path, monkeypatch, client: _Client) -> tuple[AgentEngin
 
     async def _get_client(sid, source, model, **_kw):
         engine.sessions.set_client(sid, client)
+        client.on_connect()
         return client
 
     engine._get_or_create_client = _get_client
@@ -133,7 +150,7 @@ async def _setup(db, tmp_path, monkeypatch, client: _Client) -> tuple[AgentEngin
 def _channel_message(engine: AgentEngine, text: str) -> asyncio.Task:
     return asyncio.create_task(engine.router.handle_message(InboundMessage(
         channel_name="fakechat", channel_key="fakechat:C1", sender_id="C1",
-        text=text, session_id=SID,
+        text=text, session_id=SID, metadata={"message_id": 42},
     )))
 
 
@@ -299,6 +316,7 @@ async def test_an_autonomous_turn_that_the_run_drains_first_does_not_go_to_the_c
     # The channel that a send_file call of the autonomous turn delivers to.
     file_channels: list[str | None] = []
     client.on_idle_batch = lambda: file_channels.append(engine.get_active_channel(SID))
+    client.on_connect = lambda: file_channels.append(engine.get_active_channel(SID))
     async with _web_client() as seen:
         channel = _channel_message(engine, "chat question")
         try:
@@ -307,7 +325,8 @@ async def test_an_autonomous_turn_that_the_run_drains_first_does_not_go_to_the_c
             assert [
                 m["type"] for m in seen if m["type"] in ("auto_turn", "token", "done")
             ] == web_sees
-            assert file_channels == [None]
+            # Before the drain and in it.
+            assert file_channels == [None, None]
             assert _channel_listeners() == [LISTENER_ID]
             assert engine.get_active_channel(SID) == "fakechat"
             client.release()
@@ -315,3 +334,77 @@ async def test_an_autonomous_turn_that_the_run_drains_first_does_not_go_to_the_c
             assert chat.sent == ["reply to chat question"]
         finally:
             await _finish(client, channel)
+
+
+async def _react_and_sticker(engine: AgentEngine) -> list[str]:
+    ctx = ToolContext(session_id=SID, engine=engine)
+    return [
+        (await react_handler(ctx, {"emoji": "\U0001f44d"})).to_dict()["content"][0]["text"],
+        (await send_sticker_handler(ctx, {"sticker": "sticker-1"})).to_dict()["content"][0]["text"],
+    ]
+
+
+@pytest.mark.asyncio
+async def test_reactions_and_stickers_go_to_the_channel_in_its_own_turn_only(
+    db, tmp_path, monkeypatch,
+):
+    client = _Client()
+    engine, chat = await _setup(db, tmp_path, monkeypatch, client)
+    web = _web_message(engine, db, "web question", "w1")
+    await client.wait_turns(1)
+    # The channel message waits: its message is the session's last inbound one.
+    channel = _channel_message(engine, "chat question")
+    try:
+        await _wait_queued(engine, 1)
+        assert engine.router._message_context[SID]["message_id"] == 42
+        # The web turn does not react on the chat message.
+        assert [text.split(":")[0] for text in await _react_and_sticker(engine)] == [
+            "Cannot set reaction", "Cannot send sticker",
+        ]
+        assert (chat.reactions, chat.stickers) == ([], [])
+        client.release()
+        await asyncio.wait_for(web, timeout=5)
+
+        await client.wait_turns(2)
+        # The channel's own turn does.
+        assert await _react_and_sticker(engine) == [
+            "Reaction set: \U0001f44d", "Sticker sent.",
+        ]
+        assert chat.reactions == [("C1", 42, "\U0001f44d")]
+        assert chat.stickers == [("C1", "sticker-1")]
+        client.release()
+        await asyncio.wait_for(channel, timeout=5)
+    finally:
+        await _finish(client, web, channel)
+
+
+@pytest.mark.asyncio
+async def test_the_idle_watcher_of_a_client_that_a_channel_run_starts_has_its_channel(
+    db, tmp_path, monkeypatch,
+):
+    """The idle watcher stores the autonomous turns with the channel of the
+    run that started the client, although that run has no active channel yet."""
+    client = _Client()
+    engine, _chat = await _setup(db, tmp_path, monkeypatch, client)
+    watched: list[str | None] = []
+
+    async def _watcher(session_id, client, source, channel):
+        watched.append(channel)
+
+    engine._idle_stream_watcher = _watcher
+    get_client = engine._get_or_create_client
+
+    async def _get_client_and_watch(sid, source, model, **kw):
+        started = await get_client(sid, source, model, **kw)
+        engine._start_idle_watcher(sid, started, source)
+        return started
+
+    engine._get_or_create_client = _get_client_and_watch
+    channel = _channel_message(engine, "chat question")
+    try:
+        await client.wait_turns(1)
+        assert watched == ["fakechat"]
+        client.release()
+        await asyncio.wait_for(channel, timeout=5)
+    finally:
+        await _finish(client, channel)

@@ -405,7 +405,10 @@ async def react_handler(ctx: ToolContext, args: dict) -> ToolResult:
     emoji = args["emoji"]
 
     try:
-        success = await ctx.engine.router.set_reaction(ctx.session_id, emoji)
+        success = await ctx.engine.router.set_reaction(
+            ctx.session_id, emoji,
+            channel=ctx.engine.get_active_channel(ctx.session_id),
+        )
         if success:
             return ToolResult.text(f"Reaction set: {emoji}")
         return ToolResult.text(
@@ -423,7 +426,10 @@ async def send_sticker_handler(ctx: ToolContext, args: dict) -> ToolResult:
     sticker = args["sticker"]
 
     try:
-        success = await ctx.engine.router.send_sticker(ctx.session_id, sticker)
+        success = await ctx.engine.router.send_sticker(
+            ctx.session_id, sticker,
+            channel=ctx.engine.get_active_channel(ctx.session_id),
+        )
         if success:
             return ToolResult.text("Sticker sent.")
         return ToolResult.text(

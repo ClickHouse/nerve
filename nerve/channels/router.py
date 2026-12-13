@@ -441,14 +441,21 @@ class ChannelRouter:
     #  Reactions                                                            #
     # ------------------------------------------------------------------ #
 
-    async def set_reaction(self, session_id: str, emoji: str) -> bool:
+    async def set_reaction(
+        self, session_id: str, emoji: str, channel: str | None = None,
+    ) -> bool:
         """Set a reaction on the last inbound message for a session.
+
+        ``channel`` is the channel of the turn that asks (see
+        :meth:`send_file`). The reaction is set only when the last inbound
+        message came from that channel: a turn of another channel, or of
+        no channel, does not react on it.
 
         Returns True if the reaction was set, False if no context or
         the channel does not support reactions.
         """
         ctx = self._message_context.get(session_id)
-        if not ctx:
+        if not ctx or channel is None or ctx["channel_name"] != channel:
             return False
 
         channel = self._channels.get(ctx["channel_name"])
@@ -462,14 +469,19 @@ class ChannelRouter:
     #  Stickers                                                             #
     # ------------------------------------------------------------------ #
 
-    async def send_sticker(self, session_id: str, sticker: str) -> bool:
+    async def send_sticker(
+        self, session_id: str, sticker: str, channel: str | None = None,
+    ) -> bool:
         """Send a sticker to the chat associated with a session.
+
+        ``channel`` is the channel of the turn that asks, as for
+        :meth:`set_reaction`.
 
         Returns True if the sticker was sent, False if no context or
         the channel does not support stickers.
         """
         ctx = self._message_context.get(session_id)
-        if not ctx:
+        if not ctx or channel is None or ctx["channel_name"] != channel:
             return False
 
         channel = self._channels.get(ctx["channel_name"])
