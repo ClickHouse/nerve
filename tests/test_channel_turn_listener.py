@@ -66,6 +66,9 @@ class _Client:
         self.prompts: list[str] = []
         self._idle = list(idle or [])
         self._turn_end: asyncio.Event | None = None
+        # Called when the engine reads a buffered batch, as a tool call of
+        # the autonomous turn would run then.
+        self.on_idle_batch = lambda: None
 
     def release(self) -> None:
         if self._turn_end is not None:
@@ -94,7 +97,10 @@ class _Client:
         pass
 
     def try_receive_idle_events(self):
-        return self._idle.pop(0) if self._idle else None
+        if not self._idle:
+            return None
+        self.on_idle_batch()
+        return self._idle.pop(0)
 
     async def receive_idle_events(self, timeout):
         if self._idle:
@@ -272,28 +278,38 @@ async def test_a_cancelled_channel_run_takes_its_listener_off_and_passes_the_loc
 
 
 @pytest.mark.asyncio
-async def test_an_autonomous_turn_that_the_run_drains_first_does_not_go_to_the_channel(
-    db, tmp_path, monkeypatch,
-):
-    # A background task settled before the message: its turn is buffered.
-    client = _Client(idle=[[
+@pytest.mark.parametrize(("batch", "web_sees"), [
+    pytest.param([
         ev.SystemEvent(subtype="init"),
         ev.TextDelta(text="background news"),
         ev.TurnCompleted(native_session_id="native-l"),
-    ]])
+    ], ["auto_turn", "token", "done"], id="with-a-reply"),
+    # Nothing to show and no usage: the drain sends no done for it.
+    pytest.param([
+        ev.SystemEvent(subtype="init"),
+        ev.TurnCompleted(native_session_id="native-l"),
+    ], ["auto_turn"], id="without-a-done"),
+])
+async def test_an_autonomous_turn_that_the_run_drains_first_does_not_go_to_the_channel(
+    db, tmp_path, monkeypatch, batch, web_sees,
+):
+    # A background task settled before the message: its turn is buffered.
+    client = _Client(idle=[batch])
     engine, chat = await _setup(db, tmp_path, monkeypatch, client)
+    # The channel that a send_file call of the autonomous turn delivers to.
+    file_channels: list[str | None] = []
+    client.on_idle_batch = lambda: file_channels.append(engine.get_active_channel(SID))
     async with _web_client() as seen:
         channel = _channel_message(engine, "chat question")
         try:
             await client.wait_turns(1)
             # The drain ran the autonomous turn: the web client has it.
-            assert [m["content"] for m in seen if m.get("type") == "token"] == [
-                "background news",
-            ]
-            assert [m["type"] for m in seen if m["type"] in ("auto_turn", "done")] == [
-                "auto_turn", "done",
-            ]
+            assert [
+                m["type"] for m in seen if m["type"] in ("auto_turn", "token", "done")
+            ] == web_sees
+            assert file_channels == [None]
             assert _channel_listeners() == [LISTENER_ID]
+            assert engine.get_active_channel(SID) == "fakechat"
             client.release()
             assert await asyncio.wait_for(channel, timeout=5) == "reply to chat question"
             assert chat.sent == ["reply to chat question"]

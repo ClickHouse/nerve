@@ -3514,20 +3514,23 @@ class AgentEngine:
         broadcaster.remove_listener(session_id, listener)
 
     @contextlib.contextmanager
-    def _turn_listener_off(self, session_id: str) -> Iterator[None]:
-        """Keep the listener of the run that holds the run lock off the
-        session's channel for the block. A drain of autonomous turns runs in
-        the block: those turns are not the run's turn."""
+    def _drain_apart(self, session_id: str) -> Iterator[None]:
+        """For the block, keep the listener (see run()) and the active
+        channel of the run that holds the run lock away from the session. A
+        drain of autonomous turns runs in the block: those turns are not the
+        run's turn. Their reply and files go where those of the idle
+        watcher's autonomous turns go, not to the run's channel."""
         listener = self._turn_listeners.get(session_id)
-        if listener is None:
-            yield
-            return
-        broadcaster.remove_listener(session_id, listener)
+        channel = self._active_channel.pop(session_id, None)
+        if listener is not None:
+            broadcaster.remove_listener(session_id, listener)
         try:
             yield
         finally:
-            if self._turn_listeners.get(session_id) is listener:
+            if listener is not None and self._turn_listeners.get(session_id) is listener:
                 broadcaster.add_listener(session_id, listener)
+            if channel is not None:
+                self._active_channel[session_id] = channel
 
     async def reorder_queue(self, session_id: str, queue_ids: list[str]) -> list[dict]:
         """Put the session's queued runs in the order of ``queue_ids``; the
@@ -5906,7 +5909,7 @@ class AgentEngine:
                 client = await self._get_or_create_client(session_id, "web", None)
             # Autonomous turns that buffered since the last turn go first, as
             # before a message (see _run_inner).
-            with self._turn_listener_off(session_id):
+            with self._drain_apart(session_id):
                 await self._drain_pending_messages(
                     session_id, client, "web", channel, first_content_timeout=3.0,
                 )
@@ -6062,7 +6065,7 @@ class AgentEngine:
             # interleaves into this turn's stream (still rendered) and the
             # idle watcher self-heals the remainder.
             try:
-                with self._turn_listener_off(session_id):
+                with self._drain_apart(session_id):
                     await self._drain_pending_messages(
                         session_id, client, source, channel,
                         first_content_timeout=3.0,
