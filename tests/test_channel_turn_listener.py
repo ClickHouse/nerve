@@ -39,6 +39,10 @@ class _Chat(BaseChannel):
         self.asked: list[str] = []
         self.reactions: list[tuple[str, object, str]] = []
         self.stickers: list[tuple[str, str]] = []
+        # The session's active channel at each send: a send_file call of
+        # another turn while the reply goes out would go there.
+        self.active_at_send: list[str | None] = []
+        self.engine: AgentEngine | None = None
 
     @property
     def name(self) -> str:
@@ -59,6 +63,8 @@ class _Chat(BaseChannel):
 
     async def send(self, message) -> None:
         self.sent.append(message.text)
+        if self.engine is not None:
+            self.active_at_send.append(self.engine.get_active_channel(SID))
 
     async def send_interaction(self, target, session_id, interaction_id, *args, **kwargs) -> None:
         self.asked.append(interaction_id)
@@ -143,14 +149,17 @@ async def _setup(db, tmp_path, monkeypatch, client: _Client) -> tuple[AgentEngin
     engine._get_or_create_client = _get_client
     monkeypatch.setattr(ChannelRouter, "BATCH_DEBOUNCE", 0)
     chat = _Chat()
+    chat.engine = engine
     engine.router.register(chat)
     return engine, chat
 
 
-def _channel_message(engine: AgentEngine, text: str) -> asyncio.Task:
+def _channel_message(
+    engine: AgentEngine, text: str, *, target: str = "C1", message_id: int = 42,
+) -> asyncio.Task:
     return asyncio.create_task(engine.router.handle_message(InboundMessage(
-        channel_name="fakechat", channel_key="fakechat:C1", sender_id="C1",
-        text=text, session_id=SID, metadata={"message_id": 42},
+        channel_name="fakechat", channel_key=f"fakechat:{target}", sender_id=target,
+        text=text, session_id=SID, metadata={"message_id": message_id},
     )))
 
 
@@ -374,8 +383,67 @@ async def test_reactions_and_stickers_go_to_the_channel_in_its_own_turn_only(
         assert chat.stickers == [("C1", "sticker-1")]
         client.release()
         await asyncio.wait_for(channel, timeout=5)
+        # The runtime ended the turn before its reply went out.
+        assert (chat.sent, chat.active_at_send) == (["reply to chat question"], [None])
     finally:
         await _finish(client, web, channel)
+
+
+@pytest.mark.asyncio
+async def test_a_message_of_another_chat_that_waits_does_not_take_the_turns_reactions(
+    db, tmp_path, monkeypatch,
+):
+    """Two chats in one session, for example two copies of a notification."""
+    client = _Client()
+    engine, chat = await _setup(db, tmp_path, monkeypatch, client)
+    first = _channel_message(engine, "first question", target="C1", message_id=11)
+    await client.wait_turns(1)
+    second = _channel_message(engine, "second question", target="C2", message_id=22)
+    try:
+        async def _waiting():
+            while not engine.router._pending_batches.get(SID):
+                await asyncio.sleep(0.01)
+        await asyncio.wait_for(_waiting(), timeout=5)
+        await _react_and_sticker(engine)
+        assert chat.reactions == [("C1", 11, "\U0001f44d")]
+        assert chat.stickers == [("C1", "sticker-1")]
+        client.release()
+        # The second turn runs next (the first message's call returns after it).
+        await client.wait_turns(2)
+        await _react_and_sticker(engine)
+        assert chat.reactions[-1] == ("C2", 22, "\U0001f44d")
+        client.release()
+        assert await asyncio.wait_for(first, timeout=5) == "reply to first question"
+        assert await asyncio.wait_for(second, timeout=5) == "reply to second question"
+    finally:
+        await _finish(client, first, second)
+
+
+@pytest.mark.asyncio
+async def test_a_run_cancelled_while_it_announces_itself_keeps_no_run_channel(
+    db, tmp_path, monkeypatch,
+):
+    client = _Client()
+    engine, _chat = await _setup(db, tmp_path, monkeypatch, client)
+    announcing, hold = asyncio.Event(), asyncio.Event()
+    announce = engine._broadcast_session_running
+
+    async def _slow_announce(session_id, is_running):
+        if is_running:
+            announcing.set()
+            await hold.wait()
+        await announce(session_id, is_running)
+
+    engine._broadcast_session_running = _slow_announce
+    channel = _channel_message(engine, "chat question")
+    try:
+        await asyncio.wait_for(announcing.wait(), timeout=5)
+        engine.sessions.turn_task(SID).cancel()
+        assert await asyncio.wait_for(channel, timeout=5) == ""
+        assert engine._run_channels == {}
+    finally:
+        hold.set()
+        await _finish(client, channel)
 
 
 @pytest.mark.asyncio

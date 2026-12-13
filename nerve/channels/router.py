@@ -243,9 +243,6 @@ class ChannelRouter:
             else:
                 session_id = await self._active_session(msg)
 
-            # Store message context for reaction support
-            self._note_message_context(session_id, msg)
-
             # Queue the message; a Future carries the result back to the caller.
             self._pending_batches.setdefault(session_id, []).append(
                 (msg, future),
@@ -422,7 +419,9 @@ class ChannelRouter:
             )
 
     def _note_message_context(self, session_id: str, msg: InboundMessage) -> None:
-        """Make *msg* the message that the session's reactions go to."""
+        """Make *msg* the message that the session's reactions, stickers and
+        files go to. Called when the turn of *msg* runs, not when it arrives:
+        a message that waits does not take the replies of the running turn."""
         msg_id = msg.metadata.get("message_id") if msg.metadata else None
         if msg_id is not None:
             self._message_context[session_id] = {

@@ -656,7 +656,7 @@ class AgentEngine:
         self._stop_listeners: list[Any] = []
         self._turn_watches: dict[str, list[TurnWatch]] = {}
         # Per-session active channel: set when the run's own turn starts
-        # (after its pre-query drain), cleared on exit. Read by
+        # (after its pre-query drain), cleared when the runtime ends it. Read by
         # session-scoped tools (send_file, react, send_sticker) to avoid
         # dispatching via stale router context from a prior inbound channel.
         self._active_channel: dict[str, str] = {}
@@ -5838,8 +5838,6 @@ class AgentEngine:
             # mark_running below.
             self.sessions.pop_stop_request(session_id)
             self.sessions.mark_running(session_id)
-            if channel is not None:
-                self._run_channels[session_id] = channel
             # Mark the turn as in flight so the finally below can
             # detect "ended without sending done/stopped/error" and
             # ship a synthetic done.  Clearing happens automatically
@@ -5847,6 +5845,9 @@ class AgentEngine:
             broadcaster.mark_turn_open(session_id)
             # Notify all connected clients that this session started running
             await self._broadcast_session_running(session_id, True)
+            # No await from here to the try: its finally removes it.
+            if channel is not None:
+                self._run_channels[session_id] = channel
             try:
                 if compact:
                     return await self._compact_inner(session_id, channel)
@@ -6449,6 +6450,9 @@ class AgentEngine:
         # run_in_background task settles, the CLI runs an autonomous turn
         # which the idle stream watcher drains to the UI — no Nerve-side
         # output-file polling needed (the old regex watcher lived here).
+        # The runtime ended this turn: a tool call from here on, while the
+        # reply goes out, is of another turn (see _active_channel).
+        self._active_channel.pop(session_id, None)
         outcome = await self._finalize_turn(
             session_id, st, channel, bump_updated_at=bump_updated_at,
         )
