@@ -188,35 +188,14 @@ EXTERNAL_AGENT_FOOTER_MEMORY = (
 # Workspace templates
 # --------------------------------------------------------------------------- #
 
-_TOOLS_MEMORY = (
-    (
-        "**Memory**\n"
-        "- `memory_recall`: semantic search; returns items and `cat:<id>` topic breadcrumbs, which `memory_expand_category` opens\n"
-        "- `conversation_history`: event items by the date they happened\n"
-        "- `memory_records_by_date`: every record created or updated on a date (maintenance, audit)\n"
-        "- `session_context`: startup context (metadata, recall priors, skills); the first call for external MCP clients\n"
-        "- `memorize`: save a `profile`/`event`/`knowledge`/`behavior` fact; \"NOT saved\" means retry\n"
-        "- `memory_update`/`memory_delete`: correct or remove an item by id; `category_update` rewrites a category summary\n"
-    ),
-    (
-        "**Memory** (Loom: the `loom` MCP server, so call these as `mcp__loom__<name>`)\n"
-        "- `loom_search`: one question over memory, profile, knowledge and past conversations; a hit from a shared namespace names it; `abstain: true` means Loom does not know\n"
-        "- `loom_memory_get`/`loom_memory_history`: one key, its versions\n"
-        "- `loom_memory_set`: save one fact under a readable `memory_key` in your home namespace; read the `conflict_verdict` it answers\n"
-        "- `loom_memory_update`: a changed fact, under the same key; `loom_memory_pin` a standing rule; `loom_memory_delete` only when asked to forget\n"
-        "- `loom_context_pack`: what a task needs, in one call\n"
-        "- `loom_op` runs Loom's other operations as `{\"op\": \"<name>\", \"arguments\": {...}}`: `memory.list` (the keys), `memory.related` (a key's neighbours), `working_memory.*` (scratch state, not searched), `namespace.list_mine` (the namespaces you reach and your role in each); `{\"op\": \"help\"}` lists the others\n"
-    ),
-)
-
 _TOOLS_CALL = (
-    "Call tools as `mcp__nerve__<name>`. Each session gets the live tools with their descriptions; this is the grouped reference.",
-    "Call Nerve's tools as `mcp__nerve__<name>` and Loom's as `mcp__loom__<name>`. Each session gets the live tools with their descriptions; this is the grouped reference.",
+    "Call tools as `mcp__nerve__<name>`; each session gets them with their descriptions.",
+    "Call Nerve's tools as `mcp__nerve__<name>` and Loom's as `mcp__loom__<name>`; each session gets them with their descriptions.",
 )
 
 _AGENTS_CALL = (
-    "Tools are listed in `TOOLS.md`; call them as `mcp__nerve__<name>`.",
-    "Tools are listed in `TOOLS.md`; call Nerve's as `mcp__nerve__<name>` and Loom's as `mcp__loom__<name>`.",
+    "Call Nerve's tools as `mcp__nerve__<name>`.",
+    "Call Nerve's tools as `mcp__nerve__<name>` and Loom's as `mcp__loom__<name>`.",
 )
 
 _SHARED_READ_ONLY = (
@@ -276,8 +255,8 @@ TEMPLATE_EDITS: dict[str, tuple[tuple[str, str], ...]] = {
             "editing the existing entry; `loom_memory_set` as backup.",
         ),
     ),
-    "personal/TOOLS.md": (_TOOLS_CALL, _TOOLS_MEMORY),
-    "worker/TOOLS.md": (_TOOLS_CALL, _TOOLS_MEMORY),
+    "personal/TOOLS.md": (_TOOLS_CALL,),
+    "worker/TOOLS.md": (_TOOLS_CALL,),
     "personal/MEMORY.md": (
         (
             "Stable history goes to `memorize`; delete resolved items.",

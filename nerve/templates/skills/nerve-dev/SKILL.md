@@ -178,8 +178,9 @@ registers every list. Handlers read state only from the `ToolContext` they are
 handed and return a `ToolResult`. The same registry serves the in-process MCP
 server of Claude sessions, the Codex loopback listener and the external
 `/mcp/v1` endpoint, and each serves the tool with its description to the
-model, so the system prompt does not list tools. Then document the tool in `docs/` and, if users should know it,
-in the `TOOLS.md` templates under `nerve/templates/`.
+model, so neither the system prompt nor the `TOOLS.md` templates list tools.
+Put everything the model must know about a call (its side effects, limits and
+what to do next) in the tool's description, then document the tool in `docs/`.
 
 ## Development Workflow
 

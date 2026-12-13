@@ -398,6 +398,7 @@ class TestStreams:
             assert await db.get_source_message("example", "note:2") is None
             text = _format_source_batch(await db.read_source_messages_by_rowid("example", 0, limit=10), "example")
             assert f"**Schema:** {SCHEMA}\n" in text
+            assert "Linear tools" not in text
             data_line = next(line for line in text.splitlines() if line.startswith("**Data:** "))
             assert json.loads(data_line.removeprefix("**Data:** ")) == example_event()["record"]["data"]
         finally:

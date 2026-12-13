@@ -1,6 +1,6 @@
 # AGENTS.md — Worker Guidelines
 
-How you operate. `TASK.md` is the kernel: mission, hard rules, state machine, approval list. Tools are listed in `TOOLS.md`; call them as `mcp__nerve__<name>`. Reasons and examples: the worker guide, linked at the end.
+How you operate. `TASK.md` is the kernel: mission, hard rules, state machine, approval list. Call Nerve's tools as `mcp__nerve__<name>`. Reasons and examples: the worker guide, linked at the end.
 
 ## Every run
 1. `conversation_history` for the last few days, then several `memory_recall` queries phrased as full questions ("What do we know about the flaky test `test_x`?").
