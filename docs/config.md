@@ -1045,9 +1045,9 @@ agent:
   cron_backend: null       # null → backend; new cron/hook sessions only
 
 codex:                     # active when a codex backend is selected
-  bin_path: codex          # tested: >= 0.153.1 and < 0.173.0
+  bin_path: codex          # tested: >= 0.153.1 and < 0.178.0
   min_version: 0.153.1
-  max_version: 0.173.0
+  max_version: 0.178.0
   home_dir: ~/.nerve/codex # isolated CODEX_HOME (auth, config, sessions)
   model: gpt-5.6-sol
   cron_model: null         # null → model
@@ -1092,7 +1092,7 @@ model of each tier and Daybreak Red, which only an endpoint serves (see
 The catalog depends on the CLI version, and the catalog of an older CLI can
 be without the models of `codex.models`. `nerve upgrade` does not update the
 Codex CLI. When the CLI is older than the version that Nerve is tested with
-(0.172.0, below `codex.max_version`), the gateway log, `nerve doctor` and
+(0.177.4, below `codex.max_version`), the gateway log, `nerve doctor` and
 `nerve codex doctor` show a warning, and the Codex preflight returns it as
 `version_warning`.
 
@@ -1199,7 +1199,8 @@ claude-only. PDF attachments are surfaced to Codex as explicit path/context
 notes rather than silently dropped. With the
 default `approval_policy: never` + full-access sandbox, codex sessions
 behave like claude's auto-approved tools; tightening the policy surfaces
-Approve/Decline cards in the web UI.
+Approve/Decline cards in the web UI. Nerve sends every approval request to
+these cards (`approvalsReviewer: user`), never to Codex's own reviewer agent.
 
 ### Daybreak (per-chat switch)
 

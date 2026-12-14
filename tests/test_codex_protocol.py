@@ -297,6 +297,7 @@ def test_backend_notes_appended_to_developer_instructions(tmp_path):
     assert "context compaction" in flat_instructions
     assert "Native Codex skills keep their normal" in flat_instructions
     assert params["approvalPolicy"] == "never"
+    assert params["approvalsReviewer"] == "user"
     assert params["sandbox"] == "danger-full-access"
 
 
