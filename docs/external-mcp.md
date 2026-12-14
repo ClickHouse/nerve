@@ -289,8 +289,9 @@ channels, plans, workflow runs, and the system sessions of cron jobs and
 hooks), also the satellite sessions of MCP clients. An archived session is in
 the result only with `include_archived: true`.
 
-- `query` (1 to 200 characters; Nerve ignores the spaces at the start and at
-  the end, and refuses a query of only spaces): a session matches when its
+- `query` (1 to 200 characters without the spaces at the start and at the
+  end; Nerve refuses a query of only spaces, and a query with the character
+  U+0000): a session matches when its
   title contains the query, or the text of one of its messages from a person
   (`user`) or from the agent (`assistant`) does. `A`-`Z` and `a`-`z` are
   equal, other letters are not (as SQLite `LIKE`), and `%`, `_` and `\` are

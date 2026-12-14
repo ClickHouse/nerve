@@ -42,6 +42,8 @@ LIMIT_MAX = 50
 EXCERPT_MAX_CHARS = 200
 
 BAD_QUERY = f"The query must be 1 to {QUERY_MAX_CHARS} characters, not only spaces"
+# SQLite's LIKE stops a pattern at U+0000.
+NUL_IN_QUERY = "The query must not contain the character U+0000"
 
 
 async def _entry(engine: "AgentEngine", row: dict) -> dict[str, Any]:
@@ -77,6 +79,8 @@ async def session_search_handler(ctx: ToolContext, args: dict) -> ToolResult:
         query = query.strip()
         if not 1 <= len(query) <= QUERY_MAX_CHARS:
             return ToolResult.text(BAD_QUERY, is_error=True)
+        if "\x00" in query:
+            return ToolResult.text(NUL_IN_QUERY, is_error=True)
     limit = min(max(int(args.get("limit", LIMIT_DEFAULT)), 1), LIMIT_MAX)
     rows, truncated = await ctx.db.find_sessions(
         query, include_archived=bool(args.get("include_archived", False)),
@@ -91,14 +95,15 @@ async def session_search_handler(ctx: ToolContext, args: dict) -> ToolResult:
 SESSION_SEARCH_SCHEMA = {
     "type": "object",
     "properties": {
+        # The length limit applies after the strip, in the handler.
         "query": {
             "type": "string",
             "minLength": 1,
-            "maxLength": QUERY_MAX_CHARS,
             "description": (
                 "Text to find in the title of a session or in the text of its "
-                "messages. A-Z and a-z are equal; % and _ are plain characters. "
-                "Leave it out to get the newest sessions."
+                f"messages: 1 to {QUERY_MAX_CHARS} characters without the spaces "
+                "at the start and the end. A-Z and a-z are equal; % and _ are "
+                "plain characters. Leave it out to get the newest sessions."
             ),
         },
         "include_archived": {

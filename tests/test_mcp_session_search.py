@@ -18,6 +18,7 @@ from nerve.mcp_server.handoff import AGENT_SEND, AGENT_SESSION
 from nerve.mcp_server.session_tools import (
     BAD_QUERY,
     EXCERPT_MAX_CHARS,
+    NUL_IN_QUERY,
     SESSION_SEARCH,
 )
 from nerve.session_origin import TRIGGER_CHAT, Origin, cron_origin
@@ -338,7 +339,7 @@ class TestWhatItFinds:
         assert found["truncated"] is True
 
     @pytest.mark.parametrize("args", [
-        {"limit": 0}, {"limit": 51}, {"query": ""}, {"query": "x" * 201},
+        {"limit": 0}, {"limit": 51}, {"query": ""},
         {"other": 1},
     ])
     async def test_arguments_outside_the_schema_are_refused(self, instance, args):
@@ -349,13 +350,35 @@ class TestWhatItFinds:
         assert refused["isError"] is True
         assert "Invalid arguments" in refused["content"][0]["text"]
 
-    async def test_a_query_of_only_spaces_is_refused(self, instance):
+    @pytest.mark.parametrize("query", ["   ", "x" * 201, "  " + "x" * 201 + "  "])
+    async def test_a_query_of_only_spaces_or_too_long_is_refused(self, instance, query):
         alice = instance.person(tools=TOOLS)
 
-        refused = await instance.result(alice, None, SESSION_SEARCH, {"query": "   "})
+        refused = await instance.result(alice, None, SESSION_SEARCH, {"query": query})
 
         assert refused["isError"] is True
         assert refused["content"][0]["text"] == BAD_QUERY
+
+    async def test_the_limit_of_200_characters_applies_after_the_strip(
+        self, instance, sessions,
+    ):
+        alice = instance.person(tools=TOOLS)
+        await sessions.add("web-1", title="y" + "x" * 200)
+
+        found = await _search(instance, alice, query="   " + "x" * 200 + "   ")
+
+        assert _ids(found) == ["web-1"]
+
+    async def test_a_query_with_u0000_is_refused(self, instance, sessions):
+        """SQLite's LIKE stops a pattern at U+0000, so the query would match
+        titles that do not contain it."""
+        alice = instance.person(tools=TOOLS)
+        await sessions.add("web-1", title="Thread")
+
+        refused = await instance.result(alice, None, SESSION_SEARCH, {"query": "\x00absent"})
+
+        assert refused["isError"] is True
+        assert refused["content"][0]["text"] == NUL_IN_QUERY
 
     async def test_a_system_session_is_found(self, instance, sessions):
         alice = instance.person(tools=TOOLS)
