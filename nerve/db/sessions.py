@@ -423,8 +423,9 @@ class SessionStore:
         * ``match``: ``None`` without ``query``. Else ``title`` when the title
           matches, and ``message`` when only a message matches.
         * ``excerpt``: for ``message``, at most ``excerpt_chars`` characters
-          of the newest matching message (by message ID) around its first
-          match. Else ``None``.
+          of the newest matching message (in the order of the transcript:
+          ``created_at``, then message ID) around its first match. Else
+          ``None``.
 
         Returns at most ``limit`` rows, and ``True`` when more sessions match.
         """
