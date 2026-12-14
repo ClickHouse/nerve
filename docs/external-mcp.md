@@ -185,11 +185,14 @@ It returns at once, with JSON: `session_id` and `status` (`running`).
   that the person creates and causes. It shows in the session list, with the
   origin `external` (`origin_detail`: `client` and `tool` `agent_send`), and
   the person can continue it there.
-- With `session_id`, the message continues that session. The session must be
-  one that `agent_send` started for the same person (Nerve writes the origin
-  `tool` `agent_send` once, when it creates the session). Another session
-  gets `No session '<id>' that agent_send started for you`. An archived
-  session opens again, as for a message in the web chat.
+- With `session_id`, the message continues that session, as a message in the
+  web chat does. The tools accept each session that the web chat accepts:
+  each session that exists, of each source (the web chat, a plan, a cron job,
+  a workflow run, Slack, ...) and of each creator (the person, another
+  person, the agent). An archived session opens again, as for a message in
+  the web chat. A deleted session and an unknown ID get
+  `No session '<id>'`. The ID of a session shows in the web panel's address
+  (`/chat/<id>`), and `agent_send` returns it.
 - While a turn of the session runs, the message waits in the session's queue
   behind it (the queue shows it with the label `mcp`), as in the web chat.
 - When the agent waits for the person, the message answers it:

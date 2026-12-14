@@ -32,12 +32,11 @@ from nerve.mcp_server.handoff import (
     NOT_FOUND,
 )
 from nerve.notifications.service import NotificationService
-from nerve.session_origin import Origin, TRIGGER_CHAT
+from nerve.session_origin import TRIGGER_CHAT, TRIGGER_EXTERNAL, Origin, cron_origin
 from tests.test_mcp_person_calls import (  # noqa: F401 (fixtures)
     ALICE,
     BOB,
     _no_process_verifier,
-    _satellite,
     _system,
     external,
     instance,
@@ -802,45 +801,124 @@ async def _turns(runtime, n: int) -> None:
         await asyncio.sleep(0.01)
 
 
+async def _session_of(instance, kind: str) -> str:
+    """A session that agent_send did not start, as the web UI and the
+    scheduler make them: ``web chat`` (Alice's, in the web UI), ``other
+    person`` (Bob's, in the web UI) or ``cron`` (a run of a cron job)."""
+    if kind == "cron":
+        session_id = "cron:daily-digest:20261214T0700"
+        await instance.engine.sessions.get_or_create(
+            session_id, source="cron", actor=instance.db.system_actor,
+            origin=cron_origin("daily-digest"),
+        )
+        return session_id
+    session_id = "web-1" if kind == "web chat" else "web-2"
+    owner = _creator(instance, kind)
+    # The person signed in to the web UI before.
+    await instance.db.ensure_external_actor(owner.actor_id, owner.display_name)
+    await instance.engine.sessions.get_or_create(
+        session_id, source="web", actor=owner, origin=Origin(TRIGGER_CHAT),
+    )
+    return session_id
+
+
 @pytest.mark.asyncio
-class TestOnlyThePersonsSessions:
-    async def test_another_persons_session_is_refused(self, instance, runtime):
-        alice, bob = instance.person(), instance.person(BOB, "Bob")
-        alice_sid = await instance.connect(alice)
-        bob_sid = await instance.connect(bob)
-        sent = await _send(instance, alice, alice_sid, "mine")
-        await _settle(instance, sent["session_id"])
-        turns = len(runtime.turns)
+class TestWhichSessions:
+    """The tools accept each session that the web chat accepts: each one
+    that exists, of each source and of each creator."""
 
-        for name, args in (
-            (AGENT_SESSION, {"session_id": sent["session_id"]}),
-            (AGENT_SEND, {"session_id": sent["session_id"], "message": "theirs"}),
-        ):
-            refused = await instance.result(bob, bob_sid, name, args)
-            assert refused["isError"] is True
-            assert refused["content"][0]["text"] == NOT_FOUND.format(
-                session_id=sent["session_id"],
-            )
-        assert len(runtime.turns) == turns
-
-    @pytest.mark.parametrize("kind", ["web chat", "satellite", "missing"])
-    async def test_a_session_that_agent_send_did_not_start_is_refused(
+    @pytest.mark.parametrize("kind", ["web chat", "other person", "cron"])
+    async def test_a_session_that_agent_send_did_not_start_continues(
         self, instance, runtime, kind,
     ):
         alice = instance.person()
         sid = await instance.connect(alice)
-        if kind == "web chat":
-            # The person's own session of the web chat.
-            session_id = "web-1"
-            await instance.engine.sessions.get_or_create(
-                session_id, source="web", actor=alice_actor(), origin=Origin(TRIGGER_CHAT),
-            )
-        elif kind == "satellite":
-            await instance.result(alice, sid, "task_list", {})
-            session_id = _satellite()
-            assert await instance.db.get_session(session_id) is not None
-        else:
-            session_id = "no-such-session"
+        session_id = await _session_of(instance, kind)
+        runtime.answer = "continued"
+
+        sent = await _send(instance, alice, sid, "carry on", session_id)
+        state = await _read(instance, alice, sid, session_id)
+        await _settle(instance, session_id)
+
+        assert sent == {"session_id": session_id, "status": "running"}
+        assert state["status"] == "done"
+        assert state["answer"] == "continued"
+        assert len(runtime.turns) == 1 and "carry on" in runtime.turns[0]
+        [message] = [m for m in await instance.db.get_messages(session_id) if m["role"] == "user"]
+        assert message["actor_id"] == ALICE
+        # The session keeps its creator and its origin.
+        session = await instance.db.get_session(session_id)
+        assert session["created_by_actor_id"] == _creator(instance, kind).actor_id
+        assert "tool" not in json.loads(session["origin_detail"] or "{}")
+
+    async def test_another_persons_agent_send_session_continues(self, instance, runtime):
+        alice, bob = instance.person(), instance.person(BOB, "Bob")
+        alice_sid = await instance.connect(alice)
+        bob_sid = await instance.connect(bob)
+        sent = await _send(instance, alice, alice_sid, "mine")
+        session_id = sent["session_id"]
+        await _read(instance, alice, alice_sid, session_id)
+        await _settle(instance, session_id)
+        runtime.answer = "for Bob"
+
+        again = await _send(instance, bob, bob_sid, "and mine", session_id)
+        state = await _read(instance, bob, bob_sid, session_id)
+        await _settle(instance, session_id)
+
+        assert again == {"session_id": session_id, "status": "running"}
+        assert state["status"] == "done" and state["answer"] == "for Bob"
+        users = [m for m in await instance.db.get_messages(session_id) if m["role"] == "user"]
+        assert [m["actor_id"] for m in users] == [ALICE, BOB]
+        assert (await instance.db.get_session(session_id))["created_by_actor_id"] == ALICE
+
+    @pytest.mark.parametrize("kind", ["web chat", "other person", "cron"])
+    async def test_agent_session_reads_a_session_that_agent_send_did_not_start(
+        self, instance, runtime, kind,
+    ):
+        alice = instance.person()
+        sid = await instance.connect(alice)
+        session_id = await _session_of(instance, kind)
+        runtime.answer = "the digest is ready"
+        await instance.engine.run(
+            session_id, "write the digest", source="web", channel="web",
+            actor=_creator(instance, kind),
+        )
+
+        state = await _read(instance, alice, sid, session_id, wait=0)
+
+        assert state == {
+            "session_id": session_id, "status": "done",
+            "answer": "the digest is ready", "answer_truncated": False,
+        }
+
+    @pytest.mark.parametrize("kind", ["web chat", "other person", "cron"])
+    async def test_an_archived_session_opens_again(self, instance, runtime, kind):
+        alice = instance.person()
+        sid = await instance.connect(alice)
+        session_id = await _session_of(instance, kind)
+        assert await instance.engine.sessions.archive_session(session_id)
+        archived = await _read(instance, alice, sid, session_id, wait=0)
+
+        await _send(instance, alice, sid, "again", session_id)
+        state = await _read(instance, alice, sid, session_id)
+        await _settle(instance, session_id)
+
+        assert archived["status"] == "done"
+        assert state["status"] == "done"
+        assert (await instance.db.get_session(session_id))["status"] != "archived"
+        [event] = await instance.db.get_session_events(session_id, event_type="unarchived")
+        assert event["actor_id"] == ALICE
+
+    @pytest.mark.parametrize("kind", ["deleted", "unknown"])
+    async def test_a_deleted_session_or_an_unknown_id_is_refused(
+        self, instance, runtime, kind,
+    ):
+        alice = instance.person()
+        sid = await instance.connect(alice)
+        session_id = "no-such-session"
+        if kind == "deleted":
+            session_id = await _session_of(instance, "web chat")
+            assert await instance.db.delete_session(session_id)
 
         for name, args in (
             (AGENT_SESSION, {"session_id": session_id}),
@@ -849,13 +927,55 @@ class TestOnlyThePersonsSessions:
             refused = await instance.result(alice, sid, name, args)
             assert refused["isError"] is True
             assert refused["content"][0]["text"] == NOT_FOUND.format(session_id=session_id)
+            assert refused["content"][0]["text"] == f"No session {session_id!r}"
         assert runtime.turns == []
+        assert await instance.db.get_session(session_id) is None
+
+    async def test_the_key_without_session_id_finds_only_the_persons_agent_send_session(
+        self, instance, runtime,
+    ):
+        """A session of the person with the key in its origin, that
+        agent_send did not start, and Bob's agent_send session with the key,
+        are not the session of the key."""
+        alice, bob = instance.person(), instance.person(BOB, "Bob")
+        alice_sid = await instance.connect(alice)
+        bob_sid = await instance.connect(bob)
+        theirs = await _send(instance, bob, bob_sid, "summarize", key="k-11")
+        await _read(instance, bob, bob_sid, theirs["session_id"])
+        await _settle(instance, theirs["session_id"])
+        await instance.engine.sessions.get_or_create(
+            "web-3", source="web", actor=alice_actor(),
+            origin=Origin(TRIGGER_EXTERNAL, {"client": "external", "idempotency_key": "k-11"}),
+        )
+
+        mine = await _send(instance, alice, alice_sid, "summarize", key="k-11")
+        await _read(instance, alice, alice_sid, mine["session_id"])
+        await _settle(instance, mine["session_id"])
+
+        assert mine["session_id"] not in (theirs["session_id"], "web-3")
+        session = await instance.db.get_session(mine["session_id"])
+        assert session["created_by_actor_id"] == ALICE
+        assert json.loads(session["origin_detail"])["tool"] == AGENT_SEND
+        assert len(runtime.turns) == 2
+
+
+def _creator(instance, kind: str):
+    """The creator of a session of :func:`_session_of`."""
+    if kind == "cron":
+        return instance.db.system_actor
+    return alice_actor() if kind == "web chat" else bob_actor()
 
 
 def alice_actor():
     from nerve.identity import ACTOR_KIND_HUMAN, Actor
 
     return Actor(actor_id=ALICE, kind=ACTOR_KIND_HUMAN, display_name="Alice")
+
+
+def bob_actor():
+    from nerve.identity import ACTOR_KIND_HUMAN, Actor
+
+    return Actor(actor_id=BOB, kind=ACTOR_KIND_HUMAN, display_name="Bob")
 
 
 # --------------------------------------------------------------------------- #
