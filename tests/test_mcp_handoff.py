@@ -1091,12 +1091,14 @@ class TestAgentSession:
         assert len(state["answer"]) == ANSWER_MAX_CHARS
         assert state["answer_truncated"] is True
 
+    @pytest.mark.parametrize("order", ["call first", "result first"])
     async def test_a_tool_call_is_not_the_answer_of_an_imported_codex_thread(
-        self, instance, runtime,
+        self, instance, runtime, order,
     ):
         """The Codex thread import stores a tool call as an assistant message
-        with the name of the tool as its content. The answer is the agent's
-        last text."""
+        with the name of the tool as its content. When the result comes
+        before the call, the message has the output of the tool as its
+        content. The answer is the agent's last text."""
         from datetime import datetime, timezone
 
         from nerve.sources.codex_threads.base import ThreadEvent, WorkspaceFilter
@@ -1111,6 +1113,8 @@ class TestAgentSession:
             ("assistant_message", {"message": "The logs have no errors.", "event_id": "e2"}),
             ("tool_call", {"name": "exec_command", "arguments": "{}", "call_id": "c-1"}),
         ]
+        if order == "result first":
+            events.insert(3, ("tool_result", {"call_id": "c-1", "output": "tool output only"}))
         for seq, (kind, payload) in enumerate(events, start=1):
             await ingester.ingest(ThreadEvent(
                 type=kind, thread_id="t-1", sequence=seq,
@@ -1118,7 +1122,9 @@ class TestAgentSession:
             ))
         session_id = codex_session_id("t-1")
         last = (await instance.db.get_messages(session_id))[-1]
-        assert (last["role"], last["content"]) == ("assistant", "exec_command")
+        content = "exec_command" if order == "call first" else "tool output only"
+        assert (last["role"], last["content"]) == ("assistant", content)
+        assert last["external_id"] == "tool_call:c-1"
         alice = instance.person()
         sid = await instance.connect(alice)
 
@@ -1153,9 +1159,21 @@ class TestAgentSession:
 
         last = [m for m in await instance.db.get_messages(session_id) if m["role"] == "assistant"][-1]
         assert [b["type"] for b in last["blocks"]] == ["tool_call"]
+        assert last["external_id"] is None
         assert "lost runtime connection" in last["content"]
         assert state["status"] == "failed"
         assert state["answer"] == last["content"]
+
+        # A fork copies the rows with the external_id forkcopy:<id>: a copy
+        # is not an import, so the error text is the answer of the fork too.
+        await instance.engine.sessions.get_or_create(
+            "fork-1", source="web", actor=alice_actor(), origin=Origin(TRIGGER_CHAT),
+        )
+        assert await instance.db.copy_messages_to_session(session_id, "fork-1") > 0
+        copied = (await instance.db.get_messages("fork-1"))[-1]
+        assert copied["external_id"].startswith("forkcopy:")
+        fork = await _read(instance, alice, sid, "fork-1", wait=0)
+        assert fork["answer"] == last["content"]
 
 
 # --------------------------------------------------------------------------- #

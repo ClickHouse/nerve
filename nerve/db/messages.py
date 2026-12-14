@@ -24,14 +24,16 @@ def _has_block(condition: str) -> str:
     )
 
 
-# The Codex thread import stores a tool call as an assistant message with
-# a tool_call block, no text block, and the name of the tool as its content.
+# A tool call that an import wrote: a row with the import's key in
+# external_id (the engine writes no external_id, and a fork copy has
+# forkcopy:<id>), a tool_call block and no text block. Its content is the
+# tool's name, or the tool's output when the Codex thread import got the
+# result before the call.
 _IMPORTED_TOOL_CALL_SQL = (
-    "NOT " + _has_block("json_extract(b.value, '$.type') = 'text'")
-    + " AND " + _has_block(
-        "json_extract(b.value, '$.type') = 'tool_call'"
-        " AND json_extract(b.value, '$.tool') = messages.content"
-    )
+    "messages.external_id IS NOT NULL"
+    " AND messages.external_id NOT LIKE 'forkcopy:%'"
+    " AND NOT " + _has_block("json_extract(b.value, '$.type') = 'text'")
+    + " AND " + _has_block("json_extract(b.value, '$.type') = 'tool_call'")
 )
 
 
@@ -449,9 +451,10 @@ class MessageStore:
         """The message of ``role`` that the session stored last (by message
         ID, not by time) whose content is not empty, or ``None``.
 
-        With ``skip_tool_calls``, a tool call that the Codex thread import
-        stored does not count: a message with no text block whose content is
-        the name of one of its tool calls. Each other message counts, also a
+        With ``skip_tool_calls``, a tool call that an import wrote does not
+        count: a message with an ``external_id`` (not a fork copy), a tool
+        call block and no text block. The content of such a message is the
+        name or the output of the tool. Each other message counts, also a
         native message whose content is an error text after a tool call.
         """
         sql = (
