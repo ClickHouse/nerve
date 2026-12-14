@@ -42,9 +42,12 @@ Implementation notes
   A span is matched to its session by the ``session.id`` attribute.
   LangSmith starts the child spans of a turn (model calls, tools,
   sub-agents) on its background thread, with a context that holds only the
-  parent span, so only the turn's root span gets the attribute from the
+  parent, so only the turn's root span gets the attribute from the
   propagated context. A span processor copies it from the parent span to
-  each child when the child starts. A span with no session id is dropped.
+  each child when the child starts. When the context holds only the
+  parent's span context (LangSmith does this for a run that ended), the id
+  comes from what the processor recorded when the parent ended. A span
+  with no session id is dropped.
 
 Failure mode
 ------------
@@ -62,6 +65,7 @@ import logging
 import os
 import re
 import threading
+from collections import OrderedDict
 from collections.abc import Iterable, Mapping
 from contextlib import ExitStack, contextmanager
 from datetime import datetime, timezone
@@ -83,6 +87,12 @@ TRACE_METADATA_KEY = "langfuse_trace"
 # The span attribute that holds the Nerve session id. ``propagate_attributes``
 # writes it (the SDK's ``LangfuseOtelSpanAttributes.TRACE_SESSION_ID``).
 _SESSION_ID_ATTRIBUTE = "session.id"
+
+# The most ended spans for which the session id span processor keeps the
+# session id. LangSmith starts the late children of a run soon after the run
+# ends, and each lookup makes the parent the newest record. A span whose
+# parent is no longer kept gets no session id, so the filter drops it.
+_SPAN_SESSIONS_MAX = 4096
 
 # Return value of ``_decode_json`` for text that is not JSON.
 _NOT_JSON = object()
@@ -751,31 +761,105 @@ def _install_redaction(client: Any) -> None:
     )
 
 
-def _copy_parent_session_id(span: Any, parent_context: Any) -> None:
-    """Give a starting span its parent span's session id, if it has none.
+class _SpanSessions:
+    """The session id of each recent span, for at most ``max_spans`` spans.
+
+    Each span that ends with a session id records it under its span. A
+    lookup moves the span to the newest record, and when the map is full,
+    the span with the oldest record goes first. Thread-safe: spans start
+    and end on the event loop and on LangSmith's background thread.
+    """
+
+    def __init__(self, max_spans: int) -> None:
+        self._max_spans = max_spans
+        self._ids: OrderedDict[tuple[int, int], str] = OrderedDict()
+        self._lock = threading.Lock()
+
+    def get(self, key: tuple[int, int]) -> str | None:
+        with self._lock:
+            session_id = self._ids.get(key)
+            if session_id is not None:
+                self._ids.move_to_end(key)
+            return session_id
+
+    def record(self, key: tuple[int, int], session_id: str) -> None:
+        with self._lock:
+            self._ids[key] = session_id
+            self._ids.move_to_end(key)
+            while len(self._ids) > self._max_spans:
+                self._ids.popitem(last=False)
+
+    def __len__(self) -> int:
+        with self._lock:
+            return len(self._ids)
+
+
+def _span_key(span: Any) -> tuple[int, int] | None:
+    """The trace id and span id of a span of this process, or None.
+
+    None for an invalid span context, and for a remote one: a span context
+    from another process (or from a header) is not a span that this
+    processor saw end.
+    """
+    context = span.get_span_context()
+    if context is None or not context.is_valid or context.is_remote:
+        return None
+    return (context.trace_id, context.span_id)
+
+
+def _copy_parent_session_id(
+    span: Any, parent_context: Any, span_sessions: _SpanSessions,
+) -> None:
+    """Give a starting span its parent span's session id, if it has no
+    ``session.id`` attribute.
 
     ``propagate_attributes`` puts the session id on the spans that start in
     its context. LangSmith starts a child span on its background thread, with
-    a context that holds only the parent span, so the child starts without
-    one. The parent span is in that context. Never raises: OpenTelemetry
-    calls span processors without a guard, on the thread that starts the
-    span.
+    a context that holds only the parent, so the child starts without one.
+    If that context holds the live parent span, the id comes from its
+    attributes. If it holds only the parent's span context (LangSmith does
+    this for a run that ended), the id comes from the record that
+    :func:`_record_session_id` made when the parent ended.
+
+    Never raises: OpenTelemetry calls span processors without a guard, on
+    the thread that starts the span.
     """
     try:
         attributes = getattr(span, "attributes", None)
-        if attributes is not None and attributes.get(_SESSION_ID_ATTRIBUTE):
+        if attributes is not None and _SESSION_ID_ATTRIBUTE in attributes:
             return
         from opentelemetry import trace as otel_trace
 
         parent = otel_trace.get_current_span(parent_context)
-        parent_attributes = getattr(parent, "attributes", None)
-        if not parent_attributes:
-            return
-        session_id = parent_attributes.get(_SESSION_ID_ATTRIBUTE)
-        if isinstance(session_id, str) and session_id:
+        session_id = _session_id_of(parent)
+        if session_id is None:
+            parent_key = _span_key(parent)
+            if parent_key is not None:
+                session_id = span_sessions.get(parent_key)
+        if session_id is not None:
             span.set_attribute(_SESSION_ID_ATTRIBUTE, session_id)
     except Exception as e:
         logger.debug("Langfuse: session id copy failed (%s)", e)
+
+
+def _record_session_id(span: Any, span_sessions: _SpanSessions) -> None:
+    """Record the session id of an ending span, for its children that start
+    after it ended. The attributes of an ended span do not change. Never
+    raises, as :func:`_copy_parent_session_id`."""
+    try:
+        session_id = _session_id_of(span)
+        key = _span_key(span)
+        if session_id is not None and key is not None:
+            span_sessions.record(key, session_id)
+    except Exception as e:
+        logger.debug("Langfuse: session id record failed (%s)", e)
+
+
+def _session_id_of(span: Any) -> str | None:
+    """The session id attribute of a span, or None. A ``NonRecordingSpan``
+    has no attributes."""
+    value = (getattr(span, "attributes", None) or {}).get(_SESSION_ID_ATTRIBUTE)
+    return value if isinstance(value, str) and value else None
 
 
 def _install_session_propagation(client: Any) -> None:
@@ -788,8 +872,14 @@ def _install_session_propagation(client: Any) -> None:
     from opentelemetry.sdk.trace import SpanProcessor
 
     class _SessionIdProcessor(SpanProcessor):
+        def __init__(self) -> None:
+            self._span_sessions = _SpanSessions(_SPAN_SESSIONS_MAX)
+
         def on_start(self, span: Any, parent_context: Any = None) -> None:
-            _copy_parent_session_id(span, parent_context)
+            _copy_parent_session_id(span, parent_context, self._span_sessions)
+
+        def on_end(self, span: Any) -> None:
+            _record_session_id(span, self._span_sessions)
 
     client._resources.tracer_provider.add_span_processor(_SessionIdProcessor())
 
@@ -804,7 +894,8 @@ def attributes(
 ) -> Iterator[None]:
     """Wrap a block so OTEL spans inside it carry these Langfuse attributes.
 
-    No-op when Langfuse is disabled. Setup failures (missing optional
+    With a session id, the LangSmith runs of the block start a new trace
+    (:func:`_start_langsmith_trace`). No-op when Langfuse is disabled. Setup failures (missing optional
     package, ``propagate_attributes`` raising on bad kwargs) are logged
     and the block runs without propagation. Exceptions thrown into the
     yielded block (e.g. ``asyncio.TimeoutError`` from the engine's idle-
@@ -848,7 +939,48 @@ def attributes(
             logger.debug(
                 "Langfuse propagate_attributes failed (%s) — continuing", e,
             )
+        if session_id:
+            _start_langsmith_trace(stack)
         yield
+
+
+@contextmanager
+def new_langsmith_trace() -> Iterator[None]:
+    """Wrap a block so its LangSmith runs, and those of the tasks that it
+    starts, have no LangSmith parent. No-op when Langfuse is disabled.
+
+    For the connection of a Claude client: the SDK starts the task that runs
+    the client's hooks there, and the tool runs of the hooks take their
+    parent from that task's context when the turn has no run (an untraced
+    turn).
+    """
+    if not _enabled:
+        yield
+        return
+    with ExitStack() as stack:
+        _start_langsmith_trace(stack)
+        yield
+
+
+def _start_langsmith_trace(stack: ExitStack) -> None:
+    """Make the LangSmith runs of a block start a new trace.
+
+    A tool of one session can start a turn of another session in a new task
+    (a plan revision does). The task inherits the LangSmith context of the
+    tool call, which has the tool's run as the parent. LangSmith then starts
+    the turn's runs as children of that run, in a context without the turn's
+    session id, so the turn would get the other session's id.
+
+    ``tracing_context`` sets each of its keys. The client of the context
+    stays; Nerve sets no other key. Errors are logged, never raised.
+    """
+    try:
+        from langsmith.run_helpers import get_tracing_context, tracing_context
+
+        client = get_tracing_context().get("client")
+        stack.enter_context(tracing_context(parent=False, client=client))
+    except Exception as e:
+        logger.debug("Langfuse: new LangSmith trace failed (%s)", e)
 
 
 def redact(text: str) -> str:
