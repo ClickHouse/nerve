@@ -4400,6 +4400,7 @@ _CODEX_SANDBOX_MODES = ("read-only", "workspace-write", "danger-full-access")
 # 1.5x output) is not modelled: the app-server reports usage per turn,
 # not per request, so the threshold cannot be attributed.
 _DEFAULT_CODEX_PRICING: dict[str, dict[str, float]] = {
+    "gpt-6.3-astra":  {"input": 8.0,  "cached_input": 0.4,  "output": 40.0},
     "gpt-6.2-astra":  {"input": 8.0,  "cached_input": 0.4,  "output": 40.0},
     "gpt-6.2-sol":    {"input": 2.0,  "cached_input": 0.1,  "output": 10.0},
     "gpt-6.1-terra":  {"input": 1.0,  "cached_input": 0.05, "output": 5.0},
@@ -4422,13 +4423,15 @@ _DEFAULT_CODEX_PRICING: dict[str, dict[str, float]] = {
 # gets a new model. A model shows only when the account's catalog serves it,
 # hidden entries included. The catalog serves GPT-6.2 only to codex-cli
 # 0.166.0 or newer, and the catalog of codex-cli 0.155.1 has none of these
-# models, so its menu shows only ``codex.model``. See ``TESTED_CLI_VERSION``
-# in nerve/agent/backends/codex/backend.py. After them, the newest Daybreak
+# models, so its menu shows only ``codex.model``. Codex bundles GPT-6.3 Astra
+# from codex-cli 0.177.3; in endpoint mode, Nerve adds its catalog entry for
+# an older CLI. See ``TESTED_CLI_VERSION`` in
+# nerve/agent/backends/codex/backend.py. After them, the newest Daybreak
 # Blue model of each tier, then Daybreak Red: only an inference endpoint
 # (``codex.base_url``) serves them, and Nerve adds their catalog entries in
 # endpoint mode (nerve/agent/backends/codex/gateway_models.py).
 _DEFAULT_CODEX_MODELS: tuple[str, ...] = (
-    "gpt-6.2-astra",
+    "gpt-6.3-astra",
     "gpt-6.2-sol",
     "gpt-6.1-terra",
     "gpt-6-luna",

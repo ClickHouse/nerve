@@ -1,4 +1,4 @@
-"""Catalog entries for the Daybreak models of a Codex endpoint."""
+"""Catalog entries for the models of a Codex endpoint that Codex does not bundle."""
 
 from __future__ import annotations
 
@@ -118,6 +118,27 @@ def test_extend_catalog_without_a_copy_to_add():
     # No base entry to copy.
     assert extend_catalog([{"slug": "gpt-5.5", "priority": 1}]) is None
     assert extend_catalog([]) is None
+
+
+def test_extend_catalog_adds_gpt_6_3_astra_to_an_older_codex():
+    astra = {
+        "slug": "gpt-6.2-astra", "display_name": "GPT-6.2-Astra", "visibility": "list",
+        "priority": 2, "default_reasoning_level": "medium",
+        "supported_reasoning_levels": _levels("low", "medium", "high", "xhigh", "max", "ultra"),
+        "context_window": 272000, "base_instructions": "six two astra",
+    }
+    models = extend_catalog([astra])
+    assert [m["slug"] for m in models] == ["gpt-6.2-astra", "gpt-6.3-astra"]
+    new = models[1]
+    assert new["display_name"] == "GPT-6.3 Astra"
+    assert new["base_instructions"] == "six two astra"
+    assert new["context_window"] == 272000
+    assert [lvl["effort"] for lvl in new["supported_reasoning_levels"]] == [
+        "low", "medium", "high", "xhigh", "max",
+    ]
+    # A Codex that bundles GPT-6.3 Astra keeps its own entry.
+    own = {**astra, "slug": "gpt-6.3-astra", "base_instructions": "six three astra"}
+    assert extend_catalog([own, astra]) is None
 
 
 def test_write_catalog_replaces_the_file(tmp_path):

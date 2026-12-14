@@ -187,6 +187,9 @@ def test_default_pricing_covers_gpt_6_astra():
 def test_default_pricing_covers_the_menu_models():
     """Every model of the default menu has a price, so its turns get a cost."""
     assert [m for m in _DEFAULT_CODEX_MODELS if m not in _DEFAULT_CODEX_PRICING] == []
+    assert _DEFAULT_CODEX_PRICING["gpt-6.3-astra"] == {
+        "input": 8.0, "cached_input": 0.4, "output": 40.0,
+    }
     assert _DEFAULT_CODEX_PRICING["gpt-6.2-astra"] == {
         "input": 8.0, "cached_input": 0.4, "output": 40.0,
     }
@@ -226,7 +229,7 @@ def test_catalog_offers_the_configured_models_it_serves(tmp_path):
             {"reasoningEffort": "low"}, {"reasoningEffort": "ultra"},
         ]},
         {"id": "gpt-6.2-sol", "hidden": False},
-        {"id": "gpt-6.2-astra", "hidden": True, "supportedReasoningEfforts": [
+        {"id": "gpt-6.3-astra", "hidden": True, "supportedReasoningEfforts": [
             {"reasoningEffort": "max"},
         ]},
         {"id": "internal-preview", "hidden": True},
@@ -236,14 +239,14 @@ def test_catalog_offers_the_configured_models_it_serves(tmp_path):
     backend = _client(tmp_path)._backend    # default codex.models: the tiers
     cat = backend.catalog(entries)
     assert cat["listed"] == [
-        "gpt-5.6-sol", "gpt-6.2-astra", "gpt-6.2-sol", "internal-preview",
+        "gpt-5.6-sol", "gpt-6.2-sol", "gpt-6.3-astra", "internal-preview",
         "legacy-shape",
     ]
     # Config order after codex.model, which the tiers do not name; hidden
     # Astra opted in by name; an entry the list does not name (visible or
     # hidden) is not offered.
-    assert cat["offered"] == ["gpt-5.6-sol", "gpt-6.2-astra", "gpt-6.2-sol"]
-    assert cat["hidden"] == ["gpt-6.2-astra", "internal-preview"]
+    assert cat["offered"] == ["gpt-5.6-sol", "gpt-6.3-astra", "gpt-6.2-sol"]
+    assert cat["hidden"] == ["gpt-6.3-astra", "internal-preview"]
     # The whole catalog, plus the configured models it does not serve.
     assert cat["allowed"] == sorted({
         *cat["listed"], "gpt-6.1-terra", "gpt-6-luna",
@@ -270,7 +273,7 @@ def test_catalog_offers_the_configured_models_it_serves(tmp_path):
 
 def test_codex_models_config_parsing():
     tiers = [
-        "gpt-6.2-astra", "gpt-6.2-sol", "gpt-6.1-terra", "gpt-6-luna",
+        "gpt-6.3-astra", "gpt-6.2-sol", "gpt-6.1-terra", "gpt-6-luna",
         "gpt-daybreak-blue-6-sol", "gpt-daybreak-blue-6-luna", "gpt-daybreak-red-5.6-cyber",
     ]
     assert CodexConfig.from_dict({}).models == tiers
