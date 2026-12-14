@@ -1181,7 +1181,17 @@ Every cron and source run is logged in the `cron_logs` SQLite table:
 - `job_id` — Which job ran (e.g., `morning-briefing` or `source:gmail`)
 - `started_at` / `finished_at` — Timestamps
 - `status` — `success`, `error`, or `missed` (see [Late runs](#late-runs)); a run whose agent turn failed or was interrupted is logged as `error`, with the reason in `error` (for example `turn failed: max turns (50) exhausted`).
-- `output` — First 2000 chars of response / summary
+- `output` — The text of an agent run, its last 2,000 characters when it is
+  longer; the summary of a source run
+- `summary` — The result of an agent run that succeeded, in one line: the
+  first sentence of the answer that the run ended with (its text after the
+  last tool call), as plain words, at most 160 characters. A title in front
+  of the answer (a heading, or a line that is one bold span) is passed over
+  when a sentence follows it.
+  NULL when the run failed, wrote no text, ended with a tool call or began
+  its answer with a table or a code block, and for source and workflow runs.
+  The session list shows it under the job (see
+  [In the session list](#in-the-session-list))
 - `error` — Error message if failed
 - `actor_id` / `caused_by_actor_id`: who started the run, and on whose
   behalf: the system actor for a scheduled, catch-up or missed run, or for
@@ -1199,6 +1209,57 @@ Source runs also log to `source_run_log` with per-source diagnostics (records fe
 
 View logs via API: `GET /api/cron/logs?job_id=morning-briefing&limit=10`.
 Add `hide_empty=1` to leave out the source runs that found nothing new.
+
+## In the session list
+
+The session list of the web UI has a **Cron jobs** section with one row for
+each agent and workflow job. A source runner has no chat and no row.
+
+- The mark in front of the name is the state of the job: a pulsing dot while
+  a run goes on, ✓ when the latest run succeeded, ✗ when it failed, a dashed
+  ring for a job that has not run, a pause sign for a job that is switched
+  off. A workflow job has ▶ in place of ✓, also on its chats: its run only
+  starts a workflow run, which goes on and reports by itself.
+- On the right: how long the run has been going, or how long ago the latest
+  run ended. For a job that has not run: when its first run comes.
+- The second line is the `summary` of the latest run, or its error, with
+  "Failed 3 runs in a row" in front of the error of a streak.
+- Jobs whose IDs differ only in the number at their end (`build-slot-1`,
+  `build-slot-2`, ...) are one row with a bar for each job: lit while the job
+  runs, red when its latest run failed. The row unfolds into the jobs.
+- A click on a job opens the chat of the run that goes on, or of its latest
+  run (the latest chat that still exists, when that one was deleted), and
+  lists its five latest chats under it, each with its start, result and
+  duration. A persistent job keeps the runs of a generation in one chat;
+  that chat's row tells its number of runs and what they cost together.
+  **All runs** opens the job on the Cron page.
+- The header of the section counts the jobs that run and the jobs whose
+  latest run failed, also while the section is folded. With more than 8 jobs,
+  the failing jobs are listed on top as well, and **Running**, **Failed** and
+  **Paused** filter the list. Paused jobs are one folded row at the end.
+- On hover, a row has **Run now** and a menu: pause or resume the job, start
+  a fresh chat (persistent jobs), open the job on the Cron page.
+- When most jobs start with the same word (`acme-build`, `acme-test`), the
+  list leaves that word out. The tooltip of a row has the full ID.
+
+The server tells the web UI when a run of a job starts and when it is over
+(the `cron_run` event, sent once the run log has the fact). A run that starts
+shows at once, and one that was started with **Run now** within a second.
+While runs start and end, the section reads the jobs again at most every 10
+seconds (every 30 seconds while it is folded). Without such events it reads
+them every 30 seconds, for a next run that comes due or a job that was
+edited; an instance without a job is asked every 5 minutes. A hidden tab
+reads nothing and catches up when it shows again.
+
+A run goes on when the cron service has it in progress. A run that Nerve
+stopped during (the process was killed) has no result and no end: its chat
+shows as **interrupted**, and the job shows what its other runs did. A run
+that another process runs (`nerve cron <job>` in a terminal) does not go on
+for the web UI: until it ends, its chat says **no result yet**.
+
+Below the section, **System chats** lists every cron and hook session as one
+plain list, newest first. It is the way to the chats of a hook, of a job that
+is no longer in the job files, and of runs older than the run history.
 
 ## The Cron page
 

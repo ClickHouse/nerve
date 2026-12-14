@@ -228,6 +228,20 @@ describe('the sessions that need you', () => {
   });
 });
 
+describe('a run of a cron job', () => {
+  it('goes to the cron jobs of the session list, whatever chat is on screen', async () => {
+    const { useCronBoardStore } = await import('./cronBoardStore');
+    const noteRun = vi.fn();
+    useCronBoardStore.setState({ noteRun });
+    useChatStore.setState({ activeSession: 'another-chat' });
+
+    dispatch({ type: 'cron_run', job_id: 'digest', running: true, session_id: 'cron:digest:x' });
+    dispatch({ type: 'cron_run', job_id: 'digest', running: false, session_id: null });
+
+    expect(noteRun.mock.calls).toEqual([['digest', true, 'cron:digest:x'], ['digest', false, null]]);
+  });
+});
+
 describe('unsent work on re-entry', () => {
   const takePending = ws.takePendingMessages as unknown as ReturnType<typeof vi.fn>;
   let unregister: () => void = () => {};

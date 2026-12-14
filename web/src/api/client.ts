@@ -2065,6 +2065,10 @@ export const api = {
   // Cron jobs
   listCronJobs: () => request<{ jobs: any[] }>('/cron/jobs'),
   getCronSchedule: (signal?: AbortSignal) => request<CronSchedule>('/cron/schedule', { signal }),
+  /** The chats of a job, newest first, each with its latest run and its number of runs. */
+  getCronChats: (jobId: string, limit = 5) =>
+    request<{ job_id: string; chats: unknown[] }>(
+      `/cron/jobs/${encodeURIComponent(jobId)}/chats?limit=${limit}`),
   triggerCronJob: (jobId: string) =>
     request<any>(`/cron/jobs/${encodeURIComponent(jobId)}/trigger`, { method: 'POST' }),
   rotateCronJob: (jobId: string) =>

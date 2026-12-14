@@ -30,6 +30,7 @@ from apscheduler.triggers.interval import IntervalTrigger
 from nerve import paths
 from nerve.agent.engine import AgentEngine, NotAcceptingTurnsError, SessionClosedError
 from nerve.agent.sessions import new_cron_run_id
+from nerve.agent.streaming import broadcaster
 from nerve.config import ConfigError, NerveConfig, _is_within, workspace_reviewed_paths
 from nerve.cron.jobs import (
     CronJob,
@@ -38,6 +39,7 @@ from nerve.cron.jobs import (
     load_jobs,
     merge_jobs,
 )
+from nerve.cron.summary import final_text, one_line
 from nerve.db import Database
 from nerve.db.reply_routes import REPLY_ROUTE_RETENTION_DAYS
 from nerve.identity import CAUSE_FROM_ACTOR, Attribution, CauseArg, attribution_for
@@ -144,6 +146,20 @@ def _with_gate_notes(prompt: str, notes: list[str]) -> str:
     return prompt.rstrip() + "\n\n---\n\n" + "\n\n".join(note.strip() for note in notes)
 
 
+class _TrackedRun:
+    """One run in progress, as :meth:`_RunsInFlight.track` gives it to the
+    run: the run names the rows that it opens in the run log."""
+
+    def __init__(self, logs: set[int]) -> None:
+        self._logs = logs
+        self.rows: list[int] = []
+
+    def logged(self, log_id: int) -> None:
+        """Row *log_id* of the run log is this run's, until the run ends."""
+        self.rows.append(log_id)
+        self._logs.add(log_id)
+
+
 class _RunsInFlight:
     """The runs in progress, by job id, and how each was started.
 
@@ -157,6 +173,14 @@ class _RunsInFlight:
         self._origins: dict[str, list[RunOrigin]] = {}
         self._started: dict[str, int] = {}
         self._idle: dict[str, asyncio.Event] = {}
+        # The rows of the run log (cron_logs ids) of the runs in progress.
+        self._logs: set[int] = set()
+
+    def logs(self) -> frozenset[int]:
+        """The rows of the run log whose runs are in progress here. A row
+        without a result that is not among them belongs to no run that goes
+        on: a process that stopped during a run left it behind."""
+        return frozenset(self._logs)
 
     def running(self, job_id: str, origin: RunOrigin | None = None) -> bool:
         """Whether a run of *job_id* is in progress — one started as *origin*,
@@ -170,14 +194,17 @@ class _RunsInFlight:
         return self._started.get(job_id, 0)
 
     @contextlib.contextmanager
-    def track(self, job_id: str, origin: RunOrigin) -> Iterator[None]:
+    def track(self, job_id: str, origin: RunOrigin) -> Iterator[_TrackedRun]:
         """Count a run of *job_id*, started as *origin*, as in progress for
-        the duration of the block."""
+        the duration of the block. The block gets the run, to name the rows
+        that it opens in the run log (:meth:`logs`)."""
         self._origins.setdefault(job_id, []).append(origin)
         self._started[job_id] = self.started(job_id) + 1
+        run = _TrackedRun(self._logs)
         try:
-            yield
+            yield run
         finally:
+            self._logs.difference_update(run.rows)
             origins = self._origins[job_id]
             origins.remove(origin)
             if not origins:
@@ -647,6 +674,9 @@ class CronService:
         self._job_locks: dict[str, asyncio.Lock] = {}
         # Every run in progress, however it was started (see _may_start).
         self._runs = _RunsInFlight()
+        # When this service was made, as the run log writes times: a row
+        # that was opened before it is of no run of this service.
+        self._since = datetime.now(UTC).strftime("%Y-%m-%d %H:%M:%S")
         # Set by the gateway before start() so freshly-(re)built source runners
         # get wired to health-alert notifications, including after a reload.
         self.notification_service = None
@@ -1991,24 +2021,44 @@ class CronService:
 
         However the run ends — done, failed, skipped by a gate or for
         overlapping another run — the schedule listeners hear about it: it can
-        change what runs next.
+        change what runs next. The web clients hear about a run that was in
+        the run log (:meth:`_announce_run`).
         """
+        run: _TrackedRun | None = None
         try:
             if not self._may_start(job.id, origin, lock=job.lock):
                 return
-            with self._runs.track(job.id, origin):
+            with self._runs.track(job.id, origin) as run:
                 if job.lock:
                     lock = self._job_locks.setdefault(job.id, asyncio.Lock())
                     async with lock:
                         await self._run_job_inner(
-                            job, attribution, origin=origin, as_of=as_of,
+                            job, attribution, origin=origin, as_of=as_of, run=run,
                         )
                 else:
                     await self._run_job_inner(
-                        job, attribution, origin=origin, as_of=as_of,
+                        job, attribution, origin=origin, as_of=as_of, run=run,
                     )
         finally:
             self._schedule_changed()
+            if run is not None and run.rows:
+                await self._announce_run(job.id, False)
+
+    async def _announce_run(
+        self, job_id: str, running: bool, session_id: str | None = None,
+    ) -> None:
+        """Tell the web clients that a run of the job started or ended (the
+        global ``cron_run`` event), so that a list of the jobs reads them
+        again. The start is told once the run is in the run log with its
+        session, the end once its row is closed and the run no longer counts
+        as in progress: a list that is read on the event has the fact."""
+        try:
+            await broadcaster.broadcast("__global__", {
+                "type": "cron_run", "job_id": job_id, "running": running,
+                "session_id": session_id,
+            })
+        except Exception:  # noqa: BLE001 - an event for a list must not fail a run
+            logger.debug("Could not announce a run of %s", job_id, exc_info=True)
 
     def _may_start(self, job_id: str, origin: RunOrigin, *, lock: bool = False) -> bool:
         """Whether a run of *job_id* started as *origin* may start now.
@@ -2056,12 +2106,15 @@ class CronService:
     async def _run_job_inner(
         self, job: CronJob, attribution: Attribution | None = None,
         *, origin: RunOrigin = "schedule", as_of: datetime | None = None,
+        run: _TrackedRun | None = None,
     ) -> None:
         """Inner implementation of job execution.
 
         ``origin`` says how the run was started: a manual run is checked only
         by the gates that hold for one. ``as_of`` is the time a catch-up asks
-        the gates about: when the run it stands in for came due.
+        the gates about: when the run it stands in for came due. ``run`` is
+        the run as :meth:`_run_job_wrapper` tracks it: it learns the row of
+        the run log here.
         """
         # The engine is draining before a shutdown. Write no log row, so the
         # catch-up after the restart sees the job as overdue.
@@ -2103,6 +2156,8 @@ class CronService:
         log_id = await self.db.log_cron_start(
             job.id, attribution=attribution, as_of=as_of,
         )
+        if run is not None:
+            run.logged(log_id)
         logger.info("Running cron job: %s (mode=%s)", job.id, job.session_mode)
 
         if job.workflow is not None:
@@ -2145,6 +2200,16 @@ class CronService:
                     "Failed to link cron log %s to session %s: %s",
                     log_id, session_id, e,
                 )
+            if run is not None:
+                await self._announce_run(job.id, True, session_id)
+            # The session's last message before the run: what the run writes
+            # comes after it (see _run_summary). A persistent job's chat
+            # holds the runs before this one.
+            try:
+                last_before: int | None = await self.db.last_message_id(session_id)
+            except Exception:  # noqa: BLE001 - only the summary needs it
+                logger.debug("No last message id for %s", session_id, exc_info=True)
+                last_before = None
 
             if job.session_mode == "persistent":
                 # Determine prompt: full on first run, short reminder on subsequent
@@ -2203,6 +2268,7 @@ class CronService:
             if result.outcome.ok:
                 await self.db.log_cron_finish(
                     log_id, "success", output=output, session_id=session_id,
+                    summary=await self._run_summary(session_id, response, last_before),
                 )
                 logger.info("Cron job %s completed (%d chars)", job.id, len(response))
                 await self._send_health_notice(job.id, log_id, "success", session_id=session_id)
@@ -2224,6 +2290,36 @@ class CronService:
             await self._send_health_notice(
                 job.id, log_id, "error", error=str(e), session_id=session_id,
             )
+
+    async def _run_summary(
+        self, session_id: str | None, response: str, last_before: int | None,
+    ) -> str | None:
+        """The result of a run in one line (:mod:`nerve.cron.summary`), or
+        None when the run ended with no sentence.
+
+        The run's answer is the text that the last message of the run ends
+        with, after its last tool call. The messages of the run are the ones
+        that its session stored after message ``last_before``, the last one
+        it had when the run started: a persistent job keeps many runs in one
+        session, and a run that wrote nothing must not get the answer of the
+        run before it. ``response`` holds the notes between the tool calls
+        as well, so it serves only when the run stored no message. A session
+        whose messages cannot be read gives no summary.
+        """
+        if not session_id:
+            return one_line(response) or None
+        if last_before is None:
+            return None
+        try:
+            message = await self.db.last_message_after(session_id, "assistant", last_before)
+        except Exception:  # noqa: BLE001 - a summary must never fail a run that succeeded
+            logger.debug("No last message for the summary of %s", session_id, exc_info=True)
+            return None
+        if message is None:
+            return one_line(response) or None
+        blocks = message.get("blocks")
+        text = final_text(blocks) if blocks else str(message.get("content") or "")
+        return one_line(text) or None
 
     async def _send_gate_notices(self, job_id: str, notices: list) -> None:
         """Send the notices that the job's gates give about their own checks
@@ -2401,18 +2497,21 @@ class CronService:
         try:
             if not self._may_start(runner.job_id, origin):
                 return
-            with self._runs.track(runner.job_id, origin):
-                await self._run_source_inner(runner, attribution)
+            with self._runs.track(runner.job_id, origin) as run:
+                await self._run_source_inner(runner, attribution, run)
         finally:
             self._schedule_changed()
 
     async def _run_source_inner(
         self, runner: SourceRunner, attribution: Attribution | None = None,
+        run: _TrackedRun | None = None,
     ) -> None:
         """The body of :meth:`_run_source_wrapper`."""
         log_id = await self.db.log_cron_start(
             runner.job_id, attribution=attribution or self._own_attribution(),
         )
+        if run is not None:
+            run.logged(log_id)
         logger.info("Running source: %s", runner.source.source_name)
 
         try:
@@ -2839,18 +2938,52 @@ class CronService:
             "new_session_id": new_session_id,
         }
 
+    def runs_in_progress(self) -> frozenset[int]:
+        """The rows of the run log (``cron_logs`` ids) whose runs go on in
+        this service. A row without a result that is not among them is not
+        a run of this service: see :meth:`left_behind`."""
+        return self._runs.logs()
+
+    def left_behind(self, started_at: str | None) -> bool:
+        """Whether a row of the run log that has no result, was opened at
+        ``started_at`` and is not in progress here was left behind by a
+        process that stopped: it was opened before this service started.
+
+        A later row of that kind says less: another process can be running
+        it (``nerve cron <job>`` in a terminal), so it only has no result
+        yet.
+        """
+        return bool(started_at) and str(started_at) < self._since
+
     async def list_jobs(self) -> list[dict]:
         """List all registered jobs (cron + sources) with their next run times.
 
         Each job also has its kind (``agent``, ``workflow`` or ``source``), its
-        latest run and its run counts of the last 7 days.
+        latest run, the run of it that goes on, its latest run with a
+        result, the length of its streak of failed runs and its run counts
+        of the last 7 days.
         """
         last_runs = await self.db.get_last_cron_runs()
+        running = await self.db.get_running_cron_runs(self._runs.logs())
+        finished = await self.db.get_last_finished_cron_runs()
+        failing = await self.db.get_failing_cron_streaks()
         stats = await self.db.get_cron_job_stats(_STATS_DAYS)
 
         def health(job_id: str) -> dict:
+            streak = failing.get(job_id)
             return {
                 "last_run": last_runs.get(job_id),
+                # The run that goes on, or None. The latest run does not
+                # tell: of two runs that overlap, the later one can end
+                # first, and a row without a result can be left behind by a
+                # process that stopped.
+                "running": running.get(job_id),
+                # The latest run with a result: the run before the one that
+                # is going, when one is going.
+                "last_finished": finished.get(job_id),
+                # How many runs in a row have failed, when the latest
+                # finished run failed.
+                "failures": streak["failures"] if streak else 0,
                 "stats_7d": stats.get(job_id, {"runs": 0, "success": 0, "error": 0, "missed": 0}),
             }
 

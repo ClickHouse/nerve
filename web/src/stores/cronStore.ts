@@ -11,6 +11,52 @@ export interface CronLastRun {
   status: CronRunStatus;
   started_at: string;
   finished_at: string | null;
+  /** The chat of the run, also while the run goes on; null when it was deleted. */
+  session_id?: string | null;
+}
+
+/** The run of a job that goes on: the one that started last, when several do. */
+export interface CronRunning {
+  /** How many runs of the job go on: a run started by hand can overlap a scheduled one. */
+  runs: number;
+  started_at: string;
+  /** The chat of the run, once it exists. */
+  session_id: string | null;
+}
+
+/** The latest run of a job that has a result: the run before a run that goes on. */
+export interface CronLastFinished {
+  status: 'success' | 'error';
+  started_at: string;
+  finished_at: string | null;
+  /** The result in one line: the first sentence of the run's final message. */
+  summary: string | null;
+  error: string | null;
+  /** The chat of the run; null when it was deleted. */
+  session_id: string | null;
+}
+
+/** One chat of a job with the latest run in it (`GET /api/cron/jobs/{id}/chats`). */
+export interface CronChat {
+  id: number;
+  job_id: string;
+  session_id: string;
+  status: CronRunStatus;
+  started_at: string;
+  finished_at: string | null;
+  summary: string | null;
+  error: string | null;
+  /** The run is in progress. */
+  going?: boolean;
+  /** The run has no result and never will: Nerve stopped during it. A run
+      with no status that is neither has no result yet. */
+  interrupted?: boolean;
+  /** The runs in the chat: 1 for a job with a chat per run. */
+  runs: number;
+  /** The start of the earliest run in the chat. */
+  first_started_at: string;
+  /** What the chat has cost so far. */
+  cost_usd: number | null;
 }
 
 /** The runs that started in the last 7 days, by result. */
@@ -42,6 +88,13 @@ export interface CronJob {
   /** Why the next run is forecast to skip. */
   forecast_reason?: string | null;
   last_run: CronLastRun | null;
+  /** The run that goes on, or null. The latest run does not tell: of two
+      runs that overlap, the later one can end first. */
+  running?: CronRunning | null;
+  /** The latest run with a result; absent from an older server. */
+  last_finished?: CronLastFinished | null;
+  /** How many runs in a row have failed; 0 when the latest result is a success. */
+  failures?: number;
   stats_7d: CronJobStats;
 }
 
@@ -122,6 +175,13 @@ export interface CronLog {
   session_id?: string | null;
   /** Records that a source run fetched (stored or dropped); null for other runs. */
   records?: number | null;
+  /** The result of an agent run in one line. */
+  summary?: string | null;
+  /** The run is in progress. */
+  going?: boolean;
+  /** The run has no result and never will: Nerve stopped during it. A run
+      with no status that is neither has no result yet. */
+  interrupted?: boolean;
 }
 
 interface CronState {

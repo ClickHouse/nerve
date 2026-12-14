@@ -1064,7 +1064,7 @@ Response: { "sessions": [{ "id": "a1b2c3d4", "title": "Old chat", "status": "arc
 ```
 
 #### `GET /api/sessions/system?offset=0`
-One page of live (non-archived) system/cron/hook sessions. Fetched only when the sidebar's System group is expanded.
+One page of live (non-archived) system/cron/hook sessions. Fetched only when the sidebar's System chats group is expanded.
 
 ```json
 Response: { "sessions": [{ "id": "cron-1", "title": "task-heartbeat", "source": "system", "updated_at": "..." }], "has_more": false, "next_offset": 3 }
@@ -2882,14 +2882,46 @@ also has:
 | Field | Meaning |
 |---|---|
 | `kind` | `agent`, `workflow` (a workflow-run job) or `source` |
-| `last_run` | `{status, started_at, finished_at}` of the latest run, or `null`. `status` is `null` while the run goes on |
+| `last_run` | `{status, started_at, finished_at, session_id}` of the latest run, or `null`. `status` is `null` while the run goes on. `session_id` is the chat of the run, or `null` when the run has no chat that still exists |
+| `running` | The run that goes on, or `null`: `{runs, started_at, session_id}`. `runs` is how many runs of the job go on (a run that somebody starts can overlap a scheduled one); `started_at` and `session_id` are of the one that started last. It tells what the cron service has in progress. `last_run` does not tell it: of two runs that overlap, the later one can end first, and a run that a process left without a result when it stopped has `status` `null` for good |
+| `last_finished` | The latest run that has a result (`success` or `error`), or `null`: `{status, started_at, finished_at, summary, error, session_id}`. While a run goes on, this is the run before it. `summary` is the result of the run in one line (see [Logging](cron.md#logging)). `session_id` is `null` when the chat of the run was deleted |
+| `failures` | How many runs in a row have failed; `0` when the latest result is a success |
 | `stats_7d` | `{runs, success, error, missed}`: the runs that started in the last 7 days |
 
 ```json
 Response: { "jobs": [ { "id": "daily-digest", "type": "cron", "kind": "agent", "enabled": true,
   "schedule": "0 8 * * *", "next_run": "2026-03-02T08:00:00+00:00",
-  "last_run": { "status": "success", "started_at": "2026-03-01 08:00:00", "finished_at": "2026-03-01T08:00:41+00:00" },
+  "last_run": { "status": "success", "started_at": "2026-03-01 08:00:00", "finished_at": "2026-03-01T08:00:41+00:00",
+    "session_id": "cron:daily-digest:20260301-080000-0a1b2c3d" },
+  "running": null,
+  "last_finished": { "status": "success", "started_at": "2026-03-01 08:00:00", "finished_at": "2026-03-01T08:00:41+00:00",
+    "summary": "Sent the digest with 4 items", "error": null, "session_id": "cron:daily-digest:20260301-080000-0a1b2c3d" },
+  "failures": 0,
   "stats_7d": { "runs": 7, "success": 6, "error": 1, "missed": 0 }, ... } ] }
+```
+
+#### `GET /api/cron/jobs/{job_id}/chats?limit=5`
+The chats of a job, newest first: one for each session that its runs ran in
+and that still exists. `limit` is clamped to 1–50. A chat is its latest run
+(`id`, `status`, `started_at`, `finished_at`, `summary`, `error`, `going`,
+`interrupted`) with `session_id`, `runs` (the runs in the session),
+`first_started_at` (the start of the earliest of them) and `cost_usd` (what
+the session has cost so far). `going` is true while the cron service has
+that run in progress. `interrupted` is true for a run that has no result and
+never will: it was opened before the cron service started, so its process
+stopped during it. A run with `status` `null` that is neither has no result
+yet: another process can be running it (`nerve cron <job>` in a terminal). A
+job with a session per run has one run in each chat. A persistent job has all
+the runs of one generation in one chat. A missed run has no session and is
+left out. The session list shows these chats under the job (see
+[In the session list](cron.md#in-the-session-list)).
+
+```json
+Response: { "job_id": "daily-digest", "chats": [ { "id": 12, "job_id": "daily-digest",
+  "session_id": "cron:daily-digest:20260301-080000-0a1b2c3d", "status": "success",
+  "started_at": "2026-03-01 08:00:00", "finished_at": "2026-03-01T08:00:41+00:00",
+  "summary": "Sent the digest with 4 items", "error": null, "going": false, "interrupted": false,
+  "runs": 1, "first_started_at": "2026-03-01 08:00:00", "cost_usd": 0.12 } ] }
 ```
 
 #### `PUT /api/cron/jobs/{job_id}/enabled`
@@ -2917,6 +2949,13 @@ fetched, stored plus dropped by the inbox guardrail (null for other runs). `hide
 that found nothing new (`records = 0`, status `success`); `total` counts
 the rows that the filter keeps. `empty` is the number of those source runs,
 with or without the filter.
+
+`summary` is the result of an agent run that succeeded, in one line (see
+[Logging](cron.md#logging)); it is `null` for every other run. `going` and
+`interrupted` tell of a run with `status` `null` what the cron service knows
+(see the chats of a job above): it has the run in progress, or the run was
+left without a result when its process stopped. With neither, the run has no
+result yet.
 
 Each log row also carries `actor_id` (who started the run) and
 `caused_by_actor_id` (on whose behalf). Both are the system actor for a
@@ -3197,6 +3236,12 @@ those for another session. Events marked *global* go to every socket.
 
 // Review loop changed (global)
 { type: "review_loop_update", session_id: "…", loop: { … }, message?: { … } }
+
+// A run of a cron job started or is over (global). Sent once the run log has
+// the fact: at the start with the run's chat, at the end with session_id null.
+// A workflow job's run sends only the end: it is over as soon as the workflow
+// run is started. Source polls send none.
+{ type: "cron_run", session_id: "cron:daily-digest:20260301-080000-0a1b2c3d", job_id: "daily-digest", running: true }
 
 // Task board row changed (global; session_id is null)
 { type: "task_updated", session_id: null, event: "created" | "updated" | "moved" | "done", task: { … } }

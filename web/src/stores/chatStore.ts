@@ -10,6 +10,7 @@ import { isMobileViewport } from '../hooks/useMediaQuery';
 import { randomUUID } from '../utils/uuid';
 import { errorDetail } from './accountStore';
 import { bindSender, selfActorId } from './authStore';
+import { useCronBoardStore } from './cronBoardStore';
 import { useAgentStore } from './agentStore';
 // Helpers
 import { MAX_COMPLETED_TABS } from './helpers/blockHelpers';
@@ -2073,6 +2074,11 @@ export const useChatStore = create<ChatState>((set, get) => ({
         void import('./workflowRunStore').then(({ useWorkflowRunStore }) =>
           useWorkflowRunStore.getState().handleRunUpdate(msg.run)
         );
+        return;
+      // Cron runs: global event. The cron jobs of the session list follow
+      // the runs through it.
+      case 'cron_run':
+        useCronBoardStore.getState().noteRun(msg.job_id, msg.running, msg.session_id);
         return;
       // Review loops — global event (session_running pattern): chip state on
       // the observer session row + live milestone append for the open view.
