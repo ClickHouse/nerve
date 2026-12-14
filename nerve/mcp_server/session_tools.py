@@ -4,9 +4,11 @@
 the agent that the web panel lists, the most recently updated first: the
 sessions of each member and of each source (the web chat, channels, plans,
 workflow runs, and the system sessions of cron jobs and hooks). An archived
-session only with ``include_archived``. With ``query``, a session matches
-when its title, or the text of one of its user or assistant messages,
-contains the query (see :meth:`nerve.db.sessions.SessionStore.find_sessions`).
+session only with ``include_archived``, also an archived cron or hook
+session, which the archived list of the web panel leaves out. With ``query``,
+a session matches when its title, or the text of one of its user or
+assistant messages, contains the query (see
+:meth:`nerve.db.sessions.SessionStore.find_sessions`).
 The IDs that it returns work with ``agent_send`` and ``agent_session`` (see
 :mod:`nerve.mcp_server.handoff`), which accept each of these sessions.
 
@@ -92,6 +94,12 @@ async def session_search_handler(ctx: ToolContext, args: dict) -> ToolResult:
     })
 
 
+# What include_archived adds beyond the archived list of the web panel.
+_ARCHIVED_SYSTEM_SESSIONS = (
+    "The result then also has the archived cron and hook sessions, which the "
+    "archived list of the web panel leaves out: they open by their ID."
+)
+
 SESSION_SEARCH_SCHEMA = {
     "type": "object",
     "properties": {
@@ -109,7 +117,9 @@ SESSION_SEARCH_SCHEMA = {
         "include_archived": {
             "type": "boolean",
             "default": False,
-            "description": "Also find archived sessions.",
+            "description": (
+                f"Also find archived sessions. {_ARCHIVED_SYSTEM_SESSIONS}"
+            ),
         },
         "limit": {
             "type": "integer",
@@ -132,7 +142,8 @@ SESSION_SEARCH_SPEC = ToolSpec(
         "sessions). With query, a session matches when its title or the text "
         "of one of its messages (from a person or from the agent) contains the "
         "query; without query, you get the newest sessions. Archived sessions "
-        "only with include_archived. Give a session_id to agent_send to "
+        f"only with include_archived. {_ARCHIVED_SYSTEM_SESSIONS} "
+        "Give a session_id to agent_send to "
         "continue the session, and to agent_session to read its status and "
         "last answer. Returns JSON: sessions, each with session_id, title, "
         "source, trigger, created_by, updated_at, message_count, archived, "

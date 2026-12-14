@@ -317,6 +317,25 @@ class TestWhatItFinds:
         archived = {e["session_id"]: e["archived"] for e in with_archived["sessions"]}
         assert archived == {"web-1": True, "web-2": False}
 
+    async def test_include_archived_also_finds_an_archived_cron_session(
+        self, instance, sessions,
+    ):
+        """The archived list of the web panel leaves it out; it opens by its ID."""
+        alice = instance.person(tools=TOOLS)
+        session_id = await sessions.add(
+            "cron:daily-digest:20261201T0700", title="Daily digest",
+            owner=instance.db.system_actor, source="cron", origin=cron_origin("daily-digest"),
+        )
+        assert await instance.engine.sessions.archive_session(session_id)
+        assert session_id not in {s["id"] for s in await instance.db.list_archived_sessions()}
+
+        default = await _search(instance, alice, query="digest")
+        with_archived = await _search(instance, alice, query="digest", include_archived=True)
+
+        assert _ids(default) == []
+        assert _ids(with_archived) == [session_id]
+        assert with_archived["sessions"][0]["archived"] is True
+
     async def test_limit_and_truncated(self, instance, sessions):
         alice = instance.person(tools=TOOLS)
         for n in range(4):

@@ -287,15 +287,18 @@ sessions that the web panel lists, the most recently updated first
 (`updated_at`): the sessions of each person and of each source (the web chat,
 channels, plans, workflow runs, and the system sessions of cron jobs and
 hooks), also the satellite sessions of MCP clients. An archived session is in
-the result only with `include_archived: true`.
+the result only with `include_archived: true`. Then the result also has the
+archived cron and hook sessions, which the archived list of the web panel
+leaves out: they open by their ID, in the web panel and with `agent_send` and
+`agent_session`.
 
 - `query` (1 to 200 characters without the spaces at the start and at the
   end; Nerve refuses a query of only spaces, and a query with the character
-  U+0000): a session matches when its
-  title contains the query, or the text of one of its messages from a person
-  (`user`) or from the agent (`assistant`) does. `A`-`Z` and `a`-`z` are
-  equal, other letters are not (as SQLite `LIKE`), and `%`, `_` and `\` are
-  plain characters. Without `query`, each session matches.
+  U+0000): a session matches when its title contains the query, or the text
+  of one of its messages from a person (`user`) or from the agent
+  (`assistant`) does. `A`-`Z` and `a`-`z` are equal, other letters are not
+  (as SQLite `LIKE`), and `%`, `_` and `\` are plain characters. Without
+  `query`, each session matches.
 - `limit` (1 to 50): the most sessions in the result.
 
 The result is JSON: `sessions` (a list), and `truncated` (`true` when more
