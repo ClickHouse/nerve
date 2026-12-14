@@ -13,6 +13,30 @@ _HISTORY_CALL_TOOLS = frozenset(
 )
 
 
+def _has_block(condition: str) -> str:
+    """SQL: the ``blocks`` of the ``messages`` row hold a block ``b`` (a JSON
+    object, its text in ``b.value``) for which ``condition`` (a constant) is
+    true. Blocks that are not a JSON array of objects hold none."""
+    return (
+        "EXISTS (SELECT 1 FROM json_each("
+        "CASE WHEN json_valid(messages.blocks) THEN messages.blocks END) AS b"
+        f" WHERE CASE WHEN b.type = 'object' THEN ({condition}) END)"
+    )
+
+
+# A tool call that an import wrote: a row with the import's key in
+# external_id (the engine writes no external_id, and a fork copy has
+# forkcopy:<id>), a tool_call block and no text block. Its content is the
+# tool's name, or the tool's output when the Codex thread import got the
+# result before the call.
+_IMPORTED_TOOL_CALL_SQL = (
+    "messages.external_id IS NOT NULL"
+    " AND messages.external_id NOT LIKE 'forkcopy:%'"
+    " AND NOT " + _has_block("json_extract(b.value, '$.type') = 'text'")
+    + " AND " + _has_block("json_extract(b.value, '$.type') = 'tool_call'")
+)
+
+
 class MessageStore:
     """Mixin providing message CRUD and file snapshot operations."""
 
@@ -421,13 +445,26 @@ class MessageStore:
                 return row["id"]
         return None
 
-    async def last_message_of_role(self, session_id: str, role: str) -> dict | None:
+    async def last_message_of_role(
+        self, session_id: str, role: str, *, skip_tool_calls: bool = False,
+    ) -> dict | None:
         """The message of ``role`` that the session stored last (by message
-        ID, not by time) whose content is not empty, or ``None``."""
-        async with self.db.execute(
+        ID, not by time) whose content is not empty, or ``None``.
+
+        With ``skip_tool_calls``, a tool call that an import wrote does not
+        count: a message with an ``external_id`` (not a fork copy), a tool
+        call block and no text block. The content of such a message is the
+        name or the output of the tool. Each other message counts, also a
+        native message whose content is an error text after a tool call.
+        """
+        sql = (
             "SELECT * FROM messages WHERE session_id = ? AND role = ?"
-            " AND TRIM(COALESCE(content, '')) != '' ORDER BY id DESC LIMIT 1",
-            (session_id, role),
+            " AND TRIM(COALESCE(content, '')) != ''"
+        )
+        if skip_tool_calls:
+            sql += f" AND NOT ({_IMPORTED_TOOL_CALL_SQL})"
+        async with self.db.execute(
+            f"{sql} ORDER BY id DESC LIMIT 1", (session_id, role),
         ) as cursor:
             row = await cursor.fetchone()
         return dict(row) if row else None

@@ -16,7 +16,7 @@ import time
 from unittest.mock import patch
 
 import pytest
-from claude_agent_sdk import AssistantMessage, ResultMessage, TextBlock
+from claude_agent_sdk import AssistantMessage, ResultMessage, TextBlock, ToolUseBlock
 
 from nerve.agent import interactive
 from nerve.agent.backends.claude import translate_message
@@ -32,7 +32,7 @@ from nerve.mcp_server.handoff import (
     NOT_FOUND,
 )
 from nerve.notifications.service import NotificationService
-from nerve.session_origin import Origin, TRIGGER_CHAT
+from nerve.session_origin import TRIGGER_CHAT, TRIGGER_EXTERNAL, Origin, cron_origin
 from tests.test_mcp_person_calls import (  # noqa: F401 (fixtures)
     ALICE,
     BOB,
@@ -50,7 +50,8 @@ HANDOFF = {AGENT_SEND, AGENT_SESSION}
 
 class _Runtime:
     """The runtime client of every session: answers each turn with
-    ``answer``, waits for ``gate`` first, and fails when ``fail`` is set."""
+    ``answer``, waits for ``gate`` first, and fails when ``fail`` is set.
+    With ``crash``, it sends a tool call and then loses the connection."""
 
     model = "claude-test"
 
@@ -59,6 +60,7 @@ class _Runtime:
         self.answer = "Hello from the agent"
         self.gate: asyncio.Event | None = None
         self.fail: str | None = None
+        self.crash: str | None = None
         self.started = asyncio.Event()
 
     async def start_turn(self, turn):
@@ -68,6 +70,13 @@ class _Runtime:
     async def receive_turn(self):
         if self.gate is not None:
             await self.gate.wait()
+        if self.crash:
+            call = AssistantMessage(content=[ToolUseBlock(
+                id="tool-1", name="Bash", input={"command": "ls"},
+            )], model="claude-test")
+            for event in translate_message(call):
+                yield event
+            raise RuntimeError(self.crash)
         if self.fail:
             messages = [ResultMessage(
                 subtype="error_during_execution", duration_ms=1, duration_api_ms=1,
@@ -394,6 +403,46 @@ class TestIdempotencyKey:
 
         assert other["session_id"] != first["session_id"]
         assert len(runtime.turns) == 4
+
+    @pytest.mark.parametrize("how", ["message", "answer"])
+    async def test_the_same_key_of_two_persons_in_one_session_runs_both(
+        self, instance, runtime, how,
+    ):
+        """Two members of a shared session choose the same key, each for a
+        message of their own (or an answer to an ask_user question): each
+        message runs."""
+        engine = instance.engine
+        engine.set_notification_service(NotificationService(engine.config, instance.db, engine))
+        alice, bob = instance.person(), instance.person(BOB, "Bob")
+        alice_sid = await instance.connect(alice)
+        bob_sid = await instance.connect(bob)
+        first = await _send(instance, alice, alice_sid, "hello")
+        session_id = first["session_id"]
+        await _read(instance, alice, alice_sid, session_id)
+        await _settle(instance, session_id)
+
+        mine = await _send(instance, alice, alice_sid, "deploy eu", session_id, key="msg-1")
+        await _read(instance, alice, alice_sid, session_id)
+        await _settle(instance, session_id)
+        if how == "answer":
+            await instance.db.create_notification(
+                "n-4", session_id, "question", "Which region?", options=["eu", "us"],
+            )
+        theirs = await _send(instance, bob, bob_sid, "deploy us", session_id, key="msg-1")
+        await _read(instance, bob, bob_sid, session_id)
+        await _settle(instance, session_id)
+
+        assert mine == theirs == {"session_id": session_id, "status": "running"}
+        assert len(runtime.turns) == 3
+        assert "deploy eu" in runtime.turns[1] and "deploy us" in runtime.turns[2]
+        if how == "answer":
+            assert (await instance.db.get_notification("n-4"))["answered_by_actor_id"] == BOB
+        # A repeat of each person's key still runs nothing.
+        for person, sid, text in ((alice, alice_sid, "deploy eu"), (bob, bob_sid, "deploy us")):
+            again = await _send(instance, person, sid, text, session_id, key="msg-1")
+            assert again == {"session_id": session_id, "status": "done"}
+        await _settle(instance, session_id)
+        assert len(runtime.turns) == 3
 
     async def test_an_answer_with_a_key_is_taken_once(self, instance, runtime):
         engine = instance.engine
@@ -802,45 +851,128 @@ async def _turns(runtime, n: int) -> None:
         await asyncio.sleep(0.01)
 
 
+async def _session_of(instance, kind: str) -> str:
+    """A session that agent_send did not start, as the web UI, the scheduler
+    and the MCP endpoint make them: ``web chat`` (Alice's, in the web UI),
+    ``other person`` (Bob's, in the web UI), ``cron`` (a run of a cron job)
+    or ``satellite`` (Alice's satellite session of her MCP client)."""
+    if kind == "satellite":
+        await instance.result(instance.person(), None, "task_list", {})
+        return _satellite()
+    if kind == "cron":
+        session_id = "cron:daily-digest:20261214T0700"
+        await instance.engine.sessions.get_or_create(
+            session_id, source="cron", actor=instance.db.system_actor,
+            origin=cron_origin("daily-digest"),
+        )
+        return session_id
+    session_id = "web-1" if kind == "web chat" else "web-2"
+    owner = _creator(instance, kind)
+    # The person signed in to the web UI before.
+    await instance.db.ensure_external_actor(owner.actor_id, owner.display_name)
+    await instance.engine.sessions.get_or_create(
+        session_id, source="web", actor=owner, origin=Origin(TRIGGER_CHAT),
+    )
+    return session_id
+
+
 @pytest.mark.asyncio
-class TestOnlyThePersonsSessions:
-    async def test_another_persons_session_is_refused(self, instance, runtime):
-        alice, bob = instance.person(), instance.person(BOB, "Bob")
-        alice_sid = await instance.connect(alice)
-        bob_sid = await instance.connect(bob)
-        sent = await _send(instance, alice, alice_sid, "mine")
-        await _settle(instance, sent["session_id"])
-        turns = len(runtime.turns)
+class TestWhichSessions:
+    """The tools accept each session that the web chat accepts: each one
+    that exists, of each source and of each creator."""
 
-        for name, args in (
-            (AGENT_SESSION, {"session_id": sent["session_id"]}),
-            (AGENT_SEND, {"session_id": sent["session_id"], "message": "theirs"}),
-        ):
-            refused = await instance.result(bob, bob_sid, name, args)
-            assert refused["isError"] is True
-            assert refused["content"][0]["text"] == NOT_FOUND.format(
-                session_id=sent["session_id"],
-            )
-        assert len(runtime.turns) == turns
-
-    @pytest.mark.parametrize("kind", ["web chat", "satellite", "missing"])
-    async def test_a_session_that_agent_send_did_not_start_is_refused(
+    @pytest.mark.parametrize("kind", ["web chat", "other person", "cron", "satellite"])
+    async def test_a_session_that_agent_send_did_not_start_continues(
         self, instance, runtime, kind,
     ):
         alice = instance.person()
         sid = await instance.connect(alice)
-        if kind == "web chat":
-            # The person's own session of the web chat.
-            session_id = "web-1"
-            await instance.engine.sessions.get_or_create(
-                session_id, source="web", actor=alice_actor(), origin=Origin(TRIGGER_CHAT),
-            )
-        elif kind == "satellite":
-            await instance.result(alice, sid, "task_list", {})
-            session_id = _satellite()
-            assert await instance.db.get_session(session_id) is not None
-        else:
-            session_id = "no-such-session"
+        session_id = await _session_of(instance, kind)
+        runtime.answer = "continued"
+
+        sent = await _send(instance, alice, sid, "carry on", session_id)
+        state = await _read(instance, alice, sid, session_id)
+        await _settle(instance, session_id)
+
+        assert sent == {"session_id": session_id, "status": "running"}
+        assert state["status"] == "done"
+        assert state["answer"] == "continued"
+        assert len(runtime.turns) == 1 and "carry on" in runtime.turns[0]
+        [message] = [m for m in await instance.db.get_messages(session_id) if m["role"] == "user"]
+        assert message["actor_id"] == ALICE
+        # The session keeps its creator and its origin.
+        session = await instance.db.get_session(session_id)
+        assert session["created_by_actor_id"] == _creator(instance, kind).actor_id
+        assert "tool" not in json.loads(session["origin_detail"] or "{}")
+
+    async def test_another_persons_agent_send_session_continues(self, instance, runtime):
+        alice, bob = instance.person(), instance.person(BOB, "Bob")
+        alice_sid = await instance.connect(alice)
+        bob_sid = await instance.connect(bob)
+        sent = await _send(instance, alice, alice_sid, "mine")
+        session_id = sent["session_id"]
+        await _read(instance, alice, alice_sid, session_id)
+        await _settle(instance, session_id)
+        runtime.answer = "for Bob"
+
+        again = await _send(instance, bob, bob_sid, "and mine", session_id)
+        state = await _read(instance, bob, bob_sid, session_id)
+        await _settle(instance, session_id)
+
+        assert again == {"session_id": session_id, "status": "running"}
+        assert state["status"] == "done" and state["answer"] == "for Bob"
+        users = [m for m in await instance.db.get_messages(session_id) if m["role"] == "user"]
+        assert [m["actor_id"] for m in users] == [ALICE, BOB]
+        assert (await instance.db.get_session(session_id))["created_by_actor_id"] == ALICE
+
+    @pytest.mark.parametrize("kind", ["web chat", "other person", "cron", "satellite"])
+    async def test_agent_session_reads_a_session_that_agent_send_did_not_start(
+        self, instance, runtime, kind,
+    ):
+        alice = instance.person()
+        sid = await instance.connect(alice)
+        session_id = await _session_of(instance, kind)
+        runtime.answer = "the digest is ready"
+        await instance.engine.run(
+            session_id, "write the digest", source="web", channel="web",
+            actor=_creator(instance, kind),
+        )
+
+        state = await _read(instance, alice, sid, session_id, wait=0)
+
+        assert state == {
+            "session_id": session_id, "status": "done",
+            "answer": "the digest is ready", "answer_truncated": False,
+        }
+
+    @pytest.mark.parametrize("kind", ["web chat", "other person", "cron"])
+    async def test_an_archived_session_opens_again(self, instance, runtime, kind):
+        alice = instance.person()
+        sid = await instance.connect(alice)
+        session_id = await _session_of(instance, kind)
+        assert await instance.engine.sessions.archive_session(session_id)
+        archived = await _read(instance, alice, sid, session_id, wait=0)
+
+        await _send(instance, alice, sid, "again", session_id)
+        state = await _read(instance, alice, sid, session_id)
+        await _settle(instance, session_id)
+
+        assert archived["status"] == "done"
+        assert state["status"] == "done"
+        assert (await instance.db.get_session(session_id))["status"] != "archived"
+        [event] = await instance.db.get_session_events(session_id, event_type="unarchived")
+        assert event["actor_id"] == ALICE
+
+    @pytest.mark.parametrize("kind", ["deleted", "unknown"])
+    async def test_a_deleted_session_or_an_unknown_id_is_refused(
+        self, instance, runtime, kind,
+    ):
+        alice = instance.person()
+        sid = await instance.connect(alice)
+        session_id = "no-such-session"
+        if kind == "deleted":
+            session_id = await _session_of(instance, "web chat")
+            assert await instance.db.delete_session(session_id)
 
         for name, args in (
             (AGENT_SESSION, {"session_id": session_id}),
@@ -849,13 +981,55 @@ class TestOnlyThePersonsSessions:
             refused = await instance.result(alice, sid, name, args)
             assert refused["isError"] is True
             assert refused["content"][0]["text"] == NOT_FOUND.format(session_id=session_id)
+            assert refused["content"][0]["text"] == f"No session {session_id!r}"
         assert runtime.turns == []
+        assert await instance.db.get_session(session_id) is None
+
+    async def test_the_key_without_session_id_finds_only_the_persons_agent_send_session(
+        self, instance, runtime,
+    ):
+        """A session of the person with the key in its origin, that
+        agent_send did not start, and Bob's agent_send session with the key,
+        are not the session of the key."""
+        alice, bob = instance.person(), instance.person(BOB, "Bob")
+        alice_sid = await instance.connect(alice)
+        bob_sid = await instance.connect(bob)
+        theirs = await _send(instance, bob, bob_sid, "summarize", key="k-11")
+        await _read(instance, bob, bob_sid, theirs["session_id"])
+        await _settle(instance, theirs["session_id"])
+        await instance.engine.sessions.get_or_create(
+            "web-3", source="web", actor=alice_actor(),
+            origin=Origin(TRIGGER_EXTERNAL, {"client": "external", "idempotency_key": "k-11"}),
+        )
+
+        mine = await _send(instance, alice, alice_sid, "summarize", key="k-11")
+        await _read(instance, alice, alice_sid, mine["session_id"])
+        await _settle(instance, mine["session_id"])
+
+        assert mine["session_id"] not in (theirs["session_id"], "web-3")
+        session = await instance.db.get_session(mine["session_id"])
+        assert session["created_by_actor_id"] == ALICE
+        assert json.loads(session["origin_detail"])["tool"] == AGENT_SEND
+        assert len(runtime.turns) == 2
+
+
+def _creator(instance, kind: str):
+    """The creator of a session of :func:`_session_of`."""
+    if kind == "cron":
+        return instance.db.system_actor
+    return bob_actor() if kind == "other person" else alice_actor()
 
 
 def alice_actor():
     from nerve.identity import ACTOR_KIND_HUMAN, Actor
 
     return Actor(actor_id=ALICE, kind=ACTOR_KIND_HUMAN, display_name="Alice")
+
+
+def bob_actor():
+    from nerve.identity import ACTOR_KIND_HUMAN, Actor
+
+    return Actor(actor_id=BOB, kind=ACTOR_KIND_HUMAN, display_name="Bob")
 
 
 # --------------------------------------------------------------------------- #
@@ -917,6 +1091,90 @@ class TestAgentSession:
         assert len(state["answer"]) == ANSWER_MAX_CHARS
         assert state["answer_truncated"] is True
 
+    @pytest.mark.parametrize("order", ["call first", "result first"])
+    async def test_a_tool_call_is_not_the_answer_of_an_imported_codex_thread(
+        self, instance, runtime, order,
+    ):
+        """The Codex thread import stores a tool call as an assistant message
+        with the name of the tool as its content. When the result comes
+        before the call, the message has the output of the tool as its
+        content. The answer is the agent's last text."""
+        from datetime import datetime, timezone
+
+        from nerve.sources.codex_threads.base import ThreadEvent, WorkspaceFilter
+        from nerve.sources.codex_threads.ingester import CodexIngester, codex_session_id
+
+        ingester = CodexIngester(
+            instance.db, origin_id="o1", workspace_filter=WorkspaceFilter(mode="any"),
+        )
+        events = [
+            ("thread_in_scope", {"id": "t-1", "cwd": "/work", "originator": "codex_exec"}),
+            ("user_message", {"message": "summarize the logs", "event_id": "e1"}),
+            ("assistant_message", {"message": "The logs have no errors.", "event_id": "e2"}),
+            ("tool_call", {"name": "exec_command", "arguments": "{}", "call_id": "c-1"}),
+        ]
+        if order == "result first":
+            events.insert(3, ("tool_result", {"call_id": "c-1", "output": "tool output only"}))
+        for seq, (kind, payload) in enumerate(events, start=1):
+            await ingester.ingest(ThreadEvent(
+                type=kind, thread_id="t-1", sequence=seq,
+                timestamp=datetime(2026, 12, 1, 10, seq, tzinfo=timezone.utc), payload=payload,
+            ))
+        session_id = codex_session_id("t-1")
+        last = (await instance.db.get_messages(session_id))[-1]
+        content = "exec_command" if order == "call first" else "tool output only"
+        assert (last["role"], last["content"]) == ("assistant", content)
+        assert last["external_id"] == "tool_call:c-1"
+        alice = instance.person()
+        sid = await instance.connect(alice)
+
+        imported = await _read(instance, alice, sid, session_id, wait=0)
+        # A message with text and a tool call is an answer.
+        await instance.db.add_message(
+            session_id, "assistant", "I ran it.", actor=None, blocks=[
+                {"type": "text", "content": "I ran it."},
+                {"type": "tool_call", "tool": "exec_command", "input": {}},
+            ],
+        )
+        both = await _read(instance, alice, sid, session_id, wait=0)
+
+        assert imported["status"] == "done"
+        assert imported["answer"] == "The logs have no errors."
+        assert both["answer"] == "I ran it."
+
+    async def test_the_error_text_after_a_tool_call_is_the_answer(self, instance, runtime):
+        """A native turn that loses its runtime after a tool call stores the
+        error text with the tool call block and no text block."""
+        alice = instance.person()
+        sid = await instance.connect(alice)
+        first = await _send(instance, alice, sid, "hello")
+        session_id = first["session_id"]
+        await _read(instance, alice, sid, session_id)
+        await _settle(instance, session_id)
+        runtime.crash = "lost runtime connection"
+
+        await _send(instance, alice, sid, "list the files", session_id)
+        state = await _read(instance, alice, sid, session_id)
+        await _settle(instance, session_id)
+
+        last = [m for m in await instance.db.get_messages(session_id) if m["role"] == "assistant"][-1]
+        assert [b["type"] for b in last["blocks"]] == ["tool_call"]
+        assert last["external_id"] is None
+        assert "lost runtime connection" in last["content"]
+        assert state["status"] == "failed"
+        assert state["answer"] == last["content"]
+
+        # A fork copies the rows with the external_id forkcopy:<id>: a copy
+        # is not an import, so the error text is the answer of the fork too.
+        await instance.engine.sessions.get_or_create(
+            "fork-1", source="web", actor=alice_actor(), origin=Origin(TRIGGER_CHAT),
+        )
+        assert await instance.db.copy_messages_to_session(session_id, "fork-1") > 0
+        copied = (await instance.db.get_messages("fork-1"))[-1]
+        assert copied["external_id"].startswith("forkcopy:")
+        fork = await _read(instance, alice, sid, "fork-1", wait=0)
+        assert fork["answer"] == last["content"]
+
 
 # --------------------------------------------------------------------------- #
 #  Questions of the agent                                                      #
@@ -959,6 +1217,40 @@ class TestQuestions:
         assert state["status"] == "done"
         # The answer reaches the session as the web UI's answer does.
         assert "[Answer to: Which region?]\n\neu" in runtime.turns[-1]
+
+    async def test_an_answer_in_a_satellite_session_runs_no_turn_and_ends_at_once(
+        self, instance, runtime,
+    ):
+        """The client outside runs the conversation of its satellite session:
+        the notification service stores the answer and runs no turn. The
+        delivery of the answer ends at once, and a keyed retry is a repeat."""
+        engine = instance.engine
+        engine.set_notification_service(NotificationService(engine.config, instance.db, engine))
+        alice = instance.person()
+        sid = await instance.connect(alice)
+        session_id = await _session_of(instance, "satellite")
+        await instance.db.create_notification(
+            "n-5", session_id, "question", "Which region?", options=["eu", "us"],
+        )
+        waiting = await _read(instance, alice, sid, session_id, wait=0)
+
+        sent = await _send(instance, alice, sid, "eu", session_id, key="k-12")
+        started = time.monotonic()
+        polled = await _read(instance, alice, sid, session_id, wait=10)
+        waited = time.monotonic() - started
+        again = await _send(instance, alice, sid, "eu", session_id, key="k-12")
+
+        assert waiting["status"] == "waiting_for_answer"
+        assert sent == {"session_id": session_id, "status": "done"}
+        assert polled["status"] == "done"
+        assert "question" not in polled and "error" not in polled
+        assert waited < 5
+        assert again == {"session_id": session_id, "status": "done"}
+        assert runtime.turns == []
+        notification = await instance.db.get_notification("n-5")
+        assert (notification["status"], notification["answer"]) == ("answered", "eu")
+        assert notification["answered_by_actor_id"] == ALICE
+        assert (await _state_after_restart(instance, session_id))["status"] == "done"
 
     async def test_a_form_that_waits_is_closed_by_a_message(self, instance, runtime):
         alice = instance.person()

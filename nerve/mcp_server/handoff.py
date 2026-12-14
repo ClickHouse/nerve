@@ -8,8 +8,8 @@ reads how it goes with ``agent_session``:
   the person, through the code path of the person's own chat message
   (``POST /api/chat``): the session's run lock and queue, its budgets, model
   and rules. Without ``session_id`` it starts a new session that belongs to
-  the person. With it, only a session of the person that ``agent_send``
-  started. It does not wait for the turn. A message with an
+  the person. With it, the message continues that session (see
+  :func:`person_session`). It does not wait for the turn. A message with an
   ``idempotency_key`` that agent_send took already does not run again (see
   :func:`agent_send_handler`).
 * ``agent_session(session_id, wait_seconds)`` waits at most
@@ -26,12 +26,14 @@ record of the session is newer, the turn of the message has not started.
 delivery runs, and ``failed`` (:data:`NOT_STARTED`) after a restart. The
 records are read and compared by event ID, never by their time.
 
-A session that ``agent_send`` started has the origin detail
-``tool = agent_send`` (:data:`~nerve.session_origin.DETAIL_TOOL`), which Nerve
-writes once, when it creates the session. The tools accept only such a
-session that the person created. The session is a session of the web chat
-(source ``web``): it shows in the session list, and the person can continue it
-there.
+The tools accept each session that the web chat accepts: each session that
+exists, of each source and of each creator, also an archived one. A deleted
+session is refused. A session that ``agent_send`` started has the origin
+detail ``tool = agent_send`` (:data:`~nerve.session_origin.DETAIL_TOOL`),
+which Nerve writes once, when it creates the session: a message with an
+idempotency key and no ``session_id`` finds only such a session of the
+person. The session is a session of the web chat (source ``web``): it shows
+in the session list, and the person can continue it there.
 
 The tools are not in the default registry, so the agent's own sessions do not
 get them (the in-process tools of a Claude session, the MCP endpoint of a
@@ -99,7 +101,7 @@ _CLIENT_MAX_CHARS = 64
 # session. The message itself then runs as the next turn.
 ANSWERED_WITH_MESSAGE = "The person sent a message instead of an answer"
 
-NOT_FOUND = "No session {session_id!r} that agent_send started for you"
+NOT_FOUND = "No session {session_id!r}"
 # The session event that agent_send writes before it gives a message or an
 # answer to a session, with no details. The person is its actor and cause.
 # The engine starts the turn of the message at once, or after the turn in
@@ -162,7 +164,16 @@ def _cut(text: str, limit: int) -> tuple[str, bool]:
     return (text, False) if len(text) <= limit else (text[:limit], True)
 
 
-async def handoff_session(db: Any, person: Actor, session_id: str) -> dict | None:
+async def person_session(db: Any, session_id: str) -> dict | None:
+    """The row of ``session_id`` when the tools accept it, as the web chat
+    does: each session that exists, of each source and of each creator, also
+    an archived one. A deleted session has no row. The engine refuses a turn
+    as for a message in the web chat (a session that closes meanwhile, a
+    drain, a full queue)."""
+    return await db.get_session(session_id)
+
+
+async def _agent_send_session(db: Any, person: Actor, session_id: str) -> dict | None:
     """The row of ``session_id`` when ``person`` created it with agent_send."""
     row = await db.get_session(session_id)
     if row is None or row.get("created_by_actor_id") != person.actor_id:
@@ -192,23 +203,25 @@ async def _new_session(
         await engine.sessions.get_or_create(
             session_id, source="web", actor=person, origin=origin,
         )
-        if await handoff_session(engine.db, person, session_id) is not None:
+        # Another caller can create the same ID first: then the row is not
+        # this person's new session.
+        if await _agent_send_session(engine.db, person, session_id) is not None:
             return session_id
     return None
 
 
 async def _run(
-    engine: "AgentEngine", session_id: str, message: str, person: Actor, key: str | None,
-    delivery: int | None,
+    engine: "AgentEngine", session_id: str, message: str, person: Actor,
+    msg_id: str | None, delivery: int | None,
 ) -> None:
     """The person's message as a turn of the web chat. The engine records how
-    the turn ends, and runs nothing for a key that a run took already. A run
-    that ends before the engine records it ends the delivery (see
-    :func:`_no_run`)."""
+    the turn ends, and runs nothing for a message ID (see :func:`_msg_id`)
+    that a run took already. A run that ends before the engine records it
+    ends the delivery (see :func:`_no_run`)."""
     try:
         result = await engine.run_turn(
             session_id, message, "web", "web", actor=person, origin=MCP_LABEL,
-            client_msg_id=key,
+            client_msg_id=msg_id,
         )
     except Exception as e:  # noqa: BLE001 - recorded for agent_session
         logger.info("agent_send turn in %s did not run: %s", session_id, e)
@@ -279,10 +292,10 @@ def _waits_to_start(engine: "AgentEngine", delivery: dict) -> bool:
 
 def _start(
     engine: "AgentEngine", session_id: str, message: str, person: Actor,
-    key: str | None = None, delivery: int | None = None,
+    msg_id: str | None = None, delivery: int | None = None,
 ) -> None:
     task = asyncio.create_task(
-        _run(engine, session_id, message, person, key, delivery),
+        _run(engine, session_id, message, person, msg_id, delivery),
         name=f"agent_send:{session_id}",
     )
     tasks = _runs.setdefault(session_id, set())
@@ -338,9 +351,27 @@ async def _sent(engine: "AgentEngine", session_id: str) -> ToolResult:
     return _json({"session_id": session_id, "status": state["status"]})
 
 
-async def _closed(db: Any, session_id: str) -> bool:
+async def _no_turn_for_answer(db: Any, session_id: str) -> tuple[str, str | None] | None:
+    """How the delivery of a stored answer ends when the notification
+    service runs no turn for it, else ``None``. A closed session runs no
+    turn: the answer did not reach the agent (``failed``). Neither does a
+    satellite session (source ``external``), whose client outside runs the
+    conversation and reads the answer itself (``completed``)."""
     row = await db.get_session(session_id)
-    return row is None or row.get("status") == "archived"
+    if row is None or row.get("status") == "archived":
+        return "failed", ANSWER_NOT_RUN
+    if row.get("source") == "external":
+        return "completed", None
+    return None
+
+
+def _msg_id(person: Actor, key: str | None) -> str | None:
+    """The message ID of the person's ``key`` for the engine (its
+    ``client_msg_id``): ``mcp:<actor ID>:<key>``. The same key of another
+    person, or a message ID of the web chat, is another message of the
+    session. The origin detail of a new session keeps the key itself (see
+    :func:`_keyed_session`)."""
+    return None if key is None else f"{MCP_LABEL}:{person.actor_id}:{key}"
 
 
 async def _keyed_session(engine: "AgentEngine", person: Actor, key: str) -> str | None:
@@ -350,7 +381,7 @@ async def _keyed_session(engine: "AgentEngine", person: Actor, key: str) -> str 
         created_by_actor_id=person.actor_id, trigger=TRIGGER_EXTERNAL,
         detail={DETAIL_TOOL: AGENT_SEND, DETAIL_IDEMPOTENCY_KEY: key},
     ):
-        if await handoff_session(engine.db, person, session_id) is not None:
+        if await _agent_send_session(engine.db, person, session_id) is not None:
             return session_id
     return None
 
@@ -360,9 +391,12 @@ async def agent_send_handler(ctx: ToolContext, args: dict) -> ToolResult:
 
     With ``idempotency_key``, a message that agent_send took already does not
     run again, and the answer is the session and its status now. For a
-    continued session, the key goes to the engine as the run's
-    ``client_msg_id``: a run with a key that a run of the session took in the
-    last 10 minutes runs nothing. Without ``session_id``, the person's
+    continued session, the person's key goes to the engine as the run's
+    ``client_msg_id`` (see :func:`_msg_id`): a run with an ID that a run of
+    the session took runs nothing while the engine keeps the ID (the last 64
+    IDs of the session, at most 10 minutes, in the memory of this process).
+    Without
+    ``session_id``, the person's
     session that agent_send started with the same key (in its origin detail)
     is the session of the message: the message is not sent again when a turn
     of it ran or runs, and it goes in with the key when none did. Sends of
@@ -384,11 +418,12 @@ async def agent_send_handler(ctx: ToolContext, args: dict) -> ToolResult:
         return ToolResult.text(str(NotAcceptingTurnsError()), is_error=True)
 
     session_id = args.get("session_id")
+    msg_id = _msg_id(person, key)
     async with _one_send_per_key(person, key):
         if session_id:
-            if await handoff_session(ctx.db, person, session_id) is None:
+            if await person_session(ctx.db, session_id) is None:
                 return ToolResult.text(NOT_FOUND.format(session_id=session_id), is_error=True)
-            if key is not None and engine.client_msg_seen(session_id, key):
+            if msg_id is not None and engine.client_msg_seen(session_id, msg_id):
                 return await _sent(engine, session_id)
             # The person's own message into an archived session opens it
             # again, as in the web chat.
@@ -401,19 +436,20 @@ async def agent_send_handler(ctx: ToolContext, args: dict) -> ToolResult:
                 await _no_run(engine, session_id, delivery, "failed", refused)
                 return ToolResult.text(refused, is_error=True)
             if answered:
-                if key is not None:
+                if msg_id is not None:
                     # The answer is the message of the key.
-                    engine.client_msg_seen(session_id, key, record=True)
-                if await _closed(ctx.db, session_id):
-                    # The answer is stored, and a closed session runs no turn.
-                    await _no_run(engine, session_id, delivery, "failed", ANSWER_NOT_RUN)
+                    engine.client_msg_seen(session_id, msg_id, record=True)
+                no_turn = await _no_turn_for_answer(ctx.db, session_id)
+                if no_turn is not None:
+                    # The answer is stored, and no turn runs for it.
+                    await _no_run(engine, session_id, delivery, *no_turn)
                     return await _sent(engine, session_id)
                 return _json({"session_id": session_id, "status": "running"})
         else:
             keyed = await _keyed_session(engine, person, key) if key is not None else None
             if keyed is not None:
                 if (
-                    engine.client_msg_seen(keyed, key)
+                    engine.client_msg_seen(keyed, msg_id)
                     or _running(engine, keyed)
                     or await latest_turn(engine.db, keyed) is not None
                 ):
@@ -427,7 +463,7 @@ async def agent_send_handler(ctx: ToolContext, args: dict) -> ToolResult:
                     return ToolResult.text("No session could be created", is_error=True)
             delivery = await _delivered(engine, session_id, person)
 
-        _start(engine, session_id, message, person, key, delivery)
+        _start(engine, session_id, message, person, msg_id, delivery)
     return _json({"session_id": session_id, "status": "running"})
 
 
@@ -494,13 +530,15 @@ async def _failure(
 
 
 async def _last_answer(db: Any, session_id: str) -> str:
-    """The assistant message that the session stored last (by message ID)."""
-    message = await db.last_message_of_role(session_id, "assistant")
+    """The assistant message with text that the session stored last (by
+    message ID). A tool call that an import stored (the name or the output
+    of the tool as its content) is not an answer."""
+    message = await db.last_message_of_role(session_id, "assistant", skip_tool_calls=True)
     return message["content"] if message is not None else ""
 
 
 async def session_state(engine: "AgentEngine", row: dict, session_id: str) -> dict:
-    """The status of a session that agent_send started, for agent_session."""
+    """The status of a session, for agent_session."""
     db = engine.db
     question = await _open_question(db, session_id)
     error = None
@@ -559,7 +597,7 @@ async def agent_session_handler(ctx: ToolContext, args: dict) -> ToolResult:
         return ToolResult.text(ONLY_FOR_A_PERSON, is_error=True)
     engine = ctx.engine
     session_id = args["session_id"]
-    row = await handoff_session(ctx.db, person, session_id)
+    row = await person_session(ctx.db, session_id)
     if row is None:
         return ToolResult.text(NOT_FOUND.format(session_id=session_id), is_error=True)
 
@@ -576,6 +614,11 @@ async def agent_session_handler(ctx: ToolContext, args: dict) -> ToolResult:
     return _json(await session_state(engine, row, session_id))
 
 
+# Where a client gets the ID of a session, for the tool descriptions.
+_SESSION_ID_FROM = (
+    "its ID shows in the web panel's address, or comes from session_search or agent_send"
+)
+
 AGENT_SEND_SCHEMA = {
     "type": "object",
     "properties": {
@@ -587,10 +630,9 @@ AGENT_SEND_SCHEMA = {
         "session_id": {
             "type": "string",
             "minLength": 1,
-            "maxLength": 128,
             "description": (
-                "A session that agent_send started for you, to continue it or to "
-                "answer its open question. Leave it out to start a new session."
+                f"A session of the agent ({_SESSION_ID_FROM}), to continue it or "
+                "to answer its open question. Leave it out to start a new session."
             ),
         },
         "idempotency_key": {
@@ -604,8 +646,10 @@ AGENT_SEND_SCHEMA = {
                 "the same key when you send the same message again after an error "
                 "or a lost answer: agent_send does not run a message again whose "
                 "key it took already, and answers with its session_id and status. "
-                "With session_id, a key counts for 10 minutes; later, call "
-                "agent_session instead of sending again."
+                "With session_id, a key counts in the same Nerve process, while it "
+                "is one of the last 64 message IDs of the session, for at most 10 "
+                "minutes; later, or after a restart of Nerve, call agent_session "
+                "before you send again."
             ),
         },
     },
@@ -619,8 +663,7 @@ AGENT_SESSION_SCHEMA = {
         "session_id": {
             "type": "string",
             "minLength": 1,
-            "maxLength": 128,
-            "description": "A session that agent_send started for you.",
+            "description": f"A session of the agent ({_SESSION_ID_FROM}).",
         },
         "wait_seconds": {
             "type": "number",
@@ -643,13 +686,16 @@ AGENT_SEND_SPEC = ToolSpec(
         "Give the agent a message as yourself, as in its web chat, and do not "
         "wait for the answer. Without session_id, a new session starts; it is "
         "yours and shows in the agent's web panel, where you can continue it. "
-        "With the session_id of a session that agent_send started for you, the "
-        "message continues it: while a turn runs, the message waits behind it; "
+        f"With the session_id of a session of the agent ({_SESSION_ID_FROM}), the "
+        "message continues it, as a message in the web chat does; an archived "
+        "session opens again. While a turn runs, the message waits behind it; "
         "when the agent asked a question, the message is the answer. Give each "
         "new message a new idempotency_key, and send the same key again when "
         "you send the same message again after an error: then it runs once "
-        "(with session_id, within 10 minutes; after that, read the session with "
-        "agent_session instead of sending again). "
+        "(with session_id, in the same Nerve process, while the key is one of "
+        "the last 64 message IDs of the session and at most 10 minutes old; "
+        "after that, or after a restart of Nerve, read the session with "
+        "agent_session before you send again). "
         "Returns JSON with session_id and status. Then call agent_session to "
         "read the answer."
     ),
@@ -660,7 +706,7 @@ AGENT_SEND_SPEC = ToolSpec(
 AGENT_SESSION_SPEC = ToolSpec(
     name=AGENT_SESSION,
     description=(
-        "Read a session that agent_send started for you. Waits at most "
+        f"Read a session of the agent ({_SESSION_ID_FROM}). Waits at most "
         f"wait_seconds (0 to {WAIT_MAX_SECONDS}) for the turn to end or to ask "
         "a question. Returns JSON: status (running, waiting_for_answer, done "
         f"or failed), answer (the agent's last answer, at most {ANSWER_MAX_CHARS:,} "

@@ -142,8 +142,9 @@ for a person. In `tools/list` and in `tools/call`, the client gets each tool
 for which all of these are true:
 
 - The header of the request names the tool in `mcp_tools`.
-- Nerve has the tool: a tool of the registry, or a hand-off tool (see
-  [The hand-off tools](#the-hand-off-tools)).
+- Nerve has the tool: a tool of the registry, a hand-off tool (see
+  [The hand-off tools](#the-hand-off-tools)), or `session_search` (see
+  [Session search](#session-search)).
 - The configuration does not leave the tool out. A tool that the
   configuration leaves nothing to serve stays out, and so does a HoA tool
   without `mcp_endpoint.include_hoa`.
@@ -185,18 +186,28 @@ It returns at once, with JSON: `session_id` and `status` (`running`).
   that the person creates and causes. It shows in the session list, with the
   origin `external` (`origin_detail`: `client` and `tool` `agent_send`), and
   the person can continue it there.
-- With `session_id`, the message continues that session. The session must be
-  one that `agent_send` started for the same person (Nerve writes the origin
-  `tool` `agent_send` once, when it creates the session). Another session
-  gets `No session '<id>' that agent_send started for you`. An archived
-  session opens again, as for a message in the web chat.
+- With `session_id`, the message continues that session, as a message in the
+  web chat does. The tools accept each session that the web chat accepts:
+  each session that exists, of each source (the web chat, a plan, a cron job,
+  a workflow run, Slack, ...) and of each creator (the person, another
+  person, the agent). An archived session opens again, as for a message in
+  the web chat. A deleted session and an unknown ID get
+  `No session '<id>'`. The ID of a session shows in the web panel's address
+  (`/chat/<id>`), and `agent_send` and `session_search` return it. Decode the
+  address part once: `/chat/cron%3Amail%3A1` is the session `cron:mail:1`. An
+  ID from `session_search` or `agent_send` goes to the tools as it is.
 - While a turn of the session runs, the message waits in the session's queue
   behind it (the queue shows it with the label `mcp`), as in the web chat.
 - When the agent waits for the person, the message answers it:
   - An open `ask_user` question takes the message as its answer, as an
     answer in the web UI does: the answer goes to the session as
     `[Answer to: <title>]` and the message. The notification records the
-    person and `answered_by` `mcp`.
+    person and `answered_by` `mcp`. In a satellite session (source
+    `external`), the client outside runs the conversation and reads the
+    answer itself: Nerve stores the answer and runs no turn. The delivery
+    of the answer ends at once, and `agent_send` returns the status of the
+    session now: `done`, or `waiting_for_answer` when another question of
+    the session is open.
   - A pause of the turn (an `ask_form` form, a question of the runtime, a
     plan, an approval) closes without an answer ("The person sent a message
     instead of an answer"), and the message runs as the next turn. An
@@ -208,10 +219,15 @@ It returns at once, with JSON: `session_id` and `status` (`running`).
   already does not run again; the answer is the `session_id` and the
   session's `status` now (`running`, `waiting_for_answer`, `done` or
   `failed`).
-  - With `session_id`, the key goes to the engine with the message, as the
-    web chat's message ID: a message with a key that a turn of the session
-    took in the last 10 minutes runs nothing. An answer to an `ask_user`
-    question takes the key too.
+  - With `session_id`, the key of the person goes to the engine with the
+    message, as the web chat's message ID (`mcp:<actor ID>:<key>`): a
+    message with a key that a turn of the same person in the session took
+    runs nothing while the engine keeps the key. The engine keeps the last
+    64 message IDs of each session (of each sender), each for at most 10
+    minutes, in the memory of the Nerve process. After a restart of Nerve,
+    read the session with `agent_session` before you send again. The same
+    key of another person is a different message. An answer to an
+    `ask_user` question takes the key too.
   - Without `session_id`, the session that `agent_send` started for the same
     person with the same key is the session of the message (Nerve writes the
     key once, in `origin_detail` `idempotency_key`, when it creates the
@@ -227,7 +243,7 @@ start. Call it again while the status is `running`.
 | Field | Value |
 |---|---|
 | `status` | `running` (a turn runs or waits in the queue, the turn of a message or an answer that `agent_send` gave has not started yet, or the end of the latest turn is not stored yet), `waiting_for_answer` (an open question), `done` or `failed` |
-| `answer` | The agent's last answer in the session, at most 20,000 characters |
+| `answer` | The agent's last answer in the session, at most 20,000 characters: its last message with text. A tool call that the Codex thread import stored is not an answer (its text is the name or the output of the tool) |
 | `answer_truncated` | `true` when the answer is cut |
 | `question` | For `waiting_for_answer`: `tool` (`ask_user`, `ask_form`, ...), `kind`, `text` (at most 4,000 characters; for a pause, the tool input as JSON), `truncated`, and `options` for `ask_user` |
 | `error` | For `failed`: how the latest turn of the session ended (`turn failed: ...`, `turn interrupted: ...`), or the error of the session's runtime |
@@ -263,11 +279,61 @@ process that recorded the delivery runs, the status is then `running`, and
 message starts no run (the answer is refused, the session is closed, the run
 ends before the engine records it) ends at once: Nerve records it as a run
 that ended before it started, and the status is `failed` with the reason.
+An answer in a satellite session also ends at once, and the status is the
+status of the session now (`done`, or `waiting_for_answer` for another open
+question).
 While the question of a refused answer stays open, the status is
 `waiting_for_answer` first. After a restart,
 a delivery with no such run after it started no turn: the status is
 `failed` with the error `turn interrupted: the message started no turn: the
 agent restarted, or it could not start the turn`.
+
+### Session search
+
+With `session_search`, a person finds a session to continue with
+`agent_send` or to read with `agent_session`. As the hand-off tools, only a
+person's client gets it, and only when the header names it in `mcp_tools`. A
+token client that calls it gets `Unknown tool`.
+
+`session_search(query?, include_archived = false, limit = 20)` returns the
+sessions that the web panel lists, the most recently updated first
+(`updated_at`): the sessions of each person and of each source (the web chat,
+channels, plans, workflow runs, and the system sessions of cron jobs and
+hooks), also the satellite sessions of MCP clients. An archived session is in
+the result only with `include_archived: true`. Then the result also has the
+archived cron and hook sessions, which the archived list of the web panel
+leaves out: they open by their ID, in the web panel and with `agent_send` and
+`agent_session`.
+
+- `query` (1 to 200 characters without the spaces at the start and at the
+  end; Nerve refuses a query of only spaces, and a query with the character
+  U+0000): a session matches when its title contains the query, or the text
+  of one of its messages from a person (`user`) or from the agent
+  (`assistant`) does. `A`-`Z` and `a`-`z` are equal, other letters are not
+  (as SQLite `LIKE`), and `%`, `_` and `\` are plain characters. Without
+  `query`, each session matches.
+- `limit` (1 to 50): the most sessions in the result.
+
+The result is JSON: `sessions` (a list), and `truncated` (`true` when more
+sessions match than `limit`). Each entry of `sessions` has these fields:
+
+| Field | Value |
+|---|---|
+| `session_id` | The ID, for `agent_send` and `agent_session` |
+| `title` | The title of the session |
+| `source` | The source of the session (`web`, `cron`, `slack`, ...) |
+| `trigger` | Where the session comes from: the `trigger` of the session API (see [Sessions](api.md#sessions)) |
+| `created_by` | The name of the person or actor that created the session (the display name, else the login name), or `null` |
+| `updated_at` | When the session changed last |
+| `message_count` | The number of messages |
+| `archived` | `true` for an archived session |
+| `running` | `true` when a turn runs or waits in the queue |
+| `waiting_for_answer` | `true` when a question is open, as for the status `waiting_for_answer` of `agent_session` |
+| `match` | With `query` only: `title` when the title matches, else `message` |
+| `excerpt` | For `match` `message` only: at most 200 characters of the newest matching message, around its first match |
+
+The search uses no index of the message text: a query that matches nothing
+reads the text of each message once.
 
 ### Sessions and attribution
 
@@ -329,7 +395,8 @@ Callers that do not send the header keep their behavior:
   Nerve stores how each turn ended (see
   [The hand-off tools](#the-hand-off-tools)). A client that sends an
   `agent_send` again after a lost answer gives it the same
-  `idempotency_key`, so that the message runs once.
+  `idempotency_key`, so that the message runs once (with `session_id`,
+  within the same Nerve process).
 * **Per-client scopes / token revocation** — single JWT, full access.
   Only a person's client in external mode gets a limited list of tools: the
   tools that the gateway names (see [The tools](#the-tools)). A future

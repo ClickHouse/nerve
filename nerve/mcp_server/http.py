@@ -75,6 +75,7 @@ from nerve.mcp_server.person import (
 )
 from nerve.mcp_server.server import build_mcp_server
 from nerve.mcp_server.session import SatelliteSessionResolver
+from nerve.mcp_server.session_tools import SESSION_SEARCH_SPEC
 
 if TYPE_CHECKING:
     from fastapi import FastAPI
@@ -344,10 +345,10 @@ def build_manager(
         # one list per connection.
         excluded=lambda: config_excluded_tools(engine.config, engine.library),
         # A person's client gets only the tools that the actor context of
-        # the request names. Of the hand-off tools, which no other caller
-        # gets, it also gets only the named ones.
+        # the request names. Of the hand-off tools and session_search, which
+        # no other caller gets, it also gets only the named ones.
         allowed=person_tool_limit,
-        limited=HANDOFF_SPECS,
+        limited=(*HANDOFF_SPECS, SESSION_SEARCH_SPEC),
     )
     return McpManagers(server)
 

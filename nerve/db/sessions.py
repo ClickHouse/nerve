@@ -30,6 +30,22 @@ _TRACKED_FIELDS: dict[str, tuple[str, str]] = {
     "parent_session_id": ("parent_changed", "parent_session_id"),
 }
 
+# The name of a session's creator: the display name, else the login name of
+# the account (as the web UI labels an actor), else NULL.
+_CREATOR_NAME_SQL = (
+    "COALESCE(NULLIF(TRIM(r.display_name), ''), NULLIF(TRIM(a.username), ''))"
+)
+# The messages that a search of the session text reads.
+_SEARCHED_ROLES_SQL = "('user', 'assistant')"
+
+
+def _contains_pattern(text: str) -> str:
+    """A ``LIKE`` pattern, for ``ESCAPE '\\'``, of a value that contains
+    ``text``: no character of ``text`` is a wildcard."""
+    escaped = text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+    return f"%{escaped}%"
+
+
 _SESSION_EVENT_SQL = (
     "INSERT INTO session_events"
     " (session_id, event_type, details, actor_id, caused_by_actor_id, created_at)"
@@ -383,6 +399,97 @@ class SessionStore:
         )
         async with self._read(sql, (f"%{query}%", limit)) as cursor:
             return [dict(row) async for row in cursor]
+
+    async def find_sessions(
+        self, query: str | None, *, include_archived: bool, limit: int,
+        excerpt_chars: int,
+    ) -> tuple[list[dict], bool]:
+        """The sessions of the session list that match ``query``, the most
+        recently updated first, for the session search of a person's MCP
+        client.
+
+        Each session counts, of each source (also cron, workflow and hook
+        sessions); an archived one only with ``include_archived``. Without
+        ``query``, each session matches. With it, a session matches when its
+        title contains ``query``, or the ``content`` of one of its ``user`` or
+        ``assistant`` messages does. Both compare as SQLite ``LIKE`` does:
+        A-Z and a-z are equal, other letters are not, and no character of
+        ``query`` is a wildcard.
+
+        Each row has the columns of the session and these keys:
+
+        * ``created_by_name``: the display name of the creator, else its
+          login name, else ``None``.
+        * ``match``: ``None`` without ``query``. Else ``title`` when the title
+          matches, and ``message`` when only a message matches.
+        * ``excerpt``: for ``message``, at most ``excerpt_chars`` characters
+          of the newest matching message (in the order of the transcript:
+          ``created_at``, then message ID) around its first match. Else
+          ``None``.
+
+        Returns at most ``limit`` rows, and ``True`` when more sessions match.
+        """
+        select = ["s.*", f"{_CREATOR_NAME_SQL} AS created_by_name"]
+        where = [] if include_archived else ["s.status != 'archived'"]
+        params: list = []
+        pattern = None if query is None else _contains_pattern(query)
+        if pattern is not None:
+            select.append("s.title LIKE ? ESCAPE '\\' AS title_match")
+            # EXISTS stops at the first matching message of a session.
+            where.append(
+                "(s.title LIKE ? ESCAPE '\\' OR EXISTS (SELECT 1 FROM messages m"
+                f" WHERE m.session_id = s.id AND m.role IN {_SEARCHED_ROLES_SQL}"
+                " AND m.content LIKE ? ESCAPE '\\'))"
+            )
+            params += [pattern] * 3
+        sql = (
+            f"SELECT {', '.join(select)} FROM sessions s"
+            " LEFT JOIN actor_refs r ON r.id = s.created_by_actor_id"
+            " LEFT JOIN accounts a ON a.actor_id = s.created_by_actor_id"
+        )
+        if where:
+            sql += " WHERE " + " AND ".join(where)
+        sql += " ORDER BY s.updated_at DESC, s.rowid DESC LIMIT ?"
+        async with self._read(sql, (*params, limit + 1)) as cursor:
+            rows = [dict(row) async for row in cursor]
+        truncated = len(rows) > limit
+        rows = rows[:limit]
+
+        excerpts: dict[str, str] = {}
+        in_messages = [] if pattern is None else [r["id"] for r in rows if not r["title_match"]]
+        if in_messages:
+            # The window starts this many characters before the match, and
+            # moves back from the end of the message to stay full.
+            lead = max(0, (excerpt_chars - len(query)) // 2)
+            placeholders = ", ".join("?" for _ in in_messages)
+            # lower() folds A-Z only, as LIKE does, and keeps the length of
+            # the text: hit is the position of the match in content. The
+            # newest message is the last one in the order of the transcript
+            # (created_at, id), as get_message_page reads it.
+            async with self._read(
+                "SELECT session_id,"
+                " substr(content, MAX(1, MIN(hit - ?, size - ? + 1)), ?) AS excerpt"
+                " FROM (SELECT session_id, content,"
+                "       instr(lower(content), lower(?)) AS hit, length(content) AS size"
+                "       FROM messages WHERE id IN ("
+                "         SELECT (SELECT m.id FROM messages m"
+                "                 WHERE m.session_id = s.id"
+                f"                  AND m.role IN {_SEARCHED_ROLES_SQL}"
+                "                   AND m.content LIKE ? ESCAPE '\\'"
+                "                 ORDER BY m.created_at DESC, m.id DESC LIMIT 1)"
+                f"        FROM sessions s WHERE s.id IN ({placeholders})))",
+                (lead, excerpt_chars, excerpt_chars, query, pattern, *in_messages),
+            ) as cursor:
+                excerpts = {row["session_id"]: row["excerpt"] async for row in cursor}
+
+        for row in rows:
+            match = None
+            if pattern is not None:
+                match = "title" if row["title_match"] else "message"
+            row.pop("title_match", None)
+            row["match"] = match
+            row["excerpt"] = excerpts.get(row["id"], "") if match == "message" else None
+        return rows, truncated
 
     async def touch_session(self, session_id: str) -> None:
         now = datetime.now(timezone.utc).isoformat()
