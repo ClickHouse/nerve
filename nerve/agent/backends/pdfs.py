@@ -4,9 +4,11 @@ A PDF goes to the Claude API as a ``document`` block. The Messages API takes
 at most 100 pages of PDF in one request on a model with a 200k context window
 (600 on the others), so a longer PDF fails the turn: the CLI drops the block
 and the chat shows "API Error: a document in the conversation could not be
-processed and was removed". The checks here find such a PDF before it is
-sent, so the agent gets a note instead and can read the saved file with its
-tools.
+processed and was removed". Each page also costs context, on any model.
+Nerve therefore sends at most ``MAX_PDF_PAGES`` pages of PDF with one
+message, on every model. The checks here find a PDF over that before it is
+sent, so the agent gets a note instead and reads the parts that it needs
+from the saved file with its tools.
 
 The page count uses only the standard library: it counts the page objects
 (``/Type /Page``) in the file and in its compressed object streams. It reads
@@ -22,8 +24,10 @@ import binascii
 import re
 import zlib
 
-# The lower of the API's two per-request limits, so it holds for every model.
-MAX_PDF_PAGES = 100
+# Pages of PDF that one message sends to the model, the same on every model.
+# It is below both of the API's per-request limits (100 and 600 pages); a
+# longer PDF is read from its saved copy with tools.
+MAX_PDF_PAGES = 50
 
 # The PDF header may come after some leading bytes, within the first 1024.
 _HEADER_WINDOW = 1024
@@ -80,10 +84,10 @@ def count_pdf_pages(raw: bytes) -> int | None:
 
 
 class PdfPageBudget:
-    """The pages of PDF that one request to the model can still take.
+    """The pages of PDF that one message can still send to the model.
 
-    The API's page limit holds for the whole request, so the PDFs of one
-    message share it: :meth:`admit` takes each PDF's pages from what is
+    The limit holds for the whole message, as the API's own limit holds for
+    the whole request, so the PDFs of one message share it: :meth:`admit` takes each PDF's pages from what is
     left, and refuses a PDF that does not fit.
     """
 
@@ -106,14 +110,14 @@ class PdfPageBudget:
         pages = count_pdf_pages(raw) or 0
         if pages > MAX_PDF_PAGES:
             return (
-                f"the PDF has {pages} pages, and the model takes at most "
-                f"{MAX_PDF_PAGES} pages of PDF in one request"
+                f"the PDF has {pages} pages, and a message sends at most "
+                f"{MAX_PDF_PAGES} pages of PDF to the model"
             )
         if pages > self.pages_left:
             return (
                 f"the PDF has {pages} pages, and with the PDFs before it in "
                 f"this message that is more than the {MAX_PDF_PAGES} pages "
-                "of PDF that the model takes in one request"
+                "of PDF that a message sends to the model"
             )
         self.pages_left -= pages
         return None

@@ -1759,8 +1759,8 @@ class ClaudeClient(AgentClient):
         text = self._escape_slash(turn.text)
         if text:
             blocks.append({"type": "text", "text": text})
-        # The API's PDF page limit holds for the whole request, so all PDFs
-        # of the message share it.
+        # The PDF page limit holds for the whole message, so all PDFs of
+        # the message share it.
         pdf_pages = PdfPageBudget()
         for img in (turn.images or []) + (turn.documents or []):
             # Text files are inlined as text context blocks
@@ -1797,8 +1797,8 @@ class ClaudeClient(AgentClient):
                     })
                     continue
 
-            # A PDF over the API's page limit would fail the turn, and the
-            # CLI would drop it anyway: send a note with its path instead.
+            # A PDF over the page limit fills the context, and one over the
+            # API's limit would fail the turn: send a note with its path.
             if block_type == "document":
                 pdf_error = pdf_pages.admit(img.get("data", ""))
                 if pdf_error:

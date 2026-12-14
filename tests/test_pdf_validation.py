@@ -118,8 +118,8 @@ def test_a_pdf_at_the_limit_can_be_sent():
 def test_a_pdf_over_the_limit_cannot_be_sent():
     error = _validate(_b64(_object_stream_pdf(MAX_PDF_PAGES + 1)))
     assert error == (
-        f"the PDF has {MAX_PDF_PAGES + 1} pages, and the model takes at most "
-        f"{MAX_PDF_PAGES} pages of PDF in one request"
+        f"the PDF has {MAX_PDF_PAGES + 1} pages, and a message sends at most "
+        f"{MAX_PDF_PAGES} pages of PDF to the model"
     )
 
 
@@ -137,14 +137,14 @@ def test_data_that_is_not_a_pdf_cannot_be_sent():
 def test_the_pdfs_of_one_request_share_the_page_limit():
     budget = PdfPageBudget()
 
-    assert budget.admit(_b64(_plain_pdf(60))) is None
-    assert budget.admit(_b64(_object_stream_pdf(60))) == (
-        "the PDF has 60 pages, and with the PDFs before it in this message "
-        f"that is more than the {MAX_PDF_PAGES} pages of PDF that the model "
-        "takes in one request"
+    assert budget.admit(_b64(_plain_pdf(30))) is None
+    assert budget.admit(_b64(_object_stream_pdf(30))) == (
+        "the PDF has 30 pages, and with the PDFs before it in this message "
+        f"that is more than the {MAX_PDF_PAGES} pages of PDF that a message "
+        "sends to the model"
     )
-    # The refused PDF took nothing: 40 more pages still fit.
-    assert budget.admit(_b64(_plain_pdf(40))) is None
+    # The refused PDF took nothing: 20 more pages still fit.
+    assert budget.admit(_b64(_plain_pdf(20))) is None
     assert budget.pages_left == 0
     # A PDF whose pages cannot be counted takes nothing and is sent as before.
     assert budget.admit(_b64(b"%PDF-1.7\n<</Encrypt 5 0 R>>\n%%EOF")) is None
@@ -178,8 +178,8 @@ def test_a_long_pdf_becomes_a_note_with_its_path():
     blocks = _client()._build_content_blocks(turn)
 
     assert blocks[1] == {"type": "text", "text": (
-        "[PDF not attached: the PDF has 992 pages, and the model takes at most "
-        f"{MAX_PDF_PAGES} pages of PDF in one request. The file is at "
+        "[PDF not attached: the PDF has 992 pages, and a message sends at most "
+        f"{MAX_PDF_PAGES} pages of PDF to the model. The file is at "
         "/w/.uploads/s/book.pdf. Read the parts that you need from there.]"
     )}
     assert all(b["type"] != "document" for b in blocks)
@@ -200,7 +200,7 @@ def test_a_long_pdf_without_a_path_points_to_the_message():
 
 
 def test_the_pdfs_of_one_message_share_the_page_limit():
-    first, second, third = _plain_pdf(60), _plain_pdf(60), _plain_pdf(30)
+    first, second, third = _plain_pdf(30), _plain_pdf(30), _plain_pdf(20)
     turn = TurnInput(
         text="compare these",
         images=[_pdf(first, path="/w/a.pdf")],
@@ -212,9 +212,9 @@ def test_the_pdfs_of_one_message_share_the_page_limit():
     assert [b["type"] for b in blocks] == ["text", "document", "text", "document"]
     assert blocks[1]["source"]["data"] == _b64(first)
     assert blocks[2]["text"] == (
-        "[PDF not attached: the PDF has 60 pages, and with the PDFs before it "
+        "[PDF not attached: the PDF has 30 pages, and with the PDFs before it "
         f"in this message that is more than the {MAX_PDF_PAGES} pages of PDF "
-        "that the model takes in one request. The file is at /w/b.pdf. Read "
+        "that a message sends to the model. The file is at /w/b.pdf. Read "
         "the parts that you need from there.]"
     )
     assert blocks[3]["source"]["data"] == _b64(third)
@@ -243,3 +243,10 @@ def test_start_turn_builds_the_blocks_off_the_event_loop():
 
     assert threads and threads[0] != threading.get_ident()
     assert [b["type"] for b in sent[0]["message"]["content"]] == ["text", "document"]
+
+
+def test_the_limit_is_50_pages_on_every_model():
+    # Below both API limits (100 and 600 pages), so no model check is needed.
+    assert MAX_PDF_PAGES == 50
+    assert _validate(_b64(_plain_pdf(50))) is None
+    assert _validate(_b64(_plain_pdf(51))) is not None
