@@ -479,6 +479,17 @@ async def lifespan(app: FastAPI):
     except Exception as e:  # noqa: BLE001 — the wizard's scratch file must never stop a boot
         logger.warning("Setup state could not be retired at boot: %s", e)
 
+    # The parts of TOOLS.md and AGENTS.md that are still what an earlier
+    # release wrote get this release's text, before a session reads them.
+    try:
+        from nerve.workspace_upgrade import upgrade_workspace_files
+
+        upgrade_workspace_files(
+            config.workspace, config.memory.backend, lockdown=config.lockdown,
+        )
+    except Exception as e:  # noqa: BLE001 - workspace text must never stop a boot
+        logger.warning("Workspace files could not be brought up to date: %s", e)
+
     # Clear CLAUDECODE env var to prevent nested session detection by claude-agent-sdk
     os.environ.pop("CLAUDECODE", None)
 

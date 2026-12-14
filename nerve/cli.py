@@ -2280,6 +2280,11 @@ def doctor_report(config, config_source: str = "", check_api: bool = False) -> s
         budget_warning = _memory_budget_warning(config)
         if budget_warning:
             warnings.append(budget_warning)
+        from nerve.workspace_upgrade import tool_list_warning
+
+        tool_list = tool_list_warning(config.workspace)
+        if tool_list:
+            warnings.append(tool_list)
     elif _is_docker_mode(config):
         # The host side of a Docker deployment: config names the container's
         # path, which this host may not even stat. The files live at the mount.
