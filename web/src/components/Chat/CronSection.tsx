@@ -10,7 +10,7 @@ import { useCronStore, type CronChat, type CronJob } from '../../stores/cronStor
 import { useNow } from '../../hooks/useNow';
 import { parseTimestamp } from '../../utils/dateGroups';
 import {
-  buildCronBoard, cronJobChat, cronJobOfSession, cronJobState, cronRunState, NO_RESULT_TEXT, shortCost,
+  buildCronBoard, cronJobChat, cronJobOfChat, cronJobState, cronRunState, NO_RESULT_TEXT, shortCost,
   shortDuration, shortSpan, shortStart, shortUntil, spanMs, type CronFamily, type CronJobState,
 } from '../../utils/cronBoard';
 import { describeSchedule } from '../Cron/utils';
@@ -250,11 +250,13 @@ function ChatRow({ chat, active, deep, now, workflow, onSelect }: {
   );
 }
 
-function JobRow({ job, label, now, activeSession, open, deep = false, onToggle, onOpen, onSelect, onOpenCronPage }: {
+function JobRow({ job, label, now, activeSession, mine, open, deep = false, onToggle, onOpen, onSelect, onOpenCronPage }: {
   job: CronJob;
   label: string;
   now: number;
   activeSession: string;
+  /** The chat on screen is one of this job's. */
+  mine: boolean;
   /** Its chats are listed under it. */
   open: boolean;
   /** Under a family: indented one step. */
@@ -273,7 +275,6 @@ function JobRow({ job, label, now, activeSession, open, deep = false, onToggle, 
 
   const state = cronJobState(job);
   const chat = cronJobChat(job);
-  const mine = cronJobOfSession(activeSession) === job.id;
   const done = job.last_finished;
 
   let when = '';
@@ -446,7 +447,10 @@ export function CronSection({ activeSession, onSelect }: {
   const now = useNow(15000, open);
 
   const board = useMemo(() => buildCronBoard(jobs), [jobs]);
-  const activeJob = cronJobOfSession(activeSession);
+  const chatsRead = useCronBoardStore(s => s.chats);
+  const activeJob = useMemo(
+    () => cronJobOfChat(activeSession, jobs, chatsRead), [activeSession, jobs, chatsRead],
+  );
 
   // The job of the chat on screen shows its chats, and so does its family,
   // until they are folded by hand. A change of the chat's job unfolds again.
@@ -538,6 +542,7 @@ export function CronSection({ activeSession, onSelect }: {
       label={label(job.id)}
       now={now}
       activeSession={activeSession}
+      mine={activeJob === job.id}
       open={!folded && openJobs.has(job.id)}
       deep={deep}
       onToggle={toggleJob}

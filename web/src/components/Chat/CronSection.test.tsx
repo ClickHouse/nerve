@@ -189,6 +189,27 @@ describe('a workflow job', () => {
     expect(row('digest')).toHaveAccessibleName('digest: The last run succeeded, 12m. Two items sent');
   });
 
+  it('is the job of its chat on screen, though the id of that chat does not name it', async () => {
+    mocks.calls.getCronChats.mockResolvedValue({
+      chats: [chat('workflow:wfr-1', { job_id: 'nightly', summary: null })],
+    });
+    await renderSection([
+      job('digest', succeeded('digest', 12, 'Two items sent')),
+      job('nightly', {
+        kind: 'workflow',
+        last_finished: {
+          status: 'success', started_at: ago(13), finished_at: ago(12), summary: null, error: null,
+          session_id: 'workflow:wfr-1',
+        },
+      }),
+    ], 'workflow:wfr-1');
+
+    // Its chats are unfolded, as for the chat of any other job.
+    await waitFor(() => expect(mocks.calls.getCronChats).toHaveBeenCalledWith('nightly', 5));
+    expect(row('nightly')).toHaveAttribute('aria-expanded', 'true');
+    expect(row('digest')).toHaveAttribute('aria-expanded', 'false');
+  });
+
   it('says the same of its chats, with no time that the start took', async () => {
     const user = userEvent.setup();
     mocks.calls.getCronChats.mockResolvedValue({

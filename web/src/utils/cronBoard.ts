@@ -80,6 +80,24 @@ export function cronJobOfSession(sessionId: string): string | null {
 }
 
 /**
+ * The cron job that a chat belongs to. The id of a cron session names its
+ * job. The chat of a workflow job (`workflow:<run id>`) does not: it is
+ * looked for among the chats that the jobs are known to have, `chats` being
+ * the chats that the list has read, by job id.
+ */
+export function cronJobOfChat(
+  sessionId: string, jobs: CronJob[], chats: Record<string, { session_id: string }[]> = {},
+): string | null {
+  const named = cronJobOfSession(sessionId);
+  if (named || !sessionId) return named;
+  const owner = jobs.find(job => job.running?.session_id === sessionId
+    || job.last_finished?.session_id === sessionId || job.last_run?.session_id === sessionId
+    || job.last_session_id === sessionId
+    || chats[job.id]?.some(chat => chat.session_id === sessionId));
+  return owner?.id ?? null;
+}
+
+/**
  * The chat that a click on the job opens: of the run that goes on, else of
  * the latest result, else the latest chat of the job that exists.
  */

@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { CronJob } from '../stores/cronStore';
 import {
-  buildCronBoard, cronJobActivity, cronJobChat, cronJobOfSession, cronJobState, cronLabels,
+  buildCronBoard, cronJobActivity, cronJobChat, cronJobOfChat, cronJobOfSession, cronJobState, cronLabels,
   cronRunState, shortCost, shortDuration, shortSpan, shortStart, shortUntil, spanMs,
 } from './cronBoard';
 
@@ -106,6 +106,29 @@ describe('the job of a session', () => {
     expect(cronJobOfSession('a1b2c3d4')).toBeNull();
     expect(cronJobOfSession('hook:deploy')).toBeNull();
     expect(cronJobOfSession('cron:')).toBeNull();
+  });
+});
+
+describe('the job of a chat', () => {
+  const nightly = job('nightly', {
+    kind: 'workflow', last_finished: { ...done('success'), session_id: 'workflow:wfr-2' },
+  });
+
+  it('is named by the id of a cron session, whatever the jobs are', () => {
+    expect(cronJobOfChat('cron:digest:20300101-080000-0a1b2c3d', [])).toBe('digest');
+  });
+
+  it('is found among the chats of the jobs for the chat of a workflow job', () => {
+    expect(cronJobOfChat('workflow:wfr-2', [job('digest'), nightly])).toBe('nightly');
+    // An earlier chat of the job, once the list has read the job's chats.
+    expect(cronJobOfChat('workflow:wfr-1', [nightly])).toBeNull();
+    expect(cronJobOfChat('workflow:wfr-1', [nightly], { nightly: [{ session_id: 'workflow:wfr-1' }] }))
+      .toBe('nightly');
+  });
+
+  it('is null for a chat of no job, and for no chat', () => {
+    expect(cronJobOfChat('a1b2c3d4', [nightly])).toBeNull();
+    expect(cronJobOfChat('', [job('digest', { last_session_id: '' })])).toBeNull();
   });
 });
 

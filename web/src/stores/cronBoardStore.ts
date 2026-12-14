@@ -1,7 +1,7 @@
 import { create } from 'zustand';
 import { api } from '../api/client';
 import { cronJobActivity } from '../utils/cronBoard';
-import type { CronChat, CronJob } from './cronStore';
+import type { CronChat, CronJob, CronRunning } from './cronStore';
 
 /**
  * The cron jobs as the session list shows them (`CronSection`): the jobs with
@@ -81,6 +81,12 @@ let pending: ReturnType<typeof setTimeout> | null = null;
 let pace = BOARD_REFRESH_MS;
 /** A load was asked for while the tab was hidden: it runs when the tab shows again. */
 let owed = false;
+/**
+ * The runs that the server announced, by job, with the time of the
+ * announcement. A list that was asked for before that time does not have
+ * the run: its answer must not take the run off the screen.
+ */
+const announced = new Map<string, { at: number; running: CronRunning }>();
 /** The jobs whose chats the list shows. */
 const wanted = new Set<string>();
 /** Counts the requests for a job's chats, so that only the answer to the latest one is kept. */
@@ -111,13 +117,20 @@ export const useCronBoardStore = create<CronBoardState>((set, get) => ({
 
   load: async () => {
     const load = ++loads;
-    lastLoad = Date.now();
+    const asked = Date.now();
+    lastLoad = asked;
     loading += 1;
     try {
       const answer = await api.listCronJobs();
       if (load !== loads) return;
       // An answer without a list (a server without the scheduler) is no jobs.
-      const jobs: CronJob[] = Array.isArray(answer?.jobs) ? answer.jobs : [];
+      const listed: CronJob[] = Array.isArray(answer?.jobs) ? answer.jobs : [];
+      // A run that was announced after this list was asked for is not in it.
+      const jobs = listed.map((job) => {
+        const start = announced.get(job.id);
+        return start && start.at >= asked && !job.running ? { ...job, running: start.running } : job;
+      });
+      for (const [jobId, start] of announced) if (start.at < asked) announced.delete(jobId);
       const before = new Map(get().jobs.map(job => [job.id, job]));
       set({ jobs, loaded: true });
       // The chats of an open job follow its runs. A job whose chats could
@@ -174,13 +187,13 @@ export const useCronBoardStore = create<CronBoardState>((set, get) => ({
 
   noteRun: (jobId: string, running: boolean, sessionId: string | null = null) => {
     if (running) {
+      const run = { runs: 1, started_at: new Date().toISOString(), session_id: sessionId };
+      announced.set(jobId, { at: Date.now(), running: run });
       set(s => ({
-        jobs: s.jobs.map(job => (
-          job.id === jobId && !job.running
-            ? { ...job, running: { runs: 1, started_at: new Date().toISOString(), session_id: sessionId } }
-            : job
-        )),
+        jobs: s.jobs.map(job => (job.id === jobId && !job.running ? { ...job, running: run } : job)),
       }));
+    } else {
+      announced.delete(jobId);
     }
     get().touch();
   },

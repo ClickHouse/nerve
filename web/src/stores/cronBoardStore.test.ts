@@ -189,6 +189,39 @@ describe('following the runs', () => {
     expect(api.listCronJobs).toHaveBeenCalledTimes(1);
   });
 
+  it('keeps a run that was announced while a list was on its way', async () => {
+    await store().load();
+    let answer!: (value: unknown) => void;
+    api.listCronJobs.mockReturnValueOnce(new Promise(resolve => { answer = resolve; }));
+    const onItsWay = store().load();
+
+    // The list was asked for before the run started: it does not have it.
+    await vi.advanceTimersByTimeAsync(50);
+    store().noteRun('digest', true, 'cron:digest:x');
+    answer({ jobs: [job('digest')] });
+    await onItsWay;
+    expect(store().jobs[0].running?.session_id).toBe('cron:digest:x');
+
+    // A list that was asked for after the announcement knows better.
+    await vi.advanceTimersByTimeAsync(board.BOARD_REFRESH_MS);
+    expect(store().jobs[0].running).toBeFalsy();
+  });
+
+  it('does not bring back a run that has ended meanwhile', async () => {
+    await store().load();
+    let answer!: (value: unknown) => void;
+    api.listCronJobs.mockReturnValueOnce(new Promise(resolve => { answer = resolve; }));
+    const onItsWay = store().load();
+
+    await vi.advanceTimersByTimeAsync(50);
+    store().noteRun('digest', true, 'cron:digest:x');
+    store().noteRun('digest', false);
+    answer({ jobs: [job('digest')] });
+    await onItsWay;
+
+    expect(store().jobs[0].running).toBeFalsy();
+  });
+
   it('leaves a job that is running already as it is', async () => {
     api.listCronJobs.mockResolvedValue({ jobs: [job('digest', { running: going('cron:digest:first') })] });
     await store().load();
