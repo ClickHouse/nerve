@@ -116,7 +116,6 @@ async def api(db, tmp_path, bypass_auth, monkeypatch):
     workspace.mkdir()
     cfg = NerveConfig.from_dict({"workspace": str(workspace), "agent": {"backend": "claude"}})
     engine = AgentEngine(cfg, db)
-    engine._STOP_WAIT_SECONDS = 0.3
     monkeypatch.setattr(deps_module, "_deps", deps_module.RouteDeps(engine=engine, db=db))
     await engine.sessions.get_or_create(SID, source="web", backend="claude", actor=None)
     app = FastAPI()

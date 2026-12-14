@@ -87,7 +87,9 @@ async def _engine(db, tmp_path, client: _Client) -> AgentEngine:
     workspace.mkdir(parents=True, exist_ok=True)
     cfg = NerveConfig.from_dict({"workspace": str(workspace), "agent": {"backend": "claude"}})
     engine = AgentEngine(cfg, db)
-    engine._STOP_WAIT_SECONDS = 0.5
+    # The stop wait keeps its production value: a stop returns as soon as the
+    # turn ends, and the turn's last database writes can take longer than a
+    # short wait on a busy CI runner.
     engine._STOP_ALL_SETTLE_SECONDS = 0.2
     await engine.sessions.get_or_create(SID, title="t", source="web", backend="claude", actor=None)
 
