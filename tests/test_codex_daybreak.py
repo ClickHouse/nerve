@@ -307,7 +307,8 @@ class TestTurns:
             ("turn/start", _turn_params("hello")),
         ]
         assert set(backend.thread_params(spec)) == {
-            "cwd", "model", "sandbox", "approvalPolicy", "developerInstructions",
+            "cwd", "model", "sandbox", "approvalPolicy", "approvalsReviewer",
+            "developerInstructions",
         }
 
     async def test_on_sends_the_program_of_the_model(self, tmp_path, monkeypatch, caplog):

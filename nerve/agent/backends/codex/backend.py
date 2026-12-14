@@ -80,7 +80,7 @@ logger = logging.getLogger(__name__)
 # [codex.min_version, codex.max_version), but the model catalog depends on
 # the CLI version: the catalog of an older CLI can be without the models of
 # codex.models, and then the model menu shows only codex.model.
-TESTED_CLI_VERSION = "0.172.0"
+TESTED_CLI_VERSION = "0.177.4"
 
 
 def _parse_version(value: str) -> tuple[int, ...] | None:
@@ -936,6 +936,11 @@ class CodexBackend:
             # review-loop verifier legs to enforce workspace-write.
             "sandbox": str(spec.extra.get("sandbox") or "") or self.codex.sandbox,
             "approvalPolicy": self.codex.approval_policy,
+            # Approval requests go to the person, through Nerve's approval
+            # cards. From codex-cli 0.175.0, an OpenAI session with
+            # workspace-write and on-request approvals sends them to Codex's
+            # own reviewer agent when this is unset.
+            "approvalsReviewer": "user",
             "developerInstructions": spec.system_prompt + self._notes(),
         }
         return params
