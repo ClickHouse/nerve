@@ -212,10 +212,12 @@ It returns at once, with JSON: `session_id` and `status` (`running`).
   already does not run again; the answer is the `session_id` and the
   session's `status` now (`running`, `waiting_for_answer`, `done` or
   `failed`).
-  - With `session_id`, the key goes to the engine with the message, as the
-    web chat's message ID: a message with a key that a turn of the session
-    took in the last 10 minutes runs nothing. An answer to an `ask_user`
-    question takes the key too.
+  - With `session_id`, the key of the person goes to the engine with the
+    message, as the web chat's message ID (`mcp:<actor ID>:<key>`): a
+    message with a key that a turn of the same person in the session took
+    in the last 10 minutes runs nothing. The same key of another person is
+    a different message. An answer to an `ask_user` question takes the key
+    too.
   - Without `session_id`, the session that `agent_send` started for the same
     person with the same key is the session of the message (Nerve writes the
     key once, in `origin_detail` `idempotency_key`, when it creates the

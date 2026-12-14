@@ -394,6 +394,46 @@ class TestIdempotencyKey:
         assert other["session_id"] != first["session_id"]
         assert len(runtime.turns) == 4
 
+    @pytest.mark.parametrize("how", ["message", "answer"])
+    async def test_the_same_key_of_two_persons_in_one_session_runs_both(
+        self, instance, runtime, how,
+    ):
+        """Two members of a shared session choose the same key, each for a
+        message of their own (or an answer to an ask_user question): each
+        message runs."""
+        engine = instance.engine
+        engine.set_notification_service(NotificationService(engine.config, instance.db, engine))
+        alice, bob = instance.person(), instance.person(BOB, "Bob")
+        alice_sid = await instance.connect(alice)
+        bob_sid = await instance.connect(bob)
+        first = await _send(instance, alice, alice_sid, "hello")
+        session_id = first["session_id"]
+        await _read(instance, alice, alice_sid, session_id)
+        await _settle(instance, session_id)
+
+        mine = await _send(instance, alice, alice_sid, "deploy eu", session_id, key="msg-1")
+        await _read(instance, alice, alice_sid, session_id)
+        await _settle(instance, session_id)
+        if how == "answer":
+            await instance.db.create_notification(
+                "n-4", session_id, "question", "Which region?", options=["eu", "us"],
+            )
+        theirs = await _send(instance, bob, bob_sid, "deploy us", session_id, key="msg-1")
+        await _read(instance, bob, bob_sid, session_id)
+        await _settle(instance, session_id)
+
+        assert mine == theirs == {"session_id": session_id, "status": "running"}
+        assert len(runtime.turns) == 3
+        assert "deploy eu" in runtime.turns[1] and "deploy us" in runtime.turns[2]
+        if how == "answer":
+            assert (await instance.db.get_notification("n-4"))["answered_by_actor_id"] == BOB
+        # A repeat of each person's key still runs nothing.
+        for person, sid, text in ((alice, alice_sid, "deploy eu"), (bob, bob_sid, "deploy us")):
+            again = await _send(instance, person, sid, text, session_id, key="msg-1")
+            assert again == {"session_id": session_id, "status": "done"}
+        await _settle(instance, session_id)
+        assert len(runtime.turns) == 3
+
     async def test_an_answer_with_a_key_is_taken_once(self, instance, runtime):
         engine = instance.engine
         engine.set_notification_service(NotificationService(engine.config, instance.db, engine))

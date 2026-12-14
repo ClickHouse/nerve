@@ -211,17 +211,17 @@ async def _new_session(
 
 
 async def _run(
-    engine: "AgentEngine", session_id: str, message: str, person: Actor, key: str | None,
-    delivery: int | None,
+    engine: "AgentEngine", session_id: str, message: str, person: Actor,
+    msg_id: str | None, delivery: int | None,
 ) -> None:
     """The person's message as a turn of the web chat. The engine records how
-    the turn ends, and runs nothing for a key that a run took already. A run
-    that ends before the engine records it ends the delivery (see
-    :func:`_no_run`)."""
+    the turn ends, and runs nothing for a message ID (see :func:`_msg_id`)
+    that a run took already. A run that ends before the engine records it
+    ends the delivery (see :func:`_no_run`)."""
     try:
         result = await engine.run_turn(
             session_id, message, "web", "web", actor=person, origin=MCP_LABEL,
-            client_msg_id=key,
+            client_msg_id=msg_id,
         )
     except Exception as e:  # noqa: BLE001 - recorded for agent_session
         logger.info("agent_send turn in %s did not run: %s", session_id, e)
@@ -292,10 +292,10 @@ def _waits_to_start(engine: "AgentEngine", delivery: dict) -> bool:
 
 def _start(
     engine: "AgentEngine", session_id: str, message: str, person: Actor,
-    key: str | None = None, delivery: int | None = None,
+    msg_id: str | None = None, delivery: int | None = None,
 ) -> None:
     task = asyncio.create_task(
-        _run(engine, session_id, message, person, key, delivery),
+        _run(engine, session_id, message, person, msg_id, delivery),
         name=f"agent_send:{session_id}",
     )
     tasks = _runs.setdefault(session_id, set())
@@ -356,6 +356,15 @@ async def _closed(db: Any, session_id: str) -> bool:
     return row is None or row.get("status") == "archived"
 
 
+def _msg_id(person: Actor, key: str | None) -> str | None:
+    """The message ID of the person's ``key`` for the engine (its
+    ``client_msg_id``): ``mcp:<actor ID>:<key>``. The same key of another
+    person, or a message ID of the web chat, is another message of the
+    session. The origin detail of a new session keeps the key itself (see
+    :func:`_keyed_session`)."""
+    return None if key is None else f"{MCP_LABEL}:{person.actor_id}:{key}"
+
+
 async def _keyed_session(engine: "AgentEngine", person: Actor, key: str) -> str | None:
     """The person's session that agent_send started with the message of
     ``key``."""
@@ -373,9 +382,10 @@ async def agent_send_handler(ctx: ToolContext, args: dict) -> ToolResult:
 
     With ``idempotency_key``, a message that agent_send took already does not
     run again, and the answer is the session and its status now. For a
-    continued session, the key goes to the engine as the run's
-    ``client_msg_id``: a run with a key that a run of the session took in the
-    last 10 minutes runs nothing. Without ``session_id``, the person's
+    continued session, the person's key goes to the engine as the run's
+    ``client_msg_id`` (see :func:`_msg_id`): a run with an ID that a run of
+    the session took in the last 10 minutes runs nothing. Without
+    ``session_id``, the person's
     session that agent_send started with the same key (in its origin detail)
     is the session of the message: the message is not sent again when a turn
     of it ran or runs, and it goes in with the key when none did. Sends of
@@ -397,11 +407,12 @@ async def agent_send_handler(ctx: ToolContext, args: dict) -> ToolResult:
         return ToolResult.text(str(NotAcceptingTurnsError()), is_error=True)
 
     session_id = args.get("session_id")
+    msg_id = _msg_id(person, key)
     async with _one_send_per_key(person, key):
         if session_id:
             if await person_session(ctx.db, session_id) is None:
                 return ToolResult.text(NOT_FOUND.format(session_id=session_id), is_error=True)
-            if key is not None and engine.client_msg_seen(session_id, key):
+            if msg_id is not None and engine.client_msg_seen(session_id, msg_id):
                 return await _sent(engine, session_id)
             # The person's own message into an archived session opens it
             # again, as in the web chat.
@@ -414,9 +425,9 @@ async def agent_send_handler(ctx: ToolContext, args: dict) -> ToolResult:
                 await _no_run(engine, session_id, delivery, "failed", refused)
                 return ToolResult.text(refused, is_error=True)
             if answered:
-                if key is not None:
+                if msg_id is not None:
                     # The answer is the message of the key.
-                    engine.client_msg_seen(session_id, key, record=True)
+                    engine.client_msg_seen(session_id, msg_id, record=True)
                 if await _closed(ctx.db, session_id):
                     # The answer is stored, and a closed session runs no turn.
                     await _no_run(engine, session_id, delivery, "failed", ANSWER_NOT_RUN)
@@ -426,7 +437,7 @@ async def agent_send_handler(ctx: ToolContext, args: dict) -> ToolResult:
             keyed = await _keyed_session(engine, person, key) if key is not None else None
             if keyed is not None:
                 if (
-                    engine.client_msg_seen(keyed, key)
+                    engine.client_msg_seen(keyed, msg_id)
                     or _running(engine, keyed)
                     or await latest_turn(engine.db, keyed) is not None
                 ):
@@ -440,7 +451,7 @@ async def agent_send_handler(ctx: ToolContext, args: dict) -> ToolResult:
                     return ToolResult.text("No session could be created", is_error=True)
             delivery = await _delivered(engine, session_id, person)
 
-        _start(engine, session_id, message, person, key, delivery)
+        _start(engine, session_id, message, person, msg_id, delivery)
     return _json({"session_id": session_id, "status": "running"})
 
 
