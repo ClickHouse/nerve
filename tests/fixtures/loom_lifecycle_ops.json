@@ -5,6 +5,44 @@
   ],
   "generated_by": "scripts/loom_contract_fixture.py",
   "ops": {
+    "code.repos": {
+      "idempotent": true,
+      "listed": false,
+      "request": {
+        "properties": {},
+        "required": [],
+        "type": "object"
+      },
+      "result": {
+        "properties": {
+          "repos": {
+            "items": {
+              "properties": {
+                "branch": {
+                  "type": "string"
+                },
+                "namespace": {
+                  "type": "string"
+                },
+                "readable": {
+                  "type": "boolean"
+                },
+                "repo": {
+                  "type": "string"
+                },
+                "stage": {
+                  "type": "string"
+                }
+              },
+              "type": "object"
+            },
+            "type": "array"
+          }
+        },
+        "type": "object"
+      },
+      "tool": "loom_op"
+    },
     "context.pack": {
       "idempotent": true,
       "listed": true,
@@ -250,11 +288,11 @@
     }
   },
   "ops_named_in_prompts": [
+    "code.search",
     "memory.list",
     "memory.related",
     "namespace.list_mine",
     "namespace.validate",
-    "working_memory.*",
     "working_memory.append",
     "working_memory.delete",
     "working_memory.replace",

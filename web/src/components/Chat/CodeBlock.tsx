@@ -2,8 +2,10 @@ import { useState, useRef, type ReactNode } from 'react';
 import { Copy, Check } from '../ui/icons';
 import { IconButton } from '../ui';
 import { copyToClipboard } from '../../utils/clipboard';
+import { useMessageViewEnv } from './view/messageViewEnv';
 
 export function CodeBlock({ className, children }: { className?: string; children: ReactNode }) {
+  const { copy } = useMessageViewEnv();
   const [copied, setCopied] = useState(false);
   const codeRef = useRef<HTMLElement>(null);
   const language = className?.replace(/^.*?language-/, '').replace(/\s.*$/, '') || '';
@@ -20,9 +22,11 @@ export function CodeBlock({ className, children }: { className?: string; childre
     <div className="relative group my-2">
       <div className="flex items-center justify-between bg-surface-raised border border-border rounded-t-md px-3 py-1">
         <span className="text-xs text-text-dim font-mono">{language}</span>
-        <IconButton label={copied ? 'Copied' : 'Copy'} size="xs" onClick={handleCopy}>
-          {copied ? <Check size={14} className="text-hue-emerald" /> : <Copy size={14} />}
-        </IconButton>
+        {copy && (
+          <IconButton label={copied ? 'Copied' : 'Copy'} size="xs" onClick={handleCopy}>
+            {copied ? <Check size={14} className="text-hue-emerald" /> : <Copy size={14} />}
+          </IconButton>
+        )}
       </div>
       {/* The `!` overrides graft this header onto the `.markdown-content pre`
           rule in index.css — load-bearing, do not drop them. */}

@@ -22,6 +22,8 @@ the GitHub CLI check gets what is left of :data:`BUDGET_SECONDS`.
 
 from __future__ import annotations
 
+from urllib.parse import urlsplit
+
 import logging
 import os
 import re
@@ -208,7 +210,11 @@ def _model_text(config: Any, sources: dict[str, str | None] | None) -> str:
 def _memory_text(config: Any, sources: dict[str, str | None] | None) -> str:
     if config.memory.backend == "loom":
         text = "Loom"
-    elif config.openai_api_key:
+    elif config.memory.embed_base_url and config.embedding_api_key:
+        text = f"memU; embeddings on (through {urlsplit(config.memory.embed_base_url).hostname})"
+    elif config.memory.embed_api_key:
+        text = "memU; embeddings on (key memory.embed_api_key)"
+    elif config.embedding_api_key:
         text = f"memU; embeddings on (OpenAI key {_origin(sources, 'openai_api_key')})"
     else:
         text = "memU; embeddings off, so recall is ranked by the model"

@@ -20,6 +20,8 @@ type Choice = 'embeddings' | 'without';
  * shown as managed: the choice is fixed on embeddings, the field says who
  * provides the key, and Continue sends nothing. With the Loom memory backend
  * there is nothing to choose: the step says so and Continue sends nothing.
+ * The same holds for a key in `memory.embed_api_key`: it wins over the OpenAI
+ * key, so the step names it and Continue sends nothing.
  */
 export function MemoryStep({ step, state }: { step: SetupStep; state: SetupState }) {
   const detail = step.detail as SetupMemoryDetail;
@@ -27,10 +29,11 @@ export function MemoryStep({ step, state }: { step: SetupStep; state: SetupState
   const fieldError = useSetupStore((s) => s.fieldError);
   const locked = step.read_only || step.status === 'blocked';
   const configured = detail.openai_api_key.configured;
-  const managed = secretManaged(detail.openai_api_key) !== null;
+  const endpointKey = detail.embed_key_set === true;
+  const managed = endpointKey || secretManaged(detail.openai_api_key) !== null;
   // Embeddings are the recommended choice, so a step not yet decided opens on
   // them; a step that was answered without a key reflects that answer.
-  const initialChoice: Choice = configured || step.status !== 'done' ? 'embeddings' : 'without';
+  const initialChoice: Choice = configured || endpointKey || step.status !== 'done' ? 'embeddings' : 'without';
 
   const [choice, setChoice] = useState<Choice>(initialChoice);
   const [key, setKey] = useState<string | null>('');
@@ -101,7 +104,14 @@ export function MemoryStep({ step, state }: { step: SetupStep; state: SetupState
         disabled={locked || managed}
       />
 
-      {choice === 'embeddings' && (
+      {endpointKey && (
+        <Notice tone="locked">
+          Embeddings use the key in memory.embed_api_key
+          {detail.embed_base_url ? `, through ${detail.embed_base_url}` : ''}. Change it in the configuration.
+        </Notice>
+      )}
+
+      {choice === 'embeddings' && !endpointKey && (
         <>
           <SecretField
             label="OpenAI API key"

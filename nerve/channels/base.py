@@ -119,8 +119,10 @@ class OutboundRefused(Exception):
     """The transport refused a message by policy after the channel allowed it.
 
     A channel whose policy is decided outside Nerve, for example by a channel
-    gateway, raises it from :meth:`BaseChannel.send`. The router reports it
-    as a refusal, not as a transport failure. ``reason`` is fit for the agent.
+    gateway, raises it from :meth:`BaseChannel.send`, and from
+    :meth:`BaseChannel.resolve_target` for a target that names nothing that
+    the channel can address. The router reports it as a refusal, not as a
+    transport failure. ``reason`` is fit for the agent.
     """
 
     def __init__(self, reason: str) -> None:
@@ -261,6 +263,17 @@ class BaseChannel(abc.ABC):
     # ------------------------------------------------------------------ #
     #  Optional: addressed delivery                                         #
     # ------------------------------------------------------------------ #
+
+    async def resolve_target(self, target: str) -> str:
+        """The target in the channel's own addressing, for a target that the caller names.
+
+        The router calls it before :meth:`authorize_outbound`, which then
+        checks the target that this returns. A channel that can find a
+        conversation by its name overrides it, and raises
+        :class:`OutboundRefused` when the name does not give exactly one
+        conversation. The default returns *target* as it is.
+        """
+        return target
 
     async def authorize_outbound(self, target: str) -> Decision:
         """Whether an agent may send an unsolicited message to *target*.

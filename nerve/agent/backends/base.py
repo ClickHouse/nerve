@@ -29,6 +29,8 @@ SnapshotFn = Callable[[str, str, "str | None"], Awaitable[None]]
 WakeupFn = Callable[[str, dict], Awaitable[Any]]
 # async (session_id, {"agent_id", "agent_type", "effort"}) -> None
 ObserveEffortFn = Callable[[str, dict], Awaitable[None]]
+# (agent_id) -> the note for the tool result, or None
+ElapsedNoteFn = Callable[[str], "str | None"]
 
 
 class BackendError(Exception):
@@ -98,6 +100,11 @@ class SessionSpec:
     # the effort a turn or a sub-agent runs at (details: agent_id, agent_type,
     # effort). Optional: a backend that can't observe it never calls it.
     observe_effort: ObserveEffortFn | None = None
+    # Called after a tool call with the id of the agent that made it (""
+    # for the main loop): the note to add to the tool result, with the time
+    # and how long the turn has run (nerve.agent.turn_clock), or None. A
+    # backend that has no hook after a tool call never calls it.
+    elapsed_note: ElapsedNoteFn | None = None
     cache_ttl: str = "5m"
     max_turns: int = 1000            # 0 = no cap
     idle_timeout: float = 900.0
@@ -115,8 +122,7 @@ class SessionSpec:
     inference_origin: str | None = None
     # Registry tools this session is not offered, beyond the backend's own
     # exclusions: the ones of no use on the surface the session is read on
-    # (nerve.agent.prompts.surface_excluded_tools), which the system prompt
-    # leaves out of its list as well.
+    # (nerve.agent.prompts.surface_excluded_tools).
     excluded_tools: frozenset[str] = frozenset()
     extra: dict[str, Any] = field(default_factory=dict)
 
@@ -139,6 +145,11 @@ class BackendCapabilities:
     # (AgentClient.context_usage) and can compact the conversation
     # (AgentClient.start_compact).
     supports_compact: bool = False
+    # A message can go into the running turn (AgentClient.steer).
+    supports_steer: bool = False
+    # A chat on this backend can be forked (POST /api/sessions/fork): the
+    # runtime can branch its native conversation.
+    supports_fork: bool = True
 
 
 @runtime_checkable
@@ -175,6 +186,25 @@ class AgentClient(Protocol):
         to wake the orchestrator). Backends without such a queue ignore it.
         """
         ...
+
+    async def steer(self, turn: TurnInput, client_msg_id: str) -> bool:
+        """Add a message to the running turn: the model reads it at its next
+        step. Returns ``False`` when the runtime did not take it (no turn,
+        a turn that cannot take input, a refusal); the engine then queues
+        the message. When the model reads it, :meth:`receive_turn` yields
+        ``SteerDelivered`` with ``client_msg_id``. The default: unsupported."""
+        return False
+
+    @property
+    def supports_steer(self) -> bool:
+        """Whether :meth:`steer` works on this client."""
+        return False
+
+    def arrived_steers(self) -> set[str]:
+        """The ids of steered messages that the model has, also when
+        :meth:`receive_turn` did not yield their ``SteerDelivered`` yet (its
+        consumer was stopped). The default: none."""
+        return set()
 
     async def stop_task(self, task_id: str) -> None:
         """Stop one background task (sub-agent, shell, workflow) of the
@@ -285,6 +315,20 @@ class AgentBackend(Protocol):
         """
         ...
 
+    def write_fork_conversation(
+        self, native_id: str, turn_id: str, cwd: str,
+    ) -> str | None:
+        """Write the conversation of a fork of *native_id* that ends with
+        the turn *turn_id*, when the runtime cannot branch at that turn
+        itself, and return its id: the fork then resumes that conversation
+        as its own. Return None when the runtime can branch there: the
+        client then forks (``SessionSpec.fork``).
+
+        Optional: the engine takes a backend without it to branch at every
+        turn. May read and write files, so the engine calls it in a thread.
+        """
+        ...
+
     def excluded_tools(self) -> set[str]:
         """Nerve-registry tool names NOT to expose for this backend.
 
@@ -307,8 +351,10 @@ def config_excluded_tools(config: Any, library: Any = None) -> set[str]:
 
     A tool that is offered but can only refuse costs a turn to find that
     out. ``send_channel_message`` is the case: outbound is off by default,
-    and with it off no destination is reachable. The memory tools are the
-    other: they serve memU, and with ``memory.backend: loom`` the agent
+    and with it off no destination is reachable. ``list_channel_conversations``
+    needs a channel that can list (``listing_channels``), and only hosted
+    Slack that is switched on can. The memory tools are another case:
+    they serve memU, and with ``memory.backend: loom`` the agent
     uses Loom's own tools from the MCP gateway's catalog instead.
     ``widget_state`` reads what the web chat's widgets saved, and without
     the sandbox that draws widgets there is no widget. ``publish_artifact``
@@ -321,6 +367,8 @@ def config_excluded_tools(config: Any, library: Any = None) -> set[str]:
     excluded: set[str] = set()
     if not config.outbound_channels:
         excluded.add("send_channel_message")
+    if not config.listing_channels:
+        excluded.add("list_channel_conversations")
     if not widgets_drawn(config):
         excluded.add(WIDGET_STATE_TOOL)
     if config.memory.backend == "loom":

@@ -530,12 +530,27 @@ PLAN_UPDATE_SCHEMA = {
     "required": ["plan_id", "content"],
 }
 
+# The plan statuses that plan_list filters by. No tool writes ``approved``,
+# but the web API can set it.
+PLAN_STATUSES = (
+    "pending", "implementing", "done", "failed", "declined", "superseded",
+    "closed", "approved",
+)
+# plan_list's filter for every plan.
+PLAN_LIST_ALL = "all"
+
 PLAN_LIST_SCHEMA = {
     "type": "object",
     "properties": {
         "status": {
             "type": "string",
-            "description": "Filter by status: 'pending', 'approved', 'declined', 'implementing', 'superseded', 'closed' (closed with its task, undecided), or empty for pending+implementing",
+            "enum": ["", PLAN_LIST_ALL, *PLAN_STATUSES],
+            "description": (
+                "Filter by status: 'pending', 'implementing', 'done', 'failed', "
+                "'declined', 'superseded', 'closed' (closed with its task, undecided) "
+                "or 'approved'; 'all' for every plan; empty (default) for pending "
+                "and implementing plans"
+            ),
             "default": "",
         },
     },
@@ -625,7 +640,11 @@ SKILL_READ_REFERENCE_SCHEMA = {
         "name": {"type": "string", "description": "Skill ID, as in the skill list: a name such as `deploy`, or `@scope/name`"},
         "path": {
             "type": "string",
-            "description": "Relative path within the skill's references/ directory",
+            "description": (
+                "The path of a file of the skill, relative to the skill folder, as skill_get lists "
+                "it (for example references/guide.md or assets/logo.png). A path relative to "
+                "references/ works too"
+            ),
         },
     },
     "required": ["name", "path"],
@@ -1109,7 +1128,8 @@ LIBRARY_PROPOSE_CHANGE_SCHEMA = {
             "type": "string",
             "description": (
                 "The folder of the candidate, relative to the workspace, for example "
-                "library-proposals/<slug>: SKILL.md and .md files under references/ only. A folder "
+                "library-proposals/<slug>: SKILL.md, .md and .svg files, and .png, .jpg, .jpeg, .gif "
+                "and .webp images, at most 5 names deep. A folder "
                 "under skills/ is accepted too"
             ),
         },
@@ -1196,6 +1216,9 @@ SEND_CHANNEL_MESSAGE_SCHEMA = {
                 "Conversation to post to, in that transport's own addressing. "
                 "Slack: a conversation id such as 'C0123ABCD', or "
                 "'C0123ABCD:1700000000.000100' to reply inside a thread. "
+                "Where list_channel_conversations is offered, also a channel "
+                "name such as '#deploys', or '#deploys:1700000000.000100'; a "
+                "name that matches no channel or more than one is refused. "
                 "A successful send names the target of its own thread."
             ),
         },
@@ -1205,6 +1228,17 @@ SEND_CHANNEL_MESSAGE_SCHEMA = {
         },
     },
     "required": ["channel", "target", "text"],
+}
+
+LIST_CHANNEL_CONVERSATIONS_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "channel": {
+            "type": "string",
+            "description": "Transport whose channels to list, e.g. 'slack'.",
+        },
+    },
+    "required": ["channel"],
 }
 
 # ----- MCP admin tools -----

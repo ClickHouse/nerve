@@ -85,7 +85,12 @@ export interface SkillDetail extends Skill {
   has_references: boolean;
   has_scripts: boolean;
   has_assets: boolean;
+  /** The files under `references/`, as paths relative to it. */
   references: string[];
+  /** Each file of the skill folder other than `SKILL.md` and `scripts/`,
+   * as paths relative to the skill folder: the files that `skill_get`
+   * lists. */
+  files: string[];
   stats: {
     total_invocations: number;
     success_count: number;
@@ -118,6 +123,8 @@ interface SkillsState {
   loadSkills: () => Promise<void>;
   loadSkill: (id: string) => Promise<void>;
   createSkill: (data: { name: string; description: string; content?: string }) => Promise<string | null>;
+  /** Write the SKILL.md of a workspace skill, then load the skill and the
+   * list again. Throws the error of the request: the skill did not change. */
   updateSkill: (id: string, content: string) => Promise<void>;
   deleteSkill: (id: string) => Promise<void>;
   toggleSkill: (id: string, enabled: boolean) => Promise<void>;
@@ -214,8 +221,6 @@ export const useSkillsStore = create<SkillsState>((set, get) => ({
       // Refresh detail
       await get().loadSkill(id);
       await get().loadSkills();
-    } catch (e) {
-      console.error('Failed to update skill:', e);
     } finally {
       set({ actionLoading: false });
     }

@@ -31,6 +31,15 @@ as it is open; a republish gives up after a short bound, so a stalled stream
 does not hold up a reload. A subscription that the gateway's bounds or frame
 limit would refuse goes without its filter patterns, so it never closes the
 stream; Nerve's own inbox filter still applies to every record.
+
+A frame with a generic subscription asks for the gateway's answer with the
+``subscriptions_result`` entry, when the frame has room for it, and gets a
+``subscriptions_result`` frame back. Only the answer to the newest frame sent
+on the stream reaches the listener; the answer to an older one is discarded,
+because a newer frame replaced it, and one that names no ``subscriptions``
+frame of the stream closes it. When the newest frame does not ask, the
+listener gets an answer without sources, so that it does not keep the answer
+to an older frame.
 """
 
 from __future__ import annotations
@@ -48,6 +57,7 @@ from starlette.websockets import WebSocket
 from nerve.channels.hosted.contract import (
     DELIVERY_MODE_PULL,
     PROTOCOL_VERSION,
+    SUBSCRIPTIONS_VERSION,
     Capabilities,
     ConnectionStatus,
     Drain,
@@ -59,6 +69,7 @@ from nerve.channels.hosted.contract import (
     RejectionReason,
     StreamLimits,
     Subscriptions,
+    SubscriptionsResult,
     decode_envelope,
     encode_envelope,
     validate_inbox_read_result,
@@ -176,6 +187,7 @@ class StreamListener(Protocol):
         self, stream: ChannelStream, connection_id: uuid.UUID, capabilities: Capabilities,
     ) -> None: ...
     def stream_changed(self, stream: ChannelStream) -> None: ...
+    def stream_subscriptions_result(self, stream: ChannelStream, result: SubscriptionsResult) -> None: ...
 
 
 class ChannelStream:
@@ -207,6 +219,12 @@ class ChannelStream:
         self._clock = clock
         self._subscriptions = subscriptions
         self._publish_task: asyncio.Task | None = None
+        # The request IDs of the subscriptions frames sent on this stream,
+        # the newest of them, whose answer is the only one that counts, and
+        # those of the frames that ask for an answer.
+        self._subscriptions_sent: set[str] = set()
+        self._newest_subscriptions = ""
+        self._subscriptions_asking: set[str] = set()
         self.opened_at = clock()
         self.state = "negotiating"
         # The gateway sent drain: new requests go to another stream.
@@ -457,6 +475,8 @@ class ChannelStream:
             self.connection_status[envelope.connection_id] = body
         elif kind == "transfer":
             self._receive_chunk(envelope)
+        elif kind == "subscriptions_result":
+            self._receive_subscriptions_result(envelope)
         else:
             self._resolve(envelope, frame_bytes)
 
@@ -489,6 +509,31 @@ class ChannelStream:
         if not pending.future.done():
             pending.future.set_result(Response(envelope, frame_bytes))
         self._listener.stream_changed(self)
+
+    def _receive_subscriptions_result(self, envelope: Envelope) -> None:
+        """Give the answer to the newest subscriptions frame to the listener.
+
+        A ``subscriptions`` frame stays one-way for the request accounting,
+        so its answer does not go through :meth:`_resolve`. The answer to an
+        older frame of this stream is discarded: a newer frame replaced it,
+        and the two may be answered in either order.
+        """
+        correlation_id = envelope.correlation_id
+        if envelope.request_id or envelope.connection_id is not None:
+            raise Rejected(
+                RejectionReason.MALFORMED_FRAME, "subscriptions result carries a request or a connection",
+            )
+        if correlation_id not in self._subscriptions_sent:
+            raise Rejected(
+                RejectionReason.MALFORMED_FRAME, "subscriptions result names no subscriptions frame of this stream",
+            )
+        if correlation_id != self._newest_subscriptions:
+            logger.debug(
+                "Channel stream %d: discarded the subscriptions result of an older frame %s",
+                self.id, correlation_id,
+            )
+            return
+        self._listener.stream_subscriptions_result(self, envelope.body)
 
     def _receive_chunk(self, envelope: Envelope) -> None:
         """Add one chunk to a read's transfer, and finish the read at the final chunk.
@@ -631,7 +676,18 @@ class ChannelStream:
                     text = self._subscriptions_frame(request_id)
                     if text is None:
                         return False
+                    # Recorded before the write, so an answer that arrives
+                    # at once finds its frame.
+                    self._subscriptions_sent.add(request_id)
+                    self._newest_subscriptions = request_id
                     await self._send_locked(text)
+                    if request_id not in self._subscriptions_asking:
+                        # No answer comes for this frame, and the answer to
+                        # an older one says nothing about it: the listener
+                        # gets an answer without sources in its place.
+                        self._listener.stream_subscriptions_result(
+                            self, SubscriptionsResult(version=SUBSCRIPTIONS_VERSION),
+                        )
         except StreamClosed:
             return False
         except TimeoutError:
@@ -645,9 +701,21 @@ class ChannelStream:
     def _subscriptions_frame(self, request_id: str) -> str | None:
         """The ``subscriptions`` frame from the current settings, encoded.
 
+        Subscriptions that the gateway would refuse, or whose frame exceeds
+        its frame limit, go narrower in two steps. First without the filter
+        patterns of the GitHub sources, which the inbox guardrail still
+        applies. Then also without each subscription that carries rules (a
+        generic source, such as Linear): it is never sent without them,
+        because the gateway would then store the records that they drop, so
+        it leaves the frame and the gateway stores nothing for it.
+
+        The frame that goes out this way then gets the ``subscriptions_result``
+        entry, which asks the gateway for its answer, when it holds a generic
+        subscription and still fits with the entry (see :meth:`_asking`).
+
         ``None`` when there is nothing to send: no hosted sources, settings
         that cannot be read, or subscriptions that the gateway would refuse
-        even without their filter patterns.
+        even so.
         """
         try:
             body = self._subscriptions()
@@ -656,37 +724,64 @@ class ChannelStream:
             return None
         if body is None:
             return None
+        text, problem = self._encoded_subscriptions(body, request_id)
+        if text is not None:
+            return self._asking(body, text, request_id)
+        wide = body.without_filters()
+        text, still = self._encoded_subscriptions(wide, request_id)
+        if text is not None:
+            logger.warning(
+                "Channel stream %d: source subscriptions exceed the gateway's bounds or frame "
+                "limit (%s); sending them without filter patterns", self.id, problem,
+            )
+            return self._asking(wide, text, request_id)
+        ruled = wide.ruled_providers()
+        if ruled:
+            from nerve.channels.hosted.sources import rules_setting  # imports this module
+
+            narrow = wide.without_providers(ruled)
+            text, still = self._encoded_subscriptions(narrow, request_id)
+            if text is not None:
+                logger.error(
+                    "Channel stream %d: the subscriptions of %s are not sent: with their rules "
+                    "the subscriptions exceed the gateway's bounds or frame limit (%s), and a "
+                    "source with rules is never sent without them. The gateway stores nothing "
+                    "for these providers until %s are shorter; nerve doctor checks them",
+                    self.id, ", ".join(ruled), problem, ", ".join(rules_setting(p) for p in ruled),
+                )
+                return self._asking(narrow, text, request_id)
+        logger.warning(
+            "Channel stream %d: source subscriptions not sent: the gateway would refuse them "
+            "(%s)", self.id, still,
+        )
+        return None
+
+    def _asking(self, body: Subscriptions, text: str, request_id: str) -> str:
+        """The frame of *body* that also asks the gateway for its answer, or
+        *text*, the frame of *body* as it is.
+
+        The ``subscriptions_result`` entry is added to the subscriptions that
+        go out anyway, and only when the frame fits with it. So the entry
+        never takes the place of a subscription or of a filter pattern: a
+        frame that was sent whole without the entry is sent whole with it or
+        as it was.
+        """
+        asking = body.asking_for_result()
+        if asking is body:
+            return text
+        with_entry, _ = self._encoded_subscriptions(asking, request_id)
+        if with_entry is None:
+            return text
+        self._subscriptions_asking.add(request_id)
+        return with_entry
+
+    def _encoded_subscriptions(self, body: Subscriptions, request_id: str) -> tuple[str | None, str]:
+        """The frame of *body*, or ``None`` and why the gateway would refuse it."""
         try:
             body.validate()
+            return self._encode("subscriptions", body, None, request_id), ""
         except Rejected as error:
-            wide = body.without_filters()
-            try:
-                wide.validate()
-            except Rejected as still:
-                logger.warning(
-                    "Channel stream %d: source subscriptions not sent: the gateway would "
-                    "refuse them (%s)", self.id, still.detail,
-                )
-                return None
-            logger.warning(
-                "Channel stream %d: source subscriptions exceed the gateway's bounds (%s); "
-                "sending them without filter patterns", self.id, error.detail,
-            )
-            body = wide
-        try:
-            try:
-                return self._encode("subscriptions", body, None, request_id)
-            except Rejected as error:
-                if error.reason != RejectionReason.FRAME_TOO_LARGE:
-                    raise
-                logger.warning(
-                    "Channel stream %d: source subscriptions exceed the gateway's frame "
-                    "limit; sending them without filter patterns", self.id,
-                )
-                return self._encode("subscriptions", body.without_filters(), None, request_id)
-        except Rejected as error:
-            logger.warning("Channel stream %d: source subscriptions not sent: %s", self.id, error)
-            return None
+            return None, error.detail
 
     def _publish_done(self, task: asyncio.Task) -> None:
         """Log a failure of the publish that negotiation started, when it happens."""

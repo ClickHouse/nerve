@@ -1713,10 +1713,10 @@ class MemUBridge:
                 },
             }
 
-            if self.config.openai_api_key:
+            if self.config.embedding_api_key:
                 llm_profiles["embedding"] = {
-                    "base_url": "https://api.openai.com/v1",
-                    "api_key": self.config.openai_api_key,
+                    "base_url": self.config.embedding_base_url,
+                    "api_key": self.config.embedding_api_key,
                     "embed_model": self.config.memory.embed_model,
                     "client_backend": "sdk",
                 }
@@ -1771,7 +1771,7 @@ class MemUBridge:
                     # work goes through Anthropic — use Haiku for extraction
                     # too to avoid saturating the rate-limit budget.
                     "memory_extract_llm_profile": (
-                        fast_profile if not self.config.openai_api_key
+                        fast_profile if not self.config.embedding_api_key
                         else memorize_profile
                     ),
                     "category_update_llm_profile": fast_profile,
@@ -1799,14 +1799,14 @@ class MemUBridge:
                     },
                 },
                 retrieve_config={
-                    "method": "llm" if not self.config.openai_api_key else "rag",
+                    "method": "llm" if not self.config.embedding_api_key else "rag",
                     "route_intention": False,
                     "sufficiency_check": False,
                     "resource": {"enabled": False},
                     # Use Haiku for LLM-based ranking — cheaper and avoids
                     # sharing Sonnet's rate-limit budget with the main agent.
                     **({"llm_ranking_llm_profile": fast_profile}
-                       if not self.config.openai_api_key else {}),
+                       if not self.config.embedding_api_key else {}),
                 },
             )
             self._available = True
@@ -1833,13 +1833,12 @@ class MemUBridge:
 
             # ── Bedrock client injection ──
             # Replace the placeholder OpenAISDKClient instances with real
-            # Bedrock-backed clients, or give the OpenAI clients the
-            # principal header.  Must happen before any LLM call
+            # Bedrock-backed clients, and give the remaining OpenAI clients
+            # the principal header.  Must happen before any LLM call
             # (warmup, category sync, etc.).
             if is_bedrock:
                 self._inject_bedrock_clients()
-            else:
-                self._name_system_principal()
+            self._name_system_principal(bedrock=is_bedrock)
 
             await self._ensure_categories()
 
@@ -1868,7 +1867,7 @@ class MemUBridge:
             # memorize pipeline's "categorize_items" step with one that
             # stores items and resources with embedding=None.  This
             # avoids KeyError on the missing "embedding" LLM profile.
-            if not self.config.openai_api_key:
+            if not self.config.embedding_api_key:
                 from memu.workflow.step import WorkflowStep as _WfStep
 
                 _svc = self._service
@@ -2256,19 +2255,24 @@ class MemUBridge:
             self._service._llm_clients[name] = self._make_bedrock_client(model)
             logger.info("Injected Bedrock LLM client for profile '%s' (model=%s)", name, model)
 
-    def _name_system_principal(self) -> None:
-        """Make memU's OpenAI chat clients name the system actor.
+    def _name_system_principal(self, *, bedrock: bool = False) -> None:
+        """Make memU's OpenAI clients name the system actor.
 
         memU makes these clients and gives them no headers. In external mode
         their requests name the system actor as principal, as the Bedrock
-        clients do. The embedding profile calls the OpenAI API directly and
-        gets no header.
+        clients do. The embedding profile names it too when it goes to
+        ``memory.embed_base_url``; sent to the OpenAI API it gets no header.
+        With ``bedrock`` the chat profiles are Bedrock clients, and only the
+        embedding profile is an OpenAI client.
         """
         headers = system_inference_headers()
         if not headers:
             return
         for name in self._service.llm_profiles.profiles:
             if name == "embedding":
+                if not self.config.memory.embed_base_url:
+                    continue
+            elif bedrock:
                 continue
             client = self._service._get_llm_base_client(name)
             inner = getattr(client, "client", None)  # OpenAISDKClient.client = AsyncOpenAI
@@ -2539,8 +2543,7 @@ class MemUBridge:
         # memU recreates the OpenAI clients without the principal header.
         if is_bedrock:
             self._inject_bedrock_clients()
-        else:
-            self._name_system_principal()
+        self._name_system_principal(bedrock=is_bedrock)
 
         # Re-apply per-call timeouts on the fresh clients
         self._instrument_llm_timeouts()
@@ -3702,4 +3705,4 @@ class MemUBridge:
     @property
     def _has_embeddings(self) -> bool:
         """Whether an embedding provider (e.g. OpenAI) is configured."""
-        return bool(self.config.openai_api_key)
+        return bool(self.config.embedding_api_key)

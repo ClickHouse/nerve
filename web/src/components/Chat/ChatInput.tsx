@@ -16,6 +16,7 @@ import { ModelSelector } from './ModelSelector';
 import { ReviewLoopPanel } from './ReviewLoopPanel';
 import { QueuedMessages } from './agents/QueuedMessages';
 import { StopSplitButton } from './agents/StopSplitButton';
+import { QUEUE_COMBO, SendSplitButton } from './agents/SendSplitButton';
 
 const ACTION_CONFIG: Record<QuoteAction, { icon: typeof Plus; label: string; color: string; placeholder: string }> = {
   add:      { icon: Plus,       label: 'Add',     color: 'var(--theme-accent)',     placeholder: 'Instructions...' },
@@ -84,11 +85,15 @@ interface AttachmentFile {
 }
 
 export function ChatInput({ onSend, onStop, isStreaming, disabled, seed = null }: {
-  onSend: (message: string, fileIds?: string[], imageBlocks?: Array<{ url: string; filename: string; media_type: string }>) => void;
+  /** `opts.queue`: the message waits for the running turn to end, also on a
+   *  runtime that can take it into the turn. */
+  onSend: (message: string, fileIds?: string[], imageBlocks?: Array<{ url: string; filename: string; media_type: string }>, opts?: { queue?: boolean }) => void;
   /** Stop the turn; the store's stop is async (it answers with what happened). */
   onStop: () => void | Promise<void>;
-  /** A turn is running: Send becomes Queue next to the split Stop. Typing and
-   *  sending stay possible — a message sent now runs after the turn. */
+  /** A turn is running. Typing and sending stay possible. On a runtime that
+   *  can steer, Send sends into the turn and its caret (and Cmd/Ctrl+Enter)
+   *  queues; on another runtime, Send becomes Queue: the message runs after
+   *  the turn. The split Stop is next to it. */
   isStreaming: boolean;
   disabled?: boolean;
   /**
@@ -223,6 +228,9 @@ export function ChatInput({ onSend, onStop, isStreaming, disabled, seed = null }
   // Switching the model recreates the runtime, which would end every live
   // agent of this session (the server refuses it too).
   const liveAgents = useAgentStore(s => (s.sessionId === activeSession ? s.summary.live : 0));
+  // The running turn takes a message into it (Codex): Enter and Send steer,
+  // and Cmd/Ctrl+Enter or the caret queues.
+  const steerable = useAgentStore(s => s.sessionId === activeSession && !!s.capabilities.steer) && isStreaming;
 
   // ── Effort picker (per-chat) ──
   // Bound exactly like the model: a virtual chat's pick waits in
@@ -483,16 +491,17 @@ export function ChatInput({ onSend, onStop, isStreaming, disabled, seed = null }
 
   const allUploaded = attachments.length === 0 || attachments.every(a => !a.uploading);
   const hasContent = input.trim() || quotes.length > 0 || attachments.some(a => a.uploadedId);
-  // Not gated on `isStreaming`: while a turn runs, sending queues the message
-  // on the server and it runs next.
+  // Not gated on `isStreaming`: while a turn runs, a message goes into it or
+  // waits for it on the server.
   const canSend = !disabled && !rewriteActive && !!hasContent && allUploaded;
   // An on-screen keyboard has no Shift+Enter, so on a touch device Enter types
   // a newline and the Send button sends. Cmd/Ctrl+Enter sends everywhere, for
-  // a tablet with a hardware keyboard.
+  // a tablet with a hardware keyboard; while a turn that takes steering runs,
+  // it queues.
   const enterSends = !useIsTouch();
 
   /** Actually dispatch a message (with current attachments) and reset the composer. */
-  const dispatchSend = (message: string) => {
+  const dispatchSend = (message: string, opts?: { queue?: boolean }) => {
     const fileIds = attachments.filter(a => a.uploadedId).map(a => a.uploadedId!);
     const imageBlocks = attachments
       .filter(a => a.uploadedId && a.uploadedMeta?.file_type === 'image')
@@ -502,7 +511,7 @@ export function ChatInput({ onSend, onStop, isStreaming, disabled, seed = null }
         media_type: a.uploadedMeta!.media_type,
       }));
 
-    onSend(message, fileIds.length > 0 ? fileIds : undefined, imageBlocks.length > 0 ? imageBlocks : undefined);
+    onSend(message, fileIds.length > 0 ? fileIds : undefined, imageBlocks.length > 0 ? imageBlocks : undefined, opts);
     cancelDraftFlush();
     setInput('');
     historyIndexRef.current = -1;
@@ -547,7 +556,10 @@ export function ChatInput({ onSend, onStop, isStreaming, disabled, seed = null }
     }
   };
 
-  const handleSend = () => {
+  /** Send the composer's message. Without `opts` it goes into a running turn
+   *  that can take it, and waits for a turn that cannot. */
+  const handleSend = (opts?: { queue?: boolean }) => {
+    const queue = opts?.queue ?? (isStreaming && !steerable);
     const message = composeMessage();
     if (!message && attachments.length === 0) return;
 
@@ -560,13 +572,13 @@ export function ChatInput({ onSend, onStop, isStreaming, disabled, seed = null }
       return;
     }
 
-    dispatchSend(message);
+    dispatchSend(message, { queue });
   };
 
   /** "Stop turn and send": the message queues behind the stopping turn and runs next. */
   const handleStopAndSend = async () => {
     await onStop();
-    handleSend();
+    handleSend({ queue: true });
   };
 
   // Close the kebab menu on an outside click (mirrors SessionSidebar).
@@ -643,7 +655,7 @@ export function ChatInput({ onSend, onStop, isStreaming, disabled, seed = null }
 
     if (e.key === 'Enter' && !e.shiftKey && (enterSends || e.metaKey || e.ctrlKey)) {
       e.preventDefault();
-      if (canSend) handleSend();
+      if (canSend) handleSend(steerable && (e.metaKey || e.ctrlKey) ? { queue: true } : undefined);
       return;
     }
 
@@ -834,7 +846,7 @@ export function ChatInput({ onSend, onStop, isStreaming, disabled, seed = null }
                   instructionRef={idx === quotes.length - 1 ? lastInstructionRef : undefined}
                   onRemove={() => removeQuote(quote.id)}
                   onUpdateInstruction={(v) => updateQuoteInstruction(quote.id, v)}
-                  onSend={canSend ? handleSend : undefined}
+                  onSend={canSend ? (queued) => handleSend(steerable && queued ? { queue: true } : undefined) : undefined}
                 />
               ))}
             </div>
@@ -863,6 +875,7 @@ export function ChatInput({ onSend, onStop, isStreaming, disabled, seed = null }
               placeholder={
                 quotes.length > 0 ? 'Add context (optional)...'
                 : attachments.length > 0 ? 'Add a message (optional)...'
+                : steerable ? (enterSends ? `Add to this turn (${QUEUE_COMBO} queues it)...` : 'Add to this turn...')
                 : isStreaming ? 'Queue a message — it runs after this turn...'
                 : rewriteAvailable && rewriteEnabled && isNewChat ? 'Send a message — it will be refined before sending...'
                 : 'Send a message...'
@@ -1088,9 +1101,17 @@ export function ChatInput({ onSend, onStop, isStreaming, disabled, seed = null }
 
               {isStreaming ? (
                 <>
-                  <IconButton label="Queue message" variant="primary" size="sm" onClick={handleSend} disabled={!canSend} className="rounded-lg">
-                    <Clock size={16} />
-                  </IconButton>
+                  {steerable ? (
+                    <SendSplitButton
+                      onSend={() => handleSend()}
+                      onQueue={() => handleSend({ queue: true })}
+                      disabled={!canSend}
+                    />
+                  ) : (
+                    <IconButton label="Queue message" variant="primary" size="sm" onClick={() => handleSend({ queue: true })} disabled={!canSend} className="rounded-lg">
+                      <Clock size={16} />
+                    </IconButton>
+                  )}
                   <StopSplitButton
                     onStopTurn={() => { void onStop(); }}
                     hasContent={canSend}
@@ -1098,7 +1119,7 @@ export function ChatInput({ onSend, onStop, isStreaming, disabled, seed = null }
                   />
                 </>
               ) : (
-                <IconButton label="Send" variant="primary" size="sm" onClick={handleSend} disabled={!canSend} className="rounded-lg">
+                <IconButton label="Send" variant="primary" size="sm" onClick={() => handleSend()} disabled={!canSend} className="rounded-lg">
                   <ArrowUp size={16} />
                 </IconButton>
               )}
@@ -1165,7 +1186,8 @@ function QuoteCard({ quote, instructionRef, onRemove, onUpdateInstruction, onSen
   instructionRef?: React.RefObject<HTMLInputElement | null>;
   onRemove: () => void;
   onUpdateInstruction: (v: string) => void;
-  onSend?: () => void;
+  /** `queued`: Cmd/Ctrl+Enter, which queues while a turn that takes steering runs. */
+  onSend?: (queued: boolean) => void;
 }) {
   const config = ACTION_CONFIG[quote.action];
   const Icon = config.icon;
@@ -1193,7 +1215,7 @@ function QuoteCard({ quote, instructionRef, onRemove, onUpdateInstruction, onSen
             ref={instructionRef}
             value={quote.instruction}
             onChange={(e) => onUpdateInstruction(e.target.value)}
-            onKeyDown={(e) => { if (e.key === 'Enter' && onSend) { e.preventDefault(); onSend(); } }}
+            onKeyDown={(e) => { if (e.key === 'Enter' && onSend) { e.preventDefault(); onSend(e.metaKey || e.ctrlKey); } }}
             enterKeyHint="send"
             placeholder={config.placeholder}
             className="mt-1.5 py-0.5 text-sm text-text-secondary border-b border-border transition-colors"

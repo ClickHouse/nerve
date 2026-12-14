@@ -368,4 +368,36 @@ describe('LibraryBrowserPage', () => {
     await userEvent.click(within(dialog).getByRole('button', { name: 'Remove Test plan' }));
     expect(removeLibraryItem).toHaveBeenCalledWith('@nerve/test-plan');
   });
+
+  it('shows an image as a binary file with its size, and an SVG as its source text', async () => {
+    browseLibrary.mockResolvedValue(answer([result({})]));
+    getLibraryItem.mockResolvedValue({
+      ...result({}),
+      files: [
+        { path: 'SKILL.md', content: '# Test plan\n' },
+        { path: 'assets/dot.png', size: 70, binary: true },
+        { path: 'assets/large.png', size: 2560, binary: true },
+        { path: 'assets/logo.svg', content: '<svg><script>alert(1)</script></svg>\n' },
+      ],
+    });
+    renderPage();
+    await userEvent.click(await screen.findByRole('button', { name: 'Test plan' }));
+    const dialog = await screen.findByRole('dialog');
+    const files = await within(dialog).findByRole('group', { name: 'Files' });
+
+    await userEvent.click(within(files).getByRole('button', { name: 'assets/dot.png' }));
+    expect(within(files).getByRole('button', { name: 'assets/dot.png' })).toHaveAttribute('aria-pressed', 'true');
+    expect(within(dialog).getByText('Binary file, 70 bytes. It cannot be shown here.')).toBeInTheDocument();
+    expect(within(dialog).queryByRole('textbox')).not.toBeInTheDocument();
+    expect(within(dialog).queryByRole('img')).not.toBeInTheDocument();
+
+    await userEvent.click(within(files).getByRole('button', { name: 'assets/large.png' }));
+    expect(within(dialog).getByText('Binary file, 2.5 KiB. It cannot be shown here.')).toBeInTheDocument();
+
+    await userEvent.click(within(files).getByRole('button', { name: 'assets/logo.svg' }));
+    expect(within(dialog).getByRole('textbox', { name: 'Content of assets/logo.svg' }))
+      .toHaveValue('<svg><script>alert(1)</script></svg>\n');
+    expect(dialog.querySelector('svg script')).toBeNull();
+    expect(within(dialog).queryByText(/Binary file/)).not.toBeInTheDocument();
+  });
 });

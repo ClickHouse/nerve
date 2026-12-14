@@ -1,6 +1,5 @@
 import { memo, type ComponentProps, type ReactNode } from 'react';
 import ReactMarkdown, { type ExtraProps, type Options } from 'react-markdown';
-import { Link, useInRouterContext } from 'react-router-dom';
 import remarkGfm from 'remark-gfm';
 import rehypeHighlight from 'rehype-highlight';
 import { CodeBlock } from './CodeBlock';
@@ -8,24 +7,17 @@ import { MarkdownImage } from './MarkdownImage';
 import { RICH_LANGUAGES, richKindFor } from './rich/kinds';
 import { RichCodeBlock } from './rich/RichCodeBlock';
 import { MarkdownStreamingContext } from './streamingContext';
+import { useMessageViewEnv } from './view/messageViewEnv';
 
 /**
- * A page of this app, such as `/plans/plan-1`. `//host` is another site, and
- * `/api/...` is a server URL (a download, an upload), not a page.
- */
-function isAppPath(href: string | undefined): href is string {
-  return !!href && href.startsWith('/') && !href.startsWith('//') && !href.startsWith('/api/');
-}
-
-/**
- * Links to a path in the app use the router, so they open in place. Other
- * links open in a new tab. react-markdown already removes unsafe URLs, such
- * as `javascript:`, and renders no raw HTML.
+ * A link of a message text, as the environment of the view draws it (in the
+ * app: a page of the app opens in place, another address in a new tab).
+ * react-markdown already removes unsafe URLs, such as `javascript:`, and
+ * renders no raw HTML.
  */
 function MarkdownLink({ href, children }: { href?: string; children?: ReactNode }) {
-  const inRouter = useInRouterContext();
-  if (inRouter && isAppPath(href)) return <Link to={href}>{children}</Link>;
-  return <a href={href} target="_blank" rel="noopener noreferrer">{children}</a>;
+  const { Link } = useMessageViewEnv();
+  return <Link href={href}>{children}</Link>;
 }
 
 /** What inline markdown keeps; anything else (a heading, a list) keeps its text without the block. */

@@ -1,9 +1,14 @@
 // @vitest-environment jsdom
-import { render, screen, within } from '@testing-library/react';
+import { render as renderAlone, screen, within } from '@testing-library/react';
+import type { ReactElement } from 'react';
 import { describe, expect, it } from 'vitest';
 import { LibraryDecisionCard } from './LibraryDecisionCard';
 import { BlockRenderer } from './BlockRenderer';
 import { hydrateMessage } from '../../utils/hydrateMessage';
+import { AppMessageView } from './view/AppMessageView';
+
+// The message components take the environment of the app from its provider.
+const render = (ui: ReactElement) => renderAlone(ui, { wrapper: AppMessageView });
 
 const COMMENT = '# Not a heading\n<b>not bold</b> and [a link](https://example.com)';
 

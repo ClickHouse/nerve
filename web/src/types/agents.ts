@@ -20,7 +20,7 @@ export interface AgentControls { stop: boolean; transcript: boolean; output: boo
 export interface AgentModelChange { from: string; to: string; at: string | null }
 
 export interface AgentView {
-  id: string; session_id: string; backend: 'claude' | 'codex'; kind: AgentKind;
+  id: string; session_id: string; backend: 'claude' | 'codex' | 'antigravity'; kind: AgentKind;
   task_id: string | null; task_type: string | null; spawn_tool_use_id: string | null;
   parent_agent_id: string | null; depth: number;
   name: string | null; label: string; description: string; agent_type: string | null; command: string | null;
@@ -49,9 +49,12 @@ export const EMPTY_AGENT_SUMMARY: AgentSummary = {
 export interface AgentCapabilities {
   stop_task: boolean; transcript: boolean; output: boolean;
   interrupt_spares_background: boolean; quiet_after_minutes: number;
+  /** A message can go into the running turn (absent from older servers). */
+  steer?: boolean;
 }
 export const DEFAULT_AGENT_CAPABILITIES: AgentCapabilities = {
   stop_task: false, transcript: false, output: false, interrupt_spares_background: false, quiet_after_minutes: 10,
+  steer: false,
 };
 
 export interface QueueEntryView {
@@ -59,9 +62,17 @@ export interface QueueEntryView {
   internal: boolean; actor_id: string | null; created_at: string;
 }
 
+/** A message that went into the running turn and that the model has not read yet. */
+export interface SteeringEntryView {
+  client_msg_id: string; preview: string; source: string; actor_id: string | null; created_at: string;
+}
+
 export interface AgentSnapshot {
   session_id: string; agents: AgentView[]; summary: AgentSummary;
-  capabilities: AgentCapabilities; queue: QueueEntryView[]; generated_at: string;
+  capabilities: AgentCapabilities; queue: QueueEntryView[];
+  /** Absent from older servers. */
+  steering?: SteeringEntryView[];
+  generated_at: string;
 }
 
 export type LifecycleEvent = 'started' | 'resumed' | 'stop_requested' | 'completed' | 'failed' | 'stopped' | 'interrupted' | 'lost';
@@ -92,5 +103,5 @@ export interface QueueRemoval { queue_id: string | null; client_msg_id: string |
 export type AgentWSMessage =
   | { type: 'agent_update'; session_id: string; agents: AgentView[]; summary: AgentSummary }
   | { type: 'agent_event'; session_id: string; agent_id: string; item: AgentEventItem }
-  | { type: 'queue_update'; session_id: string; queue: QueueEntryView[]; removed?: QueueRemoval[] }
+  | { type: 'queue_update'; session_id: string; queue: QueueEntryView[]; steering?: SteeringEntryView[]; removed?: QueueRemoval[] }
   | { type: 'session_agents'; session_id: string; background_count: number; has_background_tasks: boolean };

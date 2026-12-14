@@ -283,6 +283,33 @@ async def test_context_when_the_runtime_does_not_answer_has_the_totals(api):
 
 
 @pytest.mark.asyncio
+async def test_a_stopped_session_with_a_conversation_can_compact(api):
+    await api.db.update_session_fields(SID, {"sdk_session_id": "native-1"})
+    body = (await api.client.get(f"/api/sessions/{SID}/context")).json()
+    assert (body["live"], body["can_compact"], body["total_tokens"]) == (False, True, 33005)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("fields", [{"backend": "codex"}, {"status": "archived"}])
+async def test_a_stopped_session_that_cannot_compact(api, fields):
+    await api.db.update_session_fields(SID, {"sdk_session_id": "native-1", **fields})
+    body = (await api.client.get(f"/api/sessions/{SID}/context")).json()
+    assert (body["live"], body["can_compact"]) == (False, False)
+    response = await api.client.post(f"/api/sessions/{SID}/compact")
+    assert response.status_code == 409
+    assert _detail(response)["code"] == "unavailable"
+
+
+@pytest.mark.asyncio
+async def test_a_satellite_session_cannot_compact(api):
+    await api.engine.sessions.get_or_create(
+        "s-satellite", source="external", backend="claude", actor=None,
+    )
+    await api.db.update_session_fields("s-satellite", {"sdk_session_id": "native-2"})
+    assert await api.engine.can_compact("s-satellite") is False
+
+
+@pytest.mark.asyncio
 async def test_context_of_an_unknown_session_404(api):
     for response in (
         await api.client.get("/api/sessions/s-none/context"),
@@ -372,7 +399,46 @@ async def test_a_failed_compact_is_502_and_shows_no_reply(api):
 
 
 @pytest.mark.asyncio
-async def test_compact_without_a_live_client_or_on_codex_is_409(api):
+async def test_compact_without_a_live_client_starts_one(api, monkeypatch):
+    await api.db.update_session_fields(SID, {"sdk_session_id": "native-1"})
+    client = _Client(_compact_frames())
+    builds: list[tuple] = []
+
+    async def _build(session_id, source, model, effort_override=None):
+        builds.append((session_id, source, model))
+        api.engine.sessions.set_client(session_id, client)
+        return client
+
+    monkeypatch.setattr(api.engine, "_get_or_create_client", _build)
+    response = await api.client.post(f"/api/sessions/{SID}/compact")
+    assert response.status_code == 200
+    assert response.json() == {"session_id": SID, "live": True, "can_compact": True, **COMPACTED}
+    assert builds == [(SID, "web", None)]
+    assert client.calls[0] == "start_compact"
+    assert api.engine.sessions.get_client(SID) is client
+    (done,) = [m for m in api.sent if m["type"] == "done"]
+    assert done["usage"]["context_tokens"] == COMPACTED["total_tokens"]
+    assert len(await _compacted_events(api.db)) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_runtime_that_does_not_start_fails_the_compact(api, monkeypatch):
+    await api.db.update_session_fields(SID, {"sdk_session_id": "native-1"})
+
+    async def _build(session_id, source, model, effort_override=None):
+        raise RuntimeError("the runtime did not start")
+
+    monkeypatch.setattr(api.engine, "_get_or_create_client", _build)
+    response = await api.client.post(f"/api/sessions/{SID}/compact")
+    assert response.status_code == 502
+    assert "did not start" in _detail(response)["message"]
+    assert api.engine.sessions.get_client(SID) is None
+    assert not api.engine.sessions.is_running(SID)
+    assert await _compacted_events(api.db) == []
+
+
+@pytest.mark.asyncio
+async def test_compact_without_a_conversation_or_on_codex_is_409(api):
     response = await api.client.post(f"/api/sessions/{SID}/compact")
     assert response.status_code == 409
     assert _detail(response)["code"] == "unavailable"

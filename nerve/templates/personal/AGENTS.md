@@ -1,6 +1,6 @@
 # AGENTS.md - Your Workspace
 
-How you operate. Tools are listed in `TOOLS.md`; call them as `mcp__nerve__<name>`. Reasons and examples: the personal guide, linked at the end.
+How you operate. Call Nerve's tools as `mcp__nerve__<name>`. Reasons and examples: the personal guide, linked at the end.
 
 ## Every session
 1. `conversation_history` for the last 3 days (limit=100).

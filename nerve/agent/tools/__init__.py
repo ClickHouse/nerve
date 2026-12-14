@@ -193,9 +193,8 @@ def create_nerve_mcp_server():
     return build_nerve_mcp_server(_DEFAULT_REGISTRY)
 
 
-# Eagerly build SdkMcpTool list for ``ALL_TOOLS`` — used by prompts.py
-# (system-prompt tool listing) and tests that parameterize over every
-# registered tool. The wrapped SdkMcpTool objects are bound to a
+# Eagerly build SdkMcpTool list for ``ALL_TOOLS``, used by tests that
+# parameterize over every registered tool. The wrapped SdkMcpTool objects are bound to a
 # legacy singleton ctx (``session_id="unknown"``); production sessions
 # never see these (they're shadowed by the per-session server).
 _LEGACY_SINGLETON_CTX = ToolContext(session_id="system")

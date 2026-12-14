@@ -1219,6 +1219,28 @@ nerve restart
 
 Subsequent `nerve upgrade` runs install from the lock automatically.
 
+### Workspace files after an upgrade
+
+`nerve init` writes the workspace files once and never overwrites them, so a
+workspace keeps the text of the release that created it. At each start, Nerve
+brings two parts up to date when they are still what an earlier release wrote
+(`nerve/workspace_upgrade.py`):
+
+- In `TOOLS.md`, the `## Nerve platform` section (up to the next `## `
+  heading) gets this release's text. Releases before 2026-12-14 wrote a
+  grouped tool list (`### Tools`) there. Each tool's own description now has
+  those details.
+- In `AGENTS.md`, the sentence "Tools are listed in `TOOLS.md`; ..." becomes
+  "Call Nerve's tools as `mcp__nerve__<name>`." (with Loom: "... and Loom's
+  as `mcp__loom__<name>`.") when `TOOLS.md` has no tool list.
+
+A section that was edited stays as it is, and so does the rest of each file.
+Under [lockdown](config.md#lockdown-remote-only-read-only) and in a workspace
+that is a git repository, Nerve writes neither file. `nerve doctor` warns while
+`TOOLS.md` has a `### Tools` list. To remove one by hand, delete the lines of
+`TOOLS.md` from `### Tools` to the line before `### Features`, then change the
+`AGENTS.md` sentence as above (in a config repository, through a pull request).
+
 ### Going back to an older Nerve
 
 Going back to an older Nerve after an upgrade is refused by default: the

@@ -70,12 +70,15 @@ class Decision:
     """The outcome of a policy check, with a reason fit for a log line.
 
     A delivery that passed the check also names the target of the posted
-    message's thread, when its channel knows it.
+    message's thread, when its channel knows it. A delivery names the
+    target that its channel resolved the caller's target to
+    (``resolved_target``), also when it was refused after that.
     """
 
     allowed: bool
     reason: str = ""
     thread_target: str | None = None
+    resolved_target: str | None = None
 
     def __bool__(self) -> bool:
         return self.allowed

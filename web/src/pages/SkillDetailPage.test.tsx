@@ -18,6 +18,10 @@ vi.mock('../api/client', () => ({
   },
   apiErrorCode: (e: unknown) => detailOf(e)?.code ?? null,
   apiErrorDetail: (e: unknown) => detailOf(e),
+  apiErrorSentence: (e: unknown) => {
+    const detail: unknown = detailOf(e);
+    return typeof detail === 'string' ? detail : detailOf(e)?.message ?? null;
+  },
 }));
 
 /** The `detail` of an error of the form `HTTP <status>: <json body>`. */
@@ -40,6 +44,7 @@ const { useSkillsStore } = await import('../stores/skillsStore');
 const { SkillDetailPage } = await import('./SkillDetailPage');
 
 const getSkill = vi.mocked(api.getSkill);
+const updateSkill = vi.mocked(api.updateSkill);
 const toggleSkill = vi.mocked(api.toggleSkill);
 const listSkills = vi.mocked(api.listSkills);
 const pinLibraryItem = vi.mocked(api.pinLibraryItem);
@@ -84,6 +89,7 @@ function detail(overrides: Partial<SkillDetail>): SkillDetail {
     has_scripts: false,
     has_assets: false,
     references: [],
+    files: [],
     stats: { total_invocations: 0, success_count: 0, avg_duration_ms: null, last_used: null },
     recent_usage: [],
     ...overrides,
@@ -115,6 +121,28 @@ beforeEach(() => {
 });
 
 describe('SkillDetailPage', () => {
+  it('lists each file of the skill, not only the references', async () => {
+    getSkill.mockResolvedValue(detail({
+      references: ['guide.md'],
+      files: ['assets/logo.svg', 'assets/dot.png', 'guide.md', 'references/guide.md'],
+    }));
+    renderPage();
+
+    const files = await screen.findByRole('region', { name: 'Files' });
+    expect(within(files).getAllByRole('listitem').map(item => item.textContent)).toEqual([
+      'assets/logo.svg', 'assets/dot.png', 'guide.md', 'references/guide.md',
+    ]);
+    expect(screen.queryByRole('heading', { name: 'References' })).not.toBeInTheDocument();
+  });
+
+  it('shows no file list for a skill with SKILL.md only', async () => {
+    getSkill.mockResolvedValue(detail({}));
+    renderPage();
+
+    expect(await screen.findByText('Metadata')).toBeInTheDocument();
+    expect(screen.queryByRole('region', { name: 'Files' })).not.toBeInTheDocument();
+  });
+
   it('shows a platform skill read only, without edit or delete controls', async () => {
     getSkill.mockResolvedValue(detail({ source: 'platform' }));
     toggleSkill.mockResolvedValue({ id: 'beta', enabled: false });
@@ -207,6 +235,27 @@ describe('SkillDetailPage', () => {
     expect(editor).not.toHaveAttribute('readonly');
     await userEvent.type(editor, 'more');
     expect(screen.getByRole('button', { name: /Save/ })).toBeInTheDocument();
+  });
+
+  it('shows why a save was refused, and keeps the edits', async () => {
+    getSkill.mockResolvedValue(detail({ source: 'workspace' }));
+    listSkills.mockResolvedValue({ skills: [], library: null });
+    const sentence = 'The frontmatter is not a YAML mapping: YAML reads it as a list.';
+    updateSkill.mockRejectedValueOnce(new Error(`HTTP 400: ${JSON.stringify({ detail: sentence })}`));
+    renderPage();
+
+    const editor = await screen.findByRole('textbox');
+    await userEvent.type(editor, 'more');
+    await userEvent.click(screen.getByRole('button', { name: /Save/ }));
+    expect(await screen.findByRole('alert')).toHaveTextContent(`Not saved: ${sentence}`);
+    expect(editor).toHaveValue(`${RAW}more`);
+    expect(screen.getByText('unsaved')).toBeInTheDocument();
+    expect(getSkill).toHaveBeenCalledTimes(1);
+
+    updateSkill.mockResolvedValueOnce({ id: 'beta', name: 'beta', updated: true });
+    await userEvent.click(screen.getByRole('button', { name: /Save/ }));
+    expect(updateSkill).toHaveBeenLastCalledWith('beta', `${RAW}more`);
+    await waitFor(() => expect(screen.queryByRole('alert')).not.toBeInTheDocument());
   });
 });
 

@@ -1,4 +1,5 @@
-import { act, render, screen } from '@testing-library/react';
+import { act, render as renderAlone, screen } from '@testing-library/react';
+import type { ReactElement } from 'react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AgentEventItem } from '../../../types/agents';
@@ -23,6 +24,10 @@ const {
   makeAgentStoreSeed, makeTranscriptItems, makeTranscriptState,
 } = await import('../../../test/agentFixtures');
 const { AgentTranscript } = await import('./AgentTranscript');
+const { AppMessageView } = await import('../view/AppMessageView');
+
+// The message components take the environment of the app from its provider.
+const render = (ui: ReactElement) => renderAlone(ui, { wrapper: AppMessageView });
 
 const loadEarlier = vi.fn(async () => {});
 const refreshOutput = vi.fn(async () => {});

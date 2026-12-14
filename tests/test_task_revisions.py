@@ -480,8 +480,8 @@ async def test_without_a_token_writes_stay_unconditional(ctx, db, workspace):
 async def test_task_read_reports_it_and_task_write_strips_it(ctx, db, workspace):
     task_id = await _create(ctx)
     read = await task_read_handler(ctx, {"task_id": task_id})
-    trailer = "<!-- nerve: revision=1 (index metadata, not file content) -->"
-    assert read.structured == {"revision": 1}
+    trailer = "<!-- nerve: revision=1 status=pending (index metadata, not file content) -->"
+    assert read.structured == {"revision": 1, "status": "pending"}
     assert read.text_content.endswith(f"\n{trailer}")
 
     await task_write_handler(

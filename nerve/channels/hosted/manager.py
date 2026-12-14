@@ -25,7 +25,7 @@ from starlette.responses import Response as HTTPResponse
 from starlette.websockets import WebSocket
 
 from nerve.channels.hosted.auth import GatewayTokenVerifier, TokenRejected
-from nerve.channels.hosted.contract import Capabilities, StreamLimits, Subscriptions
+from nerve.channels.hosted.contract import Capabilities, StreamLimits, Subscriptions, SubscriptionsResult
 from nerve.channels.hosted.stream import (
     CLOSE_GOING_AWAY,
     ChannelStream,
@@ -67,6 +67,8 @@ class StreamManager:
     ``on_ready`` and ``on_nudge`` report stream events to the inbox reader.
     ``subscriptions``, when given, is what every stream publishes after it
     negotiates (see :meth:`ChannelStream.publish_subscriptions`).
+    ``on_subscriptions_result`` receives the gateway's answer to the newest
+    subscriptions frame of a stream.
     """
 
     def __init__(
@@ -79,6 +81,9 @@ class StreamManager:
         on_ready: Callable[[ChannelStream], None] = lambda stream: None,
         on_nudge: Callable[[ChannelStream, str], None] = lambda stream, purpose: None,
         subscriptions: Callable[[], Subscriptions | None] | None = None,
+        on_subscriptions_result: Callable[[ChannelStream, SubscriptionsResult], None] = (
+            lambda stream, result: None
+        ),
     ) -> None:
         self._verifier = verifier
         self._receive_limits = receive_limits
@@ -87,6 +92,7 @@ class StreamManager:
         self._on_ready = on_ready
         self._on_nudge = on_nudge
         self._subscriptions = subscriptions
+        self._on_subscriptions_result = on_subscriptions_result
         self._streams: dict[int, ChannelStream] = {}
         self._ids = itertools.count(1)
         self._changed = asyncio.Event()
@@ -298,6 +304,9 @@ class StreamManager:
 
     def stream_changed(self, stream: ChannelStream) -> None:
         self._notify()
+
+    def stream_subscriptions_result(self, stream: ChannelStream, result: SubscriptionsResult) -> None:
+        self._on_subscriptions_result(stream, result)
 
     # ------------------------------------------------------------------ #
     #  Shutdown                                                            #

@@ -425,6 +425,10 @@ class InteractiveToolHandler:
     def has_pending(self) -> bool:
         return len(self._pending) > 0
 
+    def pending(self) -> list[PendingInteraction]:
+        """The interactions that wait for the person, oldest first."""
+        return list(self._pending.values())
+
     def pending_interaction_types(self) -> list[str]:
         """The ``interaction_type`` of each interaction waiting for the
         person, oldest first: ``question`` (``AskUserQuestion``), ``form``

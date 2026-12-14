@@ -56,8 +56,8 @@ def _loom_config() -> NerveConfig:
 
 
 # main's memU system prompt for a workspace holding only `SOUL.md` ("Be kind.")
-# and one tool offered, frozen before the Loom backend: the date, the
-# workspace path and the tool's description are normalized away. The
+# and only `session_context` offered, frozen before the Loom backend: the
+# date and the workspace path are normalized away. The
 # "Rendering" line and the automation offer of web sessions came later and
 # are the same for both backends.
 MAIN_STATIC_PROMPT = (
@@ -66,29 +66,27 @@ MAIN_STATIC_PROMPT = (
     "- **Workspace:** <workspace>\n\nPer-session details — this session's id and the memories "
     "recalled at session start — are in the `<session-context>` block at the top of this "
     "conversation's first user message. `mcp__nerve__session_context` returns them live if "
-    "that message is no longer in context.\n\nYou have access to the following custom tools:\n"
-    f"- <tool>\n\n---\n\n{AUTOMATION_OFFER_SECTION}"
+    f"that message is no longer in context.\n\n---\n\n{AUTOMATION_OFFER_SECTION}"
 )
 MAIN_LEGACY_PROMPT = (
     "Be kind.\n\n---\n\n# Session Context\n- **Session ID:** s1\n- **Source:** web\n"
     f"{RICH_RENDERING_NOTE}\n- **Current date:** <date>\n- **Workspace:** <workspace>\n\n"
-    f"You have access to the following custom tools:\n- <tool>\n\n---\n\n{AUTOMATION_OFFER_SECTION}"
+    f"---\n\n{AUTOMATION_OFFER_SECTION}"
     "\n\n---\n\n# Recalled Memories\n\n- a fact"
 )
 
 
 def _normalized(prompt: str, workspace: Path) -> str:
     prompt = re.sub(r"\*\*Current date:\*\* .*", "**Current date:** <date>", prompt)
-    prompt = re.sub(r"(?m)^- `mcp__nerve__\w+` — .*$", "- <tool>", prompt)
     return prompt.replace(str(workspace), "<workspace>")
 
 
 def test_the_memu_prompt_is_mains(tmp_path: Path) -> None:
     """The memU prompt, in both shapes, is the one main rendered."""
-    from nerve.agent.prompts import _get_prompt_tool_registry
+    from nerve.agent.tools import build_default_registry
 
     (tmp_path / "SOUL.md").write_text("Be kind.\n", encoding="utf-8")
-    others = {spec.name for spec in _get_prompt_tool_registry().list(include_hoa=True)}
+    others = {spec.name for spec in build_default_registry().list(include_hoa=True)}
     others.discard("session_context")
     for static, expected in ((True, MAIN_STATIC_PROMPT), (False, MAIN_LEGACY_PROMPT)):
         prompt = build_system_prompt(
@@ -105,8 +103,7 @@ def test_the_loom_prompt_names_loom_tools_and_offers_no_memu_tool(tmp_path: Path
     excluded = config_excluded_tools(_loom_config())
     prompt = build_system_prompt(tmp_path, excluded_tools=excluded, memory_backend="loom")
     assert loom_prompts.SYSTEM_PROMPT_SECTION in prompt
-    tool_list = prompt.split("You have access to the following custom tools:", 1)[1].split("# Memory: Loom")[0]
-    assert "mcp__nerve__memorize" not in tool_list and "mcp__nerve__memory_recall" not in tool_list
+    assert "mcp__nerve__memorize" not in prompt and "mcp__nerve__memory_recall" not in prompt
     assert "mcp__nerve__session_context" not in prompt
     # The section is static per configuration: the prompt cache keeps working.
     assert prompt == build_system_prompt(tmp_path, excluded_tools=excluded, memory_backend="loom")
@@ -137,9 +134,7 @@ def test_each_loom_op_call_puts_the_op_arguments_under_arguments() -> None:
     beside ``op``."""
     decoder = json.JSONDecoder()
     calls = []
-    for text in (
-        loom_prompts.SYSTEM_PROMPT_SECTION, loom_prompts._TOOLS_MEMORY[1], loom_prompts.MAINTENANCE_PROMPT,
-    ):
+    for text in (loom_prompts.SYSTEM_PROMPT_SECTION, loom_prompts.MAINTENANCE_PROMPT):
         for match in re.finditer(r'\{"op": ', text):
             try:
                 calls.append(decoder.raw_decode(text, match.start())[0])
@@ -148,10 +143,8 @@ def test_each_loom_op_call_puts_the_op_arguments_under_arguments() -> None:
     assert calls == [
         {"op": "memory.related", "arguments": {"memory_key": "<key>"}},
         {"op": "help", "query": "<words>"},
-        {"op": "help"},
         {"op": "namespace.validate"},
     ]
-    assert '`{"op": "<name>", "arguments": {...}}`' in loom_prompts._TOOLS_MEMORY[1]
 
 
 def test_without_loom_tools_the_prompt_says_memory_cannot_be_used(tmp_path: Path) -> None:
@@ -248,6 +241,18 @@ def test_each_memu_wording_occurs_once_in_its_template() -> None:
         text = (TEMPLATES / relative).read_text(encoding="utf-8")
         for old, _new in edits:
             assert text.count(old) == 1, (relative, old[:60])
+
+
+def test_no_template_lists_the_tools() -> None:
+    """Each session gets every tool with its description, so the injected
+    files do not list them again."""
+    for mode in ("personal", "worker"):
+        for name in ("TOOLS.md", "AGENTS.md"):
+            memu = (TEMPLATES / mode / name).read_text(encoding="utf-8")
+            loom = loom_prompts.template_text(f"{mode}/{name}", memu)
+            for text in (memu, loom):
+                assert "### Tools" not in text, (mode, name)
+                assert "listed in `TOOLS.md`" not in text, (mode, name)
 
 
 def test_a_memu_workspace_gets_the_templates_unchanged(tmp_path: Path) -> None:

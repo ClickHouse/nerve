@@ -1736,6 +1736,21 @@ describe('pre-configured connections', () => {
     expect(api.setupStep).not.toHaveBeenCalled();
   });
 
+  it('a key in memory.embed_api_key fixes the memory choice and Continue sends nothing', async () => {
+    current = withStep(makeState(), step('memory', { status: 'done' }, {
+      embeddings_chosen: true, embed_key_set: true, embed_base_url: 'https://gw.example.com/v1',
+    }));
+    renderAt('/setup/memory');
+    await heading('Memory');
+    expect(screen.getByRole('radio', { name: /Use embeddings/ })).toBeChecked();
+    expect(screen.getByRole('radio', { name: /No embeddings/ })).toBeDisabled();
+    expect(screen.getByText(/Embeddings use the key in memory\.embed_api_key/)).toHaveTextContent('through https://gw.example.com/v1');
+    expect(screen.queryByLabelText('OpenAI API key')).not.toBeInTheDocument();
+    await userEvent.click(continueButton());
+    expect(await heading('Connect Telegram or Slack')).toBeInTheDocument();
+    expect(api.setupStep).not.toHaveBeenCalled();
+  });
+
   it('memory kept in Loom has nothing to choose, and Continue sends nothing', async () => {
     current = withStep(makeState(), step('memory', { status: 'done', summary: 'Kept in Loom' }, { backend: 'loom' }));
     renderAt('/setup/memory');

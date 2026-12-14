@@ -31,8 +31,10 @@ instance does not read the library.
 - The content of each version is one uncompressed tar archive at
   ``GET <mcp_gateway_url>/library/blobs/<64 hex>``. Nerve checks its size and
   its SHA-256 against the item before it opens the archive, checks each
-  entry, and unpacks it into ``<NERVE_HOME>/library/cache/<64 hex>/``. The
-  files are read only, and the folder never changes after it is in place.
+  entry with the file rule of the library (``nerve/skills/library_files.py``:
+  ``SKILL.md``, ``.md`` and ``.svg`` files, and images), and unpacks it into
+  ``<NERVE_HOME>/library/cache/<64 hex>/``. The files are read only, and the
+  folder never changes after it is in place.
 - :class:`LibrarySource` serves the items of kind ``skill`` whose content is
   in the cache, as read-only skills with qualified ids. The name, the
   description and the version come from the document. Nerve does not parse
@@ -77,6 +79,13 @@ from uuid import UUID
 
 import httpx
 
+from nerve.skills.library_files import (
+    MAX_FILE_BYTES,
+    MAX_FILES,
+    SKILL_FILE,
+    content_problem,
+    path_allowed,
+)
 from nerve.skills.sources import SkillEntry, SkillSource
 from nerve.utils.fs import atomic_write_text
 
@@ -244,16 +253,9 @@ COMMENTED_STATES = frozenset({PROPOSAL_REJECTED, PROPOSAL_CHANGES_REQUESTED})
 DECIDED_AT_FORMAT = "%Y-%m-%dT%H:%M:%SZ"
 DECIDED_AT_RE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z")
 
-# Bounds of the content of one version.
+# The bound of the archive of one version. The bounds of its files are in
+# nerve/skills/library_files.py.
 MAX_ARCHIVE_BYTES = 1024 * 1024
-MAX_FILES = 64
-MAX_FILE_BYTES = 128 * 1024
-MAX_PATH_BYTES = 100
-# A file under references/ has 1 to 4 segments after "references".
-MAX_REFERENCE_SEGMENTS = 4
-SKILL_FILE = "SKILL.md"
-REFERENCES_DIR = "references"
-REFERENCE_SUFFIX = ".md"
 READ_ONLY_FILE_MODE = 0o444
 
 DIGEST_PREFIX = "sha256:"
@@ -268,8 +270,6 @@ MAX_VERSION = 2**31 - 1
 # The text form of a version number, as a query parameter holds it: decimal
 # digits without a sign or a leading zero.
 VERSION_TEXT_RE = re.compile(r"[1-9][0-9]{0,9}")
-# One segment of an archive path: no leading dot, so never "." or "..".
-SEGMENT_RE = re.compile(r"[A-Za-z0-9_][A-Za-z0-9._-]*")
 
 LOOPBACK_NAME = "localhost"
 
@@ -814,39 +814,24 @@ def parse_library(payload: Any) -> LibraryCatalog:
 # --- The archive --------------------------------------------------------------
 
 
-def _path_allowed(name: str, *, folder: bool) -> bool:
-    """``SKILL.md``, or a ``.md`` file under ``references/`` (1 to 4
-    segments under it). A folder is ``references`` or a folder under it that
-    such a file can be in."""
-    if len(name.encode("utf-8", "surrogateescape")) > MAX_PATH_BYTES:
-        return False
-    segments = name.split("/")
-    if not all(SEGMENT_RE.fullmatch(segment) for segment in segments):
-        return False
-    if segments[0] != REFERENCES_DIR:
-        return not folder and name == SKILL_FILE
-    if folder:
-        return len(segments) <= MAX_REFERENCE_SEGMENTS
-    return 2 <= len(segments) <= 1 + MAX_REFERENCE_SEGMENTS and name.endswith(REFERENCE_SUFFIX)
-
-
 def _checked_files(members: list[tarfile.TarInfo]) -> list[tarfile.TarInfo]:
-    """The regular files of an archive, after the checks of every entry."""
+    """The regular files of an archive, after the checks of every entry
+    (:func:`~nerve.skills.library_files.path_allowed`)."""
     names: set[str] = set()
     files: list[tarfile.TarInfo] = []
     for index, member in enumerate(members):
         entry = f"archive entry {index}"
         if member.type in (tarfile.REGTYPE, tarfile.AREGTYPE):
-            if not _path_allowed(member.name, folder=False):
-                raise LibraryError(f"{entry} is not SKILL.md or a .md file under references/")
+            if not path_allowed(member.name):
+                raise LibraryError(f"{entry} has a path that a file of a skill cannot have")
             if member.size > MAX_FILE_BYTES:
                 raise LibraryError(f"{entry} is larger than {MAX_FILE_BYTES} bytes")
             files.append(member)
             if len(files) > MAX_FILES:
                 raise LibraryError(f"archive has more than {MAX_FILES} files")
         elif member.type == tarfile.DIRTYPE:
-            if not _path_allowed(member.name, folder=True):
-                raise LibraryError(f"{entry} is not a folder under references/")
+            if not path_allowed(member.name, folder=True):
+                raise LibraryError(f"{entry} has a path that a folder of a skill cannot have")
         else:
             raise LibraryError(f"{entry} is not a regular file or a folder")
         if member.name in names:
@@ -868,9 +853,12 @@ def unpack_archive(data: bytes, target: Path) -> None:
     empty folder. Blocking.
 
     Only regular files and folders, at the allowed paths, within the limits;
-    each file valid UTF-8 with no NUL byte. A folder entry is checked and
-    gives no folder of its own. The files are read only. Raises
-    :class:`LibraryError` before it writes anything when a check fails.
+    each file with the content of its kind
+    (:func:`~nerve.skills.library_files.content_problem`): a text file
+    valid UTF-8 with no NUL byte, an image not empty and with the
+    signature of its type. A folder entry is checked and gives no folder of
+    its own. The files are read only. Raises :class:`LibraryError` before
+    it writes anything when a check fails.
     """
     if len(data) > MAX_ARCHIVE_BYTES:
         raise LibraryError(f"archive is larger than {MAX_ARCHIVE_BYTES} bytes")
@@ -879,13 +867,9 @@ def unpack_archive(data: bytes, target: Path) -> None:
         with tarfile.open(fileobj=io.BytesIO(data), mode="r:") as tar:
             files = _checked_files(tar.getmembers())
             for index, member in enumerate(files):
-                content = tar.extractfile(member).read()
-                try:
-                    content.decode("utf-8")
-                except UnicodeDecodeError:
-                    raise LibraryError(f"archive file {index} is not valid UTF-8") from None
-                if b"\x00" in content:
-                    raise LibraryError(f"archive file {index} has a NUL byte")
+                problem = content_problem(member.name, tar.extractfile(member).read())
+                if problem is not None:
+                    raise LibraryError(f"archive file {index} {problem}")
             tar.extractall(target, members=files, filter="data")
     except tarfile.TarError:
         raise LibraryError("archive is not a valid uncompressed tar archive") from None

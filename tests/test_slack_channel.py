@@ -39,6 +39,7 @@ from nerve.channels.slack import (
 from nerve.channels.slack_presentation import build_notification_blocks
 from nerve.config import NerveConfig, SlackConfig
 from nerve.notifications.service import NotificationService
+from tests.run_listener import run_listener
 
 
 def _config(**slack_kwargs) -> NerveConfig:
@@ -938,8 +939,9 @@ class TestNotificationReplies:
 
         async def run(**kwargs):
             runs.append(kwargs)
-            await broadcaster.broadcast_token(kwargs["session_id"], "On it.")
-            await broadcaster.broadcast_done(kwargs["session_id"])
+            with run_listener(kwargs):
+                await broadcaster.broadcast_token(kwargs["session_id"], "On it.")
+                await broadcaster.broadcast_done(kwargs["session_id"])
             return "On it."
 
         engine = MagicMock()

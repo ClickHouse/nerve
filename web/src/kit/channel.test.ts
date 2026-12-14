@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { connectPage, readHostMessage } from './channel';
 import { testWindow } from './testWindow';
 
@@ -59,6 +59,15 @@ describe('connectPage', () => {
     connectPage(() => ({ type: 'ready', kind: 'table', canPrint: false }), undefined, u.win);
     u.say({ ...base, type: 'print' });
     expect(u.print).not.toHaveBeenCalled();
+  });
+
+  it('gives a print to the function of the page, which prints when it is ready', () => {
+    const t = testWindow();
+    const print = vi.fn();
+    connectPage(() => ({ type: 'ready', kind: 'chat', canPrint: true }), undefined, t.win, print);
+    t.say({ ...base, type: 'print' });
+    expect(print).toHaveBeenCalledTimes(1);
+    expect(t.print).not.toHaveBeenCalled();
   });
 
   it('posts nothing at the top level', () => {

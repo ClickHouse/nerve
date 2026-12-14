@@ -279,3 +279,52 @@ def test_gc_prunes_stale_spills_and_keeps_fresh_ones(tmp_path):
 
     assert not old.exists()
     assert fresh.exists()
+
+
+# --------------------------------------------------------------------- #
+#  Antigravity                                                           #
+# --------------------------------------------------------------------- #
+
+
+def test_antigravity_prompt_travels_in_the_harness_config_not_argv(tmp_path, monkeypatch):
+    """The SDK's own spawn: argv is the binary alone; the prompt is in the
+    configuration that goes over stdin and the harness's local WebSocket.
+    tests/test_antigravity_harness.py reads /proc/<pid>/cmdline of a real
+    harness as well."""
+    pytest.importorskip("google.antigravity")
+    import asyncio
+
+    from google.antigravity.connections.local import local_connection
+
+    from nerve.agent.backends.antigravity import AntigravityBackend
+
+    cfg = NerveConfig.from_dict({
+        "workspace": str(tmp_path),
+        "antigravity": {"api_key": "k", "home_dir": str(tmp_path / "ag")},
+    })
+    backend = AntigravityBackend(SimpleNamespace(
+        config=lambda: cfg, gateway_port=lambda: None, mint_session_token=None,
+        external_mcp_servers=lambda: [], managed_mcp=False, library=lambda: None,
+    ))
+    spec = SessionSpec(
+        session_id="sess-1234", source="web", model="gemini-4-neon", effort="high",
+        system_prompt=MARKER, cwd=str(tmp_path),
+    )
+    strategy = backend.agent_config(spec, "gemini-4-neon", [], "c" * 32, resume=False).create_strategy(
+        tool_runner=None, hook_runner=None,
+    )
+    spawned: list = []
+
+    def _popen(args, **kwargs):
+        spawned.append((list(args), dict(kwargs.get("env") or {})))
+        raise OSError("not started in this test")
+
+    monkeypatch.setattr(local_connection.subprocess, "Popen", _popen)
+    with pytest.raises(OSError):
+        asyncio.run(strategy._spawn_harness_and_connect_ws())
+
+    (argv, env), = spawned
+    assert len(argv) == 1
+    assert not any(MARKER in a for a in argv)
+    assert not any(MARKER in str(v) for v in env.values())
+    assert MARKER in str(strategy._build_harness_config().system_instructions.custom)

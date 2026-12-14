@@ -30,6 +30,22 @@ _TRACKED_FIELDS: dict[str, tuple[str, str]] = {
     "parent_session_id": ("parent_changed", "parent_session_id"),
 }
 
+# The name of a session's creator: the display name, else the login name of
+# the account (as the web UI labels an actor), else NULL.
+_CREATOR_NAME_SQL = (
+    "COALESCE(NULLIF(TRIM(r.display_name), ''), NULLIF(TRIM(a.username), ''))"
+)
+# The messages that a search of the session text reads.
+_SEARCHED_ROLES_SQL = "('user', 'assistant')"
+
+
+def _contains_pattern(text: str) -> str:
+    """A ``LIKE`` pattern, for ``ESCAPE '\\'``, of a value that contains
+    ``text``: no character of ``text`` is a wildcard."""
+    escaped = text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+    return f"%{escaped}%"
+
+
 _SESSION_EVENT_SQL = (
     "INSERT INTO session_events"
     " (session_id, event_type, details, actor_id, caused_by_actor_id, created_at)"
@@ -241,7 +257,7 @@ class SessionStore:
                 "              ORDER BY updated_at DESC LIMIT ?)"
                 " ORDER BY updated_at DESC"
             )
-        async with self.db.execute(query, (limit,)) as cursor:
+        async with self._read(query, (limit,)) as cursor:
             return [dict(row) async for row in cursor]
 
     async def list_interactive_sessions(
@@ -282,7 +298,7 @@ class SessionStore:
             f"LIMIT ? OFFSET ?"
         )
         params = (*sources, current_id or "", limit, offset)
-        async with self.db.execute(query, params) as cursor:
+        async with self._read(query, params) as cursor:
             return [dict(row) async for row in cursor]
 
     async def count_sessions(self, include_archived: bool = False) -> int:
@@ -293,22 +309,22 @@ class SessionStore:
         else:
             sql = "SELECT COUNT(*) FROM sessions WHERE status != 'archived'"
             params = ()
-        async with self.db.execute(sql, params) as cursor:
+        async with self._read(sql, params) as cursor:
             row = await cursor.fetchone()
             return row[0] if row else 0
 
     async def _page(self, sql: str, params: tuple, limit: int | None, offset: int) -> list[dict]:
         """Run a sidebar list query with an optional page window (``limit=None`` = unbounded, LIMIT/OFFSET omitted)."""
         if limit is None:
-            async with self.db.execute(sql, params) as cursor:
+            async with self._read(sql, params) as cursor:
                 return [dict(row) async for row in cursor]
-        async with self.db.execute(
+        async with self._read(
             f"{sql} LIMIT ? OFFSET ?", (*params, limit, max(0, offset)),
         ) as cursor:
             return [dict(row) async for row in cursor]
 
     async def _count(self, where: str) -> int:
-        async with self.db.execute(f"SELECT COUNT(*) FROM sessions WHERE {where}") as cursor:
+        async with self._read(f"SELECT COUNT(*) FROM sessions WHERE {where}") as cursor:
             row = await cursor.fetchone()
             return row[0] if row else 0
 
@@ -381,8 +397,99 @@ class SessionStore:
             "WHERE title LIKE ? AND status != 'archived' "
             "ORDER BY updated_at DESC LIMIT ?"
         )
-        async with self.db.execute(sql, (f"%{query}%", limit)) as cursor:
+        async with self._read(sql, (f"%{query}%", limit)) as cursor:
             return [dict(row) async for row in cursor]
+
+    async def find_sessions(
+        self, query: str | None, *, include_archived: bool, limit: int,
+        excerpt_chars: int,
+    ) -> tuple[list[dict], bool]:
+        """The sessions of the session list that match ``query``, the most
+        recently updated first, for the session search of a person's MCP
+        client.
+
+        Each session counts, of each source (also cron, workflow and hook
+        sessions); an archived one only with ``include_archived``. Without
+        ``query``, each session matches. With it, a session matches when its
+        title contains ``query``, or the ``content`` of one of its ``user`` or
+        ``assistant`` messages does. Both compare as SQLite ``LIKE`` does:
+        A-Z and a-z are equal, other letters are not, and no character of
+        ``query`` is a wildcard.
+
+        Each row has the columns of the session and these keys:
+
+        * ``created_by_name``: the display name of the creator, else its
+          login name, else ``None``.
+        * ``match``: ``None`` without ``query``. Else ``title`` when the title
+          matches, and ``message`` when only a message matches.
+        * ``excerpt``: for ``message``, at most ``excerpt_chars`` characters
+          of the newest matching message (in the order of the transcript:
+          ``created_at``, then message ID) around its first match. Else
+          ``None``.
+
+        Returns at most ``limit`` rows, and ``True`` when more sessions match.
+        """
+        select = ["s.*", f"{_CREATOR_NAME_SQL} AS created_by_name"]
+        where = [] if include_archived else ["s.status != 'archived'"]
+        params: list = []
+        pattern = None if query is None else _contains_pattern(query)
+        if pattern is not None:
+            select.append("s.title LIKE ? ESCAPE '\\' AS title_match")
+            # EXISTS stops at the first matching message of a session.
+            where.append(
+                "(s.title LIKE ? ESCAPE '\\' OR EXISTS (SELECT 1 FROM messages m"
+                f" WHERE m.session_id = s.id AND m.role IN {_SEARCHED_ROLES_SQL}"
+                " AND m.content LIKE ? ESCAPE '\\'))"
+            )
+            params += [pattern] * 3
+        sql = (
+            f"SELECT {', '.join(select)} FROM sessions s"
+            " LEFT JOIN actor_refs r ON r.id = s.created_by_actor_id"
+            " LEFT JOIN accounts a ON a.actor_id = s.created_by_actor_id"
+        )
+        if where:
+            sql += " WHERE " + " AND ".join(where)
+        sql += " ORDER BY s.updated_at DESC, s.rowid DESC LIMIT ?"
+        async with self._read(sql, (*params, limit + 1)) as cursor:
+            rows = [dict(row) async for row in cursor]
+        truncated = len(rows) > limit
+        rows = rows[:limit]
+
+        excerpts: dict[str, str] = {}
+        in_messages = [] if pattern is None else [r["id"] for r in rows if not r["title_match"]]
+        if in_messages:
+            # The window starts this many characters before the match, and
+            # moves back from the end of the message to stay full.
+            lead = max(0, (excerpt_chars - len(query)) // 2)
+            placeholders = ", ".join("?" for _ in in_messages)
+            # lower() folds A-Z only, as LIKE does, and keeps the length of
+            # the text: hit is the position of the match in content. The
+            # newest message is the last one in the order of the transcript
+            # (created_at, id), as get_message_page reads it.
+            async with self._read(
+                "SELECT session_id,"
+                " substr(content, MAX(1, MIN(hit - ?, size - ? + 1)), ?) AS excerpt"
+                " FROM (SELECT session_id, content,"
+                "       instr(lower(content), lower(?)) AS hit, length(content) AS size"
+                "       FROM messages WHERE id IN ("
+                "         SELECT (SELECT m.id FROM messages m"
+                "                 WHERE m.session_id = s.id"
+                f"                  AND m.role IN {_SEARCHED_ROLES_SQL}"
+                "                   AND m.content LIKE ? ESCAPE '\\'"
+                "                 ORDER BY m.created_at DESC, m.id DESC LIMIT 1)"
+                f"        FROM sessions s WHERE s.id IN ({placeholders})))",
+                (lead, excerpt_chars, excerpt_chars, query, pattern, *in_messages),
+            ) as cursor:
+                excerpts = {row["session_id"]: row["excerpt"] async for row in cursor}
+
+        for row in rows:
+            match = None
+            if pattern is not None:
+                match = "title" if row["title_match"] else "message"
+            row.pop("title_match", None)
+            row["match"] = match
+            row["excerpt"] = excerpts.get(row["id"], "") if match == "message" else None
+        return rows, truncated
 
     async def touch_session(self, session_id: str) -> None:
         now = datetime.now(timezone.utc).isoformat()
@@ -451,6 +558,9 @@ class SessionStore:
             # The proposals of the session to the skills library: their
             # decisions go into this session only.
             await self.db.execute("DELETE FROM library_proposals WHERE session_id = ?", (session_id,))
+            # The records of the session's shares. The artifacts stay on the
+            # platform until a person unpublishes them or they expire.
+            await self.db.execute("DELETE FROM chat_shares WHERE session_id = ?", (session_id,))
             await self.db.execute("DELETE FROM messages WHERE session_id = ?", (session_id,))
             await self.db.execute("DELETE FROM sessions WHERE id = ?", (session_id,))
             if row is not None:
@@ -478,6 +588,32 @@ class SessionStore:
         ) as cursor:
             row = await cursor.fetchone()
             return dict(row) if row else None
+
+    async def session_ids_with_prefix(self, prefix: str) -> list[str]:
+        """The IDs that start with ``prefix`` (not empty): of the sessions,
+        and of the deleted sessions that ``session_deletions`` records.
+
+        A range of the primary keys, so that no character of the prefix is
+        a wildcard."""
+        upper = prefix[:-1] + chr(ord(prefix[-1]) + 1)
+        async with self.db.execute(
+            "SELECT id FROM sessions WHERE id >= ? AND id < ?"
+            " UNION SELECT session_id FROM session_deletions"
+            " WHERE session_id >= ? AND session_id < ?",
+            (prefix, upper, prefix, upper),
+        ) as cursor:
+            return [row[0] async for row in cursor]
+
+    async def sessions_with_prefix(self, prefix: str) -> list[dict]:
+        """The ``id``, ``status`` and ``created_by_actor_id`` of the sessions
+        whose ID starts with ``prefix`` (not empty). A range of the primary
+        keys, as :meth:`session_ids_with_prefix`."""
+        upper = prefix[:-1] + chr(ord(prefix[-1]) + 1)
+        async with self.db.execute(
+            "SELECT id, status, created_by_actor_id FROM sessions WHERE id >= ? AND id < ?",
+            (prefix, upper),
+        ) as cursor:
+            return [dict(row) async for row in cursor]
 
     async def closed_session_reason(self, session_id: str) -> str | None:
         """``archived`` for an archived session, ``deleted`` for an id that
@@ -527,6 +663,28 @@ class SessionStore:
             )
             if built is not None:
                 await self.db.execute(*built)
+
+    async def session_ids_with_metadata_flag(self, key: str) -> list[str]:
+        """Ids of the sessions whose metadata holds ``key`` set to ``true``.
+
+        ``LIKE`` narrows the rows and the JSON decides, so a row with
+        metadata that is not valid JSON is skipped rather than failing the
+        query.
+        """
+        async with self.db.execute(
+            "SELECT id, metadata FROM sessions WHERE metadata LIKE ?",
+            (f'%"{key}"%',),
+        ) as cursor:
+            rows = await cursor.fetchall()
+        ids: list[str] = []
+        for session_id, raw in rows:
+            try:
+                metadata = json.loads(raw or "{}")
+            except (TypeError, ValueError):
+                continue
+            if isinstance(metadata, dict) and metadata.get(key) is True:
+                ids.append(session_id)
+        return ids
 
     @staticmethod
     def _build_session_fields_update(
@@ -799,7 +957,7 @@ class SessionStore:
 
         Legacy method — prefer querying dedicated columns instead.
         """
-        async with self.db.execute("SELECT * FROM sessions") as cursor:
+        async with self._read("SELECT * FROM sessions") as cursor:
             results = []
             async for row in cursor:
                 d = dict(row)
@@ -835,12 +993,17 @@ class SessionStore:
         return result.lastrowid
 
     async def get_session_events(
-        self, session_id: str, limit: int = 50,
+        self, session_id: str, limit: int = 50, *, event_type: str | None = None,
     ) -> list[dict]:
-        """Get lifecycle events for a session, newest first."""
+        """Get lifecycle events for a session, newest first; with
+        ``event_type``, only the events of that type."""
+        where, params = "session_id = ?", [session_id]
+        if event_type is not None:
+            where += " AND event_type = ?"
+            params.append(event_type)
         async with self.db.execute(
-            "SELECT * FROM session_events WHERE session_id = ? ORDER BY created_at DESC LIMIT ?",
-            (session_id, limit),
+            f"SELECT * FROM session_events WHERE {where} ORDER BY created_at DESC LIMIT ?",
+            (*params, limit),
         ) as cursor:
             rows = [dict(row) async for row in cursor]
         for row in rows:
@@ -850,6 +1013,92 @@ class SessionStore:
                 except (json.JSONDecodeError, TypeError):
                     pass
         return rows
+
+    async def latest_session_events(
+        self, session_id: str, *, event_type: str, limit: int = 50,
+    ) -> list[dict]:
+        """The newest events of ``event_type`` of a session, by event ID (the
+        order in which they were written), newest first. Not by
+        ``created_at``: two events can have the same time, and the clock can
+        step back."""
+        async with self.db.execute(
+            "SELECT * FROM session_events WHERE session_id = ? AND event_type = ?"
+            " ORDER BY id DESC LIMIT ?",
+            (session_id, event_type, limit),
+        ) as cursor:
+            rows = [dict(row) async for row in cursor]
+        for row in rows:
+            if row.get("details"):
+                try:
+                    row["details"] = json.loads(row["details"])
+                except (json.JSONDecodeError, TypeError):
+                    pass
+        return rows
+
+    async def session_ids_with_origin_detail(
+        self, *, created_by_actor_id: str, trigger: str, detail: dict[str, str],
+        limit: int = 2,
+    ) -> list[str]:
+        """The IDs of the sessions that ``created_by_actor_id`` created with
+        ``trigger`` and each ``detail`` value in their origin details, the
+        session inserted last first. The keys of ``detail`` are ``DETAIL_*``
+        names."""
+        where = ["created_by_actor_id = ?", "trigger = ?"]
+        params: list[object] = [created_by_actor_id, trigger]
+        for key, value in detail.items():
+            if not key.isidentifier():
+                raise ValueError(f"not an origin detail name: {key!r}")
+            where.append("json_extract(origin_detail, ?) = ?")
+            params.extend((f"$.{key}", value))
+        async with self.db.execute(
+            f"SELECT id FROM sessions WHERE {' AND '.join(where)}"
+            " ORDER BY rowid DESC LIMIT ?",
+            (*params, limit),
+        ) as cursor:
+            return [row[0] async for row in cursor]
+
+    async def session_events_after(
+        self, after_id: int, *, event_type: str, session_id: str | None = None,
+        limit: int = -1,
+    ) -> list[dict]:
+        """The events of ``event_type`` with an ID above ``after_id``, of all
+        sessions or of ``session_id``, oldest first (by ID), at most ``limit``
+        (``-1``: all)."""
+        where, params = "id > ? AND event_type = ?", [after_id, event_type]
+        if session_id is not None:
+            where += " AND session_id = ?"
+            params.append(session_id)
+        async with self.db.execute(
+            f"SELECT * FROM session_events WHERE {where} ORDER BY id LIMIT ?",
+            (*params, limit),
+        ) as cursor:
+            rows = [dict(row) async for row in cursor]
+        for row in rows:
+            if row.get("details"):
+                try:
+                    row["details"] = json.loads(row["details"])
+                except (json.JSONDecodeError, TypeError):
+                    pass
+        return rows
+
+    async def newest_session_event_detail(self, event_type: str, key: str) -> object:
+        """The value of ``key`` in the details of the newest event of
+        ``event_type`` that has it, of all sessions, or ``None``."""
+        path = f"$.{key}"
+        async with self.db.execute(
+            "SELECT json_extract(details, ?) FROM session_events"
+            " WHERE event_type = ? AND json_extract(details, ?) IS NOT NULL"
+            " ORDER BY id DESC LIMIT 1",
+            (path, event_type, path),
+        ) as cursor:
+            row = await cursor.fetchone()
+        return row[0] if row else None
+
+    async def max_session_event_id(self) -> int:
+        """The highest session event ID, or 0."""
+        async with self.db.execute("SELECT MAX(id) FROM session_events") as cursor:
+            row = await cursor.fetchone()
+        return int(row[0] or 0) if row else 0
 
     # --- Channel session mapping (V3) ---
 
@@ -908,7 +1157,7 @@ class SessionStore:
     async def get_sessions_by_status(self, statuses: list[str]) -> list[dict]:
         """Find sessions with any of the given statuses."""
         placeholders = ",".join("?" for _ in statuses)
-        async with self.db.execute(
+        async with self._read(
             f"SELECT * FROM sessions WHERE status IN ({placeholders})",
             tuple(statuses),
         ) as cursor:
@@ -953,7 +1202,7 @@ class SessionStore:
                 AND updated_at < ?
             """
             params = (before_iso,)
-        async with self.db.execute(query, params) as cursor:
+        async with self._read(query, params) as cursor:
             return [dict(row) async for row in cursor]
 
     async def get_stale_interactive_sessions(
@@ -976,7 +1225,7 @@ class SessionStore:
               AND source IN ({src})
               AND updated_at < ?
         """
-        async with self.db.execute(query, (*sources, before_iso)) as cursor:
+        async with self._read(query, (*sources, before_iso)) as cursor:
             return [dict(row) async for row in cursor]
 
     async def count_active_sessions(self, exclude_starred: bool = False) -> int:
@@ -989,7 +1238,7 @@ class SessionStore:
         query = "SELECT COUNT(*) FROM sessions WHERE status != 'archived'"
         if exclude_starred:
             query += " AND starred = 0"
-        async with self.db.execute(query) as cursor:
+        async with self._read(query) as cursor:
             row = await cursor.fetchone()
             return row[0] if row else 0
 
@@ -1020,7 +1269,7 @@ class SessionStore:
                 ORDER BY updated_at ASC LIMIT ?
             """
             params = (count,)
-        async with self.db.execute(query, params) as cursor:
+        async with self._read(query, params) as cursor:
             return [dict(row) async for row in cursor]
 
     async def increment_message_count(self, session_id: str) -> None:
@@ -1044,7 +1293,7 @@ class SessionStore:
         so the string comparison works correctly regardless of the stored
         format (ISO 8601 with ``T``/``Z`` or plain space-separated).
         """
-        async with self.db.execute("""
+        async with self._read("""
             SELECT s.* FROM sessions s
             WHERE s.status != 'archived'
             AND s.message_count > 0

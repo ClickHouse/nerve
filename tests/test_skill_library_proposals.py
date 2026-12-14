@@ -13,6 +13,7 @@ to the model.
 from __future__ import annotations
 
 import asyncio
+import base64
 import json
 import os
 from pathlib import Path
@@ -65,9 +66,11 @@ from nerve.skills.library_proposals import (
     OFFER_INSTALL_TOOL,
     PROPOSALS_FOLDER,
     PROPOSE_TOOL,
+    REASON_BASE_NOT_CURRENT,
     REASON_INVALID_REQUEST,
     REASON_ITEM_NOT_FOUND,
     REASON_LIBRARY_UNAVAILABLE,
+    REASON_NO_CHANGE,
     NO_DOCUMENT,
     REASON_STATUS,
     REFUSAL_SENTENCES,
@@ -89,12 +92,17 @@ from nerve.skills.library_proposals import (
     send_proposal,
 )
 from nerve.skills.library_browse import LibraryBrowser
+from nerve.skills.library_files import KIND_IMAGE, file_kind
 from nerve.skills.manager import SessionSkill, SessionSkillSet
 
 FIXTURES = Path(__file__).parent / "fixtures" / "library"
 SESSION = "20241203-0915-a1b2c3d4"
 SESSION_TITLE = "Handover of the early shift"
 FOLDER = "library-proposals/handover-notes"
+# A 1 x 1 PNG image, the image of the wide example of the contract.
+PNG = base64.b64decode(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==",
+)
 LIBRARY_TOOLS = {SEARCH_TOOL, PROPOSE_TOOL, LIST_TOOL, OFFER_INSTALL_TOOL}
 
 
@@ -246,6 +254,27 @@ class TestTheCandidate:
         ]
         assert candidate.files[1][1] == "# Escalations\n"
 
+    def test_a_file_of_each_kind_at_any_allowed_path(self, tmp_path):
+        """Text files beside SKILL.md and 5 names deep, an SVG, and images:
+        the text of each text file and the bytes of each image."""
+        files = {
+            "SKILL.md": "---\nname: Handover notes\n---\n\nRead guide.md first.\n",
+            "guide.md": "# Guide\n",
+            "docs/a/b/c/deep.md": "# Deep\n",
+            "scripts/notes.md": "# Notes\n",
+            "assets/logo.svg": "<svg/>\n",
+            "assets/dot.png": PNG,
+            "assets/photo.jpg": b"\xff\xd8\xff\xe0",
+            "assets/photo.jpeg": b"\xff\xd8\xff\xdb",
+            "assets/anim.gif": b"GIF89a",
+            "assets/still.webp": b"RIFF\x04\x00\x00\x00WEBP",
+        }
+        _candidate(tmp_path, files=files)
+        candidate = read_candidate(tmp_path, FOLDER)
+        assert dict(candidate.files) == files
+        assert [path for path, _ in candidate.files] == sorted(files)
+        assert isinstance(dict(candidate.files)["assets/dot.png"], bytes)
+
     def test_without_frontmatter_the_name_is_the_folder_name(self, tmp_path):
         _candidate(tmp_path, "library-proposals/shift-checklist", {"SKILL.md": "# Shift checklist\n"})
         candidate = read_candidate(tmp_path, "./library-proposals//shift-checklist/")
@@ -257,19 +286,29 @@ class TestTheCandidate:
 
     @pytest.mark.parametrize("files", [
         {"SKILL.md": "x", "scripts/run.sh": "echo hi\n"},
-        {"SKILL.md": "x", "notes.md": "x"},
         {"SKILL.md": "x", "references/data.json": "{}"},
         {"SKILL.md": "x", ".hidden": "x"},
         {"SKILL.md": "x", "references/a/b/c/d/e.md": "x"},
+        {"SKILL.md": "x", "a/b/c/d/" + "p" * 90 + ".md": "x"},
         {"SKILL.md": "x", "references/x.md": b"\xff\xfe"},
         {"SKILL.md": "x", "references/x.md": "a\x00b"},
         {"SKILL.md": "x", "references/x.md": "x" * (128 * 1024 + 1)},
         {"SKILL.md": "---\nname: " + "n" * 257 + "\n---\n"},
         {"SKILL.md": "---\nname: x\ndescription: " + "d" * 1025 + "\n---\n"},
         {"SKILL.md": "x", **{f"references/r{n:02}.md": "x" for n in range(64)}},
+        {"SKILL.md": "x", "references/SKILL.md": "x"},
+        {"SKILL.md": "x", "a/skill.md": "x"},
+        {"SKILL.md": "x", "logo.PNG": PNG},
+        {"SKILL.md": "x", "logo.svg": b"\xff<svg/>"},
+        {"SKILL.md": "x", "logo.png": b"GIF89a"},
+        {"SKILL.md": "x", "logo.png": b""},
+        {"SKILL.md": "x", "logo.webp": b"RIFF"},
+        {"SKILL.md": "x", "logo.png": PNG + b"x" * (128 * 1024)},
     ], ids=[
-        "a script", "another file", "another suffix", "a hidden file", "too deep", "not utf-8",
+        "a script", "another suffix", "a hidden file", "too deep", "over 100 bytes", "not utf-8",
         "a NUL", "too large", "a long name", "a long description", "65 files",
+        "a nested SKILL.md", "a nested skill.md", "an upper-case suffix", "an svg not utf-8",
+        "a png with gif bytes", "an empty image", "a short webp", "a large image",
     ])
     def test_a_folder_with_another_file_or_a_broken_file_is_refused(self, tmp_path, files):
         _candidate(tmp_path, files=files)
@@ -289,16 +328,79 @@ class TestTheCandidate:
         refused = _refused(tmp_path)
         assert refused.code == CANDIDATE_INVALID and "alias" in refused.message
 
-    def test_an_anchor_without_an_alias_and_broken_yaml_are_read(self, tmp_path):
+    def test_an_anchor_without_an_alias_is_read(self, tmp_path):
         _candidate(tmp_path, files={"SKILL.md": "---\nname: &n Handover\n---\n"})
         assert read_candidate(tmp_path, FOLDER).name == "Handover"
-        _candidate(tmp_path, "library-proposals/broken", {"SKILL.md": "---\nname: [x\n---\n"})
-        assert read_candidate(tmp_path, "library-proposals/broken").name == "broken"
 
-    def test_an_empty_folder_of_another_name_is_refused(self, tmp_path):
+    @pytest.mark.parametrize(("skill_md", "says"), [
+        ("---\nname: [x\n---\n", "is not valid YAML: look at line 2 of the file."),
+        ("---\nname: Handover\ndescription: Write: the notes.\n---\n", "is not valid YAML: look at line 3"),
+        ("---\nname: " + "[" * 5000 + "\n---\n", "is not valid YAML."),
+        ("---\nname: Handover notes\n\n# Handover\n", "opens with --- and has no closing --- line."),
+        ("---\n- name: Handover notes\n---\n", "is not a YAML mapping: YAML reads it as a list."),
+        ("---\nname: [Handover]\n---\n", "has a name that is not text: YAML reads it as a list."),
+        ("---\nname: 42\n---\n", "has a name that is not text: YAML reads it as a number."),
+        ("---\nname: true\n---\n", "has a name that is not text: YAML reads it as true or false."),
+        ("---\nname:\n---\n", "has a name that is not text: YAML reads it as null (no value)."),
+        ("---\nname: ''\n---\n", "has an empty name."),
+        ("---\nname: Handover\ndescription: [a, b]\n---\n", "has a description that is not text"),
+        ("\ufeff---\nname: [Handover]\n---\n", "has a name that is not text"),
+    ], ids=[
+        "invalid YAML", "invalid YAML on line 3", "too deep", "no closing line", "a list", "a list name",
+        "a number name", "a true or false name", "a null name", "an empty name", "a list description",
+        "after a byte-order mark",
+    ])
+    def test_a_frontmatter_that_nerve_cannot_read_is_refused(self, tmp_path, skill_md, says):
+        """The name does not become the folder name, and the description
+        does not become empty, without a word to the model."""
+        _candidate(tmp_path, files={"SKILL.md": skill_md})
+        refused = _refused(tmp_path)
+        assert refused.code == CANDIDATE_INVALID
+        assert refused.message.startswith("The frontmatter of SKILL.md ") and says in refused.message
+
+    def test_an_empty_description_and_an_empty_block_are_read(self, tmp_path):
+        _candidate(tmp_path, files={"SKILL.md": "---\nname: Handover\ndescription: ''\n---\n"})
+        assert (read_candidate(tmp_path, FOLDER).description) == ""
+        _candidate(tmp_path, "library-proposals/empty", {"SKILL.md": "---\n---\n\n# Handover\n"})
+        candidate = read_candidate(tmp_path, "library-proposals/empty")
+        assert (candidate.name, candidate.description) == ("empty", "")
+
+    def test_a_byte_order_mark_is_not_part_of_skill_md(self, tmp_path):
+        text = "---\nname: Handover notes\ndescription: Write the handover notes.\n---\n\n# Handover\n"
+        _candidate(tmp_path, files={"SKILL.md": "\ufeff" + text, "references/a.md": "# A\n"})
+        candidate = read_candidate(tmp_path, FOLDER)
+        assert (candidate.name, candidate.description) == ("Handover notes", "Write the handover notes.")
+        assert candidate.files == (("SKILL.md", text), ("references/a.md", "# A\n"))
+
+    def test_a_folder_that_a_skill_cannot_have_is_refused_also_when_empty(self, tmp_path):
+        root = _candidate(tmp_path, files={"SKILL.md": "x"})
+        (root / "a" / "b" / "c" / "d" / "e").mkdir(parents=True)
+        refused = _refused(tmp_path)
+        assert "folder 'a/b/c/d/e'" in refused.message
+        assert "at most 5 names deep" in refused.message
+        assert ".png, .jpg, .jpeg, .gif and .webp images" in refused.message
+
+    def test_an_empty_folder_that_a_skill_can_have_is_read(self, tmp_path):
         root = _candidate(tmp_path, files={"SKILL.md": "x"})
         (root / "scripts").mkdir()
-        assert "folder 'scripts'" in _refused(tmp_path).message
+        (root / "a" / "b" / "c" / "d").mkdir(parents=True)
+        assert [path for path, _ in read_candidate(tmp_path, FOLDER).files] == ["SKILL.md"]
+
+    def test_a_nested_skill_md_is_refused_with_the_rule(self, tmp_path):
+        _candidate(tmp_path, files={"SKILL.md": "x", "sub/SKILL.md": "x"})
+        refused = _refused(tmp_path)
+        assert "file 'sub/SKILL.md'" in refused.message
+        assert "Only the top folder has a SKILL.md." in refused.message
+
+    @pytest.mark.parametrize(("name", "content", "says"), [
+        ("logo.png", b"", "is an empty image"),
+        ("logo.png", b"GIF89a", "does not start with the signature of a PNG image"),
+        ("logo.jpg", PNG, "does not start with the signature of a JPEG image"),
+    ])
+    def test_an_image_is_checked_before_it_is_sent(self, tmp_path, name, content, says):
+        _candidate(tmp_path, files={"SKILL.md": "x", name: content})
+        refused = _refused(tmp_path)
+        assert refused.message == f"The file {name!r} {says}."
 
     def test_a_folder_with_too_many_entries_is_refused_before_it_is_read(self, tmp_path):
         root = _candidate(tmp_path, files={"SKILL.md": "x"})
@@ -421,6 +523,37 @@ class TestTheArguments:
             inputs=[], session_id="", requested_by=None,
         )
         assert arguments == wire
+
+    def test_the_arguments_with_an_image_are_the_contract_example(self, tmp_path):
+        """The files of propose_change_image.json, read from a folder: the
+        content of an image is the standard base64 of its bytes."""
+        wire = _json("propose_change_image.json")
+        files = {
+            f["path"]: base64.b64decode(f["content"], validate=True)
+            if file_kind(f["path"]) == KIND_IMAGE else f["content"]
+            for f in wire["files"]
+        }
+        assert any(isinstance(content, bytes) for content in files.values())
+        _candidate(tmp_path, files=files)
+        read = read_candidate(tmp_path, FOLDER)
+        assert dict(read.files) == files
+        candidate = Candidate(name=wire["name"], description=wire["description"], files=read.files)
+        sessions = [session["id"] for session in wire["sessions"]]
+        arguments = proposal_arguments(
+            item=wire["item"], base_version=wire["baseVersion"], candidate=candidate,
+            rationale=wire["rationale"], inputs=wire["inputs"],
+            session_id=sessions[0] if sessions else "", requested_by=wire["requestedBy"],
+        )
+        expected = {**wire, "sessions": [{"id": id, "title": ""} for id in sessions]}
+        assert {**arguments, "files": None} == {**expected, "files": None}
+        assert sorted(arguments["files"], key=lambda f: f["path"]) == sorted(
+            wire["files"], key=lambda f: f["path"],
+        )
+        # Nerve sends the files in byte order of their paths.
+        paths = [f["path"] for f in arguments["files"]]
+        assert paths == sorted(paths, key=str.encode)
+        assert list(arguments) == list(wire)
+        assert json.loads(encode_arguments(arguments)) == arguments
 
     def test_a_person_that_is_not_a_principal_is_not_stated(self):
         candidate, _ = _fixture_candidate("propose_change_new.json")
@@ -564,6 +697,50 @@ class TestTheCall:
         assert proposed.base_version == 1
         assert rig.fake.bodies[0]["baseVersion"] == 1
 
+    @staticmethod
+    def _pin(rig, latest: int | None) -> None:
+        """A pin in effect at version 2 of @org/handover-notes; the
+        current version ``latest``, or None when it is version 2."""
+        document = _document()
+        [entry] = [entry for entry in document["items"] if entry["id"] == "@org/handover-notes"]
+        entry["pin"] = {"version": 2, "inEffect": True, "reason": ""}
+        if latest is not None:
+            entry["latest"] = {
+                "version": latest, "digest": "sha256:" + "e" * 64, "size": 2048,
+                "name": entry["name"], "description": entry["description"],
+            }
+        rig.library.catalog = parse_library(document)
+
+    @pytest.mark.parametrize("held", [None, "2"], ids=["the served release", "the release of the turn"])
+    async def test_a_base_that_a_pin_holds_below_the_current_version_is_not_sent(self, rig, held):
+        """The library refuses a base that is not current, and only a person
+        can move the pin: the sentence names both versions and the pin."""
+        self._pin(rig, latest=3)
+        skill_set = _held("@org/handover-notes", held) if held is not None else None
+        error = await rig.refused(skill_set=skill_set)
+        assert (error.code, error.message) == (REASON_BASE_NOT_CURRENT, (
+            "This agent is pinned to version 2 of @org/handover-notes, and the current version is 3. "
+            "The library takes a proposal only for the current version, so Nerve sent nothing. Ask a "
+            "person to move the pin to version 3, or to make the agent follow updates, on the Skills "
+            "page of Nerve. Then propose again in a new turn, with a candidate made from version 3."
+        ))
+        assert rig.fake.requests == []
+
+    async def test_a_pin_at_the_current_version_or_a_current_base_is_sent(self, rig):
+        self._pin(rig, latest=None)
+        assert (await rig.propose()).base_version == 2
+        # The turn holds version 3, which it took before the pin.
+        self._pin(rig, latest=3)
+        assert (await rig.propose(skill_set=_held("@org/handover-notes", "3"))).base_version == 3
+        assert [body["baseVersion"] for body in rig.fake.bodies] == [2, 3]
+
+    async def test_the_skill_md_that_is_sent_has_no_byte_order_mark(self, rig):
+        text = "---\nname: Shift checklist\n---\n\n# Shift checklist\n"
+        _candidate(rig.workspace, "library-proposals/shift-checklist", {"SKILL.md": "\ufeff" + text})
+        await rig.propose(folder="library-proposals/shift-checklist", item="@org/shift-checklist")
+        [sent] = rig.fake.bodies
+        assert (sent["name"], sent["files"]) == ("Shift checklist", [{"path": "SKILL.md", "content": text}])
+
     @pytest.mark.parametrize("version", ["0", "01", "2147483648"])
     async def test_a_held_release_without_a_version_number_is_not_sent(self, rig, version):
         assert (await rig.refused(skill_set=_held("@org/handover-notes", version))).code == RELEASE_UNAVAILABLE
@@ -647,6 +824,29 @@ class TestTheCall:
         (scripts / "run.py").write_text("print()\n", encoding="utf-8")
         error = await rig.refused()
         assert error.code == CANDIDATE_INVALID and "scripts" in error.message
+        assert rig.fake.requests == []
+
+    async def test_an_image_goes_as_base64(self, rig):
+        (rig.workspace / FOLDER / "assets").mkdir()
+        (rig.workspace / FOLDER / "assets" / "dot.png").write_bytes(PNG)
+        await rig.propose()
+        [sent] = rig.fake.bodies
+        files = {f["path"]: f["content"] for f in sent["files"]}
+        assert list(files) == ["SKILL.md", "assets/dot.png", "references/escalations.md"]
+        assert base64.b64decode(files["assets/dot.png"], validate=True) == PNG
+        assert files["references/escalations.md"] == "# Escalations\n"
+        assert rig.fake.requests[0].content == encode_arguments(sent)
+
+    async def test_images_count_a_third_more_against_the_size(self, rig):
+        """Six images of 120 KiB are 720 KiB of bytes, and more than 896
+        KiB in base64."""
+        assets = rig.workspace / FOLDER / "assets"
+        assets.mkdir()
+        for n in range(6):
+            (assets / f"i{n}.png").write_bytes(PNG + bytes(120 * 1024 - len(PNG)))
+        error = await rig.refused()
+        assert (error.code, error.message) == (CANDIDATE_INVALID, TOO_LARGE_SENTENCE)
+        assert "An image counts a third more than its size" in error.message
         assert rig.fake.requests == []
 
     async def test_a_candidate_that_is_too_large_is_not_sent(self, rig):
@@ -886,6 +1086,20 @@ def test_nerve_knows_the_status_of_each_reason_of_the_contract():
     assert set(REFUSAL_SENTENCES) == set(REASON_STATUS)
 
 
+def test_the_sentences_of_a_base_that_is_not_current_and_of_no_change():
+    """A base that is not current names the pin and the new turn; a
+    candidate that changes nothing says so."""
+    base = refusal_error(409, b'{"reason":"base_not_current"}')
+    assert (base.code, base.message) == (REASON_BASE_NOT_CURRENT, REFUSAL_SENTENCES[REASON_BASE_NOT_CURRENT])
+    assert "pin" in base.message and "Skills page" in base.message and "new turn" in base.message
+    same = refusal_error(409, b'{"reason":"no_change"}')
+    assert (same.code, same.message) == (REASON_NO_CHANGE, (
+        "The candidate has the same files, name and description as the current version of the "
+        "skill, so there is nothing to review. Change the candidate, or do not propose it."
+    ))
+    assert refusal_error(400, b'{"reason":"no_change"}').code == INVALID_ANSWER
+
+
 def test_a_text_that_is_not_json_is_not_a_valid_refusal():
     assert refusal_error(409, b"The arguments are not valid.").code == INVALID_ANSWER
 
@@ -895,7 +1109,7 @@ def test_a_text_that_is_not_json_is_not_a_valid_refusal():
 
 def _config(gateway_url: str = "http://192.0.2.1:3130") -> SimpleNamespace:
     return SimpleNamespace(
-        outbound_channels=[], memory=SimpleNamespace(backend="memu"),
+        outbound_channels=[], listing_channels=[], memory=SimpleNamespace(backend="memu"),
         artifacts=SimpleNamespace(publish=False, viewer_origin="", upload_origins=[]),
         mcp_gateway_url=gateway_url, sandbox=SimpleNamespace(enabled=False),
     )
@@ -960,7 +1174,7 @@ class TestWhereTheToolsExist:
     async def test_the_backends_and_the_prompt_follow_the_document(self, tmp_path, db, monkeypatch, offered):
         """The library server is in neither catalog: the document alone
         decides."""
-        from nerve.agent.prompts import _format_tool_list
+        from nerve.agent.prompts import build_system_prompt
         from tests.test_external_mode_mcp import _engine
         from tests.test_mcp_gateway import FakeGateway
         from tests.test_mcp_gateway import _document as _catalog_document
@@ -970,22 +1184,23 @@ class TestWhereTheToolsExist:
         await engine._refresh_mcp_catalog()
         if offered:
             engine._library.catalog = parse_library(_json("document.json"))
-        # Codex reaches Nerve's tools over the loopback MCP listener.
+        # Codex reaches Nerve's tools over the MCP endpoint.
         engine.config.mcp_endpoint.enabled = True
-        engine.set_mcp_loopback_port(8900)
+        engine.set_codex_mcp_port(8900)
         try:
             for backend in ("claude", "codex"):
                 excluded = engine._backends[backend].excluded_tools()
                 assert (not LIBRARY_TOOLS & excluded) is offered, backend
-            prompt = _format_tool_list(engine._backends["claude"].excluded_tools())
-            for name in LIBRARY_TOOLS:
-                assert (f"mcp__nerve__{name}" in prompt) is offered, name
+            prompt = build_system_prompt(
+                tmp_path, excluded_tools=engine._backends["claude"].excluded_tools(),
+            )
+            assert (LIBRARY_GUIDANCE in prompt) is offered
         finally:
             await engine.shutdown()
 
     @pytest.mark.parametrize("listener", [True, False])
     def test_a_codex_session_names_the_tools_only_with_the_nerve_server(self, tmp_path, monkeypatch, listener):
-        """A run without the loopback MCP listener (a one-shot cron run)
+        """A run without an MCP listener for Codex (a one-shot cron run)
         has no ``nerve`` server: its prompt has neither the tools of the
         library nor the guidance."""
         from nerve.agent.backends import BackendDeps
@@ -1070,7 +1285,7 @@ class TestWhereTheToolsExist:
     @pytest.mark.parametrize("source", ["web", "telegram", "cron"])
     def test_without_the_tools_the_prompt_has_no_byte_of_the_guidance(self, tmp_path, monkeypatch, static, source):
         """The prompt without the tools of the library is the prompt with
-        them, less the guidance and the lines of the four tools."""
+        them, less the guidance."""
         from nerve.agent.prompts import build_system_prompt
         from nerve.workspace import initialize_workspace
 
@@ -1088,11 +1303,7 @@ class TestWhereTheToolsExist:
         on = prompt(_library(tmp_path))
         off = prompt(_library(tmp_path, absent=True))
         assert on.count(LIBRARY_GUIDANCE) == 1
-        expected = on.replace("\n\n---\n\n" + LIBRARY_GUIDANCE, "")
-        for name in sorted(LIBRARY_TOOLS):
-            line = next(line for line in expected.splitlines() if line.startswith(f"- `mcp__nerve__{name}`"))
-            expected = expected.replace(line + "\n", "")
-        assert off == expected
+        assert off == on.replace("\n\n---\n\n" + LIBRARY_GUIDANCE, "")
         assert "library" not in off.lower()
 
     @pytest.mark.asyncio

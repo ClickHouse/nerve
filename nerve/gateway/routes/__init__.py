@@ -27,6 +27,7 @@ from nerve.gateway.routes import (
     actors,
     artifacts,
     agents,
+    chat_shares,
     auth,
     setup,
     settings,
@@ -103,9 +104,11 @@ def register_all_routes() -> APIRouter:
     # Only with artifacts.preview: with the switch off no preview route exists.
     if get_config().artifacts_preview_active:
         router.include_router(preview.router)
-    # Only in external mode with artifacts.publish: the Publish button.
+    # Only in external mode with artifacts.publish: the Publish button and
+    # the shares of chats.
     if publish_active(get_config()):
         router.include_router(artifacts.router)
+        router.include_router(chat_shares.router)
     router.include_router(diagnostics.router)
     router.include_router(cron.router)
     router.include_router(sources.router)

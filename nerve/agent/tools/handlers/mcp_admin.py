@@ -132,7 +132,8 @@ MCP_RELOAD_SPEC = ToolSpec(
     description=(
         "Reload MCP server configuration from config files. "
         "Use after editing config.yaml to pick up new or changed external MCP servers. "
-        "New sessions will use the updated config. This session keeps the server list it started with, "
+        "New sessions will use the updated config, with each server's tools as "
+        "mcp__<server>__<tool>. This session keeps the server list it started with, "
         "but servers that failed to connect at its start are reconnected."
     ),
     input_schema=MCP_RELOAD_SCHEMA,

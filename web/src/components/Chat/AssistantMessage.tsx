@@ -2,15 +2,15 @@ import type { ReactNode } from 'react';
 import { Repeat } from '../ui/icons';
 import type { ChatMessage } from '../../types/chat';
 import { BlockRenderer } from './BlockRenderer';
-import { AssistantAvatar } from './AssistantAvatar';
-import { PullRequestCards } from './PullRequestCards';
 import { formatMessageTime } from '../../utils/messageTime';
+import { useMessageViewEnv } from './view/messageViewEnv';
 
 export function AssistantMessage({ message, actions }: {
   message: ChatMessage;
   /** Hover toolbar (MessageActions) — anchored to the reading column. */
   actions?: ReactNode;
 }) {
+  const { AssistantAvatar, PullRequests } = useMessageViewEnv();
   // Review-loop milestones are controller-written system entries, not the
   // session's assistant speaking — render them as compact tagged cards.
   if (message.channel === 'review-loop') {
@@ -35,7 +35,7 @@ export function AssistantMessage({ message, actions }: {
           <AssistantAvatar className="mt-0.5" />
           <div className="min-w-0 flex-1">
             <BlockRenderer blocks={message.blocks} rollUpTools />
-            <PullRequestCards blocks={message.blocks} />
+            {PullRequests && <PullRequests blocks={message.blocks} />}
           </div>
         </div>
         {message.created_at && (

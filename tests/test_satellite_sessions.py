@@ -11,14 +11,16 @@ Verifies that:
 
 from __future__ import annotations
 
+import asyncio
 import json
 
 import pytest
 import pytest_asyncio
 
+from nerve.identity import ACTOR_KIND_HUMAN, Actor
 from nerve.mcp_server.session import SatelliteSessionResolver
 
-from tests.actor_rows import ensure_system_principal
+from tests.actor_rows import ensure_actor_row, ensure_system_principal
 
 
 @pytest_asyncio.fixture
@@ -128,3 +130,255 @@ def test_build_session_id_static():
     """Pure helper — no DB. Useful as a sanity check across processes."""
     assert SatelliteSessionResolver.build_session_id("codex", "x") == "external:codex:x"
     assert SatelliteSessionResolver.build_session_id("a/b", "x") == "external:a_b:x"
+
+
+def _person(n: int = 0) -> Actor:
+    return Actor(
+        actor_id=f"00000000-0000-4000-8000-00000000010{n}", kind=ACTOR_KIND_HUMAN,
+        display_name=f"Person {n}",
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_new_generation_that_is_archived_meanwhile_is_not_used(db, monkeypatch):
+    """Another request makes the next generation and the person archives it
+    before this request's insert, which then finds that row: the request
+    takes the generation after it."""
+    person = _person(1)
+    await ensure_actor_row(db, person)
+    resolver = SatelliteSessionResolver(db)
+    create = db.create_session
+    raced: list[str] = []
+
+    async def _create_session(**kwargs):
+        if not raced:
+            raced.append(kwargs["session_id"])
+            await create(**kwargs)
+            await db.update_session_fields(kwargs["session_id"], {"status": "archived"})
+        return await create(**kwargs)
+
+    monkeypatch.setattr(db, "create_session", _create_session)
+
+    sid = await resolver.resolve_person(person)
+
+    assert raced == [f"external:external:{person.actor_id}:1"]
+    assert sid == f"external:external:{person.actor_id}:2"
+    assert (await db.get_session(sid))["status"] == "active"
+    assert (await db.get_session(raced[0]))["status"] == "archived"
+
+
+@pytest.mark.asyncio
+async def test_no_open_generation_after_the_attempts_is_refused(db, monkeypatch):
+    from nerve.mcp_server.session import SatelliteSessionRefused
+
+    person = _person(2)
+    await ensure_actor_row(db, person)
+    resolver = SatelliteSessionResolver(db)
+    create = db.create_session
+
+    async def _always_archived(**kwargs):
+        row = await create(**kwargs)
+        await db.update_session_fields(kwargs["session_id"], {"status": "archived"})
+        return {**row, "status": "archived"}
+
+    monkeypatch.setattr(db, "create_session", _always_archived)
+
+    with pytest.raises(SatelliteSessionRefused):
+        await resolver.resolve_person(person)
+
+
+@pytest.mark.asyncio
+async def test_the_retry_reads_the_generations_again(db, monkeypatch):
+    """While this request inserts generation 1, another writer makes it and
+    the person archives it; the writer also makes generation 2 and the
+    person deletes it. The retry goes above both: the deleted generation
+    does not come back."""
+    person = _person(3)
+    await ensure_actor_row(db, person)
+    resolver = SatelliteSessionResolver(db)
+    create = db.create_session
+    prefix = f"external:external:{person.actor_id}"
+    raced: list[str] = []
+
+    async def _create_session(**kwargs):
+        if not raced:
+            raced.append(kwargs["session_id"])
+            await create(**kwargs)
+            await db.update_session_fields(f"{prefix}:1", {"status": "archived"})
+            await create(**{**kwargs, "session_id": f"{prefix}:2"})
+            await db.delete_session(f"{prefix}:2")
+        return await create(**kwargs)
+
+    monkeypatch.setattr(db, "create_session", _create_session)
+
+    sid = await resolver.resolve_person(person)
+
+    assert sid == f"{prefix}:3"
+    assert await db.get_session(f"{prefix}:2") is None
+    assert await db.closed_session_reason(f"{prefix}:2") == "deleted"
+
+
+@pytest.mark.asyncio
+async def test_concurrent_resolves_of_a_pair_make_one_generation(db):
+    person = _person(4)
+    await ensure_actor_row(db, person)
+    resolver = SatelliteSessionResolver(db)
+    prefix = f"external:external:{person.actor_id}"
+    first = await resolver.resolve_person(person)
+    await db.update_session_fields(first, {"status": "archived"})
+
+    seen = await asyncio.gather(*(resolver.resolve_person(person) for _ in range(5)))
+
+    assert set(seen) == {f"{prefix}:2"}
+    assert sorted(await db.session_ids_with_prefix(f"{prefix}:")) == [f"{prefix}:1", f"{prefix}:2"]
+    # The lock of the pair goes when no request holds it.
+    assert len(resolver._person_locks) == 0
+
+
+@pytest.mark.asyncio
+async def test_a_deleted_generation_is_never_made_again(db):
+    """Also by a resolver that does not know it (a new process)."""
+    person = _person(5)
+    await ensure_actor_row(db, person)
+    prefix = f"external:external:{person.actor_id}"
+    for generation in (1, 2):
+        sid = await SatelliteSessionResolver(db).resolve_person(person)
+        assert sid == f"{prefix}:{generation}"
+        await db.delete_session(sid)
+
+    assert await SatelliteSessionResolver(db).resolve_person(person) == f"{prefix}:3"
+    for generation in (1, 2):
+        assert await db.get_session(f"{prefix}:{generation}") is None
+
+
+@pytest.mark.asyncio
+async def test_no_resolve_makes_a_generation_inside_another_ones_window(db, monkeypatch):
+    """Request A reads the generations and pauses before its insert. Request
+    B of the same pair must not make a generation in that window: if it did,
+    and the person deleted it, A's insert would bring the deleted session
+    back."""
+    person = _person(6)
+    await ensure_actor_row(db, person)
+    resolver = SatelliteSessionResolver(db)
+    prefix = f"external:external:{person.actor_id}"
+    await db.update_session_fields(await resolver.resolve_person(person), {"status": "archived"})
+    paused, go_on = asyncio.Event(), asyncio.Event()
+    read = db.get_session
+    rows_of = db.sessions_with_prefix
+
+    async def _sessions_with_prefix(prefix_):
+        rows = await rows_of(prefix_)
+        if not paused.is_set():
+            paused.set()
+            await go_on.wait()
+        return rows
+
+    monkeypatch.setattr(db, "sessions_with_prefix", _sessions_with_prefix)
+
+    a = asyncio.create_task(resolver.resolve_person(person))
+    await asyncio.wait_for(paused.wait(), 5)
+    b = asyncio.create_task(resolver.resolve_person(person))
+    await asyncio.wait({b}, timeout=1)
+    if b.done():
+        await db.delete_session(b.result())   # the person deletes it at once
+    go_on.set()
+    got = await asyncio.wait_for(asyncio.gather(a, b), 5)
+
+    for sid in await db.session_ids_with_prefix(f"{prefix}:"):
+        if await db.get_session_deletion(sid) is not None:
+            assert await read(sid) is None, f"{sid} came back"
+    assert set(got) == {f"{prefix}:2"}
+
+
+@pytest.mark.asyncio
+async def test_an_archived_row_at_the_insert_while_a_newer_generation_is_open(
+    db, monkeypatch,
+):
+    """While this request inserts generation 1, another writer makes it
+    archived and makes generation 2 open: the retry uses generation 2 and
+    makes no second open session."""
+    person = _person(7)
+    await ensure_actor_row(db, person)
+    resolver = SatelliteSessionResolver(db)
+    create = db.create_session
+    prefix = f"external:external:{person.actor_id}"
+    raced: list[str] = []
+
+    async def _create_session(**kwargs):
+        if not raced:
+            raced.append(kwargs["session_id"])
+            await create(**kwargs)
+            await db.update_session_fields(f"{prefix}:1", {"status": "archived"})
+            await create(**{**kwargs, "session_id": f"{prefix}:2"})
+        return await create(**kwargs)
+
+    monkeypatch.setattr(db, "create_session", _create_session)
+
+    sid = await resolver.resolve_person(person)
+
+    assert sid == f"{prefix}:2"
+    rows = await db.sessions_with_prefix(f"{prefix}:")
+    assert sorted((r["id"], r["status"]) for r in rows) == [
+        (f"{prefix}:1", "archived"), (f"{prefix}:2", "active"),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_a_new_row_that_is_gone_at_once_is_not_used(db, monkeypatch):
+    """The person deletes the new generation between its insert and its read:
+    the call takes the next generation, never the deleted one."""
+    person = _person(8)
+    await ensure_actor_row(db, person)
+    resolver = SatelliteSessionResolver(db)
+    create = db.create_session
+    prefix = f"external:external:{person.actor_id}"
+    deleted: list[str] = []
+
+    async def _create_session(**kwargs):
+        row = await create(**kwargs)
+        if not deleted:
+            deleted.append(kwargs["session_id"])
+            await db.delete_session(kwargs["session_id"])
+        return row
+
+    monkeypatch.setattr(db, "create_session", _create_session)
+
+    sid = await resolver.resolve_person(person)
+
+    assert deleted == [f"{prefix}:1"]
+    assert sid == f"{prefix}:2"
+    assert await db.get_session(f"{prefix}:1") is None
+
+
+@pytest.mark.asyncio
+async def test_of_two_open_generations_the_newest_is_used(db):
+    """The person restored an older generation while a newer one is open."""
+    person = _person(9)
+    await ensure_actor_row(db, person)
+    prefix = f"external:external:{person.actor_id}"
+    for generation in (1, 2, 10):
+        await db.create_session(
+            f"{prefix}:{generation}", source="external", status="active", actor=person,
+        )
+
+    assert await SatelliteSessionResolver(db).resolve_person(person) == f"{prefix}:10"
+
+
+@pytest.mark.asyncio
+async def test_a_restored_newer_generation_is_used_by_the_same_resolver(db):
+    """Archive 1 and 2, restore and use 1, restore 2: the calls use 2."""
+    person = _person(10)
+    await ensure_actor_row(db, person)
+    resolver = SatelliteSessionResolver(db)
+    prefix = f"external:external:{person.actor_id}"
+    assert await resolver.resolve_person(person) == f"{prefix}:1"
+    await db.update_session_fields(f"{prefix}:1", {"status": "archived"})
+    assert await resolver.resolve_person(person) == f"{prefix}:2"
+    await db.update_session_fields(f"{prefix}:2", {"status": "archived"})
+
+    await db.update_session_fields(f"{prefix}:1", {"status": "active"})
+    assert await resolver.resolve_person(person) == f"{prefix}:1"
+    await db.update_session_fields(f"{prefix}:2", {"status": "active"})
+
+    assert await resolver.resolve_person(person) == f"{prefix}:2"
+    assert len(await db.sessions_with_prefix(f"{prefix}:")) == 2

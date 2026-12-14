@@ -9,6 +9,9 @@ export interface LangfuseLinkStatus {
   enabled: boolean;
   host: string | null;
   project_id: string | null;
+  /** `langfuse.sessions`: `all` traces every session, `opt_in` only the
+   *  sessions whose switch is on. Absent from a server without the switch. */
+  mode?: 'all' | 'opt_in';
 }
 
 function projectBase(status: LangfuseLinkStatus | null | undefined): string | null {

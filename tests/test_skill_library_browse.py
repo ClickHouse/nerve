@@ -50,12 +50,15 @@ from tests.test_skill_library import (
     DECK,
     FIXTURES,
     PRINCIPAL,
+    WIDE_ARCHIVE,
+    WIDE_FILES,
     FakeLibraryGateway,
     _archive,
     _digest,
     _engine,
     _initialize,
     _session,
+    _stored,
 )
 
 EXAMPLE_BROWSE = FIXTURES / "browse.json"
@@ -166,6 +169,13 @@ def _document_requests(gateway: FakeLibraryGateway) -> list[httpx.Request]:
 
 def _write_requests(gateway: FakeLibraryGateway) -> list[httpx.Request]:
     return [r for r in gateway.requests if r.url.path.startswith("/library/installs/")]
+
+
+def _paths_without_report(gateway: FakeLibraryGateway) -> list[str]:
+    """The paths of the gateway's requests, without the engine's report of
+    the applied skills. The engine sends its first report in a background
+    task after startup, so the report can arrive at any time in a test."""
+    return [r.url.path for r in gateway.requests if r.url.path != "/library/applied"]
 
 
 @asynccontextmanager
@@ -874,7 +884,7 @@ class TestInstallRemove:
             assert engine.library.catalog.item(DECK) is None
         assert removed.status_code == 200
         assert removed.json() == {"id": DECK, "installed_by": None, "enabled": None}
-        assert [r.url.path for r in gateway.requests] == [f"/library/installs/{DECK}", "/library"]
+        assert _paths_without_report(gateway) == [f"/library/installs/{DECK}", "/library"]
 
     @pytest.mark.asyncio
     async def test_an_older_read_after_a_write_does_not_roll_it_back(
@@ -1308,10 +1318,7 @@ class TestDetail:
             # from the cache.
             gateway.requests.clear()
             again = await http.get(f"/api/skills/library/items/{PLAN}")
-            # The report of the engine can go at any time.
-            assert [r.url.path for r in gateway.requests if r.url.path != "/library/applied"] == [
-                "/library/browse",
-            ]
+            assert _paths_without_report(gateway) == ["/library/browse"]
             # When the organization stops offering the item, the cached
             # files are not shown.
             gateway.items[PLAN]["availability"] = "not_available"
@@ -1564,7 +1571,28 @@ class TestDetail:
             answer = await http.get(f"/api/skills/library/items/{DECK}")
         assert answer.json()["installed_by"] == "default"
         assert answer.json()["files"][0]["path"] == "SKILL.md"
-        assert gateway.requests == []
+        assert _paths_without_report(gateway) == []
+
+    @pytest.mark.asyncio
+    async def test_an_item_with_an_image(self, tmp_path, db, gateway, external, unlocked, monkeypatch, bypass_auth):
+        """The wide example: SKILL.md first, then each file in byte order of
+        its path. A text file (also an SVG) has its text; the image has its
+        size and no content."""
+        wide = json.loads(WIDE_FILES.read_bytes())
+        stored = _stored(wide)
+        gateway.publish("plan", archive=WIDE_ARCHIVE.read_bytes(), installed_by="available")
+        async with _running(tmp_path, db, gateway) as (engine, _), \
+                _api(engine, db, monkeypatch, bypass_auth) as http:
+            answer = await http.get(f"/api/skills/library/items/{PLAN}")
+        assert answer.status_code == 200
+        assert answer.json()["files"] == [
+            {"path": "SKILL.md", "content": stored["SKILL.md"].decode()},
+            {"path": "assets/dot.png", "size": 70, "binary": True},
+            {"path": "assets/logo.svg", "content": stored["assets/logo.svg"].decode()},
+            {"path": "docs/a/b/c/deep.md", "content": "# Deep\n"},
+            {"path": "guide.md", "content": "# Guide\n"},
+        ]
+        assert {f["path"] for f in answer.json()["files"]} == {f["path"] for f in wide["files"]}
 
     @pytest.mark.asyncio
     async def test_an_archive_that_is_not_the_item_is_refused(
