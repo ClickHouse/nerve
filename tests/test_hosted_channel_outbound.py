@@ -72,6 +72,7 @@ from tests.fake_channel_gateway import (
     NerveServer,
     message_event,
 )
+from tests.run_listener import run_listener
 from tests.slack_live import RecordingRouter
 from tests.test_hosted_channel import (
     FAST_OPERATIONS,
@@ -171,10 +172,11 @@ def streaming_turn(words: list[str], pause: float):
 
     async def run(**kwargs: Any) -> str:
         session_id = kwargs["session_id"]
-        for word in words:
-            await broadcaster.broadcast_token(session_id, word)
-            await asyncio.sleep(pause)
-        await broadcaster.broadcast_done(session_id)
+        with run_listener(kwargs):
+            for word in words:
+                await broadcaster.broadcast_token(session_id, word)
+                await asyncio.sleep(pause)
+            await broadcaster.broadcast_done(session_id)
         return "".join(words)
 
     return run

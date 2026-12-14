@@ -1,8 +1,8 @@
 """Channel router — centralized session management and message dispatch.
 
 Sits between channels and the agent engine. Channels send InboundMessages
-to the router; the router resolves sessions, sets up streaming, runs the
-agent, and tears down after completion.
+to the router; the router resolves sessions, sets up streaming and runs
+the agent. The engine gives the stream the events of the message's own run.
 
 Replaces the duplicated session management logic that was previously
 spread across TelegramChannel and the WebSocket handler in gateway/server.py.
@@ -20,7 +20,7 @@ from typing import Any, TYPE_CHECKING
 
 from nerve.agent.engine import SessionClosedError
 from nerve.agent.interactive import get_handler
-from nerve.agent.streaming import broadcaster
+from nerve.agent.streaming import TurnListener
 from nerve.channels.access import Decision
 from nerve.channels.base import (
     BaseChannel,
@@ -84,8 +84,8 @@ class ChannelRouter:
     Responsibilities:
     - Channel registry (replaces engine._channels)
     - Session resolution for inbound messages
-    - Broadcaster listener management per channel/target
-    - StreamAdapter creation per channel capability
+    - StreamAdapter creation per channel capability, as the listener of
+      the turn's run
     - Interactive tool answer routing
     - Cron output delivery
     """
@@ -93,8 +93,6 @@ class ChannelRouter:
     def __init__(self, engine: AgentEngine):
         self.engine = engine
         self._channels: dict[str, BaseChannel] = {}
-        # Active stream adapters: (channel_name, target) -> StreamAdapter
-        self._adapters: dict[tuple[str, str], StreamAdapter] = {}
         # Per-session inbound message context (for reaction support)
         # Maps session_id -> {channel_name, target, message_id}
         self._message_context: dict[str, dict[str, Any]] = {}
@@ -245,9 +243,6 @@ class ChannelRouter:
             else:
                 session_id = await self._active_session(msg)
 
-            # Store message context for reaction support
-            self._note_message_context(session_id, msg)
-
             # Queue the message; a Future carries the result back to the caller.
             self._pending_batches.setdefault(session_id, []).append(
                 (msg, future),
@@ -328,9 +323,10 @@ class ChannelRouter:
         """Run the engine for a single message with streaming."""
         self._note_message_context(session_id, msg)
 
+        listener: TurnListener | None = None
         if msg.post_answer:
             await self._show_typing(channel, msg.sender_id, msg.channel_name)
-            await self._setup_streaming(channel, msg.sender_id, session_id)
+            listener = await self._setup_streaming(channel, msg.sender_id, session_id)
         images = msg.metadata.get("images") if msg.metadata else None
 
         task = asyncio.create_task(
@@ -345,6 +341,7 @@ class ChannelRouter:
                 # channel sets the person that the channel gateway resolved.
                 actor=msg.actor,
                 origin=msg.channel_name,
+                listener=listener,
             )
         )
         self.engine.register_task(session_id, task)
@@ -354,11 +351,6 @@ class ChannelRouter:
             if task.done() and not task.cancelled():
                 return task.result()
             return ""
-        finally:
-            if msg.post_answer:
-                await self._teardown_streaming(
-                    channel.name, msg.sender_id, session_id,
-                )
 
     async def _run_batch(
         self,
@@ -385,12 +377,15 @@ class ChannelRouter:
             if imgs:
                 all_images.extend(imgs)
 
-        # Update reaction context to the last message in the batch
-        self._note_message_context(session_id, last_msg)
+        # The last message of the batch that has a message ID (a reaction
+        # event has none) is the target of the turn's reactions and files.
+        for m, _ in pending:
+            self._note_message_context(session_id, m)
 
+        listener: TurnListener | None = None
         if post_answer:
             await self._show_typing(channel, sender_id, last_msg.channel_name)
-            await self._setup_streaming(channel, sender_id, session_id)
+            listener = await self._setup_streaming(channel, sender_id, session_id)
 
         task = asyncio.create_task(
             self.engine.run(
@@ -401,6 +396,7 @@ class ChannelRouter:
                 images=all_images or None,
                 actor=last_msg.actor,
                 origin=last_msg.channel_name,
+                listener=listener,
             )
         )
         self.engine.register_task(session_id, task)
@@ -410,11 +406,6 @@ class ChannelRouter:
             if task.done() and not task.cancelled():
                 return task.result()
             return ""
-        finally:
-            if post_answer:
-                await self._teardown_streaming(
-                    channel.name, sender_id, session_id,
-                )
 
     async def _show_typing(
         self, channel: BaseChannel, target: str, channel_name: str,
@@ -430,7 +421,9 @@ class ChannelRouter:
             )
 
     def _note_message_context(self, session_id: str, msg: InboundMessage) -> None:
-        """Make *msg* the message that the session's reactions go to."""
+        """Make *msg* the message that the session's reactions, stickers and
+        files go to. Called when the turn of *msg* runs, not when it arrives:
+        a message that waits does not take the replies of the running turn."""
         msg_id = msg.metadata.get("message_id") if msg.metadata else None
         if msg_id is not None:
             self._message_context[session_id] = {
@@ -449,14 +442,21 @@ class ChannelRouter:
     #  Reactions                                                            #
     # ------------------------------------------------------------------ #
 
-    async def set_reaction(self, session_id: str, emoji: str) -> bool:
+    async def set_reaction(
+        self, session_id: str, emoji: str, channel: str | None = None,
+    ) -> bool:
         """Set a reaction on the last inbound message for a session.
+
+        ``channel`` is the channel of the turn that asks (see
+        :meth:`send_file`). The reaction is set only when the last inbound
+        message came from that channel: a turn of another channel, or of
+        no channel, does not react on it.
 
         Returns True if the reaction was set, False if no context or
         the channel does not support reactions.
         """
         ctx = self._message_context.get(session_id)
-        if not ctx:
+        if not ctx or channel is None or ctx["channel_name"] != channel:
             return False
 
         channel = self._channels.get(ctx["channel_name"])
@@ -470,14 +470,19 @@ class ChannelRouter:
     #  Stickers                                                             #
     # ------------------------------------------------------------------ #
 
-    async def send_sticker(self, session_id: str, sticker: str) -> bool:
+    async def send_sticker(
+        self, session_id: str, sticker: str, channel: str | None = None,
+    ) -> bool:
         """Send a sticker to the chat associated with a session.
+
+        ``channel`` is the channel of the turn that asks, as for
+        :meth:`set_reaction`.
 
         Returns True if the sticker was sent, False if no context or
         the channel does not support stickers.
         """
         ctx = self._message_context.get(session_id)
-        if not ctx:
+        if not ctx or channel is None or ctx["channel_name"] != channel:
             return False
 
         channel = self._channels.get(ctx["channel_name"])
@@ -799,24 +804,11 @@ class ChannelRouter:
         channel: BaseChannel,
         target: str,
         session_id: str,
-    ) -> StreamAdapter:
-        """Create and register a streaming adapter for a channel response."""
+    ) -> TurnListener:
+        """Create the streaming adapter of a channel response, as the
+        listener of the turn's run. The engine puts it on the session's
+        channel only while that run holds the session's run lock: a run that
+        waits in the turn queue gets nothing of the turn before it."""
         adapter = StreamAdapter(channel, target, session_id)
         await adapter.initialize()
-
-        listener_id = f"{channel.name}:{target}"
-        await broadcaster.register(session_id, listener_id, adapter.on_event)
-
-        self._adapters[(channel.name, target)] = adapter
-        return adapter
-
-    async def _teardown_streaming(
-        self,
-        channel_name: str,
-        target: str,
-        session_id: str,
-    ) -> None:
-        """Unregister a streaming adapter after the agent run completes."""
-        listener_id = f"{channel_name}:{target}"
-        await broadcaster.unregister(session_id, listener_id)
-        self._adapters.pop((channel_name, target), None)
+        return TurnListener(f"{channel.name}:{target}", adapter.on_event)

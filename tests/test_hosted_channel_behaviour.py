@@ -74,6 +74,7 @@ from tests.test_hosted_channel import (
     start_hosted,
     stop_hosted,
 )
+from tests.run_listener import run_listener
 from tests.test_inference_principal import _FakeCli
 
 CHAT = "fixture_chat"
@@ -374,12 +375,13 @@ class StreamingTurns:
     async def run(self, **kwargs: Any) -> str:
         self.runs.append(kwargs)
         session_id = kwargs["session_id"]
-        if self.error is not None:
-            await broadcaster.broadcast_error(session_id, self.error)
-            return ""
-        for word in ("The ", "report ", "is ", "fine."):
-            await broadcaster.broadcast_token(session_id, word)
-        await broadcaster.broadcast_done(session_id)
+        with run_listener(kwargs):
+            if self.error is not None:
+                await broadcaster.broadcast_error(session_id, self.error)
+                return ""
+            for word in ("The ", "report ", "is ", "fine."):
+                await broadcaster.broadcast_token(session_id, word)
+            await broadcaster.broadcast_done(session_id)
         return "The report is fine."
 
     async def wait_for(self, count: int) -> None:

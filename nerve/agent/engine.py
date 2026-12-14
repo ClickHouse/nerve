@@ -82,7 +82,7 @@ from nerve.agent.prompts import (
 )
 from nerve.agent.session_titles import REPLACEABLE_SOURCES, STYLE_EXAMPLES, outcome_title
 from nerve.agent.sessions import SessionManager, SessionStatus, new_cron_run_id
-from nerve.agent.streaming import broadcaster
+from nerve.agent.streaming import TurnListener, broadcaster
 from nerve.agent.turn_clock import (
     NextRunFn,
     TurnClock,
@@ -655,10 +655,17 @@ class AgentEngine:
         # "this was a stop" before engine.run swallows the interrupt.
         self._stop_listeners: list[Any] = []
         self._turn_watches: dict[str, list[TurnWatch]] = {}
-        # Per-session active channel — set on run() entry, cleared on exit.
-        # Read by session-scoped tools (send_file) to avoid dispatching via
-        # stale router context from a prior inbound channel.
+        # Per-session active channel: set when the run's own turn starts
+        # (after its pre-query drain), cleared when the runtime ends it. Read by
+        # session-scoped tools (send_file, react, send_sticker) to avoid
+        # dispatching via stale router context from a prior inbound channel.
         self._active_channel: dict[str, str] = {}
+        # The listener of the run that holds each session's run lock, when
+        # that run has one (see run()).
+        self._turn_listeners: dict[str, TurnListener] = {}
+        # The channel of the run that holds each session's run lock. A
+        # client that the run starts gives it to its idle watcher.
+        self._run_channels: dict[str, str] = {}
         # The clock of each session's current turn, for the notes after a
         # tool call (see _start_turn_clock). Kept until the next turn
         # starts, so that background agents of a turn that ended still get
@@ -2987,6 +2994,7 @@ class AgentEngine:
         entry: QueuedTurn | None = None,
         client_msg_id: str | None = None,
         error: RuntimeError | None = None,
+        listener: TurnListener | None = None,
     ) -> None:
         """Tell the session's clients that run() refused the turn, then raise
         ``error`` (default :class:`NotAcceptingTurnsError`). The error event
@@ -2995,6 +3003,10 @@ class AgentEngine:
         A run that has a queue entry or a ``client_msg_id`` is reported in
         ``queue_update`` with the reason ``refused``. The caller removes the
         entry from the queue first.
+
+        ``listener``: the listener of a run that does not hold the run lock,
+        so that it is not on the session's channel. It gets the error event
+        directly.
         """
         if entry is not None or client_msg_id:
             await self._emit_queue_update(session_id, removed=[{
@@ -3003,6 +3015,13 @@ class AgentEngine:
             }])
         error = error or NotAcceptingTurnsError()
         await broadcaster.broadcast_error(session_id, str(error))
+        if listener is not None:
+            try:
+                await listener.callback(session_id, {
+                    "type": "error", "session_id": session_id, "error": str(error),
+                })
+            except Exception as e:  # noqa: BLE001 (as in broadcast: the refusal goes on)
+                logger.warning("Refusal to %s failed: %s", listener.listener_id, e)
         raise error
 
     # ------------------------------------------------------------------ #
@@ -3484,6 +3503,36 @@ class AgentEngine:
             yield
         finally:
             self._pass_run_lock(session_id, lock)
+
+    def _add_turn_listener(self, session_id: str, listener: TurnListener) -> None:
+        """Put the listener of the run that holds the run lock on the session's channel."""
+        self._turn_listeners[session_id] = listener
+        broadcaster.add_listener(session_id, listener)
+
+    def _remove_turn_listener(self, session_id: str, listener: TurnListener) -> None:
+        """Take the run's listener off the session's channel. No await: the
+        run calls it in its ``finally``, just before the run lock goes to the
+        next run."""
+        if self._turn_listeners.get(session_id) is listener:
+            del self._turn_listeners[session_id]
+        broadcaster.remove_listener(session_id, listener)
+
+    @contextlib.contextmanager
+    def _turn_listener_off(self, session_id: str) -> Iterator[None]:
+        """Keep the listener of the run that holds the run lock off the
+        session's channel for the block. A drain of autonomous turns runs in
+        the block: those turns are not the run's turn, and their reply goes
+        where the reply of the idle watcher's autonomous turns goes."""
+        listener = self._turn_listeners.get(session_id)
+        if listener is None:
+            yield
+            return
+        broadcaster.remove_listener(session_id, listener)
+        try:
+            yield
+        finally:
+            if self._turn_listeners.get(session_id) is listener:
+                broadcaster.add_listener(session_id, listener)
 
     async def reorder_queue(self, session_id: str, queue_ids: list[str]) -> list[dict]:
         """Put the session's queued runs in the order of ``queue_ids``; the
@@ -5394,6 +5443,7 @@ class AgentEngine:
         drop_leading_thinking: bool = False,
         mode: str = "queue",
         steer_window: int | None = None,
+        listener: TurnListener | None = None,
     ) -> str:
         """Run the agent for a user message and return the final text response.
 
@@ -5455,6 +5505,14 @@ class AgentEngine:
             steer_window: With ``mode="steer"``: the steering window
                       (:meth:`steer_window`) that was open when the message
                       arrived. A later one does not take it.
+            listener: Gets the session's events from the moment this run
+                      holds the run lock until it gives the lock to the next
+                      run, except while the run drains autonomous turns
+                      before its own turn: the events of this run's turn. It
+                      also gets the error event when run() refuses this run
+                      before it holds the lock. A channel sends its reply
+                      with it, so that the reply of another turn does not go
+                      to the channel.
 
         Raises:
             NotAcceptingTurnsError: the engine is draining. The user message
@@ -5480,6 +5538,7 @@ class AgentEngine:
             drop_leading_thinking=drop_leading_thinking,
             mode=mode,
             steer_window=steer_window,
+            listener=listener,
         )).text
 
     async def run_turn(
@@ -5534,6 +5593,7 @@ class AgentEngine:
         requeued: bool = False,
         steer_window: int | None = None,
         next_run: NextRunFn | None = None,
+        listener: TurnListener | None = None,
     ) -> TurnResult:
         """``run()`` plus how the invocation's turn ended. ``compact``: the
         turn is the compact of :meth:`compact_session`, not a message.
@@ -5579,6 +5639,7 @@ class AgentEngine:
                 cause_id=cause_id, client_msg_id=client_msg_id, origin=origin,
                 drop_leading_thinking=drop_leading_thinking,
                 compact=compact, record=record, next_run=next_run,
+                listener=listener,
             )
         except asyncio.CancelledError:
             # A run that ends before it holds the run lock (a turn that ran
@@ -5622,13 +5683,17 @@ class AgentEngine:
         compact: bool,
         record: TurnRecord,
         next_run: NextRunFn | None = None,
+        listener: TurnListener | None = None,
     ) -> TurnResult:
         """The run of :meth:`_run_turn`: the queue, the run lock and the turn.
         ``record`` writes the start of the turn, and, with the run lock
         still held, its end: the session has turn work until the end of its
-        turn is recorded, however the turn ends."""
+        turn is recorded, however the turn ends. ``listener`` is on the
+        session's channel while this run holds the run lock."""
         if not self._accepting_turns:
-            await self._refuse_turn(session_id, client_msg_id=client_msg_id)
+            await self._refuse_turn(
+                session_id, client_msg_id=client_msg_id, listener=listener,
+            )
         # Serialize runs per session — messages for the same session wait
         # in the session's queue instead of failing with "already running",
         # and are listed while they wait. The run lock goes to the first
@@ -5670,6 +5735,8 @@ class AgentEngine:
             raise
         turn_task = asyncio.current_task()
         try:
+            if listener is not None:
+                self._add_turn_listener(session_id, listener)
             # Check again: a drain can start while this run waits in the
             # queue. Its entry then leaves the queue as refused, not started.
             if not self._accepting_turns:
@@ -5726,6 +5793,8 @@ class AgentEngine:
             raise
         finally:
             self.sessions.clear_turn_task(session_id, turn_task)
+            if listener is not None:
+                self._remove_turn_listener(session_id, listener)
             self._pass_run_lock(session_id, lock)
 
     async def _run_locked(
@@ -5769,8 +5838,6 @@ class AgentEngine:
             # mark_running below.
             self.sessions.pop_stop_request(session_id)
             self.sessions.mark_running(session_id)
-            if channel is not None:
-                self._active_channel[session_id] = channel
             # Mark the turn as in flight so the finally below can
             # detect "ended without sending done/stopped/error" and
             # ship a synthetic done.  Clearing happens automatically
@@ -5778,6 +5845,9 @@ class AgentEngine:
             broadcaster.mark_turn_open(session_id)
             # Notify all connected clients that this session started running
             await self._broadcast_session_running(session_id, True)
+            # No await from here to the try: its finally removes it.
+            if channel is not None:
+                self._run_channels[session_id] = channel
             try:
                 if compact:
                     return await self._compact_inner(session_id, channel)
@@ -5800,6 +5870,7 @@ class AgentEngine:
                 # Steered messages that the turn did not read run next.
                 await self._end_steering(session_id, run_ended=True)
                 self.sessions.mark_not_running(session_id)
+                self._run_channels.pop(session_id, None)
                 self._active_channel.pop(session_id, None)
                 # Backstop: if _run_inner exited without broadcasting
                 # done/stopped/error (post-stream DB exception, hung
@@ -5842,9 +5913,10 @@ class AgentEngine:
                 client = await self._get_or_create_client(session_id, "web", None)
             # Autonomous turns that buffered since the last turn go first, as
             # before a message (see _run_inner).
-            await self._drain_pending_messages(
-                session_id, client, "web", channel, first_content_timeout=3.0,
-            )
+            with self._turn_listener_off(session_id):
+                await self._drain_pending_messages(
+                    session_id, client, "web", channel, first_content_timeout=3.0,
+                )
             broadcaster.mark_turn_open(session_id)
             await client.start_compact()
             async for event in client.receive_turn():
@@ -5997,10 +6069,11 @@ class AgentEngine:
             # interleaves into this turn's stream (still rendered) and the
             # idle watcher self-heals the remainder.
             try:
-                await self._drain_pending_messages(
-                    session_id, client, source, channel,
-                    first_content_timeout=3.0,
-                )
+                with self._turn_listener_off(session_id):
+                    await self._drain_pending_messages(
+                        session_id, client, source, channel,
+                        first_content_timeout=3.0,
+                    )
             except asyncio.CancelledError:
                 raise
             except Exception as drain_err:
@@ -6012,6 +6085,11 @@ class AgentEngine:
             # the open-turn flag set by run(); re-arm it so the synthetic-
             # done backstop still covers THIS turn.
             broadcaster.mark_turn_open(session_id)
+            # The tool calls from here on are of this turn: send_file, react
+            # and send_sticker go to its channel. A tool call of an
+            # autonomous turn that the drain ran does not.
+            if channel is not None:
+                self._active_channel[session_id] = channel
 
             # New user turn: what settled since the last turn is no longer
             # news (turn triggers, legacy chips, settled workflows).
@@ -6372,6 +6450,9 @@ class AgentEngine:
         # run_in_background task settles, the CLI runs an autonomous turn
         # which the idle stream watcher drains to the UI — no Nerve-side
         # output-file polling needed (the old regex watcher lived here).
+        # The runtime ended this turn: a tool call from here on, while the
+        # reply goes out, is of another turn (see _active_channel).
+        self._active_channel.pop(session_id, None)
         outcome = await self._finalize_turn(
             session_id, st, channel, bump_updated_at=bump_updated_at,
         )
@@ -6769,7 +6850,7 @@ class AgentEngine:
         if not backend.capabilities.supports_idle_stream:
             return
         self._stop_idle_watcher(session_id)
-        channel = self._active_channel.get(session_id)
+        channel = self._run_channels.get(session_id)
         self._idle_watchers[session_id] = asyncio.create_task(
             self._idle_stream_watcher(session_id, client, source, channel),
             name=f"idle-watcher:{session_id}",
