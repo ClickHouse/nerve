@@ -33,8 +33,11 @@ import { BrowserRouter } from 'react-router-dom'
 // block is seen.
 import { ThemedApp } from './ThemedApp'
 import { installStaleChunkReload } from './staleChunkReload'
+import { useChatStore } from './stores/chatStore'
 
-installStaleChunkReload()
+installStaleChunkReload({
+  beforeReload: () => useChatStore.getState().keepUnsentWork(),
+})
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
