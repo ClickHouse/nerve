@@ -393,7 +393,8 @@ async def agent_send_handler(ctx: ToolContext, args: dict) -> ToolResult:
     run again, and the answer is the session and its status now. For a
     continued session, the person's key goes to the engine as the run's
     ``client_msg_id`` (see :func:`_msg_id`): a run with an ID that a run of
-    the session took in the last 10 minutes runs nothing. Without
+    the session took runs nothing while the engine keeps the ID (the last 64
+    IDs of the session, at most 10 minutes). Without
     ``session_id``, the person's
     session that agent_send started with the same key (in its origin detail)
     is the session of the message: the message is not sent again when a turn
@@ -644,7 +645,8 @@ AGENT_SEND_SCHEMA = {
                 "the same key when you send the same message again after an error "
                 "or a lost answer: agent_send does not run a message again whose "
                 "key it took already, and answers with its session_id and status. "
-                "With session_id, a key counts for 10 minutes; later, call "
+                "With session_id, a key counts while it is one of the last 64 "
+                "message IDs of the session, for at most 10 minutes; later, call "
                 "agent_session instead of sending again."
             ),
         },
@@ -688,8 +690,9 @@ AGENT_SEND_SPEC = ToolSpec(
         "when the agent asked a question, the message is the answer. Give each "
         "new message a new idempotency_key, and send the same key again when "
         "you send the same message again after an error: then it runs once "
-        "(with session_id, within 10 minutes; after that, read the session with "
-        "agent_session instead of sending again). "
+        "(with session_id, while the key is one of the last 64 message IDs of "
+        "the session and at most 10 minutes old; after that, read the session "
+        "with agent_session instead of sending again). "
         "Returns JSON with session_id and status. Then call agent_session to "
         "read the answer."
     ),
