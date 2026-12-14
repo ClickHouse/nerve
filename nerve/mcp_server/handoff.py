@@ -394,7 +394,8 @@ async def agent_send_handler(ctx: ToolContext, args: dict) -> ToolResult:
     continued session, the person's key goes to the engine as the run's
     ``client_msg_id`` (see :func:`_msg_id`): a run with an ID that a run of
     the session took runs nothing while the engine keeps the ID (the last 64
-    IDs of the session, at most 10 minutes). Without
+    IDs of the session, at most 10 minutes, in the memory of this process).
+    Without
     ``session_id``, the person's
     session that agent_send started with the same key (in its origin detail)
     is the session of the message: the message is not sent again when a turn
@@ -645,9 +646,10 @@ AGENT_SEND_SCHEMA = {
                 "the same key when you send the same message again after an error "
                 "or a lost answer: agent_send does not run a message again whose "
                 "key it took already, and answers with its session_id and status. "
-                "With session_id, a key counts while it is one of the last 64 "
-                "message IDs of the session, for at most 10 minutes; later, call "
-                "agent_session instead of sending again."
+                "With session_id, a key counts in the same Nerve process, while it "
+                "is one of the last 64 message IDs of the session, for at most 10 "
+                "minutes; later, or after a restart of Nerve, call agent_session "
+                "before you send again."
             ),
         },
     },
@@ -690,9 +692,10 @@ AGENT_SEND_SPEC = ToolSpec(
         "when the agent asked a question, the message is the answer. Give each "
         "new message a new idempotency_key, and send the same key again when "
         "you send the same message again after an error: then it runs once "
-        "(with session_id, while the key is one of the last 64 message IDs of "
-        "the session and at most 10 minutes old; after that, read the session "
-        "with agent_session instead of sending again). "
+        "(with session_id, in the same Nerve process, while the key is one of "
+        "the last 64 message IDs of the session and at most 10 minutes old; "
+        "after that, or after a restart of Nerve, read the session with "
+        "agent_session before you send again). "
         "Returns JSON with session_id and status. Then call agent_session to "
         "read the answer."
     ),

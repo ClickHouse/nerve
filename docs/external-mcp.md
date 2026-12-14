@@ -218,10 +218,12 @@ It returns at once, with JSON: `session_id` and `status` (`running`).
   - With `session_id`, the key of the person goes to the engine with the
     message, as the web chat's message ID (`mcp:<actor ID>:<key>`): a
     message with a key that a turn of the same person in the session took
-    runs nothing while the engine keeps the key: it keeps the last 64
-    message IDs of each session (of each sender), each for at most 10
-    minutes. The same key of another person is a different message. An answer to an `ask_user` question takes the key
-    too.
+    runs nothing while the engine keeps the key. The engine keeps the last
+    64 message IDs of each session (of each sender), each for at most 10
+    minutes, in the memory of the Nerve process. After a restart of Nerve,
+    read the session with `agent_session` before you send again. The same
+    key of another person is a different message. An answer to an
+    `ask_user` question takes the key too.
   - Without `session_id`, the session that `agent_send` started for the same
     person with the same key is the session of the message (Nerve writes the
     key once, in `origin_detail` `idempotency_key`, when it creates the
@@ -387,7 +389,8 @@ Callers that do not send the header keep their behavior:
   Nerve stores how each turn ended (see
   [The hand-off tools](#the-hand-off-tools)). A client that sends an
   `agent_send` again after a lost answer gives it the same
-  `idempotency_key`, so that the message runs once.
+  `idempotency_key`, so that the message runs once (with `session_id`,
+  within the same Nerve process).
 * **Per-client scopes / token revocation** — single JWT, full access.
   Only a person's client in external mode gets a limited list of tools: the
   tools that the gateway names (see [The tools](#the-tools)). A future
