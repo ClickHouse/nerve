@@ -8,7 +8,9 @@ the person sees only its answer. The message carries the work a worker's
 operator chose at setup (the Mode step's selection, read back from
 ``TASK.md``) and what Nerve knows about the instance
 (:mod:`nerve.onboarding_environment`), because the agent's first turn calls no
-tool before it speaks. The agent calls the ``onboarding_done`` tool
+tool before it speaks. When the agent has the skills library of its
+organization, the message also has the step that searches it and offers the
+skills that fit on a card (:func:`_library_on`). The agent calls the ``onboarding_done`` tool
 after the person confirmed the setup and the agent applied it
 (:func:`complete`). A person can skip onboarding on the setup page
 (:func:`skip`).
@@ -206,6 +208,16 @@ async def _instance_facts(engine: "AgentEngine", workspace: Path) -> "InstanceFa
         return None
 
 
+def _library_on(engine: "AgentEngine") -> bool:
+    """Whether the agent has the skills library of its organization: the
+    check that gives a session the tools of the library. The engine reads
+    the library when it starts, before an onboarding opens."""
+    from nerve.skills.library_proposals import library_tools_offered
+
+    config = getattr(engine, "config", None)
+    return config is not None and library_tools_offered(config, getattr(engine, "library", None))
+
+
 async def _person_name(db: "Database", cause: "ActorOrId | None") -> str:
     """The display name of the person the conversation is for, else ``""``.
 
@@ -310,6 +322,7 @@ async def start(
             work=work,
             memory_backend=engine.config.memory.backend,
             agent_name=agent_name,
+            library=_library_on(engine),
         )
     else:
         # The description as written: a free-text one from ``nerve init``,

@@ -24,7 +24,7 @@ import tempfile
 from collections import OrderedDict
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
-from typing import TYPE_CHECKING, Any, Callable
+from typing import TYPE_CHECKING, Any, Awaitable, Callable
 
 from nerve.cron.jobs import RESERVED_JOB_ID_PREFIX
 from nerve.sources.models import IngestResult, SourceRecord, cursor_text
@@ -235,6 +235,10 @@ class SourceRunner:
         self._condense_client: Any | None = None
         self.health = SourceHealth()
         self._notification_service: Any | None = None
+        # Awaited before each batch of records is stored. The cron service
+        # sets it, to make the cursors live that the jobs gated on this source
+        # read (CronService._start_gate_cursors).
+        self.before_store: Callable[[], Awaitable[None]] | None = None
 
     def set_notification_service(self, service: Any) -> None:
         """Set the notification service for degradation alerts."""
@@ -372,6 +376,26 @@ class SourceRunner:
             records_ingested=total_ingested, records_dropped=total_dropped,
         )
 
+    async def _call_before_store(self) -> str | None:
+        """Await :attr:`before_store`, when it is set.
+
+        Returns the error text of a failure, else ``None``. On a failure the
+        batch is not stored and the source's cursor does not advance, as when
+        storing fails: the next run fetches the batch again, with nothing
+        lost.
+        """
+        if self.before_store is None:
+            return None
+        try:
+            await self.before_store()
+        except Exception as e:  # noqa: BLE001
+            logger.error(
+                "Source %s: the call before records are stored failed: %s",
+                self.source.source_name, e, exc_info=True,
+            )
+            return f"could not prepare to store the records: {e}"
+        return None
+
     async def _seed_consumer_cursors(self) -> str | None:
         """Before a source's first run, start a cursor on it for each consumer
         that reads every source (see :meth:`SourceStore.seed_consumer_cursors`).
@@ -442,23 +466,29 @@ class SourceRunner:
             kept, dropped = self.inbox_filter.partition(records)
             if dropped:
                 logger.info(
-                    "Source %s: guardrail dropped %d/%d records (e.g. %r)",
+                    "Source %s: guardrail dropped %d/%d records",
                     self.source.source_name, len(dropped), len(records),
-                    dropped[0].summary,
                 )
-                # Name the rule that fired — the summary alone can't tell a
-                # repo drop from an actor or CI-branch drop, and the record
-                # itself is gone after this point. Capped to keep logs sane.
+                # Name the rule that fired, and only the rule: the record is
+                # gone after this point, and what the guardrail kept from the
+                # inbox must not reach the log either (no summary, no value).
+                # Capped to keep logs sane.
                 for record in dropped[:_MAX_DROP_LOG_LINES]:
                     rule = self.inbox_filter.rejects(record)
-                    field = rule.field if rule else "?"
                     logger.info(
-                        "Source %s: dropped %s on %s=%r — %s",
-                        self.source.source_name, record.id, field,
-                        (record.metadata or {}).get(field), record.summary,
+                        "Source %s: dropped %s by the %s list of the rule on %s",
+                        self.source.source_name, record.id,
+                        rule.fired_list(record) if rule else "?", rule.field if rule else "?",
                     )
             records = kept
         dropped_count = len(dropped)
+
+        # 1c. Right before anything of this batch is stored, so that it is
+        # unread for every job on the schedule at this moment, also for one
+        # that came onto the schedule while the run was going.
+        error = await self._call_before_store()
+        if error:
+            return IngestResult(records_ingested=0, records_dropped=dropped_count, error=error)
 
         # 2. Persist to inbox (post-preprocess, pre-condense — human-readable)
         try:

@@ -75,11 +75,16 @@ export interface ImageBlockData {
   media_type: string;
 }
 
+/** Why a shared chat has no copy of a file. */
+export type FileNote = 'not_included' | 'missing' | 'outside';
+
 export interface FileBlockData {
   type: 'file';
   url: string;
   filename: string;
   size?: number;
+  /** Only in a shared chat, which has no copy of the file: why. */
+  note?: FileNote;
 }
 
 /** Leading marker on a turn that fired from a self-scheduled ScheduleWakeup. */
@@ -116,7 +121,8 @@ export interface LibraryDecisionBlockData {
   item: string;
   /** approved | rejected | changes_requested | drafted */
   state: string;
-  version?: string | null;
+  /** The version number that an approval made. */
+  version?: number | null;
   comment: string;
   decided_at?: string;
 }
@@ -143,6 +149,11 @@ export interface ChatMessage {
   /** The id this tab generated when it sent the message (live rows only; the
       server does not persist it). Matches `QueueEntryView.client_msg_id`. */
   client_msg_id?: string | null;
+  /** A row of the running turn that a steered message made: the reply up to
+      the message, or the message itself (live rows only). The turn's replay
+      after a reconnect makes these rows again; the end of the turn clears
+      the flag. */
+  livePart?: boolean;
 }
 
 /** The kind of event that started a session: a closed vocabulary that the
@@ -198,6 +209,9 @@ export interface Session {
   /** The Daybreak switch of a Codex chat (the composer's toggle sets it).
       Only Codex sessions carry it; absent is off. */
   codex_daybreak?: boolean;
+  /** The Langfuse tracing switch (`langfuse.sessions: opt_in`). Codex
+      sessions do not carry it: Langfuse traces Claude sessions only. */
+  langfuse_trace?: boolean;
   // Real-time running status (set by backend + WS updates)
   is_running?: boolean;
   // Paused mid-turn waiting for user input (AskUserQuestion / plan mode).

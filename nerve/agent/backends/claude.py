@@ -29,6 +29,7 @@ import os
 import re
 import stat
 import time
+import uuid
 from pathlib import Path
 from typing import Any, AsyncIterator
 
@@ -75,6 +76,7 @@ from nerve.agent.interactive import (
     defer_idle_timeout,
 )
 from nerve.inference_principal import custom_headers_env
+from nerve.observability import langfuse as lf_observability
 from nerve.utils.fs import atomic_write_text
 
 logger = logging.getLogger(__name__)
@@ -215,6 +217,110 @@ def _last_saved_cost(path: str) -> float:
                     if total is not None:
                         return total
     return 0.0
+
+
+# A CLI process that resumes a conversation loads it from its last
+# compaction: the entries after that one, and the earlier entries that the
+# compaction kept. The history file still has every entry.
+_COMPACTION_SUBTYPE = "compact_boundary"
+_COMPACTION_MARK = b'"' + _COMPACTION_SUBTYPE.encode() + b'"'
+
+
+def _history_entry(line: bytes) -> dict[str, Any] | None:
+    """Return the entry on one line of a history file, or None when the
+    line holds no entry."""
+    try:
+        entry = json.loads(line)
+    except ValueError:
+        return None
+    return entry if isinstance(entry, dict) else None
+
+
+def _kept_by_compaction(entry: dict[str, Any]) -> set[str] | None:
+    """Return the ids of the earlier entries that the compaction *entry*
+    kept, or None when *entry* is not a compaction of the conversation."""
+    if (
+        entry.get("type") != "system"
+        or entry.get("subtype") != _COMPACTION_SUBTYPE
+        or entry.get("isSidechain")
+    ):
+        return None
+    kept: set[str] = set()
+    meta = entry.get("compactMetadata")
+    if not isinstance(meta, dict):
+        return kept
+    messages = meta.get("preservedMessages")
+    if isinstance(messages, dict) and isinstance(messages.get("uuids"), list):
+        kept.update(u for u in messages["uuids"] if isinstance(u, str))
+    segment = meta.get("preservedSegment")
+    if isinstance(segment, dict):
+        kept.update(
+            u for u in (segment.get("headUuid"), segment.get("tailUuid"))
+            if isinstance(u, str)
+        )
+    return kept
+
+
+def _compacted_away(path: str, entry_uuid: str) -> bool:
+    """Return True when a CLI process that resumes the history file at
+    *path* does not load the entry *entry_uuid*: the conversation was
+    compacted after the entry, and the last compaction did not keep it.
+
+    False also when the file has no such entry.
+    """
+    mark = entry_uuid.encode()
+    found = away = False
+    with open(path, "rb") as history:
+        for line in history:
+            if not found:
+                if mark in line:
+                    entry = _history_entry(line)
+                    found = entry is not None and entry.get("uuid") == entry_uuid
+            elif _COMPACTION_MARK in line:
+                entry = _history_entry(line)
+                kept = _kept_by_compaction(entry) if entry is not None else None
+                if kept is not None:
+                    away = entry_uuid not in kept
+    return away
+
+
+def _copy_history(
+    path: str, target: str, last_uuid: str, old_id: str, new_id: str,
+) -> bool:
+    """Write to *target* the history file at *path* up to the entry
+    *last_uuid*, as the history of the conversation *new_id*.
+
+    The copy is what the file held when that entry was its last one. The
+    entries keep their ids and get the session id *new_id* in place of
+    *old_id*, as in a fork that the CLI makes itself. Returns False, and
+    writes no file, when *path* has no such entry.
+    """
+    mark = last_uuid.encode()
+    old = b'"sessionId":"' + old_id.encode() + b'"'
+    new = b'"sessionId":"' + new_id.encode() + b'"'
+    partial = target + ".partial"
+    complete = False
+    try:
+        # 0600, as the CLI writes its history files.
+        fd = os.open(partial, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with open(path, "rb") as history, open(fd, "wb") as copy:
+            for line in history:
+                copy.write(line.replace(old, new))
+                if mark not in line:
+                    continue
+                entry = _history_entry(line)
+                if entry is not None and entry.get("uuid") == last_uuid:
+                    if not line.endswith(b"\n"):
+                        copy.write(b"\n")
+                    complete = True
+                    break
+        if complete:
+            os.replace(partial, target)
+    finally:
+        if not complete:
+            with contextlib.suppress(OSError):
+                os.unlink(partial)
+    return complete
 
 
 # ------------------------------------------------------------------ #
@@ -635,9 +741,7 @@ class ClaudeBackend:
         # ScheduleWakeup is a Claude CLI built-in (captured via the
         # PostToolUse hook) — the registry equivalent exists for backends
         # without built-ins and would be a confusing duplicate here.
-        return {"schedule_wakeup"} | config_excluded_tools(
-            self.config, self._deps.external_mcp_servers(),
-        )
+        return {"schedule_wakeup"} | config_excluded_tools(self.config, self._deps.library())
 
     def validate_resume_target(self, native_id: str, cwd: str) -> bool:
         """Check whether Claude Code still has the conversation .jsonl
@@ -713,6 +817,34 @@ class ClaudeBackend:
                 "taken to start at zero", native_id[:12], e,
             )
             return 0.0
+
+    def write_fork_conversation(
+        self, native_id: str, turn_id: str, cwd: str,
+    ) -> str | None:
+        """Write the conversation of a fork of *native_id* that ends with
+        the turn *turn_id*, when the CLI cannot make that fork, and return
+        its id. Returns None when the CLI can.
+
+        The CLI makes a fork that ends at a turn with
+        ``--resume-session-at``, and it looks for the turn's last entry
+        among the entries that it loads on a resume. It does not load an
+        entry that a later compaction did not keep
+        (:func:`_compacted_away`): the process then ends with "No message
+        found with message.uuid of ...", for every message to the fork.
+
+        The history file still has that entry and the ones before it. The
+        fork's conversation is a copy of the file up to the entry, under a
+        new id (:func:`_copy_history`). A CLI process that resumes the copy
+        has the conversation as it was when the turn ended.
+        """
+        path = self._history_file(native_id, cwd)
+        if path is None or not _compacted_away(path, turn_id):
+            return None
+        fork_id = str(uuid.uuid4())
+        target = os.path.join(os.path.dirname(path), fork_id + ".jsonl")
+        if not _copy_history(path, target, turn_id, native_id, fork_id):
+            return None
+        return fork_id
 
     # -- client construction ------------------------------------------- #
 
@@ -1104,7 +1236,9 @@ class ClaudeBackend:
         sub-agent runs at, reported once per agent via
         ``spec.observe_effort``. PostToolUse: ScheduleWakeup capture,
         recorded via ``spec.record_wakeup`` so the cron-service sweep can
-        fire it through ``engine.run(..., source="wakeup")``.
+        fire it through ``engine.run(..., source="wakeup")``; and on every
+        tool, when ``spec.elapsed_note`` gives one, a note with the time and
+        how long the turn has run, added to the tool result.
         """
         session_id = spec.session_id
         captured_files: set[str] = set()
@@ -1174,6 +1308,20 @@ class ClaudeBackend:
                         session_id, e,
                     )
             return {"hookSpecificOutput": {"hookEventName": "PostToolUse"}}
+
+        async def _elapsed_note_hook(hook_input, tool_use_id, context):
+            """PostToolUse: the time and how long the turn has run, when a
+            note is due (:mod:`nerve.agent.turn_clock`). The CLI adds the
+            note after the tool result, so no earlier message changes."""
+            output: dict = {"hookEventName": "PostToolUse"}
+            try:
+                note = spec.elapsed_note(hook_input.get("agent_id") or "")
+            except Exception:  # noqa: BLE001 (a note never fails a tool)
+                logger.debug("elapsed note failed for %s", session_id, exc_info=True)
+                note = None
+            if note:
+                output["additionalContext"] = note
+            return {"hookSpecificOutput": output}
 
         # Agents (and "" for the main loop) whose effort this client has
         # recorded: once each, so a busy sub-agent doesn't write an event per
@@ -1294,11 +1442,17 @@ class ClaudeBackend:
                 HookMatcher(matcher=None, hooks=[_observe_effort_hook])
             )
 
+        post_tool_use = [
+            HookMatcher(matcher="ScheduleWakeup", hooks=[_capture_wakeup_hook]),
+        ]
+        if spec.elapsed_note is not None:
+            post_tool_use.append(
+                HookMatcher(matcher=None, hooks=[_elapsed_note_hook])
+            )
+
         return {
             "PreToolUse": pre_tool_use,
-            "PostToolUse": [
-                HookMatcher(matcher="ScheduleWakeup", hooks=[_capture_wakeup_hook]),
-            ],
+            "PostToolUse": post_tool_use,
         }
 
     # -- thinking / effort helpers (moved verbatim from engine) ---------- #
@@ -1540,7 +1694,11 @@ class ClaudeClient(AgentClient):
         return self._native_session_id
 
     async def connect(self) -> None:
-        await self._sdk.connect()
+        # The SDK starts the task that runs this client's hooks here. It must
+        # not keep the LangSmith run of the caller as its parent: a tool of
+        # another session can be the caller.
+        with lf_observability.new_langsmith_trace():
+            await self._sdk.connect()
 
     async def start_turn(self, turn: TurnInput) -> None:
         # Per-turn fork anchor: a turn that yields no transcript entries
@@ -1689,8 +1847,14 @@ class ClaudeClient(AgentClient):
         runs as a task that outlives a timeout: cancelling ``__anext__()``
         would finalize the SDK's iterator. It runs in this task's context,
         as the inline await it replaces did.
+
+        With ``langfuse.sessions: opt_in``, a turn of a session whose tracing
+        switch is off as the turn starts reads the stream without LangSmith,
+        so the turn builds no spans
+        (:func:`nerve.observability.langfuse.read_untraced`).
         """
         idle_timeout = self._spec.idle_timeout
+        untraced = lf_observability.read_untraced(self._sdk, self._spec.session_id)
         response_iter = self._sdk.receive_response()
         read: asyncio.Task | None = None    # the __anext__() in flight
         deferred = False                    # a deferral was logged
@@ -1748,6 +1912,8 @@ class ClaudeClient(AgentClient):
                     await read
             with contextlib.suppress(Exception):
                 await response_iter.aclose()
+            if untraced:
+                lf_observability.end_untraced(self._sdk)
 
     def _translate_and_capture(self, message: Any) -> list[ev.AgentEvent]:
         # Early-capture the SDK session id from any message that carries

@@ -85,7 +85,6 @@ def test_send_file_points_to_the_rendering_line_for_pages():
 
 
 def test_system_prompt_gains_only_the_preview_sentences(tmp_path: Path):
-    prompts._PROMPT_TOOL_REGISTRY = None
     for static in (True, False):
         off = build_system_prompt(workspace=tmp_path, source="web", static=static)
         on = build_system_prompt(workspace=tmp_path, source="web", static=static, previews=True)
@@ -95,7 +94,6 @@ def test_system_prompt_gains_only_the_preview_sentences(tmp_path: Path):
 
 
 def test_previews_follow_the_session_surface_not_the_turn(tmp_path: Path):
-    prompts._PROMPT_TOOL_REGISTRY = None
     wakeup = build_system_prompt(
         workspace=tmp_path, source="wakeup", rendering_source="web", previews=True,
     )

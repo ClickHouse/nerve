@@ -1171,9 +1171,43 @@ class CronService:
             from nerve.sources.registry import build_source_runners
 
             self._source_runners = build_source_runners(self._source_config(), self.db)
+            self._wire_source_runners(self._source_runners)
             self._schedule_source_runners(self._source_runners)
         except Exception as e:  # noqa: BLE001 — boot must not fail on a bad source
             logger.warning("Failed to register source runners: %s", e, exc_info=True)
+
+    def _wire_source_runners(self, runners: list) -> None:
+        """Have each runner make the cursors of the jobs gated on its source
+        live before it stores a batch of records
+        (:meth:`_start_gate_cursors`)."""
+        for runner in runners:
+            runner.before_store = functools.partial(
+                self._start_gate_cursors, runner.source.source_name,
+            )
+
+    async def _start_gate_cursors(self, source: str) -> None:
+        """Make the cursors on *source* live that the jobs on the schedule read
+        through a ``messages`` gate that names it
+        (:meth:`MessagesGate.start_cursor`).
+
+        A runner awaits this right before it stores a batch of records
+        (:attr:`SourceRunner.before_store`), whatever started the run: its
+        schedule, a delivery, a manual sync. A record is then unread for every
+        job that is on the schedule when the record is stored. That includes a
+        job added or switched on a moment ago, also while the run was going,
+        and one whose cursor expired in a quiet spell: the check of the run
+        that the record's delivery starts would otherwise start the cursor
+        past the record. A failure raises, and the runner does not store the
+        batch, so the next run fetches it again.
+        """
+        from nerve.cron.gates import MessagesGate
+
+        for job in self._jobs:
+            if not job.enabled or self.scheduler.get_job(job.id) is None:
+                continue
+            for gate in job.gates:
+                if isinstance(gate, MessagesGate) and source in gate.sources:
+                    await gate.start_cursor(self._gate_context(job), source)
 
     async def reload_sources(self) -> dict:
         """Rebuild source runners from config and reschedule them without a
@@ -1213,6 +1247,7 @@ class CronService:
                 if self.scheduler.get_job(jid) is not None:
                     self.scheduler.remove_job(jid)
             self._source_runners = new_runners
+            self._wire_source_runners(new_runners)
             self._apply_source_runners(planned)
             new_ids = {runner.job_id for runner, _, _ in planned}
         self._schedule_changed()
@@ -2063,7 +2098,11 @@ class CronService:
             gate_notes = decision.notes
 
         attribution = attribution or self._own_attribution()
-        log_id = await self.db.log_cron_start(job.id, attribution=attribution)
+        # A catch-up stands in for the run at ``as_of``: the agent_activity
+        # window of the next run starts there.
+        log_id = await self.db.log_cron_start(
+            job.id, attribution=attribution, as_of=as_of,
+        )
         logger.info("Running cron job: %s (mode=%s)", job.id, job.session_mode)
 
         if job.workflow is not None:
@@ -2140,6 +2179,7 @@ class CronService:
                     cache_ttl=job.cache_ttl,
                     effort=effort,
                     cause=attribution.caused_by_actor_id,
+                    next_run=lambda: self._scheduled_next_run(job.id),
                 )
             else:
                 record_run()
@@ -2151,6 +2191,7 @@ class CronService:
                     cache_ttl=job.cache_ttl,
                     effort=effort,
                     cause=attribution.caused_by_actor_id,
+                    next_run=lambda: self._scheduled_next_run(job.id),
                 )
 
             response = result.text
@@ -2679,9 +2720,22 @@ class CronService:
             task.add_done_callback(functools.partial(self._delivery_run_done, job.id))
 
     async def _run_after_delivery(self, job_id: str, delay: float) -> None:
-        """The pending delivery run of *job_id*: wait out the window, then run,
-        unless the records are left to the job's schedule
-        (:meth:`_left_to_schedule`)."""
+        """The pending delivery run of *job_id* (:meth:`_delivery_run`), under
+        the keep-awake lease :data:`~nerve.platform.activity.LEASE_DELIVERY`
+        from the delivery to the end of the run.
+
+        The window before the run is not on the schedule, so a platform that
+        parks an idle machine would otherwise be free to park it there, and
+        the run would wait for whatever wakes the machine next.
+        """
+        from nerve.platform.activity import LEASE_DELIVERY, keep_awake
+
+        with keep_awake(LEASE_DELIVERY):
+            await self._delivery_run(job_id, delay)
+
+    async def _delivery_run(self, job_id: str, delay: float) -> None:
+        """Wait out the window, then run *job_id*, unless the records are left
+        to the job's schedule (:meth:`_left_to_schedule`)."""
         if delay > 0:
             await asyncio.sleep(delay)
         while True:
@@ -2949,6 +3003,17 @@ class CronService:
         """Stop calling *callback*. One that was never added is ignored."""
         with contextlib.suppress(ValueError):
             self._schedule_listeners.remove(callback)
+
+    def _scheduled_next_run(self, job_id: str) -> datetime | None:
+        """The next time the scheduler fires ``job_id``, for the time notes
+        of a run of it; ``None`` for a job the scheduler does not hold. The
+        notes read it again each time, because the scheduler moves the time
+        on when it fires the job or skips a fire."""
+        try:
+            sched_job = self.scheduler.get_job(job_id)
+        except Exception:  # noqa: BLE001 (a note never stops a run)
+            return None
+        return getattr(sched_job, "next_run_time", None) if sched_job else None
 
     def notify_schedule_changed(self) -> None:
         """Tell the schedule listeners that what runs next may have changed,

@@ -48,7 +48,9 @@ User reviews (via /plans UI or chat tools)
 ### `plan_list(status?)`
 
 - Default: returns pending + implementing plans
-- Supports filtering: `pending`, `approved`, `declined`, `implementing`, `superseded`, `closed`
+- Supports filtering by one status: `pending`, `implementing`, `done`, `failed`, `declined`, `superseded`, `closed`, `approved`. `all` returns every plan
+- Shows the newest 100 plans of a status, or of `all`, and says so when it shows 100
+- Refuses another value with the list of the values above. The input schema names them in an `enum`, so the MCP endpoint refuses another value before the handler runs
 
 ### `plan_read(plan_id)`
 
@@ -214,9 +216,13 @@ Plans are stored in the `plans` SQLite table (schema v12):
 | `caused_by_actor_id` | TEXT | On whose behalf this version was written |
 
 A review through the web UI or the REST API records the signed-in person in
-both reviewer columns. A review through a plan tool records the system actor
-and the cause of the session that called the tool, so a plan that the agent
-approves in a session that Alice started shows "Nerve for Alice".
+both reviewer columns. A review through a plan tool records the actor of the
+tool call and the cause of the session that called the tool. When the agent
+calls the tool, the actor is the system actor, so a plan that the agent
+approves in a session that Alice started shows "Nerve for Alice". When a
+person's MCP client calls `plan_approve` or `plan_decline` in external mode
+(see [External MCP](external-mcp.md#calls-from-a-person-in-external-mode)),
+the actor and the cause are the person.
 `plan_propose` and `plan_update` record the system actor and the session's
 cause as the writer of the version they create. The implementation session
 of an approval gets the approver (REST) or the approving session's cause

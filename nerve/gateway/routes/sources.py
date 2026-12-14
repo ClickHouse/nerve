@@ -201,9 +201,16 @@ async def get_consumer_cursors(consumer: str | None = None):
 
 @router.get("/api/sources/health")
 async def get_source_health():
-    """Per-source circuit breaker health state."""
-    from nerve.gateway.server import _cron_service
+    """Per-source circuit breaker health state.
 
+    The entry of a hosted generic source also carries ``subscription``: what
+    the channel gateway decided for its subscription, once it has answered
+    (see :meth:`HostedChannelRuntime.subscription_report`). A hosted source
+    is named by its provider.
+    """
+    from nerve.gateway.server import _cron_service, _hosted_channels
+
+    report = _hosted_channels.subscription_report() if _hosted_channels is not None else {}
     health: dict[str, dict] = {}
     runners = getattr(_cron_service, "_source_runners", [])
     for runner in runners:
@@ -216,4 +223,6 @@ async def get_source_health():
             "last_success_at": h.last_success_at.isoformat() if h.last_success_at else None,
             "backoff_until": h.backoff_until.isoformat() if h.backoff_until else None,
         }
+        if runner.source.source_name in report:
+            health[runner.source.source_name]["subscription"] = report[runner.source.source_name]
     return {"health": health}

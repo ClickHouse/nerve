@@ -50,6 +50,7 @@ function runFrame(): void {
 }
 
 const { useChatStore } = await import('../chatStore');
+const { useAgentStore } = await import('../agentStore');
 
 const send = (msg: WSMessage) => useChatStore.getState().handleWSMessage(msg);
 const token = (content: string): WSMessage => ({ type: 'token', session_id: 's1', content });
@@ -287,5 +288,94 @@ describe('context usage', () => {
     });
     await useChatStore.getState().switchSession('s2');
     expect(useChatStore.getState().contextUsage).toMatchObject({ context_tokens: 17862, max_context_tokens: 200000 });
+  });
+});
+
+describe('a steered message', () => {
+  const delivered = (extra: Partial<Extract<WSMessage, { type: 'steer_delivered' }>> = {}): WSMessage => ({
+    type: 'steer_delivered', session_id: 's1', client_msg_id: 'm2', content: 'also check the logs',
+    blocks: null, actor_id: 'act_alice', retracted_text: '', ...extra,
+  });
+
+  beforeEach(() => {
+    useChatStore.setState({ messages: [{ role: 'user', blocks: [{ type: 'text', content: 'first' }] }] });
+    useAgentStore.setState({ steering: [], pendingSends: {} });
+  });
+
+  it('closes the reply so far, shows the message, and streams the rest below it', () => {
+    send(token('Working on it. '));
+    send(delivered());
+    send(token('The logs are clean.'));
+    runFrame();
+    const s = useChatStore.getState();
+    expect(s.messages.map(m => [m.role, m.blocks])).toEqual([
+      ['user', [{ type: 'text', content: 'first' }]],
+      ['assistant', [{ type: 'text', content: 'Working on it. ' }]],
+      ['user', [{ type: 'text', content: 'also check the logs' }]],
+    ]);
+    expect(s.messages[2]).toMatchObject({ client_msg_id: 'm2', actor_id: 'act_alice', livePart: true });
+    expect(s.streamingBlocks).toEqual([{ type: 'text', content: 'The logs are clean.' }]);
+    expect(s.isStreaming).toBe(true);
+  });
+
+  it('takes back the text that the runtime retracted', () => {
+    send(token('Riv'));
+    send(delivered({ retracted_text: 'Riv' }));
+    expect(useChatStore.getState().messages.map(m => m.role)).toEqual(['user', 'user']);
+  });
+
+  it('moves the echo of another tab, and ends this tab’s send', () => {
+    useChatStore.setState({ messages: [
+      { role: 'user', blocks: [{ type: 'text', content: 'first' }] },
+      { role: 'user', blocks: [{ type: 'text', content: 'echo' }], client_msg_id: 'm2' },
+    ] });
+    useAgentStore.setState({
+      steering: [{ client_msg_id: 'm2', preview: 'echo', source: 'web', actor_id: null, created_at: '' }],
+      pendingSends: { m2: { clientMsgId: 'm2', content: 'echo', blocks: [], at: 0 } },
+    });
+    send(token('Reply. '));
+    send(delivered());
+    const s = useChatStore.getState();
+    // One bubble, after the reply so far, made from the delivery.
+    expect(s.messages.map(m => m.blocks[0])).toEqual([
+      { type: 'text', content: 'first' },
+      { type: 'text', content: 'Reply. ' },
+      { type: 'text', content: 'also check the logs' },
+    ]);
+    expect(useAgentStore.getState().steering).toEqual([]);
+    expect(useAgentStore.getState().pendingSends).toEqual({});
+  });
+
+  it('shows the files of this tab’s send, from the delivery', () => {
+    useAgentStore.setState({
+      pendingSends: { m2: { clientMsgId: 'm2', content: '', blocks: [], at: 0 } },
+    });
+    send(delivered({ content: '', blocks: [{ type: 'file', url: '/api/files/uploads/f1', filename: 'report.pdf', size: 10 }] }));
+    const bubble = useChatStore.getState().messages.at(-1)!;
+    expect(bubble.blocks).toEqual([
+      { type: 'text', content: '' },
+      { type: 'file', url: '/api/files/uploads/f1', filename: 'report.pdf', size: 10 },
+    ]);
+  });
+
+  it('puts the result of a call that started before the message on that call', () => {
+    send({ type: 'tool_use', session_id: 's1', tool: 'Bash', input: { command: 'sleep 12' }, tool_use_id: 't1' });
+    send(delivered());
+    send({ type: 'tool_output', session_id: 's1', tool_use_id: 't1', content: 'do' });
+    send({ type: 'tool_result', session_id: 's1', tool_use_id: 't1', result: 'done', is_error: false });
+    const [, part] = useChatStore.getState().messages;
+    expect(part.blocks).toEqual([expect.objectContaining({ type: 'tool_call', toolUseId: 't1', result: 'done', status: 'complete' })]);
+    expect(useChatStore.getState().streamingBlocks).toEqual([]);
+  });
+
+  it('makes the parts ordinary rows when the turn ends', () => {
+    send({ type: 'tool_use', session_id: 's1', tool: 'Bash', input: { command: 'sleep 12' }, tool_use_id: 't1' });
+    send(delivered());
+    send(token('Done.'));
+    send({ type: 'done', session_id: 's1' });
+    const s = useChatStore.getState();
+    expect(s.messages.some(m => m.livePart)).toBe(false);
+    expect(s.messages[1].blocks[0]).toMatchObject({ type: 'tool_call', status: 'complete' });
+    expect(s.messages.map(m => m.role)).toEqual(['user', 'assistant', 'user', 'assistant']);
   });
 });

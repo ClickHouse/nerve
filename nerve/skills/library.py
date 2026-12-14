@@ -31,8 +31,10 @@ instance does not read the library.
 - The content of each version is one uncompressed tar archive at
   ``GET <mcp_gateway_url>/library/blobs/<64 hex>``. Nerve checks its size and
   its SHA-256 against the item before it opens the archive, checks each
-  entry, and unpacks it into ``<NERVE_HOME>/library/cache/<64 hex>/``. The
-  files are read only, and the folder never changes after it is in place.
+  entry with the file rule of the library (``nerve/skills/library_files.py``:
+  ``SKILL.md``, ``.md`` and ``.svg`` files, and images), and unpacks it into
+  ``<NERVE_HOME>/library/cache/<64 hex>/``. The files are read only, and the
+  folder never changes after it is in place.
 - :class:`LibrarySource` serves the items of kind ``skill`` whose content is
   in the cache, as read-only skills with qualified ids. The name, the
   description and the version come from the document. Nerve does not parse
@@ -77,6 +79,13 @@ from uuid import UUID
 
 import httpx
 
+from nerve.skills.library_files import (
+    MAX_FILE_BYTES,
+    MAX_FILES,
+    SKILL_FILE,
+    content_problem,
+    path_allowed,
+)
 from nerve.skills.sources import SkillEntry, SkillSource
 from nerve.utils.fs import atomic_write_text
 
@@ -98,7 +107,7 @@ CACHE_DIR = "cache"
 # The prefix of a folder that an unpack writes before it is in place.
 UNPACK_PREFIX = ".unpack-"
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 KIND_SKILL = "skill"
 AVAILABILITY_REQUIRED = "required"
 AVAILABILITY_DEFAULT = "default"
@@ -146,6 +155,8 @@ PIN_REASONS = frozenset({PIN_REASON_NONE, PIN_REASON_WITHDRAWN, PIN_REASON_REQUI
 # The write routes of the gateway: the item id is the rest of the path.
 INSTALLS_PATH = "/library/installs/"
 PINS_PATH = "/library/pins/"
+# The route that takes a proposal of the agent (``POST``, a JSON body).
+PROPOSALS_PATH = "/library/proposals"
 # The query parameters of a pin: the release that the person saw, which
 # must be the current release of the item.
 PIN_DIGEST_PARAM = "digest"
@@ -242,16 +253,9 @@ COMMENTED_STATES = frozenset({PROPOSAL_REJECTED, PROPOSAL_CHANGES_REQUESTED})
 DECIDED_AT_FORMAT = "%Y-%m-%dT%H:%M:%SZ"
 DECIDED_AT_RE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z")
 
-# Bounds of the content of one version.
+# The bound of the archive of one version. The bounds of its files are in
+# nerve/skills/library_files.py.
 MAX_ARCHIVE_BYTES = 1024 * 1024
-MAX_FILES = 64
-MAX_FILE_BYTES = 128 * 1024
-MAX_PATH_BYTES = 100
-# A file under references/ has 1 to 4 segments after "references".
-MAX_REFERENCE_SEGMENTS = 4
-SKILL_FILE = "SKILL.md"
-REFERENCES_DIR = "references"
-REFERENCE_SUFFIX = ".md"
 READ_ONLY_FILE_MODE = 0o444
 
 DIGEST_PREFIX = "sha256:"
@@ -260,10 +264,12 @@ HEX_RE = re.compile(r"[0-9a-f]{64}")
 SLUG_RE = re.compile(r"[a-z0-9]+(-[a-z0-9]+)*")
 # ``@<scope>/<slug>``: the scope of a qualified skill id and a library slug.
 ITEM_ID_RE = re.compile(r"@(?P<scope>[a-z0-9][a-z0-9-]{0,62})/(?P<slug>[a-z0-9]+(-[a-z0-9]+)*)")
-# MAJOR.MINOR.PATCH: digits, no leading zero except "0", at most 9 digits each.
-VERSION_RE = re.compile(r"(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})")
-# One segment of an archive path: no leading dot, so never "." or "..".
-SEGMENT_RE = re.compile(r"[A-Za-z0-9_][A-Za-z0-9._-]*")
+# The highest version number: the highest PostgreSQL integer. The control
+# plane gives each version of an item the next number, from 1.
+MAX_VERSION = 2**31 - 1
+# The text form of a version number, as a query parameter holds it: decimal
+# digits without a sign or a leading zero.
+VERSION_TEXT_RE = re.compile(r"[1-9][0-9]{0,9}")
 
 LOOPBACK_NAME = "localhost"
 
@@ -313,10 +319,19 @@ def is_principal(value: object) -> bool:
         return False
 
 
-def version_key(version: str) -> tuple[int, int, int]:
-    """The order of two ``MAJOR.MINOR.PATCH`` versions."""
-    major, minor, patch = version.split(".")
-    return int(major), int(minor), int(patch)
+def is_version(value: object) -> bool:
+    """Whether ``value`` is a version number: an ``int`` (not a ``bool``)
+    from 1 to :data:`MAX_VERSION`."""
+    return type(value) is int and 1 <= value <= MAX_VERSION
+
+
+def parse_version(value: object) -> int | None:
+    """The version number of its text form ``value`` (:data:`VERSION_TEXT_RE`),
+    ``None`` for any other value."""
+    if not isinstance(value, str) or not VERSION_TEXT_RE.fullmatch(value):
+        return None
+    number = int(value)
+    return number if number <= MAX_VERSION else None
 
 
 class LibraryError(Exception):
@@ -357,7 +372,7 @@ class Pin:
     (:data:`PIN_REASON_WITHDRAWN`, :data:`PIN_REASON_REQUIRED`), ``""``
     while it is."""
 
-    version: str
+    version: int
     in_effect: bool
     reason: str
 
@@ -367,7 +382,7 @@ class Release:
     """A release of an item: the current release that a pinned item offers
     (``latest``)."""
 
-    version: str
+    version: int
     digest: str
     size: int
     name: str
@@ -386,7 +401,7 @@ class LibraryItem:
     tags: tuple[str, ...]
     availability: str
     installed_by: str
-    version: str
+    version: int
     digest: str
     size: int
     pin: Pin | None = None
@@ -440,7 +455,7 @@ class ProposalDecision:
     item: str
     state: str
     comment: str
-    version: str | None
+    version: int | None
     decided_at: str
 
 
@@ -569,9 +584,9 @@ def _tags(value: Any, field: str) -> tuple[str, ...]:
     return tuple(tags)
 
 
-def _version(value: Any, field: str) -> str:
-    if not isinstance(value, str) or not VERSION_RE.fullmatch(value):
-        raise LibraryError(f"library {field} is not MAJOR.MINOR.PATCH")
+def _version(value: Any, field: str) -> int:
+    if not is_version(value):
+        raise LibraryError(f"library {field} is not a version number 1 to {MAX_VERSION}")
     return value
 
 
@@ -592,7 +607,7 @@ def _description(data: dict, field: str) -> str:
     )
 
 
-def _pin(value: Any, version: str, availability: str, field: str) -> Pin | None:
+def _pin(value: Any, version: int, availability: str, field: str) -> Pin | None:
     """``null``, or a pin with the rules of the contract: in effect without
     a reason and at the served ``version``; not in effect with the reason
     ``required`` exactly when the item is Required, or ``withdrawn`` at
@@ -618,7 +633,7 @@ def _pin(value: Any, version: str, availability: str, field: str) -> Pin | None:
     return Pin(version=pin_version, in_effect=in_effect, reason=reason)
 
 
-def _latest(value: Any, version: str, pin: Pin | None, field: str) -> Release | None:
+def _latest(value: Any, version: int, pin: Pin | None, field: str) -> Release | None:
     """``null``, or the current release of an item whose pin is in effect,
     higher than the served ``version``."""
     if value is None:
@@ -627,7 +642,7 @@ def _latest(value: Any, version: str, pin: Pin | None, field: str) -> Release | 
         raise LibraryError(f"library {field} is set without a pin in effect")
     data = _object(value, field)
     latest_version = _version(_member(data, "version", field), f"{field}.version")
-    if version_key(latest_version) <= version_key(version):
+    if latest_version <= version:
         raise LibraryError(f"library {field}.version is not higher than the version")
     return Release(
         version=latest_version,
@@ -799,39 +814,24 @@ def parse_library(payload: Any) -> LibraryCatalog:
 # --- The archive --------------------------------------------------------------
 
 
-def _path_allowed(name: str, *, folder: bool) -> bool:
-    """``SKILL.md``, or a ``.md`` file under ``references/`` (1 to 4
-    segments under it). A folder is ``references`` or a folder under it that
-    such a file can be in."""
-    if len(name.encode("utf-8", "surrogateescape")) > MAX_PATH_BYTES:
-        return False
-    segments = name.split("/")
-    if not all(SEGMENT_RE.fullmatch(segment) for segment in segments):
-        return False
-    if segments[0] != REFERENCES_DIR:
-        return not folder and name == SKILL_FILE
-    if folder:
-        return len(segments) <= MAX_REFERENCE_SEGMENTS
-    return 2 <= len(segments) <= 1 + MAX_REFERENCE_SEGMENTS and name.endswith(REFERENCE_SUFFIX)
-
-
 def _checked_files(members: list[tarfile.TarInfo]) -> list[tarfile.TarInfo]:
-    """The regular files of an archive, after the checks of every entry."""
+    """The regular files of an archive, after the checks of every entry
+    (:func:`~nerve.skills.library_files.path_allowed`)."""
     names: set[str] = set()
     files: list[tarfile.TarInfo] = []
     for index, member in enumerate(members):
         entry = f"archive entry {index}"
         if member.type in (tarfile.REGTYPE, tarfile.AREGTYPE):
-            if not _path_allowed(member.name, folder=False):
-                raise LibraryError(f"{entry} is not SKILL.md or a .md file under references/")
+            if not path_allowed(member.name):
+                raise LibraryError(f"{entry} has a path that a file of a skill cannot have")
             if member.size > MAX_FILE_BYTES:
                 raise LibraryError(f"{entry} is larger than {MAX_FILE_BYTES} bytes")
             files.append(member)
             if len(files) > MAX_FILES:
                 raise LibraryError(f"archive has more than {MAX_FILES} files")
         elif member.type == tarfile.DIRTYPE:
-            if not _path_allowed(member.name, folder=True):
-                raise LibraryError(f"{entry} is not a folder under references/")
+            if not path_allowed(member.name, folder=True):
+                raise LibraryError(f"{entry} has a path that a folder of a skill cannot have")
         else:
             raise LibraryError(f"{entry} is not a regular file or a folder")
         if member.name in names:
@@ -853,9 +853,12 @@ def unpack_archive(data: bytes, target: Path) -> None:
     empty folder. Blocking.
 
     Only regular files and folders, at the allowed paths, within the limits;
-    each file valid UTF-8 with no NUL byte. A folder entry is checked and
-    gives no folder of its own. The files are read only. Raises
-    :class:`LibraryError` before it writes anything when a check fails.
+    each file with the content of its kind
+    (:func:`~nerve.skills.library_files.content_problem`): a text file
+    valid UTF-8 with no NUL byte, an image not empty and with the
+    signature of its type. A folder entry is checked and gives no folder of
+    its own. The files are read only. Raises :class:`LibraryError` before
+    it writes anything when a check fails.
     """
     if len(data) > MAX_ARCHIVE_BYTES:
         raise LibraryError(f"archive is larger than {MAX_ARCHIVE_BYTES} bytes")
@@ -864,13 +867,9 @@ def unpack_archive(data: bytes, target: Path) -> None:
         with tarfile.open(fileobj=io.BytesIO(data), mode="r:") as tar:
             files = _checked_files(tar.getmembers())
             for index, member in enumerate(files):
-                content = tar.extractfile(member).read()
-                try:
-                    content.decode("utf-8")
-                except UnicodeDecodeError:
-                    raise LibraryError(f"archive file {index} is not valid UTF-8") from None
-                if b"\x00" in content:
-                    raise LibraryError(f"archive file {index} has a NUL byte")
+                problem = content_problem(member.name, tar.extractfile(member).read())
+                if problem is not None:
+                    raise LibraryError(f"archive file {index} {problem}")
             tar.extractall(target, members=files, filter="data")
     except tarfile.TarError:
         raise LibraryError("archive is not a valid uncompressed tar archive") from None
@@ -1025,6 +1024,7 @@ class GatewayLibrary:
         base = base_url.rstrip("/")
         self.library_url = base + LIBRARY_PATH
         self._blob_url = base + BLOB_PATH
+        self.proposals_url = base + PROPOSALS_PATH
         self._base_url = base
         self.state_dir = Path(state_dir)
         self.catalog_file = self.state_dir / CATALOG_FILE
@@ -1414,22 +1414,20 @@ class GatewayLibrary:
         return await self._write("DELETE", INSTALLS_PATH, item_id, principal)
 
     async def pin(
-        self, item_id: str, version: str, digest: str, principal: str,
+        self, item_id: str, version: int, digest: str, principal: str,
     ) -> LibraryCatalog | None:
-        """Pin the item ``item_id`` to its current release, which
-        ``version`` and ``digest`` name as the person saw it, in the name of
-        the person ``principal``: "Pin this version", and "Update" of a
-        pinned item. The gateway refuses another release with
+        """Pin the item ``item_id`` to its current release, which the
+        version number ``version`` and ``digest`` name as the person saw
+        it, in the name of the person ``principal``: "Pin this version", and
+        "Update" of a pinned item. The query holds the version in its text
+        form. The gateway refuses another release with
         :data:`REASON_RELEASE_CHANGED`. Gives the catalog after the write
         answer. Raises :class:`LibraryWriteError`."""
-        if not (
-            isinstance(version, str) and VERSION_RE.fullmatch(version)
-            and isinstance(digest, str) and DIGEST_RE.fullmatch(digest)
-        ):
+        if not (is_version(version) and isinstance(digest, str) and DIGEST_RE.fullmatch(digest)):
             raise LibraryWriteError(REASON_INVALID_REQUEST)
         return await self._write(
             "PUT", PINS_PATH, item_id, principal,
-            {PIN_DIGEST_PARAM: digest, PIN_VERSION_PARAM: version},
+            {PIN_DIGEST_PARAM: digest, PIN_VERSION_PARAM: str(version)},
         )
 
     async def follow(self, item_id: str, principal: str) -> LibraryCatalog | None:
@@ -1512,14 +1510,14 @@ class GatewayLibrary:
                 )
                 repeated = self._blob_errors.get(item.digest) == error
                 log = logger.debug if repeated else logger.warning
-                log("Library item %s %s not fetched: %s", item.id, item.version, error)
+                log("Library item %s version %d not fetched: %s", item.id, item.version, error)
                 self._blob_errors[item.digest] = error
                 if not isinstance(e, LibraryError) or (isinstance(e, _BlobError) and e.stop):
                     # The gateway did not answer: the next read tries again.
                     break
                 continue
             self._blob_errors.pop(item.digest, None)
-            logger.info("Library item %s %s is in the cache", item.id, item.version)
+            logger.info("Library item %s version %d is in the cache", item.id, item.version)
             fetched = True
         return fetched
 
@@ -1625,8 +1623,9 @@ class LibrarySource(SkillSource):
     label = "your organization"
     unavailable_hint = "Try again on the next turn after the library updates."
     read_only = True
-    # The catalog gives the name, the description and the version; Nerve
-    # does not parse the frontmatter of a library SKILL.md.
+    # The catalog gives the name, the description and the version (the
+    # text form of the number, as a skill holds a version); Nerve does not
+    # parse the frontmatter of a library SKILL.md.
     reads_frontmatter = False
 
     def __init__(self, library: GatewayLibrary):
@@ -1652,7 +1651,7 @@ class LibrarySource(SkillSource):
             return None
         return SkillEntry(
             item.id, self.name, self.library.folder(item.digest), item.digest,
-            name=item.name, description=item.description, version=item.version,
+            name=item.name, description=item.description, version=str(item.version),
             required=item.required,
         )
 

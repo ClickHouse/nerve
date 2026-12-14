@@ -1,0 +1,14 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Q3 review chat</title>
+<link rel="stylesheet" href="nerve-kit/chat.css">
+<script src="nerve-kit/chat.js" defer></script>
+</head>
+<body>
+<script type="application/json" id="nerve-kit-chat">{"format":1,"title":"Q3 review chat","agent":"Atlas","sharedBy":"Alice","sharedAt":"2026-12-09T12:00:00Z","scope":"chat","actors":{"p1":"Alice","p2":"Bob"},"messages":[{"role":"user","created_at":"2026-12-01T09:00:00Z","actor":"p1","blocks":[{"type":"text","content":"Plan the Q3 review. Here is the whiteboard."},{"type":"image","url":"images/1.png","filename":"whiteboard.png","media_type":"image/png"},{"type":"file","url":"","filename":"budget.xlsx","note":"not_included"},{"type":"file","url":"","filename":"lost.png","note":"missing"}]},{"role":"assistant","created_at":"2026-12-01T09:00:30Z","blocks":[{"type":"tool_call","toolUseId":"t1","tool":"Read","input":{},"status":"complete"},{"type":"tool_call","toolUseId":"t2","tool":"Bash","input":{},"status":"complete","isError":true},{"type":"text","content":"Here is the plan.\n\n```mermaid\ngraph TD; Plan-->Review\n```\n\n```vegalite\n{\"mark\": \"bar\"}\n```\n\n```widget\n<button>Vote<\/button>\n```\n\n- In a list:\n\n  ```mermaid\n  graph LR; A-->B\n  ```\n\n![sketch](/api/files/uploads/x)"},{"type":"image","url":"images/2.svg","filename":"q3-chart.svg","media_type":"image/svg+xml"},{"type":"tool_call","toolUseId":"t3","tool":"mcp__nerve__publish_artifact","input":{},"status":"complete","result":"Published \"Q3 review\" as version 2.\nViewer address: https://artifacts.example.test/t/x/a/7d1c2b3a-4e5f-4a6b-8c7d-9e0f1a2b3c4d"},{"type":"file","url":"","filename":"outside.png","note":"outside"}]},{"role":"user","created_at":"2026-12-01T09:05:00Z","actor":"p2","blocks":[{"type":"text","content":"Thanks. Ship it."}]},{"role":"assistant","created_at":"2026-12-01T09:06:00Z","blocks":[{"type":"wakeup"},{"type":"text","content":"Done. The deck is published. Text, not markup: `<\/script>\u003c!--`."}]}],"pictures":[{"kind":"mermaid","source":"graph TD; Plan-->Review","src":"pictures/1.svg"}],"leftOut":{"files":1,"images":2,"widgets":1}}</script>
+<main id="nerve-kit-page"></main>
+</body>
+</html>

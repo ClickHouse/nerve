@@ -44,7 +44,9 @@ export interface Skill {
   id: string;
   name: string;
   description: string;
-  version: string;
+  /** The version number of a library skill; the version text of the
+   * frontmatter of another skill. */
+  version: string | number;
   enabled: boolean;
   source: SkillSource;
   user_invocable: boolean;
@@ -83,7 +85,12 @@ export interface SkillDetail extends Skill {
   has_references: boolean;
   has_scripts: boolean;
   has_assets: boolean;
+  /** The files under `references/`, as paths relative to it. */
   references: string[];
+  /** Each file of the skill folder other than `SKILL.md` and `scripts/`,
+   * as paths relative to the skill folder: the files that `skill_get`
+   * lists. */
+  files: string[];
   stats: {
     total_invocations: number;
     success_count: number;
@@ -116,6 +123,8 @@ interface SkillsState {
   loadSkills: () => Promise<void>;
   loadSkill: (id: string) => Promise<void>;
   createSkill: (data: { name: string; description: string; content?: string }) => Promise<string | null>;
+  /** Write the SKILL.md of a workspace skill, then load the skill and the
+   * list again. Throws the error of the request: the skill did not change. */
   updateSkill: (id: string, content: string) => Promise<void>;
   deleteSkill: (id: string) => Promise<void>;
   toggleSkill: (id: string, enabled: boolean) => Promise<void>;
@@ -130,11 +139,11 @@ interface SkillsState {
    * loads the skills and the open skill again, also when the library has
    * another release now (`release_changed`), and throws the error of the
    * request. */
-  pinLibraryItem: (id: string, version: string, digest: string) => Promise<void>;
+  pinLibraryItem: (id: string, version: number, digest: string) => Promise<void>;
   followLibraryUpdates: (id: string) => Promise<void>;
   /** Make an own copy of the release that the page shows. Gives the id of
    * the copy. */
-  copyLibraryItem: (id: string, version: string, digest: string) => Promise<string>;
+  copyLibraryItem: (id: string, version: number, digest: string) => Promise<string>;
   /** Load the list and the open skill again, the open one in place. */
   reloadLibrarySkill: (id: string) => Promise<void>;
   setShowCreateDialog: (show: boolean) => void;
@@ -212,8 +221,6 @@ export const useSkillsStore = create<SkillsState>((set, get) => ({
       // Refresh detail
       await get().loadSkill(id);
       await get().loadSkills();
-    } catch (e) {
-      console.error('Failed to update skill:', e);
     } finally {
       set({ actionLoading: false });
     }
@@ -282,7 +289,7 @@ export const useSkillsStore = create<SkillsState>((set, get) => ({
     return change;
   },
 
-  pinLibraryItem: async (id: string, version: string, digest: string) => {
+  pinLibraryItem: async (id: string, version: number, digest: string) => {
     try {
       await api.pinLibraryItem(id, version, digest);
     } catch (e) {
@@ -299,7 +306,7 @@ export const useSkillsStore = create<SkillsState>((set, get) => ({
     await reloadAfterLibraryChange(get, set, id);
   },
 
-  copyLibraryItem: async (id: string, version: string, digest: string) => {
+  copyLibraryItem: async (id: string, version: number, digest: string) => {
     const copy = await api.copyLibraryItem(id, version, digest);
     await get().loadSkills();
     return copy.copy_id;

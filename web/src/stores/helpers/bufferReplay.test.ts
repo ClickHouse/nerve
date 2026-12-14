@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import type { WSMessage } from '../../api/websocket';
 import type { MessageBlock } from '../../types/chat';
 import type { AutoTurnTrigger } from '../../types/agents';
-import { applyStreamEvent, rebuildPanelTabsFromBuffer } from './bufferReplay';
+import { applyStreamEvent, rebuildPanelTabsFromBuffer, replayTurn, withoutRetracted } from './bufferReplay';
 
 const SID = 's-1234';
 const replay = (events: WSMessage[]): MessageBlock[] =>
@@ -80,5 +80,68 @@ describe('buffer replay', () => {
 
     expect(blocks[0]).toEqual({ type: 'auto', triggers: [trigger], more: 1 });
     expect(replay([{ type: 'auto_turn', session_id: SID }])).toEqual([{ type: 'auto' }]);
+  });
+});
+
+describe('replaying a turn with steered messages', () => {
+  const delivered = (id: string, content: string, retracted = ''): WSMessage => ({
+    type: 'steer_delivered', session_id: SID, client_msg_id: id, content, blocks: null,
+    actor_id: 'act_alice', retracted_text: retracted,
+  });
+
+  it('makes the rows that the live view made, in order', () => {
+    const { parts, blocks, steered } = replayTurn([
+      { type: 'token', session_id: SID, content: 'Running it.' },
+      { type: 'tool_use', session_id: SID, tool: 'Bash', input: { command: 'sleep 12' }, tool_use_id: 't1' },
+      delivered('m2', 'say BANANA too'),
+      { type: 'tool_result', session_id: SID, tool_use_id: 't1', result: 'done', is_error: false },
+      { type: 'token', session_id: SID, content: 'Riv' },
+      delivered('m3', 'and KIWI', 'Riv'),
+      { type: 'token', session_id: SID, content: 'done. BANANA KIWI' },
+    ]);
+    expect(parts.map(p => [p.role, p.livePart, p.client_msg_id ?? null])).toEqual([
+      ['assistant', true, null],
+      ['user', true, 'm2'],
+      ['user', true, 'm3'],
+    ]);
+    expect(parts[0].blocks).toEqual([
+      { type: 'text', content: 'Running it.' },
+      expect.objectContaining({ type: 'tool_call', toolUseId: 't1', result: 'done', status: 'complete' }),
+    ]);
+    expect(parts[1].blocks[0]).toEqual({ type: 'text', content: 'say BANANA too' });
+    expect(blocks).toEqual([{ type: 'text', content: 'done. BANANA KIWI' }]);
+    expect([...steered]).toEqual(['m2', 'm3']);
+  });
+
+  it('is the plain replay without steered messages', () => {
+    const events: WSMessage[] = [
+      { type: 'token', session_id: SID, content: 'Hello' },
+      { type: 'tool_use', session_id: SID, tool: 'Read', input: {}, tool_use_id: 't1' },
+    ];
+    expect(replayTurn(events)).toEqual({ parts: [], blocks: replay(events), steered: new Set() });
+  });
+
+  it('keeps text that does not end with the retracted text', () => {
+    const blocks: MessageBlock[] = [{ type: 'text', content: 'Hello' }];
+    expect(withoutRetracted(blocks, 'xyz')).toBe(blocks);
+    expect(withoutRetracted(blocks, 'llo')).toEqual([{ type: 'text', content: 'He' }]);
+    expect(withoutRetracted(blocks, 'Hello')).toEqual([]);
+  });
+});
+
+describe('replaying the live output of a command', () => {
+  it('puts the output on the call, also on a call before a steered message', () => {
+    const call: WSMessage = { type: 'tool_use', session_id: SID, tool: 'Bash', input: { command: 'make' }, tool_use_id: 't1' };
+    const out = (content: string): WSMessage => ({ type: 'tool_output', session_id: SID, tool_use_id: 't1', content });
+    expect(replay([call, out('a'), out('b')])).toEqual([
+      expect.objectContaining({ toolUseId: 't1', result: 'ab', status: 'running' }),
+    ]);
+    const { parts, blocks } = replayTurn([
+      call, out('a'),
+      { type: 'steer_delivered', session_id: SID, client_msg_id: 'm2', content: 'and then deploy', blocks: null, actor_id: null, retracted_text: '' },
+      out('b'),
+    ]);
+    expect(parts[0].blocks).toEqual([expect.objectContaining({ toolUseId: 't1', result: 'ab' })]);
+    expect(blocks).toEqual([]);
   });
 });

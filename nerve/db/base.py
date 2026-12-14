@@ -12,6 +12,7 @@ import logging
 import os
 import stat
 from contextlib import asynccontextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import AsyncIterator, NamedTuple
@@ -21,6 +22,8 @@ import aiosqlite
 from nerve.db.accounts import AccountStore
 from nerve.db.agents import AgentStore
 from nerve.db.audit import AuditStore
+from nerve.db.chat_shares import ChatShareStore
+from nerve.db.connections import ReadPool, watched
 from nerve.db.cron import CronStore
 from nerve.db.files import FileStore
 from nerve.db.library_proposals import LibraryProposalStore
@@ -97,6 +100,13 @@ class WriteResult(NamedTuple):
 #   foreign_keys=ON    — enforce FK constraints (per-connection; off by default).
 #   temp_store=MEMORY  — keep temp tables/indices in RAM.
 #   cache_size=-16000  — ~16 MB page cache (negative value = KiB).
+#   journal_size_limit — cut the write-ahead log file back to 64 MiB when it is
+#                        restarted. SQLite cannot restart the log while a read
+#                        is running on another connection, so the file grows by
+#                        what is written during a long read, or while the reads
+#                        of the read connections overlap without a pause. It is
+#                        cut back by the writes that follow. Without a limit it
+#                        keeps its largest size for good.
 #
 # All but ``journal_mode`` are *per-connection* and must be re-applied on every
 # open — which is exactly why this is centralized rather than set inline.
@@ -107,7 +117,29 @@ _DEFAULT_PRAGMAS: dict[str, object] = {
     "foreign_keys": "ON",
     "temp_store": "MEMORY",
     "cache_size": -16000,
+    "journal_size_limit": 64 * 1024 * 1024,
 }
+
+# The read connections take these from the table above. The others are about
+# writing, or (journal_mode) a property of the file itself.
+_READ_PRAGMAS = ("busy_timeout", "temp_store", "cache_size")
+
+# How many read-only connections serve the reads that can cover a large part of
+# a table (Database._read). 0: every read uses the main connection. Two, so
+# that a quick list does not wait for a long scan. More is not faster: reads
+# that are busy building rows take turns on the interpreter lock, and 400
+# lists of 1,600 rows took 4 s on one connection, 6 s on two and 10 s on three.
+DEFAULT_READ_CONNECTIONS = 2
+
+# A statement or a transaction that keeps a connection busy this long is logged
+# (nerve.db.connections). 0: no log.
+DEFAULT_SLOW_STATEMENT_SECONDS = 3.0
+
+# True while the current task is inside a transaction of the main connection
+# (Database._atomic or Database._read_snapshot). Its reads must then stay on
+# that connection: another connection sees neither the writes that are not
+# committed yet nor the snapshot.
+_IN_TRANSACTION: ContextVar[bool] = ContextVar("nerve_db_in_transaction", default=False)
 
 
 # nerve.db can hold the generated JWT signing secret (``instance_secrets``), so
@@ -371,6 +403,7 @@ class Database(
     PushSubscriptionStore,
     WidgetStateStore,
     LibraryProposalStore,
+    ChatShareStore,
 ):
     """Async SQLite database wrapper.
 
@@ -378,7 +411,14 @@ class Database(
     and all domain-specific data access methods via mixin inheritance.
     """
 
-    def __init__(self, db_path: Path, workspace: Path | None = None):
+    def __init__(
+        self,
+        db_path: Path,
+        workspace: Path | None = None,
+        *,
+        read_connections: int = DEFAULT_READ_CONNECTIONS,
+        slow_statement_seconds: float = DEFAULT_SLOW_STATEMENT_SECONDS,
+    ):
         self.db_path = db_path
         # Workspace root used to resolve task file_path values during FTS
         # reseed. Defaults to the DB's parent dir for backward compatibility,
@@ -386,6 +426,9 @@ class Database(
         # the workspace, NOT next to the DB in ~/.nerve).
         self.workspace = workspace
         self._db: aiosqlite.Connection | None = None
+        self._read_connections = read_connections
+        self._slow_statement_seconds = slow_statement_seconds
+        self._read_pool: ReadPool | None = None
         self._write_lock = asyncio.Lock()
         # Per-connection pragmas (see _DEFAULT_PRAGMAS). Copied per instance so
         # a caller or test can tune them before connect() (e.g. busy_timeout=0).
@@ -416,6 +459,42 @@ class Database(
         for name, value in self._pragmas.items():
             await self.db.execute(f"PRAGMA {name}={value}")
 
+    async def _journal_mode(self) -> str:
+        """The journal mode the file is really in.
+
+        The read connections need the write-ahead log: only there a read on
+        one connection and a write on another do not wait for each other.
+        SQLite keeps another mode where it cannot use the log (some network
+        file systems, an in-memory database), and then every read stays on
+        the main connection.
+        """
+        async with self.db.execute("PRAGMA journal_mode") as cursor:
+            row = await cursor.fetchone()
+        return str(row[0]).lower() if row else ""
+
+    def _connect_options(self, role: str) -> dict:
+        """Extra arguments for ``aiosqlite.connect``: the slow-statement log."""
+        if self._slow_statement_seconds > 0:
+            return {"factory": watched(role, self._slow_statement_seconds)}
+        return {}
+
+    async def _open_read_connection(self) -> aiosqlite.Connection:
+        """Open one read-only connection to the database file (for the pool)."""
+        conn = await aiosqlite.connect(
+            f"{self.db_path.resolve().as_uri()}?mode=ro", uri=True,
+            **self._connect_options("read"),
+        )
+        try:
+            conn.row_factory = aiosqlite.Row
+            for name in _READ_PRAGMAS:
+                if name in self._pragmas:
+                    async with conn.execute(f"PRAGMA {name}={self._pragmas[name]}"):
+                        pass
+        except BaseException:
+            await conn.close()
+            raise
+        return conn
+
     async def connect(self) -> None:
         """Open the database connection, tune it, and apply migrations.
 
@@ -441,7 +520,9 @@ class Database(
             # umask mode. SQLite gives the -wal/-shm sidecars the main file's
             # mode, so this covers them too.
             self.db_path.touch(mode=_DB_FILE_MODE)
-        self._db = await aiosqlite.connect(str(self.db_path))
+        self._db = await aiosqlite.connect(
+            str(self.db_path), **self._connect_options("main"),
+        )
         # aiosqlite runs a non-daemon thread for the connection, and that thread
         # keeps the process alive. Close the connection on any failure below,
         # including cancellation.
@@ -477,6 +558,11 @@ class Database(
             if exposed:
                 await self._rotate_exposed_signing_secret()
             await self._check_fts_integrity()
+            if self._read_connections > 0 and await self._journal_mode() == "wal":
+                # Connections are opened when a read first needs one.
+                self._read_pool = ReadPool(
+                    self._read_connections, self._open_read_connection,
+                )
         except BaseException:
             db, self._db = self._db, None
             self._system_actor = None
@@ -574,18 +660,76 @@ class Database(
             )
 
     async def close(self) -> None:
-        if self._db:
-            await self._db.close()
-            self._db = None
-            self._system_actor = None
-            self._session_causes = {}
-            self._external_actor_names.clear()
+        """Close the read connections, then the main one.
+
+        In that order, so that the main connection is the last one to close:
+        only it can write the last of the write-ahead log into the database
+        file. In a ``finally``, so that a cancellation of this call (a
+        shutdown that is itself being cancelled) still closes the main
+        connection: its thread would keep the process alive.
+        """
+        pool, self._read_pool = self._read_pool, None
+        try:
+            if pool is not None:
+                await pool.close()
+        finally:
+            if self._db:
+                db, self._db = self._db, None
+                self._system_actor = None
+                self._session_causes = {}
+                self._external_actor_names.clear()
+                await db.close()
 
     @property
     def db(self) -> aiosqlite.Connection:
         if self._db is None:
             raise RuntimeError("Database not connected. Call connect() first.")
         return self._db
+
+    # -- Read path ----------------------------------------------------------
+
+    @asynccontextmanager
+    async def _read(
+        self, sql: str, params: tuple | list = (),
+    ) -> AsyncIterator[aiosqlite.Cursor]:
+        """Run one read that can cover a large part of a table: a list, a
+        statistic, a scan. Use it like ``self.db.execute`` in an ``async with``.
+
+        The statement runs on a read-only connection of its own
+        (:class:`nerve.db.connections.ReadPool`), so it holds up neither the
+        statements of the main connection nor the commit of a write. It sees
+        what was committed when it started. Inside a transaction of this task
+        (``_atomic``, ``_read_snapshot``) it runs on the main connection
+        instead, where it sees that transaction; so it does when the pool is
+        off (``read_connections`` 0) or cannot open the file once more.
+
+        When the body raises or is cancelled, the statement may still be
+        running on the connection's thread (a cancelled fetch, a time limit
+        around a fetch). The pool then interrupts it and closes that
+        connection, so the caller does not wait for the statement.
+
+        A lookup by key stays on ``self.db.execute``: it is quick anywhere, and
+        only the main connection keeps its page cache from one statement to the
+        next (SQLite empties a connection's cache when another one commits).
+        """
+        pool = self._read_pool
+        conn = None
+        if pool is not None and not _IN_TRANSACTION.get():
+            conn = await pool.acquire()
+        if conn is None:
+            async with self.db.execute(sql, params) as cursor:
+                yield cursor
+            return
+        clean = False
+        try:
+            cursor = await conn.execute(sql, params)
+            yield cursor
+            # Only after a body that ended normally. Closing the cursor waits
+            # for a statement that is still running on the connection's thread.
+            await cursor.close()
+            clean = True
+        finally:
+            pool.release(conn, clean)
 
     # -- Write path ---------------------------------------------------------
     #
@@ -624,6 +768,8 @@ class Database(
         """
         async with self._write_lock:
             await self._heal_leaked_txn()
+            outer = _IN_TRANSACTION.get()
+            _IN_TRANSACTION.set(True)
             try:
                 # IMMEDIATE takes the database write lock before the first read.
                 # A deferred BEGIN would pin a read snapshot that another
@@ -637,6 +783,8 @@ class Database(
             except BaseException:
                 await self._rollback_quietly()
                 raise
+            finally:
+                _IN_TRANSACTION.set(outer)
 
     @asynccontextmanager
     async def _read_snapshot(self) -> AsyncIterator[None]:
@@ -649,10 +797,13 @@ class Database(
         """
         async with self._write_lock:
             await self._heal_leaked_txn()
+            outer = _IN_TRANSACTION.get()
+            _IN_TRANSACTION.set(True)
             try:
                 await self.db.execute("BEGIN")
                 yield
             finally:
+                _IN_TRANSACTION.set(outer)
                 await self._rollback_quietly()
 
     async def _write(self, sql: str, params: tuple | list = ()) -> WriteResult:

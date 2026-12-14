@@ -936,6 +936,11 @@ class SessionManager:
     #  Messages (delegate to DB)                                           #
     # ------------------------------------------------------------------ #
 
+    async def add_messages(self, session_id: str, rows: list[dict]) -> list[int]:
+        """Add several messages in one transaction: all of them or none (see
+        :meth:`nerve.db.messages.MessageStore.add_messages`)."""
+        return await self.db.add_messages(session_id, rows)
+
     async def add_message(
         self,
         session_id: str,
@@ -948,8 +953,12 @@ class SessionManager:
         bump_updated_at: bool = True,
         *,
         actor: Actor | None,
+        created_at: str | None = None,
     ) -> int:
         """Add a message to a session's history.
+
+        ``created_at``: the row's time in the database's own format
+        (``YYYY-MM-DD HH:MM:SS``, UTC; rows sort by it). Default: now.
 
         ``actor`` is the principal whose input this row records, or ``None``
         for assistant and tool output. See
@@ -963,6 +972,7 @@ class SessionManager:
             session_id, role, content, channel=channel,
             thinking=thinking, blocks=blocks,
             native_turn_id=native_turn_id,
+            created_at=created_at,
             bump_updated_at=bump_updated_at,
             actor=actor,
         )

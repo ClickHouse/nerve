@@ -611,6 +611,45 @@ class TestAttribution:
         assert plan["reviewed_by_actor_id"] == db.system_actor.actor_id
         assert plan["reviewed_caused_by_actor_id"] == APPROVER.actor_id
 
+    async def test_a_persons_tool_approval_is_the_persons(self, db, tmp_path):
+        """A person's MCP client calls the tool as the person, in the
+        person's own session (external mode)."""
+        from dataclasses import replace
+
+        from nerve.agent.tools.handlers.plans import plan_approve_handler
+
+        engine, task_id = await _setup(db, tmp_path)
+        ctx = replace(
+            tools_mod._legacy_ctx("sess-person"), db=db, engine=engine,
+            actor=APPROVER, cause=APPROVER,
+        )
+        await plan_approve_handler(ctx, {"plan_id": "plan-act"})
+
+        assert engine.sessions.calls[0]["actor"] is APPROVER
+        assert engine.sessions.calls[0]["cause"] == APPROVER.actor_id
+        assert _in_progress_by(await db.list_task_events(task_id)) == ["sess-person"]
+        plan = await db.get_plan("plan-act")
+        assert plan["reviewed_by_actor_id"] == APPROVER.actor_id
+        assert plan["reviewed_caused_by_actor_id"] == APPROVER.actor_id
+
+    async def test_a_persons_recorded_approval_is_the_persons(self, db, tmp_path):
+        from dataclasses import replace
+
+        from nerve.agent.tools.handlers.plans import plan_approve_handler
+
+        engine, _ = await _setup(db, tmp_path)
+        ctx = replace(
+            tools_mod._legacy_ctx("sess-person"), db=db, engine=engine,
+            actor=APPROVER, cause=APPROVER,
+        )
+        await plan_approve_handler(ctx, {"plan_id": "plan-act", "implement_here": True})
+
+        plan = await db.get_plan("plan-act")
+        assert (plan["status"], plan["impl_session_id"]) == ("implementing", "sess-person")
+        assert plan["reviewed_by_actor_id"] == APPROVER.actor_id
+        assert plan["reviewed_caused_by_actor_id"] == APPROVER.actor_id
+        assert engine.sessions.calls == []
+
     async def test_telegram_approval_is_unattributed(self, db, tmp_path):
         from nerve.channels.telegram import TelegramChannel
 

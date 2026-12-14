@@ -195,6 +195,22 @@ class SystemEvent:
     data: dict[str, Any] = field(default_factory=dict)
 
 
+@dataclass
+class SteerDelivered:
+    """The model read a message that went into the running turn
+    (``AgentClient.steer``). It comes at the point of the stream where the
+    message is in the conversation.
+
+    ``retracted_text``: reply text that was streamed before this point and
+    that is not in the conversation. Codex stops the answer that it is
+    writing when a steered message arrives, and writes a new one. The
+    engine and the UI remove this text from the end of the streamed reply.
+    """
+
+    client_msg_id: str
+    retracted_text: str = ""
+
+
 TurnStatus = Literal["completed", "interrupted", "failed"]
 
 
@@ -236,5 +252,6 @@ AgentEvent = (
     | SubagentUsage
     | ModelObserved
     | SystemEvent
+    | SteerDelivered
     | TurnCompleted
 )

@@ -30,7 +30,7 @@ export function LibraryDecisionCard({ block }: { block: LibraryDecisionBlockData
         <span className="font-medium">{state}</span>
         {': '}
         <span>{block.item}</span>
-        {block.state === 'approved' && block.version ? <span>{`, version ${block.version}`}</span> : null}
+        {block.state === 'approved' && block.version != null ? <span>{`, version ${block.version}`}</span> : null}
       </p>
       <p className="mt-0.5 text-xs text-text-muted">{`Proposal ${block.proposal}`}</p>
       {block.comment ? (

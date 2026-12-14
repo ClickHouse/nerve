@@ -1,4 +1,5 @@
-import { render, screen } from '@testing-library/react';
+import { render as renderAlone, screen } from '@testing-library/react';
+import type { ReactElement } from 'react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
 import type { ToolCallBlockData } from '../../types/chat';
@@ -17,6 +18,10 @@ vi.mock('../../api/websocket', () => ({
 }));
 
 const { ToolCallGroupBlock } = await import('./ToolCallGroupBlock');
+const { AppMessageView } = await import('./view/AppMessageView');
+
+// The message components take the environment of the app from its provider.
+const render = (ui: ReactElement) => renderAlone(ui, { wrapper: AppMessageView });
 
 function calls(tool: string, n: number): ToolCallBlockData[] {
   return Array.from({ length: n }, (_, i) => ({
@@ -45,6 +50,14 @@ describe('ToolCallGroupBlock', () => {
     render(<ToolCallGroupBlock group={{ type: 'tool_call_group', tool: 'Agent', blocks: calls('Agent', 8) }} />);
     expect(screen.queryByRole('button', { name: /more agents/ })).toBeNull();
     expect(screen.getByText('Agent number 0')).toBeInTheDocument();
+  });
+
+  it('shows a spinner on the collapse bar while a call of the group runs', () => {
+    const blocks = calls('Bash', 5);
+    blocks[1] = { ...blocks[1], status: 'running', result: undefined };
+    render(<ToolCallGroupBlock group={{ type: 'tool_call_group', tool: 'Bash', blocks }} />);
+    const bar = screen.getByRole('button', { name: /Show 2 more/ });
+    expect(bar.querySelector('svg.lucide-loader-circle')).not.toBeNull();
   });
 
   it('still collapses other tools to the last 3', () => {

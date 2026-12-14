@@ -8,21 +8,29 @@ model calls the tool ``library_propose_change`` of Nerve with the path of
 that folder, the item, a rationale, and short descriptions of the requests
 that led to the change. Nerve:
 
-1. checks that the catalog of the MCP gateway has the ``nerve-library``
-   server (:func:`library_tools_offered`) before it reads anything on disk.
-2. reads ``SKILL.md`` and the ``.md`` files under ``references/`` of the
-   folder (:func:`read_candidate`), relative to a descriptor of the
-   workspace, with no link at any name. Any other file, folder or link
-   refuses the proposal. The name and the description come from the
-   frontmatter.
-3. takes the base version from the release of the item that the session
-   holds, else from the release that Nerve serves, else proposes a new item
-   (``baseVersion`` null).
+1. checks that it has a library document (:func:`library_tools_offered`)
+   before it reads anything on disk.
+2. reads the files of the folder (:func:`read_candidate`) with the file
+   rule of the library (``nerve/skills/library_files.py``): ``SKILL.md``,
+   ``.md`` and ``.svg`` files as text, and ``.png``, ``.jpg``, ``.jpeg``,
+   ``.gif`` and ``.webp`` images as bytes, at most 5 names deep. It reads
+   them relative to a descriptor of the workspace, with no link at any
+   name. Any other file, folder or link refuses the proposal. The name and
+   the description come from the frontmatter. A frontmatter that Nerve
+   cannot read refuses the proposal; a ``SKILL.md`` with no frontmatter has
+   the folder name as its name. Nerve sends ``SKILL.md`` without a
+   byte-order mark.
+3. takes the base version from the release of the item that the current
+   turn holds, else from the release that Nerve serves, else proposes a new
+   item (``baseVersion`` null). When a pin in effect holds the agent at that
+   version and the library has a newer current version, Nerve sends nothing
+   (:func:`check_pinned_base`): the library takes a proposal only for the
+   current version, and only a person can move the pin.
 4. adds the session that calls the tool, and the person who drives it, as
    Nerve states them.
-5. calls the tool ``library_propose_change`` of the server ``nerve-library``.
-   The model never sees that tool (:data:`RUNTIME_ONLY_TOOLS`; the backends
-   keep it out of its tool list).
+5. sends the arguments as JSON to ``POST <mcp_gateway_url>/library/proposals``
+   (:func:`send_proposal`). The gateway answers ``201`` with the proposal,
+   or a status with ``{"reason"}``.
 6. keeps the proposal id with the session (``library_proposals``).
 
 A proposal changes nothing on the agent: a person of the organization
@@ -37,8 +45,10 @@ of a person comes back.
 
 Nerve checks the rules of the library before it sends, so that it does not
 send a call that the library refuses for its form: the byte bounds, no NUL
-character in the texts, an ``@org`` item only, and the size of the encoded
-arguments (:data:`MAX_PROPOSE_ARGUMENTS_BYTES`).
+character in the texts, the signature of each image, an ``@org`` item only,
+and the size of the encoded arguments (:data:`MAX_PROPOSE_ARGUMENTS_BYTES`).
+In the arguments, the content of an image is the standard base64 of its
+bytes, so an image counts a third more than its size.
 """
 
 from __future__ import annotations
@@ -49,21 +59,29 @@ import logging
 import os
 import re
 import stat
-from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Protocol
+from typing import Any
+
+import httpx
 
 from nerve.skills.library import (
+    GATEWAY_BAD_REQUEST,
+    GATEWAY_CONFLICT,
+    GATEWAY_NOT_FOUND,
+    GATEWAY_RATE_LIMITED,
+    GATEWAY_UNAVAILABLE,
+    MAX_ERROR_BYTES,
     MAX_DESCRIPTION_BYTES,
-    MAX_FILE_BYTES,
-    MAX_FILES,
     MAX_NAME_BYTES,
     PROPOSAL_APPROVED,
     PROPOSAL_CHANGES_REQUESTED,
     PROPOSAL_DRAFTED,
     PROPOSAL_REJECTED,
-    SKILL_FILE,
+    REASON_AGENT_REQUEST_LIMIT,
+    REASON_NO_LIBRARY,
+    RETRY_AFTER_RE,
+    WRITE_MEDIA_TYPE,
     SOURCE_LIBRARY,
     GatewayLibrary,
     LibraryError,
@@ -71,45 +89,99 @@ from nerve.skills.library import (
     ProposalDecision,
     _console_url,
     _decode_json,
-    _path_allowed,
+    _read_body,
     is_library_item_id,
     is_org_item_id,
     is_principal,
     is_proposal_id,
+    parse_version,
+)
+from nerve.skills.library_files import (
+    KIND_IMAGE,
+    MAX_FILE_BYTES,
+    MAX_FILES,
+    SKILL_FILE,
+    content_problem,
+    file_kind,
+    path_allowed,
+    wire_content,
 )
 
 logger = logging.getLogger(__name__)
 
-# --- The MCP server of the library -------------------------------------------
+# --- The tools ------------------------------------------------------------------
 
-#: The catalog server of the MCP gateway that has the tools of the library.
-LIBRARY_SERVER_ID = "nerve-library"
-#: The tool of that server that only Nerve calls, and the name of Nerve's own
-#: tool for the model.
+#: Nerve's tool that searches the items that the organization offers.
+SEARCH_TOOL = "library_search"
+#: Nerve's tool that proposes a candidate folder to the library.
 PROPOSE_TOOL = "library_propose_change"
-#: The tools of catalog servers that only the runtime calls. The backends
-#: keep them out of the tool list of the model, by server and tool name.
-RUNTIME_ONLY_TOOLS: dict[str, frozenset[str]] = {
-    LIBRARY_SERVER_ID: frozenset({PROPOSE_TOOL}),
-}
 #: Nerve's tool that lists the proposals that it keeps.
 LIST_TOOL = "library_proposals"
-#: Nerve's tools of the library. They exist only while the catalog of the
-#: MCP gateway has the ``nerve-library`` server (:func:`library_tools_offered`).
-LIBRARY_TOOLS = frozenset({PROPOSE_TOOL, LIST_TOOL})
+#: Nerve's tool that offers items to a person on a card in the web chat. The
+#: person installs them there; the agent does not.
+OFFER_INSTALL_TOOL = "library_offer_install"
+#: Nerve's tools of the library. They exist only while Nerve has a library
+#: document (:func:`library_tools_offered`).
+LIBRARY_TOOLS = frozenset({SEARCH_TOOL, PROPOSE_TOOL, LIST_TOOL, OFFER_INSTALL_TOOL})
 
-#: The most bytes of the encoded arguments of one call. One call fits the
-#: request body limit of the MCP gateway (1 MiB) with room for the envelope.
+#: The guidance for the skills library in the system prompt. A session gets
+#: it only while its tool list has the tools of :data:`LIBRARY_TOOLS`
+#: (:func:`~nerve.agent.prompts.build_system_prompt`). The descriptions of
+#: the tools hold the steps of a proposal; this text does not repeat them.
+LIBRARY_GUIDANCE = f"""\
+# Skills library of the organization
+
+Your organization shares skills in a library. Obey these rules:
+
+- Before you create a skill, or suggest a new skill to a person, use \
+`{SEARCH_TOOL}` to find a skill that does the same work. If the organization \
+has one, do not make a copy.
+- To get a skill of the library onto this agent, offer it with \
+`{OFFER_INSTALL_TOOL}`. Do not ask in a message first: the person decides on \
+the card. Only the person installs; say that a skill is installed only when \
+the result of the tool says so. Do not offer a skill again in the same \
+session after the person did not install it, unless the person asks. Where \
+the tool cannot show a card (no web chat), give the person the ID of the \
+skill: a person installs it on the Skills page of Nerve.
+- You can propose a change only to a skill with an `@org/` ID. Such a skill is \
+read only on this agent. To change it, do the steps in the descriptions of \
+`{LIST_TOOL}` and `{PROPOSE_TOOL}`.
+- When a skill of this agent works well, think about whether the organization \
+should have it. All three must be true: other agents or people of the \
+organization would use it; `{SEARCH_TOOL}` finds no skill that does the same \
+work; it holds no secret, credential, customer detail, personal data, or \
+detail that is only for this agent or its people.
+- Then suggest it to the person. Do not propose a skill of this agent as a new \
+`@org/<slug>` before a person agrees. In a conversation, the person must say \
+yes. In a scheduled run, make the proposal with `{PROPOSE_TOOL}` a step of the \
+plan that you propose, so that the person reviews it with the plan. The \
+session that implements the approved plan does that step.
+- A proposal publishes nothing until people of the organization review it in \
+the console."""
+
+#: The most bytes of the body of one proposal: the encoded arguments, as
+#: the MCP gateway measures them.
 MAX_PROPOSE_ARGUMENTS_BYTES = 896 * 1024
 MAX_RATIONALE_BYTES = 4000
 MAX_SESSION_ID_BYTES = 256
 MAX_STATED_INPUTS = 20
 MAX_STATED_INPUT_BYTES = 500
-MAX_TOOL_MESSAGE_BYTES = 512
-#: The most bytes of the text of a result or of a refusal.
-MAX_TOOL_RESULT_BYTES = 4 * 1024 * 1024
+#: The most bytes of the result of a proposal that Nerve reads.
+MAX_PROPOSE_RESULT_BYTES = 4 * 1024
 #: The time of one call to the MCP gateway.
 CALL_TIMEOUT_SECONDS = 60.0
+#: The time to connect to the MCP gateway, and to wait for a connection of
+#: the pool. It is shorter than :data:`CALL_TIMEOUT_SECONDS`, so that a
+#: connection that does not complete gives :data:`NOT_SENT` before the
+#: limit of the call: no byte of the request left Nerve.
+CONNECT_TIMEOUT_SECONDS = 10.0
+#: The status of a proposal that the library took.
+PROPOSAL_CREATED = 201
+#: The lowest status of a server error.
+FIRST_SERVER_ERROR = 500
+#: The longest wait of a rate-limited proposal: the gateway takes 5
+#: proposals of an agent in 10 minutes.
+MAX_PROPOSE_RETRY_AFTER_SECONDS = 10 * 60
 
 # The reasons of a refusal of the library.
 REASON_INVALID_REQUEST = "invalid_request"
@@ -119,9 +191,23 @@ REASON_BASE_NOT_CURRENT = "base_not_current"
 REASON_DUPLICATE_NAME = "duplicate_name"
 REASON_DUPLICATE_CONTENT = "duplicate_content"
 REASON_PROPOSAL_LIMIT = "proposal_limit"
+REASON_NO_CHANGE = "no_change"
 REASON_RATE_LIMITED = "rate_limited"
-#: Reasons with which the same call can succeed later.
-RETRYABLE_REASONS = frozenset({REASON_LIBRARY_UNAVAILABLE, REASON_RATE_LIMITED})
+#: Each reason that Nerve knows, with the only status that it goes with.
+#: :data:`~nerve.skills.library.REASON_AGENT_REQUEST_LIMIT` is the limit of
+#: the requests of the agent in progress, for all routes of the gateway.
+REASON_STATUS: dict[str, int] = {
+    REASON_INVALID_REQUEST: GATEWAY_BAD_REQUEST,
+    REASON_LIBRARY_UNAVAILABLE: GATEWAY_UNAVAILABLE,
+    REASON_ITEM_NOT_FOUND: GATEWAY_CONFLICT,
+    REASON_BASE_NOT_CURRENT: GATEWAY_CONFLICT,
+    REASON_DUPLICATE_NAME: GATEWAY_CONFLICT,
+    REASON_DUPLICATE_CONTENT: GATEWAY_CONFLICT,
+    REASON_PROPOSAL_LIMIT: GATEWAY_CONFLICT,
+    REASON_NO_CHANGE: GATEWAY_CONFLICT,
+    REASON_RATE_LIMITED: GATEWAY_RATE_LIMITED,
+    REASON_AGENT_REQUEST_LIMIT: GATEWAY_RATE_LIMITED,
+}
 # A reason code of a later library: lower-case words with ``_``.
 REASON_CODE_RE = re.compile(r"[a-z][a-z0-9_]{0,63}")
 
@@ -130,42 +216,77 @@ REASON_CODE_RE = re.compile(r"[a-z][a-z0-9_]{0,63}")
 FOLDER_NOT_FOUND = "folder_not_found"
 #: The candidate breaks a rule of the library.
 CANDIDATE_INVALID = "candidate_invalid"
-#: The catalog has no ``nerve-library`` server.
-SERVER_MISSING = "server_missing"
-#: The MCP gateway does not let the agent use the server.
-SERVER_REFUSED = "server_refused"
 #: The answer of the library is not valid.
 INVALID_ANSWER = "invalid_answer"
 #: The library did not answer: the proposal may have arrived.
 NO_ANSWER = "no_answer"
+#: Nerve could not connect to the MCP gateway: the request did not leave.
+NOT_SENT = "not_sent"
 
 #: The sentence of each reason of the library, for the model.
 REFUSAL_SENTENCES: dict[str, str] = {
-    REASON_INVALID_REQUEST: "The library did not take the arguments of the proposal.",
-    REASON_LIBRARY_UNAVAILABLE: "The library is off, or it could not answer. Try again later.",
+    REASON_INVALID_REQUEST: (
+        "The library did not take the arguments of the proposal. Check the item id, the rationale, "
+        "the inputs and the person who asked, then propose again."
+    ),
+    REASON_LIBRARY_UNAVAILABLE: (
+        "The library could not answer, and the proposal may have arrived. Nerve keeps a proposal "
+        "only when the library answers. Before you propose again, call library_proposals and ask a "
+        "person of the organization to look in the console: a second call can make a second "
+        "proposal."
+    ),
     REASON_ITEM_NOT_FOUND: (
         "The library has no item with this id that this agent can propose to. To change an item, "
         "this agent must have it in its library skills. For a new item, the slug must not be in use "
         "in the organization. Only items of the organization (@org/<slug>) take proposals."
     ),
     REASON_BASE_NOT_CURRENT: (
-        "The item has a newer version than the version of this agent. When this agent has the "
-        "current version, make the candidate from it and propose again."
+        "The library has a newer version of the skill than the version of this turn. If a pin holds "
+        "this agent at an older version, a person must first move the pin, or make the agent "
+        "follow updates, on the Skills page of Nerve. Then propose again in a new turn, with a "
+        "candidate made from the current version."
     ),
     REASON_DUPLICATE_NAME: "Another skill that the organization can see has this name. Give the skill another name.",
-    REASON_DUPLICATE_CONTENT: "The current version of another skill that the organization can see has these files.",
+    REASON_DUPLICATE_CONTENT: (
+        "The current version of another skill that the organization can see has these files. Do "
+        "not propose them again; search the library for that skill with library_search."
+    ),
     REASON_PROPOSAL_LIMIT: (
         "This agent has 10 open proposals. Wait until people of the organization decide on some of them."
     ),
-    REASON_RATE_LIMITED: "This agent sent too many calls to the library. Try again in a few minutes.",
+    REASON_NO_CHANGE: (
+        "The candidate has the same files, name and description as the current version of the "
+        "skill, so there is nothing to review. Change the candidate, or do not propose it."
+    ),
+    REASON_RATE_LIMITED: "This agent sent 5 proposals in 10 minutes, the most that the library takes.",
+    REASON_AGENT_REQUEST_LIMIT: (
+        "The MCP gateway had too many requests of this agent at the same time, and no proposal was "
+        "made."
+    ),
 }
-SERVER_MISSING_SENTENCE = (
-    "This agent has no library tools (the MCP server nerve-library), so it cannot propose. The "
-    "library may be off for the organization."
+#: The wait of each reason with a ``Retry-After``, when the answer has no
+#: valid ``Retry-After``.
+DEFAULT_WAIT: dict[str, str] = {
+    REASON_RATE_LIMITED: f"Wait {MAX_PROPOSE_RETRY_AFTER_SECONDS // 60} minutes",
+    REASON_AGENT_REQUEST_LIMIT: "Wait 1 minute",
+}
+#: The sentence of a proposal route that answers that it offers no library.
+NO_LIBRARY_SENTENCE = (
+    "The MCP gateway offers no skills library now, and no proposal was made. The library may be off "
+    "for the organization. Do not propose again in this session; ask a person of the organization "
+    "whether the library is on."
 )
-SERVER_REFUSED_SENTENCE = (
-    "The MCP gateway did not let this agent use the library tools: the policy of the organization "
-    "does not allow them, or the gateway has no working credential for them."
+#: The sentence of a candidate that is too large for one proposal.
+TOO_LARGE_SENTENCE = (
+    f"The skill is too large for one proposal: the files and the texts together must have less "
+    f"than {MAX_PROPOSE_ARGUMENTS_BYTES // 1024} KiB. An image counts a third more than its size, "
+    "because Nerve sends it as base64. Make the files shorter or remove images, then propose again."
+)
+#: What a file and a folder of a candidate can be, for a refusal.
+FILE_RULE_SENTENCE = (
+    "A skill of the library has only SKILL.md, .md and .svg files, and .png, .jpg, .jpeg, .gif "
+    "and .webp images, at most 5 names deep: no scripts or other files. Only the top folder has a "
+    "SKILL.md."
 )
 INVALID_ANSWER_SENTENCE = (
     "The answer of the library was not valid, so Nerve did not keep a proposal, and the library may "
@@ -173,7 +294,7 @@ INVALID_ANSWER_SENTENCE = (
     "organization to look in the console: a second call can make a second proposal."
 )
 NOT_SENT_SENTENCE = (
-    "The library did not take the call, and no proposal was made. Try again in a few minutes."
+    "Nerve could not connect to the MCP gateway, and no proposal was made. Try again in a few minutes."
 )
 NO_ANSWER_SENTENCE = (
     "The library did not answer, and the proposal may have arrived. Nerve keeps a proposal only "
@@ -181,8 +302,10 @@ NO_ANSWER_SENTENCE = (
     "of the organization to look in the console: a second call can make a second proposal."
 )
 #: The reasons of a call that Nerve sent and for which it has no usable
-#: answer: the library may have made the proposal.
-UNKNOWN_OUTCOME_REASONS = frozenset({NO_ANSWER, INVALID_ANSWER})
+#: answer: the library may have made the proposal. The gateway answers
+#: :data:`REASON_LIBRARY_UNAVAILABLE` also when the control plane did not
+#: answer it.
+UNKNOWN_OUTCOME_REASONS = frozenset({NO_ANSWER, INVALID_ANSWER, REASON_LIBRARY_UNAVAILABLE})
 #: The code and sentence of an item that the document has and whose release
 #: Nerve does not serve here.
 RELEASE_UNAVAILABLE = "release_unavailable"
@@ -211,20 +334,15 @@ class ProposalError(Exception):
         self.message = message
 
 
-class ToolCaller(Protocol):
-    """A server of the MCP gateway (:class:`nerve.mcp_gateway.McpGatewayServer`)."""
-
-    async def call_tool(self, name: str, arguments: dict[str, Any], *, timeout: float | None = None) -> Any: ...
-
-
 @dataclass(frozen=True)
 class Candidate:
     """The name, the description and the files of one proposed version.
-    ``files`` are ``(path, text)`` pairs in path order."""
+    ``files`` are ``(path, content)`` pairs in path order: the text of a
+    text file, the bytes of an image."""
 
     name: str
     description: str
-    files: tuple[tuple[str, str], ...]
+    files: tuple[tuple[str, str | bytes], ...]
 
 
 @dataclass(frozen=True)
@@ -235,7 +353,7 @@ class Proposed:
     id: str
     review_url: str
     item: str
-    base_version: str | None
+    base_version: int | None
     name: str
 
 
@@ -344,9 +462,11 @@ def _open_folder(workspace: Path, parts: tuple[str, ...]) -> int:
         raise
 
 
-def _read_text(dir_fd: int, name: str, rel: str) -> str:
-    """The text of the file ``name`` of the folder ``dir_fd``: a regular
-    file with one link, opened without following a link. Blocking."""
+def _read_file(dir_fd: int, name: str, rel: str) -> str | bytes:
+    """The content of the file ``name`` of the folder ``dir_fd`` (``rel``
+    in the candidate): a regular file with one link, opened without
+    following a link. The text of a text file, the bytes of an image, after
+    the check of its content. Blocking."""
     try:
         fd = os.open(name, _FILE_FLAGS, dir_fd=dir_fd)
     except OSError:
@@ -366,13 +486,10 @@ def _read_text(dir_fd: int, name: str, rel: str) -> str:
         data = handle.read(MAX_FILE_BYTES + 1)
     if len(data) > MAX_FILE_BYTES:
         raise _refused(f"The file {rel!r} is larger than {MAX_FILE_BYTES // 1024} KiB.")
-    try:
-        text = data.decode("utf-8")
-    except UnicodeDecodeError:
-        raise _refused(f"The file {rel!r} is not UTF-8 text.") from None
-    if "\x00" in text:
-        raise _refused(f"The file {rel!r} has a NUL character.")
-    return text
+    problem = content_problem(rel, data)
+    if problem is not None:
+        raise _refused(f"The file {rel!r} {problem}.")
+    return data if file_kind(rel) == KIND_IMAGE else data.decode("utf-8")
 
 
 class _Scan:
@@ -380,7 +497,7 @@ class _Scan:
     look at."""
 
     def __init__(self) -> None:
-        self.files: list[tuple[str, str]] = []
+        self.files: list[tuple[str, str | bytes]] = []
         self.entries_left = MAX_SCANNED_ENTRIES
 
 
@@ -405,12 +522,8 @@ def _walk(dir_fd: int, rel: str, scan: _Scan) -> None:
         if stat.S_ISLNK(mode):
             raise _refused(f"{path!r} of the candidate is a link. A candidate has no links.")
         if stat.S_ISDIR(mode):
-            if not _path_allowed(path, folder=True):
-                raise _refused(
-                    f"The candidate has the folder {path!r}. A skill of the library has only SKILL.md "
-                    "and .md files under references/ (at most 4 names under references/, the file included): no "
-                    "scripts or other files."
-                )
+            if not path_allowed(path, folder=True):
+                raise _refused(f"The candidate has the folder {path!r}. {FILE_RULE_SENTENCE}")
             try:
                 child = os.open(entry.name, _DIRECTORY_FLAGS, dir_fd=dir_fd)
             except OSError:
@@ -420,14 +533,11 @@ def _walk(dir_fd: int, rel: str, scan: _Scan) -> None:
             finally:
                 os.close(child)
         elif stat.S_ISREG(mode):
-            if not _path_allowed(path, folder=False):
-                raise _refused(
-                    f"The candidate has the file {path!r}. A skill of the library has only SKILL.md "
-                    "and .md files under references/: no scripts or other files."
-                )
+            if not path_allowed(path):
+                raise _refused(f"The candidate has the file {path!r}. {FILE_RULE_SENTENCE}")
             if len(scan.files) == MAX_FILES:
                 raise _refused(f"The candidate has more than {MAX_FILES} files.")
-            scan.files.append((path, _read_text(dir_fd, entry.name, path)))
+            scan.files.append((path, _read_file(dir_fd, entry.name, path)))
         else:
             raise _refused(f"{path!r} of the candidate is not a file or a folder.")
 
@@ -436,23 +546,23 @@ def _frontmatter_has_alias(raw: str) -> bool:
     """Whether the frontmatter of the ``SKILL.md`` text ``raw`` has a YAML
     alias (a merge key takes its value through an alias too). Nerve reads
     the YAML events and builds no objects, so the work is linear in the
-    text. The block is the block that
+    text. The block is the block of
+    :func:`~nerve.skills.manager._frontmatter_block`, which
     :func:`~nerve.skills.manager._parse_skill_md` loads."""
     import yaml
 
-    stripped = raw.strip()
-    if not stripped.startswith("---"):
-        return False
-    end = stripped.find("---", 3)
-    if end == -1:
+    from nerve.skills.manager import _frontmatter_block
+
+    block = _frontmatter_block(raw)
+    if block.yaml is None:
         return False
     try:
         return any(
             isinstance(event, yaml.AliasEvent)
-            for event in yaml.parse(stripped[3:end].strip(), Loader=yaml.SafeLoader)
+            for event in yaml.parse(block.yaml, Loader=yaml.SafeLoader)
         )
     except yaml.YAMLError:
-        # The loader refuses the block too, and the frontmatter is empty.
+        # The check of the frontmatter refuses YAML that does not load.
         return False
 
 
@@ -464,15 +574,26 @@ def read_candidate(workspace: Path, folder: Any) -> Candidate:
     descriptor of their parent, and a link anywhere refuses the candidate.
     A file is read only when it is a regular file with one link.
 
+    The name and the description come from the frontmatter of
+    ``SKILL.md``. A ``SKILL.md`` with no frontmatter block has the folder
+    name as its name and an empty description. A byte-order mark at the
+    start of ``SKILL.md`` is not part of the text: the candidate has the
+    text without it.
+
     Raises :class:`ProposalError`: :data:`REASON_INVALID_REQUEST` for a path
     that :func:`folder_parts` refuses; :data:`FOLDER_NOT_FOUND` when the
     folder or its ``SKILL.md`` does not exist; :data:`CANDIDATE_INVALID` for
-    a file, folder or link that a skill of the library cannot have, a file
-    that is not UTF-8 text or is too large, too many files or entries, a
-    frontmatter with a YAML alias, and a name or description outside the
-    rules of the library.
+    a file, folder or link that a skill of the library cannot have, a text
+    file that is not UTF-8 text, an image that is empty or does not start
+    with the signature of its type, a file that is too large, too many
+    files or entries, a
+    frontmatter with a YAML alias, a frontmatter with a problem of
+    :func:`~nerve.skills.manager.frontmatter_problem` (no closing ``---``,
+    YAML that does not load or is not a mapping, a name or a description
+    that is not text, an empty name), and a name or description outside
+    the rules of the library.
     """
-    from nerve.skills.manager import _parse_skill_md
+    from nerve.skills.manager import _BOM, _parse_skill_md, frontmatter_problem
 
     parts = folder_parts(folder)
     shown = "/".join(parts)
@@ -488,13 +609,15 @@ def read_candidate(workspace: Path, folder: Any) -> Candidate:
     texts = dict(scan.files)
     if SKILL_FILE not in texts:
         raise ProposalError(FOLDER_NOT_FOUND, f"The folder {shown!r} has no {SKILL_FILE}.")
-    if _frontmatter_has_alias(texts[SKILL_FILE]):
+    skill_md = texts[SKILL_FILE].removeprefix(_BOM)
+    if _frontmatter_has_alias(skill_md):
         raise _refused(
             f"The frontmatter of {SKILL_FILE} has a YAML alias (*name). Write each value in full."
         )
-    frontmatter, _ = _parse_skill_md(texts[SKILL_FILE])
-    if not isinstance(frontmatter, dict):
-        frontmatter = {}
+    problem = frontmatter_problem(skill_md, subject=f"The frontmatter of {SKILL_FILE}")
+    if problem is not None:
+        raise _refused(problem)
+    frontmatter, _ = _parse_skill_md(skill_md)
     name = frontmatter.get("name")
     name = name.strip() if isinstance(name, str) and name.strip() else parts[-1]
     description = frontmatter.get("description")
@@ -505,7 +628,11 @@ def read_candidate(workspace: Path, folder: Any) -> Candidate:
         raise _refused(
             f"The description of the skill must have at most {MAX_DESCRIPTION_BYTES} bytes and no NUL character."
         )
-    return Candidate(name=name, description=description, files=tuple(sorted(scan.files)))
+    files = sorted(
+        ((path, skill_md if path == SKILL_FILE else content) for path, content in scan.files),
+        key=lambda file: file[0],
+    )
+    return Candidate(name=name, description=description, files=tuple(files))
 
 
 # --- The arguments ---------------------------------------------------------------
@@ -554,7 +681,7 @@ def check_inputs(inputs: Any) -> list[str]:
 def proposal_arguments(
     *,
     item: str,
-    base_version: str | None,
+    base_version: int | None,
     candidate: Candidate,
     rationale: str,
     inputs: list[str],
@@ -564,9 +691,10 @@ def proposal_arguments(
     """The arguments of the call. The session is stated when its id is
     within the rules of the library, with an empty title: the title of a
     session can hold text of a person (Nerve makes it from the first
-    message), and the decision comes back by the id alone.
-    Raises :class:`ProposalError` when the encoded arguments are larger
-    than :data:`MAX_PROPOSE_ARGUMENTS_BYTES`."""
+    message), and the decision comes back by the id alone. The content of
+    each file is in the form of :func:`~nerve.skills.library_files.wire_content`:
+    the text of a text file, the base64 of an image.
+    :func:`send_proposal` checks the size of the encoded arguments."""
     sessions = []
     if _stored_text(session_id, 1, MAX_SESSION_ID_BYTES):
         sessions.append({"id": session_id, "title": ""})
@@ -575,64 +703,87 @@ def proposal_arguments(
         "baseVersion": base_version,
         "name": candidate.name,
         "description": candidate.description,
-        "files": [{"path": path, "content": text} for path, text in candidate.files],
+        "files": [
+            {"path": path, "content": wire_content(path, content)} for path, content in candidate.files
+        ],
         "rationale": rationale,
         "sessions": sessions,
         "inputs": inputs,
         "requestedBy": requested_by if is_principal(requested_by) else None,
     }
-    if encoded_size(arguments) > MAX_PROPOSE_ARGUMENTS_BYTES:
-        raise _refused(
-            f"The skill is too large for one proposal: the files and the texts together must have "
-            f"less than {MAX_PROPOSE_ARGUMENTS_BYTES // 1024} KiB."
-        )
     return arguments
 
 
-def encoded_size(arguments: dict[str, Any]) -> int:
-    """The bytes of ``arguments`` as the request encodes them: compact JSON
-    in UTF-8."""
-    return len(json.dumps(arguments, ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode("utf-8"))
+def encode_arguments(arguments: dict[str, Any]) -> bytes:
+    """The body of the request: ``arguments`` as compact JSON in UTF-8."""
+    return json.dumps(arguments, ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode("utf-8")
 
 
 # --- The call ----------------------------------------------------------------------
 
 
-def _answer(text: str) -> Any:
-    data = text.encode("utf-8", "replace")
-    if len(data) > MAX_TOOL_RESULT_BYTES:
-        return None
+def _reason(body: bytes) -> str | None:
+    """The reason of a refusal body ``{"reason": "<code>"}``, else None."""
     try:
-        return _decode_json(data)
+        data = _decode_json(body)
     except LibraryError:
         return None
-
-
-def refusal_error(text: str) -> ProposalError:
-    """The error of a result with ``isError``: ``{"reason", "message"}``.
-    Only the reason is used: a known reason gives Nerve's sentence, another
-    reason in the format of a reason gives the code. Anything else is not a
-    valid answer."""
-    data = _answer(text)
-    if (
-        isinstance(data, dict)
-        and set(data) == {"reason", "message"}
-        and isinstance(data["reason"], str)
-        and REASON_CODE_RE.fullmatch(data["reason"])
-        and _stored_text(data["message"], 1, MAX_TOOL_MESSAGE_BYTES)
-    ):
+    if isinstance(data, dict) and set(data) == {"reason"}:
         reason = data["reason"]
-        return ProposalError(
-            reason, REFUSAL_SENTENCES.get(reason, f"The library refused the proposal ({reason})."),
+        if isinstance(reason, str) and REASON_CODE_RE.fullmatch(reason):
+            return reason
+    return None
+
+
+def _wait_seconds(response: httpx.Response) -> int | None:
+    """The ``Retry-After`` of a refusal in seconds, from 1 to
+    :data:`MAX_PROPOSE_RETRY_AFTER_SECONDS`; None when it is missing or not
+    a number of seconds."""
+    value = response.headers.get("Retry-After", "").strip()
+    if not RETRY_AFTER_RE.fullmatch(value):
+        return None
+    return min(max(int(value), 1), MAX_PROPOSE_RETRY_AFTER_SECONDS)
+
+
+def refusal_error(status: int, body: bytes, retry_after: int | None = None) -> ProposalError:
+    """The error of an answer that is not ``201``. ``404`` is "no library",
+    with any body. Another status needs a body ``{"reason"}``: a known
+    reason must come with its status, and gives Nerve's sentence; another
+    reason in the format of a reason, with a status from 400 to 499, gives
+    the code. Anything else is not a valid answer: a server error that the
+    contract does not give for its reason can come from a proxy after the
+    proposal arrived. ``retry_after`` goes into the sentence of a reason of
+    :data:`DEFAULT_WAIT`."""
+    if status == GATEWAY_NOT_FOUND:
+        return ProposalError(REASON_NO_LIBRARY, NO_LIBRARY_SENTENCE)
+    reason = _reason(body)
+    known = REASON_STATUS.get(reason) if reason is not None else None
+    if (
+        reason is None
+        or status < GATEWAY_BAD_REQUEST
+        or (known is None and status >= FIRST_SERVER_ERROR)
+        or (known is not None and known != status)
+    ):
+        logger.warning("Library proposal: the refusal of the library is not valid (HTTP %d)", status)
+        return ProposalError(INVALID_ANSWER, INVALID_ANSWER_SENTENCE)
+    if reason in DEFAULT_WAIT:
+        wait = (
+            f"Wait {retry_after} second{'' if retry_after == 1 else 's'}" if retry_after is not None
+            else DEFAULT_WAIT[reason]
         )
-    logger.warning("Library proposal: the refusal of the library is not valid")
-    return ProposalError(INVALID_ANSWER, INVALID_ANSWER_SENTENCE)
+        return ProposalError(reason, f"{REFUSAL_SENTENCES[reason]} {wait}, then propose again.")
+    return ProposalError(
+        reason, REFUSAL_SENTENCES.get(reason, f"The library refused the proposal ({reason})."),
+    )
 
 
-def proposal_result(text: str) -> tuple[str, str]:
+def proposal_result(body: bytes) -> tuple[str, str]:
     """The id and the review URL of a result ``{"id", "state": "open",
     "reviewUrl"}``. Raises :class:`ProposalError` for any other answer."""
-    data = _answer(text)
+    try:
+        data = _decode_json(body)
+    except LibraryError:
+        data = None
     if isinstance(data, dict) and set(data) == {"id", "state", "reviewUrl"}:
         if is_proposal_id(data["id"]) and data["state"] == "open":
             try:
@@ -643,47 +794,61 @@ def proposal_result(text: str) -> tuple[str, str]:
     raise ProposalError(INVALID_ANSWER, INVALID_ANSWER_SENTENCE)
 
 
-def _not_sent(error: Any) -> bool:
-    """Whether a call that failed is known not to have reached the library:
-    the gateway refused it for a limit, or did not send it because its
-    session with the server had ended."""
-    from nerve.mcp_gateway import SESSION_ENDED_MESSAGE
+async def _post(library: GatewayLibrary, body: bytes) -> tuple[int, bytes, int | None]:
+    """Send ``body`` to the proposal route. Returns the status, the body of
+    the answer and its ``Retry-After``."""
+    async with library._http().stream(
+        "POST", library.proposals_url, content=body,
+        headers={
+            "Content-Type": WRITE_MEDIA_TYPE,
+            "Accept": "application/json",
+            "Accept-Encoding": "identity",
+        },
+        timeout=httpx.Timeout(
+            CALL_TIMEOUT_SECONDS, connect=CONNECT_TIMEOUT_SECONDS, pool=CONNECT_TIMEOUT_SECONDS,
+        ),
+    ) as response:
+        status = response.status_code
+        if status == GATEWAY_NOT_FOUND:
+            # The status alone means "no library": the body is not read.
+            return status, b"", None
+        limit = MAX_PROPOSE_RESULT_BYTES if status == PROPOSAL_CREATED else MAX_ERROR_BYTES
+        answer = await _read_body(response, limit, "proposal answer")
+        retry_after = _wait_seconds(response) if status == GATEWAY_RATE_LIMITED else None
+        return status, answer, retry_after
 
-    return error.status == 429 or error.rpc_message == SESSION_ENDED_MESSAGE
 
-
-async def send_proposal(server: ToolCaller, arguments: dict[str, Any]) -> tuple[str, str]:
-    """Call the tool of the library, with a total limit of
-    :data:`CALL_TIMEOUT_SECONDS`. Returns the proposal id and its review
-    URL. Raises :class:`ProposalError`: :data:`NO_ANSWER` when the call may
-    have made a proposal."""
+async def send_proposal(library: GatewayLibrary, arguments: dict[str, Any]) -> tuple[str, str]:
+    """``POST`` the arguments to the proposal route of the MCP gateway, as
+    the bytes that :func:`encode_arguments` gives (the gateway measures
+    them), with a total limit of :data:`CALL_TIMEOUT_SECONDS`. Returns the
+    proposal id and its review URL. Raises :class:`ProposalError`; its code
+    is in :data:`UNKNOWN_OUTCOME_REASONS` when the library may have made
+    the proposal."""
     import asyncio
 
-    from nerve.mcp_gateway import POLICY_REFUSED, GatewayCallError
-
+    body = encode_arguments(arguments)
+    if len(body) > MAX_PROPOSE_ARGUMENTS_BYTES:
+        raise _refused(TOO_LARGE_SENTENCE)
     try:
-        result = await asyncio.wait_for(
-            server.call_tool(PROPOSE_TOOL, arguments, timeout=CALL_TIMEOUT_SECONDS),
-            CALL_TIMEOUT_SECONDS,
-        )
-    except TimeoutError:
-        logger.warning("Library proposal: no answer in %.0f s", CALL_TIMEOUT_SECONDS)
-        raise ProposalError(NO_ANSWER, NO_ANSWER_SENTENCE) from None
-    except (TypeError, ValueError, KeyError, AttributeError):
-        # The outer form of the answer cannot be read: the library may have
-        # made the proposal.
-        logger.warning("Library proposal: the answer of the MCP gateway is not valid")
+        async with asyncio.timeout(CALL_TIMEOUT_SECONDS):
+            status, answer, retry_after = await _post(library, body)
+    except (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout) as e:
+        # No connection: the request did not leave Nerve.
+        logger.warning("Library proposal: no connection to the MCP gateway (%s)", type(e).__name__)
+        raise ProposalError(NOT_SENT, NOT_SENT_SENTENCE) from None
+    except (LibraryError, httpx.DecodingError) as e:
+        logger.warning("Library proposal: the answer of the MCP gateway is not valid: %s", e)
         raise ProposalError(INVALID_ANSWER, INVALID_ANSWER_SENTENCE) from None
-    except GatewayCallError as e:
-        if e.code == POLICY_REFUSED:
-            raise ProposalError(SERVER_REFUSED, SERVER_REFUSED_SENTENCE) from None
+    except (TimeoutError, httpx.HTTPError) as e:
         logger.warning("Library proposal: the MCP gateway did not answer (%s)", type(e).__name__)
-        if _not_sent(e):
-            raise ProposalError(REASON_LIBRARY_UNAVAILABLE, NOT_SENT_SENTENCE) from None
         raise ProposalError(NO_ANSWER, NO_ANSWER_SENTENCE) from None
-    if result.is_error:
-        raise refusal_error(result.text)
-    return proposal_result(result.text)
+    if status == PROPOSAL_CREATED:
+        return proposal_result(answer)
+    error = refusal_error(status, answer, retry_after)
+    log = logger.warning if error.code in UNKNOWN_OUTCOME_REASONS else logger.info
+    log("Library proposal: the MCP gateway answered HTTP %d (%s)", status, error.code)
+    raise error
 
 
 def proposals_active(config: Any) -> bool:
@@ -694,48 +859,41 @@ def proposals_active(config: Any) -> bool:
     return is_external_mode() and bool(getattr(config, "mcp_gateway_url", None))
 
 
-def library_server_url(servers: list[Any]) -> str | None:
-    """The address of the enabled ``nerve-library`` server among the MCP
-    servers of the catalog, or None."""
-    for server in servers:
-        if (
-            getattr(server, "name", "") == LIBRARY_SERVER_ID
-            and getattr(server, "enabled", True)
-            and getattr(server, "url", None)
-        ):
-            return str(server.url)
-    return None
-
-
-def library_tools_offered(config: Any, servers: list[Any]) -> bool:
+def library_tools_offered(config: Any, library: GatewayLibrary | None) -> bool:
     """Whether the tools of :data:`LIBRARY_TOOLS` exist: where Nerve reads a
-    library and the catalog of the MCP gateway has the enabled
-    ``nerve-library`` server. With the library off, the catalog has no such
-    server, and a session has none of these tools."""
-    return proposals_active(config) and library_server_url(servers) is not None
+    library (:func:`proposals_active`) and has a library document. With the
+    library off, the MCP gateway answers that it offers no library, Nerve
+    has no document, and a session has none of these tools."""
+    return (
+        proposals_active(config)
+        and library is not None
+        and getattr(library, "catalog", None) is not None
+    )
 
 
-def excluded_library_tools(config: Any, servers: list[Any]) -> set[str]:
+def excluded_library_tools(config: Any, library: GatewayLibrary | None) -> set[str]:
     """The tools of :data:`LIBRARY_TOOLS` that a session does not get."""
-    return set() if library_tools_offered(config, servers) else set(LIBRARY_TOOLS)
+    return set() if library_tools_offered(config, library) else set(LIBRARY_TOOLS)
 
 
-ServerFactory = Callable[[str], Any]
+def _release_number(version: str | None) -> int:
+    """The number of a release of a skill, from the text form of its
+    version. Raises :class:`ProposalError` :data:`RELEASE_UNAVAILABLE` for
+    a skill without the text form of a number."""
+    number = parse_version(version)
+    if number is None:
+        raise ProposalError(RELEASE_UNAVAILABLE, RELEASE_UNAVAILABLE_SENTENCE)
+    return number
 
 
-def _gateway_server(url: str) -> Any:
-    from nerve.mcp_gateway import McpGatewayServer
-
-    return McpGatewayServer(url, timeout=CALL_TIMEOUT_SECONDS)
-
-
-def base_version(skill_set: Any, library: GatewayLibrary | None, item: str) -> str | None:
-    """The version of ``item`` that the candidate changes: the release that
-    the session holds (its skill set, taken when its system prompt was
-    built); when the session does not hold the item, the release that Nerve
-    serves (:class:`~nerve.skills.library.LibrarySource`); ``None`` only
-    when a library document does not have the item: a new item. Blocking
-    (a look at the cache).
+def base_version(skill_set: Any, library: GatewayLibrary | None, item: str) -> int | None:
+    """The version number of ``item`` that the candidate changes: the
+    release that the current turn holds (the skill set of the session,
+    taken when the system prompt of the turn was built); when the turn does
+    not hold the item, the release that Nerve serves
+    (:class:`~nerve.skills.library.LibrarySource`), the pinned release while
+    a pin is in effect; ``None`` only when a library document does not have
+    the item: a new item. Blocking (a look at the cache).
 
     Raises :class:`ProposalError`: :data:`NO_DOCUMENT` when Nerve has no
     library document; :data:`RELEASE_UNAVAILABLE` when the organization
@@ -744,7 +902,7 @@ def base_version(skill_set: Any, library: GatewayLibrary | None, item: str) -> s
     cache."""
     held = skill_set.get(item) if skill_set is not None else None
     if held is not None and held.source == SOURCE_LIBRARY and held.version:
-        return held.version
+        return _release_number(held.version)
     catalog = library.catalog if library is not None else None
     if catalog is None:
         raise ProposalError(NO_DOCUMENT, NO_DOCUMENT_SENTENCE)
@@ -754,15 +912,42 @@ def base_version(skill_set: Any, library: GatewayLibrary | None, item: str) -> s
     if catalog.item(item) is None:
         return None
     served = source.resolve(item)
-    if served is None or not served.version:
+    if served is None:
         raise ProposalError(RELEASE_UNAVAILABLE, RELEASE_UNAVAILABLE_SENTENCE)
-    return served.version
+    return _release_number(served.version)
+
+
+def pinned_base_sentence(item: str, pinned: int, current: int) -> str:
+    """The sentence of a candidate whose base is the version of a pin in
+    effect, while the library has the newer version ``current``."""
+    return (
+        f"This agent is pinned to version {pinned} of {item}, and the current version is "
+        f"{current}. The library takes a proposal only for the current version, so Nerve sent "
+        f"nothing. Ask a person to move the pin to version {current}, or to make the agent follow "
+        "updates, on the Skills page of Nerve. Then propose again in a new turn, with a candidate "
+        f"made from version {current}."
+    )
+
+
+def check_pinned_base(library: GatewayLibrary, item: str, base: int | None) -> None:
+    """Raise :class:`ProposalError` :data:`REASON_BASE_NOT_CURRENT` when a
+    pin in effect holds ``item`` at the version ``base`` and the library
+    document has a newer current release (``latest``). The library refuses
+    a base that is not the current version, and only a person can move the
+    pin, so Nerve does not send the proposal."""
+    catalog = library.catalog
+    entry = catalog.item(item) if catalog is not None and base is not None else None
+    pin = entry.pin if entry is not None else None
+    if pin is None or not pin.in_effect or pin.version != base or entry.latest is None:
+        return
+    raise ProposalError(
+        REASON_BASE_NOT_CURRENT, pinned_base_sentence(item, pin.version, entry.latest.version),
+    )
 
 
 async def propose_change(
     *,
     workspace: Path,
-    servers: list[Any],
     library: GatewayLibrary | None,
     skill_set: Any,
     folder: Any,
@@ -771,33 +956,25 @@ async def propose_change(
     inputs: Any,
     session_id: str,
     requested_by: str | None,
-    server_factory: ServerFactory | None = None,
 ) -> Proposed:
     """Read the candidate from the workspace folder ``folder``, and propose
-    it for ``item`` through the ``nerve-library`` server of ``servers``.
-    Nothing on disk is read when the catalog has no such server. Raises
-    :class:`ProposalError`."""
+    it for ``item`` to the library of the MCP gateway. Nothing on disk is
+    read when Nerve has no library document. Raises :class:`ProposalError`."""
     import asyncio
 
-    url = library_server_url(servers)
-    if url is None:
-        raise ProposalError(SERVER_MISSING, SERVER_MISSING_SENTENCE)
+    if library is None or library.catalog is None:
+        raise ProposalError(NO_DOCUMENT, NO_DOCUMENT_SENTENCE)
     item = check_item(item)
     rationale = check_rationale(rationale)
     inputs = check_inputs(inputs)
     candidate = await asyncio.to_thread(read_candidate, workspace, folder)
     base = await asyncio.to_thread(base_version, skill_set, library, item)
+    check_pinned_base(library, item, base)
     arguments = proposal_arguments(
         item=item, base_version=base, candidate=candidate, rationale=rationale, inputs=inputs,
         session_id=session_id, requested_by=requested_by,
     )
-    server = (server_factory or _gateway_server)(url)
-    try:
-        proposal_id, review_url = await send_proposal(server, arguments)
-    finally:
-        close: Callable[[], Awaitable[None]] | None = getattr(server, "close", None)
-        if close is not None:
-            await close()
+    proposal_id, review_url = await send_proposal(library, arguments)
     return Proposed(id=proposal_id, review_url=review_url, item=item, base_version=base, name=candidate.name)
 
 
@@ -817,7 +994,7 @@ NOT_KEPT_SENTENCE = (
 def result_text(proposed: Proposed, kept: bool) -> str:
     """The text of the tool result for the model, with one sentence about
     the delivery of the decision, chosen by ``kept``. No id of a person."""
-    base = f"version {proposed.base_version}" if proposed.base_version else "a new skill"
+    base = f"version {proposed.base_version}" if proposed.base_version is not None else "a new skill"
     return (
         f"Proposed {json.dumps(proposed.name, ensure_ascii=False)} for {proposed.item} ({base}).\n"
         f"Proposal ID: {proposed.id}\n"
@@ -850,12 +1027,12 @@ DECISION_SENTENCES: dict[str, str] = {
 }
 
 
-def decision_content(proposal_id: str, item: str, state: str, version: str | None) -> str:
+def decision_content(proposal_id: str, item: str, state: str, version: int | None) -> str:
     """The text of the decision message: Nerve's own sentences, with no
     text of the reviewer. ``item`` is the item that Nerve stored with the
     proposal."""
     text = f"Skills library: a decision on the proposal {proposal_id} for {item}. {DECISION_SENTENCES[state]}"
-    if state == PROPOSAL_APPROVED and version:
+    if state == PROPOSAL_APPROVED and version is not None:
         text += f" The new version is {version}."
     return text
 
@@ -885,7 +1062,7 @@ def _decision_lines(row: dict[str, Any]) -> list[str]:
     """The lines of one decided proposal (a row of ``library_proposals``)."""
     state = row["decision"]
     line = f"- Proposal {row['id']} for {row['item']}: {state.replace('_', ' ')}"
-    if state == PROPOSAL_APPROVED and row.get("decision_version"):
+    if state == PROPOSAL_APPROVED and row.get("decision_version") is not None:
         line += f", new version {row['decision_version']}"
     lines = [line + "."]
     if row.get("decision_comment"):
@@ -937,11 +1114,11 @@ def proposals_listing(rows: list[dict[str, Any]]) -> str:
     ]
     for row in rows:
         lines.append("")
-        base = f"version {row['base_version']}" if row.get("base_version") else "a new skill"
+        base = f"version {row['base_version']}" if row.get("base_version") is not None else "a new skill"
         lines.append(f"Proposal {row['id']} for {row['item']} ({base}), proposed {row['created_at']}")
         if row.get("decision"):
             state = row["decision"].replace("_", " ")
-            if row["decision"] == PROPOSAL_APPROVED and row.get("decision_version"):
+            if row["decision"] == PROPOSAL_APPROVED and row.get("decision_version") is not None:
                 state += f", new version {row['decision_version']}"
             lines.append(f"  Decision: {state} ({row['decided_at']})")
             lines.extend(_decision_lines(row)[1:])

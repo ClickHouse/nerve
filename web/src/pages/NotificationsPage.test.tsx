@@ -1,4 +1,4 @@
-import { act, render, screen, waitFor, within } from '@testing-library/react';
+import { act, render as renderAlone, screen, waitFor, within } from '@testing-library/react';
 import type { ReactElement } from 'react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
@@ -20,14 +20,22 @@ vi.mock('../api/client', () => ({
   setToken: vi.fn(), clearToken: vi.fn(), getToken: vi.fn(),
   setUnauthorizedHandler: vi.fn(),
 }));
-vi.mock('../stores/helpers/draftStorage', () => ({ clearAllDrafts: vi.fn() }));
-vi.mock('../stores/helpers/readStorage', () => ({ clearAllReads: vi.fn() }));
+vi.mock('../stores/helpers/draftStorage', async (orig) => ({
+  ...(await orig<typeof import('../stores/helpers/draftStorage')>()), clearAllDrafts: vi.fn(),
+}));
+vi.mock('../stores/helpers/readStorage', async (orig) => ({
+  ...(await orig<typeof import('../stores/helpers/readStorage')>()), clearAllReads: vi.fn(),
+}));
 
 const { api } = await import('../api/client');
 const { useActorStore } = await import('../stores/actorStore');
 const { useNotificationStore } = await import('../stores/notificationStore');
 const { NotificationsPage } = await import('./NotificationsPage');
 const { NotificationToast } = await import('../components/Notifications/NotificationToast');
+const { AppMessageView } = await import('../components/Chat/view/AppMessageView');
+
+// The message components take the environment of the app from its provider.
+const render = (ui: ReactElement) => renderAlone(ui, { wrapper: AppMessageView });
 
 const listNotifications = vi.mocked(api.listNotifications);
 const listSilences = vi.mocked(api.listSilences);

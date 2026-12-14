@@ -488,9 +488,10 @@ def _onboarding_awaiting(status: str, session_id: str | None) -> str | None:
     """What the running onboarding session waits for from the person.
 
     ``plan`` while an ``ExitPlanMode`` decision is pending, ``question`` while
-    an ``AskUserQuestion`` card or an ``ask_form`` form is (the ``form``
-    interaction), else ``None`` (also for other pauses, and whenever
-    onboarding is not running). A plan wins over a question.
+    an ``AskUserQuestion`` card, an ``ask_form`` form (the ``form``
+    interaction) or a ``library_offer_install`` card (``library_install``)
+    is, else ``None`` (also for other pauses, and whenever onboarding is not
+    running). A plan wins over a question.
     """
     if status != onboarding_flow.RUNNING or not session_id:
         return None
@@ -502,7 +503,7 @@ def _onboarding_awaiting(status: str, session_id: str | None) -> str | None:
     waiting = handler.pending_interaction_types()
     if "plan_exit" in waiting:
         return "plan"
-    if "question" in waiting or "form" in waiting:
+    if {"question", "form", "library_install"} & set(waiting):
         return "question"
     return None
 
@@ -1180,7 +1181,8 @@ async def _apply_memory_defaults_live(added: tuple[str, ...]) -> None:
     * ``memory.categories`` — the running memU takes the set
       (``MemUBridge.apply_categories`` does what a boot does with it).
     * ``memory.embed_model`` — read only when an embedding profile exists,
-      i.e. with an OpenAI key; without one nothing running reads it, and the
+      i.e. with an embeddings key (``memory.embed_api_key`` or
+      ``openai_api_key``); without one nothing running reads it, and the
       Memory step's own ``openai_api_key`` debt covers the restart that
       builds the profile later.
 
@@ -1208,7 +1210,7 @@ async def _apply_memory_defaults_live(added: tuple[str, ...]) -> None:
     if not applied:
         return
     config_reload.note_applied("memory.categories", categories)
-    if "memory.embed_model" in added and not config.openai_api_key:
+    if "memory.embed_model" in added and not config.embedding_api_key:
         config_reload.note_applied("memory.embed_model", config.memory.embed_model)
     logger.info("Setup: %d memory categories applied to the running memU", len(categories))
 
@@ -1680,7 +1682,9 @@ async def set_memory(req: MemoryRequest, actor: Actor = Depends(require_person))
         if key_given:
             _refuse_managed(ctx, "openai_api_key", "openai_api_key")
             _write(ctx, secret={"openai_api_key": key})
-            if (key or "") != (before or ""):
+            # memory.embed_api_key wins over openai_api_key, so a change
+            # of this key alone changes nothing the running memU uses.
+            if (key or "") != (before or "") and not ctx.config.memory.embed_api_key:
                 debts["openai_api_key"] = "embeddings start after a restart"
         answered = bool(key) or req.embeddings is False
         return await _finish_mutation(ctx, step=STEP_MEMORY, answered=answered, debts=debts)

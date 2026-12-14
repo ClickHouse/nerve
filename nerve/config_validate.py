@@ -876,6 +876,12 @@ def _validate_source_schedules(config, result: ValidationResult) -> None:
         problem = _schedule_problem(schedule)
         if problem:
             result.errors.append(f"sync.{f.name}.schedule: {problem}")
+    # The generic hosted sources are a mapping of entries, not a field each.
+    # An entry's schedule is the trigger of its runner, as for the sources above.
+    for provider, entry in config.sync.hosted_sources.items():
+        problem = _schedule_problem(entry.schedule)
+        if problem:
+            result.errors.append(f"sync.hosted_sources.{provider}.schedule: {problem}")
 
 
 def _validate_delivery_debounce(config, result: ValidationResult) -> None:

@@ -7,6 +7,7 @@ precedence for an id that is in both, and refuses to change them.
 
 from __future__ import annotations
 
+import base64
 import logging
 import os
 from contextlib import asynccontextmanager
@@ -28,12 +29,19 @@ from nerve.agent.tools.handlers.skills import (
 )
 from nerve.agent.tools.registry import ToolContext
 from nerve.config import NerveConfig
+from nerve.skills import manager as manager_module
 from nerve.skills.manager import (
     PLATFORM_SKILL_READ_ONLY,
     SOURCE_PLATFORM,
     SOURCE_WORKSPACE,
     PlatformSkillError,
     SkillManager,
+)
+
+
+# A 1 x 1 PNG image.
+PNG = base64.b64decode(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==",
 )
 
 
@@ -302,6 +310,88 @@ class TestReferencesAndScripts:
         assert await mgr.read_reference("beta", str(dirs.config_dir / "config.local.yaml")) is None
 
     @pytest.mark.asyncio
+    async def test_a_file_of_the_skill_by_either_path(self, dirs, mgr):
+        """A path relative to references/ first, then relative to the skill
+        folder. An image, and another file that is not UTF-8 text, give no
+        text."""
+        skill_dir = _skill(dirs.platform_skills, "beta")
+        files = {
+            "references/guide.md": b"guide",
+            "references/both.md": b"under references",
+            "both.md": b"beside SKILL.md",
+            "top.md": b"top",
+            "assets/a/b/logo.svg": b"<svg/>",
+            "assets/dot.png": PNG,
+            "assets/blob.bin": b"\xff\xfe\x00",
+            "scripts/run.sh": b"echo hi\n",
+            ".hidden/notes.md": b"x",
+            ".env": b"X=1",
+        }
+        for path, data in files.items():
+            (skill_dir / path).parent.mkdir(parents=True, exist_ok=True)
+            (skill_dir / path).write_bytes(data)
+        await mgr.discover()
+
+        listing = await mgr.list_files("beta")
+        assert listing.paths == [
+            "assets/a/b/logo.svg", "assets/blob.bin", "assets/dot.png", "both.md",
+            "references/both.md", "references/guide.md", "top.md",
+        ]
+        assert (listing.more, listing.complete) == (0, True)
+        texts = {
+            path: (await mgr.read_reference("beta", path)).text
+            for path in ("guide.md", "references/guide.md", "both.md", "top.md", "assets/a/b/logo.svg")
+        }
+        assert texts == {
+            "guide.md": "guide", "references/guide.md": "guide", "both.md": "under references",
+            "top.md": "top", "assets/a/b/logo.svg": "<svg/>",
+        }
+        image = await mgr.read_reference("beta", "assets/dot.png")
+        assert (image.rel, image.size, image.text) == ("assets/dot.png", len(PNG), None)
+        assert image.path == (skill_dir / "assets" / "dot.png").resolve()
+        blob = await mgr.read_reference("beta", "assets/blob.bin")
+        assert (blob.rel, blob.size, blob.text) == ("assets/blob.bin", 3, None)
+        assert await mgr.read_reference("beta", "assets") is None
+        assert await mgr.read_reference("beta", "missing.md") is None
+
+    @pytest.mark.asyncio
+    async def test_a_link_cannot_take_a_read_out_of_the_skill(self, dirs, mgr):
+        skill_dir = _skill(dirs.platform_skills, "beta")
+        (skill_dir / "references").mkdir()
+        secret = dirs.config_dir / "secret.md"
+        secret.write_text("outside", encoding="utf-8")
+        os.symlink(secret, skill_dir / "notes.md")
+        os.symlink(secret, skill_dir / "references" / "notes.md")
+        os.symlink(dirs.config_dir, skill_dir / "cfg")
+        (skill_dir / "inside.md").write_text("inside", encoding="utf-8")
+        os.symlink(skill_dir / "inside.md", skill_dir / "references" / "link.md")
+        await mgr.discover()
+
+        for path in ("notes.md", "references/notes.md", "cfg/secret.md", "../../secret.md", str(secret)):
+            assert await mgr.read_reference("beta", path) is None, path
+        # A link to a file of the skill reads that file.
+        assert (await mgr.read_reference("beta", "link.md")).text == "inside"
+        result = _text(await skill_read_reference_handler(_ctx(mgr), {"name": "beta", "path": "cfg/secret.md"}))
+        assert result == "Reference not found: beta/cfg/secret.md"
+
+    @pytest.mark.asyncio
+    async def test_skill_read_reference_gives_the_path_and_the_size_of_an_image(self, dirs, mgr):
+        skill_dir = _skill(dirs.platform_skills, "beta")
+        (skill_dir / "assets").mkdir()
+        (skill_dir / "assets" / "dot.png").write_bytes(PNG)
+        await mgr.discover()
+
+        result = await skill_read_reference_handler(_ctx(mgr), {"name": "beta", "path": "assets/dot.png"})
+
+        real = (skill_dir / "assets" / "dot.png").resolve()
+        assert [block["type"] for block in result.content] == ["text"]
+        assert _text(result) == (
+            f"The file assets/dot.png of the skill beta is a binary file of {len(PNG)} bytes, so "
+            f"this tool does not show it as text. The file is at {real}. Open or copy it with "
+            "your file tools."
+        )
+
+    @pytest.mark.asyncio
     async def test_scripts_run_from_the_platform_directory(self, dirs, mgr):
         skill_dir = _skill(dirs.platform_skills, "beta")
         (skill_dir / "scripts").mkdir()
@@ -342,8 +432,65 @@ class TestTools:
         alpha = _text(await skill_get_handler(_ctx(mgr), {"name": "alpha"}))
 
         assert "Source: platform (read only)" in beta
-        assert "`guide.md`" in beta and "`run.sh`" in beta
+        assert "`references/guide.md`" in beta and "`run.sh`" in beta
         assert "Source: workspace" in alpha
+
+    @pytest.mark.asyncio
+    async def test_skill_get_names_at_most_200_files_then_the_number_of_the_others(self, dirs, mgr):
+        skill_dir = _skill(dirs.platform_skills, "beta")
+        (skill_dir / "references").mkdir()
+        for n in range(203):
+            (skill_dir / "references" / f"r{n:03}.md").write_text("x", encoding="utf-8")
+        (skill_dir / "top.md").write_text("x", encoding="utf-8")
+        await mgr.discover()
+
+        def listed(text: str) -> list[str]:
+            return [line for line in text.splitlines() if line.startswith("  - ")]
+
+        lines = listed(_text(await skill_get_handler(_ctx(mgr), {"name": "beta"})))
+        assert lines[:200] == [f"  - `references/r{n:03}.md`" for n in range(200)]
+        assert lines[200:] == ["  - and 4 more files"]
+        (skill_dir / "top.md").unlink()
+        (skill_dir / "references" / "r202.md").unlink()
+        (skill_dir / "references" / "r201.md").unlink()
+        lines = listed(_text(await skill_get_handler(_ctx(mgr), {"name": "beta"})))
+        assert lines[199:] == ["  - `references/r199.md`", "  - and 1 more file"]
+        (skill_dir / "references" / "r200.md").unlink()
+        lines = listed(_text(await skill_get_handler(_ctx(mgr), {"name": "beta"})))
+        assert len(lines) == 200 and lines[-1] == "  - `references/r199.md`"
+
+    @pytest.mark.asyncio
+    async def test_the_walk_of_a_large_skill_folder_stops_at_its_bound(self, dirs, mgr, monkeypatch):
+        """SKILL.md, a/ and b/ are 3 entries; a/ has 40, so a bound of 30
+        stops in a/ and does not read b/."""
+        skill_dir = _skill(dirs.platform_skills, "beta")
+        for folder in ("a", "b"):
+            (skill_dir / folder).mkdir()
+            for n in range(40):
+                (skill_dir / folder / f"f{n:02}.md").write_text("x", encoding="utf-8")
+        await mgr.discover()
+
+        monkeypatch.setattr(manager_module, "MAX_WALKED_ENTRIES", 83)
+        listing = await mgr.list_files("beta")
+        assert (listing.complete, listing.walked, len(listing.paths), listing.more) == (True, 83, 80, 0)
+
+        monkeypatch.setattr(manager_module, "MAX_WALKED_ENTRIES", 30)
+        listing = await mgr.list_files("beta")
+        assert (listing.complete, listing.walked, listing.more) == (False, 30, 0)
+        assert len(listing.paths) == 27 and all(path.startswith("a/") for path in listing.paths)
+        text = _text(await skill_get_handler(_ctx(mgr), {"name": "beta"}))
+        assert text.splitlines()[-1] == (
+            "  - Nerve stopped the count after 30 files and folders of the skill folder, so the "
+            "skill can have more files"
+        )
+
+        monkeypatch.setattr(manager_module, "MAX_LISTED_FILES", 10)
+        text = _text(await skill_get_handler(_ctx(mgr), {"name": "beta"}))
+        lines = [line for line in text.splitlines() if line.startswith("  - ")]
+        assert len(lines) == 11 and lines[-1] == (
+            "  - and at least 17 more files: Nerve stopped the count after 30 files and folders "
+            "of the skill folder"
+        )
 
     @pytest.mark.asyncio
     async def test_reference_and_script_tools_use_the_platform_directory(self, dirs, mgr):

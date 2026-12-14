@@ -332,3 +332,57 @@ async def test_a_failure_to_start_the_consumer_cursors_fails_the_run_before_the_
     for sources in ([], [SOURCE_NAME]):
         assert await MessagesGate(sources=sources).is_satisfied(_inbox_gate_context(db))
     assert "Record a" in await _poll_inbox(db)
+
+
+@pytest.mark.asyncio
+async def test_the_call_before_a_store_comes_after_the_fetch_and_before_anything_is_stored(db):
+    source = _FixedSource([_record("a")])
+    runner = SourceRunner(source, db)
+    seen: list[tuple[int, int]] = []
+
+    async def before() -> None:
+        seen.append((source.fetches, await db.get_source_max_rowid(SOURCE_NAME)))
+
+    runner.before_store = before
+    result = await runner.run()
+
+    assert result.records_ingested == 1
+    assert seen == [(1, 0)]
+
+
+@pytest.mark.asyncio
+async def test_a_run_that_fetches_nothing_makes_no_call(db):
+    runner = SourceRunner(_FixedSource([]), db)
+    calls: list[int] = []
+
+    async def before() -> None:
+        calls.append(1)
+
+    runner.before_store = before
+    await runner.run()
+
+    assert calls == []
+
+
+@pytest.mark.asyncio
+async def test_a_failure_of_the_call_before_a_store_keeps_the_batch_for_the_next_run(db):
+    """As a failure to store does: nothing is stored and the source's cursor
+    does not advance, so the next run fetches the batch again."""
+    source = _FixedSource([_record("a")])
+    runner = SourceRunner(source, db)
+
+    async def before() -> None:
+        raise RuntimeError("database is locked")
+
+    runner.before_store = before
+    result = await runner.run()
+
+    assert result.records_ingested == 0
+    assert "database is locked" in result.error
+    assert await db.get_source_max_rowid(SOURCE_NAME) == 0
+    assert await db.get_sync_cursor(SOURCE_NAME) is None
+
+    runner.before_store = None
+    runner.health.backoff_until = None
+    assert (await runner.run()).records_ingested == 1
+

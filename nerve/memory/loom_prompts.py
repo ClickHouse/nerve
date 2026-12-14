@@ -94,6 +94,20 @@ available to this session and Nerve's memory tools are not served, so you \
 can neither search nor save memories now. Do not take that for an empty \
 memory, and say so when an answer depends on what you would remember."""
 
+# What a session's context says above the code indexes the agent may read
+# (nerve.agent.prompts): one line per index follows, from
+# nerve.memory.loom.LoomMemory.code_indexes. Loom's code tools are in its
+# default tool list only where a deployment enables them, so the note names
+# them by their prefix, for a session that lists them, and gives
+# ``code.search`` for ``loom_op`` beside them.
+CODE_INDEXES_NOTE = """\
+Loom keeps a searchable code index of each repository below, one per line: \
+the index's namespace, then the repository and its branch. Search one with \
+Loom's code tools (`mcp__loom__loom_code_…`) where this session lists them, \
+otherwise through `mcp__loom__loom_op`, for example `{"op": "code.search", \
+"arguments": {"namespace": "<namespace>", "query": "<words>"}}`; every call \
+names the index's `namespace`."""
+
 # The worker onboarding prompt's steps (nerve.agent.prompts._ONBOARDING_STEPS):
 # the memU sentence, then its Loom wording.
 ONBOARDING_EDITS: tuple[tuple[str, str], ...] = (
@@ -174,35 +188,14 @@ EXTERNAL_AGENT_FOOTER_MEMORY = (
 # Workspace templates
 # --------------------------------------------------------------------------- #
 
-_TOOLS_MEMORY = (
-    (
-        "**Memory**\n"
-        "- `memory_recall`: semantic search; returns items and `cat:<id>` topic breadcrumbs, which `memory_expand_category` opens\n"
-        "- `conversation_history`: event items by the date they happened\n"
-        "- `memory_records_by_date`: every record created or updated on a date (maintenance, audit)\n"
-        "- `session_context`: startup context (metadata, recall priors, skills); the first call for external MCP clients\n"
-        "- `memorize`: save a `profile`/`event`/`knowledge`/`behavior` fact; \"NOT saved\" means retry\n"
-        "- `memory_update`/`memory_delete`: correct or remove an item by id; `category_update` rewrites a category summary\n"
-    ),
-    (
-        "**Memory** (Loom: the `loom` MCP server, so call these as `mcp__loom__<name>`)\n"
-        "- `loom_search`: one question over memory, profile, knowledge and past conversations; a hit from a shared namespace names it; `abstain: true` means Loom does not know\n"
-        "- `loom_memory_get`/`loom_memory_history`: one key, its versions\n"
-        "- `loom_memory_set`: save one fact under a readable `memory_key` in your home namespace; read the `conflict_verdict` it answers\n"
-        "- `loom_memory_update`: a changed fact, under the same key; `loom_memory_pin` a standing rule; `loom_memory_delete` only when asked to forget\n"
-        "- `loom_context_pack`: what a task needs, in one call\n"
-        "- `loom_op` runs Loom's other operations as `{\"op\": \"<name>\", \"arguments\": {...}}`: `memory.list` (the keys), `memory.related` (a key's neighbours), `working_memory.*` (scratch state, not searched), `namespace.list_mine` (the namespaces you reach and your role in each); `{\"op\": \"help\"}` lists the others\n"
-    ),
-)
-
 _TOOLS_CALL = (
-    "Call tools as `mcp__nerve__<name>`. The system prompt lists what is live; this is the grouped reference.",
-    "Call Nerve's tools as `mcp__nerve__<name>` and Loom's as `mcp__loom__<name>`. The system prompt lists what is live; this is the grouped reference.",
+    "Call tools as `mcp__nerve__<name>`; each session gets them with their descriptions.",
+    "Call Nerve's tools as `mcp__nerve__<name>` and Loom's as `mcp__loom__<name>`; each session gets them with their descriptions.",
 )
 
 _AGENTS_CALL = (
-    "Tools are listed in `TOOLS.md`; call them as `mcp__nerve__<name>`.",
-    "Tools are listed in `TOOLS.md`; call Nerve's as `mcp__nerve__<name>` and Loom's as `mcp__loom__<name>`.",
+    "Call Nerve's tools as `mcp__nerve__<name>`.",
+    "Call Nerve's tools as `mcp__nerve__<name>` and Loom's as `mcp__loom__<name>`.",
 )
 
 _SHARED_READ_ONLY = (
@@ -262,8 +255,8 @@ TEMPLATE_EDITS: dict[str, tuple[tuple[str, str], ...]] = {
             "editing the existing entry; `loom_memory_set` as backup.",
         ),
     ),
-    "personal/TOOLS.md": (_TOOLS_CALL, _TOOLS_MEMORY),
-    "worker/TOOLS.md": (_TOOLS_CALL, _TOOLS_MEMORY),
+    "personal/TOOLS.md": (_TOOLS_CALL,),
+    "worker/TOOLS.md": (_TOOLS_CALL,),
     "personal/MEMORY.md": (
         (
             "Stable history goes to `memorize`; delete resolved items.",
@@ -333,7 +326,15 @@ MAINTENANCE_PROMPT = (
     "2. For a finding on a key in your home namespace: fix it as its `detail` says when that is one of your Loom tools — a stale or wrong value with loom_memory_update under the same key, never a second copy.\n"
     "3. Leave conflicts to their owners (Loom's review queue) and everything in team or org namespaces alone: shared memories are read-only for you.\n"
     "4. Do not delete memories as cleanup: Loom merges duplicates itself, and a wrong fact is corrected, not deleted.\n"
-    "5. Save nothing about this run. Notify only when a finding needs the human (an error that keeps coming back, a conflict you cannot judge), once, with the keys involved.\n"
+    "5. Save nothing about this run. Notify only when a finding needs the human (an error that keeps coming back, a conflict you cannot judge), once, with the keys involved.\n\n"
+    "6. Only when the system prompt says that MEMORY.md is over its budget: every session loads the file whole, "
+    "so trim it by the rules in its own header. Where the header says nothing: an Active Context entry is a stub "
+    "of at most 5 lines (what it is, its status or rule, and where the detail is); a longer body moves word for "
+    "word to memory/contexts/<slug>.md, and the stub points to it; an entry whose work is finished (its task done, "
+    "its pull request merged or closed) leaves the file after its lasting facts are saved with loom_memory_set; a "
+    "human directive or an operational lesson is never removed or shortened; change only the entries you trim. "
+    "If the file is still over its budget after that, leave it and notify no one: the line in the system prompt "
+    "and nerve doctor show its size.\n"
 )
 
 # The inbox processor's line about saving facts: memU's, then Loom's.
@@ -347,7 +348,7 @@ def _texts() -> list[str]:
     """Every Loom wording here."""
     return [
         SYSTEM_PROMPT_SECTION, EXTERNAL_AGENT_MEMORY, EXTERNAL_AGENT_FOOTER_MEMORY,
-        MAINTENANCE_PROMPT, CODEX_NOTE_EDIT[1], INBOX_MEMORIZE_EDIT[1],
+        MAINTENANCE_PROMPT, CODEX_NOTE_EDIT[1], INBOX_MEMORIZE_EDIT[1], CODE_INDEXES_NOTE,
         *(new for _, new in ONBOARDING_EDITS),
         *(new for _, new in CONVERSATION_EDITS),
         *(new for edits in TEMPLATE_EDITS.values() for _, new in edits),

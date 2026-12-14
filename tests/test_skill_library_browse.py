@@ -50,12 +50,15 @@ from tests.test_skill_library import (
     DECK,
     FIXTURES,
     PRINCIPAL,
+    WIDE_ARCHIVE,
+    WIDE_FILES,
     FakeLibraryGateway,
     _archive,
     _digest,
     _engine,
     _initialize,
     _session,
+    _stored,
 )
 
 EXAMPLE_BROWSE = FIXTURES / "browse.json"
@@ -110,7 +113,7 @@ class BrowsingGateway(FakeLibraryGateway):
                 counts[tag] = counts.get(tag, 0) + 1
         size = browse_module.BROWSE_PAGE_SIZE
         return {
-            "schemaVersion": 1,
+            "schemaVersion": 2,
             "items": [
                 {
                     **{k: item[k] for k in (
@@ -166,6 +169,13 @@ def _document_requests(gateway: FakeLibraryGateway) -> list[httpx.Request]:
 
 def _write_requests(gateway: FakeLibraryGateway) -> list[httpx.Request]:
     return [r for r in gateway.requests if r.url.path.startswith("/library/installs/")]
+
+
+def _paths_without_report(gateway: FakeLibraryGateway) -> list[str]:
+    """The paths of the gateway's requests, without the engine's report of
+    the applied skills. The engine sends its first report in a background
+    task after startup, so the report can arrive at any time in a test."""
+    return [r.url.path for r in gateway.requests if r.url.path != "/library/applied"]
 
 
 @asynccontextmanager
@@ -874,7 +884,7 @@ class TestInstallRemove:
             assert engine.library.catalog.item(DECK) is None
         assert removed.status_code == 200
         assert removed.json() == {"id": DECK, "installed_by": None, "enabled": None}
-        assert [r.url.path for r in gateway.requests] == [f"/library/installs/{DECK}", "/library"]
+        assert _paths_without_report(gateway) == [f"/library/installs/{DECK}", "/library"]
 
     @pytest.mark.asyncio
     async def test_an_older_read_after_a_write_does_not_roll_it_back(
@@ -1090,7 +1100,7 @@ class TestInstallRemove:
                 # An id of the organization gets the same answer.
                 await http.get("/api/skills/library/items/@org/deck"),
                 await http.put("/api/skills/library/installs/@org/deck"),
-                await http.put("/api/skills/library/pins/@org/deck?version=1.0.0&digest=sha256:" + "a" * 64),
+                await http.put("/api/skills/library/pins/@org/deck?version=1&digest=sha256:" + "a" * 64),
             ]
         # The answer of a Nerve without a library.
         assert listed == {"skills": []}
@@ -1308,10 +1318,7 @@ class TestDetail:
             # from the cache.
             gateway.requests.clear()
             again = await http.get(f"/api/skills/library/items/{PLAN}")
-            # The report of the engine can go at any time.
-            assert [r.url.path for r in gateway.requests if r.url.path != "/library/applied"] == [
-                "/library/browse",
-            ]
+            assert _paths_without_report(gateway) == ["/library/browse"]
             # When the organization stops offering the item, the cached
             # files are not shown.
             gateway.items[PLAN]["availability"] = "not_available"
@@ -1319,7 +1326,7 @@ class TestDetail:
             assert engine._library.cached(digest)
         body = answer.json()
         assert (body["id"], body["name"], body["version"], body["digest"], body["tags"]) == (
-            PLAN, "Catalog plan", "1.0.0", digest, ["testing"],
+            PLAN, "Catalog plan", 1, digest, ["testing"],
         )
         assert (body["installed_by"], body["agents"]) == (None, 2)
         assert body["files"] == [
@@ -1564,7 +1571,28 @@ class TestDetail:
             answer = await http.get(f"/api/skills/library/items/{DECK}")
         assert answer.json()["installed_by"] == "default"
         assert answer.json()["files"][0]["path"] == "SKILL.md"
-        assert gateway.requests == []
+        assert _paths_without_report(gateway) == []
+
+    @pytest.mark.asyncio
+    async def test_an_item_with_an_image(self, tmp_path, db, gateway, external, unlocked, monkeypatch, bypass_auth):
+        """The wide example: SKILL.md first, then each file in byte order of
+        its path. A text file (also an SVG) has its text; the image has its
+        size and no content."""
+        wide = json.loads(WIDE_FILES.read_bytes())
+        stored = _stored(wide)
+        gateway.publish("plan", archive=WIDE_ARCHIVE.read_bytes(), installed_by="available")
+        async with _running(tmp_path, db, gateway) as (engine, _), \
+                _api(engine, db, monkeypatch, bypass_auth) as http:
+            answer = await http.get(f"/api/skills/library/items/{PLAN}")
+        assert answer.status_code == 200
+        assert answer.json()["files"] == [
+            {"path": "SKILL.md", "content": stored["SKILL.md"].decode()},
+            {"path": "assets/dot.png", "size": 70, "binary": True},
+            {"path": "assets/logo.svg", "content": stored["assets/logo.svg"].decode()},
+            {"path": "docs/a/b/c/deep.md", "content": "# Deep\n"},
+            {"path": "guide.md", "content": "# Guide\n"},
+        ]
+        assert {f["path"] for f in answer.json()["files"]} == {f["path"] for f in wide["files"]}
 
     @pytest.mark.asyncio
     async def test_an_archive_that_is_not_the_item_is_refused(
@@ -1699,7 +1727,7 @@ class TestParseBrowse:
         result = parse_browse(json.loads(EXAMPLE_BROWSE.read_bytes()))
         notes, handover, meetings = result.items
         assert (notes.id, notes.name, notes.tags, notes.version, notes.size, notes.agents) == (
-            "@nerve/release-notes", "Release notes", ("engineering", "writing"), "2.1.0", 2048, 3,
+            "@nerve/release-notes", "Release notes", ("engineering", "writing"), 3, 2048, 3,
         )
         assert notes.availability == "required"
         # An item of the organization, in the search order of the gateway.
@@ -1714,7 +1742,7 @@ class TestParseBrowse:
 
     def test_an_organization_offers_at_most_2000_items(self):
         """1000 items of the platform and 1000 of the organization."""
-        answer = {"schemaVersion": 1, "items": [], "tags": [], "total": 2000, "page": 41, "pages": 40}
+        answer = {"schemaVersion": 2, "items": [], "tags": [], "total": 2000, "page": 41, "pages": 40}
         assert parse_browse(answer).total == 2000
         from nerve.skills.library import LibraryError
 
@@ -1723,7 +1751,8 @@ class TestParseBrowse:
             parse_browse(answer)
 
     @pytest.mark.parametrize("change", [
-        lambda d: d.update(schemaVersion=2),
+        lambda d: d.update(schemaVersion=1),
+        lambda d: d.update(schemaVersion=3),
         lambda d: d.pop("items"),
         lambda d: d.update(items=[d["items"][0]] * 2),
         lambda d: d.update(items=[dict(d["items"][0], id=f"@nerve/s{i}") for i in range(51)]),
@@ -1736,6 +1765,13 @@ class TestParseBrowse:
         lambda d: d["items"][0].update(tags=["b", "a"]),
         lambda d: d["items"][0].update(digest="sha256:x"),
         lambda d: d["items"][0].update(size=0),
+        # A version is a JSON integer from 1 to 2147483647, not a bool.
+        lambda d: d["items"][0].pop("version"),
+        lambda d: d["items"][0].update(version="3"),
+        lambda d: d["items"][0].update(version=3.0),
+        lambda d: d["items"][0].update(version=True),
+        lambda d: d["items"][0].update(version=0),
+        lambda d: d["items"][0].update(version=2**31),
         lambda d: d["tags"][0].update(count=0),
         lambda d: d["tags"][0].update(tag="Bad"),
         lambda d: d.update(tags=[d["tags"][0]] * 2),

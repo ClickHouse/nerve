@@ -78,6 +78,13 @@ def test_extraction_waits_unless_deferred() -> None:
     assert config.memory.loom.defer_extraction is True
 
 
+def test_code_indexes_are_named_unless_switched_off() -> None:
+    assert MemoryConfig.from_dict({"loom": {}}).loom.code_index_notice is True
+    config = NerveConfig.from_dict({"memory": {"backend": "loom", "loom": {"code_index_notice": "false"}}})
+    assert config.memory.loom.code_index_notice is False
+    assert validate_config_keys({"memory": {"loom": {"code_index_notice": False}}}) == []
+
+
 @pytest.mark.parametrize(("key", "value"), [
     ("namespace", "Agent Home"),
     ("namespace", "-home"),

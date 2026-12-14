@@ -1,5 +1,5 @@
 {
-  "schemaVersion": 1,
+  "schemaVersion": 2,
   "items": [
     {
       "id": "@nerve/weekly-report",
@@ -11,7 +11,7 @@
         "writing"
       ],
       "availability": "available",
-      "version": "1.0.0",
+      "version": 1,
       "digest": "sha256:ac03580de5f92bf4aec51317dbed767338c703e19250fbdbc0cd60b1b4714dfb",
       "size": 2048,
       "agents": 0

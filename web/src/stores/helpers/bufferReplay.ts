@@ -1,6 +1,7 @@
 import type { WSMessage } from '../../api/websocket';
 import type { ChatMessage, MessageBlock, PanelTab, AgentStatus } from '../../types/chat';
 import { extractResultText } from '../../utils/extractResultText';
+import { hydrateMessage } from '../../utils/hydrateMessage';
 import { mcpAppRef, mcpAppResult } from '../../utils/mcpAppFields';
 import type { TodoItem, CCTask } from '../chatStore';
 import {
@@ -66,6 +67,17 @@ export function applyStreamEvent(blocks: MessageBlock[], event: WSMessage): Mess
       }
       break;
     }
+    case 'tool_output': {
+      // As live (handleToolOutput): the call's output so far.
+      for (let i = 0; i < result.length; i++) {
+        const b = result[i];
+        if (b.type === 'tool_call' && b.toolUseId === event.tool_use_id) {
+          result[i] = { ...b, result: `${b.result ?? ''}${event.content}`, status: 'running' as const };
+          break;
+        }
+      }
+      break;
+    }
     case 'workflow_progress': {
       for (let i = result.length - 1; i >= 0; i--) {
         const b = result[i];
@@ -103,6 +115,68 @@ export function applyStreamEvent(blocks: MessageBlock[], event: WSMessage): Mess
     }
   }
   return result;
+}
+
+/**
+ * Replay the buffered events of the running turn. A steered message splits
+ * the turn (``steer_delivered``): the reply up to it and the message itself
+ * become rows (``livePart``), and ``blocks`` is the reply after the last one.
+ * A result of a tool call that started before a steered message goes to the
+ * row that holds the call. ``steered`` holds the ids of the steered messages.
+ */
+export function replayTurn(events: WSMessage[]): {
+  parts: ChatMessage[]; blocks: MessageBlock[]; steered: Set<string>;
+} {
+  const parts: ChatMessage[] = [];
+  const steered = new Set<string>();
+  let blocks: MessageBlock[] = [];
+  for (const event of events) {
+    if (event.type === 'steer_delivered') {
+      blocks = withoutRetracted(blocks, event.retracted_text ?? '');
+      if (blocks.length > 0) parts.push({ role: 'assistant', blocks, livePart: true });
+      parts.push({
+        ...hydrateMessage({ role: 'user', content: event.content, blocks: event.blocks ?? undefined, actor_id: event.actor_id ?? null }),
+        client_msg_id: event.client_msg_id,
+        livePart: true,
+      });
+      steered.add(event.client_msg_id);
+      blocks = [];
+      continue;
+    }
+    if ((event.type === 'tool_result' || event.type === 'tool_output' || event.type === 'workflow_progress')
+        && !hasToolCall(blocks, event.tool_use_id)) {
+      const at = lastPartWithCall(parts, event.tool_use_id);
+      if (at >= 0) {
+        parts[at] = { ...parts[at], blocks: applyStreamEvent(parts[at].blocks, event) };
+        continue;
+      }
+    }
+    blocks = applyStreamEvent(blocks, event);
+  }
+  return { parts, blocks, steered };
+}
+
+export function hasToolCall(blocks: MessageBlock[], toolUseId: string | null | undefined): boolean {
+  return !!toolUseId && blocks.some(b => b.type === 'tool_call' && b.toolUseId === toolUseId);
+}
+
+/** The index of the last ``livePart`` row that holds this tool call, or -1. */
+export function lastPartWithCall(messages: ChatMessage[], toolUseId: string | null | undefined): number {
+  for (let i = messages.length - 1; i >= 0; i--) {
+    if (messages[i].livePart && hasToolCall(messages[i].blocks, toolUseId)) return i;
+  }
+  return -1;
+}
+
+/** ``blocks`` without ``retracted`` at the end of its last text block (the
+ *  runtime took that streamed text back). */
+export function withoutRetracted(blocks: MessageBlock[], retracted: string): MessageBlock[] {
+  const last = blocks[blocks.length - 1];
+  if (!retracted || last?.type !== 'text' || !last.content.endsWith(retracted)) return blocks;
+  const content = last.content.slice(0, -retracted.length);
+  return content
+    ? [...blocks.slice(0, -1), { ...last, content }]
+    : blocks.slice(0, -1);
 }
 
 /**

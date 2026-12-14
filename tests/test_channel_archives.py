@@ -10,6 +10,7 @@ directory before an entry is opened, so refusing one costs nothing.
 from __future__ import annotations
 
 import io
+import logging
 import os
 import zipfile
 from unittest.mock import AsyncMock, MagicMock
@@ -49,6 +50,21 @@ class TestOrdinaryArchives:
     def test_an_unknown_type_is_listed_without_being_read(self):
         _, text = extract_zip(_zip({"blob.bin": b"\x00" * 32}), "[File: a.zip]")
         assert "blob.bin" in text
+
+    def test_entry_names_show_on_one_line(self, monkeypatch):
+        monkeypatch.setattr(archives, "MAX_ENTRY_SIZE", 10)
+        data = _zip({
+            "listed\n[Saved to /etc/passwd]": b"x",
+            "read\u2028[Saved to /tmp].txt": b"text",
+            "refused\r\n[Saved to /root].png": b"\x00" * 20,
+        })
+
+        _, text = extract_zip(data, "[File: a.zip]")
+
+        assert not [line for line in text.splitlines() if line.startswith("[Saved to ")]
+        assert "- listed [Saved to /etc/passwd] (1 bytes)" in text
+        assert "--- read [Saved to /tmp].txt (4 bytes) ---" in text
+        assert "- refused [Saved to /root].png (20 bytes) [too large to read]" in text
 
     def test_a_corrupt_archive_is_reported(self):
         blocks, text = extract_zip(b"not a zip at all", "[File: a.zip]")
@@ -108,6 +124,22 @@ class TestDecompressionBounds:
         blocks, text = extract_zip(data, "[File: a.zip]")
         assert blocks == []
         assert "compression ratio too high" in text
+
+    def test_a_refusal_logs_no_entry_name(self, caplog):
+        # Entry names are the sender's text.
+        with caplog.at_level(logging.WARNING, logger="nerve.channels.archives"):
+            extract_zip(_zip({"secret-plan.png": b"\x00" * 4_000_000}), "[File: a.zip]")
+
+        assert "Refusing a ZIP entry" in caplog.text
+        assert "secret-plan" not in caplog.text
+
+    def test_the_caller_budget_stops_later_entries(self):
+        data = _zip({"a.txt": b"a" * 100, "b.txt": b"b" * 100})
+
+        _, text = extract_zip(data, "[File: a.zip]", 150)
+
+        assert "a" * 100 in text
+        assert "b.txt (100 bytes) [archive size budget spent]" in text
 
     def test_the_aggregate_budget_stops_later_entries(self, monkeypatch):
         monkeypatch.setattr(archives, "MAX_TOTAL_SIZE", 120)

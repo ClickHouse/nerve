@@ -1,10 +1,15 @@
-import { render, screen } from '@testing-library/react';
+import { render as renderAlone, screen } from '@testing-library/react';
+import type { ReactElement } from 'react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { setTokenReader } from '../../api/hosted';
 import { InlineMarkdown, MarkdownContent } from './MarkdownContent';
+import { AppMessageView } from './view/AppMessageView';
+
+// The message components take the environment of the app from its provider.
+const render = (ui: ReactElement) => renderAlone(ui, { wrapper: AppMessageView });
 
 // The real diagram renderer measures text in a browser and is a few
 // megabytes; the routing under test only needs to see which block got which

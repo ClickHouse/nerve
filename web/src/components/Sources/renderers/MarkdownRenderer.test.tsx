@@ -1,7 +1,12 @@
-import { render } from '@testing-library/react';
+import { render as renderAlone } from '@testing-library/react';
+import type { ReactElement } from 'react';
 import { describe, expect, it } from 'vitest';
 
 import { MarkdownRenderer } from './MarkdownRenderer';
+import { AppMessageView } from '../../Chat/view/AppMessageView';
+
+// The message components take the environment of the app from its provider.
+const render = (ui: ReactElement) => renderAlone(ui, { wrapper: AppMessageView });
 
 describe('MarkdownRenderer images', () => {
   it('does not load an image from another site', () => {

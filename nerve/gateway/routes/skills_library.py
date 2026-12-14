@@ -23,7 +23,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request
 
 from nerve.config import ensure_not_locked
 from nerve.gateway.auth import refuse_non_person, require_auth
-from nerve.gateway.diff import compute_file_diff
+from nerve.gateway.diff import compute_binary_file_diff, compute_file_diff
 from nerve.gateway.routes._deps import get_deps
 from nerve.gateway.routes.skills import SHADOWED_SKILL_IDS
 from nerve.identity import Actor
@@ -43,13 +43,13 @@ from nerve.skills.library import (
     REASON_UNAVAILABLE,
     REASON_WRITE_RATE_LIMITED,
     SKILL_FILE,
-    VERSION_RE,
     LibraryCatalog,
     LibraryItem,
     LibraryWriteError,
     Release,
     is_library_item_id,
     item_slug,
+    parse_version,
 )
 from nerve.skills.library_browse import (
     CODE_INVALID_REQUEST,
@@ -253,11 +253,20 @@ async def browse_library(
     }
 
 
+def _item_file(file: ContentFile) -> dict:
+    """A file of the item detail: ``{path, content}`` for a text file,
+    ``{path, size, binary: true}`` with no content for an image."""
+    if isinstance(file.content, bytes):
+        return {"path": file.path, "size": len(file.content), "binary": True}
+    return {"path": file.path, "content": file.content}
+
+
 @router.get(f"{PREFIX}/items/{{item_id:path}}")
 async def library_item(item_id: str):
-    """One item with its files as text: from the cache for an item of the
-    agent's set, else from its archive, which Nerve fetches by digest,
-    checks and keeps in the cache. For an item that is not in the set,
+    """One item with its files: from the cache for an item of the agent's
+    set, else from its archive, which Nerve fetches by digest, checks and
+    keeps in the cache. A text file has its text; an image has its size and
+    no content (:func:`_item_file`). For an item that is not in the set,
     Nerve asks the gateway each time whether the organization offers it.
     The detail of an item of the set has no use count (``agents`` null)."""
     item_id = _item_id(item_id)
@@ -292,7 +301,7 @@ async def library_item(item_id: str):
         "size": source.size,
         "agents": found.agents if found is not None else None,
         "installed_by": _installed_by(browser.library.catalog, item_id),
-        "files": [{"path": f.path, "content": f.content} for f in files],
+        "files": [_item_file(f) for f in files],
     }
 
 
@@ -353,24 +362,23 @@ async def remove_library_item(item_id: str, actor: Actor = Depends(require_auth)
     return await _change_answer(engine, item_id)
 
 
-def _release_query(version: str | None, digest: str | None) -> tuple[str, str]:
-    """The release that the page showed, from the query: ``version``
-    (``MAJOR.MINOR.PATCH``) and ``digest`` (``sha256:<64 hex>``)."""
-    if (
-        version is None or not VERSION_RE.fullmatch(version)
-        or digest is None or not DIGEST_RE.fullmatch(digest)
-    ):
+def _release_query(version: str | None, digest: str | None) -> tuple[int, str]:
+    """The release that the page showed, from the query: ``version`` (the
+    version number in decimal digits, without a sign or a leading zero) and
+    ``digest`` (``sha256:<64 hex>``)."""
+    number = parse_version(version)
+    if number is None or digest is None or not DIGEST_RE.fullmatch(digest):
         raise _error(
             STATUS_INVALID_RELEASE, CODE_INVALID_RELEASE,
             "The request does not name a valid version and digest.",
         )
-    return version, digest
+    return number, digest
 
 
 @router.put(f"{PREFIX}/pins/{{item_id:path}}")
 async def pin_library_item(
     item_id: str,
-    version: str | None = Query(default=None, description="The version that the page showed."),
+    version: str | None = Query(default=None, description="The version number that the page showed."),
     digest: str | None = Query(default=None, description="The digest that the page showed."),
     actor: Actor = Depends(require_auth),
 ):
@@ -418,13 +426,18 @@ def _release(release: LibraryItem | Release) -> dict:
 
 def _diff_files(served: list[ContentFile], latest: list[ContentFile]) -> list[dict]:
     """The diff of each file of two releases: ``SKILL.md`` first, then the
-    other paths in byte order. Blocking."""
+    other paths in byte order. An image gives a diff with ``binary`` true
+    and no lines; it is ``unchanged`` when its bytes are the same. Blocking."""
     old = {f.path: f.content for f in served}
     new = {f.path: f.content for f in latest}
     paths = sorted(old.keys() | new.keys(), key=lambda p: (p != SKILL_FILE, p.encode()))
     diffs = []
     for path in paths:
-        diff = compute_file_diff(old.get(path), new.get(path), path)
+        before, after = old.get(path), new.get(path)
+        if isinstance(before, bytes) or isinstance(after, bytes):
+            diffs.append(compute_binary_file_diff(before, after, path))
+            continue
+        diff = compute_file_diff(before, after, path)
         # The page shows the patch only.
         diff.pop("markdown_content", None)
         diff.pop("markdown_truncated", None)
@@ -461,7 +474,7 @@ async def library_offer(item_id: str):
 @router.post(f"{PREFIX}/copies/{{item_id:path}}")
 async def copy_library_item(
     item_id: str,
-    version: str | None = Query(default=None, description="The version that the page showed."),
+    version: str | None = Query(default=None, description="The version number that the page showed."),
     digest: str | None = Query(default=None, description="The digest that the page showed."),
     actor: Actor = Depends(require_auth),
 ):
@@ -469,9 +482,11 @@ async def copy_library_item(
     release that Nerve serves, which ``version`` and ``digest`` name as the
     page showed it; then the library skill is off. Nerve writes the
     frontmatter of the copy from the name, the description and the version
-    of the release. The copy has no link to the library, and the request
-    makes no request to the gateway. The install of the item stays: the
-    page offers Remove for it.
+    of the release, the number as a quoted string (``version: "3"``). The
+    copy has no link to the library, and the request makes no request to
+    the gateway. The install of the item stays. The Skills library offers
+    Remove for an install from the console or from this agent, when changes
+    are allowed.
 
     ``409 release_changed`` when Nerve serves another release now, ``409
     item_required`` for a Required item, ``409 skill_exists`` when
@@ -507,7 +522,7 @@ async def copy_library_item(
     try:
         await mgr.make_own_copy(
             item_id, copy_id, library.folder(item.digest),
-            name=item.name, description=item.description, version=item.version,
+            name=item.name, description=item.description, version=str(item.version),
         )
     except (SkillExistsError, ReadOnlySkillError):
         raise _error(

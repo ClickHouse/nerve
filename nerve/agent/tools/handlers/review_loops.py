@@ -323,7 +323,9 @@ REVIEW_LOOP_SPECS = [
             "evidence-backed verdict; the server iterates until the criteria "
             "pass or caps fire (iterations, dollar budget, no-progress). "
             "Cross-vendor legs supported (e.g. Claude implements, Codex "
-            "verifies). The current session becomes the loop's observer."
+            "verifies). The current session becomes the loop's observer. "
+            "A cap, a verifier error or a restart parks the loop in "
+            "awaiting_user, and the user gets a decision card."
         ),
         input_schema=REVIEW_LOOP_START_SCHEMA,
         handler=review_loop_start_handler,

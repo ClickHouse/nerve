@@ -826,7 +826,8 @@ async def test_snapshot_and_summary_shapes(reg):
     }
     assert snap["capabilities"] == {
         "stop_task": False, "transcript": False, "output": False,
-        "interrupt_spares_background": False, "quiet_after_minutes": 10,
+        "interrupt_spares_background": False, "steer": False,
+        "quiet_after_minutes": 10,
     }
     empty = await reg.snapshot("s-empty")
     assert empty["agents"] == [] and empty["summary"]["total"] == 0

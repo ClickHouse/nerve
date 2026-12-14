@@ -11,12 +11,22 @@ native id as its own.
 The backend here is a fake that records each ``SessionSpec``. Its clients
 report native ids as the real ones do: a Claude fork has no id until the
 CLI sends one, a Codex fork has its new thread id at once.
+
+A runtime cannot always branch at the fork turn: the Claude CLI does not
+find a turn that a later compaction of the parent dropped. The backend
+then writes the fork's conversation, and the fork resumes it as its own
+(the last two sections).
 """
 
 from __future__ import annotations
 
 import asyncio
 import contextlib
+import json
+import os
+import re
+import stat
+from types import SimpleNamespace
 
 import pytest
 from claude_agent_sdk import ClaudeAgentOptions
@@ -27,13 +37,15 @@ from nerve.agent.backends.base import (
     SessionSpec,
     TransportDiedError,
 )
-from nerve.agent.backends.claude import ClaudeClient
+from nerve.agent.backends.claude import ClaudeBackend, ClaudeClient
 from nerve.agent.backends.events import TextDelta, TurnCompleted
 from nerve.agent.engine import AgentEngine
 from nerve.config import NerveConfig
 
 PARENT_NATIVE = "sdk-parent"
 FORK_OWN = "sdk-fork-own"
+# A conversation that the backend wrote for a fork.
+WRITTEN = "sdk-written"
 
 
 class _Client:
@@ -118,6 +130,11 @@ class _Backend:
         # Resume targets that the runtime finds missing only when it
         # connects (Codex): it starts a fresh thread and says so.
         self.drop_resume_of: set[str] = set()
+        # (source, turn) the runtime cannot branch at -> the conversation
+        # that the backend writes for the fork.
+        self.written: dict[tuple[str, str], str] = {}
+        self.write_calls: list[tuple[str, str]] = []
+        self.write_error: Exception | None = None
 
     def default_model(self, source):
         return "claude-test"
@@ -127,6 +144,12 @@ class _Backend:
 
     def validate_resume_target(self, native_id, cwd):
         return native_id not in self.missing
+
+    def write_fork_conversation(self, native_id, turn_id, cwd):
+        self.write_calls.append((native_id, turn_id))
+        if self.write_error is not None:
+            raise self.write_error
+        return self.written.get((native_id, turn_id))
 
     async def create_client(self, spec):
         self.specs.append(spec)
@@ -601,3 +624,176 @@ async def test_a_fork_moved_under_another_session_still_forks(tmp_path, db):
 
     await _run(engine, fork_id)
     assert (backend.specs[0].fork, backend.specs[0].resume_native_id) == (True, PARENT_NATIVE)
+
+
+# --------------------------------------------------------------------------- #
+#  A turn that the runtime cannot branch at                                    #
+# --------------------------------------------------------------------------- #
+
+
+@pytest.mark.asyncio
+async def test_a_turn_the_runtime_cannot_branch_at_gets_a_written_conversation(tmp_path, db):
+    engine, backend, fork_id = await _setup(
+        tmp_path, db, ["crash", "crash", "ok"], at_turn=True,
+    )
+    backend.written[(PARENT_NATIVE, "p-turn-1")] = WRITTEN
+
+    out = await _run(engine, fork_id)
+    assert out.startswith("Agent error:")
+    # Both attempts resume the one written conversation: the runtime gets
+    # no fork, and nothing is written a second time.
+    assert [
+        (s.fork, s.resume_native_id, s.fork_last_turn_id) for s in backend.specs
+    ] == [(False, WRITTEN, None), (False, WRITTEN, None)]
+    assert backend.write_calls == [(PARENT_NATIVE, "p-turn-1")]
+    row = await db.get_session(fork_id)
+    assert row["sdk_session_id"] == WRITTEN
+    # Kept until a turn completes in the fork's own conversation.
+    assert row["fork_source_native_id"] == PARENT_NATIVE
+
+    await _run(engine, fork_id, "again")
+    assert backend.write_calls == [(PARENT_NATIVE, "p-turn-1")]
+    assert (backend.specs[2].fork, backend.specs[2].resume_native_id) == (False, WRITTEN)
+    row = await db.get_session(fork_id)
+    assert row["sdk_session_id"] == WRITTEN
+    assert row["fork_source_native_id"] is None
+
+
+@pytest.mark.asyncio
+async def test_a_write_that_fails_leaves_the_fork_to_the_runtime(tmp_path, db):
+    engine, backend, fork_id = await _setup(tmp_path, db, ["ok"], at_turn=True)
+    backend.write_error = OSError("no space left on device")
+
+    await _run(engine, fork_id)
+    spec = backend.specs[0]
+    assert (spec.fork, spec.resume_native_id, spec.fork_last_turn_id) == (
+        True, PARENT_NATIVE, "p-turn-1",
+    )
+    assert (await db.get_session(fork_id))["sdk_session_id"] == FORK_OWN
+
+
+# --------------------------------------------------------------------------- #
+#  Claude: a turn that a compaction of the source dropped                      #
+# --------------------------------------------------------------------------- #
+
+
+def _entry(kind: str, uuid: str | None, **fields) -> dict:
+    """One entry of a CLI history file of the conversation ``conv-1``."""
+    entry = {"type": kind, "sessionId": "conv-1", **fields}
+    if uuid is not None:
+        entry["uuid"] = uuid
+    return entry
+
+
+def _compaction(uuid: str, kept: list[str]) -> dict:
+    """The entry that the CLI writes when it compacts the conversation and
+    keeps the earlier entries *kept*."""
+    return _entry(
+        "system", uuid, subtype="compact_boundary", parentUuid=None,
+        compactMetadata={
+            "trigger": "auto",
+            "preservedSegment": {"headUuid": kept[0], "tailUuid": kept[-1]},
+            "preservedMessages": {"uuids": kept},
+        },
+    )
+
+
+# Four turns, each ends with its ``answer-N`` entry, and two compactions:
+# the first keeps answer-2, the second keeps answer-3.
+_HISTORY = [
+    _entry("ai-title", None, aiTitle="a chat"),
+    _entry("user", "ask-1", parentUuid=None),
+    _entry("assistant", "answer-1", parentUuid="ask-1"),
+    _entry("last-prompt", None),
+    _entry("user", "ask-2", parentUuid="answer-1"),
+    _entry("assistant", "answer-2", parentUuid="ask-2"),
+    _compaction("compaction-1", ["answer-2"]),
+    _entry("user", "summary-1", parentUuid="compaction-1", isCompactSummary=True),
+    _entry("user", "ask-3", parentUuid="summary-1"),
+    _entry("assistant", "answer-3", parentUuid="ask-3"),
+    _compaction("compaction-2", ["answer-3"]),
+    _entry("user", "summary-2", parentUuid="compaction-2", isCompactSummary=True),
+    _entry("user", "ask-4", parentUuid="summary-2"),
+    _entry("assistant", "answer-4", parentUuid="ask-4"),
+]
+
+
+def _history_lines(entries: list[dict], session_id: str = "conv-1") -> list[str]:
+    """The lines of a history file as the CLI writes them: no spaces."""
+    return [
+        json.dumps({**entry, "sessionId": session_id}, separators=(",", ":"))
+        for entry in entries
+    ]
+
+
+def _claude_with_history(tmp_path, monkeypatch, entries: list[dict]):
+    """A ClaudeBackend on a host where the CLI's history of ``conv-1`` is
+    *entries*. Returns it with the cwd and the directory of the history."""
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    home = tmp_path / "home"
+    monkeypatch.setenv("HOME", str(home))
+    project = home / ".claude" / "projects" / re.sub(
+        r"[^a-zA-Z0-9]", "-", os.path.realpath(str(ws)),
+    )
+    project.mkdir(parents=True)
+    (project / "conv-1.jsonl").write_text("\n".join(_history_lines(entries)) + "\n")
+    backend = ClaudeBackend(SimpleNamespace(config=lambda: SimpleNamespace()))
+    return backend, str(ws), project
+
+
+@pytest.mark.parametrize(("turn", "entries_kept"), [
+    ("answer-1", 3),  # before both compactions
+    ("answer-2", 6),  # kept by the first compaction, dropped by the last
+])
+def test_claude_writes_the_fork_of_a_turn_that_the_last_compaction_dropped(
+    tmp_path, monkeypatch, turn, entries_kept,
+):
+    backend, cwd, project = _claude_with_history(tmp_path, monkeypatch, _HISTORY)
+    source = (project / "conv-1.jsonl").read_bytes()
+
+    fork_id = backend.write_fork_conversation("conv-1", turn, cwd)
+
+    # The source's history up to the turn, under the fork's id.
+    assert fork_id and fork_id != "conv-1"
+    written = project / f"{fork_id}.jsonl"
+    assert written.read_text().splitlines() == _history_lines(
+        _HISTORY[:entries_kept], fork_id,
+    )
+    assert written.read_bytes().endswith(b"\n")
+    assert stat.S_IMODE(written.stat().st_mode) == 0o600
+    assert backend.validate_resume_target(fork_id, cwd)
+    # Nothing else changed.
+    assert (project / "conv-1.jsonl").read_bytes() == source
+    assert sorted(p.name for p in project.iterdir()) == sorted(
+        ["conv-1.jsonl", written.name],
+    )
+
+
+@pytest.mark.parametrize("turn", [
+    "answer-3",  # kept by the last compaction: the CLI loads it
+    "answer-4",  # after the last compaction
+    "answer-9",  # not in the history
+])
+def test_claude_leaves_a_turn_that_the_cli_finds_to_the_cli(tmp_path, monkeypatch, turn):
+    backend, cwd, project = _claude_with_history(tmp_path, monkeypatch, _HISTORY)
+
+    assert backend.write_fork_conversation("conv-1", turn, cwd) is None
+    assert backend.write_fork_conversation("conv-9", "answer-1", cwd) is None
+    assert [p.name for p in project.iterdir()] == ["conv-1.jsonl"]
+
+
+def test_claude_counts_only_a_compaction_of_the_conversation(tmp_path, monkeypatch):
+    # After the turn: a tool result that shows lines of a history file (the
+    # turn's entry and a compaction), and the compaction of a sub-agent.
+    quoted = "\n".join(_history_lines([_HISTORY[2], _HISTORY[6]]))
+    backend, cwd, project = _claude_with_history(tmp_path, monkeypatch, [
+        *_HISTORY[:3],
+        _entry("user", "ask-2", parentUuid="answer-1"),
+        _entry("user", "result-2", parentUuid="ask-2", message={"content": quoted}),
+        {**_compaction("agent-compaction", ["agent-answer"]), "isSidechain": True},
+        _entry("assistant", "answer-2", parentUuid="result-2"),
+    ])
+
+    assert backend.write_fork_conversation("conv-1", "answer-1", cwd) is None
+    assert [p.name for p in project.iterdir()] == ["conv-1.jsonl"]

@@ -32,8 +32,10 @@ applies again when the source does not mark the skill required.
 from __future__ import annotations
 
 import asyncio
+import datetime
 import errno
 import io
+import itertools
 import logging
 import os
 import re
@@ -44,12 +46,13 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from types import MappingProxyType
-from typing import Any
+from typing import Any, NamedTuple
 
 import yaml
 
 from nerve.config import ensure_not_locked, is_locked
 from nerve.db import Database
+from nerve.skills.library_files import KIND_IMAGE, file_kind
 from nerve.skills.sources import (
     SOURCE_PLATFORM,
     SOURCE_WORKSPACE,
@@ -77,12 +80,16 @@ __all__ = [
     "SessionSkill",
     "SessionSkillSet",
     "SkillContent",
+    "SkillContentError",
     "SkillCopyError",
     "SkillExistsError",
+    "SkillFile",
+    "SkillFileList",
     "SkillIdError",
     "SkillManager",
     "SkillMeta",
     "SkillNotInSessionError",
+    "frontmatter_problem",
     "validate_skill_id",
 ]
 
@@ -125,6 +132,19 @@ class SkillContent(SkillMeta):
 
 
 @dataclass(frozen=True)
+class SkillFile:
+    """A file of a skill folder (:meth:`SkillManager.read_reference`).
+    ``path`` is the real path of the file, and ``rel`` its path relative to
+    the skill folder. ``text`` is ``None`` for an image, and for another
+    file that is not UTF-8 text."""
+
+    path: Path
+    rel: str
+    size: int
+    text: str | None
+
+
+@dataclass(frozen=True)
 class SessionSkill:
     """One read-only skill of a session, as it was when the session's system
     prompt was built."""
@@ -164,6 +184,12 @@ def _slugify(name: str) -> str:
 
 class SkillIdError(ValueError):
     """Raised for a string that is not a skill id."""
+
+
+class SkillContentError(ValueError):
+    """Raised for a SKILL.md text whose frontmatter has a problem
+    (:func:`frontmatter_problem`). The message is the sentence of the
+    problem. Nerve wrote nothing."""
 
 
 class ReadOnlySkillError(RuntimeError):
@@ -250,31 +276,129 @@ def _workspace_id(skill_id: str) -> str:
     return skill_id
 
 
+# The line that opens and closes a frontmatter block.
+FRONTMATTER_DELIMITER = "---"
+# The byte-order mark. Nerve skips it at the start of a SKILL.md.
+_BOM = "\ufeff"
+
+
+class FrontmatterBlock(NamedTuple):
+    """The frontmatter block of a SKILL.md text (:func:`_frontmatter_block`)."""
+
+    #: Whether the text opens a block.
+    opened: bool
+    #: The YAML text of the block, without outer white space. ``None`` when
+    #: the text opens no block, or opens a block and does not close it.
+    yaml: str | None
+    #: The line of the text where the YAML text starts, from 1.
+    yaml_line: int
+    #: The text after the block, without outer white space. For a text
+    #: without a closed block: the text as it is, after the byte-order mark.
+    body: str
+
+
+def _frontmatter_block(raw: str) -> FrontmatterBlock:
+    """The frontmatter block of the SKILL.md text ``raw``: the block that
+    :func:`_parse_skill_md`, :func:`frontmatter_problem` and the checks of
+    a proposal read. A byte-order mark at the start is skipped. The block
+    opens with ``---`` at the start of the text without its outer white
+    space, and closes at the next ``---``."""
+    text = raw.removeprefix(_BOM)
+    stripped = text.strip()
+    delimiter = len(FRONTMATTER_DELIMITER)
+    if not stripped.startswith(FRONTMATTER_DELIMITER):
+        return FrontmatterBlock(False, None, 1, text)
+    end = stripped.find(FRONTMATTER_DELIMITER, delimiter)
+    if end == -1:
+        return FrontmatterBlock(True, None, 1, text)
+    head = stripped[delimiter:end]
+    start = len(text) - len(text.lstrip()) + delimiter + len(head) - len(head.lstrip())
+    return FrontmatterBlock(
+        True, head.strip(), text.count("\n", 0, start) + 1, stripped[end + delimiter:].strip(),
+    )
+
+
 def _parse_skill_md(raw: str) -> tuple[dict, str]:
     """Parse SKILL.md into (frontmatter_dict, body_content).
 
-    Frontmatter is delimited by --- lines at the top of the file.
+    The frontmatter is the YAML of the block of :func:`_frontmatter_block`.
+    It is ``{}`` when the text has no closed block, and when the YAML does
+    not load or is not a mapping.
     """
+    block = _frontmatter_block(raw)
     frontmatter: dict = {}
-    body = raw
+    if block.yaml is not None:
+        try:
+            loaded = yaml.safe_load(block.yaml)
+        except yaml.YAMLError as e:
+            logger.warning("Failed to parse SKILL.md frontmatter: %s", e)
+        else:
+            if isinstance(loaded, dict):
+                frontmatter = loaded
+            elif loaded is not None:
+                logger.warning(
+                    "SKILL.md frontmatter is not a mapping (%s): Nerve uses no key of it",
+                    type(loaded).__name__,
+                )
+    return frontmatter, block.body
 
-    stripped = raw.strip()
-    if stripped.startswith("---"):
-        # Find the closing ---
-        end_idx = stripped.find("---", 3)
-        if end_idx != -1:
-            yaml_block = stripped[3:end_idx].strip()
-            body = stripped[end_idx + 3:].strip()
-            try:
-                frontmatter = yaml.safe_load(yaml_block) or {}
-            except yaml.YAMLError as e:
-                logger.warning("Failed to parse SKILL.md frontmatter: %s", e)
 
-    return frontmatter, body
+def _yaml_kind(value: Any) -> str:
+    """What YAML read ``value`` as, for a sentence: a value that is not text."""
+    if value is None:
+        return "null (no value)"
+    if isinstance(value, bool):
+        return "true or false"
+    if isinstance(value, (int, float)):
+        return "a number"
+    if isinstance(value, list):
+        return "a list"
+    if isinstance(value, dict):
+        return "a mapping"
+    if isinstance(value, datetime.date):
+        return "a date"
+    return "a value that is not text"
 
 
-# The line that opens and closes a frontmatter block.
-FRONTMATTER_DELIMITER = "---"
+def frontmatter_problem(raw: str, subject: str = "The frontmatter") -> str | None:
+    """What is wrong with the frontmatter of the SKILL.md text ``raw``, as
+    one or two sentences that start with ``subject``; ``None`` when nothing
+    is. The block is the block of :func:`_frontmatter_block`.
+
+    A problem is: a block with no closing ``---``; YAML that does not load
+    (with the line of ``raw`` where the YAML reader stopped, when it gives
+    one); YAML that is not a mapping; a ``name`` that is not text or is
+    empty; a ``description`` that is not text (an empty description is
+    correct). A text with no block has no problem: the name is then the id
+    of the skill, and the description is empty."""
+    block = _frontmatter_block(raw)
+    if not block.opened:
+        return None
+    if block.yaml is None:
+        return f"{subject} opens with --- and has no closing --- line."
+    try:
+        loaded = yaml.safe_load(block.yaml)
+    except (yaml.YAMLError, RecursionError) as e:
+        mark = getattr(e, "problem_mark", None) or getattr(e, "context_mark", None)
+        if mark is None:
+            return f"{subject} is not valid YAML."
+        return f"{subject} is not valid YAML: look at line {block.yaml_line + mark.line} of the file."
+    if loaded is None:
+        return None
+    if not isinstance(loaded, dict):
+        return (
+            f"{subject} is not a YAML mapping: YAML reads it as {_yaml_kind(loaded)}. Write it as "
+            "lines of key: value, for example name: and description:."
+        )
+    for key in ("name", "description"):
+        if key in loaded and not isinstance(loaded[key], str):
+            return (
+                f"{subject} has a {key} that is not text: YAML reads it as {_yaml_kind(loaded[key])}. "
+                f"Write the {key} as text, in quotes if necessary."
+            )
+    if "name" in loaded and not loaded["name"].strip():
+        return f"{subject} has an empty name. Write a name, or remove the name line."
+    return None
 
 
 def _body_after_frontmatter(raw: str) -> str:
@@ -344,7 +468,6 @@ def _build_skill_md(name: str, description: str, body: str = "", version: str = 
     return "\n\n".join(parts) + "\n"
 
 
-_BOM = "\ufeff"
 # The name of the folder of an own copy before it is in place: beside
 # ``skills/``, hidden. A crash can leave one behind.
 COPY_FOLDER_PREFIX = ".skill-copy-"
@@ -355,6 +478,75 @@ def _files_under(root: Path) -> list[str]:
     if not root.is_dir():
         return []
     return sorted(str(f.relative_to(root)) for f in root.rglob("*") if f.is_file())
+
+
+# The folder of a skill whose files skill_run_script runs.
+SCRIPTS_DIR = "scripts"
+# The most files of a skill that skill_get names, in path order.
+MAX_LISTED_FILES = 200
+# The most entries (files and folders) of a skill folder that one listing
+# looks at. A larger folder is not read in full.
+MAX_WALKED_ENTRIES = 10_000
+
+
+class SkillFileList(NamedTuple):
+    """The files of a skill folder that the skill tools name
+    (:meth:`SkillManager.list_files`). ``paths`` are the first
+    :data:`MAX_LISTED_FILES` of them in path order, and ``more`` is the
+    number of the other files that the walk found. ``walked`` is the number
+    of entries that the walk looked at. ``complete`` is false when the walk
+    stopped at its bound before it looked at the whole folder: then the
+    folder can have more files than ``paths`` and ``more`` count."""
+
+    paths: list[str]
+    more: int
+    complete: bool
+    walked: int
+
+
+def _skill_files(folder: Path, max_entries: int) -> SkillFileList:
+    """The files of the skill folder ``folder`` that the skill tools name:
+    each file other than ``SKILL.md`` and the files under ``scripts/``, as
+    paths relative to the folder. A file or folder whose name starts with a
+    dot is left out, and so is all that a hidden folder holds. A link to a
+    folder is not followed. The walk looks at no more than ``max_entries``
+    entries. Blocking."""
+    files: list[str] = []
+    left = max_entries
+    complete = True
+    # The folders to read, as (path relative to the skill folder, path).
+    pending: list[tuple[str, str]] = [("", os.fspath(folder))]
+    while pending and complete:
+        here, path = pending.pop()
+        try:
+            with os.scandir(path) as scan:
+                # One more than is left, to see that the bound is passed.
+                entries = list(itertools.islice(scan, left + 1))
+        except OSError:
+            continue
+        if len(entries) > left:
+            entries, complete = entries[:left], False
+        left -= len(entries)
+        # The last folder in name order goes on the stack first.
+        for entry in sorted(entries, key=lambda e: e.name, reverse=True):
+            if entry.name.startswith("."):
+                continue
+            rel = f"{here}/{entry.name}" if here else entry.name
+            try:
+                is_folder = entry.is_dir()
+                linked = entry.is_symlink()
+            except OSError:
+                is_folder = linked = False
+            if is_folder:
+                if not linked and rel != SCRIPTS_DIR:
+                    pending.append((rel, entry.path))
+            elif rel != "SKILL.md":
+                files.append(rel)
+    files.sort()
+    return SkillFileList(
+        paths=files[:MAX_LISTED_FILES], more=max(0, len(files) - MAX_LISTED_FILES),
+        complete=complete, walked=max_entries - left,
+    )
 
 
 class SkillManager:
@@ -867,8 +1059,9 @@ class SkillManager:
         Nerve writes the frontmatter of the copy from ``name``,
         ``description`` and ``version``. After it comes the text of
         ``source/SKILL.md`` after its frontmatter block, as it is and with
-        no parse, so no frontmatter key of that file gets into the copy. The
-        files under ``references/`` are copied as they are. The copy is
+        no parse, so no frontmatter key of that file gets into the copy.
+        Each other file of ``source`` is copied byte for byte, at the same
+        path. The copy is
         written into a new hidden folder beside ``skills/`` and renamed into
         place; an existing ``skills/<copy_id>`` is never changed. When the
         off step fails, the copy is removed.
@@ -912,7 +1105,7 @@ class SkillManager:
                     "Nerve cannot write the name and the description of this skill "
                     "as the frontmatter of a copy."
                 )
-            references = source / "references"
+            others = [rel for rel in _files_under(source) if rel != "SKILL.md"]
             skills_dir.mkdir(parents=True, exist_ok=True)
             if os.path.lexists(target):
                 raise SkillExistsError(copy_id)
@@ -923,9 +1116,9 @@ class SkillManager:
             os.mkdir(folder)
             try:
                 (folder / "SKILL.md").write_bytes(text.encode("utf-8"))
-                for rel in _files_under(references):
-                    (folder / "references" / rel).parent.mkdir(parents=True, exist_ok=True)
-                    shutil.copyfile(references / rel, folder / "references" / rel)
+                for rel in others:
+                    (folder / rel).parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copyfile(source / rel, folder / rel)
                 if os.path.lexists(target):
                     raise SkillExistsError(copy_id)
                 try:
@@ -951,7 +1144,13 @@ class SkillManager:
             raise
 
     async def update_skill(self, skill_id: str, content: str) -> SkillMeta | None:
-        """Update SKILL.md content (full raw file), re-parse frontmatter, sync DB."""
+        """Update SKILL.md content (full raw file), re-parse frontmatter, sync DB.
+
+        Raises :class:`SkillContentError` for a frontmatter with a problem
+        (:func:`frontmatter_problem`), before Nerve writes: the file stays
+        as it is. A text with no frontmatter block is written: its name is
+        the id, and its description is empty.
+        """
         ensure_not_locked("update a skill")
         skill_id = validate_skill_id(skill_id)
         self._refuse_read_only(skill_id)
@@ -959,13 +1158,18 @@ class SkillManager:
         skill_md = skill_dir / "SKILL.md"
         if not skill_md.exists():
             return None
+        problem = frontmatter_problem(content)
+        if problem is not None:
+            raise SkillContentError(problem)
 
         await asyncio.to_thread(skill_md.write_text, content, encoding="utf-8")
 
-        # Re-parse and sync
-        fm, body = _parse_skill_md(content)
-        name = fm.get("name", skill_id)
-        description = fm.get("description", "")
+        # Re-parse and sync. The name and the description come only from text.
+        fm, _ = _parse_skill_md(content)
+        name = fm.get("name")
+        name = name if isinstance(name, str) and name.strip() else skill_id
+        description = fm.get("description")
+        description = description if isinstance(description, str) else ""
         version = fm.get("version", "1.0.0")
 
         await self.db.upsert_skill(
@@ -1047,6 +1251,20 @@ class SkillManager:
             return []
         return await asyncio.to_thread(_files_under, entry.path / "references")
 
+    async def list_files(
+        self, skill_id: str, skill_set: SessionSkillSet | None = None,
+    ) -> SkillFileList:
+        """The files of a skill that ``skill_read_reference`` reads: each
+        file of the skill folder other than ``SKILL.md`` and the files under
+        ``scripts/``, as paths relative to the skill folder. Hidden names are
+        left out. At most :data:`MAX_LISTED_FILES` paths in path order, and
+        the walk looks at no more than :data:`MAX_WALKED_ENTRIES` entries
+        (:class:`SkillFileList`)."""
+        entry = self.resolve(skill_id, skill_set)
+        if entry is None:
+            return SkillFileList(paths=[], more=0, complete=True, walked=0)
+        return await asyncio.to_thread(_skill_files, entry.path, MAX_WALKED_ENTRIES)
+
     async def list_scripts(
         self, skill_id: str, skill_set: SessionSkillSet | None = None,
     ) -> list[str]:
@@ -1058,21 +1276,43 @@ class SkillManager:
 
     async def read_reference(
         self, skill_id: str, rel_path: str, skill_set: SessionSkillSet | None = None,
-    ) -> str | None:
-        """Read a reference file from a skill."""
+    ) -> SkillFile | None:
+        """A file of a skill. ``rel_path`` is first a path relative to the
+        ``references/`` folder of the skill, then, when no file is there, a
+        path relative to the skill folder. The real path of the file (after
+        each link) must be inside the skill folder. ``None`` when no such
+        file exists.
+
+        The text of a text file is read as text. An image
+        (:func:`~nerve.skills.library_files.file_kind`) has no text, and
+        neither does another file that is not UTF-8 text."""
         entry = self.resolve(skill_id, skill_set)
         if entry is None:
             return None
         skill_dir = entry.path
-        ref_file = skill_dir / "references" / rel_path
-        # Prevent path traversal
-        try:
-            ref_file.resolve().relative_to(skill_dir.resolve())
-        except ValueError:
+
+        def _read() -> SkillFile | None:
+            root = skill_dir.resolve()
+            for candidate in (skill_dir / "references" / rel_path, skill_dir / rel_path):
+                # Prevent path traversal, also through a link.
+                real = candidate.resolve()
+                try:
+                    rel = real.relative_to(root).as_posix()
+                except ValueError:
+                    continue
+                if not real.is_file():
+                    continue
+                size = real.stat().st_size
+                if file_kind(rel) == KIND_IMAGE:
+                    return SkillFile(real, rel, size, None)
+                try:
+                    text = real.read_text(encoding="utf-8")
+                except UnicodeDecodeError:
+                    text = None
+                return SkillFile(real, rel, size, text)
             return None
-        if not ref_file.exists() or not ref_file.is_file():
-            return None
-        return await asyncio.to_thread(ref_file.read_text, encoding="utf-8")
+
+        return await asyncio.to_thread(_read)
 
     async def run_script(
         self,

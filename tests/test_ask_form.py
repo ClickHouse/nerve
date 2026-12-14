@@ -565,6 +565,7 @@ def _claude_backend(tmp_path: Path):
         registry=build_default_registry(),
         tool_ctx_factory=lambda session_id: ToolContext(session_id=session_id),
         external_mcp_servers=lambda: [],
+        library=lambda: None,
     ))
 
 

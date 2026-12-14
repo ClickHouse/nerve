@@ -161,7 +161,7 @@ class TestDefaultRegistry:
             "list_sources", "poll_source",
             # notifications
             "notify", "ask_user", "react", "send_sticker", "send_file",
-            "send_channel_message",
+            "send_channel_message", "list_channel_conversations",
             # forms
             "ask_form",
             # mcp admin

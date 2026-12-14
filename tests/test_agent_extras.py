@@ -226,7 +226,7 @@ def _codex_client(tmp_path):
     })
     backend = CodexBackend(BackendDeps(
         config=lambda: cfg, db=None, registry=None, tool_ctx_factory=lambda sid: None,
-        external_mcp_servers=lambda: [], gateway_port=lambda: None,
+        external_mcp_servers=lambda: [], library=lambda: None, gateway_port=lambda: None,
         mint_session_token=lambda sid: "",
     ))
     return CodexClient(backend, SessionSpec(

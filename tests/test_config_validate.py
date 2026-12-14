@@ -616,6 +616,30 @@ class TestScheduleChecking:
 
         assert result.ok, result.errors
 
+    @pytest.mark.parametrize("enabled", [True, False])
+    def test_bad_schedule_of_a_hosted_source_entry_is_an_error(self, tmp_path, enabled):
+        """An entry of sync.hosted_sources is not a field of sync, and its
+        schedule is the trigger of its runner all the same."""
+        result = self._run(
+            tmp_path, "1h",
+            "sync:\n  hosted_sources:\n    example:\n"
+            f"      enabled: {str(enabled).lower()}\n"
+            "      schemas: [example.note/1]\n      schedule: '99 * * * *'\n",
+        )
+
+        assert not result.ok
+        assert any(
+            e.startswith("sync.hosted_sources.example.schedule: ") and "99 * * * *" in e for e in result.errors
+        )
+
+    def test_valid_schedule_of_a_hosted_source_entry_passes(self, tmp_path):
+        result = self._run(
+            tmp_path, "1h",
+            "sync:\n  hosted_sources:\n    example:\n      schemas: [example.note/1]\n      schedule: 30m\n",
+        )
+
+        assert result.ok, result.errors
+
     def test_unset_env_ref_in_a_schedule_is_not_flagged(self, tmp_path, monkeypatch):
         """The missing variable is already reported; the literal ${VAR} text is
         not a second, separate mistake."""

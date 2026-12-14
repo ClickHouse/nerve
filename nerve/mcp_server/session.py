@@ -11,17 +11,29 @@ same session id.
 No DB migration is needed: the satellite is just a regular ``sessions``
 row with ``source="external"`` and ``metadata`` JSON carrying the client
 name, the raw mcp-session-id, and an optional client-supplied id.
+
+A person's client (external mode, see :mod:`nerve.mcp_server.person`) gets
+one open satellite session for each client name, which the person creates and
+causes. A person's request has no MCP session, so each request finds the
+session again, from the person and the client name. Each request of that
+client uses the same session, until the person archives or deletes it; then
+the next call starts a new one. Its ID contains the person's actor ID (see
+:meth:`SatelliteSessionResolver.resolve_person`).
 """
 
 from __future__ import annotations
 
+import asyncio
 import logging
+import re
+import weakref
 from typing import TYPE_CHECKING
 
 from nerve.session_origin import external_origin
 
 if TYPE_CHECKING:
     from nerve.db import Database
+    from nerve.identity import Actor
 
 logger = logging.getLogger(__name__)
 
@@ -40,6 +52,28 @@ def _sanitize_client_name(name: str | None) -> str:
 
 
 _CODEX_CLIENT_NAMES = {"codex", "codex_exec", "codex_tui"}
+
+# The client name in a person's satellite session ID is at most this long.
+# The gateway names the client in the actor context, from what the client
+# says about itself.
+_PERSON_CLIENT_NAME_MAX = 64
+
+
+def _person_client(name: str | None) -> str:
+    """The client name of a person's satellite session: made safe, and cut."""
+    return _sanitize_client_name(name)[:_PERSON_CLIENT_NAME_MAX]
+
+
+# The generation at the end of a person's satellite session ID.
+_GENERATION = re.compile(r"[1-9][0-9]{0,8}")
+
+# The attempts of one resolve when the row of the generation that it creates
+# is not a new open session (another writer made it archived, or it is gone).
+_PERSON_CREATE_ATTEMPTS = 3
+
+
+class SatelliteSessionRefused(Exception):
+    """A satellite session ID that names a session of another actor."""
 
 
 def _looks_like_codex_thread_id(value: str | None) -> bool:
@@ -75,6 +109,12 @@ class SatelliteSessionResolver:
 
     def __init__(self, db: "Database") -> None:
         self.db = db
+        # One resolve of a person's session at a time for each pair, so that
+        # two requests do not choose and create generations at the same time.
+        # A lock goes when no request holds it.
+        self._person_locks: weakref.WeakValueDictionary[tuple[str, str], asyncio.Lock] = (
+            weakref.WeakValueDictionary()
+        )
 
     @staticmethod
     def build_session_id(client_name: str, identifier: str) -> str:
@@ -87,6 +127,20 @@ class SatelliteSessionResolver:
         (best-effort fallback).
         """
         return f"external:{_sanitize_client_name(client_name)}:{identifier}"
+
+    @staticmethod
+    def build_person_session_id(
+        client_name: str | None, actor_id: str, generation: int,
+    ) -> str:
+        """Build the satellite session ID of a person's client.
+
+        Format: ``external:<client_name>:<actor_id>:<generation>``, with the
+        client name made safe and cut at 64 characters. The actor ID makes
+        the IDs of two people different, also for the same client name. The
+        generation is 1 for the first session of the person and client, and
+        one more for each session after an archive or a delete.
+        """
+        return f"external:{_person_client(client_name)}:{actor_id}:{generation}"
 
     @staticmethod
     def build_codex_session_id(thread_id: str) -> str:
@@ -200,6 +254,121 @@ class SatelliteSessionResolver:
             await self._survivable_or_raise(sid)
 
         return sid
+
+    async def resolve_person(
+        self, actor: "Actor", *, client_name: str | None = None,
+    ) -> str:
+        """Return the satellite session ID of a person's MCP client.
+
+        Without *client_name*, the client name is ``external``. One open
+        session for each person and client name, created at the
+        first tool call: the person is its creator and its cause, so the
+        work of the person's tool calls is attributed to the person. Each
+        request of the client uses the same session: a person's request has
+        no MCP session, and a client that starts again many times a day does
+        not add a session each time.
+
+        Each request reads the person's sessions of the client again (one
+        read of a range of the primary keys); nothing is kept in memory. The
+        session is the open session (not archived, not deleted) with the
+        highest generation (see :meth:`build_person_session_id`); an older
+        session that the person restores counts too. When no session of the
+        person and client is open (the first call, or the person archived or
+        deleted each one), the call creates the next generation: above every
+        generation of the sessions and of the deleted sessions that the
+        resolver saw (a deleted session keeps its ``session_deletions``
+        record, so its generation is never made again). So a call never
+        writes into an archived or a deleted session, never brings one back,
+        and makes no second open session. The resolves of one pair run one
+        at a time. When the created row is not a new open session (another
+        writer made it archived, or it is gone at once), the call reads the
+        generations again, at most :data:`_PERSON_CREATE_ATTEMPTS` times. The
+        Codex thread convergence of :meth:`resolve` does not apply.
+
+        Raises :class:`SatelliteSessionRefused` when the newest open session
+        of the pair, or the created row, has another creator, or when no
+        session is open after those attempts, and whatever stopped the row
+        being created (see :meth:`resolve`).
+        """
+        client = _person_client(client_name)
+        key = (actor.actor_id, client)
+        lock = self._person_locks.get(key)
+        if lock is None:
+            lock = asyncio.Lock()
+            self._person_locks[key] = lock
+        async with lock:
+            return await self._find_person_session_locked(actor, client)
+
+    @staticmethod
+    def _person_prefix(actor: "Actor", client: str) -> str:
+        return f"external:{client}:{actor.actor_id}:"
+
+    @staticmethod
+    def _generation_of(prefix: str, sid: str) -> int | None:
+        tail = sid[len(prefix):]
+        return int(tail) if _GENERATION.fullmatch(tail) else None
+
+    async def _person_rows(self, actor: "Actor", client: str) -> dict[int, dict]:
+        """The rows of the person's sessions of *client*, by generation."""
+        prefix = self._person_prefix(actor, client)
+        return {
+            generation: row
+            for row in await self.db.sessions_with_prefix(prefix)
+            if (generation := self._generation_of(prefix, row["id"])) is not None
+        }
+
+    async def _highest_person_generation(self, actor: "Actor", client: str) -> int:
+        """The highest generation of the person's sessions of *client*, of
+        the sessions and of the deleted sessions."""
+        prefix = self._person_prefix(actor, client)
+        return max(
+            (
+                generation
+                for sid in await self.db.session_ids_with_prefix(prefix)
+                if (generation := self._generation_of(prefix, sid)) is not None
+            ),
+            default=0,
+        )
+
+    async def _find_person_session_locked(self, actor: "Actor", client: str) -> str:
+        seen = 0
+        for _attempt in range(_PERSON_CREATE_ATTEMPTS):
+            rows = await self._person_rows(actor, client)
+            open_rows = [g for g, row in rows.items() if row.get("status") != "archived"]
+            if open_rows:
+                row = rows[max(open_rows)]
+                if row.get("created_by_actor_id") != actor.actor_id:
+                    raise SatelliteSessionRefused("This MCP session belongs to another actor")
+                return row["id"]
+            # No open session: the first call, or the person archived or
+            # deleted each one. The new generation goes above every one,
+            # the deleted ones too.
+            seen = max(seen, await self._highest_person_generation(actor, client)) + 1
+            sid = self.build_person_session_id(client, actor.actor_id, seen)
+            try:
+                await self.db.create_session(
+                    session_id=sid,
+                    title=f"{client} ({actor.display_name or actor.actor_id[:8]})",
+                    source="external",
+                    metadata={"client_name": client, "runtime": f"{client}-external"},
+                    status="active",
+                    actor=actor,
+                    origin=external_origin(client),
+                )
+            except Exception:
+                await self._survivable_or_raise(sid)
+            # Read again: the insert does not replace a row that another
+            # writer made with this ID, and the row can be gone at once.
+            row = await self.db.get_session(sid)
+            if row is None or row.get("status") == "archived":
+                continue
+            if row.get("created_by_actor_id") != actor.actor_id:
+                raise SatelliteSessionRefused("This MCP session belongs to another actor")
+            logger.info("Created satellite session %s for a person", sid)
+            return sid
+        raise SatelliteSessionRefused(
+            "No open satellite session could be made for this client",
+        )
 
     async def _survivable_or_raise(self, sid: str) -> None:
         """Swallow a lost create race only when the required row now exists."""

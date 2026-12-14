@@ -738,10 +738,10 @@ class _MemoryService:
         return client
 
 
-def _memory_bridge(sent: list):
+def _memory_bridge(sent: list, config: NerveConfig | None = None):
     from nerve.memory.memu_bridge import MemUBridge
 
-    bridge = MemUBridge(NerveConfig())
+    bridge = MemUBridge(config or NerveConfig())
     bridge._service = _MemoryService(sent)
     return bridge
 
@@ -760,6 +760,52 @@ async def test_memory_openai_clients_name_the_system_actor(external, global_db):
     )
     assert [r.headers.get(INFERENCE_TRIGGER_HEADER) for r in sent] == ["system"] * 2
     assert INFERENCE_PRINCIPAL_HEADER not in embedding.client.default_headers
+
+
+@pytest.mark.asyncio
+async def test_memory_embeddings_to_an_endpoint_name_the_system_actor(external, global_db):
+    """Embeddings sent to ``memory.embed_base_url`` carry the headers of the
+    other memU clients; the endpoint is usually the same gateway."""
+    sent: list = []
+    config = NerveConfig.from_dict({"memory": {
+        "embed_base_url": "https://gw.example.com/v1", "embed_api_key": "gw-key",
+    }})
+    bridge = _memory_bridge(sent, config)
+    bridge._name_system_principal()
+    headers = bridge._service._get_llm_base_client("embedding").client.default_headers
+
+    assert headers[INFERENCE_PRINCIPAL_HEADER] == global_db.system_actor_id
+    assert headers[INFERENCE_TRIGGER_HEADER] == "system"
+
+
+@pytest.mark.asyncio
+async def test_memory_embeddings_to_an_endpoint_name_the_system_actor_with_bedrock(
+    external, global_db,
+):
+    """With Bedrock the chat profiles are Bedrock clients and are left alone;
+    the embedding client to ``memory.embed_base_url`` still gets the headers."""
+    sent: list = []
+    config = NerveConfig.from_dict({"memory": {
+        "embed_base_url": "https://gw.example.com/v1", "embed_api_key": "gw-key",
+    }})
+    bridge = _memory_bridge(sent, config)
+    fast = bridge._service._get_llm_base_client("fast")
+    fast_inner = fast.client
+    bridge._name_system_principal(bedrock=True)
+    headers = bridge._service._get_llm_base_client("embedding").client.default_headers
+
+    assert headers[INFERENCE_PRINCIPAL_HEADER] == global_db.system_actor_id
+    assert fast.client is fast_inner
+
+
+def test_memory_bedrock_paths_name_the_embedding_principal():
+    """Startup and client reset call ``_name_system_principal`` on Bedrock too."""
+    import inspect
+
+    from nerve.memory.memu_bridge import MemUBridge
+
+    for method in (MemUBridge._initialize_impl, MemUBridge._reset_llm_clients_impl):
+        assert "self._name_system_principal(bedrock=is_bedrock)" in inspect.getsource(method)
 
 
 @pytest.mark.asyncio
@@ -1114,6 +1160,17 @@ class TestCodexEndpoint:
         assert _codex_principals(overrides, env) == []
         assert _CODEX_PRINCIPAL_ENV not in env
         assert not any("env_http_headers" in line for line in overrides)
+
+    def test_ultracode_workers_name_the_same_cause(self, external, tmp_path):
+        """Workers get the endpoint provider with the header table, and the
+        values only through the environment they inherit."""
+        overrides, env = _codex_process(
+            tmp_path, ALICE.actor_id, ultracode={"enabled": True},
+        )
+        child = json.loads(env["NERVE_CODEX_CHILD_CONFIG"])
+        assert any(line.startswith("model_providers.nerve-endpoint.env_http_headers=") for line in child)
+        assert _codex_principals(child, env) == [ALICE.actor_id]
+        assert not any(ALICE.actor_id in line for line in child)
 
     def test_local_mode_names_no_principal(self, monkeypatch, tmp_path):
         monkeypatch.setenv(_CODEX_PRINCIPAL_ENV, BOB.actor_id)

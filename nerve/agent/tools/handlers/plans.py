@@ -21,10 +21,12 @@ from nerve.agent.tools.registry import ToolContext, ToolResult, ToolSpec
 from nerve.agent.tools.schemas import (
     PLAN_APPROVE_SCHEMA,
     PLAN_DECLINE_SCHEMA,
+    PLAN_LIST_ALL,
     PLAN_LIST_SCHEMA,
     PLAN_PROPOSE_SCHEMA,
     PLAN_READ_SCHEMA,
     PLAN_REVISE_SCHEMA,
+    PLAN_STATUSES,
     PLAN_SUMMARY_MAX_CHARS,
     PLAN_UPDATE_SCHEMA,
 )
@@ -273,14 +275,31 @@ async def plan_update_handler(ctx: ToolContext, args: dict) -> ToolResult:
     )
 
 
+# The most plans that plan_list shows for one status, or for all.
+_PLAN_LIST_LIMIT = 100
+
+
 async def plan_list_handler(ctx: ToolContext, args: dict) -> ToolResult:
     if not ctx.db:
         return ToolResult.text("Database not available.")
 
     raw_status = (args.get("status", "") or "").strip().lower()
 
-    if raw_status:
-        plans = await ctx.db.list_plans(status=raw_status)
+    clipped = False
+    if raw_status == PLAN_LIST_ALL:
+        plans = await ctx.db.list_plans(limit=_PLAN_LIST_LIMIT)
+        clipped = len(plans) == _PLAN_LIST_LIMIT
+    elif raw_status in PLAN_STATUSES:
+        plans = await ctx.db.list_plans(status=raw_status, limit=_PLAN_LIST_LIMIT)
+        clipped = len(plans) == _PLAN_LIST_LIMIT
+    elif raw_status:
+        return ToolResult.text(
+            f"Unknown plan status: '{raw_status}'. Use one of "
+            + ", ".join(f"'{s}'" for s in PLAN_STATUSES)
+            + f"; '{PLAN_LIST_ALL}' for every plan; or no status for pending "
+            "and implementing plans.",
+            is_error=True,
+        )
     else:
         pending = await ctx.db.list_plans(status="pending")
         implementing = await ctx.db.list_plans(status="implementing")
@@ -296,7 +315,10 @@ async def plan_list_handler(ctx: ToolContext, args: dict) -> ToolResult:
             f"- [{p['status']}] {task_title} — plan {p['id']} v{p['version']} ({p['created_at'][:10]})"
         )
 
-    return ToolResult.text(f"Found {len(plans)} plan(s):\n" + "\n".join(lines))
+    header = f"Found {len(plans)} plan(s):"
+    if clipped:
+        header = f"The newest {len(plans)} plans (there can be more):"
+    return ToolResult.text(header + "\n" + "\n".join(lines))
 
 
 async def plan_read_handler(ctx: ToolContext, args: dict) -> ToolResult:
@@ -323,6 +345,12 @@ async def plan_read_handler(ctx: ToolContext, args: dict) -> ToolResult:
         header += f"\nImpl session: {plan['impl_session_id']}"
 
     return ToolResult.text(f"{header}\n\n---\n\n{plan['content']}")
+
+
+def _reviewer(ctx: ToolContext):
+    """The actor of a decision through a plan tool: the actor of the call,
+    or the system actor for a context that names none."""
+    return ctx.actor or ctx.db.system_actor
 
 
 async def plan_approve_handler(ctx: ToolContext, args: dict) -> ToolResult:
@@ -352,9 +380,10 @@ async def plan_approve_handler(ctx: ToolContext, args: dict) -> ToolResult:
     try:
         result = await approve_plan(
             db=ctx.db, engine=ctx.engine, plan_id=plan_id,
-            # The agent approved this plan through its own tool, so the
-            # system actor approves, for the cause of the calling session.
-            actor=ctx.db.system_actor, cause=ctx.cause_id,
+            # The caller approves, for the cause of the calling session: the
+            # system actor when the agent calls the tool, the person when a
+            # person's MCP client calls it.
+            actor=_reviewer(ctx), cause=ctx.cause_id,
             caller_session_id=ctx.session_id or "system",
         )
     except PlanNotFound:
@@ -388,9 +417,8 @@ async def _record_plan_approval(ctx: ToolContext, plan_id: str) -> ToolResult:
         result = await record_plan_approval(
             db=ctx.db, engine=ctx.engine, plan_id=plan_id,
             session_id=ctx.session_id,
-            # As for approve: the agent records the approval through its own
-            # tool, for the cause of the calling session.
-            actor=ctx.db.system_actor, cause=ctx.cause_id,
+            # As for approve: the caller records the approval.
+            actor=_reviewer(ctx), cause=ctx.cause_id,
         )
     except PlanNotFound:
         return ToolResult.text(f"Plan not found: {plan_id}")
@@ -490,14 +518,27 @@ async def plan_revise_handler(ctx: ToolContext, args: dict) -> ToolResult:
 
 PLAN_PROPOSE_SPEC = ToolSpec(
     name="plan_propose",
-    description="Propose an implementation plan for a task. The plan will be reviewed and approved by the user asynchronously — it is NOT executed immediately. Use this when you have analyzed a task and want to suggest how to implement it.",
+    description=(
+        "Propose an implementation plan for a task. The plan will be reviewed and approved by "
+        "the user asynchronously — it is NOT executed immediately. Use this when you have "
+        "analyzed a task and want to suggest how to implement it. A task has at most one "
+        "pending plan. A pending, backlog or in_progress task moves to plan_review, and the "
+        "user gets a notification with a link to the plan, so send no notify about it. In "
+        "the web UI, link a plan as [plan-<id>](/plans/plan-<id>)."
+    ),
     input_schema=PLAN_PROPOSE_SCHEMA,
     handler=plan_propose_handler,
 )
 
 PLAN_UPDATE_SPEC = ToolSpec(
     name="plan_update",
-    description="Update a pending plan with revised content. Creates a new version (v+1), marks the old version as superseded, and links them via parent_plan_id. Prefer this over plan_decline + plan_propose when you're refining your own plan based on feedback — the task stays open and the version history is preserved.",
+    description=(
+        "Update a pending plan with revised content. Creates a new version (v+1), marks the "
+        "old version as superseded, and links them via parent_plan_id. Prefer this over "
+        "plan_decline + plan_propose when you're refining your own plan based on feedback — "
+        "the task stays open and the version history is preserved. The task moves and the "
+        "user is notified as for plan_propose."
+    ),
     input_schema=PLAN_UPDATE_SCHEMA,
     handler=plan_update_handler,
 )
@@ -519,7 +560,8 @@ PLAN_READ_SPEC = ToolSpec(
 PLAN_APPROVE_SPEC = ToolSpec(
     name="plan_approve",
     description=(
-        "Approve a pending plan and spawn an implementation session. Use when the user "
+        "Approve a pending plan and spawn an implementation session (impl-<id>); the "
+        "task moves to in_progress. Use when the user "
         "approves a proposed plan. When the user approved it in this conversation and "
         "this session does the work, set implement_here=true: the plan is recorded as "
         "approved and linked to this session, and no new session starts."
@@ -530,14 +572,20 @@ PLAN_APPROVE_SPEC = ToolSpec(
 
 PLAN_DECLINE_SPEC = ToolSpec(
     name="plan_decline",
-    description="Decline a pending plan. Optionally provide feedback explaining why.",
+    description=(
+        "Decline a pending plan. Optionally provide feedback explaining why. "
+        "This also moves the task to done."
+    ),
     input_schema=PLAN_DECLINE_SCHEMA,
     handler=plan_decline_handler,
 )
 
 PLAN_REVISE_SPEC = ToolSpec(
     name="plan_revise",
-    description="Request revision of a pending plan. Sends feedback to the planner session which will propose a new version.",
+    description=(
+        "Request revision of a pending plan. Sends feedback to the planner session, "
+        "which answers with plan_update."
+    ),
     input_schema=PLAN_REVISE_SCHEMA,
     handler=plan_revise_handler,
 )

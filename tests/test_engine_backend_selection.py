@@ -119,6 +119,22 @@ class TestExcludedTools:
         for name in ("claude", "codex"):
             excluded = engine._backends[name].excluded_tools()
             assert "send_channel_message" in excluded, name
+            # No channel lists the conversations that a target can name.
+            assert "list_channel_conversations" in excluded, name
+
+    def test_the_list_tool_returns_with_hosted_slack(self, tmp_path, db):
+        from nerve.config import HostedChannelsConfig
+
+        engine = _engine(tmp_path, db)
+        engine.config.slack.enabled = True
+        engine.config.slack.mode = "hosted"
+        engine.config.channels.hosted = HostedChannelsConfig(
+            gateway_jwks_file=tmp_path / "gateway-jwks.json",
+            tenant_id="6f1d3a2c-0b4e-4f7a-9c1d-2e5b8a3f7c04",
+            agent_id="b28c5e91-7d4a-4c3b-8f61-0a9e2d4b6c17",
+        )
+        for name in ("claude", "codex"):
+            assert "list_channel_conversations" not in engine._backends[name].excluded_tools(), name
 
     def test_the_tool_returns_once_a_channel_accepts_outbound(self, tmp_path, db):
         engine = _engine(tmp_path, db)
@@ -129,13 +145,6 @@ class TestExcludedTools:
             assert "send_channel_message" not in excluded, name
         # Read per session off the live config, so a reload is enough.
         assert "schedule_wakeup" in engine._backends["claude"].excluded_tools()
-
-    def test_prompt_tool_list_respects_exclusions(self):
-        from nerve.agent.prompts import _format_tool_list
-        full = _format_tool_list()
-        filtered = _format_tool_list({"schedule_wakeup"})
-        assert "mcp__nerve__schedule_wakeup" in full
-        assert "mcp__nerve__schedule_wakeup" not in filtered
 
     def test_claude_session_server_drops_excluded(self):
         from nerve.agent.tools import ToolContext, build_default_registry

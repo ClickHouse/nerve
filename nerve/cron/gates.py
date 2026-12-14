@@ -271,6 +271,32 @@ class MessagesGate(CronGate):
         # a quiet inbox's cursors pass their TTL.
         return await ctx.db.consumer_has_unread(self.consumer)
 
+    async def start_cursor(self, ctx: GateContext, source: str) -> None:
+        """Make this gate's cursor on *source* live: start a missing or
+        expired one at the source's newest message, and renew a live one.
+
+        A check starts a missing or expired cursor at the newest message too,
+        so a job whose check comes after a message never hears of that
+        message. The check of the run that a delivery starts
+        (:meth:`CronService.on_source_delivered`) comes after the message that
+        caused it. And a cursor expires while nothing checks the gate, which
+        on a machine that a platform parks while idle is every quiet spell
+        longer than the TTL. So the cron service calls this for the jobs on
+        the schedule before a source stores records
+        (:meth:`CronService._start_gate_cursors`): what the source stores next
+        is unread for them. A gate that names no source reads the cursors its
+        consumer has; those start before a source's first run
+        (:meth:`SourceRunner._seed_consumer_cursors`).
+        """
+        ttl_days = _consumer_cursor_ttl_days()
+        if await ctx.db.peek_consumer_cursor(self.consumer, source) is None:
+            await ctx.db.set_consumer_cursor(
+                self.consumer, source, await ctx.db.get_source_max_rowid(source),
+                ttl_days=ttl_days,
+            )
+        else:
+            await ctx.db.keep_consumer_cursors_alive(self.consumer, [source], ttl_days=ttl_days)
+
     async def _keep_cursors_alive(self, ctx: GateContext) -> None:
         """Renew the TTL of the live cursors this gate reads (see the class).
 
@@ -439,7 +465,8 @@ class AgentActivityGate(CronGate):
     turn ended or a message was stored in a session
     (:meth:`nerve.db.cron.CronStore.has_activity_since_cron_run` says exactly
     what counts). A job that has never succeeded runs as soon as there is any
-    work at all, and a run that failed does not move the start.
+    work at all, and a run that failed does not move the start. A catch-up
+    moves the start to the moment that it stood in for, not to its own start.
 
     Not counted:
 

@@ -30,6 +30,7 @@ def _client(tmp_path, **codex_overrides) -> CodexClient:
     deps = SimpleNamespace(
         config=lambda: cfg,
         external_mcp_servers=lambda: [],
+        library=lambda: None,
         gateway_port=lambda: None,
         mint_session_token=None,
         tool_ctx_factory=lambda sid: None,
@@ -186,6 +187,9 @@ def test_default_pricing_covers_gpt_6_astra():
 def test_default_pricing_covers_the_menu_models():
     """Every model of the default menu has a price, so its turns get a cost."""
     assert [m for m in _DEFAULT_CODEX_MODELS if m not in _DEFAULT_CODEX_PRICING] == []
+    assert _DEFAULT_CODEX_PRICING["gpt-6.3-astra"] == {
+        "input": 8.0, "cached_input": 0.4, "output": 40.0,
+    }
     assert _DEFAULT_CODEX_PRICING["gpt-6.2-astra"] == {
         "input": 8.0, "cached_input": 0.4, "output": 40.0,
     }
@@ -195,6 +199,16 @@ def test_default_pricing_covers_the_menu_models():
     # Longest-substring matching keeps GPT-6.2 apart from GPT-6.
     assert match_pricing("gpt-6.2-astra", _DEFAULT_CODEX_PRICING)["input"] == 8.0
     assert match_pricing("gpt-6-astra", _DEFAULT_CODEX_PRICING)["input"] == 10.0
+    # The Daybreak models have the gateway's Bedrock prices, not the prices
+    # of the models that they are editions of.
+    assert _DEFAULT_CODEX_PRICING["gpt-daybreak-blue-6-sol"] == {
+        "input": 2.0, "cached_input": 0.2, "output": 10.0,
+    }
+    assert match_pricing("gpt-daybreak-blue-6-luna", _DEFAULT_CODEX_PRICING)["cached_input"] == 0.01
+    assert match_pricing("gpt-daybreak-blue-5.6-sol", _DEFAULT_CODEX_PRICING)["input"] == 4.0
+    assert _DEFAULT_CODEX_PRICING["gpt-daybreak-red-5.6-cyber"] == {
+        "input": 12.5, "cached_input": 1.25, "output": 75.0,
+    }
 
 
 def test_clamp_effort_uses_the_catalog_as_a_ceiling():
@@ -215,7 +229,7 @@ def test_catalog_offers_the_configured_models_it_serves(tmp_path):
             {"reasoningEffort": "low"}, {"reasoningEffort": "ultra"},
         ]},
         {"id": "gpt-6.2-sol", "hidden": False},
-        {"id": "gpt-6.2-astra", "hidden": True, "supportedReasoningEfforts": [
+        {"id": "gpt-6.3-astra", "hidden": True, "supportedReasoningEfforts": [
             {"reasoningEffort": "max"},
         ]},
         {"id": "internal-preview", "hidden": True},
@@ -225,16 +239,19 @@ def test_catalog_offers_the_configured_models_it_serves(tmp_path):
     backend = _client(tmp_path)._backend    # default codex.models: the tiers
     cat = backend.catalog(entries)
     assert cat["listed"] == [
-        "gpt-5.6-sol", "gpt-6.2-astra", "gpt-6.2-sol", "internal-preview",
+        "gpt-5.6-sol", "gpt-6.2-sol", "gpt-6.3-astra", "internal-preview",
         "legacy-shape",
     ]
     # Config order after codex.model, which the tiers do not name; hidden
     # Astra opted in by name; an entry the list does not name (visible or
     # hidden) is not offered.
-    assert cat["offered"] == ["gpt-5.6-sol", "gpt-6.2-astra", "gpt-6.2-sol"]
-    assert cat["hidden"] == ["gpt-6.2-astra", "internal-preview"]
+    assert cat["offered"] == ["gpt-5.6-sol", "gpt-6.3-astra", "gpt-6.2-sol"]
+    assert cat["hidden"] == ["gpt-6.3-astra", "internal-preview"]
     # The whole catalog, plus the configured models it does not serve.
-    assert cat["allowed"] == sorted({*cat["listed"], "gpt-6.1-terra", "gpt-6-luna"})
+    assert cat["allowed"] == sorted({
+        *cat["listed"], "gpt-6.1-terra", "gpt-6-luna",
+        "gpt-daybreak-blue-6-sol", "gpt-daybreak-blue-6-luna", "gpt-daybreak-red-5.6-cyber",
+    })
     assert cat["efforts"]["gpt-5.6-sol"] == ["low", "ultra"]
     assert cat["efforts"]["internal-preview"] == []
 
@@ -255,7 +272,10 @@ def test_catalog_offers_the_configured_models_it_serves(tmp_path):
 
 
 def test_codex_models_config_parsing():
-    tiers = ["gpt-6.2-astra", "gpt-6.2-sol", "gpt-6.1-terra", "gpt-6-luna"]
+    tiers = [
+        "gpt-6.3-astra", "gpt-6.2-sol", "gpt-6.1-terra", "gpt-6-luna",
+        "gpt-daybreak-blue-6-sol", "gpt-daybreak-blue-6-luna", "gpt-daybreak-red-5.6-cyber",
+    ]
     assert CodexConfig.from_dict({}).models == tiers
     assert CodexConfig().models == tiers
     assert CodexConfig.from_dict({"models": None}).models == tiers
@@ -280,6 +300,7 @@ def test_backend_notes_appended_to_developer_instructions(tmp_path):
     assert "context compaction" in flat_instructions
     assert "Native Codex skills keep their normal" in flat_instructions
     assert params["approvalPolicy"] == "never"
+    assert params["approvalsReviewer"] == "user"
     assert params["sandbox"] == "danger-full-access"
 
 

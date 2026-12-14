@@ -372,7 +372,6 @@ async def test_unidentified_channel_human_stays_unattributed(
     router = install.engine.router
     router._channels[channel_name] = channel
     monkeypatch.setattr(router, "_setup_streaming", _noop)
-    monkeypatch.setattr(router, "_teardown_streaming", _noop)
     monkeypatch.setattr(type(router), "BATCH_DEBOUNCE", 0)
 
     key = f"{channel_name}:1"

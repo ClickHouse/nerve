@@ -16,7 +16,6 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-import os
 from pathlib import Path
 
 import pytest
@@ -56,6 +55,7 @@ def _deps(cfg: NerveConfig, *, gateway_port: int = 8900) -> BackendDeps:
         registry=None,
         tool_ctx_factory=lambda sid: None,
         external_mcp_servers=lambda: [],
+        library=lambda: None,
         gateway_port=lambda: gateway_port,
         mint_session_token=lambda sid: f"tok-{sid}",
     )
@@ -103,7 +103,8 @@ def _mode(monkeypatch, mode: str) -> None:
     ("0.164.0", True),
     ("0.171.0", True),
     ("0.172.0", True),
-    ("0.173.0", False),
+    ("0.177.4", True),
+    ("0.178.0", False),
 ])
 async def test_default_codex_version_range(tmp_path, monkeypatch, version, accepted):
     monkeypatch.setenv("FAKE_CODEX_VERSION", version)
@@ -111,7 +112,7 @@ async def test_default_codex_version_range(tmp_path, monkeypatch, version, accep
     if accepted:
         assert await backend._check_cli_version() == f"codex-cli {version}"
     else:
-        with pytest.raises(BackendError, match=r">=0\.153\.1, <0\.173\.0"):
+        with pytest.raises(BackendError, match=r">=0\.153\.1, <0\.178\.0"):
             await backend._check_cli_version()
 
 
@@ -326,28 +327,38 @@ async def test_endpoint_mode_needs_no_codex_login(tmp_path, monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_endpoint_mode_turns_ultracode_off(tmp_path, monkeypatch, caplog):
-    """Ultracode workers do not use the endpoint. With both settings the
-    config loads with a warning, and Ultracode is off: no install, no
-    worker environment."""
+async def test_endpoint_mode_keeps_ultracode_and_routes_workers(tmp_path, monkeypatch):
+    """With codex.base_url, Ultracode stays on and the workers get the same
+    endpoint provider as the parent, with the key only in the environment."""
     _mode(monkeypatch, "basic")
+    installed = []
 
-    async def no_install(config):
-        raise AssertionError("Ultracode must not be installed")
+    async def fake_install(config):
+        installed.append(True)
 
     monkeypatch.setattr(
-        "nerve.agent.backends.codex.backend.ensure_ultracode_installed", no_install,
+        "nerve.agent.backends.codex.backend.ensure_ultracode_installed", fake_install,
     )
-    with caplog.at_level(logging.WARNING, logger="nerve.config"):
-        cfg = _config(tmp_path, base_url=_ENDPOINT, ultracode={"enabled": True})
-    assert "codex.ultracode.enabled is ignored" in caplog.text
-    assert cfg.codex.ultracode.enabled is False
+    cfg = _config(tmp_path, base_url=_ENDPOINT, api_key="endpoint-secret",
+                  ultracode={"enabled": True})
+    assert cfg.codex.ultracode.enabled is True
     backend = CodexBackend(_deps(cfg))
     client = await backend.create_client(_spec(cfg))
     try:
         env = client._transport._env
-        assert "CODEX_CLI_PATH" not in env
-        assert "NERVE_CODEX_CHILD_CONFIG" not in env
+        child = json.loads(env["NERVE_CODEX_CHILD_CONFIG"])
+        assert 'model_provider="nerve-endpoint"' in child
+        assert f'model_providers.nerve-endpoint.base_url="{_ENDPOINT}"' in child
+        assert 'model_providers.nerve-endpoint.env_key="NERVE_CODEX_ENDPOINT_KEY"' in child
+        assert all("endpoint-secret" not in value for value in child)
+        # Only real MCP servers get an approval mode.
+        assert not any(v.startswith("mcp_servers.model_provider") for v in child)
+        assert all(
+            not v.startswith("mcp_servers.") or "=" not in v.split(".", 2)[1]
+            for v in child
+        )
+        assert env["NERVE_CODEX_ENDPOINT_KEY"] == "endpoint-secret"
+        assert installed
     finally:
         await client.disconnect()
 

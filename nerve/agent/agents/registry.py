@@ -1911,6 +1911,7 @@ class AgentRegistry:
             "transcript": bool(caps.get("transcript")),
             "output": bool(caps.get("output")),
             "interrupt_spares_background": bool(caps.get("interrupt_spares_background")),
+            "steer": bool(caps.get("steer")),
             "quiet_after_minutes": quiet,
         }
 
@@ -2109,9 +2110,11 @@ def empty_snapshot(session_id: str, *, quiet_after_minutes: int = 10) -> dict[st
         "capabilities": {
             "stop_task": False, "transcript": False, "output": False,
             "interrupt_spares_background": False,
+            "steer": False,
             "quiet_after_minutes": int(quiet_after_minutes),
         },
         "queue": [],
+        "steering": [],
         "generated_at": m.iso_z(time.time()),
     }
 

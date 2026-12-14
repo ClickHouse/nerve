@@ -908,4 +908,4 @@ class TestMemoryBackendFlag:
         )
         wizard._apply()
         assert wizard.choices.memory_backend == "loom"
-        assert "`loom_search`" in (ws / "TOOLS.md").read_text(encoding="utf-8")
+        assert "`loom_search`" in (ws / "AGENTS.md").read_text(encoding="utf-8")

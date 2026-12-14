@@ -1,8 +1,8 @@
-"""Channel replies show the orchestrator's answer only.
+"""Channel replies show the orchestrator's answer text only.
 
-The session channel no longer carries sub-agent frames, but a channel reply
-must not pick up a sub-agent's text or tool labels, nor agent and queue
-state, even from a mixed deploy.
+A channel reply shows no tool calls. The session channel no longer carries
+sub-agent frames, but a channel reply must not pick up a sub-agent's text,
+nor agent and queue state, even from a mixed deploy.
 """
 
 from __future__ import annotations
@@ -69,12 +69,20 @@ async def test_agent_and_queue_state_is_ignored(message):
 
 
 @pytest.mark.asyncio
-async def test_a_streamed_reply_ignores_sub_agent_tools():
-    adapter, channel = _adapter(streaming=True)
-    adapter._placeholder_id = "1.1"
+@pytest.mark.parametrize("streaming", [False, True])
+async def test_tool_calls_do_not_show_in_a_reply(streaming):
+    adapter, channel = _adapter(streaming=streaming)
+    if streaming:
+        adapter._placeholder_id = "1.1"
     await adapter.on_event("s1", {"type": "tool_use", "tool": "Read"})
-    await adapter.on_event("s1", {
-        "type": "tool_use", "tool": "Bash", "parent_tool_use_id": "toolu_A",
-    })
-    assert "Bash" not in adapter._buffer
-    assert "[Read]" in adapter._buffer
+    await adapter.on_event("s1", {"type": "token", "content": "Checking."})
+    for tool in ("Bash", "Bash", "mcp__nerve__skill_get"):
+        await adapter.on_event("s1", {"type": "tool_use", "tool": tool})
+    await adapter.on_event("s1", {"type": "token", "content": "Found "})
+    await adapter.on_event("s1", {"type": "token", "content": "it."})
+    await adapter.on_event("s1", {"type": "done"})
+    [call] = channel.send.await_args_list
+    assert call.args[0].text == "Checking.\n\nFound it."
+    for edit in channel.edit_message.await_args_list:
+        assert "Bash" not in edit.args[2]
+        assert "Read" not in edit.args[2]

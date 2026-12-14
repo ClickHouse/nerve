@@ -50,6 +50,8 @@ from nerve.channels.hosted.contract.model import (
     AttachmentTarget,
     ContentPart,
     ContentReference,
+    ConversationListOperation,
+    ConversationLookupOperation,
     ConversationReference,
     DeleteOperation,
     EditOperation,
@@ -70,8 +72,13 @@ from nerve.channels.hosted.contract.model import (
     TransferChunk,
     TypingOperation,
 )
-from nerve.channels.hosted.contract.model import MAX_TEXT_BYTES
-from nerve.channels.hosted.contract.wire import dumps
+from nerve.channels.hosted.contract.model import (
+    MAX_LIST_RESULTS,
+    MAX_LOOKUP_RESULTS,
+    MAX_TEXT_BYTES,
+    RETRY_SAFE_OPERATIONS,
+)
+from nerve.channels.hosted.contract.wire import decode_record, dumps, encode_record
 from nerve.channels.hosted.runtime import RECEIVE_LIMITS
 from tests.fake_channel_gateway import (
     CONNECTION_ID,
@@ -423,6 +430,10 @@ class TestOperationResults:
 BEHAVIOUR_SAMPLE = Path(__file__).parent / "fixtures" / "channel_contract" / "capabilities_behaviour.json"
 # The SHA-256 of the contract's sample, which the copy must match.
 BEHAVIOUR_SAMPLE_SHA256 = "62b4e7b2549cbe19e41bf44699f621db0db8685b35c612f6387b0b28a61f83ed"
+# A copy of the contract's sample of the email connection that reads the
+# files of a mail: ``testdata/frames/gateway/capabilities_email.json``.
+EMAIL_SAMPLE = Path(__file__).parent / "fixtures" / "channel_contract" / "capabilities_email.json"
+EMAIL_SAMPLE_SHA256 = "37c05d0aaff8d7a28fb9d1481e35a54caf38f6fea96bcb8869044c0b28d8e50b"
 
 
 def behaviour_frame(**behaviour: Any) -> dict[str, Any]:
@@ -444,6 +455,20 @@ class TestConnectionBehaviour:
         assert (body.provider, body.operations, body.limits.text_characters) == ("email", (), 4000)
         assert body.behaviour == ConnectionBehaviour(answer="tool", reply_tool="mcp__email__send", session="keep")
         assert (body.behaviour.posts_answer, body.behaviour.keeps_session) == (False, True)
+        assert body.serves("email") and not body.serves("slack")
+
+    def test_the_copy_of_the_email_sample_has_its_exact_bytes(self):
+        assert hashlib.sha256(EMAIL_SAMPLE.read_bytes()).hexdigest() == EMAIL_SAMPLE_SHA256
+
+    def test_the_email_sample_with_its_self_decodes_into_file_read_and_its_behaviour(self):
+        """Nerve reads no ``self``: the member is ignored, as in a Slack frame."""
+        envelope = decode(EMAIL_SAMPLE.read_text(encoding="utf-8"))
+        body = envelope.body
+
+        assert json.loads(EMAIL_SAMPLE.read_text(encoding="utf-8"))["payload"]["capabilities"]["self"]["kind"] == "app"
+        assert envelope.connection_id == uuid.UUID("8c82bd61-913c-40f2-b7cb-c50ba5c56a07")
+        assert (body.provider, body.operations, body.limits.file_bytes) == ("email", ("file_read",), 16777216)
+        assert body.behaviour == ConnectionBehaviour(answer="tool", reply_tool="mcp__email__send", session="keep")
         assert body.serves("email") and not body.serves("slack")
 
     def test_without_provider_and_behaviour_the_defaults_apply(self):
@@ -501,6 +526,145 @@ class TestConnectionBehaviour:
         value["payload"]["capabilities"]["behaviour"] = "tool"
 
         assert reason(value) == "malformed_frame"
+
+
+FIXTURES = Path(__file__).parent / "fixtures" / "channel_contract"
+# Copies of the contract's samples of a channel list and a lookup by name:
+# ``testdata/frames/nerve/operation_conversation_list.json``,
+# ``testdata/frames/nerve/operation_conversation_lookup_name.json`` and
+# ``testdata/frames/gateway/operation_result_conversation_list.json``. Each
+# copy must match the SHA-256 of its sample.
+CHANNEL_LIST_SAMPLES = {
+    "operation_conversation_list.json": "99d7d59045a974ee7d489c17170153e24a6fcc4278a1ac3dc89156e7fe25ee73",
+    "operation_conversation_lookup_name.json": "56f83b27a437cc9539b6311dc47436665c5ced0dcd986c9006508c75acc28cc1",
+    "operation_result_conversation_list.json": "9e7ccc0e4a3e0252d76c623b36194dc74eb1ad98fd59cdbfbea0320c8a07c744",
+}
+LIST = Operation(kind="conversation_list", deadline_millis=10000, conversation_list=ConversationListOperation())
+LOOKUP = Operation(
+    kind="conversation_lookup", deadline_millis=10000,
+    conversation_lookup=ConversationLookupOperation(name="deploys"),
+)
+
+
+def sample(name: str) -> dict[str, Any]:
+    return json.loads((FIXTURES / name).read_text(encoding="utf-8"))
+
+
+def channel(number: int, **members: Any) -> dict[str, Any]:
+    return {"id": f"C_FIXTURE_{number:04d}", "kind": "channel", "display_name": f"room-{number:04d}", **members}
+
+
+def listed(operation: Operation, *conversations: dict[str, Any]) -> OperationResult:
+    """A successful result of *operation* with *conversations*, decoded and checked as a frame."""
+    body: dict[str, Any] = {"kind": operation.kind, "outcome": "succeeded"}
+    if conversations:
+        body["conversations"] = list(conversations)
+    value = frame("operation_result", body, connection_id=CONNECTION_ID)
+    del value["request_id"]
+    value["correlation_id"] = "n-29"
+    return decode(value).body
+
+
+class TestChannelLists:
+    @pytest.mark.parametrize("name", sorted(CHANNEL_LIST_SAMPLES))
+    def test_the_copy_of_the_contract_sample_has_its_exact_bytes(self, name):
+        assert hashlib.sha256((FIXTURES / name).read_bytes()).hexdigest() == CHANNEL_LIST_SAMPLES[name]
+
+    @pytest.mark.parametrize(("name", "operation"), [
+        ("operation_conversation_list.json", LIST),
+        ("operation_conversation_lookup_name.json", LOOKUP),
+    ])
+    def test_nerve_sends_the_operation_of_the_sample(self, name, operation):
+        value = sample(name)["payload"]["operation"]
+
+        assert encode_record(operation) == value
+        assert decode_record(Operation, value) == operation
+
+    def test_the_result_sample_decodes_into_its_channels_and_passes_the_checks(self):
+        envelope = decode(json.dumps(sample("operation_result_conversation_list.json")))
+        result = envelope.body
+
+        validate_operation_result(LIST, result)
+        assert result.conversations == (
+            ConversationReference(id="C_FIXTURE_DEPLOYS", kind="channel", display_name="deploys"),
+        )
+        assert encode_record(result) == sample("operation_result_conversation_list.json")["payload"][
+            "operation_result"
+        ]
+
+    def test_both_operations_are_sent_again_when_their_result_is_lost(self):
+        assert {"conversation_list", "conversation_lookup"} <= RETRY_SAFE_OPERATIONS
+
+    def test_an_empty_answer_has_no_conversations_member(self):
+        result = listed(LIST)
+
+        validate_operation_result(LIST, result)
+        assert result.conversations == ()
+        assert "conversations" not in encode_record(result)
+
+    @pytest.mark.parametrize(("operation", "maximum"), [(LIST, MAX_LIST_RESULTS), (LOOKUP, MAX_LOOKUP_RESULTS)])
+    def test_each_kind_has_its_own_bound(self, operation, maximum):
+        assert (MAX_LIST_RESULTS, MAX_LOOKUP_RESULTS) == (1000, 10)
+        validate_operation_result(operation, listed(operation, *(channel(n) for n in range(maximum))))
+
+        with pytest.raises(Rejected) as error:
+            validate_operation_result(operation, listed(operation, *(channel(n) for n in range(maximum + 1))))
+        assert error.value.reason == "limit_exceeded"
+
+    @pytest.mark.parametrize("operation", [LIST, LOOKUP], ids=["list", "lookup"])
+    @pytest.mark.parametrize("change", [
+        {"kind": "direct"},
+        {"kind": ""},
+        {"display_name": ""},
+        {"display_name": "   "},
+        {"display_name": "deploys\x07"},
+        {"display_name": "é" * 128 + "a"},
+        {"id": ""},
+        {"id": "C1\n"},
+        {"id": "C" * 257},
+    ], ids=[
+        "direct", "no_kind", "no_name", "blank_name", "control_character_in_name", "long_name",
+        "no_id", "control_character_in_id", "long_id",
+    ])
+    def test_an_entry_that_is_not_a_named_channel_is_malformed(self, operation, change):
+        with pytest.raises(Rejected) as error:
+            validate_operation_result(operation, listed(operation, channel(1), channel(2, **change)))
+        assert error.value.reason == "malformed_frame"
+
+    def test_a_display_name_at_the_limit_is_taken(self):
+        validate_operation_result(LOOKUP, listed(LOOKUP, channel(1, display_name="é" * 128)))
+
+    def test_a_failed_result_without_channels_is_taken(self):
+        value = frame("operation_result", {
+            "kind": "conversation_list", "outcome": "unavailable", "reason_code": "content_too_large",
+        }, connection_id=CONNECTION_ID)
+
+        validate_operation_result(LIST, decode(value).body)
+
+    @pytest.mark.parametrize("outcome", ["unavailable", "unsupported", "forbidden", "rate_limited"])
+    def test_a_failed_result_with_channels_is_malformed(self, outcome):
+        value = frame("operation_result", {
+            "kind": "conversation_lookup", "outcome": outcome, "conversations": [channel(1)],
+        }, connection_id=CONNECTION_ID)
+
+        with pytest.raises(Rejected) as error:
+            validate_operation_result(LOOKUP, decode(value).body)
+        assert error.value.reason == "malformed_frame"
+
+    @pytest.mark.parametrize("operation", [LIST, LOOKUP], ids=["list", "lookup"])
+    @pytest.mark.parametrize("output", [
+        {"target": {"conversation": {"id": "C1"}, "message": {"id": "1.2"}}},
+        {"author": {"id": "U_FIXTURE_MEMBER", "kind": "human"}},
+        {"transfer": {"transfer_id": "t", "total_bytes": 4}},
+    ], ids=["target", "author", "transfer"])
+    def test_a_successful_list_or_lookup_with_other_output_is_malformed(self, operation, output):
+        value = frame("operation_result", {
+            "kind": operation.kind, "outcome": "succeeded", "conversations": [channel(1)], **output,
+        }, connection_id=CONNECTION_ID)
+
+        with pytest.raises(Rejected) as error:
+            validate_operation_result(operation, decode(value).body)
+        assert error.value.reason == "malformed_frame"
 
 
 TIME =datetime(2026, 9, 16, 10, 0, 0, 250000, tzinfo=timezone.utc)
@@ -590,6 +754,13 @@ SENT: list[tuple[str, Any, dict[str, Any]]] = [
     ("operation", Operation(kind="typing", deadline_millis=30000, typing=TypingOperation(
         target=MessageContainer(conversation=ConversationReference(id="C1")),
     )), {"kind": "typing", "deadline_millis": 30000, "typing": {"target": {"conversation": {"id": "C1"}}}}),
+    ("operation", Operation(
+        kind="conversation_list", deadline_millis=10000, conversation_list=ConversationListOperation(),
+    ), {"kind": "conversation_list", "deadline_millis": 10000, "conversation_list": {}}),
+    ("operation", Operation(
+        kind="conversation_lookup", deadline_millis=10000,
+        conversation_lookup=ConversationLookupOperation(name="deploys"),
+    ), {"kind": "conversation_lookup", "deadline_millis": 10000, "conversation_lookup": {"name": "deploys"}}),
     ("transfer", TransferChunk(transfer_id="upload-1", offset=0, total_bytes=3, data=b"abc", final=True), {
         "transfer_id": "upload-1", "offset": 0, "total_bytes": 3, "data": "YWJj", "final": True,
     }),

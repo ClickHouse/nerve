@@ -27,7 +27,7 @@ import logging
 import random
 import time
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Callable, Protocol
 
 from nerve.channels.hosted.contract import (
@@ -52,16 +52,18 @@ class Disposition:
 
     ``accepted``, ``duplicate``, and ``rejected`` are acknowledgement
     outcomes. ``deferred`` is local only: the row is not acknowledged and
-    comes back on a later read.
+    comes back on a later read. An accepted row can carry *acknowledged*,
+    which the reader sets when the gateway has stored the acknowledgement.
     """
 
     outcome: str
     reason_code: str = ""
     detail: str = ""
+    acknowledged: asyncio.Event | None = field(default=None, compare=False, repr=False)
 
     @classmethod
-    def accepted(cls) -> Disposition:
-        return cls("accepted")
+    def accepted(cls, acknowledged: asyncio.Event | None = None) -> Disposition:
+        return cls("accepted", acknowledged=acknowledged)
 
     @classmethod
     def rejected(cls, reason_code: str, detail: str) -> Disposition:
@@ -179,6 +181,8 @@ class InboxReader:
         self._retry_at: float | None = None
         self._last_read_start = float("-inf")
         self._deferral_backoff = Backoff(settings.backoff_initial, settings.backoff_maximum, rng)
+        # The signals of the page's accepted rows, set after its acknowledgement.
+        self._acknowledged: list[asyncio.Event] = []
         self.outcomes: collections.Counter[str] = collections.Counter()
 
     # ------------------------------------------------------------------ #
@@ -303,6 +307,9 @@ class InboxReader:
                     items, deferral = await self._process(events)
                     if items:
                         await self._acknowledge(items)
+                        for acknowledged in self._acknowledged:
+                            acknowledged.set()
+                    self._acknowledged.clear()
                     if deferral is not None:
                         self._defer(deferral)
                         return
@@ -375,6 +382,8 @@ class InboxReader:
             disposition = await self._dispatch(event)
             if disposition.outcome == "deferred":
                 return items, disposition
+            if disposition.acknowledged is not None:
+                self._acknowledged.append(disposition.acknowledged)
             self.outcomes[disposition.outcome] += 1
             if disposition.outcome == "rejected":
                 logger.info(

@@ -58,7 +58,7 @@ class SourceStore:
 
     async def get_source_run_stats(self, source: str, limit: int = 10) -> list[dict]:
         """Get recent source runs for diagnostics."""
-        async with self.db.execute(
+        async with self._read(
             "SELECT * FROM source_run_log WHERE source = ? ORDER BY ran_at DESC LIMIT ?",
             (source, limit),
         ) as cursor:
@@ -66,7 +66,7 @@ class SourceStore:
 
     async def get_source_stats(self, hours: int = 24) -> dict[str, dict]:
         """Aggregate source_run_log stats per source for the last N hours."""
-        async with self.db.execute(
+        async with self._read(
             "SELECT source, COUNT(*) as runs, "
             "SUM(records_fetched) as fetched, SUM(records_processed) as processed, "
             "SUM(CASE WHEN error IS NOT NULL THEN 1 ELSE 0 END) as errors, "
@@ -98,7 +98,7 @@ class SourceStore:
         else:
             query = "SELECT * FROM source_run_log ORDER BY ran_at DESC LIMIT ?"
             params = (limit,)
-        async with self.db.execute(query, params) as cursor:
+        async with self._read(query, params) as cursor:
             return [dict(row) async for row in cursor]
 
     # --- Source messages inbox ---
@@ -266,7 +266,7 @@ class SourceStore:
             params.append(norm_before)
         where = "WHERE " + " AND ".join(conditions) if conditions else ""
         params.append(limit + 1)  # fetch one extra to detect has_more
-        async with self.db.execute(
+        async with self._read(
             f"SELECT id, source, record_type, summary, timestamp, run_session_id, created_at "
             f"FROM source_messages {where} ORDER BY {self._TS_SORT} DESC LIMIT ?",
             tuple(params),
@@ -294,14 +294,14 @@ class SourceStore:
 
     async def get_source_message_counts(self) -> dict[str, int]:
         """Get message counts per source."""
-        async with self.db.execute(
+        async with self._read(
             "SELECT source, COUNT(*) as cnt FROM source_messages GROUP BY source"
         ) as cursor:
             return {row[0]: row[1] async for row in cursor}
 
     async def get_source_messages_storage(self) -> dict[str, dict]:
         """Get storage stats per source: count and estimated bytes."""
-        async with self.db.execute(
+        async with self._read(
             "SELECT source, COUNT(*) as cnt, "
             "SUM(LENGTH(content) + COALESCE(LENGTH(processed_content), 0) + COALESCE(LENGTH(raw_content), 0)) as bytes "
             "FROM source_messages GROUP BY source"
@@ -612,7 +612,7 @@ class SourceStore:
         where = " AND ".join(conditions)
         params.append(limit)
 
-        async with self.db.execute(
+        async with self._read(
             f"""SELECT rowid, id, source, record_type, summary,
                        COALESCE(processed_content, content) as content,
                        timestamp, metadata, run_session_id, created_at

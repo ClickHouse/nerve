@@ -213,7 +213,6 @@ async def engine(tmp_path, db, monkeypatch):
         name="slack", capabilities=set(), format_response=lambda text: text,
     )
     monkeypatch.setattr(router, "_setup_streaming", noop)
-    monkeypatch.setattr(router, "_teardown_streaming", noop)
     monkeypatch.setattr(router, "BATCH_DEBOUNCE", 0)
     try:
         yield engine
@@ -287,7 +286,6 @@ def batching_router(recorder: Recorder, channel: Any = None) -> ChannelRouter:
         return None
 
     router._setup_streaming = noop
-    router._teardown_streaming = noop
     return router
 
 
@@ -751,6 +749,21 @@ async def user_messages(db, channel_key: str, count: int) -> tuple[str, list[tup
         await asyncio.sleep(0.02)
 
 
+async def process_after(cli: list[_FakeCli], turns: int) -> _FakeCli:
+    """The one CLI process of the engine, once it has been given *turns*
+    turns. The engine stores a user message before it starts the turn, so the
+    message is in the session a moment before the process has it."""
+    deadline = asyncio.get_running_loop().time() + EVENT_TIMEOUT
+    while not (cli and cli[0].turns >= turns):
+        if asyncio.get_running_loop().time() > deadline:
+            raise AssertionError(
+                f"the CLI process did not get {turns} turns: {[p.turns for p in cli]}"
+            )
+        await asyncio.sleep(0.02)
+    (process,) = cli
+    return process
+
+
 class TestInferencePrincipal:
     async def test_a_session_that_a_hosted_message_starts_names_its_person(self, hosted_engine, cli):
         await deliver(hosted_engine, direct(ADA))
@@ -759,7 +772,7 @@ class TestInferencePrincipal:
 
         assert said == [("what is on today?", ADA)]
         assert (await hosted_engine.db.get_session(session_id))["caused_by_actor_id"] == ADA
-        (process,) = cli
+        process = await process_after(cli, turns=1)
         assert process.spec.inference_principal == ADA
         assert _principals(process.env) == [ADA]
 
@@ -773,7 +786,7 @@ class TestInferencePrincipal:
         assert said == [("start", BOB), ("my turn", ADA)]
         session = await hosted_engine.db.get_session(session_id)
         assert (session["created_by_actor_id"], session["caused_by_actor_id"]) == (BOB, BOB)
-        (process,) = cli
+        process = await process_after(cli, turns=2)
         assert process.spec.inference_principal == BOB
         assert _principals(process.env) == [BOB]
         assert process.turns == 2

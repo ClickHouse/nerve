@@ -22,7 +22,7 @@ import secrets
 import time
 import weakref
 from collections import OrderedDict
-from collections.abc import Iterator
+from collections.abc import Awaitable, Callable, Iterator
 from dataclasses import dataclass, field, replace as dc_replace
 from datetime import datetime, timedelta, timezone
 from typing import Any
@@ -45,6 +45,7 @@ from nerve.agent.backends import (
     ForkSourceMissingError,
     ModelObserved,
     SessionSpec,
+    SteerDelivered,
     SubagentStarted,
     SubagentUsage,
     SystemEvent,
@@ -81,19 +82,27 @@ from nerve.agent.prompts import (
 )
 from nerve.agent.session_titles import REPLACEABLE_SOURCES, STYLE_EXAMPLES, outcome_title
 from nerve.agent.sessions import SessionManager, SessionStatus, new_cron_run_id
-from nerve.agent.streaming import broadcaster
+from nerve.agent.streaming import TurnListener, broadcaster
+from nerve.agent.turn_clock import (
+    NextRunFn,
+    TurnClock,
+    format_time,
+    local_zone,
+    next_run_sentence,
+)
 from nerve.agent.tools import (
     ToolContext,
     ToolRegistry,
     build_default_registry,
 )
+from nerve.agent.turn_records import TurnRecord, end_unfinished_turns
 # Legacy back-compat: ``init_tools`` populates ``nerve.agent.tools``'s
 # module globals so test fixtures that patch them and the shared
 # ``plan_service`` helper (which builds its ctx via ``_legacy_ctx``)
 # keep working. The new runtime path uses ``self.registry`` + a
 # per-session ``ToolContext`` and ignores those globals.
 from nerve.agent.tools import init_tools
-from nerve.config import McpServerConfig, NerveConfig, RESUME_QUEUE_FILE, load_mcp_servers
+from nerve.config import McpServerConfig, NerveConfig, RESUME_QUEUE_FILE
 from nerve.db import Database
 from nerve.identity import (
     CAUSE_FROM_ACTOR,
@@ -116,6 +125,7 @@ from nerve.memory.backend import (
     create_memory_bridge,
     recall_for_startup,
 )
+from nerve.observability import langfuse as lf_observability
 from nerve.observability.langfuse import attributes as lf_attrs
 from nerve.paths import library_dir
 from nerve.platform.activity import LEASE_MEMORIZE, keep_awake
@@ -146,6 +156,12 @@ logger = logging.getLogger(__name__)
 
 
 _SURROGATE_RE = re.compile(r"[\ud800-\udfff]")
+
+#: How long a Codex session waits at most for the listener at the published
+#: MCP port to serve. Only the main listener can be late: uvicorn binds it
+#: when the gateway's startup ends. Without the signal of that bind (a test
+#: client, another ASGI server), a session starts after this wait.
+CODEX_MCP_SERVING_WAIT_SECONDS = 30.0
 
 # Injected as an internal turn when a session is resumed after a
 # ``nerve restart --resume`` (see AgentEngine.resume_enrolled_sessions).
@@ -197,8 +213,8 @@ _NOTHING_TO_COMPACT = "Nothing to compact yet."
 
 class CompactError(RuntimeError):
     """``AgentEngine.compact_session`` did not compact. ``code``:
-    ``unavailable`` (no live client that can compact), ``busy`` (a turn runs
-    or waits), ``nothing_to_compact``, ``stopped`` or ``failed``."""
+    ``unavailable`` (see :meth:`AgentEngine.can_compact`), ``busy`` (a turn
+    runs or waits), ``nothing_to_compact``, ``stopped`` or ``failed``."""
 
     def __init__(self, code: str, message: str) -> None:
         super().__init__(message)
@@ -371,6 +387,51 @@ class QueuedTurn:
     cancelled_by_request: bool = False
 
 
+@dataclass
+class _Steer:
+    """A message that went into the running turn (``run(mode="steer")``) and
+    that the model has not read yet. Listed in ``queue_update`` as
+    ``steering`` until ``SteerDelivered`` comes. One that is not delivered
+    when its turn ends goes to the queue (:meth:`AgentEngine._requeue_steers`).
+    """
+
+    client_msg_id: str
+    content: str                  # as sent: run() input of a re-queue
+    db_text: str                  # as stored: the user message row
+    source: str
+    channel: str | None
+    origin: str | None
+    model: str | None
+    images: list[dict[str, Any]] | None
+    image_refs: list[dict[str, Any]] | None
+    actor: Actor | None
+    created_at: str
+    # The runtime took it (its steer request returned).
+    accepted: bool = False
+    # The model read it (SteerDelivered).
+    delivered: bool = False
+    # Its turn (or the attempt it went to) ended before it was delivered.
+    turn_over: bool = False
+    # The client it went to.
+    client: Any = None
+
+
+@dataclass
+class _TurnPart:
+    """The reply of a turn up to a steered message: stored as its own
+    assistant row, then the steered message as a user row. ``ordered_blocks``
+    of the turn state hold the blocks of every part; this part has
+    ``[block_start, block_end)``."""
+
+    text: str
+    thinking: str
+    block_start: int
+    block_end: int
+    steer: _Steer
+    # When the model read the message (_db_timestamp): the time of both rows.
+    at: str
+
+
 def _accepts_cancel_queued(client: Any) -> bool:
     """Whether ``client.interrupt`` takes the ``cancel_queued`` keyword (the
     backends do; minimal test doubles may not)."""
@@ -417,6 +478,44 @@ class _TurnState:
     # The run's ``drop_leading_thinking``: thinking before the turn's first
     # text or tool call is neither broadcast nor stored.
     drop_leading_thinking: bool = False
+    # The reply before each steered message of the turn. Then
+    # ``full_response_text`` and ``thinking_text`` are of the last part only,
+    # and its blocks start at ``block_floor``.
+    parts: list[_TurnPart] = field(default_factory=list)
+    block_floor: int = 0
+
+
+def _log_write_failure(task: asyncio.Future) -> None:
+    """Log the failure of a write that its caller may no longer await."""
+    if not task.cancelled() and task.exception() is not None:
+        logger.error("The rows of a turn with steered messages were not stored: %s", task.exception())
+
+
+def _db_timestamp() -> str:
+    """Now, in the format of the database's ``CURRENT_TIMESTAMP`` (UTC):
+    messages sort by this text, so another format would sort out of order."""
+    return datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+
+
+def _user_db_text(user_message: str, images: list[dict[str, Any]] | None) -> str:
+    """A user message as stored: with a note of its attached images (text
+    files are not counted)."""
+    if not images:
+        return user_message
+    img_count = sum(1 for img in images if img.get("type") != "text_file")
+    if not img_count:
+        return user_message
+    suffix = f"\n[{img_count} image(s) attached]"
+    return (user_message + suffix) if user_message else suffix.strip()
+
+
+def _last_block_of_part(st: _TurnState, kind: str) -> bool:
+    """Whether the last block is of ``kind`` and of the current part (a
+    delta after a steered message starts a new block)."""
+    return (
+        len(st.ordered_blocks) > st.block_floor
+        and st.ordered_blocks[-1].get("type") == kind
+    )
 
 
 @dataclass(frozen=True)
@@ -460,6 +559,10 @@ class AgentEngine:
     # its partial turn as interrupted by the gateway, not stopped by a user.
     # Class-level so engines built with ``__new__`` (test doubles) read False.
     _shutting_down: bool = False
+    # The highest session event ID after the startup check of the turns that
+    # the last process left running (see nerve.agent.turn_records), or None
+    # when this engine made no check.
+    _turns_checked_through: int | None = None
     # Runtime client generation counter (see _get_or_create_client).
     _client_gen: int = 0
     # How long a stop waits for an interrupted turn to end before it cancels
@@ -552,10 +655,22 @@ class AgentEngine:
         # "this was a stop" before engine.run swallows the interrupt.
         self._stop_listeners: list[Any] = []
         self._turn_watches: dict[str, list[TurnWatch]] = {}
-        # Per-session active channel — set on run() entry, cleared on exit.
-        # Read by session-scoped tools (send_file) to avoid dispatching via
-        # stale router context from a prior inbound channel.
+        # Per-session active channel: set when the run's own turn starts
+        # (after its pre-query drain), cleared when the runtime ends it. Read by
+        # session-scoped tools (send_file, react, send_sticker) to avoid
+        # dispatching via stale router context from a prior inbound channel.
         self._active_channel: dict[str, str] = {}
+        # The listener of the run that holds each session's run lock, when
+        # that run has one (see run()).
+        self._turn_listeners: dict[str, TurnListener] = {}
+        # The channel of the run that holds each session's run lock. A
+        # client that the run starts gives it to its idle watcher.
+        self._run_channels: dict[str, str] = {}
+        # The clock of each session's current turn, for the notes after a
+        # tool call (see _start_turn_clock). Kept until the next turn
+        # starts, so that background agents of a turn that ended still get
+        # notes; dropped with the session's client.
+        self._turn_clocks: dict[str, TurnClock] = {}
         # Resolved model bound to each session's live SDK client. Used to
         # detect mid-session model switches (the CLI fixes its model at
         # connect time, so a change requires recreating the client).
@@ -580,10 +695,16 @@ class AgentEngine:
         self._observed_models: dict[str, str] = {}
         self._router = None  # ChannelRouter — lazy-initialized via .router property
         self._channel_runtimes: dict[str, Any] = {}
-        # Gateways expose an ephemeral plaintext MCP listener on loopback for
-        # co-located Codex processes. The gateway fills this after the listener
-        # starts; the callable passed to CodexBackend reads it lazily.
-        self._mcp_loopback_port: int | None = None
+        # The port on 127.0.0.1 where co-located Codex processes reach the MCP
+        # endpoint: the main listener's, or the port of the loopback listener
+        # (see nerve.mcp_server.loopback). The gateway fills this after the
+        # endpoint starts; the callable passed to CodexBackend reads it lazily.
+        self._codex_mcp_port: int | None = None
+        # Set while the listener at that port serves, or when nothing must
+        # wait for it. Clear only between the publication of the main
+        # listener's port and the start of that listener.
+        self._codex_mcp_serving = asyncio.Event()
+        self._codex_mcp_serving.set()
         # External mode: the MCP gateway's catalog is the only source of MCP
         # servers besides Nerve's own, and Nerve loads no Claude Code plugin.
         # The mode and the gateway URL change only with a restart.
@@ -661,7 +782,9 @@ class AgentEngine:
                 claude_plugins=lambda: self._claude_code_plugins,
                 gateway_port=self._gateway_port,
                 mint_session_token=self._mint_mcp_session_token,
+                mcp_serving=self._wait_codex_mcp_serving,
                 managed_mcp=self._managed_mcp,
+                library=lambda: self._library,
             )
         )
         self._session_backends: dict[str, str] = {}
@@ -719,6 +842,7 @@ class AgentEngine:
             sessions.backend_models = {
                 "claude": config.agent.model,
                 "codex": config.codex.model,
+                "antigravity": config.antigravity.model,
             }
 
     def set_notification_service(self, service: Any) -> None:
@@ -789,14 +913,47 @@ class AgentEngine:
         return self._session_skill_sets.get(session_id)
 
     def _gateway_port(self) -> int | None:
-        """Port for the loopback MCP listener (Codex tool access)."""
+        """The port on 127.0.0.1 where Codex sessions reach the MCP endpoint
+        (Codex tool access), or ``None`` when this process does not serve it."""
         if not self.config.mcp_endpoint.enabled:
             return None
-        return self._mcp_loopback_port
+        return self._codex_mcp_port
 
-    def set_mcp_loopback_port(self, port: int | None) -> None:
-        """Publish the local MCP listener port to backends."""
-        self._mcp_loopback_port = port
+    def set_codex_mcp_port(self, port: int | None, *, serving: bool = True) -> None:
+        """Publish to the backends the port where Codex reaches the MCP endpoint.
+
+        ``serving=False``: the listener does not serve yet (the main listener
+        during the gateway's startup). Codex sessions then wait for
+        :meth:`mark_codex_mcp_serving` before their process starts.
+        """
+        self._codex_mcp_port = port
+        if serving:
+            self._codex_mcp_serving.set()
+        else:
+            self._codex_mcp_serving.clear()
+
+    def mark_codex_mcp_serving(self) -> None:
+        """The listener at the published port serves: waiting sessions start."""
+        self._codex_mcp_serving.set()
+
+    async def _wait_codex_mcp_serving(self) -> None:
+        """Return when the listener at the published port serves, at most
+        after :data:`CODEX_MCP_SERVING_WAIT_SECONDS`. After that wait, log a
+        warning and wait no more: the session starts, and its connection to
+        Nerve's MCP server can fail."""
+        serving = self._codex_mcp_serving
+        if serving.is_set():
+            return
+        try:
+            await asyncio.wait_for(serving.wait(), CODEX_MCP_SERVING_WAIT_SECONDS)
+        except TimeoutError:
+            if not serving.is_set():
+                serving.set()
+                logger.warning(
+                    "The listener at 127.0.0.1:%s did not report that it serves "
+                    "within %ss; Codex sessions start without that wait",
+                    self._codex_mcp_port, CODEX_MCP_SERVING_WAIT_SECONDS,
+                )
 
     @property
     def managed_mcp(self) -> bool:
@@ -901,12 +1058,12 @@ class AgentEngine:
         self._library_report_due()
 
     async def pin_library_item(
-        self, item_id: str, version: str, digest: str, principal: str,
+        self, item_id: str, version: int, digest: str, principal: str,
     ) -> None:
-        """Pin a library item to its current release, which ``version`` and
-        ``digest`` name as the person saw it, through the MCP gateway, in
-        the name of the person ``principal``. Nerve takes the answer as a
-        read. Raises :class:`LibraryWriteError`."""
+        """Pin a library item to its current release, which the version
+        number ``version`` and ``digest`` name as the person saw it, through
+        the MCP gateway, in the name of the person ``principal``. Nerve
+        takes the answer as a read. Raises :class:`LibraryWriteError`."""
         await self._require_library().pin(item_id, version, digest, principal)
         self._library_report_due()
 
@@ -961,25 +1118,28 @@ class AgentEngine:
         self._library_report_due()
 
     def _library_signature(self) -> tuple:
-        """What live clients take from the library: the id, version, digest,
-        name and description of each library skill of the last scan, and
-        whether the skill is on, which decides whether the prompt lists it."""
+        """What live clients take from the library: whether the tools of
+        the library exist (Nerve has a library document), and the id,
+        version, digest, name and description of each library skill of the
+        last scan, and whether the skill is on, which decides whether the
+        prompt lists it."""
         if self._skill_manager is None:
             return ()
         skills = self._skill_manager.session_skill_set().skills.values()
         index = self._skill_manager._cache
-        return tuple(sorted(
+        return (library_tools_offered(self.config, self._library), tuple(sorted(
             (
                 skill.id, skill.version, skill.digest, skill.name, skill.description,
                 bool(index[skill.id].enabled) if skill.id in index else False,
             )
             for skill in skills if skill.source == SOURCE_LIBRARY
-        ))
+        )))
 
     async def _library_changed(self) -> bool:
         """Scan the skills after a change of the document or of the cache.
         Live clients build again only when the library skills that Nerve
-        serves changed (:meth:`_library_signature`): a change of tags, of
+        serves, or the tools of the library, changed
+        (:meth:`_library_signature`): a change of tags, of
         the generation or of the revision alone builds nothing again."""
         if self._skill_manager is None:
             return True
@@ -1119,10 +1279,10 @@ class AgentEngine:
         :data:`~nerve.skills.library_proposals.MAX_NOTED_DECISIONS`, the
         oldest first), and their proposal ids. Writes nothing: the turn marks
         them seen when the backend took it (:meth:`_library_decisions_seen`),
-        so a turn that fails before that gives them again. While the catalog
-        of the MCP gateway does not have the library server, no decision
-        goes to the model and the rows stay pending."""
-        if not library_tools_offered(self.config, self.current_mcp_servers()):
+        so a turn that fails before that gives them again. While Nerve has
+        no library document, no decision goes to the model and the rows
+        stay pending."""
+        if not library_tools_offered(self.config, self._library):
             return None, []
         try:
             rows, waiting = await self.db.pending_library_decisions(session_id, MAX_NOTED_DECISIONS)
@@ -1362,6 +1522,9 @@ class AgentEngine:
         # died with the last process), then start its writer, emitter and
         # sweeper. Before orphan recovery, like every other startup reconcile.
         await self.agents.start(reconcile=reconcile_agents)
+        if reconcile_agents:
+            # The turns that the last process left running ended with it.
+            self._turns_checked_through = await end_unfinished_turns(self.db)
 
         # Recover orphaned sessions from previous crash
         try:
@@ -1967,6 +2130,9 @@ class AgentEngine:
         (``fork_source_native_id`` at ``fork_source_turn_id``, written by
         ``SessionManager.fork_session``). Every build of the session reads
         the same row, so a crash-retry forks again, whatever the status.
+        When the runtime cannot branch at that turn, the backend writes the
+        fork's conversation (:meth:`_write_fork_conversation`), and the fork
+        resumes it as its own from that build on.
         """
         lock = self.sessions.get_lock(session_id)
         async with lock:
@@ -2121,6 +2287,9 @@ class AgentEngine:
 
             is_fork = bool(fork_from) and not sdk_resume_id
             fork_last_turn_id: str | None = None
+            # True when this build wrote the fork's conversation: the client
+            # resumes it, and it is new all the same.
+            fork_written = False
             if is_fork:
                 if not backend.validate_resume_target(fork_from, session_cwd):
                     raise await self._fork_source_missing(session_id, fork_from)
@@ -2131,6 +2300,24 @@ class AgentEngine:
                     session_id, fork_from[:12],
                     f" at turn {fork_last_turn_id[:12]}" if fork_last_turn_id else "",
                 )
+                own_id = await self._write_fork_conversation(
+                    backend, fork_from, fork_last_turn_id, session_cwd,
+                )
+                if own_id:
+                    # The runtime cannot branch at this turn (claude: a
+                    # compaction of the source dropped it), so the backend
+                    # wrote the fork's conversation. The row gets its id at
+                    # once: a later build resumes it and writes no other.
+                    await self.db.update_session_fields(
+                        session_id, {"sdk_session_id": own_id},
+                    )
+                    logger.info(
+                        "Session %s: the runtime cannot branch at that turn; "
+                        "the fork resumes the conversation %s written for it",
+                        session_id, own_id[:12],
+                    )
+                    sdk_resume_id, is_fork, fork_last_turn_id = own_id, False, None
+                    fork_written = True
             elif sdk_resume_id:
                 logger.info(
                     "Resuming session %s with native session %s",
@@ -2177,6 +2364,27 @@ class AgentEngine:
                     ):
                         memory_note = memory_unavailable_note(str(e))
 
+            # The code indexes Loom lists for the agent, named to a session
+            # that gets Loom's tools: asked once and frozen like the recall.
+            # A Loom that cannot answer leaves the session without them.
+            code_indexes: list[str] = []
+            if (
+                self.config.memory.backend == "loom"
+                and self.config.memory.loom.code_index_notice
+                and self._loom_tools_offered()
+            ):
+                frozen_indexes = session_meta.get("code_indexes")
+                if isinstance(frozen_indexes, list):
+                    code_indexes = [str(line) for line in frozen_indexes]
+                elif self._memory_bridge and self._memory_bridge.available:
+                    try:
+                        code_indexes = [
+                            str(line) for line in await self._memory_bridge.code_indexes()
+                        ]
+                        meta_updates["code_indexes"] = code_indexes
+                    except Exception as e:
+                        logger.info("Code indexes not listed: %s", e)
+
             # Resolve the prompt-cache TTL for this client build (cadence-
             # aware; see nerve/agent/cache_policy.py). Claude-only — other
             # backends manage caching natively (capability-gated).
@@ -2214,6 +2422,7 @@ class AgentEngine:
             deliver_preamble = static_prompt and (
                 not sdk_resume_id
                 or is_fork
+                or fork_written
                 or not session_meta.get("preamble_sent")
             )
             if deliver_preamble and session and not session_meta.get("preamble_sent"):
@@ -2250,10 +2459,10 @@ class AgentEngine:
             skill_set = self._skill_manager.session_skill_set() if self._skill_manager else None
 
             # Render the system prompt (engine-owned: identity files,
-            # skills; the tool list respects the backend's exclusions so
-            # the prompt never advertises a tool this session's MCP server
-            # doesn't serve). In static mode the id and the frozen recall
-            # are ignored here and go into the preamble below.
+            # skills; text that names a tool follows the backend's
+            # exclusions, so the prompt never names a tool this session's
+            # MCP server does not serve). In static mode the id and the
+            # frozen recall are ignored here and go into the preamble below.
             system_prompt = build_system_prompt(
                 workspace=self.config.workspace,
                 session_id=session_id,
@@ -2276,6 +2485,8 @@ class AgentEngine:
                 # The web chat shows a sent .html, .md or .csv file as a page
                 # under its card while artifacts.preview is on.
                 previews=bool(self.config.artifacts_preview_active),
+                code_indexes=code_indexes or None,
+                memory_budget_bytes=self.config.memory.hot_budget_bytes,
             )
 
             # Observer sessions of a review loop get a context block so the
@@ -2354,6 +2565,7 @@ class AgentEngine:
                 snapshot=self._save_file_snapshot,
                 record_wakeup=_record_wakeup_cb,
                 observe_effort=_observe_effort_cb,
+                elapsed_note=lambda agent: self._elapsed_note(session_id, agent),
                 cache_ttl=cache_ttl,
                 max_turns=self.config.agent.max_turns,
                 idle_timeout=float(self.config.agent.cli_idle_timeout_seconds),
@@ -2371,8 +2583,7 @@ class AgentEngine:
                 # Where the session comes from (its cron job, channel, ...),
                 # also fixed for the session.
                 inference_origin=inference_origin(session_origin(session or {})),
-                # The tools of no use on the surface the session is read on:
-                # the system prompt above leaves them out of its list as well.
+                # The tools of no use on the surface the session is read on.
                 excluded_tools=frozenset(surface_excluded_tools(
                     (session or {}).get("source") or source,
                 )),
@@ -2431,6 +2642,7 @@ class AgentEngine:
                     self._pending_preambles[session_id] = build_session_preamble(
                         session_id, source, recalled_memories or None,
                         memory_note=memory_note,
+                        code_indexes=code_indexes or None,
                     )
                 self.sessions.set_client(session_id, client)
             finally:
@@ -2493,16 +2705,43 @@ class AgentEngine:
                         backend, fork_from if is_fork else sdk_resume_id,
                         session_cwd,
                     ),
-                    same_conversation=bool(sdk_resume_id) and not is_fork,
+                    same_conversation=(
+                        bool(sdk_resume_id) and not is_fork and not fork_written
+                    ),
                 )
 
             logger.info(
                 "Created persistent %s client for session %s%s",
                 backend.name, session_id,
-                " (resumed)" if sdk_resume_id and not is_fork else
-                " (forked)" if is_fork else "",
+                " (forked)" if is_fork or fork_written else
+                " (resumed)" if sdk_resume_id else "",
             )
             return client
+
+    async def _write_fork_conversation(
+        self, backend: AgentBackend, native_id: str, turn_id: str | None,
+        cwd: str,
+    ) -> str | None:
+        """Return the id of the conversation that the backend wrote for a
+        fork of *native_id* at the turn *turn_id*, or None when the runtime
+        branches at that turn itself
+        (``AgentBackend.write_fork_conversation``).
+
+        A failure is logged and taken as None: the runtime then gets the
+        fork, and reports what it cannot do.
+        """
+        write = getattr(backend, "write_fork_conversation", None)
+        if not turn_id or write is None:
+            return None
+        try:
+            own_id = await asyncio.to_thread(write, native_id, turn_id, cwd)
+        except Exception as e:
+            logger.warning(
+                "Failed to write the conversation of a fork of %s at turn "
+                "%s: %s", native_id[:12], turn_id[:12], e,
+            )
+            return None
+        return own_id if isinstance(own_id, str) and own_id else None
 
     async def _fork_source_missing(
         self, session_id: str, fork_from: str,
@@ -2685,6 +2924,7 @@ class AgentEngine:
         self._session_backends.pop(session_id, None)
         self._session_models.pop(session_id, None)
         self._session_efforts.pop(session_id, None)
+        self._turn_clocks.pop(session_id, None)
         unregister_handler(session_id)
 
         if clear_resume:
@@ -2754,6 +2994,7 @@ class AgentEngine:
         entry: QueuedTurn | None = None,
         client_msg_id: str | None = None,
         error: RuntimeError | None = None,
+        listener: TurnListener | None = None,
     ) -> None:
         """Tell the session's clients that run() refused the turn, then raise
         ``error`` (default :class:`NotAcceptingTurnsError`). The error event
@@ -2762,6 +3003,10 @@ class AgentEngine:
         A run that has a queue entry or a ``client_msg_id`` is reported in
         ``queue_update`` with the reason ``refused``. The caller removes the
         entry from the queue first.
+
+        ``listener``: the listener of a run that does not hold the run lock,
+        so that it is not on the session's channel. It gets the error event
+        directly.
         """
         if entry is not None or client_msg_id:
             await self._emit_queue_update(session_id, removed=[{
@@ -2770,6 +3015,13 @@ class AgentEngine:
             }])
         error = error or NotAcceptingTurnsError()
         await broadcaster.broadcast_error(session_id, str(error))
+        if listener is not None:
+            try:
+                await listener.callback(session_id, {
+                    "type": "error", "session_id": session_id, "error": str(error),
+                })
+            except Exception as e:  # noqa: BLE001 (as in broadcast: the refusal goes on)
+                logger.warning("Refusal to %s failed: %s", listener.listener_id, e)
         raise error
 
     # ------------------------------------------------------------------ #
@@ -2883,6 +3135,8 @@ class AgentEngine:
                 "would_end": [agent_brief(r) for r in killable],
                 "shell_count": self._shell_count(live),
             }
+        # A message sent from now on waits for the stopped turn.
+        self._close_steering(session_id, stop=True)
         await self._run_stop_listeners(session_id, attribution)
         live, has_turn, spares, killable = _state()
         had_work = self.sessions.has_running_work(session_id)
@@ -3005,6 +3259,8 @@ class AgentEngine:
         cancelled. Messages queued in Nerve are not touched. Returns the
         ``StopAllResult``.
         """
+        # A message sent from now on waits for the stopped turn.
+        self._close_steering(session_id, stop=True)
         await self._run_stop_listeners(session_id, attribution)
         await self.agents.ensure_loaded(session_id)
         live = self.agents.live(session_id)
@@ -3111,6 +3367,8 @@ class AgentEngine:
         ``interrupted(force_stop)``. Offered only after a stop came back
         ``not_stopped`` or ``needs_confirmation``. Returns the
         ``ForceStopResult``."""
+        # A message sent from now on waits for the stopped turn.
+        self._close_steering(session_id, stop=True)
         await self._run_stop_listeners(session_id, attribution)
         await self.agents.ensure_loaded(session_id)
         ended = [r.id for r in self.agents.live(session_id)]
@@ -3151,12 +3409,14 @@ class AgentEngine:
         """The session's ``AgentSnapshot`` (roster, summary, capabilities,
         turn queue), as REST and ``session_status`` send it."""
         snap = await self.agents.snapshot(session_id, limit=limit)
+        capabilities = {**snap["capabilities"], "steer": await self._can_steer(session_id)}
         return {
             "session_id": snap["session_id"],
             "agents": snap["agents"],
             "summary": snap["summary"],
-            "capabilities": snap["capabilities"],
+            "capabilities": capabilities,
             "queue": self.queue_view(session_id),
+            "steering": self.steering_view(session_id),
             "generated_at": snap["generated_at"],
         }
 
@@ -3244,6 +3504,36 @@ class AgentEngine:
         finally:
             self._pass_run_lock(session_id, lock)
 
+    def _add_turn_listener(self, session_id: str, listener: TurnListener) -> None:
+        """Put the listener of the run that holds the run lock on the session's channel."""
+        self._turn_listeners[session_id] = listener
+        broadcaster.add_listener(session_id, listener)
+
+    def _remove_turn_listener(self, session_id: str, listener: TurnListener) -> None:
+        """Take the run's listener off the session's channel. No await: the
+        run calls it in its ``finally``, just before the run lock goes to the
+        next run."""
+        if self._turn_listeners.get(session_id) is listener:
+            del self._turn_listeners[session_id]
+        broadcaster.remove_listener(session_id, listener)
+
+    @contextlib.contextmanager
+    def _turn_listener_off(self, session_id: str) -> Iterator[None]:
+        """Keep the listener of the run that holds the run lock off the
+        session's channel for the block. A drain of autonomous turns runs in
+        the block: those turns are not the run's turn, and their reply goes
+        where the reply of the idle watcher's autonomous turns goes."""
+        listener = self._turn_listeners.get(session_id)
+        if listener is None:
+            yield
+            return
+        broadcaster.remove_listener(session_id, listener)
+        try:
+            yield
+        finally:
+            if self._turn_listeners.get(session_id) is listener:
+                broadcaster.add_listener(session_id, listener)
+
     async def reorder_queue(self, session_id: str, queue_ids: list[str]) -> list[dict]:
         """Put the session's queued runs in the order of ``queue_ids``; the
         first one runs next. Ids that are not queued any more (the run started
@@ -3282,6 +3572,14 @@ class AgentEngine:
         """Whether this ``client_msg_id`` was already seen for the session
         (the last 64 ids within 10 minutes); records it otherwise. A client
         that retries a send after a dropped socket must not run it twice."""
+        return self.client_msg_seen(session_id, client_msg_id, record=True)
+
+    def client_msg_seen(
+        self, session_id: str, client_msg_id: str, *, record: bool = False,
+    ) -> bool:
+        """Whether a run of the session took this ``client_msg_id`` (the last
+        64 ids within 10 minutes). A run with an ID that was taken runs
+        nothing. With ``record``, an ID that was not taken is taken now."""
         _queues, _started, msgs = self._queue_state()
         seen: OrderedDict = msgs.setdefault(session_id, OrderedDict())
         now = time.monotonic()
@@ -3292,6 +3590,8 @@ class AgentEngine:
             seen.pop(oldest_id)
         if client_msg_id in seen:
             return True
+        if not record:
+            return False
         seen[client_msg_id] = now
         while len(seen) > _RECENT_IDS_KEPT:
             seen.popitem(last=False)
@@ -3315,6 +3615,7 @@ class AgentEngine:
                 "type": "queue_update",
                 "session_id": session_id,
                 "queue": queue,
+                "steering": self.steering_view(session_id),
             }
             if removed:
                 message["removed"] = removed
@@ -3349,6 +3650,369 @@ class AgentEngine:
             entry.task.cancel()
         return entry
 
+    # ------------------------------------------------------------------ #
+    #  Steering: a message into the running turn                          #
+    # ------------------------------------------------------------------ #
+
+    def _steer_state(self) -> tuple[dict, dict]:
+        """``(targets, pending)``: the client of each session whose running
+        turn takes steered messages (from ``start_turn`` to the end of the
+        turn), and each session's :class:`_Steer` list in send order. Created
+        on first use, so engines built with ``__new__`` (test doubles) work
+        too."""
+        d = self.__dict__
+        return d.setdefault("_steer_targets", {}), d.setdefault("_pending_steers", {})
+
+    def steering_view(self, session_id: str) -> list[dict]:
+        """The session's steered messages that the model has not read yet,
+        in send order (``SteeringEntryView`` list)."""
+        _targets, pending = self._steer_state()
+        return [
+            {
+                "client_msg_id": s.client_msg_id,
+                "preview": s.content[:_QUEUE_PREVIEW_CHARS],
+                "source": s.origin or s.source,
+                "actor_id": s.actor.actor_id if s.actor is not None else None,
+                "created_at": s.created_at,
+            }
+            for s in pending.get(session_id, ())
+        ]
+
+    def _open_steering(self, session_id: str, client: Any) -> None:
+        """The running turn of ``client`` takes steered messages from now on
+        (its ``start_turn`` returned). Only a client that can steer, and not
+        a turn that a stop reached already (it can come during
+        ``start_turn``). The caller opens it only for a turn of the web chat."""
+        if not getattr(client, "supports_steer", False):
+            return
+        if self.__dict__.get("_steer_stopped", {}).get(session_id) is asyncio.current_task():
+            return
+        self._steer_state()[0][session_id] = client
+        windows = self.__dict__.setdefault("_steer_windows", {})
+        self.__dict__["_steer_window_seq"] = self.__dict__.get("_steer_window_seq", 0) + 1
+        windows[session_id] = self.__dict__["_steer_window_seq"]
+
+    def steer_window(self, session_id: str) -> int | None:
+        """The id of the session's open steering window (one turn attempt
+        that takes steered messages), or ``None``. The WebSocket takes it when
+        a message arrives: the message goes only into that attempt
+        (``run(steer_window=...)``), not into one that starts later."""
+        if self._steer_state()[0].get(session_id) is None:
+            return None
+        return self.__dict__.get("_steer_windows", {}).get(session_id)
+
+    def _close_steering(self, session_id: str, *, stop: bool = False) -> None:
+        """No more steered messages into the running turn: a stop started
+        (``stop``: also for the rest of the turn), or the turn ends. A message
+        sent from now on is queued."""
+        self._steer_state()[0].pop(session_id, None)
+        if stop:
+            turn = self.sessions.turn_task(session_id)
+            if turn is not None:
+                self.__dict__.setdefault("_steer_stopped", {})[session_id] = turn
+
+    async def _end_steering(self, session_id: str, *, run_ended: bool) -> None:
+        """The turn (or, with ``run_ended`` False, one attempt of it: a crash
+        retry) ended: close steering, and queue each steered message that the
+        runtime took but the model did not read (Codex drops such input when
+        a turn is interrupted). Stop does not touch queued messages, so such
+        a message runs after the turn, as a queued one. A steer whose request
+        has not returned yet is marked: :meth:`_try_steer` queues it when the
+        runtime took it. The stop mark of the turn ends with the run only."""
+        self._close_steering(session_id)
+        if run_ended:
+            self.__dict__.get("_steer_stopped", {}).pop(session_id, None)
+        _targets, pending = self._steer_state()
+        for steer in pending.get(session_id, ()):
+            steer.turn_over = True
+        # The model has the ones whose delivery reached the client but not
+        # the engine (the turn's consumer stopped first): never queued again.
+        for steer in self._take_arrived_steers(session_id):
+            logger.warning(
+                "Session %s: a steered message reached the runtime after its "
+                "turn was read; not stored in the transcript", session_id,
+            )
+        left = [s for s in pending.get(session_id, ()) if s.accepted]
+        if left:
+            self._requeue_steers(session_id, left)
+            await self._emit_queue_update(session_id)
+
+    def _take_arrived_steers(self, session_id: str) -> list[_Steer]:
+        """The pending steers of the session that the model has but whose
+        ``SteerDelivered`` the engine did not process (``arrived_steers`` of
+        the client they went to). They leave the pending list as delivered."""
+        _targets, pending = self._steer_state()
+        listed = pending.get(session_id, [])
+        arrived: list[_Steer] = []
+        for steer in list(listed):
+            report = getattr(steer.client, "arrived_steers", None)
+            try:
+                ids = report() if callable(report) else set()
+            except Exception:  # noqa: BLE001 (no report: not arrived)
+                ids = set()
+            if steer.client_msg_id in ids and not steer.delivered:
+                steer.delivered = True
+                listed.remove(steer)
+                arrived.append(steer)
+        if not listed:
+            pending.pop(session_id, None)
+        return arrived
+
+    def _requeue_steers(self, session_id: str, steers: list[_Steer]) -> None:
+        """Run each steered message as a queued message, in send order."""
+        _targets, pending = self._steer_state()
+        listed = pending.get(session_id, [])
+        tasks = self.__dict__.setdefault("_requeue_tasks", set())
+        for steer in steers:
+            with contextlib.suppress(ValueError):
+                listed.remove(steer)
+            logger.info(
+                "Session %s: a steered message was not read in its turn; queued",
+                session_id,
+            )
+            task = asyncio.create_task(self._run_turn(
+                session_id, steer.content, steer.source, steer.channel,
+                steer.model, images=steer.images, image_refs=steer.image_refs,
+                actor=steer.actor, client_msg_id=steer.client_msg_id,
+                origin=steer.origin, requeued=True,
+            ))
+            tasks.add(task)
+            task.add_done_callback(self._requeue_done)
+        if not listed:
+            pending.pop(session_id, None)
+
+    def _requeue_done(self, task: asyncio.Task) -> None:
+        self.__dict__.get("_requeue_tasks", set()).discard(task)
+        if not task.cancelled() and task.exception() is not None:
+            logger.warning("A queued steered message failed: %s", task.exception())
+
+    async def _try_steer(
+        self,
+        session_id: str,
+        user_message: str,
+        *,
+        source: str,
+        channel: str | None,
+        origin: str | None,
+        model: str | None,
+        images: list[dict[str, Any]] | None,
+        image_refs: list[dict[str, Any]] | None,
+        actor: Actor | None,
+        client_msg_id: str | None,
+        steer_window: int | None = None,
+    ) -> bool:
+        """Send the message into the session's running turn. With
+        ``steer_window``, only into that steering window. ``True``: the
+        runtime took it, and it is listed as ``steering`` until the model
+        reads it. ``False``: no turn that takes it (none, a compact, a stop
+        that started, a client that cannot steer) or the runtime refused it;
+        the caller queues the message."""
+        targets, pending = self._steer_state()
+        client = targets.get(session_id)
+        if (
+            client is None
+            or self.sessions.get_client(session_id) is not client
+            or not self._accepting_turns
+            or self.sessions.closing_reason(session_id)
+            or (steer_window is not None and self.steer_window(session_id) != steer_window)
+        ):
+            return False
+        steer = _Steer(
+            client_msg_id=client_msg_id or "steer_" + secrets.token_hex(6),
+            content=user_message,
+            db_text=_user_db_text(user_message, images),
+            source=source,
+            channel=channel,
+            origin=origin,
+            model=model,
+            images=images,
+            image_refs=image_refs,
+            actor=actor,
+            created_at=_iso_now(),
+            client=client,
+        )
+        # Listed before the request: the runtime can deliver it before the
+        # request returns.
+        pending.setdefault(session_id, []).append(steer)
+        turn = TurnInput(
+            text=self._with_time_note(user_message, images), images=images,
+        )
+        try:
+            taken = await client.steer(turn, steer.client_msg_id)
+        except Exception as e:  # noqa: BLE001 (a refused steer queues the message)
+            logger.warning("Steer failed for session %s: %s", session_id, e)
+            taken = False
+        listed = pending.get(session_id, [])
+        if not taken and not steer.delivered:
+            with contextlib.suppress(ValueError):
+                listed.remove(steer)
+            if not listed:
+                pending.pop(session_id, None)
+            return False
+        steer.accepted = True
+        if steer in listed:
+            if steer.turn_over:
+                # The turn ended while the request ran: its end did not
+                # queue this one.
+                self._requeue_steers(session_id, [steer])
+            await self._emit_queue_update(session_id)
+        return True
+
+    async def _can_steer(self, session_id: str) -> bool:
+        """Whether a message can go into a turn of the session: from the
+        live client, else from the backend that the session's turns run on
+        (also before its first client, which a new chat has not yet)."""
+        client = self.sessions.get_client(session_id)
+        if client is not None:
+            return bool(getattr(client, "supports_steer", False))
+        try:
+            session = await self.db.get_session(session_id)
+            backend = self._backend_for(session, (session or {}).get("source") or "web")
+        except Exception:  # noqa: BLE001 (an unknown backend cannot steer)
+            return False
+        return bool(getattr(backend.capabilities, "supports_steer", False))
+
+    def _with_time_note(
+        self,
+        text: str,
+        images: list[dict[str, Any]] | None,
+        clock: TurnClock | None = None,
+    ) -> str:
+        """``text`` with the wall-clock reminder of a turn's input: of the
+        message that starts a turn (``_run_inner``) and of a steered one.
+        ``clock``: the clock of the turn that the message starts; the note
+        then gives its start time and the next run of its cron job."""
+        if not (text or images):
+            return text
+        if clock is None:
+            now = current_time_str(self.config.timezone)
+            next_run = ""
+        else:
+            now = format_time(clock.started, clock.zone)
+            sentence = next_run_sentence(clock.next_run_time(), clock.zone, clock.started)
+            next_run = f".{sentence}" if sentence else ""
+        note = f"<system-reminder>Current time: {now}{next_run}</system-reminder>"
+        return f"{text}\n\n{note}" if text else note
+
+    async def _deliver_steer(
+        self, session_id: str, event: SteerDelivered, st: _TurnState,
+    ) -> None:
+        """The model read a steered message: the reply so far becomes a part
+        of the turn (its own assistant row, then the message as a user row,
+        both stored with the turn), and the clients show the message at this
+        point. Text that the runtime took back goes from the reply first."""
+        _targets, pending = self._steer_state()
+        listed = pending.get(session_id, [])
+        steer = next((s for s in listed if s.client_msg_id == event.client_msg_id), None)
+        if steer is None:
+            logger.debug(
+                "Session %s: delivery of an unknown steered message %s",
+                session_id, event.client_msg_id,
+            )
+            return
+        listed.remove(steer)
+        if not listed:
+            pending.pop(session_id, None)
+        steer.delivered = True
+        # The model has the message: a retry would send the turn's input
+        # again without it.
+        st.got_content = True
+        # The text goes from the reply and from its last text block together,
+        # or stays in both: the stored content and blocks must agree.
+        retracted = event.retracted_text
+        if (
+            retracted
+            and st.full_response_text.endswith(retracted)
+            and _last_block_of_part(st, "text")
+            and st.ordered_blocks[-1]["content"].endswith(retracted)
+        ):
+            st.full_response_text = st.full_response_text[: -len(retracted)]
+            last = st.ordered_blocks[-1]
+            last["content"] = last["content"][: -len(retracted)]
+            if not last["content"]:
+                st.ordered_blocks.pop()
+        else:
+            retracted = ""
+        st.parts.append(_TurnPart(
+            text=st.full_response_text,
+            thinking=st.thinking_text,
+            block_start=st.block_floor,
+            block_end=len(st.ordered_blocks),
+            steer=steer,
+            at=_db_timestamp(),
+        ))
+        st.full_response_text = ""
+        st.thinking_text = ""
+        st.block_floor = len(st.ordered_blocks)
+        await broadcaster.broadcast(session_id, {
+            "type": "steer_delivered",
+            "session_id": session_id,
+            "client_msg_id": steer.client_msg_id,
+            "content": steer.content,
+            "blocks": steer.image_refs or None,
+            "actor_id": steer.actor.actor_id if steer.actor is not None else None,
+            "retracted_text": retracted,
+        })
+        await self._emit_queue_update(session_id)
+
+    async def _store_turn_rows(self, session_id: str, rows: list[dict]) -> None:
+        """Write the rows of a turn with steered messages: one transaction,
+        tried again after a failure (the failed one stored nothing), and
+        finished also when a stop cancels the turn meanwhile: the runtime
+        has the steered messages, so the transcript must have them too."""
+        async def _write() -> None:
+            for attempt in range(3):
+                try:
+                    await self.sessions.add_messages(session_id, rows)
+                    return
+                except Exception as e:  # noqa: BLE001 (tried again, then raised)
+                    if attempt == 2:
+                        raise
+                    logger.warning(
+                        "Session %s: the rows of the turn were not stored (%s); trying again",
+                        session_id, e,
+                    )
+                    await asyncio.sleep(0.5 * (attempt + 1))
+
+        write = asyncio.ensure_future(_write())
+        write.add_done_callback(_log_write_failure)
+        # The run waits for it before its lock passes (_await_turn_write).
+        self.__dict__.setdefault("_turn_writes", {})[session_id] = write
+        await asyncio.shield(write)
+
+    async def _await_turn_write(self, session_id: str) -> None:
+        """Wait for the rows that a stop left writing: the next turn and its
+        rows come after them."""
+        write = self.__dict__.get("_turn_writes", {}).pop(session_id, None)
+        if write is not None and not write.done():
+            with contextlib.suppress(BaseException):
+                await asyncio.shield(write)
+
+    @staticmethod
+    def _turn_part_rows(
+        st: _TurnState, channel: str | None, bump_updated_at: bool = True,
+    ) -> list[dict]:
+        """The rows of the parts of a turn before its last steered message
+        (``add_messages``): each part's reply when it has any, then the
+        steered message. The caller adds the last part."""
+        rows: list[dict] = []
+        for part in st.parts:
+            blocks = st.ordered_blocks[part.block_start:part.block_end]
+            if part.text or blocks:
+                rows.append({
+                    "role": "assistant", "content": part.text, "channel": channel,
+                    "thinking": part.thinking or None, "blocks": blocks or None,
+                    "bump_updated_at": bump_updated_at, "actor": None,
+                    "created_at": part.at,
+                })
+            steer = part.steer
+            rows.append({
+                "role": "user", "content": steer.db_text, "channel": steer.channel,
+                "blocks": steer.image_refs, "actor": steer.actor,
+                "created_at": part.at,
+            })
+        return rows
+
     def _agent_capabilities(self, session_id: str) -> dict:
         """What the session's runtime can do with agents: from the live client
         when there is one, else from its backend."""
@@ -3363,8 +4027,10 @@ class AgentEngine:
         if client is not None:
             stop = bool(getattr(client, "supports_task_stop", False))
             spares = bool(getattr(client, "interrupt_spares_background", False))
+            steer = bool(getattr(client, "supports_steer", False))
         else:
             stop = bool(getattr(caps, "supports_task_stop", False))
+            steer = bool(getattr(caps, "supports_steer", False))
             subagents = getattr(self.config.agent, "subagents", None)
             spares = name == "claude" and bool(
                 getattr(subagents, "per_task_stop_affordance", False),
@@ -3374,6 +4040,7 @@ class AgentEngine:
             "transcript": bool(getattr(caps, "supports_agent_transcripts", False)),
             "output": name == "claude",
             "interrupt_spares_background": spares,
+            "steer": steer,
         }
 
     async def _stop_agent_task(self, session_id: str, task_id: str) -> None:
@@ -3476,6 +4143,42 @@ class AgentEngine:
             "Session %s: Daybreak %s", session_id, "on" if enabled else "off",
         )
 
+    async def set_langfuse_trace(self, session_id: str, enabled: bool) -> bool:
+        """Turn Langfuse tracing on or off for one session.
+
+        The switch is session metadata (``langfuse_trace``; absent = off),
+        read with ``langfuse.sessions: opt_in``. Off takes effect at once:
+        the span filter drops every span that ends after it, also in a turn
+        that is running. On takes effect from the session's next turn: a
+        turn that starts with the switch off builds no spans
+        (:func:`nerve.observability.langfuse.read_untraced`). So this takes
+        only the metadata lock, never the session's lock, which a running
+        turn holds. Every client of the web UI gets a ``session_langfuse``
+        event.
+
+        Returns ``False`` when there is no such session.
+        """
+        async with self._metadata_lock(session_id):
+            session = await self.db.get_session(session_id)
+            if not session:
+                return False
+            meta = self._row_metadata(session)
+            if enabled:
+                meta[lf_observability.TRACE_METADATA_KEY] = True
+            else:
+                meta.pop(lf_observability.TRACE_METADATA_KEY, None)
+            await self.db.update_session_metadata(session_id, meta)
+            lf_observability.set_session_traced(session_id, enabled)
+        await broadcaster.broadcast("__global__", {
+            "type": "session_langfuse",
+            "session_id": session_id,
+            "langfuse_trace": enabled,
+        })
+        logger.info(
+            "Session %s: Langfuse tracing %s", session_id, "on" if enabled else "off",
+        )
+        return True
+
     def _metadata_lock(self, session_id: str) -> asyncio.Lock:
         """The lock for a read-modify-write of one session's metadata.
 
@@ -3543,6 +4246,12 @@ class AgentEngine:
         parent = await self.db.get_session(source_session_id)
         if not parent:
             raise ValueError(f"Source session not found: {source_session_id}")
+        backend = self._backends.get(str(parent.get("backend") or "claude"))
+        if backend is not None and not backend.capabilities.supports_fork:
+            raise ValueError(
+                f"A chat on the {backend.name} backend cannot be forked: its "
+                "runtime cannot branch a conversation",
+            )
 
         fork = await self.sessions.fork_session(
             source_session_id, at_message_id, title, source=source,
@@ -3578,7 +4287,7 @@ class AgentEngine:
         session = await self.db.get_session(session_id)
         return session
 
-    def can_compact(self, session_id: str) -> bool:
+    def _live_client_can_compact(self, session_id: str) -> bool:
         """The session has a live client whose backend can compact (and tell
         its context use by category)."""
         return (
@@ -3586,11 +4295,32 @@ class AgentEngine:
             and self._backend_for_live_session(session_id).capabilities.supports_compact
         )
 
+    async def can_compact(self, session_id: str) -> bool:
+        """Compact can run on the session: it has a live client whose backend
+        can compact, or it has no live client and a stored native
+        conversation on such a backend, which the compact resumes as a
+        message does. Archived and satellite sessions cannot compact."""
+        if self.sessions.get_client(session_id) is not None:
+            return self._live_client_can_compact(session_id)
+        session = await self.db.get_session(session_id)
+        if (
+            not session
+            or not session.get("sdk_session_id")
+            or session.get("status") == SessionStatus.ARCHIVED.value
+            or session.get("source") == "external"
+        ):
+            return False
+        try:
+            backend = self._backend_for(session, "web")
+        except RuntimeError:  # the session's backend is not configured
+            return False
+        return bool(backend.capabilities.supports_compact)
+
     async def context_usage(self, session_id: str) -> dict | None:
         """The live client's context use by category (the
         ``AgentClient.context_usage`` shape), or None: no live client, a
         backend that cannot tell it, or a runtime that did not answer."""
-        if not self.can_compact(session_id):
+        if not self._live_client_can_compact(session_id):
             return None
         client = self.sessions.get_client(session_id)
         try:
@@ -3600,7 +4330,8 @@ class AgentEngine:
             return None
 
     async def compact_session(self, session_id: str, *, actor: Actor | None) -> None:
-        """Compact the conversation of the session's live client.
+        """Compact the conversation of the session's client. With no live
+        client, the compact turn starts one that resumes the conversation.
 
         The compact runs as a turn: it takes the run lock, the session shows
         as running, and Stop reaches it. Its frames are not shown and it adds
@@ -3613,9 +4344,9 @@ class AgentEngine:
         Raises:
             CompactError: the session did not compact (see its ``code``).
         """
-        if not self.can_compact(session_id):
+        if not await self.can_compact(session_id):
             raise CompactError(
-                "unavailable", "Compact needs a running Claude session.",
+                "unavailable", "Compact needs a Claude session with a conversation.",
             )
         lock = self._session_locks.get(session_id)
         if (
@@ -4004,7 +4735,7 @@ class AgentEngine:
         if isinstance(event, TextDelta):
             st.got_content = True
             st.full_response_text += event.text
-            if st.ordered_blocks and st.ordered_blocks[-1].get("type") == "text":
+            if _last_block_of_part(st, "text"):
                 st.ordered_blocks[-1]["content"] += event.text
             else:
                 st.ordered_blocks.append({"type": "text", "content": event.text})
@@ -4014,7 +4745,7 @@ class AgentEngine:
             )
 
         elif isinstance(event, ThinkingDelta) and st.drop_leading_thinking and not (
-            st.full_response_text or st.tool_calls_log
+            st.full_response_text or st.tool_calls_log or st.parts
         ):
             # Thinking before the first text or tool call of a run with
             # ``drop_leading_thinking``: not shown, not kept.
@@ -4023,7 +4754,7 @@ class AgentEngine:
         elif isinstance(event, ThinkingDelta):
             st.got_content = True
             st.thinking_text += event.text
-            if st.ordered_blocks and st.ordered_blocks[-1].get("type") == "thinking":
+            if _last_block_of_part(st, "thinking"):
                 st.ordered_blocks[-1]["content"] += event.text
             else:
                 st.ordered_blocks.append({"type": "thinking", "content": event.text})
@@ -4111,6 +4842,9 @@ class AgentEngine:
             # Other subtypes (init, codex_plan, ...) are informational only.
             await self._handle_system_event(session_id, event)
 
+        elif isinstance(event, SteerDelivered):
+            await self._deliver_steer(session_id, event, st)
+
         elif isinstance(event, TurnCompleted):
             self._record_turn_result(event, st)
             if event.status != "completed":
@@ -4183,7 +4917,10 @@ class AgentEngine:
                 content = json.dumps(data, ensure_ascii=False, default=str)
             await broadcaster.broadcast_plan_update(session_id, str(content))
             return
-        if subtype in ("codex_rate_limits", "codex_status", "codex_error"):
+        if subtype in (
+            "codex_rate_limits", "codex_status", "codex_error",
+            "antigravity_status", "antigravity_error",
+        ):
             await self.db.log_session_event(
                 session_id, subtype, event.data or {},
             )
@@ -4498,16 +5235,23 @@ class AgentEngine:
         # Assistant output has no actor_id: ``role`` records model authorship,
         # while actor_id identifies principals that supplied input. Causal
         # attribution to the prompting actor is not stored.
-        if persist_message:
-            await self.sessions.add_message(
-                session_id, "assistant", st.full_response_text,
-                channel=channel,
-                thinking=st.thinking_text if st.thinking_text else None,
-                blocks=st.ordered_blocks if st.ordered_blocks else None,
-                native_turn_id=st.native_turn_id,
-                bump_updated_at=bump_updated_at,
-                actor=None,
-            )
+        last = {
+            "role": "assistant", "content": st.full_response_text,
+            "channel": channel,
+            "thinking": st.thinking_text if st.thinking_text else None,
+            "blocks": st.ordered_blocks[st.block_floor:] or None,
+            "native_turn_id": st.native_turn_id,
+            "bump_updated_at": bump_updated_at,
+            "actor": None,
+        }
+        if st.parts:
+            # The steered messages and the reply around them: one write.
+            await self._store_turn_rows(session_id, [
+                *self._turn_part_rows(st, channel, bump_updated_at),
+                *([last] if persist_message else []),
+            ])
+        elif persist_message:
+            await self.sessions.add_message(session_id, **last)
 
         # Persist SDK session ID and update status
         if st.sdk_session_id:
@@ -4697,6 +5441,9 @@ class AgentEngine:
         client_msg_id: str | None = None,
         origin: str | None = None,
         drop_leading_thinking: bool = False,
+        mode: str = "queue",
+        steer_window: int | None = None,
+        listener: TurnListener | None = None,
     ) -> str:
         """Run the agent for a user message and return the final text response.
 
@@ -4749,6 +5496,23 @@ class AgentEngine:
                       nor stored with the reply. Thinking after that is kept.
                       The onboarding conversation's first turn uses it, so
                       that the chat opens with the greeting.
+            mode: ``"steer"``: while a turn of the session runs on a runtime
+                      that can steer, the message goes into that turn (the
+                      model reads it at its next step) and this run returns
+                      ``""`` at once; the reply comes in the running turn.
+                      Where the turn cannot take it, the message is queued.
+                      ``"queue"`` (the default): it waits for the turn to end.
+            steer_window: With ``mode="steer"``: the steering window
+                      (:meth:`steer_window`) that was open when the message
+                      arrived. A later one does not take it.
+            listener: Gets the session's events from the moment this run
+                      holds the run lock until it gives the lock to the next
+                      run, except while the run drains autonomous turns
+                      before its own turn: the events of this run's turn. It
+                      also gets the error event when run() refuses this run
+                      before it holds the lock. A channel sends its reply
+                      with it, so that the reply of another turn does not go
+                      to the channel.
 
         Raises:
             NotAcceptingTurnsError: the engine is draining. The user message
@@ -4772,7 +5536,39 @@ class AgentEngine:
             client_msg_id=client_msg_id,
             origin=origin,
             drop_leading_thinking=drop_leading_thinking,
+            mode=mode,
+            steer_window=steer_window,
+            listener=listener,
         )).text
+
+    async def run_turn(
+        self,
+        session_id: str,
+        user_message: str,
+        source: str = "web",
+        channel: str | None = None,
+        *,
+        actor: Actor | None,
+        client_msg_id: str | None = None,
+        origin: str | None = None,
+    ) -> TurnResult:
+        """:meth:`run` for a message, and how the turn of this run ended.
+
+        The arguments are those of :meth:`run`. The outcome is the one of this
+        run's own turn: ``interrupted`` when its sender cancelled it while it
+        waited in the queue, or when it was dropped as a repeated message
+        (it stored nothing then), else the outcome of the turn that it
+        stored. Raises what :meth:`run` raises.
+        """
+        return await self._run_turn(
+            session_id=session_id,
+            user_message=user_message,
+            source=source,
+            channel=channel,
+            actor=actor,
+            client_msg_id=client_msg_id,
+            origin=origin,
+        )
 
     async def _run_turn(
         self,
@@ -4793,13 +5589,29 @@ class AgentEngine:
         origin: str | None = None,
         drop_leading_thinking: bool = False,
         compact: bool = False,
+        mode: str = "queue",
+        requeued: bool = False,
+        steer_window: int | None = None,
+        next_run: NextRunFn | None = None,
+        listener: TurnListener | None = None,
     ) -> TurnResult:
         """``run()`` plus how the invocation's turn ended. ``compact``: the
-        turn is the compact of :meth:`compact_session`, not a message."""
+        turn is the compact of :meth:`compact_session`, not a message.
+        ``requeued``: a steered message that its turn did not read
+        (:meth:`_requeue_steers`); its ``client_msg_id`` is already taken.
+        ``next_run``: reads the next scheduled run of the cron job that runs
+        the turn, which its time notes name.
+
+        The engine records the start and the end of each run that is not a
+        repeated message, in the session event ``turn`` (see
+        :mod:`nerve.agent.turn_records`)."""
         # Resolved before the lock: an invalid cause fails here, before the
         # session is marked as running.
         cause_id = resolve_cause(actor, cause)
-        if client_msg_id and self._is_duplicate_client_msg(session_id, client_msg_id):
+        if (
+            client_msg_id and not requeued
+            and self._is_duplicate_client_msg(session_id, client_msg_id)
+        ):
             logger.info(
                 "Session %s: dropped a repeated message (client_msg_id %s)",
                 session_id, client_msg_id,
@@ -4808,8 +5620,80 @@ class AgentEngine:
                 "queue_id": None, "client_msg_id": client_msg_id, "reason": "duplicate",
             }])
             return TurnResult("", TurnOutcome("interrupted", "dropped as a repeated message"))
+        if mode == "steer" and not (internal or compact or requeued) and await self._try_steer(
+            session_id, user_message, source=source, channel=channel,
+            origin=origin, model=model, images=images, image_refs=image_refs,
+            actor=actor, client_msg_id=client_msg_id, steer_window=steer_window,
+        ):
+            # In the running turn: its record covers the message.
+            return TurnResult("", TurnOutcome("completed"))
+        record = TurnRecord(
+            self.db, session_id, checked_through=self._turns_checked_through,
+        )
+        try:
+            result = await self._run_recorded(
+                session_id, user_message, source, channel, model,
+                effort_override=effort_override, internal=internal,
+                images=images, image_refs=image_refs,
+                bump_updated_at=bump_updated_at, actor=actor,
+                cause_id=cause_id, client_msg_id=client_msg_id, origin=origin,
+                drop_leading_thinking=drop_leading_thinking,
+                compact=compact, record=record, next_run=next_run,
+                listener=listener,
+            )
+        except asyncio.CancelledError:
+            # A run that ends before it holds the run lock (a turn that ran
+            # has its end already).
+            await record.end("interrupted", self._cancelled_turn_reason())
+            raise
+        except Exception as e:
+            await record.end("failed", str(e))
+            raise
+        await record.end(result.outcome.status, result.outcome.error)
+        return result
+
+    @property
+    def turns_checked_through(self) -> int | None:
+        """The highest session event ID after this process's startup check of
+        the turns that the last process left running, or ``None`` when this
+        engine made no check: an event with a higher ID is of this process."""
+        return self._turns_checked_through
+
+    def _cancelled_turn_reason(self) -> str:
+        return "gateway shutdown" if self._shutting_down else "cancelled"
+
+    async def _run_recorded(
+        self,
+        session_id: str,
+        user_message: str,
+        source: str,
+        channel: str | None,
+        model: str | None,
+        *,
+        effort_override: str | None,
+        internal: bool,
+        images: list[dict[str, Any]] | None,
+        image_refs: list[dict[str, Any]] | None,
+        bump_updated_at: bool,
+        actor: Actor | None,
+        cause_id: str | None,
+        client_msg_id: str | None,
+        origin: str | None,
+        drop_leading_thinking: bool,
+        compact: bool,
+        record: TurnRecord,
+        next_run: NextRunFn | None = None,
+        listener: TurnListener | None = None,
+    ) -> TurnResult:
+        """The run of :meth:`_run_turn`: the queue, the run lock and the turn.
+        ``record`` writes the start of the turn, and, with the run lock
+        still held, its end: the session has turn work until the end of its
+        turn is recorded, however the turn ends. ``listener`` is on the
+        session's channel while this run holds the run lock."""
         if not self._accepting_turns:
-            await self._refuse_turn(session_id, client_msg_id=client_msg_id)
+            await self._refuse_turn(
+                session_id, client_msg_id=client_msg_id, listener=listener,
+            )
         # Serialize runs per session — messages for the same session wait
         # in the session's queue instead of failing with "already running",
         # and are listed while they wait. The run lock goes to the first
@@ -4851,6 +5735,8 @@ class AgentEngine:
             raise
         turn_task = asyncio.current_task()
         try:
+            if listener is not None:
+                self._add_turn_listener(session_id, listener)
             # Check again: a drain can start while this run waits in the
             # queue. Its entry then leaves the queue as refused, not started.
             if not self._accepting_turns:
@@ -4877,7 +5763,11 @@ class AgentEngine:
                     "queue_id": entry.queue_id if entry is not None else None,
                     "client_msg_id": client_msg_id, "reason": "started",
                 }])
-            return await self._run_locked(
+            if internal or compact:
+                # A turn that stores no message starts here; a turn of a
+                # message starts when _run_inner stores the message.
+                await record.start()
+            result = await self._run_locked(
                 session_id, user_message, source, channel, model,
                 effort_override=effort_override, internal=internal,
                 images=images, image_refs=image_refs,
@@ -4885,9 +5775,26 @@ class AgentEngine:
                 cause_id=cause_id,
                 drop_leading_thinking=drop_leading_thinking,
                 compact=compact,
+                on_user_message=record.start,
+                # A message of the web chat's socket: its reply goes to the
+                # chat only. The reply of a channel, API or scheduled turn
+                # goes to its own sender, who must not get what a person in
+                # the chat steered in.
+                takes_steers=origin == "web" and channel == "web" and not internal,
+                next_run=next_run,
             )
+            await record.end(result.outcome.status, result.outcome.error)
+            return result
+        except asyncio.CancelledError:
+            await record.end("interrupted", self._cancelled_turn_reason())
+            raise
+        except Exception as e:
+            await record.end("failed", str(e))
+            raise
         finally:
             self.sessions.clear_turn_task(session_id, turn_task)
+            if listener is not None:
+                self._remove_turn_listener(session_id, listener)
             self._pass_run_lock(session_id, lock)
 
     async def _run_locked(
@@ -4907,6 +5814,9 @@ class AgentEngine:
         cause_id: str | None,
         drop_leading_thinking: bool = False,
         compact: bool = False,
+        on_user_message: Callable[[int], Awaitable[None]] | None = None,
+        takes_steers: bool = False,
+        next_run: NextRunFn | None = None,
     ) -> TurnResult:
         """The turn of :meth:`run`, with the run lock held: framing
         (buffering, running state, ``session_running``) around
@@ -4928,8 +5838,6 @@ class AgentEngine:
             # mark_running below.
             self.sessions.pop_stop_request(session_id)
             self.sessions.mark_running(session_id)
-            if channel is not None:
-                self._active_channel[session_id] = channel
             # Mark the turn as in flight so the finally below can
             # detect "ended without sending done/stopped/error" and
             # ship a synthetic done.  Clearing happens automatically
@@ -4937,6 +5845,9 @@ class AgentEngine:
             broadcaster.mark_turn_open(session_id)
             # Notify all connected clients that this session started running
             await self._broadcast_session_running(session_id, True)
+            # No await from here to the try: its finally removes it.
+            if channel is not None:
+                self._run_channels[session_id] = channel
             try:
                 if compact:
                     return await self._compact_inner(session_id, channel)
@@ -4949,9 +5860,17 @@ class AgentEngine:
                     actor=actor,
                     cause_id=cause_id,
                     drop_leading_thinking=drop_leading_thinking,
+                    on_user_message=on_user_message,
+                    takes_steers=takes_steers,
+                    next_run=next_run,
                 )
             finally:
+                # The turn's rows are stored before anything that follows it.
+                await self._await_turn_write(session_id)
+                # Steered messages that the turn did not read run next.
+                await self._end_steering(session_id, run_ended=True)
                 self.sessions.mark_not_running(session_id)
+                self._run_channels.pop(session_id, None)
                 self._active_channel.pop(session_id, None)
                 # Backstop: if _run_inner exited without broadcasting
                 # done/stopped/error (post-stream DB exception, hung
@@ -4984,18 +5903,20 @@ class AgentEngine:
     async def _compact_inner(self, session_id: str, channel: str | None) -> TurnResult:
         """The compact turn of :meth:`compact_session`, framed by
         :meth:`_run_locked`. It ends like a turn of a message (cost, usage,
-        ``done``, idle timer) but stores no message."""
-        client = self.sessions.get_client(session_id)
-        if client is None:
-            return TurnResult("", TurnOutcome("failed", "the session has no live client"))
+        ``done``, idle timer) but stores no message. With no live client, it
+        starts one as a message does (see :meth:`_get_or_create_client`)."""
         st = _TurnState()
         compacted = False
         try:
+            client = self.sessions.get_client(session_id)
+            if client is None:
+                client = await self._get_or_create_client(session_id, "web", None)
             # Autonomous turns that buffered since the last turn go first, as
             # before a message (see _run_inner).
-            await self._drain_pending_messages(
-                session_id, client, "web", channel, first_content_timeout=3.0,
-            )
+            with self._turn_listener_off(session_id):
+                await self._drain_pending_messages(
+                    session_id, client, "web", channel, first_content_timeout=3.0,
+                )
             broadcaster.mark_turn_open(session_id)
             await client.start_compact()
             async for event in client.receive_turn():
@@ -5049,6 +5970,9 @@ class AgentEngine:
         actor: Actor | None,
         cause_id: str | None,
         drop_leading_thinking: bool = False,
+        on_user_message: Callable[[int], Awaitable[None]] | None = None,
+        takes_steers: bool = False,
+        next_run: NextRunFn | None = None,
     ) -> TurnResult:
         # Ensure session exists in DB. ``cause_id`` applies only if the row
         # is created here.
@@ -5093,18 +6017,14 @@ class AgentEngine:
                 self._titles_due.discard(session_id)
 
             # Store user message in DB (note attached images for display)
-            db_text = user_message
-            if images:
-                # Count only image/pdf entries, not text_file entries
-                img_count = sum(1 for img in images if img.get("type") != "text_file")
-                if img_count:
-                    suffix = f"\n[{img_count} image(s) attached]"
-                    db_text = (user_message + suffix) if user_message else suffix.strip()
-            await self.sessions.add_message(
+            db_text = _user_db_text(user_message, images)
+            message_id = await self.sessions.add_message(
                 session_id, "user", db_text, channel=channel,
                 blocks=image_refs,
                 actor=actor,
             )
+            if on_user_message is not None:
+                await on_user_message(message_id)
 
         # Turn accumulator — shared shape with the autonomous-turn drain.
         st = _TurnState(drop_leading_thinking=drop_leading_thinking)
@@ -5149,10 +6069,11 @@ class AgentEngine:
             # interleaves into this turn's stream (still rendered) and the
             # idle watcher self-heals the remainder.
             try:
-                await self._drain_pending_messages(
-                    session_id, client, source, channel,
-                    first_content_timeout=3.0,
-                )
+                with self._turn_listener_off(session_id):
+                    await self._drain_pending_messages(
+                        session_id, client, source, channel,
+                        first_content_timeout=3.0,
+                    )
             except asyncio.CancelledError:
                 raise
             except Exception as drain_err:
@@ -5164,6 +6085,11 @@ class AgentEngine:
             # the open-turn flag set by run(); re-arm it so the synthetic-
             # done backstop still covers THIS turn.
             broadcaster.mark_turn_open(session_id)
+            # The tool calls from here on are of this turn: send_file, react
+            # and send_sticker go to its channel. A tool call of an
+            # autonomous turn that the drain ran does not.
+            if channel is not None:
+                self._active_channel[session_id] = channel
 
             # New user turn: what settled since the last turn is no longer
             # news (turn triggers, legacy chips, settled workflows).
@@ -5177,16 +6103,10 @@ class AgentEngine:
             # message-tail reminder it is fresher — per turn instead of per
             # client build — and costs nothing cache-wise. Not persisted to
             # the DB message (db_text above), so the UI stays clean.
-            query_text = user_message
-            if query_text or images:
-                _time_note = (
-                    "<system-reminder>Current time: "
-                    f"{current_time_str(self.config.timezone)}"
-                    "</system-reminder>"
-                )
-                query_text = (
-                    f"{query_text}\n\n{_time_note}" if query_text else _time_note
-                )
+            # The turn's clock starts here; the notes after its tool calls
+            # count from this time (see _start_turn_clock).
+            clock = self._start_turn_clock(session_id, next_run=next_run)
+            query_text = self._with_time_note(user_message, images, clock)
             # Background work that ended outside the orchestrator's control
             # since its last turn (a gateway restart, the runtime ending, a
             # force stop, a model switch): the CLI cannot tell the model, so
@@ -5271,6 +6191,8 @@ class AgentEngine:
                     turn_input = _with_session_preamble(turn_input)
                     try:
                         await client.start_turn(turn_input)
+                        if takes_steers:
+                            self._open_steering(session_id, client)
                     except TransportDiedError as _qerr:
                         if _attempt > 0:
                             raise
@@ -5353,6 +6275,9 @@ class AgentEngine:
                             "(no content yet): %s — retrying with fresh client",
                             session_id, _recv_err,
                         )
+                        # The new client knows nothing of what was steered
+                        # into this attempt: those messages are queued.
+                        await self._end_steering(session_id, run_ended=False)
                         self._stop_idle_watcher(session_id)
                         self.sessions.remove_client(session_id, reason="process_exit")
                         unregister_handler(session_id)
@@ -5404,13 +6329,25 @@ class AgentEngine:
             # --- Non-critical: save message, broadcast, memorize -----------
             try:
                 self._merge_tool_results(st.tool_calls_log, st.tool_results_map)
-                await self.sessions.add_message(
-                    session_id, "assistant", partial,
-                    channel=channel,
-                    thinking=st.thinking_text if st.thinking_text else None,
-                    blocks=st.ordered_blocks if st.ordered_blocks else None,
-                    actor=None,   # the model's own partial output
-                )
+                last = {
+                    "role": "assistant", "content": partial, "channel": channel,
+                    "thinking": st.thinking_text if st.thinking_text else None,
+                    "blocks": st.ordered_blocks[st.block_floor:] or None,
+                    "actor": None,   # the model's own partial output
+                }
+                # Steered messages that the model read after the last event
+                # that this turn processed: after the partial reply.
+                late = [
+                    {"role": "user", "content": s.db_text, "channel": s.channel,
+                     "blocks": s.image_refs, "actor": s.actor}
+                    for s in self._take_arrived_steers(session_id)
+                ]
+                if st.parts or late:
+                    await self._store_turn_rows(
+                        session_id, [*self._turn_part_rows(st, channel), last, *late],
+                    )
+                else:
+                    await self.sessions.add_message(session_id, **last)
                 await broadcaster.broadcast(session_id, {
                     "type": "stopped", "session_id": session_id,
                 })
@@ -5513,6 +6450,9 @@ class AgentEngine:
         # run_in_background task settles, the CLI runs an autonomous turn
         # which the idle stream watcher drains to the UI — no Nerve-side
         # output-file polling needed (the old regex watcher lived here).
+        # The runtime ended this turn: a tool call from here on, while the
+        # reply goes out, is of another turn (see _active_channel).
+        self._active_channel.pop(session_id, None)
         outcome = await self._finalize_turn(
             session_id, st, channel, bump_updated_at=bump_updated_at,
         )
@@ -5602,6 +6542,10 @@ class AgentEngine:
         controls session-level run framing (mark_running/session_running/
         buffering, and the Stop target): the idle watcher passes True;
         ``run()`` passes False because its own framing is already open.
+        With ``manage_framing``, each framed turn also gets its own turn
+        record (see :mod:`nerve.agent.turn_records`): the start when it
+        frames, the end when it closes, is stopped or fails, all with the
+        run lock held. Without it, the record of the run covers the turn.
 
         Returns the number of completed autonomous turns processed.
         """
@@ -5616,6 +6560,13 @@ class AgentEngine:
         pending_model: ModelObserved | None = None
         idle_batches = 0                    # batches read while st is None
         deferred = False                    # an idle-timeout deferral was logged
+        record: TurnRecord | None = None    # the record of the framed turn
+
+        async def _end_record(status: str, error: str | None) -> None:
+            nonlocal record
+            if record is not None:
+                ended, record = record, None
+                await ended.end(status, error)
 
         def _new_state() -> _TurnState:
             s = _TurnState()
@@ -5626,12 +6577,24 @@ class AgentEngine:
 
         async def _frame() -> None:
             """Announce a real main-chain autonomous turn."""
-            nonlocal st, framed, session_framing, tentative_deadline, pending_model
+            nonlocal st, framed, session_framing, tentative_deadline, pending_model, record
             if st is None:
                 st = _new_state()
             if framed:
                 return
             framed, tentative_deadline = True, None
+            # An autonomous turn has its own clock: its notes count from now,
+            # not from the message turn before it. It continues the work of
+            # that turn, so its notes name the same cron job's next run.
+            previous = self._turn_clocks.get(session_id)
+            self._start_turn_clock(
+                session_id, next_run=previous.next_run if previous else None,
+            )
+            if manage_framing:
+                record = TurnRecord(
+                    self.db, session_id, checked_through=self._turns_checked_through,
+                )
+                await record.start()
             # What woke the orchestrator: agents settled since its last turn.
             triggers, more = self.agents.take_turn_triggers(session_id)
             marker: dict[str, Any] = {"type": "auto"}
@@ -5665,13 +6628,22 @@ class AgentEngine:
                     # Autonomous turn: the runtime resumed on its own (a
                     # background task settled). Continuation of work already
                     # in the list, so it must not re-sort the sidebar.
-                    await self._finalize_turn(
-                        session_id, st, channel, bump_updated_at=False,
-                        persist_message=visible,
-                    )
+                    try:
+                        await self._finalize_turn(
+                            session_id, st, channel, bump_updated_at=False,
+                            persist_message=visible,
+                        )
+                    except asyncio.CancelledError:
+                        await _end_record("interrupted", "stopped while saving the turn")
+                        raise
+                    except Exception as e:
+                        await _end_record("failed", f"turn not persisted: {e}")
+                        raise
                     turns += 1
                 # Nothing at all — dropped; the finally backstop ships a
                 # synthetic done if framing opened.
+                # The record of the turn ends in both cases.
+                await _end_record(st.status, st.error)
             st, framed = None, False
 
         try:
@@ -5810,6 +6782,10 @@ class AgentEngine:
                     # ToolOutputDelta) is dropped.
 
         except asyncio.CancelledError:
+            await _end_record(
+                "interrupted",
+                "gateway shutdown" if self._shutting_down else "stopped by user",
+            )
             # /stop (or teardown) cancelled the drain mid-turn — persist
             # what we have so the partial turn isn't lost.
             if st is not None and framed and (
@@ -5841,6 +6817,11 @@ class AgentEngine:
                         "type": "stopped", "session_id": session_id,
                     })
             raise
+        except Exception as e:
+            # The framed turn of a drain that raises ends as failed. A
+            # timeout closed its turn before it raised: no record is open.
+            await _end_record("failed", f"Agent error: {e}")
+            raise
         finally:
             if manage_framing and session_framing:
                 self.sessions.clear_turn_task(session_id, asyncio.current_task())
@@ -5869,11 +6850,36 @@ class AgentEngine:
         if not backend.capabilities.supports_idle_stream:
             return
         self._stop_idle_watcher(session_id)
-        channel = self._active_channel.get(session_id)
+        channel = self._run_channels.get(session_id)
         self._idle_watchers[session_id] = asyncio.create_task(
             self._idle_stream_watcher(session_id, client, source, channel),
             name=f"idle-watcher:{session_id}",
         )
+
+    def _start_turn_clock(
+        self, session_id: str, next_run: NextRunFn | None = None,
+    ) -> TurnClock:
+        """Start the clock of a turn of ``session_id``: a message turn in
+        :meth:`_run_inner`, an autonomous turn when its drain frames it.
+
+        ``next_run``: reads the next scheduled run of the cron job that
+        started the turn, when a note is built. The interval of the notes is read now, so a changed
+        ``agent.time_note_minutes`` applies from the next turn.
+        """
+        clock = TurnClock(
+            started=datetime.now(timezone.utc),
+            interval=timedelta(minutes=max(0, int(self.config.agent.time_note_minutes or 0))),
+            zone=local_zone(self.config.timezone),
+            next_run=next_run,
+        )
+        self._turn_clocks[session_id] = clock
+        return clock
+
+    def _elapsed_note(self, session_id: str, agent: str) -> str | None:
+        """The note for a tool call of ``agent`` in ``session_id``'s
+        current turn (``SessionSpec.elapsed_note``), or ``None``."""
+        clock = self._turn_clocks.get(session_id)
+        return clock.note(agent) if clock is not None else None
 
     def _stop_idle_watcher(self, session_id: str) -> None:
         """Cancel a session's idle watcher (no-op from within the watcher)."""
@@ -6076,6 +7082,7 @@ class AgentEngine:
         effort: str | None = None,
         *,
         cause: CauseArg = CAUSE_FROM_ACTOR,
+        next_run: NextRunFn | None = None,
     ) -> TurnResult:
         """Run an agent turn for a cron job in an isolated session.
 
@@ -6087,7 +7094,8 @@ class AgentEngine:
 
         ``cause``: the cause of the run's session: the system actor (the
         default) for a scheduled run; the person who asked for the run when
-        a person started it.
+        a person started it. ``next_run``: reads the job's next scheduled run,
+        which the turn's time notes name.
 
         Returns the run's text and how its turn ended.
         """
@@ -6110,6 +7118,7 @@ class AgentEngine:
                 model=model,  # backend default_model(source) fills cron defaults
                 effort_override=effort,
                 actor=actor,
+                next_run=next_run,
             )
         finally:
             await self._teardown_oneshot_client(session_id)
@@ -6124,6 +7133,7 @@ class AgentEngine:
         effort: str | None = None,
         *,
         cause: CauseArg = CAUSE_FROM_ACTOR,
+        next_run: NextRunFn | None = None,
     ) -> TurnResult:
         """Run a persistent cron job that maintains context across runs.
 
@@ -6142,6 +7152,7 @@ class AgentEngine:
 
         ``cause`` is as for :meth:`run_cron`. It applies only when this call
         creates the session; a session of earlier runs keeps its cause.
+        ``next_run`` is as for :meth:`run_cron`.
 
         Returns the run's text and how its turn ended.
         """
@@ -6160,6 +7171,7 @@ class AgentEngine:
                 model=model,  # backend default_model(source) fills cron defaults
                 effort_override=effort,
                 actor=actor,
+                next_run=next_run,
             )
         finally:
             # The session is reused by the next run (until rotation), which

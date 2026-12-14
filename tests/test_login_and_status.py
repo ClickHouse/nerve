@@ -30,6 +30,9 @@ from nerve.gateway.auth import (
 from nerve.gateway.routes import accounts as accounts_routes
 from nerve.gateway.routes import auth as auth_routes
 
+# These tests check the login timing against the production bcrypt cost.
+pytestmark = pytest.mark.real_bcrypt_cost
+
 _SECRET = "test-secret-for-login-and-status-padded32b"
 _PASSWORD = "correct-horse-battery-staple"
 _OTHER_PASSWORD = "a-different-passphrase-entirely"

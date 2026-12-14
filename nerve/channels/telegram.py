@@ -14,7 +14,6 @@ import hashlib
 import html as _html
 import logging
 import mimetypes
-import os
 import re
 import socket
 import subprocess
@@ -49,6 +48,9 @@ from nerve.channels.base import (
 )
 from nerve.channels.observation import ObservationPolicy
 from nerve.channels.router import turn_stop_note
+from nerve.channels.uploads import label_text as _label_text
+from nerve.channels.uploads import safe_file_name as _safe_file_name
+from nerve.channels.uploads import write_saved_file as _write_saved_file
 from nerve.config import NerveConfig
 
 if TYPE_CHECKING:
@@ -289,15 +291,6 @@ _TRANSCRIPT_NOTE = (
     "it above your reply, so do not repeat it]"
 )
 
-# Room for a saved file's name in bytes: with the 17-byte id prefix and the
-# 14-byte suffix of its temporary file it fits the common 255-byte limit.
-_MAX_SAVED_NAME_BYTES = 180
-_UNSAFE_NAME_CHARS = re.compile(r"[\x00-\x1f\x7f/\\]")
-# Invisible characters that make a name read as something else: zero-width
-# and direction marks, bidi embeddings, overrides and isolates, the BOM.
-_INVISIBLE_CHARS = re.compile("[\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]")
-
-
 def _format_size(size: int) -> str:
     """A file size as the attachment lines show it: KB below 1 MB, MB above."""
     return f"{size / 1024:.0f} KB" if size < 1_000_000 else f"{size / 1_000_000:.1f} MB"
@@ -352,39 +345,6 @@ def _utf16_chunks(text: str, limit: int) -> list[str]:
     return chunks
 
 
-def _safe_file_name(name: str | None, default: str) -> str:
-    """*name* as one file name: no separators or control characters, bounded.
-
-    The name comes from the sender (a forwarded document keeps its original
-    name), so it must not climb out of the upload directory or overrun the
-    file name limit. The extension survives the cut.
-    """
-    name = _UNSAFE_NAME_CHARS.sub("_", _INVISIBLE_CHARS.sub("", (name or "").strip()))
-    if name.strip("._ ") == "":
-        name = default
-    if len(name.encode("utf-8")) <= _MAX_SAVED_NAME_BYTES:
-        return name
-    stem, ext = os.path.splitext(name)
-    if len(ext.encode("utf-8")) > 16:
-        stem, ext = name, ""
-    budget = _MAX_SAVED_NAME_BYTES - len(ext.encode("utf-8"))
-    stem = stem.encode("utf-8")[:budget].decode("utf-8", errors="ignore")
-    return stem + ext
-
-
-def _label_text(value: Any) -> str:
-    """Sender-given text (a file name, a title) fit for one line of the turn.
-
-    Line breaks and control characters become spaces and invisible
-    characters go, so the text cannot start a line of its own, such as a
-    forged ``[Saved to …]``.
-    """
-    if not isinstance(value, str):
-        return ""
-    value = _INVISIBLE_CHARS.sub("", value)
-    return " ".join(re.sub(r"[\x00-\x1f\x7f]", " ", value).split())
-
-
 def _saved_file(message: Any) -> tuple[Any, str, str] | None:
     """The file on *message* that the bot saves, as (file, name, media type).
 
@@ -410,18 +370,6 @@ def _saved_file(message: Any) -> tuple[Any, str, str] | None:
             media_type = guessed if guessed and not encoding else "application/octet-stream"
         return media, name, media_type
     return None
-
-
-def _write_saved_file(path: Path, data: bytes) -> None:
-    """Write *data* to *path* whole: through a temporary file, then renamed."""
-    path.parent.mkdir(parents=True, exist_ok=True)
-    partial = path.with_name(f"{path.name}.{uuid.uuid4().hex[:8]}.part")
-    try:
-        partial.write_bytes(data)
-        os.replace(partial, path)
-    except BaseException:
-        partial.unlink(missing_ok=True)
-        raise
 
 
 class _ChatOrder:

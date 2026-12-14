@@ -2,10 +2,14 @@
   "scripts": {
     "deck.js": "src/kit/entries/deck.ts",
     "table.js": "src/kit/entries/table.ts",
-    "markdown.js": "src/kit/entries/markdown.tsx"
+    "markdown.js": "src/kit/entries/markdown.tsx",
+    "chat.js": "src/kit/entries/chat.tsx"
   },
   "styles": {
     "kit.css": "src/kit/kit.css",
     "deck.css": "src/kit/deck.css"
+  },
+  "tailwind": {
+    "chat.css": "src/kit/chat.css"
   }
 }

@@ -53,6 +53,12 @@ _STATUS = {
 }
 
 
+def publish_error_status(code: str, bundle: bool) -> int:
+    """The HTTP status of a publish that did not end, by its code: 422 for
+    every refusal of the bundle."""
+    return 422 if bundle else _STATUS.get(code, 422)
+
+
 class PublishBody(BaseModel):
     path: str
     title: str
@@ -78,6 +84,6 @@ async def publish(body: PublishBody, actor: Actor = Depends(require_auth)):
         error = structured.get("error") or {}
         code = str(error.get("code") or PLATFORM_ERROR)
         message = str(error.get("message") or "The publish did not end.")
-        status = 422 if error.get("bundle") is True else _STATUS.get(code, 422)
+        status = publish_error_status(code, error.get("bundle") is True)
         raise HTTPException(status_code=status, detail={"code": code, "message": message})
     return structured

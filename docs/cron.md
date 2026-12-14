@@ -315,6 +315,19 @@ the source's newest message. So without the renewal, a source that stayed quiet
 for a few days would lose its first new message to the restart. A cursor that has
 already expired still starts again at the newest message, as a new one does.
 
+For a job on the schedule whose gate names its sources, that start does not
+cost the next record. Before a source stores records, Nerve makes the job's
+cursor on it live: it starts a missing or expired cursor at the source's
+newest message, and it renews a live one. So a record is unread for a job that
+was on the schedule when the record was stored. That holds for the first record
+after the job was added or switched on, and for the first one after a quiet
+spell in which the cursor expired: on a platform that parks an idle machine,
+nothing checks the gate in such a spell. Otherwise the check of the run that
+the record's delivery starts would start the cursor past the record (see
+[Runs on delivery](#runs-on-delivery)). What a source stored before stays read.
+`nerve sync` on the command line runs a source outside the gateway and does not
+do this: for its records, the gate's own checks decide as before.
+
 > **Legacy shorthand.** The older `skip_when_idle: [<sources>]` /
 > `idle_consumer: <name>` fields still work — they are translated into an
 > equivalent `messages` gate at load time. Prefer `run_if` for new jobs.
@@ -351,7 +364,9 @@ successful run started:
 
 A job that has not succeeded yet runs as soon as there is any work at all. A
 run that failed does not move the start of the window, so the job runs again
-at its next time.
+at its next time. After a catch-up, the window starts at the moment that the
+catch-up asked about (see below), not when it started: what was recorded in
+between did not start it, and counts for the next run.
 
 Not counted:
 
@@ -822,7 +837,7 @@ These ship in `<workspace>/config/cron/system.yaml`, written when the mode is ch
 
 | Job | Schedule | Session Mode | Description | Personal | Worker |
 |-----|----------|-------------|-------------|:--------:|:------:|
-| `memory-maintenance` | Daily 5 AM, when the agent has worked (see below) | isolated | Dedup, prune stale entries, improve memory wording. Runs silently. On an install set up with `memory.backend: loom`: runs Loom's integrity report (`namespace.validate`, through the `loom_op` tool) on the home namespace and fixes what is its own, leaving deduplication to Loom; a `system.yaml` written for memU, or with the first Loom wording (see [After a Nerve update](#after-a-nerve-update)), runs in this wording while its prompt is the one Nerve shipped. | ✅ always | ✅ always |
+| `memory-maintenance` | Daily 5 AM, when the agent has worked (see below) | isolated | Dedup, prune stale entries, improve memory wording. When `MEMORY.md` is over `memory.hot_budget_bytes`, also trims it by the rules in its header (both wordings). Runs silently. On an install set up with `memory.backend: loom`: runs Loom's integrity report (`namespace.validate`, through the `loom_op` tool) on the home namespace and fixes what is its own, leaving deduplication to Loom; a `system.yaml` written for memU, or with the first Loom wording (see [After a Nerve update](#after-a-nerve-update)), runs in this wording while its prompt is the one Nerve shipped. | ✅ always | ✅ always |
 | `inbox-processor` | Every 30 min | persistent (24h rotation, reminder mode) | Polls all sync sources (email, GitHub, Telegram). Triages, creates tasks, memorizes facts, sends notifications for urgent items. | ✅ default | — |
 | `task-planner` | Every 4 hours | persistent (168h rotation) | Reviews open tasks, explores codebases, proposes implementation plans via plan-approve workflow. Gated on `tasks` (status `pending`) — stays idle when there's nothing to plan. | ✅ default | off; onboarding enables it |
 | `skill-extractor` | Daily 5 AM, when the agent has worked and fewer than three of its proposals wait for review (see below) | persistent | Identifies repeated workflows from recent conversations, memory, and completed tasks. Proposes at most one new skill per run, as a task with a plan. The plan says what the skill is for, the evidence for it and the direction it should take; it does not hold the skill. | ✅ optional | ✅ default |
@@ -1093,8 +1108,9 @@ See [sources.md](sources.md) for full documentation.
 
 ### Runs on delivery
 
-A hosted source — GitHub with `sync.github.mode: hosted`, see
-[Hosted GitHub source](sources.md#hosted-github-source) — does not wait for its
+A hosted source (GitHub with `sync.github.mode: hosted`, see
+[Hosted GitHub source](sources.md#hosted-github-source), or Linear, see
+[Linear (hosted)](sources.md#linear-hosted)) does not wait for its
 schedule. When the channel gateway delivers records, the source's runner runs
 at once, after any run of it already in progress (which may have fetched
 before the records arrived); deliveries during that drain make it run once
@@ -1103,6 +1119,12 @@ parse is not) whose gates include a `messages` gate naming that source, or
 naming no source, runs once `cron.delivery_debounce_seconds` after the first
 delivery of a burst. Later deliveries in that window add nothing: one burst,
 one run.
+
+From the delivery to the end of that run, the instance holds the keep-awake
+lease `nerve-delivery` (see
+[Keep-awake leases](platform-activity.md#keep-awake-leases)). The wait before
+the run is not a scheduled task, so a platform that parks an idle machine could
+otherwise park it there, and the run would start only after the next wake.
 
 A delivery starts no run of a job that ran a short while ago and that its
 schedule is about to run again. Both have to hold: the job's last run started

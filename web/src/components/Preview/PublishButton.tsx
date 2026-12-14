@@ -13,8 +13,8 @@ import { defaultTitle } from './title';
 export const MAX_TITLE_CHARS = 200;
 
 /** Who sees a new artifact, before and after the publish, and how a member shares it. */
-const BEFORE_TEXT = 'Only members of this agent will see it. You can share it with everyone in your tenant later.';
-const AFTER_TEXT = 'Only members of this agent can see it. To share it with everyone in your tenant, open it and select Share.';
+export const BEFORE_TEXT = 'Only members of this agent will see it. You can share it with everyone in your tenant later.';
+export const AFTER_TEXT = 'Only members of this agent can see it. To share it with everyone in your tenant, open it and select Share.';
 
 /** How long the Copy link button says "Copied". */
 const COPIED_MS = 1500;

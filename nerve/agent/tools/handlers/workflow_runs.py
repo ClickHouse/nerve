@@ -279,7 +279,8 @@ WORKFLOW_RUN_SPECS = [
             "or Codex Ultracode) in its own tracked session. Nerve meters "
             "real dollar spend, warns at 80%, and kills the run at 100%. "
             "Returns the run id immediately; the run executes in the "
-            "background."
+            "background. A run does not survive a daemon restart: start it "
+            "again if it is still needed."
         ),
         input_schema=WORKFLOW_RUN_START_SCHEMA,
         handler=workflow_run_start_handler,

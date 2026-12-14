@@ -1,4 +1,5 @@
-import { act, render, screen, waitFor } from '@testing-library/react';
+import { act, render as renderAlone, screen, waitFor } from '@testing-library/react';
+import type { ReactElement } from 'react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -28,6 +29,10 @@ vi.mock('../api/websocket', () => ({
 
 const { useChatStore, TASKS_PANEL_ID } = await import('../stores/chatStore');
 const { ChatPage } = await import('./ChatPage');
+const { AppMessageView } = await import('../components/Chat/view/AppMessageView');
+
+// The message components take the environment of the app from its provider.
+const render = (ui: ReactElement) => renderAlone(ui, { wrapper: AppMessageView });
 
 const SESSION_ID = 'a1b2c3d4';
 const session = {

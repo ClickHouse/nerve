@@ -11,6 +11,7 @@ import pytest
 from nerve.gateway.diff import (
     MAX_DIFF_LINES,
     _build_patch,
+    compute_binary_file_diff,
     compute_file_diff,
     compute_quick_stats,
 )
@@ -65,6 +66,22 @@ def test_unchanged_file_has_empty_patch():
     assert d["status"] == "unchanged"
     assert d["patch"] == ""
     assert d["hunks"] == []
+
+
+@pytest.mark.parametrize(("original", "current", "status"), [
+    (None, b"\x89PNG", "created"),
+    (b"\x89PNG", None, "deleted"),
+    (b"\x89PNG", b"\x89PNG", "unchanged"),
+    (b"\x89PNG", b"\x89PNG\x00", "modified"),
+    (None, None, "unchanged"),
+])
+def test_a_binary_file_has_a_status_and_no_lines(original, current, status):
+    d = compute_binary_file_diff(original, current, "/ws/assets/dot.png", workspace="/ws")
+    assert d == {
+        "path": "/ws/assets/dot.png", "short_path": "assets/dot.png", "status": status,
+        "binary": True, "stats": {"additions": 0, "deletions": 0}, "hunks": [], "patch": "",
+        "truncated": False,
+    }
 
 
 def test_patch_filename_carries_extension_for_language_inference():
