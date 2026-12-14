@@ -37,6 +37,7 @@ from tests.test_mcp_person_calls import (  # noqa: F401 (fixtures)
     ALICE,
     BOB,
     _no_process_verifier,
+    _satellite,
     _system,
     external,
     instance,
@@ -851,9 +852,13 @@ async def _turns(runtime, n: int) -> None:
 
 
 async def _session_of(instance, kind: str) -> str:
-    """A session that agent_send did not start, as the web UI and the
-    scheduler make them: ``web chat`` (Alice's, in the web UI), ``other
-    person`` (Bob's, in the web UI) or ``cron`` (a run of a cron job)."""
+    """A session that agent_send did not start, as the web UI, the scheduler
+    and the MCP endpoint make them: ``web chat`` (Alice's, in the web UI),
+    ``other person`` (Bob's, in the web UI), ``cron`` (a run of a cron job)
+    or ``satellite`` (Alice's satellite session of her MCP client)."""
+    if kind == "satellite":
+        await instance.result(instance.person(), None, "task_list", {})
+        return _satellite()
     if kind == "cron":
         session_id = "cron:daily-digest:20261214T0700"
         await instance.engine.sessions.get_or_create(
@@ -876,7 +881,7 @@ class TestWhichSessions:
     """The tools accept each session that the web chat accepts: each one
     that exists, of each source and of each creator."""
 
-    @pytest.mark.parametrize("kind", ["web chat", "other person", "cron"])
+    @pytest.mark.parametrize("kind", ["web chat", "other person", "cron", "satellite"])
     async def test_a_session_that_agent_send_did_not_start_continues(
         self, instance, runtime, kind,
     ):
@@ -920,7 +925,7 @@ class TestWhichSessions:
         assert [m["actor_id"] for m in users] == [ALICE, BOB]
         assert (await instance.db.get_session(session_id))["created_by_actor_id"] == ALICE
 
-    @pytest.mark.parametrize("kind", ["web chat", "other person", "cron"])
+    @pytest.mark.parametrize("kind", ["web chat", "other person", "cron", "satellite"])
     async def test_agent_session_reads_a_session_that_agent_send_did_not_start(
         self, instance, runtime, kind,
     ):
@@ -1012,7 +1017,7 @@ def _creator(instance, kind: str):
     """The creator of a session of :func:`_session_of`."""
     if kind == "cron":
         return instance.db.system_actor
-    return alice_actor() if kind == "web chat" else bob_actor()
+    return bob_actor() if kind == "other person" else alice_actor()
 
 
 def alice_actor():
@@ -1194,6 +1199,40 @@ class TestQuestions:
         assert state["status"] == "done"
         # The answer reaches the session as the web UI's answer does.
         assert "[Answer to: Which region?]\n\neu" in runtime.turns[-1]
+
+    async def test_an_answer_in_a_satellite_session_runs_no_turn_and_ends_at_once(
+        self, instance, runtime,
+    ):
+        """The client outside runs the conversation of its satellite session:
+        the notification service stores the answer and runs no turn. The
+        delivery of the answer ends at once, and a keyed retry is a repeat."""
+        engine = instance.engine
+        engine.set_notification_service(NotificationService(engine.config, instance.db, engine))
+        alice = instance.person()
+        sid = await instance.connect(alice)
+        session_id = await _session_of(instance, "satellite")
+        await instance.db.create_notification(
+            "n-5", session_id, "question", "Which region?", options=["eu", "us"],
+        )
+        waiting = await _read(instance, alice, sid, session_id, wait=0)
+
+        sent = await _send(instance, alice, sid, "eu", session_id, key="k-12")
+        started = time.monotonic()
+        polled = await _read(instance, alice, sid, session_id, wait=10)
+        waited = time.monotonic() - started
+        again = await _send(instance, alice, sid, "eu", session_id, key="k-12")
+
+        assert waiting["status"] == "waiting_for_answer"
+        assert sent == {"session_id": session_id, "status": "done"}
+        assert polled["status"] == "done"
+        assert "question" not in polled and "error" not in polled
+        assert waited < 5
+        assert again == {"session_id": session_id, "status": "done"}
+        assert runtime.turns == []
+        notification = await instance.db.get_notification("n-5")
+        assert (notification["status"], notification["answer"]) == ("answered", "eu")
+        assert notification["answered_by_actor_id"] == ALICE
+        assert (await _state_after_restart(instance, session_id))["status"] == "done"
 
     async def test_a_form_that_waits_is_closed_by_a_message(self, instance, runtime):
         alice = instance.person()

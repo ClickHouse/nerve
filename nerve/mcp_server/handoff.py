@@ -351,9 +351,18 @@ async def _sent(engine: "AgentEngine", session_id: str) -> ToolResult:
     return _json({"session_id": session_id, "status": state["status"]})
 
 
-async def _closed(db: Any, session_id: str) -> bool:
+async def _no_turn_for_answer(db: Any, session_id: str) -> tuple[str, str | None] | None:
+    """How the delivery of a stored answer ends when the notification
+    service runs no turn for it, else ``None``. A closed session runs no
+    turn: the answer did not reach the agent (``failed``). Neither does a
+    satellite session (source ``external``), whose client outside runs the
+    conversation and reads the answer itself (``completed``)."""
     row = await db.get_session(session_id)
-    return row is None or row.get("status") == "archived"
+    if row is None or row.get("status") == "archived":
+        return "failed", ANSWER_NOT_RUN
+    if row.get("source") == "external":
+        return "completed", None
+    return None
 
 
 def _msg_id(person: Actor, key: str | None) -> str | None:
@@ -428,9 +437,10 @@ async def agent_send_handler(ctx: ToolContext, args: dict) -> ToolResult:
                 if msg_id is not None:
                     # The answer is the message of the key.
                     engine.client_msg_seen(session_id, msg_id, record=True)
-                if await _closed(ctx.db, session_id):
-                    # The answer is stored, and a closed session runs no turn.
-                    await _no_run(engine, session_id, delivery, "failed", ANSWER_NOT_RUN)
+                no_turn = await _no_turn_for_answer(ctx.db, session_id)
+                if no_turn is not None:
+                    # The answer is stored, and no turn runs for it.
+                    await _no_run(engine, session_id, delivery, *no_turn)
                     return await _sent(engine, session_id)
                 return _json({"session_id": session_id, "status": "running"})
         else:

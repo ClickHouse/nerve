@@ -200,7 +200,10 @@ It returns at once, with JSON: `session_id` and `status` (`running`).
   - An open `ask_user` question takes the message as its answer, as an
     answer in the web UI does: the answer goes to the session as
     `[Answer to: <title>]` and the message. The notification records the
-    person and `answered_by` `mcp`.
+    person and `answered_by` `mcp`. In a satellite session (source
+    `external`), the client outside runs the conversation and reads the
+    answer itself: Nerve stores the answer and runs no turn, and the status
+    is `done` at once.
   - A pause of the turn (an `ask_form` form, a question of the runtime, a
     plan, an approval) closes without an answer ("The person sent a message
     instead of an answer"), and the message runs as the next turn. An
@@ -269,6 +272,7 @@ process that recorded the delivery runs, the status is then `running`, and
 message starts no run (the answer is refused, the session is closed, the run
 ends before the engine records it) ends at once: Nerve records it as a run
 that ended before it started, and the status is `failed` with the reason.
+An answer in a satellite session also ends at once, with the status `done`.
 While the question of a refused answer stays open, the status is
 `waiting_for_answer` first. After a restart,
 a delivery with no such run after it started no turn: the status is
