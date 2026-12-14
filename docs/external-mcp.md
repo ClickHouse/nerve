@@ -233,7 +233,7 @@ start. Call it again while the status is `running`.
 | Field | Value |
 |---|---|
 | `status` | `running` (a turn runs or waits in the queue, the turn of a message or an answer that `agent_send` gave has not started yet, or the end of the latest turn is not stored yet), `waiting_for_answer` (an open question), `done` or `failed` |
-| `answer` | The agent's last answer in the session, at most 20,000 characters |
+| `answer` | The agent's last answer in the session, at most 20,000 characters: its last message with text. A message that is only a tool call (as the Codex thread import stores one) is not an answer |
 | `answer_truncated` | `true` when the answer is cut |
 | `question` | For `waiting_for_answer`: `tool` (`ask_user`, `ask_form`, ...), `kind`, `text` (at most 4,000 characters; for a pause, the tool input as JSON), `truncated`, and `options` for `ask_user` |
 | `error` | For `failed`: how the latest turn of the session ended (`turn failed: ...`, `turn interrupted: ...`), or the error of the session's runtime |

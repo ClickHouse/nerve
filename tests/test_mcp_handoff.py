@@ -1077,6 +1077,51 @@ class TestAgentSession:
         assert len(state["answer"]) == ANSWER_MAX_CHARS
         assert state["answer_truncated"] is True
 
+    async def test_a_tool_call_is_not_the_answer_of_an_imported_codex_thread(
+        self, instance, runtime,
+    ):
+        """The Codex thread import stores a tool call as an assistant message
+        with the name of the tool as its content. The answer is the agent's
+        last text."""
+        from datetime import datetime, timezone
+
+        from nerve.sources.codex_threads.base import ThreadEvent, WorkspaceFilter
+        from nerve.sources.codex_threads.ingester import CodexIngester, codex_session_id
+
+        ingester = CodexIngester(
+            instance.db, origin_id="o1", workspace_filter=WorkspaceFilter(mode="any"),
+        )
+        events = [
+            ("thread_in_scope", {"id": "t-1", "cwd": "/work", "originator": "codex_exec"}),
+            ("user_message", {"message": "summarize the logs", "event_id": "e1"}),
+            ("assistant_message", {"message": "The logs have no errors.", "event_id": "e2"}),
+            ("tool_call", {"name": "exec_command", "arguments": "{}", "call_id": "c-1"}),
+        ]
+        for seq, (kind, payload) in enumerate(events, start=1):
+            await ingester.ingest(ThreadEvent(
+                type=kind, thread_id="t-1", sequence=seq,
+                timestamp=datetime(2026, 12, 1, 10, seq, tzinfo=timezone.utc), payload=payload,
+            ))
+        session_id = codex_session_id("t-1")
+        last = (await instance.db.get_messages(session_id))[-1]
+        assert (last["role"], last["content"]) == ("assistant", "exec_command")
+        alice = instance.person()
+        sid = await instance.connect(alice)
+
+        imported = await _read(instance, alice, sid, session_id, wait=0)
+        # A message with text and a tool call is an answer.
+        await instance.db.add_message(
+            session_id, "assistant", "I ran it.", actor=None, blocks=[
+                {"type": "text", "content": "I ran it."},
+                {"type": "tool_call", "tool": "exec_command", "input": {}},
+            ],
+        )
+        both = await _read(instance, alice, sid, session_id, wait=0)
+
+        assert imported["status"] == "done"
+        assert imported["answer"] == "The logs have no errors."
+        assert both["answer"] == "I ran it."
+
 
 # --------------------------------------------------------------------------- #
 #  Questions of the agent                                                      #

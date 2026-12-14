@@ -13,6 +13,16 @@ _HISTORY_CALL_TOOLS = frozenset(
 )
 
 
+def _has_block(kind: str) -> str:
+    """SQL: the ``blocks`` of the message row hold a block of type ``kind``
+    (a constant). Blocks that are not a JSON array of objects hold none."""
+    return (
+        "EXISTS (SELECT 1 FROM json_each(CASE WHEN json_valid(blocks) THEN blocks END) AS b"
+        " WHERE CASE WHEN b.type = 'object' THEN json_extract(b.value, '$.type') END"
+        f" = '{kind}')"
+    )
+
+
 class MessageStore:
     """Mixin providing message CRUD and file snapshot operations."""
 
@@ -421,13 +431,24 @@ class MessageStore:
                 return row["id"]
         return None
 
-    async def last_message_of_role(self, session_id: str, role: str) -> dict | None:
+    async def last_message_of_role(
+        self, session_id: str, role: str, *, skip_tool_calls: bool = False,
+    ) -> dict | None:
         """The message of ``role`` that the session stored last (by message
-        ID, not by time) whose content is not empty, or ``None``."""
-        async with self.db.execute(
+        ID, not by time) whose content is not empty, or ``None``.
+
+        With ``skip_tool_calls``, a message whose blocks hold a tool call and
+        no text does not count: the Codex thread import stores a tool call
+        as such a message, with the name of the tool as its content.
+        """
+        sql = (
             "SELECT * FROM messages WHERE session_id = ? AND role = ?"
-            " AND TRIM(COALESCE(content, '')) != '' ORDER BY id DESC LIMIT 1",
-            (session_id, role),
+            " AND TRIM(COALESCE(content, '')) != ''"
+        )
+        if skip_tool_calls:
+            sql += f" AND NOT ({_has_block('tool_call')} AND NOT {_has_block('text')})"
+        async with self.db.execute(
+            f"{sql} ORDER BY id DESC LIMIT 1", (session_id, role),
         ) as cursor:
             row = await cursor.fetchone()
         return dict(row) if row else None
