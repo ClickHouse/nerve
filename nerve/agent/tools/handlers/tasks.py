@@ -1309,7 +1309,10 @@ TASK_CREATE_SPEC = ToolSpec(
 
 TASK_LIST_SPEC = ToolSpec(
     name="task_list",
-    description="List tasks with optional status and tag filters.",
+    description=(
+        "List tasks with optional status and tag filters. "
+        "A backlog task is not ready for work yet."
+    ),
     input_schema=TASK_LIST_SCHEMA,
     handler=task_list_handler,
 )
@@ -1351,6 +1354,7 @@ TASK_DONE_SPEC = ToolSpec(
     name="task_done",
     description=(
         "Mark a task as done and move its file to the done/ directory. "
+        "The task's implementing plans move to done. "
         "A plan of the task that still waits for review is closed with it, "
         "undecided; if the user approved the plan and this session did the "
         "work, call plan_approve with implement_here=true before or after. "
@@ -1365,7 +1369,7 @@ TASK_COMMENT_SPEC = ToolSpec(
     name="task_comment",
     description=(
         "Add a comment to a task. The comment shows in the task's comment list "
-        "in the web UI, signed as you, and task_read shows it to agents. Use it "
+        "in the web UI, signed as you, and task_read shows the newest 50 to agents. Use it "
         "for discussion with people about the task; use task_update's note for "
         "a progress line in the task file."
     ),

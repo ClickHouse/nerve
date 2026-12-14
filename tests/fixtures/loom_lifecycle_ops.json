@@ -293,7 +293,6 @@
     "memory.related",
     "namespace.list_mine",
     "namespace.validate",
-    "working_memory.*",
     "working_memory.append",
     "working_memory.delete",
     "working_memory.replace",

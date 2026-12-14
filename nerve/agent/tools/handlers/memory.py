@@ -567,7 +567,11 @@ SESSION_CONTEXT_SPEC = ToolSpec(
 
 CONVERSATION_HISTORY_SPEC = ToolSpec(
     name="conversation_history",
-    description="Get memory items from a specific date or date range. Use for temporal queries like 'what did I do yesterday'.",
+    description=(
+        "Get memory items from a specific date or date range. Use for temporal queries like "
+        "'what did I do yesterday'. Only items with a date of their own (events) come back, "
+        "by the date they happened, not the date they were saved."
+    ),
     input_schema=CONVERSATION_HISTORY_SCHEMA,
     handler=conversation_history_handler,
 )
@@ -593,7 +597,8 @@ MEMORIZE_SPEC = ToolSpec(
         "- event: Specific occurrences with a date — purchases, meetings, milestones, emails received, tasks completed. Things that happened.\n"
         "- knowledge: Objective factual information — technical concepts, definitions, how things work. Not personal to the user.\n"
         "- behavior: Recurring patterns and routines — how the user solves problems, daily habits, preferred workflows. Must be repeated, not one-time.\n\n"
-        "Use when someone says 'remember this' or when you learn something worth keeping."
+        "Use when someone says 'remember this' or when you learn something worth keeping. "
+        "A result that says 'NOT saved' means the fact was not stored: retry."
     ),
     input_schema=MEMORIZE_SCHEMA,
     handler=memorize_handler,

@@ -306,7 +306,7 @@ SKILL_CREATE_SPEC = ToolSpec(
         "- A complex task would benefit from step-by-step instructions\n\n"
         "The skill is written as a SKILL.md file with YAML frontmatter (name, description) "
         "and a markdown body containing instructions. Write the description in third person "
-        "with specific trigger phrases."
+        "with specific trigger phrases. Under lockdown it refuses: use propose_config_change."
     ),
     input_schema=SKILL_CREATE_SCHEMA,
     handler=skill_create_handler,
@@ -318,7 +318,8 @@ SKILL_UPDATE_SPEC = ToolSpec(
         "Update an existing skill's SKILL.md content. Use this to refine, fix, or extend a skill "
         "based on new knowledge or after discovering the current instructions are incomplete.\n\n"
         "The content parameter should be the FULL SKILL.md file including the YAML frontmatter "
-        "(--- delimited block with name and description) and the markdown body."
+        "(--- delimited block with name and description) and the markdown body. "
+        "Under lockdown it refuses: use propose_config_change."
     ),
     input_schema=SKILL_UPDATE_SCHEMA,
     handler=skill_update_handler,

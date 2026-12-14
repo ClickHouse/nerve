@@ -134,9 +134,7 @@ def test_each_loom_op_call_puts_the_op_arguments_under_arguments() -> None:
     beside ``op``."""
     decoder = json.JSONDecoder()
     calls = []
-    for text in (
-        loom_prompts.SYSTEM_PROMPT_SECTION, loom_prompts._TOOLS_MEMORY[1], loom_prompts.MAINTENANCE_PROMPT,
-    ):
+    for text in (loom_prompts.SYSTEM_PROMPT_SECTION, loom_prompts.MAINTENANCE_PROMPT):
         for match in re.finditer(r'\{"op": ', text):
             try:
                 calls.append(decoder.raw_decode(text, match.start())[0])
@@ -145,10 +143,8 @@ def test_each_loom_op_call_puts_the_op_arguments_under_arguments() -> None:
     assert calls == [
         {"op": "memory.related", "arguments": {"memory_key": "<key>"}},
         {"op": "help", "query": "<words>"},
-        {"op": "help"},
         {"op": "namespace.validate"},
     ]
-    assert '`{"op": "<name>", "arguments": {...}}`' in loom_prompts._TOOLS_MEMORY[1]
 
 
 def test_without_loom_tools_the_prompt_says_memory_cannot_be_used(tmp_path: Path) -> None:
@@ -245,6 +241,18 @@ def test_each_memu_wording_occurs_once_in_its_template() -> None:
         text = (TEMPLATES / relative).read_text(encoding="utf-8")
         for old, _new in edits:
             assert text.count(old) == 1, (relative, old[:60])
+
+
+def test_no_template_lists_the_tools() -> None:
+    """Each session gets every tool with its description, so the injected
+    files do not list them again."""
+    for mode in ("personal", "worker"):
+        for name in ("TOOLS.md", "AGENTS.md"):
+            memu = (TEMPLATES / mode / name).read_text(encoding="utf-8")
+            loom = loom_prompts.template_text(f"{mode}/{name}", memu)
+            for text in (memu, loom):
+                assert "### Tools" not in text, (mode, name)
+                assert "listed in `TOOLS.md`" not in text, (mode, name)
 
 
 def test_a_memu_workspace_gets_the_templates_unchanged(tmp_path: Path) -> None:

@@ -518,14 +518,27 @@ async def plan_revise_handler(ctx: ToolContext, args: dict) -> ToolResult:
 
 PLAN_PROPOSE_SPEC = ToolSpec(
     name="plan_propose",
-    description="Propose an implementation plan for a task. The plan will be reviewed and approved by the user asynchronously — it is NOT executed immediately. Use this when you have analyzed a task and want to suggest how to implement it.",
+    description=(
+        "Propose an implementation plan for a task. The plan will be reviewed and approved by "
+        "the user asynchronously — it is NOT executed immediately. Use this when you have "
+        "analyzed a task and want to suggest how to implement it. A task has at most one "
+        "pending plan. A pending, backlog or in_progress task moves to plan_review, and the "
+        "user gets a notification with a link to the plan, so send no notify about it. In "
+        "the web UI, link a plan as [plan-<id>](/plans/plan-<id>)."
+    ),
     input_schema=PLAN_PROPOSE_SCHEMA,
     handler=plan_propose_handler,
 )
 
 PLAN_UPDATE_SPEC = ToolSpec(
     name="plan_update",
-    description="Update a pending plan with revised content. Creates a new version (v+1), marks the old version as superseded, and links them via parent_plan_id. Prefer this over plan_decline + plan_propose when you're refining your own plan based on feedback — the task stays open and the version history is preserved.",
+    description=(
+        "Update a pending plan with revised content. Creates a new version (v+1), marks the "
+        "old version as superseded, and links them via parent_plan_id. Prefer this over "
+        "plan_decline + plan_propose when you're refining your own plan based on feedback — "
+        "the task stays open and the version history is preserved. The task moves and the "
+        "user is notified as for plan_propose."
+    ),
     input_schema=PLAN_UPDATE_SCHEMA,
     handler=plan_update_handler,
 )
@@ -547,7 +560,8 @@ PLAN_READ_SPEC = ToolSpec(
 PLAN_APPROVE_SPEC = ToolSpec(
     name="plan_approve",
     description=(
-        "Approve a pending plan and spawn an implementation session. Use when the user "
+        "Approve a pending plan and spawn an implementation session (impl-<id>); the "
+        "task moves to in_progress. Use when the user "
         "approves a proposed plan. When the user approved it in this conversation and "
         "this session does the work, set implement_here=true: the plan is recorded as "
         "approved and linked to this session, and no new session starts."
@@ -558,14 +572,20 @@ PLAN_APPROVE_SPEC = ToolSpec(
 
 PLAN_DECLINE_SPEC = ToolSpec(
     name="plan_decline",
-    description="Decline a pending plan. Optionally provide feedback explaining why.",
+    description=(
+        "Decline a pending plan. Optionally provide feedback explaining why. "
+        "This also moves the task to done."
+    ),
     input_schema=PLAN_DECLINE_SCHEMA,
     handler=plan_decline_handler,
 )
 
 PLAN_REVISE_SPEC = ToolSpec(
     name="plan_revise",
-    description="Request revision of a pending plan. Sends feedback to the planner session which will propose a new version.",
+    description=(
+        "Request revision of a pending plan. Sends feedback to the planner session, "
+        "which answers with plan_update."
+    ),
     input_schema=PLAN_REVISE_SCHEMA,
     handler=plan_revise_handler,
 )

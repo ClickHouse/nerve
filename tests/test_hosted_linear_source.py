@@ -39,7 +39,7 @@ import yaml
 import nerve.config as config_module
 from nerve import config_reload
 from nerve.agent.sessions import SessionManager
-from nerve.agent.tools.handlers.sources import _format_source_batch
+from nerve.agent.tools.handlers.sources import _LINEAR_SOURCE, _format_source_batch
 from nerve.channels.hosted.contract import MAX_FRAME_BYTES, Rejected, SourceRule, Subscriptions
 from nerve.channels.hosted.contract.model import (
     MAX_SOURCE_RULE_PATTERNS,
@@ -595,6 +595,8 @@ class TestStreams:
 
         text = _format_source_batch(rows, "linear")
 
+        assert _LINEAR_SOURCE == LINEAR
+        assert "Act on the record with the Linear tools of that server." in text
         assert f"**Schema:** {SCHEMA}\n" in text
         data_line = next(line for line in text.splitlines() if line.startswith("**Data:** "))
         assert json.loads(data_line.removeprefix("**Data:** ")) == own_data()

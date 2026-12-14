@@ -702,7 +702,7 @@ REACT_SPEC = ToolSpec(
     description=(
         "Set an emoji reaction on the user's last message. "
         "Use to acknowledge messages, express emotions, or respond non-verbally. "
-        "Works on channels that support reactions (e.g., Telegram)."
+        "Works on channels that support reactions (Telegram, Slack)."
     ),
     input_schema=REACT_SCHEMA,
     handler=react_handler,
