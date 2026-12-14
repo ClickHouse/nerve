@@ -193,7 +193,9 @@ It returns at once, with JSON: `session_id` and `status` (`running`).
   person, the agent). An archived session opens again, as for a message in
   the web chat. A deleted session and an unknown ID get
   `No session '<id>'`. The ID of a session shows in the web panel's address
-  (`/chat/<id>`), and `agent_send` and `session_search` return it.
+  (`/chat/<id>`), and `agent_send` and `session_search` return it. Decode the
+  address part once: `/chat/cron%3Amail%3A1` is the session `cron:mail:1`. An
+  ID from `session_search` or `agent_send` goes to the tools as it is.
 - While a turn of the session runs, the message waits in the session's queue
   behind it (the queue shows it with the label `mcp`), as in the web chat.
 - When the agent waits for the person, the message answers it:
