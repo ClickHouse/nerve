@@ -1,16 +1,19 @@
-"""Codex catalog entries for the Daybreak models of an inference endpoint.
+"""Codex catalog entries for the models of an inference endpoint that Codex
+does not bundle.
 
 Codex knows a model through its catalog entry: base instructions, tools,
 reasoning levels and context window. With ``codex.base_url``, Codex uses the
 catalog that its binary bundles. That catalog does not list the Daybreak Blue
-and Daybreak Red models that an inference gateway serves from Amazon Bedrock.
-Codex then runs such a model on generic fallback metadata, without the
-``apply_patch`` tool and without reasoning levels, and Nerve's model menu does
-not offer it.
+and Daybreak Red models that an inference gateway serves from Amazon Bedrock,
+and the catalog of an older binary does not list a newer model such as
+GPT-6.3 Astra. Codex then runs such a model on generic fallback metadata,
+without the ``apply_patch`` tool and without reasoning levels, and Nerve's
+model menu does not offer it.
 
-:func:`extend_catalog` adds a copy of the bundled entry of the model that each
-one is an edition of. Nerve gives Codex the result with ``model_catalog_json``:
-the file replaces the bundled catalog, so it holds the bundled entries too.
+:func:`extend_catalog` adds a copy of the bundled entry of the closest model
+that the catalog lists. Nerve gives Codex the result with
+``model_catalog_json``: the file replaces the bundled catalog, so it holds the
+bundled entries too.
 """
 
 from __future__ import annotations
@@ -37,6 +40,12 @@ class GatewayModel(NamedTuple):
 
 
 GATEWAY_MODELS: dict[str, GatewayModel] = {
+    # Codex bundles GPT-6.3 Astra from 0.177.3. For an older Codex, the copy
+    # of GPT-6.2 Astra has the base instructions of GPT-6.2 Astra.
+    "gpt-6.3-astra": GatewayModel(
+        "gpt-6.2-astra", "GPT-6.3 Astra",
+        "GPT-6.3 Astra for complex coding and professional work.",
+    ),
     "gpt-daybreak-blue-6-sol": GatewayModel(
         "gpt-6-sol", "GPT-6 Sol Daybreak Blue",
         "GPT-6 Sol for defensive cybersecurity work.",

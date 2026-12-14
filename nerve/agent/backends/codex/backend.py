@@ -214,8 +214,8 @@ _ENDPOINT_HEADER_ENVS = {
     INFERENCE_ORIGIN_HEADER: "NERVE_CODEX_INFERENCE_ORIGIN",
 }
 
-# Endpoint mode: the catalog file with the Daybreak models (see
-# ``gateway_models``), under ``<CODEX_HOME>/nerve-managed``.
+# Endpoint mode: the catalog file with the models of ``gateway_models``,
+# under ``<CODEX_HOME>/nerve-managed``.
 _CATALOG_FILE_NAME = "gateway-model-catalog.json"
 
 
@@ -500,8 +500,8 @@ class CodexBackend:
     # -- client construction --------------------------------------------- #
 
     async def build_model_catalog(self, version: str) -> None:
-        """With ``codex.base_url``, write the catalog file with the Daybreak
-        models (see ``gateway_models``), once for each Codex binary and
+        """With ``codex.base_url``, write the catalog file with the models of
+        ``gateway_models``, once for each Codex binary and
         *version*. A failed build changes nothing, and the next preflight or
         session builds again. Never raises: without a file, Codex uses its
         bundled catalog."""
