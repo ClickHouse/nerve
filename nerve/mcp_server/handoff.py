@@ -605,7 +605,6 @@ AGENT_SEND_SCHEMA = {
         "session_id": {
             "type": "string",
             "minLength": 1,
-            "maxLength": 128,
             "description": (
                 f"A session of the agent ({_SESSION_ID_FROM}), to continue it or "
                 "to answer its open question. Leave it out to start a new session."
@@ -637,7 +636,6 @@ AGENT_SESSION_SCHEMA = {
         "session_id": {
             "type": "string",
             "minLength": 1,
-            "maxLength": 128,
             "description": f"A session of the agent ({_SESSION_ID_FROM}).",
         },
         "wait_seconds": {

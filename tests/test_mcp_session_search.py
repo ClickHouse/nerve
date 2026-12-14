@@ -404,3 +404,43 @@ class TestStatus:
 
         assert entry["waiting_for_answer"] is True and entry["running"] is False
         assert state["status"] == "waiting_for_answer"
+
+
+# --------------------------------------------------------------------------- #
+#  The IDs work with the hand-off tools                                        #
+# --------------------------------------------------------------------------- #
+
+
+@pytest.mark.asyncio
+async def test_a_long_cron_session_id_works_with_agent_session_and_agent_send(
+    instance, runtime,
+):
+    """A cron job with a long ID gives a session ID of more than 128
+    characters. The ID that session_search returns goes to agent_session
+    and agent_send as it is."""
+    alice = instance.person(tools=TOOLS)
+    job_id = "nightly-" + "x" * 120
+    session = await instance.engine.sessions.create_cron_session(
+        job_id, "20261214T0700", actor=instance.db.system_actor,
+    )
+    session_id = session["id"]
+    assert len(session_id) > 128
+    runtime.answer = "the run is done"
+    await instance.engine.run(
+        session_id, "run the nightly job", source="cron", channel="cron",
+        actor=instance.db.system_actor,
+    )
+
+    [entry] = (await _search(instance, alice, query="nightly job"))["sessions"]
+    read = _payload(await instance.result(
+        alice, None, AGENT_SESSION, {"session_id": entry["session_id"]},
+    ))
+    runtime.answer = "run again"
+    sent = await _send(instance, alice, None, "run it again", entry["session_id"])
+    again = await _read(instance, alice, None, session_id)
+    await _settle(instance, session_id)
+
+    assert entry["session_id"] == session_id
+    assert read["status"] == "done" and read["answer"] == "the run is done"
+    assert sent == {"session_id": session_id, "status": "running"}
+    assert again["status"] == "done" and again["answer"] == "run again"
