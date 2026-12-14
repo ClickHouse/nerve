@@ -29,6 +29,9 @@ logger = logging.getLogger(__name__)
 RESERVED_JOB_IDS = frozenset({"cleanup", "wakeup_sweep"})
 RESERVED_JOB_ID_PREFIX = "source:"
 
+#: Valid values of :attr:`CronJob.on_busy` (see cron.pause_when_interactive_busy).
+ON_BUSY_MODES = ("queue", "skip", "protect")
+
 
 def is_reserved_job_id(job_id: str) -> bool:
     """True if *job_id* belongs to the daemon and can't be used by a cron job."""
@@ -84,6 +87,12 @@ class CronJob:
     catchup: bool = True  # Fire once on startup if missed while server was down
     enabled: bool = True
     lock: bool = False  # When True, prevent concurrent runs of this job (next run waits for previous)
+    # What to do when an interactive session is mid-turn and the lane is
+    # paused (cron.pause_when_interactive_busy): "queue" runs this job once
+    # the lane quiets, "skip" waits for the next scheduled fire, and
+    # "protect" runs now regardless and is never preempted mid-run. Manual
+    # runs ignore all of it — whoever pressed Run knows best.
+    on_busy: str = "queue"
     # Run gates — preconditions evaluated before each fire. Each entry is a
     # spec dict like {"type": "tasks", "status": "pending"}. All gates must
     # pass (AND) for the job to run. See nerve/cron/gates.py.
@@ -106,6 +115,11 @@ class CronJob:
 
     def __post_init__(self) -> None:
         self.gates = self._build_gates()
+        if self.on_busy not in ON_BUSY_MODES:
+            raise ValueError(
+                f"Cron job {self.id!r}: 'on_busy' must be one of "
+                f"{' / '.join(ON_BUSY_MODES)}, got {self.on_busy!r}"
+            )
         if self.workflow is not None:
             self._validate_workflow()
         elif not self.prompt and not self.prompt_file:
@@ -246,6 +260,9 @@ class CronJob:
             catchup=d.get("catchup", True),
             enabled=d.get("enabled", True),
             lock=bool(d.get("lock", False)),
+            # A non-string goes through unchanged so __post_init__ reports
+            # it precisely instead of coercing a typo into a valid mode.
+            on_busy=d.get("on_busy", "queue"),
             # A bare `run_if:` parses to None, which means "no gates" and must
             # not reach gate construction. Only None is normalized: any other
             # wrong shape (`run_if: {}`) is kept verbatim so validation can
@@ -441,6 +458,7 @@ def save_jobs(jobs: list[CronJob], jobs_file: Path) -> None:
             "catchup": job.catchup,
             "enabled": job.enabled,
             "lock": job.lock,
+            "on_busy": job.on_busy,
             "run_if": job.run_if,
             "skip_when_idle": job.skip_when_idle,
             "idle_consumer": job.idle_consumer,
