@@ -142,8 +142,9 @@ for a person. In `tools/list` and in `tools/call`, the client gets each tool
 for which all of these are true:
 
 - The header of the request names the tool in `mcp_tools`.
-- Nerve has the tool: a tool of the registry, or a hand-off tool (see
-  [The hand-off tools](#the-hand-off-tools)).
+- Nerve has the tool: a tool of the registry, a hand-off tool (see
+  [The hand-off tools](#the-hand-off-tools)), or `session_search` (see
+  [Session search](#session-search)).
 - The configuration does not leave the tool out. A tool that the
   configuration leaves nothing to serve stays out, and so does a HoA tool
   without `mcp_endpoint.include_hoa`.
@@ -192,7 +193,7 @@ It returns at once, with JSON: `session_id` and `status` (`running`).
   person, the agent). An archived session opens again, as for a message in
   the web chat. A deleted session and an unknown ID get
   `No session '<id>'`. The ID of a session shows in the web panel's address
-  (`/chat/<id>`), and `agent_send` returns it.
+  (`/chat/<id>`), and `agent_send` and `session_search` return it.
 - While a turn of the session runs, the message waits in the session's queue
   behind it (the queue shows it with the label `mcp`), as in the web chat.
 - When the agent waits for the person, the message answers it:
@@ -271,6 +272,49 @@ While the question of a refused answer stays open, the status is
 a delivery with no such run after it started no turn: the status is
 `failed` with the error `turn interrupted: the message started no turn: the
 agent restarted, or it could not start the turn`.
+
+### Session search
+
+With `session_search`, a person finds a session to continue with
+`agent_send` or to read with `agent_session`. As the hand-off tools, only a
+person's client gets it, and only when the header names it in `mcp_tools`. A
+token client that calls it gets `Unknown tool`.
+
+`session_search(query?, include_archived = false, limit = 20)` returns the
+sessions that the web panel lists, the most recently updated first
+(`updated_at`): the sessions of each person and of each source (the web chat,
+channels, plans, workflow runs, and the system sessions of cron jobs and
+hooks), also the satellite sessions of MCP clients. An archived session is in
+the result only with `include_archived: true`.
+
+- `query` (1 to 200 characters; Nerve ignores the spaces at the start and at
+  the end, and refuses a query of only spaces): a session matches when its
+  title contains the query, or the text of one of its messages from a person
+  (`user`) or from the agent (`assistant`) does. `A`-`Z` and `a`-`z` are
+  equal, other letters are not (as SQLite `LIKE`), and `%`, `_` and `\` are
+  plain characters. Without `query`, each session matches.
+- `limit` (1 to 50): the most sessions in the result.
+
+The result is JSON: `sessions` (a list), and `truncated` (`true` when more
+sessions match than `limit`). Each entry of `sessions` has these fields:
+
+| Field | Value |
+|---|---|
+| `session_id` | The ID, for `agent_send` and `agent_session` |
+| `title` | The title of the session |
+| `source` | The source of the session (`web`, `cron`, `slack`, ...) |
+| `trigger` | Where the session comes from: the `trigger` of the session API (see [Sessions](api.md#sessions)) |
+| `created_by` | The name of the person or actor that created the session (the display name, else the login name), or `null` |
+| `updated_at` | When the session changed last |
+| `message_count` | The number of messages |
+| `archived` | `true` for an archived session |
+| `running` | `true` when a turn runs or waits in the queue |
+| `waiting_for_answer` | `true` when a question is open, as for the status `waiting_for_answer` of `agent_session` |
+| `match` | With `query` only: `title` when the title matches, else `message` |
+| `excerpt` | For `match` `message` only: at most 200 characters of the newest matching message, around its first match |
+
+The search uses no index of the message text: a query that matches nothing
+reads the text of each message once.
 
 ### Sessions and attribution
 

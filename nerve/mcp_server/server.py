@@ -96,7 +96,8 @@ def build_mcp_server(
             limit names them only. A request without a limit does not see
             them and gets ``Unknown tool`` for them. They are the tools of
             a person's client that no other caller gets (see
-            :mod:`nerve.mcp_server.handoff`).
+            :mod:`nerve.mcp_server.handoff` and
+            :mod:`nerve.mcp_server.session_tools`).
         name: Server name advertised to clients.
         version: Server version advertised to clients.
 

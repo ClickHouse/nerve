@@ -590,7 +590,9 @@ async def agent_session_handler(ctx: ToolContext, args: dict) -> ToolResult:
 
 
 # Where a client gets the ID of a session, for the tool descriptions.
-_SESSION_ID_FROM = "its ID shows in the web panel's address, or comes from agent_send"
+_SESSION_ID_FROM = (
+    "its ID shows in the web panel's address, or comes from session_search or agent_send"
+)
 
 AGENT_SEND_SCHEMA = {
     "type": "object",
