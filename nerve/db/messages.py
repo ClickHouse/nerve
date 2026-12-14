@@ -13,14 +13,26 @@ _HISTORY_CALL_TOOLS = frozenset(
 )
 
 
-def _has_block(kind: str) -> str:
-    """SQL: the ``blocks`` of the message row hold a block of type ``kind``
-    (a constant). Blocks that are not a JSON array of objects hold none."""
+def _has_block(condition: str) -> str:
+    """SQL: the ``blocks`` of the ``messages`` row hold a block ``b`` (a JSON
+    object, its text in ``b.value``) for which ``condition`` (a constant) is
+    true. Blocks that are not a JSON array of objects hold none."""
     return (
-        "EXISTS (SELECT 1 FROM json_each(CASE WHEN json_valid(blocks) THEN blocks END) AS b"
-        " WHERE CASE WHEN b.type = 'object' THEN json_extract(b.value, '$.type') END"
-        f" = '{kind}')"
+        "EXISTS (SELECT 1 FROM json_each("
+        "CASE WHEN json_valid(messages.blocks) THEN messages.blocks END) AS b"
+        f" WHERE CASE WHEN b.type = 'object' THEN ({condition}) END)"
     )
+
+
+# The Codex thread import stores a tool call as an assistant message with
+# a tool_call block, no text block, and the name of the tool as its content.
+_IMPORTED_TOOL_CALL_SQL = (
+    "NOT " + _has_block("json_extract(b.value, '$.type') = 'text'")
+    + " AND " + _has_block(
+        "json_extract(b.value, '$.type') = 'tool_call'"
+        " AND json_extract(b.value, '$.tool') = messages.content"
+    )
+)
 
 
 class MessageStore:
@@ -437,16 +449,17 @@ class MessageStore:
         """The message of ``role`` that the session stored last (by message
         ID, not by time) whose content is not empty, or ``None``.
 
-        With ``skip_tool_calls``, a message whose blocks hold a tool call and
-        no text does not count: the Codex thread import stores a tool call
-        as such a message, with the name of the tool as its content.
+        With ``skip_tool_calls``, a tool call that the Codex thread import
+        stored does not count: a message with no text block whose content is
+        the name of one of its tool calls. Each other message counts, also a
+        native message whose content is an error text after a tool call.
         """
         sql = (
             "SELECT * FROM messages WHERE session_id = ? AND role = ?"
             " AND TRIM(COALESCE(content, '')) != ''"
         )
         if skip_tool_calls:
-            sql += f" AND NOT ({_has_block('tool_call')} AND NOT {_has_block('text')})"
+            sql += f" AND NOT ({_IMPORTED_TOOL_CALL_SQL})"
         async with self.db.execute(
             f"{sql} ORDER BY id DESC LIMIT 1", (session_id, role),
         ) as cursor:

@@ -16,7 +16,7 @@ import time
 from unittest.mock import patch
 
 import pytest
-from claude_agent_sdk import AssistantMessage, ResultMessage, TextBlock
+from claude_agent_sdk import AssistantMessage, ResultMessage, TextBlock, ToolUseBlock
 
 from nerve.agent import interactive
 from nerve.agent.backends.claude import translate_message
@@ -49,7 +49,8 @@ HANDOFF = {AGENT_SEND, AGENT_SESSION}
 
 class _Runtime:
     """The runtime client of every session: answers each turn with
-    ``answer``, waits for ``gate`` first, and fails when ``fail`` is set."""
+    ``answer``, waits for ``gate`` first, and fails when ``fail`` is set.
+    With ``crash``, it sends a tool call and then loses the connection."""
 
     model = "claude-test"
 
@@ -58,6 +59,7 @@ class _Runtime:
         self.answer = "Hello from the agent"
         self.gate: asyncio.Event | None = None
         self.fail: str | None = None
+        self.crash: str | None = None
         self.started = asyncio.Event()
 
     async def start_turn(self, turn):
@@ -67,6 +69,13 @@ class _Runtime:
     async def receive_turn(self):
         if self.gate is not None:
             await self.gate.wait()
+        if self.crash:
+            call = AssistantMessage(content=[ToolUseBlock(
+                id="tool-1", name="Bash", input={"command": "ls"},
+            )], model="claude-test")
+            for event in translate_message(call):
+                yield event
+            raise RuntimeError(self.crash)
         if self.fail:
             messages = [ResultMessage(
                 subtype="error_during_execution", duration_ms=1, duration_api_ms=1,
@@ -1121,6 +1130,27 @@ class TestAgentSession:
         assert imported["status"] == "done"
         assert imported["answer"] == "The logs have no errors."
         assert both["answer"] == "I ran it."
+
+    async def test_the_error_text_after_a_tool_call_is_the_answer(self, instance, runtime):
+        """A native turn that loses its runtime after a tool call stores the
+        error text with the tool call block and no text block."""
+        alice = instance.person()
+        sid = await instance.connect(alice)
+        first = await _send(instance, alice, sid, "hello")
+        session_id = first["session_id"]
+        await _read(instance, alice, sid, session_id)
+        await _settle(instance, session_id)
+        runtime.crash = "lost runtime connection"
+
+        await _send(instance, alice, sid, "list the files", session_id)
+        state = await _read(instance, alice, sid, session_id)
+        await _settle(instance, session_id)
+
+        last = [m for m in await instance.db.get_messages(session_id) if m["role"] == "assistant"][-1]
+        assert [b["type"] for b in last["blocks"]] == ["tool_call"]
+        assert "lost runtime connection" in last["content"]
+        assert state["status"] == "failed"
+        assert state["answer"] == last["content"]
 
 
 # --------------------------------------------------------------------------- #

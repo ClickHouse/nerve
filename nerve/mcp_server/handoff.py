@@ -519,7 +519,8 @@ async def _failure(
 
 async def _last_answer(db: Any, session_id: str) -> str:
     """The assistant message with text that the session stored last (by
-    message ID). A message that is only a tool call is not an answer."""
+    message ID). A tool call that the Codex thread import stored (the name
+    of the tool as its content) is not an answer."""
     message = await db.last_message_of_role(session_id, "assistant", skip_tool_calls=True)
     return message["content"] if message is not None else ""
 
