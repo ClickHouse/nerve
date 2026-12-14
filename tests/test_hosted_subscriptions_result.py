@@ -57,6 +57,14 @@ SAMPLE_SHA256 = {
 }
 
 
+async def sent_subscriptions(stream, count: int) -> list[dict[str, Any]]:
+    """The subscriptions frames that the gateway's end of *stream* has read,
+    once there are *count* of them. A frame that Nerve has sent is on its way:
+    the gateway's end reads it a moment later."""
+    await eventually(lambda: len(stream.sent("subscriptions")) >= count)
+    return stream.sent("subscriptions")
+
+
 def fixture(name: str) -> dict[str, Any]:
     return json.loads((FIXTURES / name).read_text(encoding="utf-8"))
 
@@ -224,7 +232,7 @@ class TestStream:
             stream = await harness.stream()
             await harness.subscriptions()
             assert await harness.runtime.republish_subscriptions() == "published on 1 stream(s)"
-            older, newer = stream.sent("subscriptions")
+            older, newer = await sent_subscriptions(stream, 2)
 
             with caplog.at_level(logging.INFO, logger="nerve.channels.hosted.runtime"):
                 await stream.respond(older["request_id"], "subscriptions_result", result(
@@ -260,7 +268,7 @@ class TestStream:
             monkeypatch.setattr(Subscriptions, "asking_for_result", lambda self: self)
             assert await harness.runtime.republish_subscriptions() == "published on 1 stream(s)"
 
-            _, newest = stream.sent("subscriptions")
+            _, newest = await sent_subscriptions(stream, 2)
             assert RESULT_ENTRY not in newest["payload"]["subscriptions"]["sources"]
             assert harness.runtime.subscription_report() == {}
         finally:
