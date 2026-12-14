@@ -247,6 +247,53 @@ describe('a job that keeps its runs in one chat', () => {
   });
 });
 
+describe('another chat of a job that keeps its runs in one chat', () => {
+  it('does not show the runs of the chat before it while its own are read', async () => {
+    const jobs = [job({ session_mode: 'persistent' })];
+    const first = sid(5);
+    const second = sid(6);
+    mocks.calls.getCronLogs.mockResolvedValue({
+      logs: [1, 2, 3].map(n => run(n, { session_id: first, session_cost_usd: 1.35 })), total: 3, empty: 0,
+    });
+    useCronBoardStore.setState({ jobs, loaded: true });
+    const page = (session: string) => (
+      <MemoryRouter><CronRunBar jobId="digest" sessionId={session} /></MemoryRouter>
+    );
+    const view = render(page(first));
+    expect(await bar().findByText(/^3 runs in this chat since/)).toBeInTheDocument();
+
+    // The other chat of the job: its runs are on their way.
+    let answer!: (value: unknown) => void;
+    mocks.calls.getCronLogs.mockReturnValue(new Promise(resolve => { answer = resolve; }));
+    view.rerender(page(second));
+
+    expect(bar().queryByText(/runs? in this chat since/)).toBeNull();
+    await act(async () => {
+      answer({ logs: [run(1, { session_id: second, session_cost_usd: 0.2 })], total: 1, empty: 0 });
+    });
+    expect(bar().getByText(/^1 run in this chat since/)).toBeInTheDocument();
+  });
+
+  it('keeps the runs of a job with a chat for each run while the chat changes', async () => {
+    mocks.calls.getCronLogs.mockResolvedValue({ logs: [run(1), run(2), run(3)], total: 3, empty: 0 });
+    useCronBoardStore.setState({ jobs: [job()], loaded: true });
+    const page = (session: string) => (
+      <MemoryRouter><CronRunBar jobId="digest" sessionId={session} /></MemoryRouter>
+    );
+    const view = render(page(sid(2)));
+    await waitFor(() => expect(bars()).toHaveLength(3));
+    mocks.calls.getCronLogs.mockReturnValue(new Promise(() => {}));
+
+    // The runs of the job are the runs of every one of its chats: the strip
+    // stays, and marks the run of the chat that is on screen now.
+    view.rerender(page(sid(3)));
+
+    expect(bars()).toHaveLength(3);
+    expect(bars().filter(a => a.getAttribute('aria-current') === 'true').map(a => a.getAttribute('href')))
+      .toEqual([`/chat/${encodeURIComponent(sid(3))}`]);
+  });
+});
+
 describe('the job in the bar', () => {
   it('runs now and pauses', async () => {
     const user = userEvent.setup();

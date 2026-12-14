@@ -86,8 +86,13 @@ export function CronRunBar({ jobId, sessionId }: { jobId: string; sessionId: str
   const loaded = useCronBoardStore(s => s.loaded);
   const busy = useCronBoardStore(s => s.busy === jobId);
   const error = useCronBoardStore(s => (s.error?.jobId === jobId ? s.error.message : null));
-  const [runs, setRuns] = useState<CronLog[] | null>(null);
+  const [read, setRead] = useState<{ of: string; runs: CronLog[] } | null>(null);
   const persistent = job?.session_mode === 'persistent';
+  // What the runs that were read are the runs of: one chat for a persistent
+  // job, the job for any other. The runs of another chat of a persistent
+  // job are not this chat's: they are not shown while its own are read.
+  const scope = persistent ? sessionId : '';
+  const runs = read && read.of === scope ? read.runs : null;
   const now = useNow(15000);
 
   // The jobs come with the session list; a page without it asks for them itself.
@@ -105,7 +110,7 @@ export function CronRunBar({ jobId, sessionId }: { jobId: string; sessionId: str
       : api.getCronLogs(jobId, RUNS_READ);
     request
       .then((answer) => {
-        if (!stale) setRuns(runsOf(answer));
+        if (!stale) setRead({ of: persistent ? sessionId : '', runs: runsOf(answer) });
       })
       .catch((e) => console.error(`Failed to load the runs of cron job ${jobId}:`, e));
     return () => {
