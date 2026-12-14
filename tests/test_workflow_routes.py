@@ -340,3 +340,42 @@ class TestWorkflowRunRoutes:
             "engine": "claude-workflow", "prompt": "x", "budget_usd": 1.0,
         })
         assert resp.status_code == 503
+
+
+# ---------------------------------------------------------------------------
+# CLI: nerve workflow start
+# ---------------------------------------------------------------------------
+
+
+def _cli_config_dir(tmp_path):
+    config_dir, workspace = tmp_path / "cfg", tmp_path / "ws"
+    config_dir.mkdir()
+    (workspace / "config").mkdir(parents=True)
+    (config_dir / "config.yaml").write_text(
+        f"workspace: {workspace}\ntimezone: UTC\n", encoding="utf-8",
+    )
+    (config_dir / "config.local.yaml").write_text("", encoding="utf-8")
+    return config_dir
+
+
+@pytest.mark.parametrize(("args", "sandbox"), [([], ""), (["--sandbox", "read-only"], "read-only")])
+def test_cli_start_sends_the_sandbox(tmp_path, monkeypatch, args, sandbox):
+    from click.testing import CliRunner
+
+    from nerve import cli
+
+    sent: list[tuple[str, str, dict]] = []
+
+    def fake_request(ctx, config, method, path, payload=None):
+        sent.append((method, path, payload))
+        return {"id": "wfr-test0001", "status": "pending", "budget_usd": 2.0}
+
+    monkeypatch.setattr(cli, "_gateway_request", fake_request)
+    result = CliRunner().invoke(cli.main, [
+        "-c", str(_cli_config_dir(tmp_path)), "workflow", "start",
+        "--engine", "codex-ultracode", "--prompt", "p", "--budget", "2", *args,
+    ])
+
+    assert result.exit_code == 0, result.output
+    assert sent[0][:2] == ("POST", "/api/workflow-runs")
+    assert sent[0][2]["sandbox"] == sandbox

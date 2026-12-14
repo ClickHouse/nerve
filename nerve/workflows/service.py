@@ -524,7 +524,16 @@ class WorkflowRunService:
             )
         else:
             budget_line = "- No budget cap is set for this run."
-        if run["engine"] == ENGINE_CODEX:
+        sandbox = str(spec.get("sandbox") or self.config.codex.sandbox)
+        if run["engine"] == ENGINE_CODEX and sandbox != "danger-full-access":
+            # Ultracode workers run as commands of this session, so they get
+            # its sandbox: no loopback TCP to the token broker, no model
+            # endpoint, no journal under codex.home_dir.
+            orchestrate = (
+                "- Do not start Ultracode runs: their workers cannot work in "
+                f"this run's sandbox ({sandbox}). Do the work in this session."
+            )
+        elif run["engine"] == ENGINE_CODEX:
             orchestrate = (
                 "- Orchestrate with Ultracode multi-agent runs when the task "
                 "benefits from parallel workers."

@@ -1109,6 +1109,21 @@ class TestWorkflowRunTools:
         assert run["spec"]["sandbox"] == "danger-full-access"
         await _drain(service)
 
+    @pytest.mark.parametrize(
+        ("configured", "spec_sandbox"),
+        [("danger-full-access", "workspace-write"), ("read-only", "")],
+    )
+    async def test_a_sandboxed_codex_run_is_told_not_to_start_ultracode(
+        self, service, engine, configured, spec_sandbox,
+    ):
+        service.config.codex.sandbox = configured
+        spec = {"prompt": "p", **({"sandbox": spec_sandbox} if spec_sandbox else {})}
+        await service.start_run(ENGINE_CODEX, spec, 5.0)
+        await _drain(service)
+        message = engine.run.call_args.kwargs["user_message"]
+        assert "Do not start Ultracode runs" in message
+        assert "Orchestrate with Ultracode" not in message
+
     def test_sandbox_modes_match_the_codex_config(self):
         # The cap compares positions in this tuple: same modes, same order.
         assert _SANDBOX_MODES == _CODEX_SANDBOX_MODES

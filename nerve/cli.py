@@ -4456,6 +4456,12 @@ def workflow_status(ctx: click.Context, run_id: str) -> None:
 @click.option("--model", default="", help="Model override (backend default otherwise).")
 @click.option("--effort", default="", help="Reasoning effort override.")
 @click.option("--cwd", default="", help="Working directory for the run's session.")
+@click.option(
+    "--sandbox", default="",
+    type=click.Choice(["", "read-only", "workspace-write", "danger-full-access"]),
+    help="codex-ultracode only: the run's Codex sandbox, equal to or "
+         "stricter than codex.sandbox (default: codex.sandbox).",
+)
 @click.pass_context
 def workflow_start(
     ctx: click.Context,
@@ -4466,6 +4472,7 @@ def workflow_start(
     model: str,
     effort: str,
     cwd: str,
+    sandbox: str,
 ) -> None:
     """Start a workflow run in the running daemon."""
     config = ctx.obj["config"]
@@ -4477,6 +4484,7 @@ def workflow_start(
         "model": model,
         "effort": effort,
         "cwd": cwd,
+        "sandbox": sandbox,
     })
     budget = run.get("budget_usd")
     budget_txt = f"${budget:.2f}" if budget else "UNBUDGETED"
