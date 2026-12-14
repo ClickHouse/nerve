@@ -76,9 +76,11 @@ class _Sessions:
             session_id, title=title, source=source, actor=owner,
             origin=origin or Origin(TRIGGER_CHAT),
         )
-        for role, content in messages:
+        # Each message is (role, content) or (role, content, created_at).
+        for role, content, *created_at in messages:
             await db.add_message(
                 session_id, role, content, actor=owner if role == "user" else None,
+                created_at=created_at[0] if created_at else None,
             )
         self.added += 1
         await db._write(
@@ -226,6 +228,23 @@ class TestWhatItFinds:
         assert excerpt.startswith("a") and excerpt.endswith("b")
         start = excerpt.index("Invoice")
         assert abs(start - (len(excerpt) - start - len("Invoice"))) <= 1
+
+    async def test_the_newest_matching_message_is_the_last_one_of_the_transcript(
+        self, instance, sessions,
+    ):
+        """An import keeps the time of each message, so a message that is
+        stored later can be older. The transcript orders by (created_at, id)."""
+        alice = instance.person(tools=TOOLS)
+        await sessions.add("web-1", title="Notes", messages=(
+            ("assistant", "needle completed", "2026-12-01 10:05:00"),
+            ("assistant", "needle pending", "2026-12-01 10:01:00"),
+        ))
+        [newest] = (await instance.db.get_message_page("web-1", limit=1))[0]
+        assert newest["content"] == "needle completed"
+
+        [entry] = (await _search(instance, alice, query="needle"))["sessions"]
+
+        assert entry["excerpt"] == "needle completed"
 
     @pytest.mark.parametrize("where", ["start", "end", "short"])
     async def test_the_excerpt_stays_in_the_message(self, instance, sessions, where):

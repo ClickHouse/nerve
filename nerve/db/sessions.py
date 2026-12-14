@@ -462,19 +462,22 @@ class SessionStore:
             lead = max(0, (excerpt_chars - len(query)) // 2)
             placeholders = ", ".join("?" for _ in in_messages)
             # lower() folds A-Z only, as LIKE does, and keeps the length of
-            # the text: hit is the position of the match in content.
+            # the text: hit is the position of the match in content. The
+            # newest message is the last one in the order of the transcript
+            # (created_at, id), as get_message_page reads it.
             async with self._read(
                 "SELECT session_id,"
                 " substr(content, MAX(1, MIN(hit - ?, size - ? + 1)), ?) AS excerpt"
                 " FROM (SELECT session_id, content,"
                 "       instr(lower(content), lower(?)) AS hit, length(content) AS size"
                 "       FROM messages WHERE id IN ("
-                "         SELECT MAX(id) FROM messages"
-                f"        WHERE session_id IN ({placeholders})"
-                f"          AND role IN {_SEARCHED_ROLES_SQL}"
-                "           AND content LIKE ? ESCAPE '\\'"
-                "         GROUP BY session_id))",
-                (lead, excerpt_chars, excerpt_chars, query, *in_messages, pattern),
+                "         SELECT (SELECT m.id FROM messages m"
+                "                 WHERE m.session_id = s.id"
+                f"                  AND m.role IN {_SEARCHED_ROLES_SQL}"
+                "                   AND m.content LIKE ? ESCAPE '\\'"
+                "                 ORDER BY m.created_at DESC, m.id DESC LIMIT 1)"
+                f"        FROM sessions s WHERE s.id IN ({placeholders})))",
+                (lead, excerpt_chars, excerpt_chars, query, pattern, *in_messages),
             ) as cursor:
                 excerpts = {row["session_id"]: row["excerpt"] async for row in cursor}
 
