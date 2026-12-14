@@ -180,6 +180,50 @@ class TestWorkflowRunRoutes:
         assert listing["total"] == 1
         assert listing["runs"][0]["id"] == body["id"]
 
+    async def test_create_codex_run_with_a_tighter_sandbox(self, setup):
+        setup.cfg.codex.sandbox = "danger-full-access"
+        resp = setup.client.post("/api/workflow-runs", json={
+            "engine": "codex-ultracode",
+            "prompt": "review the change",
+            "budget_usd": 5.0,
+            "sandbox": "workspace-write",
+        })
+        assert resp.status_code == 200, resp.text
+        assert resp.json()["spec"]["sandbox"] == "workspace-write"
+        await _drain(setup)
+
+    async def test_create_codex_run_with_a_looser_sandbox_returns_400(self, setup):
+        setup.cfg.codex.sandbox = "workspace-write"
+        resp = setup.client.post("/api/workflow-runs", json={
+            "engine": "codex-ultracode",
+            "prompt": "review the change",
+            "budget_usd": 5.0,
+            "sandbox": "danger-full-access",
+        })
+        assert resp.status_code == 400
+        assert "less restrictive than codex.sandbox" in resp.json()["detail"]
+        assert setup.client.get("/api/workflow-runs").json()["total"] == 0
+
+    @pytest.mark.parametrize(
+        ("engine", "sandbox", "detail"),
+        [
+            ("claude-workflow", "read-only", "only supported for codex-ultracode"),
+            ("codex-ultracode", "no-sandbox", "spec.sandbox must be one of"),
+        ],
+    )
+    async def test_create_with_a_wrong_sandbox_returns_400(
+        self, setup, engine, sandbox, detail,
+    ):
+        resp = setup.client.post("/api/workflow-runs", json={
+            "engine": engine,
+            "prompt": "review the change",
+            "budget_usd": 5.0,
+            "sandbox": sandbox,
+        })
+        assert resp.status_code == 400
+        assert detail in resp.json()["detail"]
+        assert setup.client.get("/api/workflow-runs").json()["total"] == 0
+
     async def test_create_bad_engine_returns_400(self, setup):
         resp = setup.client.post("/api/workflow-runs", json={
             "engine": "not-an-engine",

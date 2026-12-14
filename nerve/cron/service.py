@@ -2359,6 +2359,9 @@ class CronService:
                     "model": w.get("model") or "",
                     "effort": w.get("effort") or "",
                     "cwd": w.get("cwd") or "",
+                    # Operator config, like workflows.review_loop.verifier_sandbox:
+                    # not capped by codex.sandbox.
+                    **({"sandbox": str(w["sandbox"])} if w.get("sandbox") else {}),
                 },
                 budget_usd=w["budget_usd"],
                 title=w.get("title") or job.id,

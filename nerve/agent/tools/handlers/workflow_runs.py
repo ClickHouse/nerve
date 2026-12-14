@@ -68,6 +68,18 @@ WORKFLOW_RUN_START_SCHEMA = {
             "description": "Working directory for the run's session (must exist).",
             "default": "",
         },
+        "sandbox": {
+            "type": "string",
+            "enum": ["", "read-only", "workspace-write", "danger-full-access"],
+            "description": (
+                "codex-ultracode only: the Codex sandbox of the run's session, "
+                "for example 'workspace-write' (no network for the commands "
+                "that Codex runs) for a run that reads untrusted input. Equal "
+                "to or stricter than codex.sandbox, never looser. Empty: "
+                "codex.sandbox."
+            ),
+            "default": "",
+        },
     },
     "required": ["engine", "prompt", "budget_usd"],
 }
@@ -192,6 +204,7 @@ async def workflow_run_start_handler(ctx: ToolContext, args: dict) -> ToolResult
         "model": args.get("model") or "",
         "effort": args.get("effort") or "",
         "cwd": args.get("cwd") or "",
+        "sandbox": args.get("sandbox") or "",
     }
     try:
         run = await service.start_run(
@@ -202,6 +215,7 @@ async def workflow_run_start_handler(ctx: ToolContext, args: dict) -> ToolResult
             created_by=f"session:{ctx.session_id}",
             # The system actor, for the calling session's cause.
             attribution=ctx.attribution,
+            cap_sandbox=True,
         )
     except WorkflowRunError as e:
         return ToolResult.text(str(e), is_error=True)
