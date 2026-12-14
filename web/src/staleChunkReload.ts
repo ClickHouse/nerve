@@ -19,6 +19,11 @@ export const RELOAD_GUARD_MS = 30_000
 export const RELOAD_STORAGE_KEY = 'nerve:stale-chunk-reload-at'
 
 export interface StaleChunkReloadOptions {
+  // Runs at once on every failure, before the server check. A failed lazy
+  // component can unmount the app during that check, and the unmount drops
+  // work that is saved only later, such as the composer's delayed draft
+  // write. It must be harmless when no reload follows.
+  onFailure?: () => void
   // Saves what the page would lose, such as unsent text; runs just before the reload.
   beforeReload?: () => void
   reload?: () => void
@@ -61,6 +66,7 @@ export function createStaleChunkHandler(
   options: StaleChunkReloadOptions = {},
 ): () => Promise<boolean> {
   const {
+    onFailure,
     beforeReload,
     reload = () => window.location.reload(),
     serverReachable = pageAnswers,
@@ -82,6 +88,11 @@ export function createStaleChunkHandler(
   }
 
   return () => {
+    try {
+      onFailure?.()
+    } catch (e) {
+      console.error('Could not save the unsent work after a failed chunk:', e)
+    }
     pending ??= attempt().finally(() => {
       pending = null
     })

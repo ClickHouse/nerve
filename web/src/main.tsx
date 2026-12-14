@@ -33,9 +33,12 @@ import { BrowserRouter } from 'react-router-dom'
 // block is seen.
 import { ThemedApp } from './ThemedApp'
 import { installStaleChunkReload } from './staleChunkReload'
-import { useChatStore } from './stores/chatStore'
+import { flushComposerDraft, useChatStore } from './stores/chatStore'
 
 installStaleChunkReload({
+  // Messages queued on the socket are moved to the drafts only when the page
+  // really reloads: taking them earlier would keep them from being sent.
+  onFailure: flushComposerDraft,
   beforeReload: () => useChatStore.getState().keepUnsentWork(),
 })
 

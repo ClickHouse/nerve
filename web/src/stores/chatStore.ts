@@ -2120,6 +2120,11 @@ export function registerComposerFlush(flush: () => void): () => void {
   };
 }
 
+/** Write the composer text to the drafts now, without the composer's delay. */
+export function flushComposerDraft(): void {
+  flushComposer?.();
+}
+
 setBeforeReenter(() => useChatStore.getState().keepUnsentWork());
 
 // Every socket open (a reconnect after a gateway restart included) binds the

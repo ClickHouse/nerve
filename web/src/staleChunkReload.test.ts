@@ -13,6 +13,9 @@ function setup(overrides: StaleChunkReloadOptions = {}) {
   let clock = START
   const calls: string[] = []
   const options = {
+    onFailure: vi.fn(() => {
+      calls.push('onFailure')
+    }),
     beforeReload: vi.fn(() => {
       calls.push('beforeReload')
     }),
@@ -43,9 +46,32 @@ describe('stale chunk reload', () => {
     const { handle, options, calls } = setup()
 
     expect(await handle()).toBe(true)
-    expect(calls).toEqual(['beforeReload', 'reload'])
+    expect(calls).toEqual(['onFailure', 'beforeReload', 'reload'])
     expect(options.serverReachable).toHaveBeenCalledOnce()
     expect(sessionStorage.getItem(RELOAD_STORAGE_KEY)).toBe(String(START))
+  })
+
+  it('saves the composer at once, before the server check, on every failure', async () => {
+    let answer: (ok: boolean) => void = () => {}
+    const { handle, options, calls, advance } = setup({
+      serverReachable: vi.fn(
+        () =>
+          new Promise<boolean>(resolve => {
+            answer = resolve
+          }),
+      ),
+    })
+
+    const result = handle()
+    // The check has not answered yet; a failed lazy view may unmount the app now.
+    expect(calls).toEqual(['onFailure'])
+    answer(true)
+    await result
+
+    // Inside the guard interval nothing reloads, but the composer is still saved.
+    advance(1)
+    expect(await handle()).toBe(false)
+    expect(options.onFailure).toHaveBeenCalledTimes(2)
   })
 
   it('stays on the page when the server does not answer', async () => {
