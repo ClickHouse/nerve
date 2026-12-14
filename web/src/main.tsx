@@ -32,6 +32,9 @@ import { BrowserRouter } from 'react-router-dom'
 // statement sets the cascade order before Click UI's own `@layer clickui`
 // block is seen.
 import { ThemedApp } from './ThemedApp'
+import { installStaleChunkReload } from './staleChunkReload'
+
+installStaleChunkReload()
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
