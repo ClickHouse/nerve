@@ -5,6 +5,9 @@ import { TASKS_PANEL_ID, backendCanFork, useChatStore } from '../stores/chatStor
 import { setSessionTitle } from '../stores/titleStore';
 import { SessionSidebar } from '../components/Chat/SessionSidebar';
 import { MessageList } from '../components/Chat/MessageList';
+import { CronRunBar } from '../components/Chat/CronRunBar';
+import { useCronBoardStore } from '../stores/cronBoardStore';
+import { cronJobOfSession } from '../utils/cronBoard';
 import { ChatInput } from '../components/Chat/ChatInput';
 import { ApprovalCard } from '../components/Chat/ApprovalCard';
 import { InteractiveQuestionCard } from '../components/Chat/InteractiveQuestionCard';
@@ -133,6 +136,13 @@ function ChatPageView() {
     listedSessionRow || !activeSession || virtualSession?.id === activeSession ? null : activeSession,
   );
   const activeSessionRow = listedSessionRow ?? fetchedSessionRow ?? undefined;
+  // The cron job whose run this chat is: its bar stands above the transcript,
+  // and the job's prompt, the same in every run, is folded.
+  const cronJob = activeSessionRow?.origin_detail?.cron_job ?? cronJobOfSession(activeSession);
+  const cronPromptFile = useCronBoardStore(
+    s => (cronJob ? s.jobs.find(job => job.id === cronJob)?.prompt_file : undefined),
+  );
+  const cronPromptLabel = cronPromptFile ? `Job prompt · ${cronPromptFile}` : 'Job prompt';
 
   // Forks of THIS chat keyed by their anchor message — MessageList marks the
   // divergence points with a pill. Memoized so the memo'd list doesn't
@@ -618,6 +628,11 @@ function ChatPageView() {
             return rl ? <ReviewLoopCard key={rl.id} loopId={rl.id} /> : null;
           })()}
 
+          {/* The job and its runs, above the chat of a cron run. */}
+          {cronJob && !sessionMissing && (
+            <CronRunBar key={cronJob} jobId={cronJob} sessionId={activeSession} />
+          )}
+
           {/* Messages region: wraps the scrollable list so the width handle
               anchors to the reading-column edge. The header and composer keep
               their own full width. */}
@@ -640,6 +655,7 @@ function ChatPageView() {
                 messages={messages}
                 isStreaming={isStreaming}
                 unlistedSession={fetchedSessionRow}
+                cronPrompt={cronJob ? cronPromptLabel : undefined}
                 onForkMessage={canForkSession ? handleForkMessage : undefined}
                 messageForks={messageForks}
                 onShareMessage={shares.enabled && shareSession ? handleShareMessage : undefined}

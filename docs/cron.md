@@ -1261,6 +1261,26 @@ Below the section, **System chats** lists every cron and hook session as one
 plain list, newest first. It is the way to the chats of a hook, of a job that
 is no longer in the job files, and of runs older than the run history.
 
+### The chat of a run
+
+Above the chat of a cron run stands a bar. On the left are the latest runs of
+the job as bars, as tall as the run was long and red for a run that failed,
+then the start, duration, cost and result of the run on screen. A click on a
+bar, or on the arrows beside the bars, opens the chat of that run; a run
+whose chat was deleted is a bar without a link, and a run without a result
+that does not go on is a bar with no length. For a persistent job the bars
+are the runs of the chat on screen. On the right are the schedule in words
+with the next run, **Run now**, a button that pauses or resumes the job, and
+a link to the job on the Cron page.
+
+The prompt of the job stands at the top of every run. In the chat, a message
+that Nerve itself sent and that is longer than 600 characters is folded into
+one line, **Job prompt** with its file and its number of words; a click
+unfolds it. A shorter message, such as the reminder of a persistent job,
+shows as usual, and so does a message with an attachment. A message that a
+person sent is not folded; one without a sender on record (from before
+senders were recorded) counts as Nerve's.
+
 ## The Cron page
 
 The Cron page opens on the sheet of the first job: its name and kind (agent,

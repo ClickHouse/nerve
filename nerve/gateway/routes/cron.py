@@ -179,21 +179,25 @@ async def get_cron_logs(
     limit: int = 50,
     offset: int = 0,
     hide_empty: bool = False,
+    session_id: str = "",
 ):
     """Runs newest first. ``hide_empty`` leaves out the source runs that found
-    nothing new; ``empty`` is their number, whether hidden or not. ``going``
-    tells of each run whether it is in progress, ``interrupted`` whether it
-    was left without a result."""
+    nothing new; ``empty`` is their number, whether hidden or not.
+    ``session_id`` keeps the runs in that session. ``going`` tells of each
+    run whether it is in progress, ``interrupted`` whether it was left
+    without a result."""
     deps = get_deps()
     before = _in_progress()
     limit = max(1, min(limit, 200))
     offset = max(0, offset)
     job = job_id or None
+    # Named only when asked for: a list of all runs reads as before.
+    only = {"session_id": session_id} if session_id else {}
     logs = await deps.db.get_cron_logs(
-        job_id=job, limit=limit, offset=offset, hide_empty=hide_empty,
+        job_id=job, limit=limit, offset=offset, hide_empty=hide_empty, **only,
     )
-    total = await deps.db.count_cron_logs(job_id=job, hide_empty=hide_empty)
-    empty = await deps.db.count_empty_cron_logs(job_id=job)
+    total = await deps.db.count_cron_logs(job_id=job, hide_empty=hide_empty, **only)
+    empty = await deps.db.count_empty_cron_logs(job_id=job, **only)
     return {
         "logs": _mark_runs(logs, before), "total": total, "empty": empty, "limit": limit, "offset": offset,
     }

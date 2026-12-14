@@ -2,7 +2,7 @@ import { useContext, useEffect, useLayoutEffect, useRef, useCallback, useState, 
 import { Link } from 'react-router-dom';
 import type { ChatMessage, Session } from '../../types/chat';
 import type { ChatShare } from '../../types/chatShares';
-import { useVisibleActorIds } from '../../stores/actorStore';
+import { isSystemActor, useActorStore, useVisibleActorIds } from '../../stores/actorStore';
 import { useAgentStore } from '../../stores/agentStore';
 import { useAuthStore } from '../../stores/authStore';
 import { useChatStore } from '../../stores/chatStore';
@@ -23,12 +23,17 @@ import { recentMessageStart } from '../../utils/recentMessageWindow';
 
 function MessageListImpl({
   messages, isStreaming, onForkMessage, messageForks, onShareMessage, messageShares, unlistedSession,
+  cronPrompt,
 }: {
   messages: ChatMessage[];
   isStreaming: boolean;
   /** The open session's row when no loaded session list has it, for the
       origin line. */
   unlistedSession?: Session | null;
+  /** The chat of a cron run: the label under which the job's prompt (a long
+      message that Nerve itself sent) is folded. The bar above the transcript
+      names the job, so the origin line is left out. */
+  cronPrompt?: string;
   /** Fork the chat from a specific message (undefined = feature unavailable
       for this session, e.g. a virtual chat). */
   onForkMessage?: (messageId: number) => void;
@@ -97,6 +102,16 @@ function MessageListImpl({
   const namedSenders = useVisibleActorIds(
     messages.map(m => m.actor_id), viewerActorId,
   );
+  const actors = useActorStore(s => s.actors);
+  // In the chat of a cron run, the job's prompt is what Nerve itself sent:
+  // a message of a person in that chat is theirs and never folds. A sender
+  // that is not known yet is taken for Nerve unless it is the viewer.
+  const isJobPrompt = (msg: ChatMessage): boolean => {
+    if (!cronPrompt) return false;
+    if (!msg.actor_id) return true;
+    const actor = actors[msg.actor_id];
+    return actor ? isSystemActor(actor) : msg.actor_id !== viewerActorId;
+  };
   // `false` only when the server says no provider is configured; unknown
   // (`null`) keeps the ordinary empty state, so a failed read never nags.
   const needsProvider = useSetupStore(providerConfigured) === false;
@@ -205,7 +220,7 @@ function MessageListImpl({
         )
       )}
 
-      {messages.length > 0 && <SessionOriginLine unlisted={unlistedSession} />}
+      {messages.length > 0 && !cronPrompt && <SessionOriginLine unlisted={unlistedSession} />}
 
       {messages.length > 0 && (visibleStart > 0 || hasMore) && (
         <div className="flex justify-center py-3">
@@ -256,6 +271,7 @@ function MessageListImpl({
                     message={msg}
                     actions={actions}
                     showActor={!!msg.actor_id && namedSenders.has(msg.actor_id)}
+                    fold={isJobPrompt(msg) ? cronPrompt : undefined}
                   />
                 : <AssistantMessage message={msg} actions={actions} />
               }

@@ -177,6 +177,8 @@ export interface CronLog {
   records?: number | null;
   /** The result of an agent run in one line. */
   summary?: string | null;
+  /** What the run's chat has cost so far; a persistent job's runs share it. */
+  session_cost_usd?: number | null;
   /** The run is in progress. */
   going?: boolean;
   /** The run has no result and never will: Nerve stopped during it. A run

@@ -2940,7 +2940,7 @@ Request:  { "enabled": false }
 Response: { "job_id": "daily-digest", "enabled": false }
 ```
 
-#### `GET /api/cron/logs?job_id=&limit=50&offset=0&hide_empty=0`
+#### `GET /api/cron/logs?job_id=&limit=50&offset=0&hide_empty=0&session_id=`
 Get cron job execution logs, newest first. `limit` is clamped to 1–200;
 combine with `offset` for pagination. Each log row carries the
 `session_id` of the chat session the run executed in (null for source
@@ -2956,6 +2956,13 @@ with or without the filter.
 (see the chats of a job above): it has the run in progress, or the run was
 left without a result when its process stopped. With neither, the run has no
 result yet.
+
+`session_id=<id>` keeps the runs in that session: the runs of one chat of a
+persistent job. `total` and `empty` then count the runs of that session.
+Each log row has `session_cost_usd`: what the session of the run has cost so
+far, or `null` when the run has no session that still exists. For a job with
+a session per run, that is the cost of the run. The runs of a persistent job
+share a session, and so its cost.
 
 Each log row also carries `actor_id` (who started the run) and
 `caused_by_actor_id` (on whose behalf). Both are the system actor for a

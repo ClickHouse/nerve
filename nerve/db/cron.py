@@ -126,17 +126,23 @@ def _existing_session(run: str) -> str:
     return f"(SELECT s.id FROM sessions AS s WHERE s.id = {run}.session_id)"
 
 
-def _logs_filter(job_id: str | None, empty: bool | None) -> tuple[str, tuple]:
+def _logs_filter(
+    job_id: str | None, empty: bool | None, session_id: str | None = None,
+) -> tuple[str, tuple]:
     """The WHERE clause and its parameters for a list of runs.
 
     ``empty``: None for all runs, False without the runs that found nothing
-    new, True for only those runs.
+    new, True for only those runs. ``session_id``: only the runs in that
+    session.
     """
     clauses: list[str] = []
     params: tuple = ()
     if job_id:
         clauses.append("job_id = ?")
         params = (job_id,)
+    if session_id:
+        clauses.append("session_id = ?")
+        params = (*params, session_id)
     if empty is not None:
         clauses.append(EMPTY_RUN if empty else f"NOT {EMPTY_RUN}")
     return ("WHERE " + " AND ".join(clauses) if clauses else ""), params
@@ -223,16 +229,26 @@ class CronStore:
 
     async def get_cron_logs(
         self, job_id: str | None = None, limit: int = 50, offset: int = 0,
-        *, hide_empty: bool = False,
+        *, hide_empty: bool = False, session_id: str | None = None,
     ) -> list[dict]:
         """Runs newest first. ``hide_empty`` leaves out the source runs that
-        found nothing new (see :data:`EMPTY_RUN`)."""
-        where, params = _logs_filter(job_id, False if hide_empty else None)
+        found nothing new (see :data:`EMPTY_RUN`). ``session_id``: only the
+        runs in that session.
+
+        Each run has ``session_cost_usd``: what its session has cost so far,
+        or None when the run has no session that still exists. For a job
+        with a session per run that is the cost of the run; a persistent
+        job's runs share a session and so its cost.
+        """
+        where, params = _logs_filter(job_id, False if hide_empty else None, session_id)
         # Secondary sort on id keeps pagination stable when several runs
-        # share the same started_at second.
+        # share the same started_at second. The cost is read for the rows of
+        # the page only.
         async with self._read(
-            f"SELECT * FROM cron_logs {where} "
-            "ORDER BY started_at DESC, id DESC LIMIT ? OFFSET ?",
+            "SELECT l.*, (SELECT s.total_cost_usd FROM sessions AS s WHERE s.id = l.session_id) "
+            f"AS session_cost_usd FROM (SELECT * FROM cron_logs {where} "
+            "ORDER BY started_at DESC, id DESC LIMIT ? OFFSET ?) AS l "
+            "ORDER BY l.started_at DESC, l.id DESC",
             (*params, limit, offset),
         ) as cursor:
             return [dict(row) async for row in cursor]
@@ -264,15 +280,20 @@ class CronStore:
 
     async def count_cron_logs(
         self, job_id: str | None = None, *, hide_empty: bool = False,
+        session_id: str | None = None,
     ) -> int:
-        return await self._count_cron_logs(job_id, False if hide_empty else None)
+        return await self._count_cron_logs(job_id, False if hide_empty else None, session_id)
 
-    async def count_empty_cron_logs(self, job_id: str | None = None) -> int:
+    async def count_empty_cron_logs(
+        self, job_id: str | None = None, *, session_id: str | None = None,
+    ) -> int:
         """The number of source runs that found nothing new."""
-        return await self._count_cron_logs(job_id, True)
+        return await self._count_cron_logs(job_id, True, session_id)
 
-    async def _count_cron_logs(self, job_id: str | None, empty: bool | None) -> int:
-        where, params = _logs_filter(job_id, empty)
+    async def _count_cron_logs(
+        self, job_id: str | None, empty: bool | None, session_id: str | None = None,
+    ) -> int:
+        where, params = _logs_filter(job_id, empty, session_id)
         async with self._read(
             f"SELECT COUNT(*) FROM cron_logs {where}", params,
         ) as cursor:

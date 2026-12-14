@@ -2029,10 +2029,11 @@ export const api = {
 
   // Diagnostics
   getDiagnostics: () => request<any>('/diagnostics'),
-  getCronLogs: (jobId?: string, limit = 50, offset = 0, hideEmpty = false) =>
+  getCronLogs: (jobId?: string, limit = 50, offset = 0, hideEmpty = false, sessionId?: string) =>
     request<{ logs: any[]; total: number; empty: number; limit: number; offset: number }>(
       `/cron/logs?job_id=${encodeURIComponent(jobId || '')}&limit=${limit}&offset=${offset}`
-      + (hideEmpty ? '&hide_empty=1' : '')),
+      + (hideEmpty ? '&hide_empty=1' : '')
+      + (sessionId ? `&session_id=${encodeURIComponent(sessionId)}` : '')),
 
   // Observability — lightweight status for UI deep-links
   getObservabilityStatus: () =>
