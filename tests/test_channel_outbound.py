@@ -9,7 +9,8 @@ Covers the Slack write policy, the default refusal every other channel
 inherits, the router guard on ``deliver``/``deliver_addressed`` and its
 resolution of a target before the check, the ``send_channel_message``
 handler that reports a refusal's reason, and the answers of
-``list_channel_conversations`` that need no gateway.
+``list_channel_conversations`` and ``read_channel_messages`` that need no
+gateway.
 
 What is *not* here is anything that turns on Slack's own answer: whether a
 grant written against a channel name matches what ``conversations.info``
@@ -31,6 +32,7 @@ import pytest
 from nerve.agent.backends.base import config_excluded_tools
 from nerve.agent.tools.handlers.notifications import (
     list_channel_conversations_handler,
+    read_channel_messages_handler,
     send_channel_message_handler,
 )
 from nerve.agent.tools.registry import ToolContext
@@ -38,6 +40,7 @@ from nerve.channels.access import Decision
 from nerve.channels.base import BaseChannel, ChannelCapability, OutboundRefused
 from nerve.channels.router import ChannelRouter
 from nerve.channels.slack import SlackChannel
+from nerve.channels.hosted.channel import MessagesRead
 from nerve.channels.hosted.contract.model import ConversationReference
 from nerve.config import HostedChannelsConfig, NerveConfig, SlackConfig
 
@@ -316,6 +319,7 @@ class TestToolVisibility:
 
         assert "send_channel_message" in build_default_registry()
         assert "list_channel_conversations" in build_default_registry()
+        assert "read_channel_messages" in build_default_registry()
 
     @pytest.mark.parametrize(
         "enabled,mode,usable,offered",
@@ -332,6 +336,8 @@ class TestToolVisibility:
 
         assert bool(cfg.listing_channels) is offered
         assert ("list_channel_conversations" not in config_excluded_tools(cfg)) is offered
+        # The same channel reads messages, so the read tool is offered with the list tool.
+        assert ("read_channel_messages" not in config_excluded_tools(cfg)) is offered
         # Listing does not need the outbound switch.
         assert "send_channel_message" in config_excluded_tools(cfg)
 
@@ -678,3 +684,47 @@ class TestListChannelConversationsHandler:
         channel.list_conversations = AsyncMock(side_effect=RuntimeError("conversation_list operation unavailable"))
         text, is_error = await self.text(self.ctx(channel))
         assert is_error and "conversation_list operation unavailable" in text
+
+
+class TestReadChannelMessagesHandler:
+    @staticmethod
+    def reading(target: str = "C0123ABCD") -> MagicMock:
+        channel = MagicMock()
+        channel.read_messages = AsyncMock(return_value=MessagesRead(target=target, events=()))
+        return channel
+
+    @staticmethod
+    async def text(registered, config: NerveConfig | None = None, **arguments) -> tuple[str, bool]:
+        engine = MagicMock()
+        engine.router.get_channel = MagicMock(return_value=registered)
+        ctx = ToolContext(session_id="s1", engine=engine, config=config or _listing_config())
+        result = await read_channel_messages_handler(ctx, {"channel": "slack", "target": "C0123ABCD", **arguments})
+        return result.content[0]["text"], result.is_error
+
+    async def test_a_channel_that_cannot_read_gets_a_plain_answer(self):
+        """A self-hosted channel has no way to read, and a provider outside the config is not asked."""
+        email = self.reading()
+
+        assert await self.text(_slack(), NerveConfig()) == ("The slack channel cannot read its messages.", False)
+        assert await self.text(email, channel="email") == ("The email channel cannot read its messages.", False)
+        email.read_messages.assert_not_awaited()
+
+    async def test_the_channel_gets_the_target_the_limit_and_the_cursor(self):
+        channel = self.reading()
+
+        assert await self.text(channel) == ("No messages of slack conversation C0123ABCD.", False)
+        await self.text(channel, target=" C0123ABCD:1.1 ", limit=7, cursor=" next ")
+        await self.text(channel, limit=0)
+
+        assert [(call.args, call.kwargs) for call in channel.read_messages.await_args_list] == [
+            (("C0123ABCD",), {"limit": 50, "cursor": ""}),
+            (("C0123ABCD:1.1",), {"limit": 7, "cursor": "next"}),
+            (("C0123ABCD",), {"limit": 50, "cursor": ""}),
+        ]
+
+    async def test_a_missing_name_and_an_unknown_channel_are_named(self):
+        assert await self.text(None, channel="nope") == ("Unknown channel 'nope'.", False)
+        for argument in ("channel", "target"):
+            text, is_error = await self.text(self.reading(), **{argument: " "})
+            assert f"{argument} is required" in text and is_error
+

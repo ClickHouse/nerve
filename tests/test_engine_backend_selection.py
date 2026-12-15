@@ -119,8 +119,8 @@ class TestExcludedTools:
         for name in ("claude", "codex"):
             excluded = engine._backends[name].excluded_tools()
             assert "send_channel_message" in excluded, name
-            # No channel lists the conversations that a target can name.
-            assert "list_channel_conversations" in excluded, name
+            # No channel lists the conversations that a target can name, or reads their messages.
+            assert {"list_channel_conversations", "read_channel_messages"} <= excluded, name
 
     def test_the_list_tool_returns_with_hosted_slack(self, tmp_path, db):
         from nerve.config import HostedChannelsConfig
@@ -134,7 +134,8 @@ class TestExcludedTools:
             agent_id="b28c5e91-7d4a-4c3b-8f61-0a9e2d4b6c17",
         )
         for name in ("claude", "codex"):
-            assert "list_channel_conversations" not in engine._backends[name].excluded_tools(), name
+            excluded = engine._backends[name].excluded_tools()
+            assert not {"list_channel_conversations", "read_channel_messages"} & excluded, name
 
     def test_the_tool_returns_once_a_channel_accepts_outbound(self, tmp_path, db):
         engine = _engine(tmp_path, db)

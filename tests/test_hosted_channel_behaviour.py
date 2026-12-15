@@ -42,7 +42,7 @@ from nerve.channels.base import (
     InboundMessage,
     OutboundMessage,
 )
-from nerve.channels.hosted.channel import answer_note
+from nerve.channels.hosted.channel import answer_note, thread_note
 from nerve.channels.hosted.operations import OperationFailed
 from nerve.channels.hosted import providers as providers_module
 from nerve.channels.hosted.providers import (
@@ -433,6 +433,17 @@ class TestToolAnswer:
         assert kinds(two) == []
         assert run["user_message"] == f"{answer_note(CHAT)}\n\nFYI"
         assert answer_note(CHAT).endswith("This channel does not send answers.")
+
+    async def test_the_line_of_a_thread_comes_after_the_note(self, two):
+        stream = await two.stream(advertise=False)
+        await stream.advertise(
+            connection_id=CHAT_CONNECTION, provider=CHAT, behaviour={"answer": "tool"},
+            operations=[*OPERATIONS, "history_read"],
+        )
+
+        run = await turn_of(two, stream, chat_event(text="FYI", thread="m-0"), StreamingTurns())
+
+        assert run["user_message"] == f"{answer_note(CHAT)}\n\n{thread_note(CHAT, 'room-1:m-0')}\n\nFYI"
 
     async def test_an_error_of_the_turn_is_not_posted(self, two):
         stream = await two.stream(advertise=False)

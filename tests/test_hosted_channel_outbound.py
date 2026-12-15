@@ -51,6 +51,7 @@ from nerve.agent.tools.registry import ToolContext
 from nerve.channels.archives import MAX_TEXT_SIZE
 from nerve.channels.base import OutboundMessage, OutboundRefused
 from nerve.channels.hosted import channel as hosted_channel_module
+from nerve.channels.hosted.channel import thread_note
 from nerve.channels.hosted.contract.model import (
     MAX_TRANSFER_BYTES,
     AttachmentReference,
@@ -1544,6 +1545,20 @@ class TestAttachments:
         assert [read["target"]["attachment"] for read in reads] == [
             {"id": "F_NOTES"}, {"id": "F_IMAGE"}, {"id": "F_BINARY"},
         ]
+
+    async def test_the_line_of_a_thread_comes_before_the_files_of_a_reply(self, hosted):
+        hosted.gateway.files = {"F_LOG": b"rollback log"}
+        reply = [{"id": "F_LOG", "name": "rollback.log", "media_type": "text/plain", "size_bytes": 12}]
+        stream = await hosted.stream()
+        inbox_id = hosted.gateway.store({**attachment_event(reply), "thread": {"id": "1700000400.000100"}})
+        await stream.nudge("invoke")
+        await hosted.acknowledged(inbox_id)
+        await hosted.turns.wait_for(1)
+
+        text = hosted.turns.runs[0]["user_message"]
+        note = thread_note("slack", "D0DIRECT:1700000400.000100")
+        assert text.startswith(f"{note}\n\n[File: rollback.log (0 KB, text/plain)]\n[Saved to ")
+        assert text.endswith("see the files")
 
     async def test_the_files_are_read_only_after_the_gateway_has_the_acknowledgement(self, hosted):
         stream = await hosted.stream()
