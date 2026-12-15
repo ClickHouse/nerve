@@ -458,7 +458,8 @@ class TestInvoke:
 
         assert (await hosted.acknowledged(inbox_id))[inbox_id] == "accepted"
         await hosted.turns.wait_for(1)
-        mapping = await hosted.db.get_channel_session("slack:D0DIRECT")
+        # The message roots its own thread, as in a channel.
+        mapping = await hosted.db.get_channel_session("slack:D0DIRECT:1700000200.000100")
         assert mapping is not None
         run = hosted.turns.runs[0]
         assert (run["session_id"], run["user_message"], run["channel"]) == (
@@ -466,7 +467,9 @@ class TestInvoke:
         )
         # A direct conversation has no channel name.
         session = await hosted.db.get_session(mapping["session_id"])
-        assert (session["trigger"], session["origin_detail"]) == ("slack", '{"channel": "D0DIRECT"}')
+        assert (session["trigger"], session["origin_detail"]) == (
+            "slack", '{"channel": "D0DIRECT", "thread": "1700000200.000100"}',
+        )
 
     async def test_a_mention_in_a_channel_roots_a_thread_session(self, hosted):
         stream = await hosted.stream()
@@ -711,7 +714,8 @@ class TestThreadNote:
         )
 
         assert run["user_message"] == f"{thread_note('slack', f'D0DIRECT:{self.THREAD}')}\n\nand this?"
-        assert (await hosted.db.get_channel_session("slack:D0DIRECT"))["session_id"] == run["session_id"]
+        mapping = await hosted.db.get_channel_session(f"slack:D0DIRECT:{self.THREAD}")
+        assert mapping["session_id"] == run["session_id"]
 
 
 class TestObserve:

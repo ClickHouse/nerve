@@ -81,7 +81,12 @@ class HostedChatProvider:
     stores them. ``outbound_setting`` names the config key that lets the
     agent post to a conversation that it names (``allow_outbound`` of the
     settings), for the text of a refusal. It is empty for a provider without
-    such a key, which never allows it.
+    such a key, which never allows it. ``direct_threads`` says that the
+    direct conversations of the provider have threads. A top-level message
+    of a direct conversation then roots its own thread, as in a channel: it
+    has the target and the session key of that thread, and the answer goes
+    into the thread. Without it, a direct conversation is one target with
+    one session key.
     """
 
     name: str
@@ -91,6 +96,7 @@ class HostedChatProvider:
     channel_options: Callable[[], dict[str, Any]] = _no_options
     subscribes: bool = False
     outbound_setting: str = ""
+    direct_threads: bool = False
 
 
 # ---------------------------------------------------------------------- #
@@ -187,6 +193,7 @@ SLACK = HostedChatProvider(
     settings=_slack_settings,
     channel_options=_slack_channel_options,
     outbound_setting="slack.allow_outbound",
+    direct_threads=True,
 )
 
 

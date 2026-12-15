@@ -205,7 +205,9 @@ class TestStreamedReply:
 
         sends = hosted.gateway.sent_operations("send")
         assert [body(send) for send in sends] == ["⏳", "".join(words).strip()]
-        assert sends[0]["destination"] == {"conversation": {"id": "D0DIRECT"}}
+        # The placeholder and the answer go into the thread that the direct message roots.
+        thread = {"conversation": {"id": "D0DIRECT"}, "thread": {"id": message_id}}
+        assert [send["destination"] for send in sends] == [thread, thread]
         edits = records(hosted, "edit")
         assert 1 <= len(edits) < len(words)
         assert all(gap >= 0.15 for gap in gaps(edits))
@@ -508,7 +510,7 @@ class TestReactions:
         await hosted.turns.wait_for(1)
         await hosted.gateway.wait_for(lambda: len(records(hosted, "reaction")) == 1)
 
-        await hosted.runtime.channels["slack"].send_typing("D0DIRECT")
+        await hosted.runtime.channels["slack"].send_typing(f"D0DIRECT:{message_id}")
         await asyncio.sleep(0.1)
 
         [reaction] = hosted.gateway.sent_operations("reaction")
@@ -1676,7 +1678,7 @@ class TestAttachments:
             run = await turn_with(hosted, [{"id": "F_DATA", "name": "secret-plan.bin", "size_bytes": 10}])
 
         assert "secret-plan" in run["user_message"]
-        assert "Hosted slack message in D0DIRECT: 13 characters, 1 attachments" in caplog.text
+        assert "Hosted slack message in D0DIRECT:1700000400.000300: 13 characters, 1 attachments" in caplog.text
         assert "secret-plan" not in caplog.text
         assert "see the files" not in caplog.text
         # Tools and their logs name the saved path: it has the extension only.

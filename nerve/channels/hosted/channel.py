@@ -5,13 +5,17 @@ A :class:`HostedChannel` is registered under its provider's name, such as
 as with the self-hosted transport. It consumes normalized contract events; it
 does not rebuild provider payloads.
 
-Invoke events start agent turns with the self-hosted session keys:
-``<provider>:<conversation>`` for a direct conversation, and
-``<provider>:<conversation>:<thread>`` elsewhere, where a top-level message
-roots its own thread. The gateway decides admission: an invoke event is a
-direct message, a mention of the agent, a reply in a thread that the agent
-takes part in, a reaction, an interaction, or a command. A mention of the
-agent carries the ``self`` flag, so intake needs no capabilities.
+Invoke events start agent turns with the session key
+``<provider>:<conversation>:<thread>``, where a top-level message roots its
+own thread, and the answer goes into that thread. A direct conversation has
+these keys only when the direct conversations of its provider have threads
+(``direct_threads`` of the provider's entry, which Slack has). A direct
+conversation of another provider is one target with the session key
+``<provider>:<conversation>``, as a direct message is with the self-hosted
+Slack transport. The gateway decides admission: an invoke event is a direct
+message, a mention of the agent, a reply in a thread that the agent takes
+part in, a reaction, an interaction, or a command. A mention of the agent
+carries the ``self`` flag, so intake needs no capabilities.
 
 A thread keeps its session. A turn whose target has a thread, for a message
 or a reaction, continues the last session of its session key however long
@@ -99,8 +103,9 @@ A message that replies to a notification goes to the session that raised the
 notification, while that session exists and is not archived. The
 notification is the one that the event's ``reply_to`` names, or else the one
 delivered as the root of the message's thread. The message has the session
-key and the target of its own thread, in a direct conversation too: the
-answer goes to that thread, and the conversation keeps its own session.
+key and the target of its own thread, also in a direct conversation that is
+one target otherwise: the answer goes to that thread, and the conversation
+keeps its own session.
 """
 
 from __future__ import annotations
@@ -1406,12 +1411,12 @@ class HostedChannel(BaseChannel):
     def _target(self, event: Event, *, in_thread: bool = False) -> str:
         """The target of an event's message.
 
-        A direct conversation is one target, unless *in_thread*. Elsewhere,
-        and with *in_thread*, the target is the message's thread, which a
-        top-level message roots.
+        The target is the message's thread, which a top-level message
+        roots. A direct conversation of a provider whose direct
+        conversations have no threads is one target, unless *in_thread*.
         """
         conversation = event.conversation
-        if conversation.kind == "direct" and not in_thread:
+        if conversation.kind == "direct" and not (in_thread or self._spec.direct_threads):
             return conversation.id
         thread_id = event.thread.id if event.thread is not None else event.message.id
         return f"{conversation.id}:{thread_id}"
@@ -1747,12 +1752,23 @@ class HostedChannel(BaseChannel):
             logger.warning("Hosted %s card edit failed: %s", self._provider, _why(error))
 
     async def _invoke_reaction(self, event: Event) -> Disposition:
+        """Start a turn for a reaction on a message that the channel remembers.
+
+        The turn has the target and the session key of that message. A
+        message without a thread takes a reaction only in a direct
+        conversation, where it roots its own thread when the direct
+        conversations of the provider have threads, as a top-level message
+        does (:meth:`_target`).
+        """
         cached = self._message_cache.get((event.conversation.id, event.message.id))
         if cached is None:
             return Disposition.rejected("not_found", "the reaction is on a message without context")
         target, snippet = cached
-        if event.conversation.kind != "direct" and ":" not in target:
-            return Disposition.rejected("admission_rejected", "the reacted message has no thread")
+        if ":" not in target:
+            if event.conversation.kind != "direct":
+                return Disposition.rejected("admission_rejected", "the reacted message has no thread")
+            if self._spec.direct_threads:
+                target = f"{target}:{event.message.id}"
         name = event.reaction.name
         label = f":{name.removeprefix('custom:')}:" if name.startswith("custom:") else name
         return self._dispatch(InboundMessage(
