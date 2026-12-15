@@ -24,6 +24,8 @@ from nerve.channels.hosted.contract import (
     Drain,
     Envelope,
     Heartbeat,
+    HistoryPage,
+    HistoryReadOperation,
     InboxAck,
     InboxAckItem,
     InboxRead,
@@ -39,6 +41,7 @@ from nerve.channels.hosted.contract import (
     SourceSubscription,
     Subscriptions,
     decode_envelope,
+    decode_history_page,
     encode_envelope,
     validate_inbox_read_result,
     validate_operation_result,
@@ -84,6 +87,8 @@ from tests.fake_channel_gateway import (
     CONNECTION_ID,
     capabilities,
     gateway_negotiation,
+    history_event,
+    history_page,
     message_event,
     source_record_event,
 )
@@ -667,6 +672,130 @@ class TestChannelLists:
         assert error.value.reason == "malformed_frame"
 
 
+# The contract's example of a read of one thread, with small bounds.
+HISTORY = Operation(kind="history_read", deadline_millis=30000, history_read=HistoryReadOperation(
+    conversation=ConversationReference(id="C0123ABCD"), thread=ThreadReference(id="1700000000.000100"),
+    maximum_events=2, maximum_bytes=4096,
+))
+PAGE_TRANSFER = {
+    "transfer_id": "t-1", "kind": "history_page", "serialization": "history_page_json_v1", "total_bytes": 1234,
+}
+
+
+def thread_message(message_id: str = "1700000001.000200", **changes: Any) -> dict[str, Any]:
+    """A reply in the thread that ``HISTORY`` reads."""
+    values = {"conversation": "C0123ABCD", "thread": "1700000000.000100", "message_id": message_id, **changes}
+    return history_event(**values)
+
+
+def read_page(value: dict[str, Any] | bytes, read: HistoryReadOperation = HISTORY.history_read) -> HistoryPage:
+    data = value if isinstance(value, bytes) else json.dumps(value).encode()
+    return decode_history_page(data, read, uuid.UUID(CONNECTION_ID))
+
+
+def page_reason(value: dict[str, Any] | bytes) -> str:
+    with pytest.raises(Rejected) as error:
+        read_page(value)
+    return error.value.reason
+
+
+def history_result(**members: Any) -> OperationResult:
+    value = frame("operation_result", {"kind": "history_read", **members}, connection_id=CONNECTION_ID)
+    del value["request_id"]
+    value["correlation_id"] = "n-7"
+    return decode(value).body
+
+
+class TestHistoryPages:
+    def test_a_page_decodes_into_its_events_and_its_next_cursor(self):
+        root = history_event(conversation="C0123ABCD", message_id="1700000000.000100", author_kind="bot")
+
+        page = read_page(history_page(root, thread_message(), next_cursor="next-1"))
+
+        assert [event.message.id for event in page.events] == ["1700000000.000100", "1700000001.000200"]
+        # The root of the thread carries no thread, and no event has an admission or a delivery.
+        assert (page.events[0].thread, page.events[0].author.kind) == (None, "bot")
+        assert (page.events[1].admission, page.events[1].delivery) == (None, None)
+        assert (page.next_cursor, page.complete) == ("next-1", False)
+        assert read_page(history_page()) == HistoryPage(version="1", complete=True)
+
+    def test_a_read_of_a_conversation_names_no_thread_and_takes_every_message_of_it(self):
+        read = dataclasses.replace(HISTORY.history_read, thread=None)
+
+        assert encode_record(read) == {"conversation": {"id": "C0123ABCD"}, "maximum_events": 2, "maximum_bytes": 4096}
+        assert len(read_page(history_page(thread_message(), history_event(conversation="C0123ABCD")), read).events) == 2
+
+    def test_another_version_is_refused(self):
+        assert page_reason({**history_page(), "version": "2"}) == "version_unsupported"
+
+    @pytest.mark.parametrize("member", [{"admission": {"purpose": "observe"}}, {"delivery": {"inbox_id": "1000"}}])
+    def test_an_event_with_an_admission_or_a_delivery_is_refused(self, member):
+        assert page_reason(history_page({**thread_message(), **member})) == "malformed_frame"
+
+    @pytest.mark.parametrize("change", [
+        {"conversation": "C0OTHER"},
+        {"thread": "1700000000.000999"},
+        {"thread": None},
+        {"connection_id": str(uuid.uuid4())},
+    ], ids=["another_conversation", "another_thread", "outside_the_thread", "another_connection"])
+    def test_an_event_outside_the_read_refuses_the_whole_page(self, change):
+        outside = thread_message("1700000002.000300", **change)
+
+        assert page_reason(history_page(thread_message(), outside)) == "scope_mismatch"
+
+    @pytest.mark.parametrize("change", [
+        {"complete": True, "next_cursor": "next-1"},
+        {"complete": False},
+        {"complete": False, "next_cursor": ""},
+        {"complete": False, "next_cursor": "x" * 257},
+        {"complete": None},
+        {"events": None},
+    ], ids=["complete_with_a_cursor", "no_cursor", "empty_cursor", "long_cursor", "no_complete", "no_events"])
+    def test_a_page_has_its_events_and_a_next_cursor_exactly_while_it_is_not_complete(self, change):
+        value = {**history_page(), **change}
+
+        assert page_reason({name: member for name, member in value.items() if member is not None}) == "malformed_frame"
+
+    def test_a_page_beyond_the_bounds_of_its_read_is_refused(self):
+        too_many = history_page(*(thread_message(f"170000000{n}.000200") for n in range(1, 4)))
+
+        assert page_reason(too_many) == "limit_exceeded"
+        assert page_reason(history_page(thread_message(text="x" * 5000))) == "limit_exceeded"
+
+    @pytest.mark.parametrize("data", [b"\xff", b"[]", b'{"version": "1", "events": [{}], "complete": true}'])
+    def test_a_transfer_that_is_not_a_page_of_events_is_malformed(self, data):
+        assert page_reason(data) == "malformed_frame"
+
+    def test_an_event_is_a_message_whose_author_has_a_known_kind(self):
+        reaction = {**thread_message(), "kind": "reaction_added", "reaction": {"action": "add", "name": "eyes"}}
+
+        assert page_reason(history_page(reaction)) == "kind_unsupported"
+        assert page_reason(history_page(thread_message(author_kind="robot"))) == "kind_unsupported"
+        for kind in ("human", "bot", "app", "system", "unknown"):
+            read_page(history_page(thread_message(author_kind=kind)))
+
+    def test_a_successful_read_declares_the_transfer_of_a_page(self):
+        result = history_result(outcome="succeeded", transfer=PAGE_TRANSFER)
+
+        validate_operation_result(HISTORY, result)
+        assert (result.transfer.kind, result.transfer.serialization) == ("history_page", "history_page_json_v1")
+        validate_operation_result(HISTORY, history_result(outcome="forbidden", reason_code="policy_denied"))
+        # A read that is lost is sent again, as a file read is.
+        assert {"history_read", "file_read"} <= RETRY_SAFE_OPERATIONS
+
+    @pytest.mark.parametrize(("transfer", "expected"), [
+        (None, "malformed_frame"),
+        ({**PAGE_TRANSFER, "kind": "file_bytes", "serialization": "raw"}, "kind_unsupported"),
+        ({**PAGE_TRANSFER, "serialization": "history_page_json_v2"}, "kind_unsupported"),
+    ], ids=["no_transfer", "file_bytes", "another_serialization"])
+    def test_a_successful_read_with_another_transfer_is_refused(self, transfer, expected):
+        members = {"outcome": "succeeded", **({"transfer": transfer} if transfer else {})}
+
+        with pytest.raises(Rejected) as error:
+            validate_operation_result(HISTORY, history_result(**members))
+        assert error.value.reason == expected
+
+
 TIME =datetime(2026, 9, 16, 10, 0, 0, 250000, tzinfo=timezone.utc)
 MESSAGE = MessageTarget(conversation=ConversationReference(id="C1"), message=MessageReference(id="1.2"))
 MESSAGE_JSON = {"conversation": {"id": "C1"}, "message": {"id": "1.2"}}
@@ -761,6 +890,13 @@ SENT: list[tuple[str, Any, dict[str, Any]]] = [
         kind="conversation_lookup", deadline_millis=10000,
         conversation_lookup=ConversationLookupOperation(name="deploys"),
     ), {"kind": "conversation_lookup", "deadline_millis": 10000, "conversation_lookup": {"name": "deploys"}}),
+    ("operation", Operation(kind="history_read", deadline_millis=30000, history_read=HistoryReadOperation(
+        conversation=ConversationReference(id="C0123ABCD"), thread=ThreadReference(id="1700000000.000100"),
+        cursor="opaque", maximum_events=50, maximum_bytes=1048576,
+    )), {"kind": "history_read", "deadline_millis": 30000, "history_read": {
+        "conversation": {"id": "C0123ABCD"}, "thread": {"id": "1700000000.000100"}, "cursor": "opaque",
+        "maximum_events": 50, "maximum_bytes": 1048576,
+    }}),
     ("transfer", TransferChunk(transfer_id="upload-1", offset=0, total_bytes=3, data=b"abc", final=True), {
         "transfer_id": "upload-1", "offset": 0, "total_bytes": 3, "data": "YWJj", "final": True,
     }),

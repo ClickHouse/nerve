@@ -9,7 +9,8 @@ It records every operation and answers it with the next scripted reply for
 its kind, or with success. A ``notify`` posts in
 ``notification_conversation``, and without one it is ``forbidden``. It
 serves ``file_read`` from ``files``, and it answers a ``file_send`` after the
-final chunk and keeps it in ``uploads``.
+final chunk and keeps it in ``uploads``. A ``history_read`` transfers the
+``page`` of its scripted reply, or a complete page without events.
 It keeps every ``subscriptions`` payload that Nerve sends, in arrival order,
 in ``subscriptions``, and ``source_record_event`` builds the records of a
 hosted GitHub source.
@@ -193,6 +194,23 @@ def message_event(
             kind, conversation_kind, mention_agent, thread, message_id,
         )
     return event
+
+
+def history_event(*, at: str = "2026-09-16T10:00:00Z", author_kind: str = "human", **changes: Any) -> dict[str, Any]:
+    """A message as a history page carries it: without an admission and a delivery."""
+    event = message_event(purpose="observe", **changes)
+    del event["admission"]
+    event["occurred_at"] = at
+    event["author"]["kind"] = author_kind
+    return event
+
+
+def history_page(*events: dict[str, Any], next_cursor: str | None = None) -> dict[str, Any]:
+    """A history page of *events*, which is complete unless it has a next cursor."""
+    page: dict[str, Any] = {"version": "1", "events": list(events), "complete": next_cursor is None}
+    if next_cursor is not None:
+        page["next_cursor"] = next_cursor
+    return page
 
 
 def source_record_event(
@@ -492,7 +510,17 @@ class FakeChannelGateway:
             return
         reply = dict(reply)
         data = reply.pop("data", None)
+        page = reply.pop("page", None)
         body = {"kind": kind, **reply}
+        if body["outcome"] == "succeeded" and kind == "history_read":
+            if data is None:
+                data = json.dumps(page or history_page()).encode()
+            body.setdefault("transfer", {
+                "transfer_id": f"t-{frame['request_id']}",
+                "kind": "history_page",
+                "serialization": "history_page_json_v1",
+                "total_bytes": len(data),
+            })
         if body["outcome"] == "succeeded" and kind == "send" and "target" not in body:
             body["target"] = self.new_target(operation["send"]["destination"])
         if body["outcome"] == "succeeded" and kind == "notify" and "target" not in body:
