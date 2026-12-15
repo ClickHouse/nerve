@@ -212,7 +212,7 @@ export function TasksPage() {
             </Button>
             <Button
               variant="primary"
-              size="md"
+              size="sm"
               onClick={() => setShowCreateDialog(true)}
               // The label collapses to an icon on narrow screens, so the
               // button carries its name explicitly rather than relying on

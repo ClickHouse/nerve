@@ -383,7 +383,7 @@ export function SkillsPage() {
                 Browse library
               </Button>
             )}
-            <Button variant="primary" size="xs" onClick={() => setShowCreateDialog(true)}>
+            <Button variant="primary" size="sm" onClick={() => setShowCreateDialog(true)}>
               <Plus size={12} />
               New skill
             </Button>

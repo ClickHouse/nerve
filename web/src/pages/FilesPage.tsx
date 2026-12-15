@@ -24,7 +24,7 @@ function TreePane({ inDrawer = false, onClose, onRefresh, children }: {
       // The drawer supplies the width, the background and the edge.
       ? 'w-full flex-1 min-h-0 flex flex-col'
       : 'w-64 bg-bg border-r border-border-subtle flex flex-col shrink-0'}>
-      <div className="flex items-center gap-2 p-3 border-b border-border-subtle">
+      <div className="flex items-center gap-2 h-12 box-border px-3 border-b border-border-subtle">
         <FolderOpen size={16} className="text-accent" />
         <span className="text-sm font-medium text-text-muted">Workspace</span>
         <IconButton label="Refresh file list" size="xs" onClick={onRefresh} className="ml-auto">
