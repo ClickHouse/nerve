@@ -1228,47 +1228,48 @@ class SessionStore:
         async with self._read(query, (*sources, before_iso)) as cursor:
             return [dict(row) async for row in cursor]
 
-    async def count_active_sessions(self, exclude_starred: bool = False) -> int:
+    async def count_active_sessions(
+        self, exclude_starred: bool = False, system: bool | None = None,
+    ) -> int:
         """Count non-archived sessions.
 
         When ``exclude_starred`` is set, starred sessions are omitted: they are
         off-budget for the ``max_sessions`` cap, so the overflow check counts
-        only cap-eligible sessions.
+        only cap-eligible sessions. With ``system``, only one group is
+        counted: the system sessions (the runs of cron jobs and hooks) when it
+        is true, the conversations when it is false. The cap counts each
+        group by itself.
         """
         query = "SELECT COUNT(*) FROM sessions WHERE status != 'archived'"
         if exclude_starred:
             query += " AND starred = 0"
+        if system is not None:
+            query += f" AND source {'IN' if system else 'NOT IN'} {_SYSTEM_SQL}"
         async with self._read(query) as cursor:
             row = await cursor.fetchone()
             return row[0] if row else 0
 
     async def get_oldest_sessions(
-        self, count: int, exclude_ids: list[str] | None = None,
+        self, count: int, exclude_ids: list[str] | None = None, system: bool | None = None,
     ) -> list[dict]:
         """Get the oldest non-active, non-archived sessions for cleanup.
 
         Starred sessions are excluded: they are never evicted to enforce the
-        session-count limit.
+        session-count limit. With ``system``, the sessions come from one
+        group only: the system sessions (the runs of cron jobs and hooks)
+        when it is true, the conversations when it is false.
         """
         excludes = exclude_ids or []
+        conditions = ["status NOT IN ('active', 'archived')", "starred = 0"]
         if excludes:
-            placeholders = ",".join("?" for _ in excludes)
-            query = f"""
-                SELECT * FROM sessions
-                WHERE status NOT IN ('active', 'archived')
-                AND starred = 0
-                AND id NOT IN ({placeholders})
-                ORDER BY updated_at ASC LIMIT ?
-            """
-            params = (*excludes, count)
-        else:
-            query = """
-                SELECT * FROM sessions
-                WHERE status NOT IN ('active', 'archived')
-                AND starred = 0
-                ORDER BY updated_at ASC LIMIT ?
-            """
-            params = (count,)
+            conditions.append(f"id NOT IN ({','.join('?' for _ in excludes)})")
+        if system is not None:
+            conditions.append(f"source {'IN' if system else 'NOT IN'} {_SYSTEM_SQL}")
+        query = (
+            f"SELECT * FROM sessions WHERE {' AND '.join(conditions)}"
+            " ORDER BY updated_at ASC LIMIT ?"
+        )
+        params = (*excludes, count)
         async with self._read(query, params) as cursor:
             return [dict(row) async for row in cursor]
 

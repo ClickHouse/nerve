@@ -4098,7 +4098,7 @@ The proxy binary is automatically downloaded from [CLIProxyAPI](https://github.c
 |-----|------|---------|-------------|
 | `sessions.archive_after_days` | int | `30` | Auto-archive idle/stopped sessions older than this |
 | `sessions.interactive_archive_after_hours` | int | `0` | Auto-close interactive (web/telegram/…) sessions after this many idle hours (`0` = disabled; opt-in). Cron/persistent sessions are unaffected. |
-| `sessions.max_sessions` | int | `500` | Max active (non-archived) sessions before cleanup |
+| `sessions.max_sessions` | int | `500` | Max active (non-archived) sessions before cleanup archives the oldest. The runs of cron jobs and hooks (the System group) and the conversations are counted separately: each group keeps up to this many, so the runs of busy jobs do not push a person's conversation out |
 | `sessions.cron_session_mode` | string | `per_run` | `per_run` (unique session per cron run) or `reuse` (shared session per job) |
 | `sessions.sidebar_page_size` | int | `50` | Rows per sidebar request: caps the conversation feed and sizes one lazy Archived/System page. `0` = unlimited (a group loads in a single request). Starred sessions are exempt and always returned in full. |
 | `sessions.plan_attention_days` | int | `7` | Days a pending plan puts its proposing session in the sidebar's "Needs you" group, counted from the proposal (a new version with `plan_update` starts the count again). `0` = no limit. The Plans page still lists older pending plans. Questions and approvals are not affected: they expire on their own (`notifications.default_expiry_hours`). |
