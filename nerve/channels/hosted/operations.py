@@ -153,7 +153,7 @@ class OperationRunner:
     async def read(
         self, connection_id: uuid.UUID, kind: str, payload: Any, *, stream_wait: float | None = None,
     ) -> bytes:
-        """Run a ``file_read`` and return its transferred bytes."""
+        """Run a read (``file_read``, ``history_read``) and return the bytes of its transfer."""
         response = await self._run(connection_id, kind, payload, stream_wait=stream_wait)
         return response.data
 

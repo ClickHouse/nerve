@@ -67,8 +67,24 @@ CONVERSATION_KIND_CHANNEL = "channel"
 # entry in the agent's channel policy, which holds at most 1000 IDs.
 MAX_LIST_RESULTS = 1000
 MAX_LOOKUP_RESULTS = 10
+# The operation that reads one page of the messages of a conversation, or of
+# one of its threads.
+HISTORY_READ = "history_read"
+# The most events that one history read asks for.
+MAX_HISTORY_EVENTS = 100
+# The transfer that a successful history read declares: one UTF-8 JSON
+# value, the page, of this version.
+HISTORY_PAGE_KIND = "history_page"
+HISTORY_PAGE_SERIALIZATION = "history_page_json_v1"
+HISTORY_PAGE_VERSION = "1"
+# The kinds of the author of a history event.
+AUTHOR_KINDS = ("human", "bot", "app", "system", "unknown")
+# The operations whose successful result declares a transfer.
+READ_OPERATIONS = ("file_read", HISTORY_READ)
 # Operations that the gateway may run again without a second provider effect.
-RETRY_SAFE_OPERATIONS = frozenset({"file_read", "typing", CONVERSATION_LIST, CONVERSATION_LOOKUP})
+RETRY_SAFE_OPERATIONS = frozenset({
+    "file_read", HISTORY_READ, "typing", CONVERSATION_LIST, CONVERSATION_LOOKUP,
+})
 # The event kind of a hosted source's record. It carries a ``record`` member
 # and no message.
 EVENT_KIND_SOURCE_RECORD = "source_record"
@@ -656,8 +672,7 @@ class Event:
 
     def validate(self) -> None:
         """Check the members that intake, the hosted channel, and the hosted sources read."""
-        if not self.event_id or self.connection_id == NIL_UUID or not self.conversation.id:
-            malformed("event has no event ID, connection, or conversation")
+        self._validate_scope()
         if self.delivery is None or not self.delivery.inbox_id:
             malformed("inbox event has no inbox ID")
         if self.admission is None:
@@ -665,6 +680,38 @@ class Event:
         _one_of("admission purpose", self.admission.purpose, ("invoke", "observe"))
         if self.admission.purpose == "invoke" and self.admission.invoke is None:
             malformed("invoke admission has no invoke member")
+        self._validate_kind_members()
+
+    def validate_history(self, read: HistoryReadOperation, connection_id: uuid.UUID) -> None:
+        """Check an event of the page that answers *read* on *connection_id*.
+
+        It is a message with the members of an inbox message, except its
+        admission and its delivery: the gateway did not admit it for a turn
+        or an observation, and no inbox row carries it. It belongs to the
+        connection, the conversation, and the thread of the read. In a
+        thread read, a message without a thread is the root of the thread.
+        """
+        self._validate_scope()
+        if self.kind != "message":
+            reject(RejectionReason.KIND_UNSUPPORTED, f"history event is a {self.kind!r} event, not a message")
+        self._validate_kind_members()
+        if self.admission is not None or self.delivery is not None:
+            malformed("history event carries an admission or a delivery")
+        _one_of("author kind", self.author.kind, AUTHOR_KINDS)
+        if self.connection_id != connection_id or self.conversation.id != read.conversation.id:
+            reject(RejectionReason.SCOPE_MISMATCH, "history event is of another connection or conversation")
+        if read.thread is not None and read.thread.id != (
+            self.thread.id if self.thread is not None else self.message.id
+        ):
+            reject(RejectionReason.SCOPE_MISMATCH, "history event is of another thread")
+
+    def _validate_scope(self) -> None:
+        """The members that name every event: its ID, connection, and conversation."""
+        if not self.event_id or self.connection_id == NIL_UUID or not self.conversation.id:
+            malformed("event has no event ID, connection, or conversation")
+
+    def _validate_kind_members(self) -> None:
+        """The members that the event's kind needs, in the inbox and in a history page."""
         if self.kind in ("message", "reaction_added") and (self.message is None or self.author is None):
             malformed(f"{self.kind} event has no message or author")
         if self.kind == "reaction_added" and self.reaction is None:
@@ -887,7 +934,7 @@ class Negotiation:
 
 @_record
 class TransferChunk:
-    """One segment of a file read or a file upload."""
+    """One segment of the transfer of a read or of a file upload."""
 
     transfer_id: str = ""
     offset: int = 0
@@ -1045,6 +1092,25 @@ class ConversationLookupOperation:
 
 
 @_record
+class HistoryReadOperation:
+    """A read of one page of the messages of a conversation.
+
+    With ``thread``, the page holds the messages of that thread; without
+    it, the messages of the conversation. ``cursor`` is the ``next_cursor``
+    of the page before, and it is opaque. The page holds at most
+    ``maximum_events`` messages (1 to :data:`MAX_HISTORY_EVENTS`) in at most
+    ``maximum_bytes`` (1 to :data:`MAX_TRANSFER_BYTES`). The gateway decides
+    what the agent may read.
+    """
+
+    conversation: ConversationReference = struct(ConversationReference)
+    thread: ThreadReference | None = omit_empty(None)
+    cursor: str = omit_empty()
+    maximum_events: int = 0
+    maximum_bytes: int = 0
+
+
+@_record
 class Operation:
     """A bounded provider action; ``kind`` names the payload member."""
 
@@ -1062,11 +1128,20 @@ class Operation:
     platform_notify: PlatformNotifyOperation | None = omit_empty(None)
     conversation_list: ConversationListOperation | None = omit_empty(None)
     conversation_lookup: ConversationLookupOperation | None = omit_empty(None)
+    history_read: HistoryReadOperation | None = omit_empty(None)
 
 
 @_record
 class TransferResult:
+    """The transfer that the result of a successful read declares.
+
+    ``kind`` and ``serialization`` say what the bytes are. Nerve reads them
+    for a history read, whose transfer is one page (:class:`HistoryPage`).
+    """
+
     transfer_id: str = ""
+    kind: str = omit_empty()
+    serialization: str = omit_empty()
     total_bytes: int = 0
 
 
@@ -1097,8 +1172,8 @@ def validate_operation_result(operation: Operation, result: OperationResult) -> 
     """Check that a result answers its operation with the output that Nerve reads."""
     if result.kind != operation.kind:
         reject(RejectionReason.SCOPE_MISMATCH, "result kind does not match its operation")
-    if result.transfer is not None and (result.outcome != "succeeded" or operation.kind != "file_read"):
-        malformed("only a successful file read carries a transfer")
+    if result.transfer is not None and (result.outcome != "succeeded" or operation.kind not in READ_OPERATIONS):
+        malformed("only a successful read carries a transfer")
     if result.conversations and result.outcome != "succeeded":
         malformed("only a successful operation carries conversations")
     if result.outcome != "succeeded":
@@ -1109,8 +1184,12 @@ def validate_operation_result(operation: Operation, result: OperationResult) -> 
         _validate_notify_target(result.target)
     if operation.kind == PLATFORM_NOTIFY and result.target is not None:
         malformed("successful platform notify carries a message target")
-    if operation.kind == "file_read" and result.transfer is None:
-        malformed("successful file read has no transfer")
+    if operation.kind in READ_OPERATIONS and result.transfer is None:
+        malformed("successful read has no transfer")
+    if operation.kind == HISTORY_READ and (
+        result.transfer.kind != HISTORY_PAGE_KIND or result.transfer.serialization != HISTORY_PAGE_SERIALIZATION
+    ):
+        reject(RejectionReason.KIND_UNSUPPORTED, "the transfer of a history read is not a history page that Nerve reads")
     if operation.kind in (CONVERSATION_LIST, CONVERSATION_LOOKUP):
         if result.target is not None or result.author is not None:
             malformed("a successful list or lookup carries a message target or an author")
@@ -1157,6 +1236,60 @@ def _validate_notify_target(target: MessageTarget | None) -> None:
         malformed("notify target has an ID that is missing, too long, or not valid")
     if target.topic is not None or (target.thread is not None and target.thread.id != target.message.id):
         reject(RejectionReason.SCOPE_MISMATCH, "notify target is in a thread or topic")
+
+
+@_record
+class HistoryPage:
+    """One page of a history read: the bytes of its transfer, decoded.
+
+    The events are in the provider's order. A thread comes oldest first,
+    with its root first. A conversation comes as the provider lists it, which
+    for Slack is newest first. ``next_cursor`` asks for the next page of the
+    same read, and a page has it exactly while it is not ``complete``.
+    """
+
+    version: str = ""
+    events: tuple[Event, ...] = ()
+    next_cursor: str = omit_empty()
+    complete: bool = False
+
+
+def decode_history_page(data: bytes, read: HistoryReadOperation, connection_id: uuid.UUID) -> HistoryPage:
+    """Decode and check the page that *read* transferred on *connection_id*.
+
+    *data* is one UTF-8 JSON value of at most the read's ``maximum_bytes``.
+    The page has version :data:`HISTORY_PAGE_VERSION`, an ``events`` member,
+    which can be empty, with at most the read's ``maximum_events``, and a
+    ``complete`` member. It has a next cursor exactly while it is not
+    complete, and Nerve can send that cursor in the next read. Every event
+    passes :meth:`Event.validate_history`, so one event outside the read
+    refuses the whole page. A page that fails a check raises
+    :class:`Rejected`; its stream stays open, because the frames of the
+    transfer passed their own checks.
+    """
+    if len(data) > read.maximum_bytes:
+        reject(RejectionReason.LIMIT_EXCEEDED, "history page exceeds the read byte limit")
+    try:
+        text = data.decode("utf-8")
+    except UnicodeDecodeError:
+        malformed("history page is not UTF-8 text")
+    raw = parse_json(text)
+    if not (
+        isinstance(raw, dict) and isinstance(raw.get("events"), list) and isinstance(raw.get("complete"), bool)
+    ):
+        malformed("history page is not a JSON object with events and a complete member")
+    page: HistoryPage = decode_record(HistoryPage, raw, "page")
+    if page.version != HISTORY_PAGE_VERSION:
+        reject(RejectionReason.VERSION_UNSUPPORTED, f"unknown history page version {page.version!r}")
+    if len(page.events) > read.maximum_events:
+        reject(RejectionReason.LIMIT_EXCEEDED, "history page exceeds the read event limit")
+    if page.complete == bool(page.next_cursor):
+        malformed("history page has a next cursor when it is complete, or none when it is not")
+    if page.next_cursor and not valid_identifier(page.next_cursor):
+        malformed("history page has a next cursor that a read cannot send")
+    for event in page.events:
+        event.validate_history(read, connection_id)
+    return page
 
 
 # ---------------------------------------------------------------------- #
