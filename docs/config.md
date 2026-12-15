@@ -1851,7 +1851,7 @@ read_channel_messages with channel "slack" and target "*conversation
 ID*:*thread*"." A later message of the session, the message that roots a
 thread, and a reply to a notification card, which goes to the session that
 raised the notification, get no such line. In `tool` answer mode the line
-follows the line of [Connection behaviour](#connection-behaviour).
+of [Connection behaviour](#connection-behaviour) follows it.
 
 `send_file` uploads a file of up to the connection's advertised file limit
 in chunks after its operation. The attachments of a message that starts a

@@ -735,7 +735,7 @@ async def read_channel_messages_handler(ctx: ToolContext, args: dict) -> ToolRes
     if isinstance(limit, bool) or not isinstance(limit, int):
         limit = READ_MESSAGES_DEFAULT
     try:
-        page = await reader(target, limit=limit, cursor=str(args.get("cursor") or "").strip())
+        page = await reader(target, limit=limit, cursor=str(args.get("cursor") or ""))
     except OutboundRefused as refusal:
         return ToolResult.text(f"Cannot read {name} target {target}: {refusal.reason}")
     except Exception as e:

@@ -73,8 +73,8 @@ provider that does. The gateway decides what the agent may read: a
 that replies in a thread and is the first message of its session does not
 bring the earlier messages of the thread. When its connection advertises
 ``history_read``, the turn's text starts with a line that says so and names
-the tool call that reads them (:func:`thread_note`). A reply to a
-notification gets no such line.
+the tool call that reads them (:func:`thread_note`); an answer note follows
+that line. A reply to a notification gets no such line.
 
 Files go out through ``file_send``. The attachments of a message that starts
 a turn are read through ``file_read`` before the turn and after the reader
@@ -491,6 +491,8 @@ class HostedChannel(BaseChannel):
         self._notification_texts: collections.OrderedDict[tuple[str, str], str] = (
             collections.OrderedDict()
         )
+        # Sessions that a reply in a thread already checked for earlier messages.
+        self._thread_checked: collections.OrderedDict[str, None] = collections.OrderedDict()
 
     # ------------------------------------------------------------------ #
     #  BaseChannel                                                         #
@@ -1235,9 +1237,12 @@ class HostedChannel(BaseChannel):
         except Rejected as error:
             logger.warning("Hosted %s history page of %s was refused: %s", self._provider, target, error)
             raise OperationFailed(HISTORY_READ, "unavailable", local=True, detail=error.detail) from None
+        # A conversation page comes newest first, so it is turned before the
+        # sort, which keeps the messages of one instant in their order.
+        events = page.events if thread else page.events[::-1]
         return MessagesRead(
             target=target,
-            events=tuple(sorted(page.events, key=lambda event: event.occurred_at)),
+            events=tuple(sorted(events, key=lambda event: event.occurred_at)),
             next_cursor=page.next_cursor,
         )
 
@@ -1263,17 +1268,40 @@ class HostedChannel(BaseChannel):
             raise OutboundRefused(SEVERAL_READERS.format(provider=self._provider))
         return next(iter(found))
 
+    async def _starts_session(
+        self, message: InboundMessage, event: Event, behaviour: ConnectionBehaviour,
+    ) -> bool:
+        """Whether *message*, a reply in a thread, is the first message of its session.
+
+        The message gets its session first (:meth:`_landing_session`). The
+        engine stores the message of a turn when the turn starts, so a
+        session without messages has had no turn. A session is checked
+        once: a reply that arrives before the turn of the first one starts
+        is not the first message either.
+        """
+        if message.session_id is None:
+            message.session_id = await self._landing_session(message, event, behaviour)
+        if message.session_id in self._thread_checked:
+            return False
+        _remember(self._thread_checked, message.session_id, None, _TARGET_CACHE_MAX)
+        return not await self.router.count_session_messages(message.session_id)
+
     def _thread_to_read(self, event: Event) -> str | None:
         """The target of the thread that the message of *event* replies in, or ``None``.
 
         A message with a thread whose ID is not its own ID is a reply. It
         gives the target only when its connection advertises
-        ``history_read``: without that, no tool reads the thread.
+        ``history_read`` and the provider is one whose messages the
+        ``read_channel_messages`` tool reads: without that, no tool reads
+        the thread.
         """
         thread = event.thread
         if thread is None or thread.id in ("", event.message.id) or self._operations is None:
             return None
-        if event.connection_id not in self._operations.streams.connections(HISTORY_READ, self._provider):
+        if (
+            event.connection_id not in self._operations.streams.connections(HISTORY_READ, self._provider)
+            or self._provider not in self._config().listing_channels
+        ):
             return None
         return f"{event.conversation.id}:{thread.id}"
 
@@ -1740,15 +1768,15 @@ class HostedChannel(BaseChannel):
         """Run the turn of one message.
 
         When the connection does not post answers, :func:`answer_note` comes
-        first, before the attachments that were read and the text. A reply
+        before the attachments that were read and the text. A reply
         to a notification goes to the session that raised it. A message with
         attachments (*acknowledged* is given) waits until the reader has the
         acknowledgement of the event's row, then gets its session once
         (:meth:`_landing_session`), and its files are saved for that session.
         A reply in a thread that a tool can read (*thread* is its target)
         gets its session in the same way, and when it is the first message
-        of that session, :func:`thread_note` comes before its attachments
-        and its text, after the answer note.
+        of that session, :func:`thread_note` comes first of all, before the
+        answer note.
         When the session of the message closed after the check, the message
         goes once more, without it (:meth:`_retarget`). For such a message,
         when the connection keeps sessions, the turn goes to the
@@ -1763,16 +1791,11 @@ class HostedChannel(BaseChannel):
                 await acknowledged.wait()
                 message.session_id = await self._landing_session(message, event, behaviour)
                 await self._add_attachments(message, event, message.session_id)
-            if thread is not None:
-                if message.session_id is None:
-                    message.session_id = await self._landing_session(message, event, behaviour)
-                # The engine stores a turn's message when the turn starts,
-                # so a session without messages has had no turn.
-                if not await self.router.count_session_messages(message.session_id):
-                    note = thread_note(self._provider, thread)
-                    message.text = f"{note}\n\n{message.text}" if message.text else note
             if not behaviour.posts_answer:
                 note = answer_note(self._provider, behaviour.reply_tool)
+                message.text = f"{note}\n\n{message.text}" if message.text else note
+            if thread is not None and await self._starts_session(message, event, behaviour):
+                note = thread_note(self._provider, thread)
                 message.text = f"{note}\n\n{message.text}" if message.text else note
             if message.session_id is not None:
                 try:

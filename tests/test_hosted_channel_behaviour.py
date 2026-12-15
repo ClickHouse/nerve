@@ -434,16 +434,22 @@ class TestToolAnswer:
         assert run["user_message"] == f"{answer_note(CHAT)}\n\nFYI"
         assert answer_note(CHAT).endswith("This channel does not send answers.")
 
-    async def test_the_line_of_a_thread_comes_after_the_note(self, two):
+    async def test_the_line_of_a_thread_comes_before_the_note_and_only_where_the_tool_reads(self, two):
         stream = await two.stream(advertise=False)
-        await stream.advertise(
-            connection_id=CHAT_CONNECTION, provider=CHAT, behaviour={"answer": "tool"},
-            operations=[*OPERATIONS, "history_read"],
-        )
+        for provider, connection_id in ((CHAT, CHAT_CONNECTION), ("slack", CONNECTION_ID)):
+            await stream.advertise(
+                connection_id=connection_id, provider=provider, behaviour={"answer": "tool"},
+                operations=[*OPERATIONS, "history_read"],
+            )
+        turns = StreamingTurns()
 
-        run = await turn_of(two, stream, chat_event(text="FYI", thread="m-0"), StreamingTurns())
+        chat = await turn_of(two, stream, chat_event(text="FYI", thread="m-0"), turns)
+        slack = await turn_of(two, stream, slack_event(text="FYI", thread="1700000000.000100"), turns)
 
-        assert run["user_message"] == f"{answer_note(CHAT)}\n\n{thread_note(CHAT, 'room-1:m-0')}\n\nFYI"
+        # The read tool reads no message of the test provider, so no line names it.
+        assert chat["user_message"] == f"{answer_note(CHAT)}\n\nFYI"
+        line = thread_note("slack", "D0DIRECT:1700000000.000100")
+        assert slack["user_message"] == f"{line}\n\n{answer_note('slack')}\n\nFYI"
 
     async def test_an_error_of_the_turn_is_not_posted(self, two):
         stream = await two.stream(advertise=False)
@@ -783,6 +789,8 @@ class TestToolAnswerInTheSession:
             await stream.nudge("invoke")
             assert (await hosted.acknowledged(inbox_id))[inbox_id] == "accepted"
             said = await transcript(hosted.db, key, 2 * number)
+            # As after a restart: the channel no longer knows that it asked for the session.
+            hosted.runtime.channels["slack"]._thread_checked.clear()
 
         note = thread_note("slack", "C_FIXTURE_CHANNEL:1700000500.000100")
         assert said == [

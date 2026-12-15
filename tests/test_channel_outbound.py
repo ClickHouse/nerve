@@ -702,10 +702,11 @@ class TestReadChannelMessagesHandler:
         return result.content[0]["text"], result.is_error
 
     async def test_a_channel_that_cannot_read_gets_a_plain_answer(self):
-        """A self-hosted channel has no way to read, and a provider outside the config is not asked."""
+        """A channel without the method, and a provider outside the config, which is not asked."""
         email = self.reading()
 
-        assert await self.text(_slack(), NerveConfig()) == ("The slack channel cannot read its messages.", False)
+        assert not hasattr(_slack(), "read_messages")
+        assert await self.text(_slack()) == ("The slack channel cannot read its messages.", False)
         assert await self.text(email, channel="email") == ("The email channel cannot read its messages.", False)
         email.read_messages.assert_not_awaited()
 
@@ -713,12 +714,13 @@ class TestReadChannelMessagesHandler:
         channel = self.reading()
 
         assert await self.text(channel) == ("No messages of slack conversation C0123ABCD.", False)
-        await self.text(channel, target=" C0123ABCD:1.1 ", limit=7, cursor=" next ")
+        await self.text(channel, target=" C0123ABCD:1.1 ", limit=7, cursor="next ")
         await self.text(channel, limit="many")
 
+        # The cursor is opaque, so it goes as it is.
         assert [(call.args, call.kwargs) for call in channel.read_messages.await_args_list] == [
             (("C0123ABCD",), {"limit": 50, "cursor": ""}),
-            (("C0123ABCD:1.1",), {"limit": 7, "cursor": "next"}),
+            (("C0123ABCD:1.1",), {"limit": 7, "cursor": "next "}),
             (("C0123ABCD",), {"limit": 50, "cursor": ""}),
         ]
 

@@ -637,9 +637,9 @@ class TestInvoke:
 class TestThreadNote:
     """The line of a turn that starts in the middle of a thread.
 
-    The turn stand-in stores no message, so the later reply of a session,
-    which has no line, is in ``test_hosted_channel_behaviour``, with a real
-    engine.
+    The turn stand-in stores no message, so the later reply of a session
+    after a restart, which has no line, is in
+    ``test_hosted_channel_behaviour``, with a real engine.
     """
 
     THREAD = "1700000500.000100"
@@ -668,6 +668,21 @@ class TestThreadNote:
         assert run["user_message"] == f"{self.NOTE}\n\nis it done?"
         mapping = await hosted.db.get_channel_session(f"slack:C_FIXTURE_CHANNEL:{self.THREAD}")
         assert run["session_id"] == mapping["session_id"]
+
+    async def test_of_two_replies_that_arrive_together_only_the_first_has_the_line(self, hosted):
+        stream = await hosted.stream()
+        await hosted.gateway.wait_for(lambda: hosted.runtime.streams.connections("history_read"))
+        replies = [
+            hosted.gateway.store(message_event(text=text, message_id=f"1700000500.000{n}00", thread=self.THREAD))
+            for n, text in ((2, "first"), (3, "second"))
+        ]
+
+        await stream.nudge("invoke")
+
+        await hosted.acknowledged(*replies)
+        await hosted.turns.wait_for(1)
+        await asyncio.sleep(0.2)
+        assert "\n\n".join(run["user_message"] for run in hosted.turns.runs) == f"{self.NOTE}\n\nfirst\n\nsecond"
 
     async def test_the_root_of_a_thread_has_no_line(self, hosted):
         stream = await hosted.stream()
