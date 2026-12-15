@@ -92,6 +92,26 @@ def test_object_streams_after_other_streams_are_counted():
     assert count_pdf_pages(raw) == 120
 
 
+def test_the_word_stream_outside_a_stream_does_not_hide_an_object_stream():
+    # Each of these ends in "stream" and a newline before the object stream.
+    # The keyword search took it for a stream, jumped to the object stream's
+    # endstream and so never inflated it.
+    for before in (
+        b"% data from upstream\n",
+        b"1 0 obj\n<</Title (a data stream\n)>>\nendobj\n",
+    ):
+        raw = before + _object_stream_pdf(120)
+        assert count_pdf_pages(raw) == 120
+
+
+def test_a_stream_keyword_ending_in_a_bare_cr_is_found():
+    # A stream keyword ending in CR alone was missed, so the next search
+    # matched the tail of its endstream and skipped the following stream.
+    first = _object_stream_pdf(30).replace(b">>stream\n", b">>stream\r")
+    raw = first + _object_stream_pdf(40)
+    assert count_pdf_pages(raw) == 70
+
+
 def test_hostile_files_are_scanned_in_one_pass():
     # Each of these made the first version rescan the rest of the file for
     # every marker: minutes for a few megabytes. A single pass takes well

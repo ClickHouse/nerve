@@ -41,7 +41,10 @@ _DICT_WINDOW = 1024
 # A page object; ``/Pages`` (a node of the page tree) is not one.
 _PAGE = re.compile(rb"/Type\s*/Page(?![A-Za-z])")
 _OBJECT_STREAM = re.compile(rb"/Type\s*/ObjStm(?![A-Za-z])")
-_STREAM_START = re.compile(rb"stream\r?\n")
+# The ``stream`` keyword right after a dictionary, so neither the tail of
+# ``endstream`` nor the word in a comment or a string; the end of line can be
+# CRLF, LF or a bare CR.
+_STREAM_START = re.compile(rb">>\s*stream(?:\r\n|\r|\n)")
 
 
 def count_pdf_pages(raw: bytes) -> int | None:
