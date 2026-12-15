@@ -25,7 +25,7 @@ function PlanCard({ plan }: { plan: Plan }) {
   return (
     <div
       onClick={() => navigate(`/plans/${plan.id}`)}
-      className="p-4 bg-surface border border-border-subtle rounded-lg hover:border-border transition-colors cursor-pointer"
+      className="p-4 bg-surface border border-border-subtle rounded-lg hover:border-border hover:bg-surface-raised transition-colors cursor-pointer"
     >
       <div className="flex items-start justify-between gap-3">
         <div className="min-w-0 flex-1">

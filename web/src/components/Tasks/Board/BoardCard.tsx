@@ -78,7 +78,7 @@ function BoardCardInner({ task, statusSince, onOpen }: BoardCardProps) {
       // The drag sensor has a 4px activation distance, so a plain click
       // still reaches this handler and opens the task.
       className={`group text-left w-full p-3 bg-surface border border-border-subtle rounded-lg
-        hover:border-border cursor-pointer transition-colors
+        hover:border-border hover:bg-surface-raised cursor-pointer transition-colors
         ${isDragging ? 'opacity-40' : ''}`}
     >
       <h3 className="text-sm font-medium text-text leading-snug line-clamp-2 mb-2">

@@ -13,8 +13,8 @@ import { useActorAttributionLabel } from '../../hooks/useActorAttribution';
 import { useModalSurface } from '../../hooks/useModalSurface';
 import { safeAreaInsets } from '../../utils/safeArea';
 import { forkChat } from '../../utils/forkChat';
-import { ATTENTION_TONE, blockedOnYou, needsYou } from '../../utils/sessionAttention';
-import { AttentionReason, SessionListSummary, WaitingMark } from './SessionAttention';
+import { ATTENTION_TONE, needsYou } from '../../utils/sessionAttention';
+import { SessionListSummary } from './SessionAttention';
 
 /** Strip leading '#' and 'Implement: ' prefixes from generated titles. */
 function cleanTitle(session: Session): string {
@@ -472,18 +472,24 @@ export function SessionSidebar({ sessions, activeSession, agentStatus, onCreate,
         </div>
       )}
 
-      {/* Search + New chat — a fixed two-row header. Its height matches the
-          chat header on the right (ChatPage) so their bottom borders line up.
-          The search field is always visible (no hover reveal). */}
-      <div className="h-[72px] box-border px-2 border-b border-border-subtle flex flex-col justify-center gap-2">
+      {/* New chat — alone in a narrow header (a vivid primary CTA), matched in
+          height to the chat header on the right (ChatPage) so their bottom
+          borders line up. */}
+      <div className="h-12 box-border px-2 flex items-center border-b border-border-subtle">
+        {/* Pinned to the ClickHouse brand yellow (not the `accent` token, which
+            flips to near-black in the light theme) so the CTA stays vivid. */}
         <Button
-          variant="secondary"
+          variant="primary"
           size="sm"
           fullWidth
           onClick={() => { onCreate(); handleSelect?.(); }}
+          className="!bg-[#faff69] !text-[#1a1a17] hover:!brightness-95"
         >
           New chat
         </Button>
+      </div>
+      {/* Search sits just below, with the list. Always visible (no hover reveal). */}
+      <div className="px-2 py-2 border-b border-border-subtle">
         <div className="relative">
           <TextField
             id="nerve-sidebar-search"
@@ -932,12 +938,8 @@ function StatusIndicator({ session, isActive, isRunning }: {
   isActive: boolean;
   isRunning: boolean;
 }) {
-  // Blocked on the user (a question, an approval, a review loop on a
-  // decision): a red "!" in place of the dot. A running turn keeps its dot,
-  // except when the turn itself waits (AskUserQuestion / plan mode).
-  if (session.awaiting_input || (!isRunning && blockedOnYou(session))) {
-    return <WaitingMark session={session} />;
-  }
+  // (Needs-you sessions are grouped under "Needs you" and no longer carry a
+  // per-row "!" mark — the grouping is the signal.)
 
   // Review loop leg working: the observer session itself is idle (legs run
   // in their own workflow sessions), so surface the loop's activity here.
@@ -1213,7 +1215,6 @@ function SessionItem({ session, isActive, isRunning, onDelete, onRename, onToggl
       ) : <ExpandSlot />}
       <div className="flex-1 min-w-0">
         <div className={`truncate text-sm leading-tight${isUnread ? ' font-medium text-text' : ''}`}>{cleanTitle(session)}</div>
-        <AttentionReason session={session} />
       </div>
 
       {session.created_by_actor_id && namedCreators?.has(session.created_by_actor_id) && (
@@ -1254,8 +1255,8 @@ function SessionItem({ session, isActive, isRunning, onDelete, onRename, onToggl
           // (a 13px star swapping to 14px dots used to shift the whole list).
           className={`h-[18px] w-[18px] grid place-items-center cursor-pointer transition-opacity ${
             session.starred
-              ? 'text-hue-yellow opacity-100 [&>*:first-child]:block [&>*:last-child]:hidden hover:[&>*:first-child]:hidden hover:[&>*:last-child]:block hover:text-text-muted'
-              : 'text-border-subtle opacity-0 group-hover:opacity-100 hover:text-text-muted'
+              ? 'text-hue-yellow opacity-100 [&>*:first-child]:block [&>*:last-child]:hidden hover:[&>*:first-child]:hidden hover:[&>*:last-child]:block hover:text-text'
+              : 'text-text-muted opacity-0 group-hover:opacity-100 hover:text-text'
           }`}
         >
           {session.starred ? (

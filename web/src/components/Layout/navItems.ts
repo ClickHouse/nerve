@@ -3,12 +3,17 @@ import {
   Lightbulb, Sparkles, Bell, Plug, Workflow, Rocket, Users, ShieldCheck, type Icon,
 } from '../ui/icons';
 
+/** Logical clusters the rail draws a divider between. */
+export type NavGroup = 'main' | 'work' | 'build' | 'system';
+
 export type NavItem = {
   path: string;
   /** The destination's glyph. `Icon` is the shape every icon in `ui/icons`
    *  has, so NavRail and BottomNav can both render it as `<Icon size={n}/>`. */
   icon: Icon;
   label: string;
+  /** Which cluster this entry belongs to; the rail rules a line between them. */
+  group: NavGroup;
   /** Hidden unless the named feature is enabled. `accounts` is enabled in
    *  local mode only: hosted Nerve has no local accounts. `setup` is enabled
    *  in both modes once the setup checklist has been read and while setup is
@@ -21,22 +26,22 @@ export type NavItem = {
 };
 
 export const NAV_ITEMS: NavItem[] = [
-  { path: '/inbox', icon: MessagesSquare, label: 'Inbox', feature: 'phone' },
-  { path: '/chat', icon: MessageSquare, label: 'Chat' },
-  { path: '/notifications', icon: Bell, label: 'Notifs' },
-  { path: '/files', icon: FolderOpen, label: 'Files' },
-  { path: '/tasks', icon: CheckSquare, label: 'Tasks' },
-  { path: '/plans', icon: Lightbulb, label: 'Plans' },
-  { path: '/skills', icon: Sparkles, label: 'Skills' },
-  { path: '/mcp', icon: Plug, label: 'MCP' },
-  { path: '/ultracode', icon: Workflow, label: 'Ultra', feature: 'ultracode' },
-  { path: '/workflow-runs', icon: Rocket, label: 'Runs' },
-  { path: '/sources', icon: Inbox, label: 'Sources' },
-  { path: '/cron', icon: Clock, label: 'Cron' },
-  { path: '/memory', icon: Brain, label: 'Memory' },
-  { path: '/accounts', icon: Users, label: 'Accounts', feature: 'accounts' },
-  { path: '/setup', icon: ShieldCheck, label: 'Setup', feature: 'setup' },
-  { path: '/diagnostics', icon: Activity, label: 'Diag' },
+  { path: '/inbox', icon: MessagesSquare, label: 'Inbox', group: 'main', feature: 'phone' },
+  { path: '/chat', icon: MessageSquare, label: 'Chat', group: 'main' },
+  { path: '/notifications', icon: Bell, label: 'Notifications', group: 'main' },
+  { path: '/tasks', icon: CheckSquare, label: 'Tasks', group: 'work' },
+  { path: '/plans', icon: Lightbulb, label: 'Plans', group: 'work' },
+  { path: '/workflow-runs', icon: Rocket, label: 'Runs', group: 'work' },
+  { path: '/ultracode', icon: Workflow, label: 'Ultra', group: 'work', feature: 'ultracode' },
+  { path: '/skills', icon: Sparkles, label: 'Skills', group: 'build' },
+  { path: '/mcp', icon: Plug, label: 'MCP', group: 'build' },
+  { path: '/sources', icon: Inbox, label: 'Sources', group: 'build' },
+  { path: '/memory', icon: Brain, label: 'Memory', group: 'build' },
+  { path: '/files', icon: FolderOpen, label: 'Files', group: 'build' },
+  { path: '/cron', icon: Clock, label: 'Cron', group: 'system' },
+  { path: '/diagnostics', icon: Activity, label: 'Diagnostics', group: 'system' },
+  { path: '/accounts', icon: Users, label: 'Accounts', group: 'system', feature: 'accounts' },
+  { path: '/setup', icon: ShieldCheck, label: 'Setup', group: 'system', feature: 'setup' },
 ];
 
 /** What decides which feature-gated entries show. */
