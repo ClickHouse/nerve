@@ -8,9 +8,10 @@ does not rebuild provider payloads.
 Invoke events start agent turns with the session key
 ``<provider>:<conversation>:<thread>``, where a top-level message roots its
 own thread, and the answer goes into that thread. A direct conversation has
-these keys only when the direct conversations of its provider have threads
-(``direct_threads`` of the provider's entry, which Slack has). A direct
-conversation of another provider is one target with the session key
+these keys only when its provider's entry in
+:data:`~nerve.channels.hosted.providers.HOSTED_CHAT_PROVIDERS` says that its
+direct conversations have threads (``direct_threads``), as Slack's does. A
+direct conversation of another provider is one target with the session key
 ``<provider>:<conversation>``, as a direct message is with the self-hosted
 Slack transport. The gateway decides admission: an invoke event is a direct
 message, a mention of the agent, a reply in a thread that the agent takes
