@@ -7,7 +7,7 @@ import {
   ExternalLink, Trash2, ChevronDown, ChevronRight,
   CheckCircle2, XCircle, HardDrive, Database, Filter, AlertTriangle,
 } from '../components/ui/icons';
-import { Badge, Button, Checkbox, IconButton, type BadgeTone } from '../components/ui';
+import { Badge, Button, Checkbox, IconButton, PageHeader, type BadgeTone } from '../components/ui';
 import { useSourcesStore, type SourceOverviewEntry } from '../stores/sourcesStore';
 import { MessageContent } from '../components/Sources/MessageContent';
 import { getRendererType, showsRecordData } from '../components/Sources/renderers';
@@ -716,7 +716,7 @@ function ConsumersDetail() {
   return (
     <div className="flex-1 flex flex-col overflow-y-auto">
       <div className="px-4 py-3 border-b border-border-subtle bg-bg">
-        <h3 className="text-sm font-medium text-text-secondary">Consumer Sessions</h3>
+        <h3 className="text-sm font-medium text-text-secondary">Consumer sessions</h3>
         <p className="text-xs text-text-dim mt-0.5">Cron sessions processing the inbox</p>
       </div>
       <div className="p-4 space-y-2">
@@ -728,7 +728,7 @@ function ConsumersDetail() {
           return (
             // Two-line card; see MessageList for why this is a bare <button>.
             <button key={sid} onClick={() => navigate(`/chat/${sid}`)}
-              className="w-full text-left p-3 rounded border border-border-subtle hover:border-border-subtle hover:bg-surface transition-colors cursor-pointer">
+              className="w-full text-left p-3 rounded border border-border-subtle hover:border-border hover:bg-surface transition-colors cursor-pointer">
               <div className="flex items-center justify-between">
                 <span className="text-sm text-text-secondary font-mono">{sid}</span>
                 <ExternalLink size={12} className="text-text-faint" />
@@ -771,20 +771,21 @@ export function SourcesPage() {
 
   return (
     <div className="h-full flex flex-col">
-      {/* Header */}
-      <div className="border-b border-border-subtle px-4 py-2.5 flex items-center justify-between bg-bg shrink-0">
-        <h1 className="text-lg font-semibold">Sources</h1>
-        <div className="flex items-center gap-2">
-          <Button variant="secondary" onClick={handleSyncAll} disabled={syncing}>
-            {syncing ? <Loader2 size={13} className="animate-spin" /> : <Play size={13} />}
-            {syncing ? 'Syncing...' : 'Sync All'}
-          </Button>
-          <IconButton label="Refresh"
-            onClick={() => { loadOverview(); if (activeTab === 'inbox') loadMessages(); }}>
-            <RefreshCw size={16} />
-          </IconButton>
-        </div>
-      </div>
+      <PageHeader
+        title="Sources"
+        actions={
+          <>
+            <Button variant="secondary" onClick={handleSyncAll} disabled={syncing}>
+              {syncing ? <Loader2 size={13} className="animate-spin" /> : <Play size={13} />}
+              {syncing ? 'Syncing...' : 'Sync all'}
+            </Button>
+            <IconButton label="Refresh"
+              onClick={() => { loadOverview(); if (activeTab === 'inbox') loadMessages(); }}>
+              <RefreshCw size={16} />
+            </IconButton>
+          </>
+        }
+      />
 
       {/* Body */}
       <div className="flex-1 flex min-h-0">

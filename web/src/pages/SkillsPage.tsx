@@ -2,7 +2,7 @@ import { useEffect, useId, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { Plus, RefreshCw, Zap, CheckCircle, XCircle, Clock, Search, AlertTriangle } from '../components/ui/icons';
 import { useSkillsStore, type LibraryState, type Skill } from '../stores/skillsStore';
-import { Badge, Button, Modal, TextArea, TextField } from '../components/ui';
+import { Badge, Button, Modal, PageHeader, TextArea, TextField } from '../components/ui';
 import { apiErrorDetail } from '../api/client';
 import { groupProvided, isPinned, isProvided, pinNote, providedOf, skillSwitchNote } from './skillSources';
 import { SkillSwitchNote } from './SkillSwitchNote';
@@ -83,7 +83,7 @@ function FailedSkillCard({ skill, headingLevel }: { skill: Skill; headingLevel: 
   // A required item says who requires it, with the console link.
   const requiredNote = skillSwitchNote(skill);
   return (
-    <div className="bg-surface-raised border border-border rounded-lg p-4">
+    <div className="bg-surface-raised border border-border-subtle rounded-lg p-4">
       <div className="flex items-center gap-2">
         <Heading className="text-sm font-medium text-text truncate">{skill.name}</Heading>
         <Badge>v{skill.version}</Badge>
@@ -122,7 +122,7 @@ function ServedSkillCard({ skill, headingLevel }: { skill: Skill; headingLevel: 
 
   return (
     <div
-      className="bg-surface-raised border border-border rounded-lg p-4 hover:border-border cursor-pointer transition-colors"
+      className="bg-surface-raised border border-border-subtle rounded-lg p-4 hover:border-border cursor-pointer transition-colors"
       onClick={() => navigate(`/skills/${encodeURIComponent(skill.id)}`)}
     >
       <div className="flex items-start justify-between mb-2">
@@ -249,7 +249,7 @@ function SuspendedSection({ library }: { library: LibraryState | null }) {
       </h2>
       <ul className="grid gap-3 grid-cols-1 md:grid-cols-2 xl:grid-cols-3">
         {suspended.map(item => (
-          <li key={item.id} className="bg-surface-raised border border-border rounded-lg p-4">
+          <li key={item.id} className="bg-surface-raised border border-border-subtle rounded-lg p-4">
             <div className="flex items-center gap-2">
               <h3 className="text-sm font-medium text-text truncate">{item.name}</h3>
               <Badge tone="warning"><AlertTriangle size={10} aria-hidden="true" />Suspended</Badge>
@@ -304,7 +304,7 @@ function CreateSkillDialog() {
     <Modal
       open
       onClose={() => setShowCreateDialog(false)}
-      title="New Skill"
+      title="New skill"
       size="lg"
       // Three fields of typing behind a backdrop click is too much to lose.
       closeOnBackdrop={false}
@@ -318,7 +318,7 @@ function CreateSkillDialog() {
             onClick={handleCreate}
             disabled={!name.trim() || !description.trim() || actionLoading}
           >
-            {actionLoading ? 'Creating...' : 'Create Skill'}
+            {actionLoading ? 'Creating...' : 'Create skill'}
           </Button>
         </>
       }
@@ -363,35 +363,33 @@ export function SkillsPage() {
 
   return (
     <div className="flex-1 flex flex-col h-full overflow-hidden">
-      {/* Header */}
-      <div className="flex items-center justify-between px-4 py-3 border-b border-border shrink-0">
-        <div className="flex items-center gap-2">
-          <h1 className="text-sm font-medium text-text">Skills</h1>
-          <Badge>{skills.length}</Badge>
-        </div>
-        <div className="flex items-center gap-2">
-          <Button
-            variant="subtle"
-            size="xs"
-            onClick={syncSkills}
-            disabled={actionLoading}
-            title="Re-scan filesystem for new skills"
-          >
-            <RefreshCw size={12} className={actionLoading ? 'animate-spin' : ''} />
-            Sync
-          </Button>
-          {library?.offered && (
-            <Button variant="subtle" size="xs" onClick={() => navigate('/library')}>
-              <Search size={12} />
-              Browse library
+      <PageHeader
+        title={<span className="inline-flex items-center gap-2">Skills <Badge>{skills.length}</Badge></span>}
+        actions={
+          <>
+            <Button
+              variant="subtle"
+              size="xs"
+              onClick={syncSkills}
+              disabled={actionLoading}
+              title="Re-scan filesystem for new skills"
+            >
+              <RefreshCw size={12} className={actionLoading ? 'animate-spin' : ''} />
+              Sync
             </Button>
-          )}
-          <Button variant="primary" size="xs" onClick={() => setShowCreateDialog(true)}>
-            <Plus size={12} />
-            New Skill
-          </Button>
-        </div>
-      </div>
+            {library?.offered && (
+              <Button variant="subtle" size="xs" onClick={() => navigate('/library')}>
+                <Search size={12} />
+                Browse library
+              </Button>
+            )}
+            <Button variant="primary" size="xs" onClick={() => setShowCreateDialog(true)}>
+              <Plus size={12} />
+              New skill
+            </Button>
+          </>
+        }
+      />
 
       {/* Content */}
       <div className="flex-1 overflow-y-auto p-4 space-y-6">

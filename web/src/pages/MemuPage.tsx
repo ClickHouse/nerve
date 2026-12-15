@@ -243,7 +243,7 @@ function CreateCategoryForm({ onClose }: { onClose: () => void }) {
   return (
     <div className="border border-accent/30 rounded-lg p-3 bg-accent/5 mx-3 mb-3">
       <div className="flex items-center justify-between mb-2">
-        <span className="text-xs font-medium">New Category</span>
+        <span className="text-xs font-medium">New category</span>
         <IconButton size="xs" label="Close" onClick={onClose}><X size={12} /></IconButton>
       </div>
       <TextField fieldSize="sm" placeholder="Name (e.g. travel_plans)" value={name} onChange={e => setName(e.target.value)} className="mb-2" />
@@ -565,7 +565,7 @@ function SourcesView() {
           <div className="flex items-center gap-2 mb-2 px-1">
             <Clock size={12} className="text-info" />
             <span className="text-xs text-info font-medium">{formatDateGroup(group.date)}</span>
-            <span className="text-2xs text-text-faint">{group.resources.length} sources</span>
+            <span className="text-2xs text-text-faint">{group.resources.length} source{group.resources.length !== 1 ? 's' : ''}</span>
           </div>
           <div className="space-y-2 ml-3">
             {group.resources.map(res => {
@@ -578,7 +578,7 @@ function SourcesView() {
                     <FileText size={13} className="text-text-dim" />
                     <span className="text-xs font-medium flex-1 truncate">{formatPath(res.url)}</span>
                     <Badge tone="info">{res.modality}</Badge>
-                    <span className="text-xs text-text-faint">{resItems.length} items</span>
+                    <span className="text-xs text-text-faint">{resItems.length} item{resItems.length !== 1 ? 's' : ''}</span>
                   </Button>
                   {isExpanded && resItems.length > 0 && (
                     <div className="border-t border-border-subtle divide-y divide-border-subtle">
@@ -720,7 +720,7 @@ function Sidebar({ inDrawer = false, onSelect }: {
         <div className="text-xs text-text-dim uppercase tracking-wider mb-2">Categories</div>
         {selectedCategory && (
           <Button variant="accent" size="xs" fullWidth onClick={() => { setSelectedCategory(null); onSelect?.(); }} className="justify-start mb-1">
-            <X size={10} /> Clear filter
+            <X size={12} /> Clear filter
           </Button>
         )}
         <div className="space-y-0.5">

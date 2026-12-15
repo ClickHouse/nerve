@@ -136,7 +136,14 @@ export function FilesPage() {
             />
           ) : (
             <div className="flex-1 flex items-center justify-center text-text-faint">
-              {loading ? 'Loading...' : 'Select a file to open'}
+              {loading ? (
+                'Loading...'
+              ) : (
+                <div className="text-center">
+                  <FolderOpen size={28} className="mx-auto mb-3 text-text-faint" />
+                  <div className="text-sm">Select a file to open</div>
+                </div>
+              )}
             </div>
           )}
         </div>

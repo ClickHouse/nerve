@@ -1,6 +1,6 @@
 import { useState, useMemo, useRef, useEffect, useCallback } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
-import { X, ChevronRight, ChevronDown, Loader2, MoreHorizontal, Star, StarFilled, Pencil, Trash2, Archive, ArchiveRestore, Unlink, GitBranch, Sparkles } from '../ui/icons';
+import { Plus, X, ChevronRight, ChevronDown, Loader2, MoreHorizontal, Star, StarFilled, Pencil, Trash2, Archive, ArchiveRestore, Unlink, GitBranch, Sparkles } from '../ui/icons';
 import { Button, IconButton, TextField } from '../ui';
 import type { Session, AgentStatus } from '../../types/chat';
 import { groupByDate, parseTimestamp, loadCollapsedGroups, saveCollapsedGroups, loadExpandedParents, saveExpandedParents } from '../../utils/dateGroups';
@@ -472,25 +472,11 @@ export function SessionSidebar({ sessions, activeSession, agentStatus, onCreate,
         </div>
       )}
 
-      {/* New chat — alone in a narrow header (a vivid primary CTA), matched in
-          height to the chat header on the right (ChatPage) so their bottom
-          borders line up. */}
-      <div className="h-12 box-border px-2 flex items-center border-b border-border-subtle">
-        {/* Pinned to the ClickHouse brand yellow (not the `accent` token, which
-            flips to near-black in the light theme) so the CTA stays vivid. */}
-        <Button
-          variant="primary"
-          size="sm"
-          fullWidth
-          onClick={() => { onCreate(); handleSelect?.(); }}
-          className="!bg-[#faff69] !text-[#1a1a17] hover:!brightness-95"
-        >
-          New chat
-        </Button>
-      </div>
-      {/* Search sits just below, with the list. Always visible (no hover reveal). */}
-      <div className="px-2 py-2 border-b border-border-subtle">
-        <div className="relative">
+      {/* Search fills the header; New chat is the far-right CTA, matching the
+          page-header CTAs elsewhere. Height matches the chat header on the
+          right (ChatPage) so their bottom borders line up. */}
+      <div className="h-12 box-border px-2 flex items-center gap-2 border-b border-border-subtle">
+        <div className="relative flex-1 min-w-0">
           <TextField
             id="nerve-sidebar-search"
             fieldSize="sm"
@@ -511,6 +497,17 @@ export function SessionSidebar({ sessions, activeSession, agentStatus, onCreate,
             </IconButton>
           )}
         </div>
+        {/* Pinned to the ClickHouse brand yellow (the `accent` token is
+            near-black in the light theme) so the CTA stays vivid. */}
+        <Button
+          variant="primary"
+          size="sm"
+          onClick={() => { onCreate(); handleSelect?.(); }}
+          title="New chat"
+          className="shrink-0 whitespace-nowrap !bg-[#faff69] !text-[#1a1a17] hover:!brightness-95"
+        >
+          <Plus size={14} /> New chat
+        </Button>
       </div>
 
       {/* overflow-x-hidden: this list only ever scrolls vertically. Rows

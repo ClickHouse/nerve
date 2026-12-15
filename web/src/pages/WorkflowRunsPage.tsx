@@ -14,7 +14,7 @@ import {
   Rocket,
   XCircle,
 } from '../components/ui/icons';
-import { Badge, type BadgeTone, Button, IconButton } from '../components/ui';
+import { Badge, type BadgeTone, Button, IconButton, PageHeader } from '../components/ui';
 import {
   api,
   type WorkflowRun,
@@ -432,32 +432,27 @@ export function WorkflowRunsPage() {
 
   return (
     <div className="h-full flex flex-col overflow-hidden bg-bg">
-      <header className="h-[58px] shrink-0 border-b border-border-subtle px-5 flex items-center justify-between bg-bg">
-        <div className="flex items-center gap-3 min-w-0">
-          {/* The page's own icon tile — identity, not status, hence `hue-amber`. */}
-          <div className="w-8 h-8 rounded-lg bg-hue-amber/10 border border-hue-amber/20 flex items-center justify-center shrink-0">
-            <Rocket size={17} className="text-hue-amber" />
-          </div>
-          <div className="min-w-0">
-            <div className="flex items-center gap-2">
-              <h1 className="text-base font-semibold text-text">Workflow Runs</h1>
-              {hasActive && (
-                <span className="flex items-center gap-1 text-2xs text-hue-blue">
-                  <span className="relative flex h-1.5 w-1.5">
-                    <span className="absolute inline-flex h-full w-full rounded-full bg-info opacity-60 animate-ping" />
-                    <span className="relative inline-flex h-1.5 w-1.5 rounded-full bg-info" />
-                  </span>
-                  {activeCount} active
+      <PageHeader
+        title={
+          <span className="inline-flex items-center gap-2">
+            Workflow runs
+            {hasActive && (
+              <span className="inline-flex items-center gap-1 text-2xs font-normal text-hue-blue">
+                <span className="relative flex h-1.5 w-1.5">
+                  <span className="absolute inline-flex h-full w-full rounded-full bg-info opacity-60 animate-ping" />
+                  <span className="relative inline-flex h-1.5 w-1.5 rounded-full bg-info" />
                 </span>
-              )}
-            </div>
-            <p className="text-xs text-text-dim">Budgeted autonomous agent runs</p>
-          </div>
-        </div>
-        <IconButton label="Refresh runs" onClick={() => { void onRefresh(); }} disabled={refreshing}>
-          <RefreshCw size={15} className={refreshing ? 'animate-spin' : ''} />
-        </IconButton>
-      </header>
+                {activeCount} active
+              </span>
+            )}
+          </span>
+        }
+        actions={
+          <IconButton label="Refresh runs" onClick={() => { void onRefresh(); }} disabled={refreshing}>
+            <RefreshCw size={15} className={refreshing ? 'animate-spin' : ''} />
+          </IconButton>
+        }
+      />
 
       {error && (
         <div className="shrink-0 px-4 py-2 border-b border-error-border bg-error-bg flex items-center gap-2 text-xs text-error">

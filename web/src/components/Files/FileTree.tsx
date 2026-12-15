@@ -27,7 +27,7 @@ function Children({ path, depth, ...props }: TreeProps & { path: string; depth: 
     const error = props.dirErrors?.[path];
     return (
       <div className="px-2 py-1 text-xs text-text-faint" style={pad}>
-        {error ?? 'Loading…'}
+        {error ?? 'Loading...'}
       </div>
     );
   }
