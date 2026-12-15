@@ -635,7 +635,12 @@ class TestInvoke:
 
 
 class TestThreadNote:
-    """The line of a turn that starts in the middle of a thread."""
+    """The line of a turn that starts in the middle of a thread.
+
+    The turn stand-in stores no message, so the later reply of a session,
+    which has no line, is in ``test_hosted_channel_behaviour``, with a real
+    engine.
+    """
 
     THREAD = "1700000500.000100"
     NOTE = thread_note("slack", f"C_FIXTURE_CHANNEL:{THREAD}")
@@ -663,16 +668,6 @@ class TestThreadNote:
         assert run["user_message"] == f"{self.NOTE}\n\nis it done?"
         mapping = await hosted.db.get_channel_session(f"slack:C_FIXTURE_CHANNEL:{self.THREAD}")
         assert run["session_id"] == mapping["session_id"]
-
-    async def test_a_later_message_of_the_session_has_no_line(self, hosted):
-        stream = await hosted.stream()
-        first = await self.turn(hosted, stream, message_id="1700000500.000200", thread=self.THREAD)
-        # The engine stores the message of a turn when the turn starts. The stand-in turn does not.
-        await hosted.db.add_message(first["session_id"], "user", first["user_message"], actor=None)
-
-        later = await self.turn(hosted, stream, text="and now?", message_id="1700000500.000300", thread=self.THREAD)
-
-        assert (later["session_id"], later["user_message"]) == (first["session_id"], "and now?")
 
     async def test_the_root_of_a_thread_has_no_line(self, hosted):
         stream = await hosted.stream()

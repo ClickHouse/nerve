@@ -769,3 +769,22 @@ class TestToolAnswerInTheSession:
         ]
         await asyncio.sleep(0.3)
         assert hosted.gateway.operations == []
+
+    async def test_only_the_first_reply_of_a_session_has_the_line_of_its_thread(self, engine_two, cli):
+        """The engine stores the message of a turn, so a later reply finds a session with messages."""
+        hosted = engine_two
+        stream = await hosted.stream()
+        key = "slack:C_FIXTURE_CHANNEL:1700000500.000100"
+
+        for number, text in enumerate(("is it done?", "and now?"), start=1):
+            inbox_id = hosted.gateway.store(message_event(
+                text=text, message_id=f"1700000500.000{number + 1}00", thread="1700000500.000100",
+            ))
+            await stream.nudge("invoke")
+            assert (await hosted.acknowledged(inbox_id))[inbox_id] == "accepted"
+            said = await transcript(hosted.db, key, 2 * number)
+
+        note = thread_note("slack", "C_FIXTURE_CHANNEL:1700000500.000100")
+        assert said == [
+            ("user", f"{note}\n\nis it done?"), ("assistant", "ok"), ("user", "and now?"), ("assistant", "ok"),
+        ]
