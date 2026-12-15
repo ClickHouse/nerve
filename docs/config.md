@@ -1817,9 +1817,11 @@ ID>/p<digits>`: the tool then reads the thread of that message, which is the
 `thread_ts` of the link when the link has one. `limit` is 1 to 100 messages
 (default 50). A thread is read from its first message and a conversation
 from its newest messages, and every result shows its messages oldest first:
-the time in UTC, the author as `<@ID|name>`, with `(bot)`, `(app)`,
-`(system)` or `(unknown)` after an author that is not a person, the text,
-and the names of the files, which the tool does not read. A text of more
+the time in UTC, the ID of the message, the author as `<@ID|name>`, with
+`(bot)`, `(app)`, `(system)` or `(unknown)` after an author that is not a
+person, the text, and the names of the files, which the tool does not read.
+`<conversation ID>:<message ID>` is the target of the thread that a message
+roots, so a message of a conversation can be followed into its thread. A text of more
 than 4,000 characters is cut, with a mark that gives its length. While
 there are more messages, the last line gives the `cursor` of the next call:
 it leads to the later messages of a thread, and to the earlier messages of

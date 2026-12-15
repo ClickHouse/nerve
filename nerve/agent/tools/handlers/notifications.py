@@ -658,22 +658,29 @@ MESSAGE_TEXT_MAX = 4000
 
 
 def _read_message(event) -> str:
-    """One message of a result: its time in UTC, its author, its text, and its files.
+    """One message of a result: its time in UTC, its ID, its author, its text, and its files.
 
-    The author is written as :func:`~nerve.channels.hosted.channel.describe_author`
-    writes it. A text of more than :data:`MESSAGE_TEXT_MAX` characters is
-    cut, with a mark that gives its length. The files are named, not read.
-    Every line after the first is indented, so that no line of a message
-    reads as the first line of another message or as a line of Nerve.
+    The ID is the one that a target takes: ``<conversation>:<ID>`` names the
+    thread that the message roots, so a message of a conversation page can
+    be followed into its thread. The author is written as
+    :func:`~nerve.channels.hosted.channel.describe_author` writes it. A text
+    of more than :data:`MESSAGE_TEXT_MAX` characters is cut, with a mark
+    that gives its length. The files are named, not read. Every line after
+    the first is indented, so that no line of a message reads as the first
+    line of another message or as a line of Nerve.
     """
     from nerve.channels.hosted.channel import describe_attachments, describe_author, render_content
+    from nerve.channels.uploads import label_text
 
     text = render_content(event.content)
     if len(text) > MESSAGE_TEXT_MAX:
         text = f"{text[:MESSAGE_TEXT_MAX]} …[cut: the message has {len(text):,} characters]"
     body = "\n".join(part for part in (text, describe_attachments(event)) if part) or "(no text)"
     when = event.occurred_at.astimezone(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
-    return f"[{when}] {describe_author(event.author)}: " + "\n  ".join(body.splitlines())
+    # The ID comes from the gateway: it is made fit for one line as a name is.
+    ident = label_text(event.message.id) if event.message is not None else ""
+    head = f"{when}, ID {ident}" if ident else when
+    return f"[{head}] {describe_author(event.author)}: " + "\n  ".join(body.splitlines())
 
 
 def _read_messages_text(name: str, page) -> str:
@@ -877,8 +884,9 @@ READ_CHANNEL_MESSAGES_SPEC = ToolSpec(
         "on the transport you name — e.g. the earlier messages of a Slack "
         "thread in which you were addressed, which the turn does not "
         "include. Returns one page, oldest first: for each message its "
-        "time, its author, its text and the names of its files (the files "
-        "are not read). A thread is read from its first message, a "
+        "time, its ID, its author, its text and the names of its files (the "
+        "files are not read). '<conversation>:<ID>' is the target of the "
+        "thread that a message roots. A thread is read from its first message, a "
         "conversation from its newest messages; when there are more, the "
         "result gives the cursor for the next call. The channel gateway "
         "decides what you may read, and a refusal comes back with the "
