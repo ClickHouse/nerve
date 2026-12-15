@@ -11,10 +11,10 @@ agent turn.
 Covered here: a message and a reaction in a thread whose session is idle
 past the sticky period, on a connection that reads messages and on one that
 does not; the session that starts after the old one is archived, with the
-line that names the call that reads the thread; a reaction whose session is
-archived just before its turn; a top-level direct message with its answer,
-the next one, and a reply in a thread; and a reaction on a top-level post of
-the agent. A direct conversation without threads is in
+line that names the call that reads the thread; a session that is archived
+just before a turn of its thread; a top-level direct message with its
+answer, the next one, and a reply in a thread; and a reaction on a top-level
+post of the agent. A direct conversation without threads is in
 ``test_hosted_channel_notification_replies``.
 """
 
