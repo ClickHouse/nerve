@@ -1141,10 +1141,10 @@ async def read_tool(hosted: Hosted, target: str = THREAD_TARGET, **arguments: An
 
 
 class TestReadMessages:
-    async def test_a_thread_page_comes_with_its_root_first(self, hosted):
+    async def test_a_thread_page_comes_back_oldest_first_whatever_its_order(self, hosted):
         await hosted.stream()
         root = history_event(conversation=TOOL_TARGET, message_id=THREAD, at="2026-09-16T09:59:00Z")
-        hosted.gateway.script("history_read", page_of(root, posted(1)))
+        hosted.gateway.script("history_read", page_of(posted(1), root))
 
         read = await hosted.runtime.channels["slack"].read_messages(THREAD_TARGET, limit=20)
 
@@ -1160,6 +1160,8 @@ class TestReadMessages:
     async def test_a_conversation_page_comes_back_oldest_first_and_its_cursor_reads_the_next_page(self, hosted):
         await hosted.stream()
         newest, older, oldest = (posted(minute, thread=None) for minute in (3, 2, 1))
+        # Two messages of one instant: the page lists the later one first.
+        newest["occurred_at"] = older["occurred_at"]
         hosted.gateway.script("history_read", page_of(newest, older, next_cursor="page-2"), page_of(oldest))
         channel = hosted.runtime.channels["slack"]
 
