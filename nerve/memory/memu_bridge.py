@@ -99,8 +99,8 @@ def _sends_temperature(model: str) -> bool:
     An id with no readable generation (a gateway alias, for example) keeps
     it until the API rejects it once; the chat wrapper in
     :meth:`MemUBridge._instrument_llm_timeouts` then records the id in
-    :data:`_TEMPERATURE_REJECTED`. The chat profiles use
-    :class:`_AnthropicLLMClient`, which never sends it.
+    :data:`_TEMPERATURE_REJECTED`. The Messages API client never sends it
+    (see :class:`_AnthropicLLMClient`).
     """
     if model in _TEMPERATURE_REJECTED:
         return False
@@ -1679,10 +1679,16 @@ class MemUBridge:
             # right after the service is constructed.
             self._setup_sqlite_pragmas(sqlite_dsn)
 
-            # The chat profiles get _AnthropicLLMClient instances after
-            # MemoryService init (see _inject_chat_clients). memU still
-            # validates a base_url and key for each profile, so they are
-            # filled in here; Bedrock has neither and gets a placeholder.
+            # ── Chat API ──
+            # memU's own OpenAISDKClient sends the chat profiles to an
+            # OpenAI-compatible /chat/completions. With Bedrock (which has
+            # none) or memory.chat_api "messages", Nerve replaces them after
+            # MemoryService init with _AnthropicLLMClient instances on the
+            # Messages API (see _inject_chat_clients).
+            messages_api = self._chat_uses_messages_api()
+
+            # memU validates a base_url for each profile. Bedrock has none
+            # and gets a placeholder, never used: its clients are replaced.
             chat_base_url = self.config.anthropic_api_base_url or "https://placeholder.invalid/v1"
             # The configured key, else ANTHROPIC_API_KEY from the environment
             # (an env-provisioned instance), else a placeholder that passes
@@ -1816,11 +1822,14 @@ class MemUBridge:
             ) or "memu_memory_items"
             self._ensure_sqlite_indexes(sqlite_dsn, item_table)
 
-            # Replace memU's OpenAISDKClient chat clients with Messages API
-            # clients, and give the embedding client the principal header.
-            # Must happen before any LLM call (warmup, category sync, etc.).
-            self._inject_chat_clients()
-            self._name_system_principal()
+            # ── Messages API client injection ──
+            # Replace the OpenAISDKClient chat clients with Messages API
+            # clients when that API is in use, and give the remaining OpenAI
+            # clients the principal header.  Must happen before any LLM call
+            # (warmup, category sync, etc.).
+            if messages_api:
+                self._inject_chat_clients()
+            self._name_system_principal(messages_api=messages_api)
 
             await self._ensure_categories()
 
@@ -1962,11 +1971,22 @@ class MemUBridge:
             for profile in warm_profiles:
                 try:
                     client = self._service._get_llm_base_client(profile)
-                    await asyncio.wait_for(
-                        client.chat("ping", max_tokens=1),
-                        timeout=15,
-                    )
-                    logger.debug("Warmed up LLM client: %s", profile)
+                    if isinstance(client, _AnthropicLLMClient):
+                        await asyncio.wait_for(
+                            client.chat("ping", max_tokens=1),
+                            timeout=15,
+                        )
+                        logger.debug("Warmed up Messages API LLM client: %s", profile)
+                    elif hasattr(client, "client"):  # OpenAISDKClient
+                        await asyncio.wait_for(
+                            client.client.chat.completions.create(
+                                model=client.chat_model,
+                                messages=[{"role": "user", "content": "ping"}],
+                                max_tokens=1,
+                            ),
+                            timeout=15,
+                        )
+                        logger.debug("Warmed up LLM client: %s", profile)
                 except Exception as e:
                     logger.debug("LLM client warmup for %s: %s", profile, e)
 
@@ -2194,6 +2214,15 @@ class MemUBridge:
     _DATE_SWEEP_MAX_ROWS = 2000
     _DATE_SWEEP_COMMIT_EVERY = 500
 
+    def _chat_uses_messages_api(self) -> bool:
+        """Whether memU's chat profiles use the Messages API.
+
+        Always with Bedrock, which serves no ``/chat/completions``. Otherwise
+        when ``memory.chat_api`` is ``messages``; the default keeps memU's own
+        OpenAI client on ``/chat/completions``.
+        """
+        return self.config.provider.is_bedrock or self.config.memory.chat_api == "messages"
+
     def _make_chat_client(self, chat_model: str) -> _AnthropicLLMClient:
         """Create a Messages API chat client from Nerve's provider config.
 
@@ -2217,7 +2246,8 @@ class MemUBridge:
 
         memU makes an OpenAISDKClient for each profile, which would send the
         chat profiles to ``/chat/completions``. The embedding profile keeps
-        its OpenAI client. Called after MemoryService init and after a reset.
+        its OpenAI client. Called after MemoryService init and after a reset,
+        when :meth:`_chat_uses_messages_api`.
         """
         for name, cfg in self._service.llm_profiles.profiles.items():
             if name == "embedding":
@@ -2225,19 +2255,24 @@ class MemUBridge:
             self._service._llm_clients[name] = self._make_chat_client(cfg.chat_model)
             logger.info("Injected Messages API LLM client for profile '%s' (model=%s)", name, cfg.chat_model)
 
-    def _name_system_principal(self) -> None:
-        """Make memU's OpenAI embedding client name the system actor.
+    def _name_system_principal(self, *, messages_api: bool = False) -> None:
+        """Make memU's OpenAI clients name the system actor.
 
-        memU makes it and gives it no headers. In external mode its requests
-        name the system actor as principal, as the chat clients do, when it
-        goes to ``memory.embed_base_url``; sent to the OpenAI API it gets no
-        header.
+        memU makes these clients and gives them no headers. In external mode
+        their requests name the system actor as principal, as the Messages
+        API clients do. The embedding profile names it too when it goes to
+        ``memory.embed_base_url``; sent to the OpenAI API it gets no header.
+        With ``messages_api`` the chat profiles are Messages API clients, and
+        only the embedding profile is an OpenAI client.
         """
         headers = system_inference_headers()
-        if not headers or not self.config.memory.embed_base_url:
+        if not headers:
             return
         for name in self._service.llm_profiles.profiles:
-            if name != "embedding":
+            if name == "embedding":
+                if not self.config.memory.embed_base_url:
+                    continue
+            elif messages_api:
                 continue
             client = self._service._get_llm_base_client(name)
             inner = getattr(client, "client", None)  # OpenAISDKClient.client = AsyncOpenAI
@@ -2247,11 +2282,9 @@ class MemUBridge:
     def _instrument_llm_timeouts(self) -> None:
         """Configure per-call timeouts on LLM clients (two layers).
 
-        Layer 1: httpx-level timeout on the SDK transport, set when the
-        client is made (:meth:`_make_chat_client`), with SDK retries off:
-        inside the 120s asyncio.wait_for below they only waste time. It
-        catches unresponsive API calls at the socket level and raises the
-        SDK's APITimeoutError.
+        Layer 1: httpx-level timeout on the AsyncOpenAI transport.  This
+        catches unresponsive API calls at the socket level and raises
+        openai.APITimeoutError with a descriptive message.
 
         Layer 2: asyncio.wait_for() wrapper on the base client's .chat()
         method.  Safety net in case the httpx timeout doesn't fire
@@ -2259,9 +2292,26 @@ class MemUBridge:
         It works because LLMClientWrapper.chat() delegates to
         self._client.chat() which resolves the instance attribute we set.
         """
+        import httpx as _httpx
+
         for profile in ("memorize", "fast", "default"):
             try:
                 client = self._service._get_llm_base_client(profile)
+
+                # --- Layer 1: httpx timeout + disable SDK retries ---
+                # (Messages API clients get theirs when made; skip Layer 1 for them)
+                if not isinstance(client, _AnthropicLLMClient):
+                    inner = getattr(client, "client", None)  # OpenAISDKClient.client = AsyncOpenAI
+                    if inner is not None:
+                        inner.timeout = _httpx.Timeout(
+                            self._LLM_CALL_TIMEOUT,
+                            connect=10.0,
+                        )
+                        # The OpenAI SDK defaults to max_retries=2 and 600s timeout.
+                        # With our 120s asyncio.wait_for wrapper, SDK retries just
+                        # waste time inside a doomed coroutine.  Disable them so the
+                        # httpx timeout fires cleanly and propagates immediately.
+                        inner.max_retries = 0
 
                 # --- Layer 2: asyncio.wait_for wrapper ---
                 if not callable(getattr(client, "chat", None)):
@@ -2415,10 +2465,22 @@ class MemUBridge:
         try:
             client = self._service._get_llm_base_client(profile)
             t0 = time.monotonic()
-            await asyncio.wait_for(
-                client.chat("ping", max_tokens=1),
-                timeout=15,
-            )
+            if isinstance(client, _AnthropicLLMClient):
+                await asyncio.wait_for(
+                    client.chat("ping", max_tokens=1),
+                    timeout=15,
+                )
+            elif hasattr(client, "client"):
+                await asyncio.wait_for(
+                    client.client.chat.completions.create(
+                        model=client.chat_model,
+                        messages=[{"role": "user", "content": "ping"}],
+                        max_tokens=1,
+                    ),
+                    timeout=15,
+                )
+            else:
+                return "unknown (no SDK client)"
             elapsed = time.monotonic() - t0
             return f"ok ({profile}/{client.chat_model} responded in {elapsed:.1f}s)"
         except Exception as e:
@@ -2440,6 +2502,8 @@ class MemUBridge:
         client so _get_llm_base_client() creates a new one, then re-apply
         per-call timeouts.
         """
+        messages_api = self._chat_uses_messages_api()
+
         # Probe API health before resetting — helps diagnose whether the
         # issue is model-specific throttling vs. API-wide outage.
         health = await self._probe_api_health("fast")
@@ -2451,31 +2515,58 @@ class MemUBridge:
                 if client is None:
                     continue
                 # Close the underlying transport
-                await client.close()
+                if isinstance(client, _AnthropicLLMClient):
+                    await client.close()
+                else:
+                    inner = getattr(client, "client", None)  # OpenAISDKClient
+                    http = getattr(inner, "_client", None) or getattr(inner, "http_client", None)
+                    if http:
+                        if hasattr(http, "aclose"):
+                            try:
+                                await http.aclose()
+                            except Exception:
+                                pass  # Best-effort async close
+                        elif hasattr(http, "close"):
+                            http.close()
                 # Evict so next access creates a fresh client
                 del self._service._llm_clients[profile]
                 logger.info("Evicted stale LLM client for profile '%s'", profile)
             except Exception as e:
                 logger.warning("Could not reset LLM client for '%s': %s", profile, e)
 
-        # Re-inject Messages API clients: memU's _get_llm_base_client would
-        # recreate OpenAISDKClient ones.
-        self._inject_chat_clients()
+        # Re-inject Messages API clients when that API is in use (memU's
+        # _get_llm_base_client would recreate OpenAISDK ones). memU
+        # recreates the OpenAI clients without the principal header.
+        if messages_api:
+            self._inject_chat_clients()
+        self._name_system_principal(messages_api=messages_api)
 
         # Re-apply per-call timeouts on the fresh clients
         self._instrument_llm_timeouts()
 
         # Warm up the new clients — the first HTTP/2 request on a fresh
-        # httpx connection can stall.  A cheap throwaway call forces the
-        # connection open before the real memorize call.
+        # AsyncOpenAI→httpx connection can stall.  A cheap throwaway call
+        # forces the connection open before the real memorize call.
         for profile in ("memorize", "fast"):
             try:
                 client = self._service._get_llm_base_client(profile)
-                await asyncio.wait_for(
-                    client.chat("ping", max_tokens=1),
-                    timeout=15,
-                )
-                logger.info("Warmed up LLM client after reset: %s", profile)
+                if isinstance(client, _AnthropicLLMClient):
+                    # Messages API warmup — use the adapter's chat method directly
+                    await asyncio.wait_for(
+                        client.chat("ping", max_tokens=1),
+                        timeout=15,
+                    )
+                    logger.info("Warmed up Messages API LLM client after reset: %s", profile)
+                elif hasattr(client, "client"):
+                    await asyncio.wait_for(
+                        client.client.chat.completions.create(
+                            model=client.chat_model,
+                            messages=[{"role": "user", "content": "ping"}],
+                            max_tokens=1,
+                        ),
+                        timeout=15,
+                    )
+                    logger.info("Warmed up LLM client after reset: %s", profile)
             except Exception as e:
                 logger.warning("LLM warmup after reset for %s: %s", profile, e)
 

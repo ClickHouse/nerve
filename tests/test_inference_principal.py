@@ -692,8 +692,8 @@ def test_memory_chat_clients_name_the_system_actor(external, global_db, bedrock)
 class _MemoryService:
     """memU's cache of OpenAI clients, one per profile, made when first asked.
 
-    Each OpenAI client sends its requests to an in-process transport that
-    records them in ``sent``.
+    Each client sends its requests to an in-process transport that records
+    them in ``sent``.
     """
 
     def __init__(self, sent: list) -> None:
@@ -740,6 +740,112 @@ class _MemoryService:
         return client
 
 
+def _memory_bridge(sent: list, config: NerveConfig | None = None):
+    from nerve.memory.memu_bridge import MemUBridge
+
+    bridge = MemUBridge(config or NerveConfig())
+    bridge._service = _MemoryService(sent)
+    return bridge
+
+
+@pytest.mark.asyncio
+async def test_memory_openai_clients_name_the_system_actor(external, global_db):
+    sent: list = []
+    bridge = _memory_bridge(sent)
+    embedding = bridge._service._get_llm_base_client("embedding")
+    bridge._name_system_principal()
+    for profile in ("default", "fast"):
+        await bridge._service._get_llm_base_client(profile).chat("hello")
+
+    assert [r.headers.get(INFERENCE_PRINCIPAL_HEADER) for r in sent] == (
+        [global_db.system_actor_id] * 2
+    )
+    assert [r.headers.get(INFERENCE_TRIGGER_HEADER) for r in sent] == ["system"] * 2
+    assert INFERENCE_PRINCIPAL_HEADER not in embedding.client.default_headers
+
+
+@pytest.mark.asyncio
+async def test_memory_embeddings_to_an_endpoint_name_the_system_actor(external, global_db):
+    """Embeddings sent to ``memory.embed_base_url`` carry the headers of the
+    other memU clients; the endpoint is usually the same gateway."""
+    sent: list = []
+    config = NerveConfig.from_dict({"memory": {
+        "embed_base_url": "https://gw.example.com/v1", "embed_api_key": "gw-key",
+    }})
+    bridge = _memory_bridge(sent, config)
+    bridge._name_system_principal()
+    headers = bridge._service._get_llm_base_client("embedding").client.default_headers
+
+    assert headers[INFERENCE_PRINCIPAL_HEADER] == global_db.system_actor_id
+    assert headers[INFERENCE_TRIGGER_HEADER] == "system"
+
+
+@pytest.mark.asyncio
+async def test_memory_embeddings_to_an_endpoint_name_the_system_actor_with_messages_api(
+    external, global_db,
+):
+    """With the Messages API the chat profiles are Messages API clients and
+    are left alone; the embedding client to ``memory.embed_base_url`` still
+    gets the headers."""
+    sent: list = []
+    config = NerveConfig.from_dict({"memory": {
+        "embed_base_url": "https://gw.example.com/v1", "embed_api_key": "gw-key",
+    }})
+    bridge = _memory_bridge(sent, config)
+    fast = bridge._service._get_llm_base_client("fast")
+    fast_inner = fast.client
+    bridge._name_system_principal(messages_api=True)
+    headers = bridge._service._get_llm_base_client("embedding").client.default_headers
+
+    assert headers[INFERENCE_PRINCIPAL_HEADER] == global_db.system_actor_id
+    assert fast.client is fast_inner
+
+
+def test_memory_messages_api_paths_name_the_embedding_principal():
+    """Startup and client reset call ``_name_system_principal`` with the
+    Messages API too, and inject its clients."""
+    import inspect
+
+    from nerve.memory.memu_bridge import MemUBridge
+
+    for method in (MemUBridge._initialize_impl, MemUBridge._reset_llm_clients_impl):
+        source = inspect.getsource(method)
+        assert "self._name_system_principal(messages_api=messages_api)" in source
+        assert "self._inject_chat_clients()" in source
+
+
+@pytest.mark.asyncio
+async def test_memory_openai_clients_name_no_principal_in_local_mode(global_db):
+    sent: list = []
+    bridge = _memory_bridge(sent)
+    bridge._name_system_principal()
+    await bridge._service._get_llm_base_client("fast").chat("hello")
+
+    (request,) = sent
+    assert INFERENCE_PRINCIPAL_HEADER not in request.headers
+
+
+@pytest.mark.asyncio
+async def test_memory_openai_clients_name_the_system_actor_after_a_reset(
+    external, global_db,
+):
+    """A reset evicts the clients, and memU makes new ones without headers."""
+    sent: list = []
+    bridge = _memory_bridge(sent)
+    bridge._name_system_principal()
+    before = bridge._service._get_llm_base_client("fast")
+    await bridge._reset_llm_clients_impl()
+    after = bridge._service._get_llm_base_client("fast")
+    await after.chat("hello")
+
+    assert after is not before
+    # The health probe, the warm-up, and the chat.
+    assert len(sent) == 3
+    assert {r.headers.get(INFERENCE_PRINCIPAL_HEADER) for r in sent} == {
+        global_db.system_actor_id,
+    }
+
+
 @pytest.fixture
 def memu_messages_api(monkeypatch):
     """Serve the Anthropic clients that Nerve makes from an in-process
@@ -769,24 +875,22 @@ def memu_messages_api(monkeypatch):
     return sent
 
 
-def _memory_bridge(sent: list, config: NerveConfig | None = None):
-    from nerve.memory.memu_bridge import MemUBridge
-
-    bridge = MemUBridge(
-        config or NerveConfig.from_dict({"anthropic_api_key": "test-key-not-real"}),
-    )
-    bridge._service = _MemoryService(sent)
-    return bridge
+def _messages_bridge(sent: list):
+    """A memory bridge with ``memory.chat_api: messages`` and a key."""
+    return _memory_bridge(sent, NerveConfig.from_dict({
+        "anthropic_api_key": "test-key-not-real",
+        "memory": {"chat_api": "messages"},
+    }))
 
 
 @pytest.mark.asyncio
-async def test_memory_chat_profiles_use_the_memu_messages_api(
+async def test_memory_chat_profiles_use_the_messages_api(
     external, global_db, memu_messages_api,
 ):
     """The chat profiles go to ``/v1/messages`` and name the system actor;
     an embedding client to the OpenAI API names no principal."""
     sent: list = []
-    bridge = _memory_bridge(sent)
+    bridge = _messages_bridge(sent)
     embedding = bridge._service._get_llm_base_client("embedding")
     bridge._inject_chat_clients()
     bridge._name_system_principal()
@@ -806,7 +910,7 @@ async def test_memory_chat_profiles_use_the_memu_messages_api(
 @pytest.mark.asyncio
 async def test_memory_chat_system_prompt_is_a_cache_breakpoint(memu_messages_api):
     sent: list = []
-    bridge = _memory_bridge(sent)
+    bridge = _messages_bridge(sent)
     bridge._inject_chat_clients()
     await bridge._service._get_llm_base_client("fast").chat("hello", system_prompt="rules")
     await bridge._service._get_llm_base_client("fast").chat("hello")
@@ -819,35 +923,9 @@ async def test_memory_chat_system_prompt_is_a_cache_breakpoint(memu_messages_api
 
 
 @pytest.mark.asyncio
-async def test_memory_embeddings_to_an_endpoint_name_the_system_actor(external, global_db):
-    """Embeddings sent to ``memory.embed_base_url`` carry the headers of the
-    chat clients; the endpoint is usually the same gateway."""
-    sent: list = []
-    config = NerveConfig.from_dict({"memory": {
-        "embed_base_url": "https://gw.example.com/v1", "embed_api_key": "gw-key",
-    }})
-    bridge = _memory_bridge(sent, config)
-    bridge._name_system_principal()
-    headers = bridge._service._get_llm_base_client("embedding").client.default_headers
-
-    assert headers[INFERENCE_PRINCIPAL_HEADER] == global_db.system_actor_id
-    assert headers[INFERENCE_TRIGGER_HEADER] == "system"
-
-
-def test_memory_startup_and_reset_inject_the_chat_clients():
-    """Startup and client reset both replace memU's OpenAI chat clients."""
-    import inspect
-
-    from nerve.memory.memu_bridge import MemUBridge
-
-    for method in (MemUBridge._initialize_impl, MemUBridge._reset_llm_clients_impl):
-        assert "self._inject_chat_clients()" in inspect.getsource(method)
-
-
-@pytest.mark.asyncio
 async def test_memory_chat_clients_name_no_principal_in_local_mode(global_db, memu_messages_api):
     sent: list = []
-    bridge = _memory_bridge(sent)
+    bridge = _messages_bridge(sent)
     bridge._inject_chat_clients()
     bridge._name_system_principal()
     await bridge._service._get_llm_base_client("fast").chat("hello")
@@ -862,7 +940,7 @@ async def test_memory_chat_clients_name_the_system_actor_after_a_reset(
 ):
     """A reset evicts the chat clients and injects new Messages API ones."""
     sent: list = []
-    bridge = _memory_bridge(sent)
+    bridge = _messages_bridge(sent)
     bridge._inject_chat_clients()
     before = bridge._service._get_llm_base_client("fast")
     await bridge._reset_llm_clients_impl()

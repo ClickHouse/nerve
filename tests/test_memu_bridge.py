@@ -1632,3 +1632,31 @@ class TestOpenAIChatTemperature:
 
         await client.chat("again")
         assert ["temperature" in b for b in bodies] == [True, False, False]
+
+
+class TestChatApi:
+    """``memory.chat_api`` picks the API of memU's chat profiles."""
+
+    @staticmethod
+    def _uses_messages(config: dict) -> bool:
+        from nerve.config import NerveConfig
+        from nerve.memory.memu_bridge import MemUBridge
+
+        return MemUBridge(NerveConfig.from_dict(config))._chat_uses_messages_api()
+
+    def test_chat_completions_is_the_default(self):
+        assert not self._uses_messages({})
+
+    def test_messages_is_opt_in(self):
+        assert self._uses_messages({"memory": {"chat_api": "Messages"}})
+
+    def test_bedrock_always_uses_messages(self):
+        assert self._uses_messages({"provider": {
+            "type": "bedrock", "aws_access_key_id": "test", "aws_secret_access_key": "test",
+        }})
+
+    def test_an_unknown_api_refuses_to_load(self):
+        from nerve.config import NerveConfig
+
+        with pytest.raises(ValueError, match="memory.chat_api"):
+            NerveConfig.from_dict({"memory": {"chat_api": "completions"}})

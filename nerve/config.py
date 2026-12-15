@@ -3118,6 +3118,13 @@ class MemoryCategoryConfig:
 MEMORY_BACKENDS: tuple[str, ...] = ("memu", "loom")
 DEFAULT_MEMORY_BACKEND = "memu"
 
+# The APIs ``memory.chat_api`` accepts for memU's chat profiles (recall,
+# memorize, fast): ``chat_completions`` keeps memU's own OpenAI client on the
+# Anthropic endpoint's OpenAI-compatible ``/chat/completions``;
+# ``messages`` uses the Anthropic Messages API. Bedrock always uses Messages.
+MEMORY_CHAT_APIS: tuple[str, ...] = ("chat_completions", "messages")
+DEFAULT_MEMORY_CHAT_API = "chat_completions"
+
 
 # Loom's names: a namespace is lowercase letters, digits and hyphens, starting
 # with a letter or digit, at most 128 characters; an org name is checked as
@@ -3172,6 +3179,8 @@ class MemoryConfig:
     recall_model: str = DEFAULT_RECALL_MODEL  # Recall routing
     memorize_model: str = DEFAULT_MEMORIZE_MODEL  # Extraction & preprocessing
     fast_model: str = DEFAULT_FAST_MODEL  # Category summaries, date resolution
+    # The API of the chat profiles above: one of MEMORY_CHAT_APIS.
+    chat_api: str = DEFAULT_MEMORY_CHAT_API
     embed_model: str = ""
     # OpenAI-compatible embeddings endpoint (with the version path) and its
     # key. Empty: https://api.openai.com/v1 and the top-level openai_api_key.
@@ -3206,6 +3215,7 @@ class MemoryConfig:
             recall_model=d.get("recall_model", DEFAULT_RECALL_MODEL),
             memorize_model=d.get("memorize_model", DEFAULT_MEMORIZE_MODEL),
             fast_model=d.get("fast_model", DEFAULT_FAST_MODEL),
+            chat_api=str(d.get("chat_api") or DEFAULT_MEMORY_CHAT_API).strip().lower(),
             embed_model=d.get("embed_model", ""),
             embed_base_url=_checked_embed_base_url(d.get("embed_base_url")),
             embed_api_key=str(d.get("embed_api_key") or ""),
@@ -5767,8 +5777,8 @@ class NerveConfig:
         return config
 
     def _validate_memory_backend(self) -> None:
-        """Refuse an unknown ``memory.backend``, and check ``memory.loom``
-        when Loom is the backend.
+        """Refuse an unknown ``memory.backend`` or ``memory.chat_api``, and
+        check ``memory.loom`` when Loom is the backend.
 
         A typo in the backend name is a hard error, as it is for
         ``agent.backend``: falling back to memU would boot an instance with
@@ -5780,6 +5790,10 @@ class NerveConfig:
         if backend not in MEMORY_BACKENDS:
             raise ValueError(
                 f"memory.backend must be one of {MEMORY_BACKENDS}, got {backend!r}"
+            )
+        if self.memory.chat_api not in MEMORY_CHAT_APIS:
+            raise ValueError(
+                f"memory.chat_api must be one of {MEMORY_CHAT_APIS}, got {self.memory.chat_api!r}"
             )
         if backend == "loom":
             loom = self.memory.loom
