@@ -7,6 +7,7 @@ import { useAgentStore } from '../agentStore';
 import type { ChatState } from '../chatStore';
 import { planOpensPanel } from './panelHandlers';
 import { discardStreamDeltas, finalizeRunningPanels } from './streamingHandlers';
+import { withLiveContext } from '../../components/Chat/contextUsage';
 import type { Get, Set } from './types';
 
 /** Tabs the person opened that a replayed buffer knows nothing about. */
@@ -217,6 +218,15 @@ export function handleSessionStatus(
         const ps = event as Extract<WSMessage, { type: 'plan_summary' }>;
         planSummaries[ps.interaction_id] = { bullets: Array.isArray(ps.bullets) ? ps.bullets : [], status: ps.status };
       }
+    }
+
+    // The context meter of the running turn (last context_usage wins).
+    let liveContext: Extract<WSMessage, { type: 'context_usage' }> | null = null;
+    for (const event of bufferedEvents) {
+      if (event.type === 'context_usage') liveContext = event as Extract<WSMessage, { type: 'context_usage' }>;
+    }
+    if (liveContext) {
+      set({ contextUsage: withLiveContext(get().contextUsage, liveContext.context_tokens, liveContext.max_context_tokens) });
     }
 
     // Restore plan content from buffer (last plan_update event wins)

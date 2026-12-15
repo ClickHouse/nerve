@@ -321,9 +321,11 @@ async def _feed_usage(client, total, last, window=None):
     payload = {"total": total, "last": last}
     if window is not None:
         payload["modelContextWindow"] = window
-    assert await client._map_notification(
+    events = await client._map_notification(
         "thread/tokenUsage/updated", {"tokenUsage": payload},
-    ) == []  # retained for the turn, never emitted as an event
+    )
+    # Retained for the turn: only the context meter's value is emitted.
+    assert all(isinstance(e, ev.ContextObserved) for e in events)
 
 
 def _complete(client, status="completed", error=None):

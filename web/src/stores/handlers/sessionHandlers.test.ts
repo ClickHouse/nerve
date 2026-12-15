@@ -298,6 +298,20 @@ describe('handleSessionStatus: a running turn with a steered message', () => {
     expect(useAgentStore.getState().steering).toEqual([]);
   });
 
+  it('sets the context meter of the running turn from its last buffered value', () => {
+    const store = fakeStore([row(fx.FX_SESSION_ID)], fx.FX_SESSION_ID);
+    store.set({ panels: [], activePanelId: null, panelVisible: false, planSummaries: {}, messages: [], contextUsage: null });
+    const buffered: WSMessage[] = [
+      { type: 'context_usage', session_id: fx.FX_SESSION_ID, context_tokens: 9000, max_context_tokens: 272000 },
+      { type: 'token', session_id: fx.FX_SESSION_ID, content: 'Working' },
+      { type: 'context_usage', session_id: fx.FX_SESSION_ID, context_tokens: 15000, max_context_tokens: 272000 },
+    ];
+
+    handleSessionStatus(status({ agents: fx.makeSnapshot([]), buffered_events: buffered }), store.get, store.set);
+
+    expect(store.current().contextUsage).toMatchObject({ context_tokens: 15000, max_context_tokens: 272000 });
+  });
+
   it('moves the echo of a steered message from another tab', () => {
     const store = fakeStore([row(fx.FX_SESSION_ID)], fx.FX_SESSION_ID);
     store.set({ panels: [], activePanelId: null, panelVisible: false, planSummaries: {}, messages: [

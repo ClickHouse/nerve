@@ -13,6 +13,7 @@ import {
   parseCCTaskCreateResult,
 } from '../helpers/ccTasks';
 import { hasToolCall, lastPartWithCall, withoutRetracted } from '../helpers/bufferReplay';
+import { withLiveContext } from '../../components/Chat/contextUsage';
 import type { Get, Set } from './types';
 
 /** Tool names that drive the Claude Code task panel (TaskCreate / TaskUpdate
@@ -470,6 +471,15 @@ export function finalizeRunningPanels(get: Get): void {
 let turnEnds = 0;
 export function turnEndCount(): number {
   return turnEnds;
+}
+
+/** The context meter moves after each model call of the running turn. */
+export function handleContextUsage(
+  msg: Extract<WSMessage, { type: 'context_usage' }>,
+  get: Get,
+  set: Set,
+): void {
+  set({ contextUsage: withLiveContext(get().contextUsage, msg.context_tokens, msg.max_context_tokens) });
 }
 
 export function handleDone(

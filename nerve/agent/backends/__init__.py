@@ -25,6 +25,7 @@ from nerve.agent.backends.base import (
 )
 from nerve.agent.backends.events import (
     AgentEvent,
+    ContextObserved,
     ModelObserved,
     NormalizedUsage,
     SteerDelivered,
@@ -113,6 +114,7 @@ __all__ = [
     "BackendCapabilities",
     "BackendDeps",
     "BackendError",
+    "ContextObserved",
     "ForkSourceMissingError",
     "ModelObserved",
     "NormalizedUsage",

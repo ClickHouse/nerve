@@ -56,7 +56,7 @@ export function AgentTranscript({ agentId }: { agentId: string }) {
   }
 
   const shellLike = agent.kind === 'shell' || agent.kind === 'monitor';
-  const streams = agent.backend === 'claude' && agent.controls.transcript;
+  const streams = agent.controls.transcript;
   return (
     <div className="flex-1 flex flex-col min-h-0">
       <TranscriptHeader agent={agent} transcript={transcript} />

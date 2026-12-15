@@ -219,9 +219,17 @@ session's runtime starts, so they apply to runtimes started after the change.
 
 ## Limits
 
-- **Codex sessions.** Collab agents appear as read-only records (no
-  per-agent stop, no transcript); their result settles them, and one the
-  turn ended without a result becomes `lost`.
+- **Codex sessions.** A sub-agent (multi-agent v2) is a background agent:
+  its own thread on the app-server is its task. Its transcript streams, it
+  can be stopped on its own (Stop interrupts its thread's turn), and it can
+  run on after the turn that spawned it. Its tokens are priced at its own
+  model and counted in the session cost with the next turn that ends, as a
+  Claude background agent's spend is. A message from the orchestrator to an
+  agent that ended starts a new run of the same record. Its brief is its
+  name: the app-server does not report the spawn's message. Collab agents
+  of an older Codex CLI stay read-only records (no per-agent stop, no
+  transcript); their result settles them, and one the turn ended without a
+  result becomes `lost`.
 - **Workflows** are one record each; the agents inside a workflow stay in its
   tree and cannot be stopped one by one (stop the workflow).
 - Transcripts follow telemetry retention when it is enabled

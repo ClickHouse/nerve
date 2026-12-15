@@ -31,6 +31,7 @@ import sys
 import time
 import uuid
 from collections.abc import Mapping
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, AsyncIterator
 
@@ -248,6 +249,78 @@ _EFFORT_ORDER = ("none", "minimal", "low", "medium", "high", "xhigh", "max", "ul
 # Token counters in the `total` and `last` of a codex tokenUsage payload.
 _USAGE_KEYS = ("inputTokens", "cachedInputTokens", "outputTokens")
 
+# The collabAgentToolCall tools that spawn an agent. Other collab tools
+# (wait, sendInput, closeAgent, ...) are plain tool calls. No tool: an item of
+# an older CLI, which named only spawns.
+_COLLAB_SPAWN_TOOLS = frozenset({"spawnAgent", "spawn_agent", ""})
+
+# The status of a sub-agent's turn -> the task status the agent registry reads.
+_SUBAGENT_TURN_STATUS = {
+    "completed": "completed", "interrupted": "stopped", "failed": "failed",
+}
+
+
+@dataclass
+class _SubAgent:
+    """A multi-agent v2 sub-agent: a thread of its own on this app-server.
+    Its notifications come on the same connection, with its ``threadId``."""
+
+    thread_id: str
+    # The tool-use id of its Agent call (the spawn's call id).
+    spawn_id: str
+    # The last part of its agent path (``/root/review`` -> ``review``).
+    name: str
+    model: str | None
+    # Its running turn, for a per-agent stop.
+    turn_id: str | None = None
+    # The cumulative ``total`` of its thread's latest tokenUsage.
+    last_total: dict | None = None
+    calls: int = 0
+    # Its latest answer, the result when its turn names none.
+    last_text: str = ""
+
+
+def _usage_increase(
+    total: dict, last: dict, base: dict | None,
+) -> dict[str, int]:
+    """The tokens of one tokenUsage notification: the increase of ``total``
+    over ``base``, the ``total`` of the thread's previous notification. With
+    no ``base`` (the first notification, or a resumed thread without the
+    usage replay), the total before this response: ``total`` less ``last``.
+    A total below ``base`` means that the counters went back to 0 (a
+    ContextWindowExceeded error), and the increase is counted from 0."""
+    if base is None:
+        base = {
+            key: max(0, int(total.get(key) or 0) - int(last.get(key) or 0))
+            for key in _USAGE_KEYS
+        }
+    if int(total.get("inputTokens") or 0) < int(base.get("inputTokens") or 0):
+        base = {}
+    return {
+        key: max(0, int(total.get(key) or 0) - int(base.get(key) or 0))
+        for key in _USAGE_KEYS
+    }
+
+
+def _collab_tool_name(tool: str) -> str:
+    """A collab tool's name as the model knows it: ``sendInput`` ->
+    ``send_input``."""
+    return re.sub(r"(?<!^)([A-Z])", r"_\1", tool).lower() or "collab_tool"
+
+
+def _final_answer(turn: dict) -> str:
+    """The text of the last ``agentMessage`` item of a completed turn."""
+    items = turn.get("items")
+    if not isinstance(items, list):
+        return ""
+    for item in reversed(items):
+        if isinstance(item, dict) and item.get("type") == "agentMessage":
+            text = item.get("text")
+            if isinstance(text, str) and text:
+                return text
+    return ""
+
+
 # ``codexErrorInfo`` of a turn that Codex's cyber policy refused.
 _CYBER_POLICY_ERROR = "cyberPolicy"
 
@@ -310,10 +383,14 @@ class CodexBackend:
     name = "codex"
     capabilities = BackendCapabilities(
         cost_is_cumulative=False,
-        supports_idle_stream=False,
+        # Sub-agents run on after the parent turn: their work and their end
+        # come between turns.
+        supports_idle_stream=True,
         supports_cache_ttl=False,
         interactive_builtins=True,
         reports_context_window=True,
+        supports_task_stop=True,
+        supports_agent_transcripts=True,
         supports_steer=True,
     )
 
@@ -1140,6 +1217,15 @@ class CodexClient(AgentClient):
         self._ultracode_worker_count = 0
         self._ultracode_priced_worker_count = 0
         self._ultracode_runs: set[str] = set()
+        # Multi-agent v2 sub-agents of this thread (nested ones too), by
+        # their thread id.
+        self._subagents: dict[str, _SubAgent] = {}
+        # Sub-agent tokens that no TurnCompleted has counted yet, by thread:
+        # ``{"model": ..., "counts": {inputTokens, ...}}``. A sub-agent can
+        # work between turns: its tokens go into the next turn.
+        self._subagent_usage: dict[str, dict[str, Any]] = {}
+        # Sub-agent notifications that start_turn took from the queue.
+        self._held_notes: list[dict] = []
         self._effective_auth = "unknown"
         # model id -> advertised reasoning efforts (from model/list at
         # connect); empty until then, which leaves efforts unclamped.
@@ -1456,12 +1542,18 @@ class CodexClient(AgentClient):
         self._ultracode_runs.clear()
         # Drain notifications that straggled in after the previous turn
         # (late tokenUsage updates etc.) so they can't bleed into this one.
+        # A sub-agent's notifications are its work: receive_turn maps them
+        # first.
         while not self._transport.notifications.empty():
             try:
                 note = self._transport.notifications.get_nowait()
             except Exception:
                 break
-            self._take_usage_baseline(note)
+            thread = (note.get("params") or {}).get("threadId")
+            if thread and str(thread) in self._subagents:
+                self._held_notes.append(note)
+            else:
+                self._take_usage_baseline(note)
 
         params: dict[str, Any] = {
             "threadId": self._thread_id,
@@ -1559,6 +1651,11 @@ class CodexClient(AgentClient):
         # serving-model tracking (parity with AssistantMessage.model).
         yield ev.ModelObserved(model=self.model)
 
+        held, self._held_notes = self._held_notes, []
+        for note in held:
+            for event in await self._route_note(note, in_turn=True):
+                yield event
+
         deferred = False  # an idle-timeout deferral was logged
         while True:
             if self._transport.notifications.empty() and not self._transport.is_alive():
@@ -1587,27 +1684,182 @@ class CodexClient(AgentClient):
                 raise
             deferred = False
 
-            method = note.get("method", "")
-            params = note.get("params", {}) or {}
-
-            if method == "__transport_died__":
+            if note.get("method") == "__transport_died__":
                 raise TransportDiedError(
                     "codex app-server died mid-turn"
                 )
 
-            # Scope: drop notifications for other turns (stragglers from
-            # an interrupted predecessor). Thread-scoped notifications
-            # (no turnId) pass through.
-            note_turn = params.get("turnId")
-            if note_turn and self._turn_id and note_turn != self._turn_id:
-                logger.debug("codex: dropping stale notification %s", method)
-                self._take_usage_baseline(note)
-                continue
-
-            for event in await self._map_notification(method, params):
+            for event in await self._route_note(note, in_turn=True):
                 yield event
                 if isinstance(event, ev.TurnCompleted):
                     return
+
+    async def _route_note(
+        self, note: dict, *, in_turn: bool,
+    ) -> list[ev.AgentEvent]:
+        """The events of one notification, by the thread that it is about.
+
+        A sub-agent's thread: its own mapping (sidechain events). This
+        client's thread: mapped while a turn runs (``in_turn``), except a
+        notification of another turn (a straggler of an interrupted turn).
+        Notifications with no thread (rate limits) count as this client's.
+        Another thread that no sub-agent has: dropped.
+        """
+        method = note.get("method", "")
+        params = note.get("params", {}) or {}
+        thread = params.get("threadId")
+        if thread and self._thread_id and str(thread) != self._thread_id:
+            agent = self._subagents.get(str(thread))
+            if agent is None:
+                logger.debug("codex: dropping %s of unknown thread", method)
+                return []
+            return await self._map_subagent_note(agent, method, params)
+        note_turn = params.get("turnId")
+        if not in_turn or (note_turn and self._turn_id and note_turn != self._turn_id):
+            logger.debug("codex: dropping stale notification %s", method)
+            self._take_usage_baseline(note)
+            return []
+        return await self._map_notification(method, params)
+
+    async def _map_subagent_note(
+        self, agent: _SubAgent, method: str, params: dict,
+    ) -> list[ev.AgentEvent]:
+        """One notification of a sub-agent's thread.
+
+        Its turns are the runs of one agent task (the task id is its thread
+        id): ``turn/started`` starts or resumes it, ``turn/completed`` ends
+        it, with the turn's last answer as the result. Its items become
+        sidechain events of its Agent call, and its tokenUsage becomes
+        ``SubagentUsage``. Deltas are not mapped: an item's whole text comes
+        with ``item/completed``.
+        """
+        if method == "turn/started":
+            turn = params.get("turn") or {}
+            agent.turn_id = str(turn.get("id") or "") or None
+            return [ev.SystemEvent(subtype="task_started", data={
+                "task_id": agent.thread_id,
+                "tool_use_id": agent.spawn_id,
+                "task_type": "local_agent",
+                "description": agent.name,
+                "is_backgrounded": True,
+            })]
+        if method == "turn/completed":
+            turn = params.get("turn") or {}
+            agent.turn_id = None
+            raw_status = str(turn.get("status") or "completed").lower()
+            data: dict[str, Any] = {
+                "task_id": agent.thread_id,
+                "tool_use_id": agent.spawn_id,
+                "status": _SUBAGENT_TURN_STATUS.get(raw_status, "completed"),
+            }
+            text = _final_answer(turn) or agent.last_text
+            if raw_status == "failed":
+                terr = turn.get("error")
+                text = str(
+                    (terr.get("message") if isinstance(terr, dict) else terr)
+                    or "turn failed"
+                )
+            if text:
+                data["summary"] = text
+                if raw_status == "completed":
+                    data["result"] = text
+            return [ev.SystemEvent(subtype="task_notification", data=data)]
+        if method == "item/started":
+            return await self._map_item_started(params.get("item") or {}, owner=agent)
+        if method == "item/completed":
+            return await self._map_item_completed(params.get("item") or {}, owner=agent)
+        if method == "thread/tokenUsage/updated":
+            return self._subagent_token_usage(agent, params.get("tokenUsage"))
+        return []
+
+    def _subagent_spawn(
+        self, item: dict, spawner: _SubAgent | None,
+    ) -> list[ev.AgentEvent]:
+        """A ``subAgentActivity`` item: a ``started`` one is a spawn, once.
+
+        The spawn is an Agent call (it persists as a tool_call block and
+        makes the agent's record), its start, and its launch receipt: the
+        agent runs in the background, as its own thread, and that thread id
+        is its task id. ``spawner`` is the sub-agent that spawned it (a
+        nested spawn), ``None`` for this client's thread. The other kinds
+        add nothing: the sub-agent's own turns tell its runs and its end.
+        """
+        call_id = str(item.get("id") or "")
+        thread = str(item.get("agentThreadId") or "")
+        if (
+            str(item.get("kind") or "") != "started"
+            or not call_id or not thread or thread in self._subagents
+        ):
+            return []
+        path = str(item.get("agentPath") or "")
+        name = path.rstrip("/").rsplit("/", 1)[-1] or "agent"
+        model = str(item.get("model")) if item.get("model") else None
+        self._subagents[thread] = _SubAgent(
+            thread_id=thread, spawn_id=call_id, name=name, model=model,
+        )
+        parent = spawner.spawn_id if spawner is not None else None
+        return [
+            ev.ToolUse(
+                tool_use_id=call_id,
+                name="Agent",
+                input={
+                    "name": name,
+                    "description": name,
+                    "model": model,
+                    "agent_path": path,
+                    "run_in_background": True,
+                },
+                parent_tool_use_id=parent,
+            ),
+            ev.SubagentStarted(
+                tool_use_id=call_id,
+                subagent_type="agent",
+                description=name,
+                model=model,
+                parent_tool_use_id=parent,
+            ),
+            ev.ToolResult(
+                tool_use_id=call_id,
+                content=f"Started the sub-agent {path or name}.",
+                structured={"status": "async_launched", "agentId": thread},
+                parent_tool_use_id=parent,
+            ),
+        ]
+
+    def _subagent_token_usage(
+        self, agent: _SubAgent, usage: Any,
+    ) -> list[ev.AgentEvent]:
+        """A sub-agent's tokenUsage: one model call of it, when its total
+        increased. The tokens wait for the next TurnCompleted, which counts
+        them in the turn's usage and cost."""
+        if not isinstance(usage, dict) or not isinstance(usage.get("total"), dict):
+            return []
+        total = usage["total"]
+        last = usage.get("last") if isinstance(usage.get("last"), dict) else {}
+        increase = _usage_increase(total, last, agent.last_total)
+        agent.last_total = total
+        if not any(increase.values()):
+            return []
+        model = agent.model or self.model
+        entry = self._subagent_usage.setdefault(agent.thread_id, {
+            "model": model, "counts": dict.fromkeys(_USAGE_KEYS, 0),
+        })
+        for key in _USAGE_KEYS:
+            entry["counts"][key] += increase[key]
+        agent.calls += 1
+        call = self._normalize_usage(increase)
+        return [ev.SubagentUsage(
+            parent_tool_use_id=agent.spawn_id,
+            message_id=f"{agent.thread_id}:{agent.calls}",
+            model=model,
+            usage={
+                "input_tokens": call.input_tokens,
+                "output_tokens": call.output_tokens,
+                "cache_read_input_tokens": call.cache_read_tokens,
+                "cache_creation_input_tokens": 0,
+            },
+            cost_usd=compute_cost(model, call, self._backend.codex.pricing),
+        )]
 
     # -- notification mapping -------------------------------------------- #
 
@@ -1644,10 +1896,15 @@ class CodexClient(AgentClient):
             usage = params.get("tokenUsage") or {}
             if isinstance(usage, dict):
                 self._turn_usage = usage
-                self._record_token_usage(usage)
+                new_call = self._record_token_usage(usage)
                 window = usage.get("modelContextWindow")
                 if isinstance(window, int) and window > 0:
                     self._context_window = window
+                if new_call and self._turn_context_tokens is not None:
+                    out.append(ev.ContextObserved(
+                        tokens=self._turn_context_tokens,
+                        max_tokens=self._context_window,
+                    ))
 
         elif method == "model/rerouted":
             new_model = params.get("toModel") or params.get("model")
@@ -1749,7 +2006,12 @@ class CodexClient(AgentClient):
             return pending.popleft()
         return f"codex-agent-{uuid.uuid4().hex[:8]}"
 
-    async def _map_item_started(self, item: dict) -> list[ev.AgentEvent]:
+    async def _map_item_started(
+        self, item: dict, owner: _SubAgent | None = None,
+    ) -> list[ev.AgentEvent]:
+        """The events of an ``item/started``. ``owner``: the sub-agent whose
+        thread the item is on (its events become sidechain events), ``None``
+        for this client's thread."""
         item_id = str(item.get("id") or "")
         item_type = str(item.get("type") or "")
         if item_id:
@@ -1757,7 +2019,10 @@ class CodexClient(AgentClient):
         out: list[ev.AgentEvent] = []
 
         if item_type == "userMessage":
-            out.extend(self._steer_delivered(item))
+            if owner is None:
+                out.extend(self._steer_delivered(item))
+        elif item_type == "subAgentActivity":
+            out.extend(self._subagent_spawn(item, owner))
         elif item_type == "commandExecution":
             out.append(ev.ToolUse(
                 tool_use_id=item_id or None,
@@ -1800,6 +2065,21 @@ class CodexClient(AgentClient):
                 name="WebSearch",
                 input={"query": item.get("query", "")},
             ))
+        elif (
+            item_type == "collabAgentToolCall"
+            and str(item.get("tool") or "") not in _COLLAB_SPAWN_TOOLS
+        ):
+            # wait, sendInput, closeAgent, ...: a tool call, not an agent.
+            out.append(ev.ToolUse(
+                tool_use_id=item_id or None,
+                name=_collab_tool_name(str(item.get("tool") or "")),
+                input={
+                    key: value for key, value in (
+                        ("receivers", item.get("receiverThreadIds")),
+                        ("prompt", item.get("prompt")),
+                    ) if value
+                },
+            ))
         elif item_type == "collabAgentToolCall":
             # A collab agent lives inside the turn: an Agent call (so the
             # spawn persists as a tool_call block and becomes a foreground
@@ -1832,27 +2112,64 @@ class CodexClient(AgentClient):
                 name=str(item.get("tool") or "DynamicTool"),
                 input=item.get("arguments") if isinstance(item.get("arguments"), dict) else {},
             ))
-        elif "plan" in item_type.lower() or "todo" in item_type.lower():
+        elif owner is None and (
+            "plan" in item_type.lower() or "todo" in item_type.lower()
+        ):
             out.append(ev.SystemEvent(subtype="codex_plan", data=item))
         # agentMessage/reasoning items stream via their delta
         # notifications; nothing to emit at start.
-        return out
+        return self._owned(out, owner)
 
-    async def _map_item_completed(self, item: dict) -> list[ev.AgentEvent]:
+    @staticmethod
+    def _owned(
+        events: list[ev.AgentEvent], owner: _SubAgent | None,
+    ) -> list[ev.AgentEvent]:
+        """``events`` as sidechain events of ``owner``'s Agent call (the
+        ones that name no parent yet), or unchanged for this client's
+        thread."""
+        if owner is not None:
+            for event in events:
+                if (
+                    hasattr(event, "parent_tool_use_id")
+                    and getattr(event, "parent_tool_use_id") is None
+                ):
+                    event.parent_tool_use_id = owner.spawn_id  # type: ignore[union-attr]
+        return events
+
+    async def _map_item_completed(
+        self, item: dict, owner: _SubAgent | None = None,
+    ) -> list[ev.AgentEvent]:
+        """The events of an ``item/completed`` (``owner`` as for
+        :meth:`_map_item_started`). A sub-agent's answer and reasoning are
+        mapped here, whole, not from their deltas."""
         item_id = str(item.get("id") or "")
         item_type = str(item.get("type") or "")
         started = self._items.pop(item_id, None)
         out: list[ev.AgentEvent] = []
 
-        if item_type == "agentMessage":
+        if item_type == "agentMessage" and owner is not None:
+            text = str(item.get("text") or "")
+            if text:
+                owner.last_text = text
+                out.append(ev.TextDelta(text=text))
+        elif item_type == "agentMessage":
             self._open_messages.pop(item_id, None)
+        elif item_type == "reasoning" and owner is not None:
+            parts = item.get("summary") or item.get("content") or []
+            text = "\n\n".join(p for p in parts if isinstance(p, str) and p)
+            if text:
+                out.append(ev.ThinkingDelta(text=text))
         elif item_type == "userMessage":
-            out.extend(self._steer_delivered(item))
+            if owner is None:
+                out.extend(self._steer_delivered(item))
+        elif item_type == "subAgentActivity":
+            out.extend(self._subagent_spawn(item, owner))
         elif item_type == "commandExecution":
             exit_code = item.get("exitCode")
             is_error = isinstance(exit_code, int) and exit_code != 0
             output = str(item.get("aggregatedOutput") or "")
-            self._capture_ultracode_accounting(output)
+            if owner is None:
+                self._capture_ultracode_accounting(output)
             if isinstance(exit_code, int):
                 output = output or ""
                 output += ("" if not output or output.endswith("\n") else "\n")
@@ -1899,8 +2216,9 @@ class CodexClient(AgentClient):
             ))
         elif item_type == "collabAgentToolCall":
             status = str(item.get("status") or "").lower()
+            spawn = str(item.get("tool") or "") in _COLLAB_SPAWN_TOOLS
             out.append(ev.ToolResult(
-                tool_use_id=self._collab_result_id(item_id),
+                tool_use_id=self._collab_result_id(item_id) if spawn else (item_id or None),
                 content=json.dumps({
                     "receivers": item.get("receiverThreadIds") or [],
                     "agents": item.get("agentsStates") or {},
@@ -1911,7 +2229,8 @@ class CodexClient(AgentClient):
             status = str(item.get("status") or "").lower()
             output = self._dynamic_tool_output(item)
             if (
-                str(item.get("tool") or "") == "exec"
+                owner is None
+                and str(item.get("tool") or "") == "exec"
                 # Codex code-mode dynamic tools are intentionally
                 # un-namespaced.  A namespaced lookalike must not be able to
                 # import usage into the parent turn.
@@ -1923,8 +2242,9 @@ class CodexClient(AgentClient):
                 content=output or "(no output)",
                 is_error=status == "failed" or item.get("success") is False,
             ))
-        # agentMessage completion: text was already streamed via deltas.
-        return out
+        # This thread's agentMessage completion: its text was already
+        # streamed via deltas.
+        return self._owned(out, owner)
 
     def _note_arrival(self, note: dict) -> None:
         """Remember a steered message's userMessage item when the transport
@@ -2014,6 +2334,7 @@ class CodexClient(AgentClient):
             last = self._turn_usage.get("last")
             counts = last if isinstance(last, dict) else None
         usage = self._normalize_usage(counts, self._turn_usage)
+        parent_usage_known = usage is not None
         if usage is None and self._ultracode_usage:
             # A turn can complete before app-server emits a parent tokenUsage
             # notification. Child usage is still authoritative and must not
@@ -2046,6 +2367,9 @@ class CodexClient(AgentClient):
             )
             if parent_cost is not None:
                 estimate = parent_cost + self._ultracode_estimated_cost
+        usage, estimate = self._add_subagent_usage(
+            usage, estimate, parent_usage_known=parent_usage_known,
+        )
         if self._effective_auth == "api_key":
             cost = estimate
             cost_basis = "api_billed" if estimate is not None else "unknown"
@@ -2081,6 +2405,47 @@ class CodexClient(AgentClient):
             error=error,
         )
 
+    def _add_subagent_usage(
+        self,
+        usage: ev.NormalizedUsage | None,
+        estimate: float | None,
+        *,
+        parent_usage_known: bool,
+    ) -> tuple[ev.NormalizedUsage | None, float | None]:
+        """The turn's usage and cost estimate with the sub-agent tokens that
+        no turn counted yet (their work in this turn, and after the last
+        one). Each sub-agent's tokens are priced at its own model. The turn
+        keeps them by thread under ``raw["subagents"]``. An unknown parent
+        cost stays unknown; with no parent usage at all, the estimate is the
+        sub-agents' cost."""
+        pending, self._subagent_usage = self._subagent_usage, {}
+        if not pending:
+            return usage, estimate
+        if usage is None:
+            usage = ev.NormalizedUsage()
+        cost = 0.0
+        priced = False
+        for entry in pending.values():
+            part = self._normalize_usage(entry["counts"])
+            if part is None:
+                continue
+            usage.input_tokens += part.input_tokens
+            usage.cache_read_tokens += part.cache_read_tokens
+            usage.output_tokens += part.output_tokens
+            part_cost = compute_cost(entry["model"], part, self._backend.codex.pricing)
+            if part_cost is not None:
+                cost += part_cost
+                priced = True
+        usage.raw["subagents"] = {
+            thread: {"model": entry["model"], **entry["counts"]}
+            for thread, entry in pending.items()
+        }
+        if estimate is not None:
+            estimate += cost
+        elif not parent_usage_known and priced:
+            estimate = cost
+        return usage, estimate
+
     def _reset_turn_usage_accounting(self) -> None:
         """Clear the per-turn token accounting at turn start. The cumulative
         baseline in ``_last_total`` stays."""
@@ -2108,41 +2473,30 @@ class CodexClient(AgentClient):
         if isinstance(total, dict):
             self._last_total = total
 
-    def _record_token_usage(self, usage: dict) -> None:
+    def _record_token_usage(self, usage: dict) -> bool:
         """Add a tokenUsage notification of the turn to the turn's usage.
+        Returns whether it was a model response.
 
         ``total`` is the cumulative counter of the thread and ``last`` its
         latest model response. The usage of the turn is the sum of the
-        increases in ``total``. A notification that does not increase
-        ``total`` is not a model response: codex also sends one after a
-        failed request, on a usage limit and after a compaction. A
-        ContextWindowExceeded error sets ``total`` to 0, and after that it
-        increases from 0.
+        increases in ``total`` (:func:`_usage_increase`). A notification
+        that does not increase ``total`` is not a model response: codex also
+        sends one after a failed request, on a usage limit and after a
+        compaction.
         """
         total = usage.get("total")
         if not isinstance(total, dict):
-            return
+            return False
         last = usage.get("last") if isinstance(usage.get("last"), dict) else {}
-        base = self._last_total
-        if base is None:
-            # No baseline (a resumed thread without the usage replay): use
-            # the total before this notification's response.
-            base = {
-                key: max(0, int(total.get(key) or 0) - int(last.get(key) or 0))
-                for key in _USAGE_KEYS
-            }
-        if int(total.get("inputTokens") or 0) < int(base.get("inputTokens") or 0):
-            base = {}  # the counters were reset to 0
-        increase = {
-            key: max(0, int(total.get(key) or 0) - int(base.get(key) or 0))
-            for key in _USAGE_KEYS
-        }
+        increase = _usage_increase(total, last, self._last_total)
         self._last_total = total
         counts = self._turn_counts or dict.fromkeys(_USAGE_KEYS, 0)
         self._turn_counts = {key: counts[key] + increase[key] for key in _USAGE_KEYS}
-        if any(increase.values()):
-            self._turn_response_count += 1
-            self._turn_context_tokens = int(last.get("inputTokens") or 0)
+        if not any(increase.values()):
+            return False
+        self._turn_response_count += 1
+        self._turn_context_tokens = int(last.get("inputTokens") or 0)
+        return True
 
     @staticmethod
     def _normalize_usage(
@@ -2584,7 +2938,8 @@ class CodexClient(AgentClient):
 
     async def interrupt(self, *, cancel_queued: bool = False) -> None:
         # ``cancel_queued`` is accepted for the protocol and ignored: Codex
-        # queues nothing between turns (collab agents live inside the turn).
+        # queues no turn of its own between turns. An interrupt ends this
+        # thread's turn; sub-agents run on, on their own threads.
         if self._thread_id and self._turn_id:
             try:
                 await self._transport.request("turn/interrupt", {
@@ -2632,17 +2987,32 @@ class CodexClient(AgentClient):
         return True
 
     async def stop_task(self, task_id: str) -> None:
-        # The app-server has no per-agent stop: collab agents end with the
-        # turn (interrupt).
-        raise BackendError("stop_task unsupported")
+        """Stop one sub-agent: interrupt the running turn of its thread (the
+        task id). Its ``turn/completed`` (``interrupted``) settles it. A
+        collab agent of an older CLI has no thread here: it ends with the
+        turn."""
+        agent = self._subagents.get(task_id)
+        if agent is None:
+            raise BackendError(f"no sub-agent with task id {task_id}")
+        if not agent.turn_id:
+            raise BackendError(f"sub-agent {agent.name} runs no turn")
+        try:
+            await self._transport.request("turn/interrupt", {
+                "threadId": agent.thread_id,
+                "turnId": agent.turn_id,
+            }, timeout=10.0)
+        except (CodexRpcError, TransportDiedError) as e:
+            raise BackendError(f"could not stop sub-agent {agent.name}: {e}") from e
 
     @property
     def supports_task_stop(self) -> bool:
-        return False
+        return True
 
     @property
     def interrupt_spares_background(self) -> bool:
-        return False
+        # Sub-agents are threads of their own: an interrupt of this thread's
+        # turn leaves them running (seen on app-server 0.177.4).
+        return True
 
     async def disconnect(self) -> None:
         await self._transport.close()
@@ -2650,15 +3020,33 @@ class CodexClient(AgentClient):
     def is_alive(self) -> bool:
         return self._transport.is_alive()
 
-    # -- idle stream: not supported (no autonomous turns) ------------------ #
+    # -- idle stream: sub-agent work between turns ------------------------ #
+    #
+    # This thread starts no turn of its own, but its sub-agents run on after
+    # a turn. Between turns, their notifications become sidechain events and
+    # task frames; this thread's own notifications only give the usage
+    # baseline (see _route_note).
 
-    def try_receive_idle_events(self) -> list[ev.AgentEvent] | None:
-        return None
+    def try_receive_idle_events(self) -> Any:
+        """The events of the next buffered notification: an awaitable of a
+        list (mapping an item can read a file for the diff panel), or
+        ``None`` when nothing is buffered or the app-server ended."""
+        queue = self._transport.notifications
+        if queue.empty():
+            return None
+        note = queue.get_nowait()
+        if note.get("method") == "__transport_died__":
+            # The next turn finds the transport dead (receive_turn).
+            return None
+        return self._route_note(note, in_turn=False)
 
     async def receive_idle_events(
         self, timeout: float | None,
     ) -> list[ev.AgentEvent] | None:
-        return None
+        note = await asyncio.wait_for(self._transport.notifications.get(), timeout)
+        if note.get("method") == "__transport_died__":
+            return None
+        return await self._route_note(note, in_turn=False)
 
     def buffer_used(self) -> int:
-        return 0
+        return self._transport.notifications.qsize()

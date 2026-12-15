@@ -280,6 +280,21 @@ describe('context usage', () => {
     expect(useChatStore.getState().contextUsage).toMatchObject({ context_tokens: 180000, num_turns: 3 });
   });
 
+  it('moves the meter after each model call of the running turn', () => {
+    useChatStore.setState({ contextUsage: null });
+    send({ type: 'context_usage', session_id: 's1', context_tokens: 12000, max_context_tokens: 272000 });
+    expect(useChatStore.getState().contextUsage).toMatchObject({
+      context_tokens: 12000, max_context_tokens: 272000, input_tokens: 0, num_turns: 0,
+    });
+
+    send({ type: 'done', session_id: 's1', usage, max_context_tokens: 272000, num_turns: 3, context_tokens: 30000 });
+    send({ type: 'context_usage', session_id: 's1', context_tokens: 41000, max_context_tokens: 272000 });
+    // The last turn's numbers stay for the popover.
+    expect(useChatStore.getState().contextUsage).toMatchObject({
+      context_tokens: 41000, num_turns: 3, cache_read_input_tokens: 60000,
+    });
+  });
+
   it('keeps it from the last usage when a session opens', async () => {
     const { api } = await import('../../api/client');
     vi.mocked(api.getMessages).mockResolvedValueOnce({

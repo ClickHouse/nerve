@@ -15,6 +15,8 @@ export type WSMessage =
   // usage.context_tokens: the context use measured after a compact.
   // context_tokens: the input tokens of the turn's last model call (Codex).
   | { type: 'done'; session_id: string; usage?: { input_tokens?: number; output_tokens?: number; cache_creation_input_tokens?: number; cache_read_input_tokens?: number; context_tokens?: number }; max_context_tokens?: number; num_turns?: number; context_tokens?: number }
+  // The context use after a model call of the running turn (Codex).
+  | { type: 'context_usage'; session_id: string; context_tokens: number; max_context_tokens?: number | null }
   | { type: 'stopped'; session_id: string }
   // client_msg_id: the refused message, when the error refuses a message (Nerve is shutting down).
   | { type: 'error'; session_id: string; error: string; client_msg_id?: string | null }
