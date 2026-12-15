@@ -13,16 +13,22 @@ direct message, a mention of the agent, a reply in a thread that the agent
 takes part in, a reaction, an interaction, or a command. A mention of the
 agent carries the ``self`` flag, so intake needs no capabilities.
 
+A thread keeps its session. A turn whose target has a thread, for a message
+or a reaction, continues the last session of its session key however long
+that session was idle, while the session exists and is not archived. Without
+such a session, a new one starts.
+
 The capabilities of the event's connection can give a behaviour (see
 :class:`~nerve.channels.hosted.contract.model.ConnectionBehaviour`). With the
 ``tool`` answer mode, the router sends nothing to the conversation for the
 turn, and the answer stays in the session. The turn's text then starts with
 a line that says so and names the reply tool, when the connection gives one
-(:func:`answer_note`). With the ``keep`` session mode, a conversation
-continues its last session however long it was idle, while that session is
-not archived or deleted. A connection without a behaviour, or whose
-capabilities Nerve does not have, has the ``post`` answer mode and the
-``rotate`` session mode: the session changes after the sticky period.
+(:func:`answer_note`). The session mode decides for a conversation that is
+one target. With ``keep``, it continues its last session however long it
+was idle, while that session is not archived or deleted, as a thread always
+does. A connection without a behaviour, or whose capabilities Nerve does not
+have, has the ``post`` answer mode and the ``rotate`` session mode: the
+session of such a conversation changes after the sticky period.
 
 An invoke event names the person that the gateway resolved from its author.
 In external mode, a message or reaction turn runs as that person, and an
@@ -1515,20 +1521,34 @@ class HostedChannel(BaseChannel):
         It is the session of the notification that the message replies to,
         while that session is open. When it closed while the message waited
         for its acknowledgement, the message goes on without it
-        (:meth:`_retarget`). Else, when the connection keeps sessions, it is
-        the conversation's last session. Else it is the session that the
-        router gives the message now.
+        (:meth:`_retarget`). Else it is the session that the message
+        continues however long it was idle (:meth:`_kept_session`). Else it
+        is the session that the router gives the message now.
         """
         if message.session_id is not None:
             session = await self.router.get_session(message.session_id)
             if session is not None and session.get("status") != "archived":
                 return message.session_id
             self._retarget(message, event)
-        if behaviour.keeps_session:
-            last = await self.router.get_last_session(message.channel_key)
-            if last is not None:
-                return last
+        last = await self._kept_session(message, behaviour)
+        if last is not None:
+            return last
         return await self.router.session_for_message(message)
+
+    async def _kept_session(self, message: InboundMessage, behaviour: ConnectionBehaviour) -> str | None:
+        """The session that *message* continues however long it was idle, or ``None``.
+
+        It is the last session of the message's session key, while that
+        session exists and is not archived. A message or a reaction whose
+        target has a thread always continues it: a thread keeps its session,
+        whatever the session mode of its connection. A message of a
+        conversation that is one target continues it when the connection
+        keeps sessions. With ``None``, the router gives the message its
+        session, which is a new one after the sticky period.
+        """
+        if not (behaviour.keeps_session or ":" in message.sender_id):
+            return None
+        return await self.router.get_last_session(message.channel_key)
 
     async def _read_attachment(
         self, event: Event, attachment: AttachmentReference, length: int,
@@ -1793,9 +1813,10 @@ class HostedChannel(BaseChannel):
         of that session, :func:`thread_note` comes first of all, before the
         answer note.
         When the session of the message closed after the check, the message
-        goes once more, without it (:meth:`_retarget`). For such a message,
-        when the connection keeps sessions, the turn goes to the
-        conversation's last session, if it still has one.
+        goes once more, without it (:meth:`_retarget`). Such a message, and
+        a message that has no session yet, goes to the session that it
+        continues however long it was idle (:meth:`_kept_session`), if it
+        still has one.
         """
         try:
             message.actor = await self.router.actor_for_principal(
@@ -1822,8 +1843,7 @@ class HostedChannel(BaseChannel):
                     return
                 except SessionClosedError:
                     self._retarget(message, event)
-            if behaviour.keeps_session:
-                message.session_id = await self.router.get_last_session(message.channel_key)
+            message.session_id = await self._kept_session(message, behaviour)
             await self.router.handle_message(message)
         except asyncio.CancelledError:
             raise
