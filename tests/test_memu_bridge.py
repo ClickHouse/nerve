@@ -1660,3 +1660,20 @@ class TestChatApi:
 
         with pytest.raises(ValueError, match="memory.chat_api"):
             NerveConfig.from_dict({"memory": {"chat_api": "completions"}})
+
+    def test_sdk_retries_are_off_except_on_bedrock(self):
+        """The chat wrapper retries 429 and 5xx; Bedrock keeps the SDK's
+        retries as well, which also cover a dropped connection."""
+        import anthropic
+
+        from nerve.config import NerveConfig
+        from nerve.memory.memu_bridge import MemUBridge
+
+        def retries(config: dict) -> int:
+            bridge = MemUBridge(NerveConfig.from_dict(config))
+            return bridge._make_chat_client("claude-test")._client.max_retries
+
+        assert retries({"anthropic_api_key": "test", "memory": {"chat_api": "messages"}}) == 0
+        assert retries({"provider": {
+            "type": "bedrock", "aws_access_key_id": "test", "aws_secret_access_key": "test",
+        }}) == anthropic.DEFAULT_MAX_RETRIES

@@ -2228,8 +2228,11 @@ class MemUBridge:
 
         Bedrock, the proxy, ``anthropic_base_url`` or api.anthropic.com, as
         for Nerve's other Anthropic clients. In external mode its requests
-        name the system actor as principal. SDK retries are off: the chat
-        wrapper of :meth:`_instrument_llm_timeouts` retries transient errors.
+        name the system actor as principal.
+
+        SDK retries are off, as on memU's OpenAI clients: the chat wrapper of
+        :meth:`_instrument_llm_timeouts` retries 429 and 5xx. Bedrock keeps
+        the SDK's retries, which also cover a dropped connection.
         """
         import anthropic
 
@@ -2237,7 +2240,7 @@ class MemUBridge:
             chat_model=chat_model,
             client=self.config.create_async_anthropic_client(
                 timeout=anthropic.Timeout(self._LLM_CALL_TIMEOUT, connect=10.0),
-                max_retries=0,
+                max_retries=None if self.config.provider.is_bedrock else 0,
             ),
         )
 
@@ -2390,7 +2393,8 @@ class MemUBridge:
                             pool_info = "unknown"
                             try:
                                 base = self._service._llm_clients.get(_prof)
-                                sdk = getattr(base, "client", None)
+                                # OpenAISDKClient.client, _AnthropicLLMClient._client
+                                sdk = getattr(base, "client", None) or getattr(base, "_client", None)
                                 transport = getattr(sdk, "_client", None)
                                 pool = getattr(transport, "_pool", None) or getattr(transport, "_transport", None)
                                 if pool:
