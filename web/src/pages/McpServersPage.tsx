@@ -1,7 +1,7 @@
 import { useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { RefreshCw, Zap, CheckCircle, XCircle, Clock, Plug } from '../components/ui/icons';
-import { Badge, Button } from '../components/ui';
+import { Badge, Button, PageHeader } from '../components/ui';
 import { useMcpStore, type McpServer } from '../stores/mcpStore';
 import { formatMcpName } from '../utils/formatMcpName';
 
@@ -77,23 +77,21 @@ export function McpServersPage() {
 
   return (
     <div className="flex-1 flex flex-col h-full overflow-hidden">
-      {/* Header */}
-      <div className="flex items-center justify-between px-4 py-3 border-b border-border shrink-0">
-        <div className="flex items-center gap-2">
-          <h1 className="text-sm font-medium text-text">MCP Servers</h1>
-          <Badge>{servers.length}</Badge>
-        </div>
-        <Button
-          variant="subtle"
-          size="xs"
-          onClick={reloadServers}
-          disabled={reloading}
-          title="Reload MCP config from YAML files"
-        >
-          <RefreshCw size={12} className={reloading ? 'animate-spin' : ''} />
-          Reload
-        </Button>
-      </div>
+      <PageHeader
+        title={<span className="inline-flex items-center gap-2">MCP servers <Badge>{servers.length}</Badge></span>}
+        actions={
+          <Button
+            variant="subtle"
+            size="xs"
+            onClick={reloadServers}
+            disabled={reloading}
+            title="Reload MCP config from YAML files"
+          >
+            <RefreshCw size={12} className={reloading ? 'animate-spin' : ''} />
+            Reload
+          </Button>
+        }
+      />
 
       {/* Content */}
       <div className="flex-1 overflow-y-auto p-4">

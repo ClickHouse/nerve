@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 // import { useNavigate } from 'react-router-dom';
 import { api } from '../api/client';
 import { Server, HardDrive, RefreshCw, Clock, CheckCircle2, XCircle, Database, Activity, Brain, Play, Loader2, DollarSign, Zap, BarChart3, ExternalLink } from '../components/ui/icons';
-import { Button, IconButton } from '../components/ui';
+import { Button, IconButton, PageHeader } from '../components/ui';
 import { ExternalAgentsSection } from '../components/ExternalAgents/ExternalAgentsSection';
 import { StatusBadge } from '../components/Cron/controls';
 import { httpLink } from '../utils/httpLink';
@@ -103,12 +103,14 @@ export function DiagnosticsPage() {
 
   return (
     <div className="h-full overflow-y-auto">
-      <div className="border-b border-border-subtle px-6 py-3 flex items-center justify-between bg-bg shrink-0">
-        <h1 className="text-lg font-semibold">Diagnostics</h1>
-        <IconButton label="Refresh diagnostics" onClick={load}>
-          <RefreshCw size={16} />
-        </IconButton>
-      </div>
+      <PageHeader
+        title="Diagnostics"
+        actions={
+          <IconButton label="Refresh diagnostics" onClick={load}>
+            <RefreshCw size={16} />
+          </IconButton>
+        }
+      />
 
       <div className="p-6 max-w-5xl mx-auto space-y-6">
         {/* System Info */}
