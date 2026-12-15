@@ -224,7 +224,9 @@ session's runtime starts, so they apply to runtimes started after the change.
   can be stopped on its own (Stop interrupts its thread's turn), and it can
   run on after the turn that spawned it. Its tokens are priced at its own
   model and counted in the session cost with the next turn that ends, as a
-  Claude background agent's spend is. A message from the orchestrator to an
+  Claude background agent's spend is. Spend that no turn counted yet is
+  kept by the runtime: when the runtime stops first (the idle stop after
+  `sessions.client_idle_timeout_minutes`, or a restart), it is not counted. A message from the orchestrator to an
   agent that ended starts a new run of the same record. Its brief is its
   name: the app-server does not report the spawn's message. Collab agents
   of an older Codex CLI stay read-only records (no per-agent stop, no

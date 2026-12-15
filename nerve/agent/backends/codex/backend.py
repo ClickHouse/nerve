@@ -1740,6 +1740,7 @@ class CodexClient(AgentClient):
         if method == "turn/started":
             turn = params.get("turn") or {}
             agent.turn_id = str(turn.get("id") or "") or None
+            agent.last_text = ""  # a new run: its answer is its own
             return [ev.SystemEvent(subtype="task_started", data={
                 "task_id": agent.thread_id,
                 "tool_use_id": agent.spawn_id,
@@ -3039,9 +3040,11 @@ class CodexClient(AgentClient):
         deltas a second, and the transport fails when its queue is full:
         one notification per batch would not keep up."""
         queue = self._transport.notifications
-        if queue.empty():
+        # What a turn start took from the queue and did not map (the turn
+        # did not start) comes first.
+        notes, self._held_notes = self._held_notes, []
+        if not notes and queue.empty():
             return None
-        notes: list[dict] = []
         while not queue.empty() and len(notes) < _IDLE_NOTES_PER_BATCH:
             note = queue.get_nowait()
             if note.get("method") == "__transport_died__":
@@ -3067,4 +3070,4 @@ class CodexClient(AgentClient):
         return await self._route_note(note, in_turn=False)
 
     def buffer_used(self) -> int:
-        return self._transport.notifications.qsize()
+        return self._transport.notifications.qsize() + len(self._held_notes)

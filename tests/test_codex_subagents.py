@@ -581,3 +581,42 @@ async def test_one_idle_batch_maps_many_buffered_notifications(tmp_path):
     (text,) = await client.try_receive_idle_events()     # the rest and the answer
     assert text.text == "x" * 700
     assert client.try_receive_idle_events() is None
+
+
+@pytest.mark.asyncio
+async def test_a_later_run_does_not_reuse_the_answer_of_an_earlier_one(tmp_path):
+    client = _client(tmp_path)
+    await _spawned(client)
+    await _route(client, _note("turn/started", {"threadId": CHILD, "turn": {"id": CHILD_TURN}}))
+    await _route(client, _on(CHILD, CHILD_TURN, "item/completed", item={
+        "type": "agentMessage", "id": "m1", "text": "first answer",
+    }))
+    await _route(client, _note("turn/completed", {
+        "threadId": CHILD, "turn": {"id": CHILD_TURN, "status": "completed", "items": []},
+    }))
+    await _route(client, _note("turn/started", {"threadId": CHILD, "turn": {"id": "turn-child-2"}}))
+    (end,) = await _route(client, _note("turn/completed", {
+        "threadId": CHILD, "turn": {"id": "turn-child-2", "status": "completed", "items": []},
+    }))
+    assert "result" not in end.data and "summary" not in end.data
+
+
+@pytest.mark.asyncio
+async def test_the_idle_stream_maps_what_a_failed_turn_start_held(tmp_path):
+    client = _client(tmp_path)
+    await _spawned(client)
+    client._turn_id = None
+
+    async def _refuse(method, params=None, timeout=None):
+        raise RuntimeError("turn/start refused")
+
+    client._transport.request = _refuse
+    client._transport.notifications.put_nowait(_on(CHILD, CHILD_TURN, "item/completed", item={
+        "type": "agentMessage", "id": "m", "text": "held answer",
+    }))
+    with pytest.raises(RuntimeError):
+        await client.start_turn(TurnInput(text="next"))
+    assert client.buffer_used() == 1
+    (text,) = await client.try_receive_idle_events()
+    assert (text.text, text.parent_tool_use_id) == ("held answer", SPAWN)
+    assert client.buffer_used() == 0 and client.try_receive_idle_events() is None
