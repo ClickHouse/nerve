@@ -77,7 +77,10 @@ ENGINE_BACKENDS = {ENGINE_CLAUDE: "claude", ENGINE_CODEX: "codex"}
 # Spec keys accepted by start_run; everything else is dropped.
 _SPEC_KEYS = {"prompt", "model", "effort", "cwd", "sandbox"}
 
-# Valid per-run sandbox overrides (codex sessions only; claude ignores it).
+# Valid per-run sandbox overrides (codex-ultracode runs only; refused for
+# claude-workflow), from the most to the least restrictive. The cap of
+# start_run depends on this order (a test checks it against the modes that
+# codex.sandbox accepts).
 _SANDBOX_MODES = ("read-only", "workspace-write", "danger-full-access")
 
 # Cap stored result/error text.
@@ -244,8 +247,18 @@ class WorkflowRunService:
         run_id: str | None = None,
         *,
         attribution: Attribution = UNATTRIBUTED,
+        cap_sandbox: bool = False,
     ) -> dict:
         """Validate, persist, journal, and (slots permitting) dispatch.
+
+        ``cap_sandbox`` (set for the requests of sessions and people:
+        ``workflow_run_start`` and ``POST /api/workflow-runs``) refuses a
+        ``spec.sandbox`` that is less restrictive than the live
+        ``codex.sandbox``, and any ``spec.sandbox`` when ``codex.sandbox`` is
+        not a known mode: the requested mode is equal to or stricter than
+        ``codex.sandbox``, never looser. Callers that take the mode from
+        operator config (the review-loop verifier, a cron ``workflow:``
+        block) leave it off.
 
         ``run_id`` lets a controller pre-generate the id and persist its own
         intent row before dispatch (the review-loop outbox pattern). A reused
@@ -287,6 +300,21 @@ class WorkflowRunService:
                 # hide a config mistake; fail loud instead.
                 raise WorkflowRunError(
                     "spec.sandbox is only supported for codex-ultracode runs"
+                )
+            configured = str(self.config.codex.sandbox)
+            if cap_sandbox and configured not in _SANDBOX_MODES:
+                raise WorkflowRunError(
+                    f"spec.sandbox is refused: codex.sandbox ({configured!r}) "
+                    f"is not one of {', '.join(_SANDBOX_MODES)}"
+                )
+            if (
+                cap_sandbox
+                and _SANDBOX_MODES.index(sandbox) > _SANDBOX_MODES.index(configured)
+            ):
+                raise WorkflowRunError(
+                    f"spec.sandbox {sandbox!r} is less restrictive than "
+                    f"codex.sandbox ({configured!r}): a run can only tighten "
+                    "the sandbox"
                 )
 
         try:
@@ -496,7 +524,16 @@ class WorkflowRunService:
             )
         else:
             budget_line = "- No budget cap is set for this run."
-        if run["engine"] == ENGINE_CODEX:
+        sandbox = str(spec.get("sandbox") or self.config.codex.sandbox)
+        if run["engine"] == ENGINE_CODEX and sandbox != "danger-full-access":
+            # Ultracode workers run as commands of this session, so they get
+            # its sandbox: no loopback TCP to the token broker, no model
+            # endpoint, no journal under codex.home_dir.
+            orchestrate = (
+                "- Do not start Ultracode runs: their workers cannot work in "
+                f"this run's sandbox ({sandbox}). Do the work in this session."
+            )
+        elif run["engine"] == ENGINE_CODEX:
             orchestrate = (
                 "- Orchestrate with Ultracode multi-agent runs when the task "
                 "benefits from parallel workers."

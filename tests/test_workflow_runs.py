@@ -34,10 +34,11 @@ from nerve.agent.tools.handlers.workflow_runs import (
     workflow_run_status_handler,
 )
 from nerve.agent.tools.registry import ToolContext
-from nerve.config import NerveConfig
+from nerve.config import _CODEX_SANDBOX_MODES, NerveConfig
 from nerve.db.usage import estimate_turn_cost
 from nerve.identity import Actor, attribution_for
 from nerve.workflows.service import (
+    _SANDBOX_MODES,
     ENGINE_CLAUDE,
     ENGINE_CODEX,
     WorkflowRunError,
@@ -1009,6 +1010,123 @@ class TestWorkflowRunTools:
         )
         assert "No workflow runs with status 'done'" in none_match.content[0]["text"]
 
+    # -- per-run Codex sandbox ------------------------------------------ #
+
+    @pytest.mark.parametrize(
+        ("configured", "requested"),
+        [
+            ("danger-full-access", "workspace-write"),
+            ("danger-full-access", "read-only"),
+            ("workspace-write", "read-only"),
+            ("workspace-write", "workspace-write"),
+        ],
+    )
+    async def test_start_tightens_the_sandbox(
+        self, tool_service, db, engine, configured, requested,
+    ):
+        tool_service.config.codex.sandbox = configured
+        result = await workflow_run_start_handler(_ctx(db, engine), {
+            "engine": "codex-ultracode",
+            "prompt": "review the change",
+            "budget_usd": 3.0,
+            "sandbox": requested,
+        })
+        assert not result.is_error, result.content[0]["text"]
+        runs = await db.list_workflow_runs()
+        assert runs[0]["spec"]["sandbox"] == requested
+        await _drain(tool_service)
+        call = engine.sessions.get_or_create.call_args
+        assert call.kwargs["metadata"] == {"codex_sandbox": requested}
+
+    @pytest.mark.parametrize(
+        ("configured", "requested"),
+        [
+            ("workspace-write", "danger-full-access"),
+            ("read-only", "workspace-write"),
+            ("read-only", "danger-full-access"),
+        ],
+    )
+    async def test_start_refuses_a_looser_sandbox(
+        self, tool_service, db, engine, configured, requested,
+    ):
+        tool_service.config.codex.sandbox = configured
+        result = await workflow_run_start_handler(_ctx(db, engine), {
+            "engine": "codex-ultracode",
+            "prompt": "review the change",
+            "budget_usd": 3.0,
+            "sandbox": requested,
+        })
+        assert result.is_error
+        assert "less restrictive than codex.sandbox" in result.content[0]["text"]
+        assert await db.list_workflow_runs() == []
+
+    async def test_start_refuses_a_sandbox_when_the_configured_one_is_unknown(
+        self, tool_service, db, engine,
+    ):
+        # An inactive codex section can load with an invalid mode.
+        tool_service.config.codex.sandbox = "workspace_write"
+        result = await workflow_run_start_handler(_ctx(db, engine), {
+            "engine": "codex-ultracode",
+            "prompt": "p",
+            "budget_usd": 3.0,
+            "sandbox": "read-only",
+        })
+        assert result.is_error
+        assert "is not one of" in result.content[0]["text"]
+        assert await db.list_workflow_runs() == []
+
+    @pytest.mark.parametrize("args", [{}, {"sandbox": ""}])
+    async def test_start_without_sandbox_uses_the_configured_one(
+        self, tool_service, db, engine, args,
+    ):
+        tool_service.config.codex.sandbox = "workspace-write"
+        result = await workflow_run_start_handler(_ctx(db, engine), {
+            "engine": "codex-ultracode", "prompt": "p", "budget_usd": 3.0, **args,
+        })
+        assert not result.is_error, result.content[0]["text"]
+        assert "sandbox" not in (await db.list_workflow_runs())[0]["spec"]
+        await _drain(tool_service)
+        assert engine.sessions.get_or_create.call_args.kwargs["metadata"] is None
+
+    async def test_start_refuses_a_sandbox_for_claude(self, tool_service, db, engine):
+        result = await workflow_run_start_handler(_ctx(db, engine), {
+            "engine": "claude-workflow",
+            "prompt": "p",
+            "budget_usd": 3.0,
+            "sandbox": "read-only",
+        })
+        assert result.is_error
+        assert "only supported for codex-ultracode" in result.content[0]["text"]
+        assert await db.list_workflow_runs() == []
+
+    async def test_service_default_does_not_cap(self, service):
+        """A caller that takes the mode from operator config (the review-loop
+        verifier) can still run a leg looser than codex.sandbox."""
+        service.config.codex.sandbox = "workspace-write"
+        run = await service.start_run(
+            ENGINE_CODEX, {"prompt": "p", "sandbox": "danger-full-access"}, 5.0,
+        )
+        assert run["spec"]["sandbox"] == "danger-full-access"
+        await _drain(service)
+
+    @pytest.mark.parametrize(
+        ("configured", "spec_sandbox"),
+        [("danger-full-access", "workspace-write"), ("read-only", "")],
+    )
+    async def test_a_sandboxed_codex_run_is_told_not_to_start_ultracode(
+        self, service, engine, configured, spec_sandbox,
+    ):
+        service.config.codex.sandbox = configured
+        spec = {"prompt": "p", **({"sandbox": spec_sandbox} if spec_sandbox else {})}
+        await service.start_run(ENGINE_CODEX, spec, 5.0)
+        await _drain(service)
+        message = engine.run.call_args.kwargs["user_message"]
+        assert "Do not start Ultracode runs" in message
+        assert "Orchestrate with Ultracode" not in message
+
+    def test_sandbox_modes_match_the_codex_config(self):
+        # The cap compares positions in this tuple: same modes, same order.
+        assert _SANDBOX_MODES == _CODEX_SANDBOX_MODES
 
 # --------------------------------------------------------------------------- #
 #  Review-fix regressions (adversarial review pass, 2026-07)                   #

@@ -148,6 +148,20 @@ class CronJob:
                 f"Cron job {self.id!r}: workflow needs a positive finite "
                 f"numeric 'budget_usd', got {budget!r}"
             )
+        sandbox = w.get("sandbox")
+        if sandbox is not None and sandbox != "":
+            from nerve.workflows.service import _SANDBOX_MODES, ENGINE_CODEX
+
+            if not isinstance(sandbox, str) or sandbox not in _SANDBOX_MODES:
+                raise ValueError(
+                    f"Cron job {self.id!r}: workflow 'sandbox' must be one of "
+                    f"{', '.join(_SANDBOX_MODES)}, got {sandbox!r}"
+                )
+            if str(w.get("engine") or "").strip() != ENGINE_CODEX:
+                raise ValueError(
+                    f"Cron job {self.id!r}: workflow 'sandbox' is only "
+                    f"supported for {ENGINE_CODEX} runs"
+                )
 
     def resolve_prompt(self) -> str:
         """Return the effective prompt for a run.

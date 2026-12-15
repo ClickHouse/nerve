@@ -35,6 +35,7 @@ Spec fields:
 | `model` | no | Model override (default: the backend's configured model — `agent.model` / `codex.model`) |
 | `effort` | no | Reasoning effort override (`low`/`medium`/`high`/`xhigh`/`max`) |
 | `cwd` | no | Working directory for the run's session; must exist (default: `workspace`) |
+| `sandbox` | no | `codex-ultracode` only: the Codex sandbox of the run's session (`read-only`, `workspace-write` or `danger-full-access`; default: `codex.sandbox`). Through `workflow_run_start` and `POST /api/workflow-runs` it must be equal to or stricter than `codex.sandbox`, never looser, and it is refused when `codex.sandbox` is not a known mode (checked when the run is requested; a queued run is not checked again). Example: `workspace-write` for a run that reads untrusted input on an instance with `codex.sandbox: danger-full-access`. `workspace-write` and `read-only` block the network only for the commands that Codex runs: web search (`codex.web_search`) and MCP tools, Nerve's included, work outside the sandbox. They also switch off Ultracode for the run: its workers run as commands of the session, so they cannot reach the token broker on loopback or the model endpoint, or write their journal under `codex.home_dir`, and the run's prompt tells the agent not to start them |
 
 Budget containment: a run's own session cannot call `workflow_run_start`
 or `workflow_run_kill` — nested runs would spend outside the parent's cap
@@ -196,7 +197,7 @@ survives session deletion — the journal directory keeps the details.
 
 | Tool | Arguments |
 |------|-----------|
-| `workflow_run_start` | `engine`, `prompt`, `budget_usd` (required); `title`, `model`, `effort`, `cwd` |
+| `workflow_run_start` | `engine`, `prompt`, `budget_usd` (required); `title`, `model`, `effort`, `cwd`, `sandbox` |
 | `workflow_run_status` | `run_id` |
 | `workflow_run_kill` | `run_id`, `reason` |
 | `workflow_run_list` | `status` (`active`, exact status, or empty), `limit` |
@@ -224,7 +225,7 @@ only.
 | Endpoint | Description |
 |----------|-------------|
 | `GET /api/workflow-runs?status=&limit=&offset=` | List runs, newest first (`status`: `active`, exact, or empty) |
-| `POST /api/workflow-runs` | Start a run: `{engine, prompt, budget_usd, title?, model?, effort?, cwd?}` |
+| `POST /api/workflow-runs` | Start a run: `{engine, prompt, budget_usd, title?, model?, effort?, cwd?, sandbox?}` |
 | `GET /api/workflow-runs/{id}` | Run detail (`spec.prompt` trimmed to 500 chars on the wire) |
 | `POST /api/workflow-runs/{id}/kill` | Terminate: `{reason?}`; idempotent on terminal runs |
 | `GET /api/workflow-runs/{id}/journal` | Journal contents: run snapshot, events, result |
@@ -256,14 +257,16 @@ jobs:
       engine: claude-workflow
       prompt: "Audit yesterday's ingest batch under samples/ for ..."
       budget_usd: 10
-      title: Nightly sample audit   # optional — model/effort/cwd too
+      title: Nightly sample audit   # optional — model/effort/cwd/sandbox too
 ```
 
 The block mirrors the REST/MCP spec: `engine`, `prompt`, `budget_usd`
 (required, positive, finite), `title` (defaults to the job id), `model`,
-`effort`, `cwd` (optional). `workflow` takes precedence over
-`prompt`/`prompt_file`. The job is fire-and-forget: the cron log records
-only the launch — no cron session is created, and the run sends its own
+`effort`, `cwd`, `sandbox` (optional). `sandbox` needs `engine:
+codex-ultracode`; it is operator config, so it is not capped by
+`codex.sandbox`. `workflow` takes precedence over `prompt`/`prompt_file`.
+The job is fire-and-forget: the cron log records only the launch — no
+cron session is created, and the run sends its own
 budget/completion/failure notifications. General job fields (schedule,
 gates, enabled) are unchanged — see [cron.md](cron.md).
 
