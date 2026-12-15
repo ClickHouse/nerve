@@ -16,6 +16,7 @@ import { safeAreaInsets } from '../../utils/safeArea';
 import { forkChat } from '../../utils/forkChat';
 import { ATTENTION_TONE, blockedOnYou, needsYou } from '../../utils/sessionAttention';
 import { AttentionReason, SessionListSummary, WaitingMark } from './SessionAttention';
+import { CronSection } from './CronSection';
 
 /** Strip leading '#' and 'Implement: ' prefixes from generated titles. */
 function cleanTitle(session: Session): string {
@@ -748,7 +749,10 @@ export function SessionSidebar({ sessions, activeSession, agentStatus, onCreate,
               </div>
             )}
 
-            {/* System sessions (cron/hook) — lazy: nothing fetched until expanded, dropped on collapse, so the next expand repeats the identical request. */}
+            {/* The cron jobs, one row for a job with its chats under it. */}
+            <CronSection activeSession={activeSession} onSelect={handleSelect} />
+
+            {/* Every system session (cron/hook) as a plain list, for what the cron section does not reach: a hook's chats, the chats of a job that is gone, runs older than the run history. Lazy: nothing fetched until expanded, dropped on collapse, so the next expand repeats the identical request. */}
             {systemCount > 0 && (
               <div className="mt-2 border-t border-border-subtle pt-1">
                 <Button
@@ -770,7 +774,7 @@ export function SessionSidebar({ sessions, activeSession, agentStatus, onCreate,
                   }
                   <Bot size={10} className="text-text-faint" />
                   <span className="text-2xs uppercase tracking-wider text-text-faint font-medium">
-                    System ({systemCount})
+                    System chats ({systemCount})
                   </span>
                 </Button>
 

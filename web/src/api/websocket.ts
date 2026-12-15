@@ -76,6 +76,9 @@ export type WSMessage =
   // `background_count` is the number of live agents of the session.
   | { type: 'session_running'; session_id: string; is_running: boolean; pending_wakeup_at?: string | null; pending_wakeup_created_by_actor_id?: string | null; pending_wakeup_caused_by_actor_id?: string | null; has_background_tasks?: boolean; background_count?: number }
   | { type: 'session_awaiting_input'; session_id: string; awaiting: boolean }
+  // Global: a run of a cron job started (it is in the run log, in the chat
+  // `session_id`) or ended (its row in the run log is closed).
+  | { type: 'cron_run'; session_id: string | null; job_id: string; running: boolean }
   // Kept by the server for one release for old tabs; the agent roster replaces it.
   | { type: 'background_tasks_update'; session_id: string; tasks: { task_id: string; label: string; tool: string; status: 'running' | 'done' | 'failed' | 'timeout' }[] }
   | { type: 'workflow_progress'; session_id: string; tool_use_id: string; workflow: WorkflowSnapshot }

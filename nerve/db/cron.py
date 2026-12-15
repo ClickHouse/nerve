@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Collection, Iterable
 from datetime import UTC, datetime
 
 from nerve.db.usage import _CRON_RUN_STAMP_GLOB
@@ -119,17 +119,30 @@ def _ranked(where: str = "") -> str:
     )
 
 
-def _logs_filter(job_id: str | None, empty: bool | None) -> tuple[str, tuple]:
+def _existing_session(run: str) -> str:
+    """SQL for the session id of the run ``run`` (a table name) when that
+    session exists, else NULL: a session can be deleted, and a link to it
+    would open nothing."""
+    return f"(SELECT s.id FROM sessions AS s WHERE s.id = {run}.session_id)"
+
+
+def _logs_filter(
+    job_id: str | None, empty: bool | None, session_id: str | None = None,
+) -> tuple[str, tuple]:
     """The WHERE clause and its parameters for a list of runs.
 
     ``empty``: None for all runs, False without the runs that found nothing
-    new, True for only those runs.
+    new, True for only those runs. ``session_id``: only the runs in that
+    session.
     """
     clauses: list[str] = []
     params: tuple = ()
     if job_id:
         clauses.append("job_id = ?")
         params = (job_id,)
+    if session_id:
+        clauses.append("session_id = ?")
+        params = (*params, session_id)
     if empty is not None:
         clauses.append(EMPTY_RUN if empty else f"NOT {EMPTY_RUN}")
     return ("WHERE " + " AND ".join(clauses) if clauses else ""), params
@@ -179,14 +192,16 @@ class CronStore:
         error: str | None = None,
         session_id: str | None = None,
         records: int | None = None,
+        summary: str | None = None,
     ) -> None:
         """Close a run. ``records``: the records that a source run fetched
-        (stored, plus dropped by the inbox guardrail)."""
+        (stored, plus dropped by the inbox guardrail). ``summary``: the
+        result of an agent run in one line (:mod:`nerve.cron.summary`)."""
         now = utc_now_iso()
         await self._write(
             "UPDATE cron_logs SET finished_at = ?, status = ?, output = ?, error = ?, "
-            "session_id = COALESCE(?, session_id), records = ? WHERE id = ?",
-            (now, status, output, error, session_id, records, log_id),
+            "session_id = COALESCE(?, session_id), records = ?, summary = ? WHERE id = ?",
+            (now, status, output, error, session_id, records, summary, log_id),
         )
 
     async def log_cron_missed(
@@ -214,31 +229,71 @@ class CronStore:
 
     async def get_cron_logs(
         self, job_id: str | None = None, limit: int = 50, offset: int = 0,
-        *, hide_empty: bool = False,
+        *, hide_empty: bool = False, session_id: str | None = None,
     ) -> list[dict]:
         """Runs newest first. ``hide_empty`` leaves out the source runs that
-        found nothing new (see :data:`EMPTY_RUN`)."""
-        where, params = _logs_filter(job_id, False if hide_empty else None)
+        found nothing new (see :data:`EMPTY_RUN`). ``session_id``: only the
+        runs in that session.
+
+        Each run has ``session_cost_usd``: what its session has cost so far,
+        or None when the run has no session that still exists. For a job
+        with a session per run that is the cost of the run; a persistent
+        job's runs share a session and so its cost.
+        """
+        where, params = _logs_filter(job_id, False if hide_empty else None, session_id)
         # Secondary sort on id keeps pagination stable when several runs
-        # share the same started_at second.
+        # share the same started_at second. The cost is read for the rows of
+        # the page only.
         async with self._read(
-            f"SELECT * FROM cron_logs {where} "
-            "ORDER BY started_at DESC, id DESC LIMIT ? OFFSET ?",
+            "SELECT l.*, (SELECT s.total_cost_usd FROM sessions AS s WHERE s.id = l.session_id) "
+            f"AS session_cost_usd FROM (SELECT * FROM cron_logs {where} "
+            "ORDER BY started_at DESC, id DESC LIMIT ? OFFSET ?) AS l "
+            "ORDER BY l.started_at DESC, l.id DESC",
             (*params, limit, offset),
+        ) as cursor:
+            return [dict(row) async for row in cursor]
+
+    async def get_cron_chats(self, job_id: str, limit: int = 5) -> list[dict]:
+        """The chats of a job, newest first: one row for each session that
+        runs of the job ran in and that still exists.
+
+        A row is the latest run in the session (``id``, ``status``,
+        ``started_at``, ``finished_at``, ``summary``, ``error``) with
+        ``session_id``, ``runs`` (the runs in the session), ``first_started_at``
+        (the start of the earliest of them) and ``cost_usd`` (what the
+        session has cost). A job with a session per run has one run in each
+        chat; a persistent job has all the runs of one generation. A
+        ``missed`` row is not a run and has no session.
+        """
+        async with self._read(
+            "SELECT l.id, l.job_id, l.session_id, l.status, l.started_at, l.finished_at, "
+            "l.summary, l.error, g.runs, g.first_started_at, s.total_cost_usd AS cost_usd "
+            "FROM (SELECT session_id, COUNT(*) AS runs, MIN(started_at) AS first_started_at, "
+            "MAX(id) AS last_id FROM cron_logs WHERE job_id = ? AND session_id IS NOT NULL "
+            "AND status IS NOT 'missed' GROUP BY session_id) AS g "
+            "JOIN cron_logs AS l ON l.id = g.last_id "
+            "JOIN sessions AS s ON s.id = g.session_id "
+            "ORDER BY l.started_at DESC, l.id DESC LIMIT ?",
+            (job_id, limit),
         ) as cursor:
             return [dict(row) async for row in cursor]
 
     async def count_cron_logs(
         self, job_id: str | None = None, *, hide_empty: bool = False,
+        session_id: str | None = None,
     ) -> int:
-        return await self._count_cron_logs(job_id, False if hide_empty else None)
+        return await self._count_cron_logs(job_id, False if hide_empty else None, session_id)
 
-    async def count_empty_cron_logs(self, job_id: str | None = None) -> int:
+    async def count_empty_cron_logs(
+        self, job_id: str | None = None, *, session_id: str | None = None,
+    ) -> int:
         """The number of source runs that found nothing new."""
-        return await self._count_cron_logs(job_id, True)
+        return await self._count_cron_logs(job_id, True, session_id)
 
-    async def _count_cron_logs(self, job_id: str | None, empty: bool | None) -> int:
-        where, params = _logs_filter(job_id, empty)
+    async def _count_cron_logs(
+        self, job_id: str | None, empty: bool | None, session_id: str | None = None,
+    ) -> int:
+        where, params = _logs_filter(job_id, empty, session_id)
         async with self._read(
             f"SELECT COUNT(*) FROM cron_logs {where}", params,
         ) as cursor:
@@ -267,19 +322,76 @@ class CronStore:
         return stats
 
     async def get_last_cron_runs(self) -> dict[str, dict]:
-        """Per job, its latest run: ``{job_id: {"status", "started_at", "finished_at"}}``.
+        """Per job, its latest run:
+        ``{job_id: {"status", "started_at", "finished_at", "session_id"}}``.
 
-        ``status`` is None while the run is going.
+        ``status`` is None while the run is going. ``session_id`` is None
+        for a run without a session, and when its session no longer exists.
         """
         async with self._read(
-            f"SELECT job_id, status, started_at, finished_at FROM ({_ranked()}) "
-            "WHERE row_rank = 1",
+            "SELECT r.job_id, r.status, r.started_at, r.finished_at, "
+            f"{_existing_session('r')} AS session_id FROM ({_ranked()}) AS r "
+            "WHERE r.row_rank = 1",
         ) as cursor:
             return {
                 row["job_id"]: {
                     "status": row["status"],
                     "started_at": row["started_at"],
                     "finished_at": row["finished_at"],
+                    "session_id": row["session_id"],
+                }
+                async for row in cursor
+            }
+
+    async def get_last_finished_cron_runs(self) -> dict[str, dict]:
+        """Per job, its latest run that has a result (``success`` or ``error``):
+        ``{job_id: {"status", "started_at", "finished_at", "summary", "error", "session_id"}}``.
+
+        While a run of the job is going, this is the run before it. A
+        ``missed`` row is not a run with a result. A job that has no such
+        run has no entry. ``session_id`` is None when the session of the run
+        no longer exists.
+        """
+        keys = ("status", "started_at", "finished_at", "summary", "error")
+        async with self._read(
+            f"SELECT r.job_id, {', '.join(f'r.{key}' for key in keys)}, "
+            f"{_existing_session('r')} AS session_id "
+            f"FROM ({_ranked(f'WHERE {_COMPLETED}')}) AS r WHERE r.row_rank = 1",
+        ) as cursor:
+            return {
+                row["job_id"]: {key: row[key] for key in (*keys, "session_id")}
+                async for row in cursor
+            }
+
+    async def get_running_cron_runs(self, log_ids: Collection[int]) -> dict[str, dict]:
+        """Per job with a run that goes on:
+        ``{job_id: {"runs", "started_at", "session_id"}}``.
+
+        ``log_ids`` are the rows of the runs that are in progress, as the
+        cron service knows them. A row without a result does not tell by
+        itself: a process that stopped during a run left its row behind.
+
+        ``runs`` is how many of the job's runs go on: a run that somebody
+        starts by hand can overlap a scheduled one. ``started_at`` and
+        ``session_id`` are of the one that started last. A job with no such
+        run has no entry.
+        """
+        if not log_ids:
+            return {}
+        marks = ", ".join("?" * len(log_ids))
+        async with self._read(
+            "SELECT r.job_id, r.runs, r.started_at, r.session_id "
+            "FROM (SELECT *, COUNT(*) OVER (PARTITION BY job_id) AS runs, "
+            "ROW_NUMBER() OVER (PARTITION BY job_id ORDER BY started_at DESC, id DESC) "
+            f"AS row_rank FROM cron_logs WHERE id IN ({marks}) AND status IS NULL) AS r "
+            "WHERE r.row_rank = 1",
+            tuple(log_ids),
+        ) as cursor:
+            return {
+                row["job_id"]: {
+                    "runs": row["runs"],
+                    "started_at": row["started_at"],
+                    "session_id": row["session_id"],
                 }
                 async for row in cursor
             }

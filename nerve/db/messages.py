@@ -469,6 +469,34 @@ class MessageStore:
             row = await cursor.fetchone()
         return dict(row) if row else None
 
+    async def last_message_id(self, session_id: str) -> int:
+        """The ID of the message that the session stored last, or 0 for a
+        session with no message (or no session). A message that the session
+        stores later has a higher ID."""
+        async with self.db.execute(
+            "SELECT MAX(id) FROM messages WHERE session_id = ?", (session_id,),
+        ) as cursor:
+            row = await cursor.fetchone()
+        return (row[0] if row else None) or 0
+
+    async def last_message_after(
+        self, session_id: str, role: str, after_id: int,
+    ) -> dict | None:
+        """The message of ``role`` that the session stored last with an ID
+        above ``after_id`` (see :meth:`last_message_id`), or ``None``.
+
+        Unlike :meth:`last_message_of_role`, a message with no content
+        counts: the caller asks what was written since ``after_id``, and a
+        turn that wrote nothing is an answer to that too.
+        """
+        async with self.db.execute(
+            "SELECT * FROM messages WHERE session_id = ? AND role = ? AND id > ? "
+            "ORDER BY id DESC LIMIT 1",
+            (session_id, role, after_id),
+        ) as cursor:
+            row = await cursor.fetchone()
+        return dict(row) if row else None
+
     async def get_messages(
         self, session_id: str, limit: int = 500, offset: int = 0
     ) -> list[dict]:

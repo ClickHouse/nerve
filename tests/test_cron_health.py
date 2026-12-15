@@ -160,6 +160,7 @@ async def test_the_latest_run_of_each_job(db):
     assert last["digest"]["started_at"] == "2030-01-02 08:00:00"
     assert last["triage"] == {
         "status": None, "started_at": "2030-01-03 08:00:00", "finished_at": None,
+        "session_id": None,
     }
 
 

@@ -28,6 +28,8 @@ vi.mock('../../api/websocket', () => ({
 const { useSetupStore } = await import('../../stores/setupStore');
 const { useChatStore } = await import('../../stores/chatStore');
 const { useAgentStore } = await import('../../stores/agentStore');
+const { useActorStore } = await import('../../stores/actorStore');
+const { useAuthStore } = await import('../../stores/authStore');
 const { makeState, step, withStep } = await import('../../test/setupFixtures');
 const { makeQueueEntry } = await import('../../test/agentFixtures');
 const { MessageList } = await import('./MessageList');
@@ -129,6 +131,143 @@ describe('origin line', () => {
       </MemoryRouter>,
     );
     expect(screen.getByTestId('session-origin')).toHaveTextContent('From cron job nightly');
+  });
+});
+
+describe('the chat of a cron run', () => {
+  // The prompt of a job: the same long text at the top of every run.
+  const PROMPT = 'Check the reports. '.repeat(60).trim();
+  const REMINDER = 'Scheduled run: continue with the same task as before.';
+
+  function renderCronChat() {
+    useChatStore.setState({
+      activeSession: 'cron:nightly:1', archivedSessions: null, systemSessions: null,
+      sessions: [{
+        id: 'cron:nightly:1', title: 'Cron: nightly', source: 'cron', updated_at: '2026-01-01T00:00:00Z',
+        trigger: 'cron', origin_label: 'Started by cron job nightly', origin_detail: { cron_job: 'nightly' },
+      }],
+    });
+    return render(
+      <MemoryRouter>
+        <MessageList
+          cronPrompt="Job prompt · prompts/nightly.md"
+          isStreaming={false}
+          messages={[
+            { role: 'user', blocks: [{ type: 'text', content: PROMPT }] },
+            { role: 'assistant', blocks: [{ type: 'text', content: 'Two reports are late.' }] },
+            { role: 'user', blocks: [{ type: 'text', content: REMINDER }] },
+          ]}
+        />
+      </MemoryRouter>,
+    );
+  }
+
+  it('folds the prompt of the job under its label, and shows it on a click', () => {
+    renderCronChat();
+
+    const fold = screen.getByRole('button', { name: 'Job prompt · prompts/nightly.md · 180 words' });
+    expect(fold).toHaveAttribute('aria-expanded', 'false');
+    expect(screen.queryByText(PROMPT)).toBeNull();
+    // The answer is what the chat opens on.
+    expect(screen.getByText('Two reports are late.')).toBeInTheDocument();
+
+    fireEvent.click(fold);
+
+    expect(fold).toHaveAttribute('aria-expanded', 'true');
+    expect(screen.getByText(PROMPT)).toBeInTheDocument();
+  });
+
+  it('shows a short message as it is', () => {
+    renderCronChat();
+
+    expect(screen.getByText(REMINDER)).toBeInTheDocument();
+    expect(screen.getAllByTestId('folded-prompt')).toHaveLength(1);
+  });
+
+  it('leaves the origin to the bar above the transcript', () => {
+    renderCronChat();
+
+    expect(screen.queryByTestId('session-origin')).toBeNull();
+  });
+
+  it('folds what Nerve sent, never the long message of a person', () => {
+    const actor = (id: string, kind: 'human' | 'system') => ({ id, kind, display_name: id, username: null });
+    useAuthStore.setState({ viewer: actor('ann', 'human') } as never);
+    useActorStore.setState({
+      actors: { nerve: actor('nerve', 'system'), ann: actor('ann', 'human'), bob: actor('bob', 'human') },
+    });
+    const text = (content: string) => [{ type: 'text' as const, content }];
+    render(
+      <MemoryRouter>
+        <MessageList
+          cronPrompt="Job prompt"
+          isStreaming={false}
+          messages={[
+            { role: 'user', actor_id: 'nerve', blocks: text(PROMPT) },
+            { role: 'user', actor_id: 'ann', blocks: text(`From Ann. ${PROMPT}`) },
+            { role: 'user', actor_id: 'bob', blocks: text(`From Bob. ${PROMPT}`) },
+          ]}
+        />
+      </MemoryRouter>,
+    );
+
+    expect(screen.getAllByTestId('folded-prompt')).toHaveLength(1);
+    expect(screen.queryByText(PROMPT)).toBeNull();
+    expect(screen.getByText(`From Ann. ${PROMPT}`)).toBeInTheDocument();
+    expect(screen.getByText(`From Bob. ${PROMPT}`)).toBeInTheDocument();
+  });
+
+  it('takes a sender that is not known yet for Nerve, unless it is the viewer', () => {
+    useAuthStore.setState({ viewer: { id: 'ann', kind: 'human', display_name: 'Ann', username: null } } as never);
+    useActorStore.setState({ actors: {} });
+    const text = (content: string) => [{ type: 'text' as const, content }];
+    render(
+      <MemoryRouter>
+        <MessageList
+          cronPrompt="Job prompt"
+          isStreaming={false}
+          messages={[
+            { role: 'user', actor_id: 'nerve', blocks: text(PROMPT) },
+            { role: 'user', actor_id: 'ann', blocks: text(`From Ann. ${PROMPT}`) },
+          ]}
+        />
+      </MemoryRouter>,
+    );
+
+    expect(screen.getAllByTestId('folded-prompt')).toHaveLength(1);
+    expect(screen.getByText(`From Ann. ${PROMPT}`)).toBeInTheDocument();
+  });
+
+  it('shows a long message with an attachment as it is', () => {
+    render(
+      <MemoryRouter>
+        <MessageList
+          cronPrompt="Job prompt"
+          isStreaming={false}
+          messages={[{
+            role: 'user',
+            blocks: [
+              { type: 'text', content: PROMPT },
+              { type: 'file', filename: 'report.pdf', url: '/files/report.pdf' },
+            ],
+          }]}
+        />
+      </MemoryRouter>,
+    );
+
+    expect(screen.queryByTestId('folded-prompt')).toBeNull();
+    expect(screen.getByText('report.pdf')).toBeInTheDocument();
+  });
+
+  it('folds nothing in another chat, however long a message is', () => {
+    render(
+      <MemoryRouter>
+        <MessageList messages={[{ role: 'user', blocks: [{ type: 'text', content: PROMPT }] }]} isStreaming={false} />
+      </MemoryRouter>,
+    );
+
+    expect(screen.getByText(PROMPT)).toBeInTheDocument();
+    expect(screen.queryByTestId('folded-prompt')).toBeNull();
   });
 });
 

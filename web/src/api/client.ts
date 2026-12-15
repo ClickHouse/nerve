@@ -2029,10 +2029,11 @@ export const api = {
 
   // Diagnostics
   getDiagnostics: () => request<any>('/diagnostics'),
-  getCronLogs: (jobId?: string, limit = 50, offset = 0, hideEmpty = false) =>
+  getCronLogs: (jobId?: string, limit = 50, offset = 0, hideEmpty = false, sessionId?: string) =>
     request<{ logs: any[]; total: number; empty: number; limit: number; offset: number }>(
       `/cron/logs?job_id=${encodeURIComponent(jobId || '')}&limit=${limit}&offset=${offset}`
-      + (hideEmpty ? '&hide_empty=1' : '')),
+      + (hideEmpty ? '&hide_empty=1' : '')
+      + (sessionId ? `&session_id=${encodeURIComponent(sessionId)}` : '')),
 
   // Observability — lightweight status for UI deep-links
   getObservabilityStatus: () =>
@@ -2065,6 +2066,10 @@ export const api = {
   // Cron jobs
   listCronJobs: () => request<{ jobs: any[] }>('/cron/jobs'),
   getCronSchedule: (signal?: AbortSignal) => request<CronSchedule>('/cron/schedule', { signal }),
+  /** The chats of a job, newest first, each with its latest run and its number of runs. */
+  getCronChats: (jobId: string, limit = 5) =>
+    request<{ job_id: string; chats: unknown[] }>(
+      `/cron/jobs/${encodeURIComponent(jobId)}/chats?limit=${limit}`),
   triggerCronJob: (jobId: string) =>
     request<any>(`/cron/jobs/${encodeURIComponent(jobId)}/trigger`, { method: 'POST' }),
   rotateCronJob: (jobId: string) =>

@@ -1,23 +1,54 @@
-import type { ReactNode } from 'react';
+import { useState, type ReactNode } from 'react';
 import type { ChatMessage, ImageBlockData, FileBlockData } from '../../types/chat';
-import { Download, FileText } from '../ui/icons';
+import { ChevronDown, ChevronRight, Download, FileText } from '../ui/icons';
 import { formatMessageTime } from '../../utils/messageTime';
 import { useMessageViewEnv } from './view/messageViewEnv';
 
-export function UserMessage({ message, actions, showActor = false }: {
+/** A message longer than this is folded when its chat folds prompts. */
+const FOLD_FROM_CHARS = 600;
+
+export function UserMessage({ message, actions, showActor = false, fold }: {
   message: ChatMessage;
   /** Hover toolbar (MessageActions) — anchored to the reading column. */
   actions?: ReactNode;
   /** Name a non-viewer sender above the text. Null legacy rows stay unchanged. */
   showActor?: boolean;
+  /**
+   * The message is the prompt of a cron job, the same in every run: a long
+   * one stands folded under this label until it is opened. A short one (a
+   * reminder) and one with an attachment show as usual.
+   */
+  fold?: string;
 }) {
   const env = useMessageViewEnv();
   const { ActorLabel } = env;
+  const [unfolded, setUnfolded] = useState(false);
   const text = message.blocks.find(b => b.type === 'text')?.content || '';
   const images = message.blocks.filter(b => b.type === 'image') as ImageBlockData[];
   const files = message.blocks.filter(b => b.type === 'file') as FileBlockData[];
+  const folds = !!fold && text.length > FOLD_FROM_CHARS && images.length === 0 && files.length === 0;
+
+  const chip = folds && (
+    <div className="px-5 pt-3" data-testid="folded-prompt">
+      <div className="max-w-[var(--chat-width)] mx-auto">
+        <button
+          type="button"
+          onClick={() => setUnfolded(open => !open)}
+          aria-expanded={unfolded}
+          className="inline-flex max-w-full items-center gap-1.5 rounded-lg border border-dashed border-border px-2.5 py-1 text-xs text-text-faint hover:text-text-secondary cursor-pointer"
+        >
+          {unfolded ? <ChevronDown size={12} className="shrink-0" /> : <ChevronRight size={12} className="shrink-0" />}
+          <FileText size={12} className="shrink-0" />
+          <span className="truncate">{fold} · {text.trim().split(/\s+/).length.toLocaleString()} words</span>
+        </button>
+      </div>
+    </div>
+  );
+  if (folds && !unfolded) return chip;
 
   return (
+    <>
+    {chip}
     <div className="py-4 px-5 msg-user group/msg" data-role="user">
       <div className="max-w-[var(--chat-width)] mx-auto relative">
         {actions}
@@ -101,5 +132,6 @@ export function UserMessage({ message, actions, showActor = false }: {
         )}
       </div>
     </div>
+    </>
   );
 }
