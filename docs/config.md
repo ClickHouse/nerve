@@ -1736,6 +1736,16 @@ that the agent addresses to a direct message without a thread
 (`send_channel_message`) stays a top-level message, and a reaction on it, or
 a reply under it, starts the session of the thread that it roots.
 
+The text of each turn starts with a line that names the person who wrote
+the message or left the reaction, in the form `From <@U0123ABCD|Jane Doe>:`,
+so that the agent can tell the people of a thread apart. The ID is the
+Slack member ID. The name is the name of the person's account where the
+gateway resolved the Slack user to a person, else the display name of the
+Slack user; it is display text, not an identity. Only the lines that Nerve
+adds about a thread or about the `tool` answer mode, both described below,
+come before that line. The files that Nerve read from the message and the
+text of the message follow it.
+
 The gateway sends an observation only for a channel where the agent's channel
 policy allows observations, so the policy that the control plane keeps is
 already a grant. `slack.source.gateway_grant: true` makes it the local grant

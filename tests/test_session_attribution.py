@@ -856,6 +856,19 @@ async def test_a_title_in_a_session_with_no_known_cause_has_no_cause(
 
 
 @pytest.mark.asyncio
+async def test_the_placeholder_title_of_a_message_with_a_line_break_is_one_line(
+    install, monkeypatch,
+):
+    install.use_fake_runtime(monkeypatch)
+    monkeypatch.setattr(install.config, "resolve_anthropic_api_key", lambda: "")
+    await install.db.create_session("chat-app", source="telegram", actor=None)
+    await install.engine.run(
+        "chat-app", "From <@U0123ABCD|Jane Doe>:\nwhat is on today?", source="telegram", actor=None,
+    )
+    assert (await install.db.get_session("chat-app"))["title"] == 'From <@U0123ABCD|Jane Doe>: what is on...'
+
+
+@pytest.mark.asyncio
 async def test_automatic_archives_are_the_system_actors_own_work(install):
     db = install.db
     long_ago = "2020-01-01T00:00:00+00:00"

@@ -41,6 +41,12 @@ interaction answers its notification as that person. In local mode, the
 person is not a local actor, so the turn and the answer have no actor. When
 the author's linked person is the resolved person, its display name fills a
 missing name of that actor.
+When the provider's entry says that its messages do not name their author
+(``names_authors``), as Slack's does, a line before the files and the text
+of the message, or before the reaction, names the author,
+``From <@ID|name>:`` (:func:`author_note`), with the name of that person
+where Nerve or the event has one, else the author's own: display text, not
+an identity.
 
 Observe events go to the source inbox through ``router.observe`` under the
 provider's local source grant (for Slack, ``slack.source``). With
@@ -276,8 +282,15 @@ def _mention_text(reference: ContentReference) -> str:
     sign = _MENTION_SIGNS.get(reference.mention_kind)
     if sign is None:
         return "@" + (reference.label or reference.id).lstrip("@#")
-    name = reference.label.lstrip("@#").replace("<", "").replace(">", "").strip()
+    name = _name_text(reference.label)
     return f"<{sign}{reference.id}|{name}>" if name else f"<{sign}{reference.id}>"
+
+
+def _name_text(label: str) -> str:
+    """The name of a mention as it stands in ``<@ID|name>``, empty when
+    nothing of it is left: without the sign of a mention before it and
+    without angle brackets, which would end the form."""
+    return label.lstrip("@#").replace("<", "").replace(">", "").strip()
 
 
 def render_content(parts: tuple[ContentPart, ...]) -> str:
@@ -327,6 +340,25 @@ def describe_author(author: AuthorReference) -> str:
         kind="mention", mention_kind="user", id=label_text(author.id), label=label_text(author.display_name),
     ))
     return who if author.kind == "human" else f"{who} ({label_text(author.kind) or 'unknown'})"
+
+
+def author_note(author: AuthorReference | None, name: str | None = None) -> str:
+    """The line before the text of a turn, which says who wrote the message.
+
+    The text of a message does not name its author, so without this line
+    the agent cannot tell the people of a conversation apart. The author is
+    written as :func:`describe_author` writes one, as a mention with the ID,
+    which is also the form in which the agent addresses a person. *name* is
+    the display name of the person that the channel gateway resolved the
+    author to; without it the provider's name of the author stands, and
+    without both the ID alone. An event without an author gives no line.
+    """
+    if author is None or not author.id:
+        return ""
+    # The first name that still is one after it is made fit for the line.
+    shown = next((label for label in (name, author.display_name) if label and _name_text(label_text(label))), "")
+    named = AuthorReference(id=author.id, kind=author.kind, display_name=shown)
+    return f"From {describe_author(named)}:"
 
 
 def answer_note(provider: str, reply_tool: str = "") -> str:
@@ -1833,6 +1865,12 @@ class HostedChannel(BaseChannel):
     ) -> None:
         """Run the turn of one message.
 
+        For a provider whose messages do not name their author
+        (``names_authors``), :func:`author_note` comes first of what the
+        person sent: the line that names the person who wrote the message or
+        left the reaction, then the attachments that were read, then the
+        text. So in a turn that joins the messages of several people, the
+        files of each stand under its author.
         When the connection does not post answers, :func:`answer_note` comes
         before the attachments that were read and the text. A reply
         to a notification goes to the session that raised it. A message with
@@ -1851,14 +1889,21 @@ class HostedChannel(BaseChannel):
         it then continues, else to the one that the router gives it.
         """
         try:
+            person_name = _invoke_person_name(event)
             message.actor = await self.router.actor_for_principal(
                 event.admission.invoke.resolved_principal_id,
-                display_name=_invoke_person_name(event),
+                display_name=person_name,
             )
             if acknowledged is not None:
                 await acknowledged.wait()
                 message.session_id = await self._landing_session(message, event, behaviour)
                 await self._add_attachments(message, event, message.session_id)
+            if self._spec.names_authors:
+                who = author_note(
+                    event.author, (message.actor.display_name if message.actor else None) or person_name,
+                )
+                if who:
+                    message.text = f"{who}\n{message.text}" if message.text else who
             if not behaviour.posts_answer:
                 note = answer_note(self._provider, behaviour.reply_tool)
                 message.text = f"{note}\n\n{message.text}" if message.text else note
@@ -2026,6 +2071,7 @@ __all__ = [
     "HostedChannel",
     "MessagesRead",
     "answer_note",
+    "author_note",
     "describe_attachments",
     "describe_author",
     "render_content",

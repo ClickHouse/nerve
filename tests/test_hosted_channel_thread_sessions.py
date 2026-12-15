@@ -29,7 +29,7 @@ from nerve.agent.engine import SessionClosedError
 from nerve.channels.base import OutboundMessage
 from nerve.channels.hosted.channel import thread_note
 
-from tests.fake_channel_gateway import message_event
+from tests.fake_channel_gateway import FROM_MEMBER, message_event
 from tests.test_hosted_channel import Hosted, Turns, start_hosted, stop_hosted
 from tests.test_hosted_channel_behaviour import LONG_AGO, StreamingTurns, turn_of
 from tests.test_hosted_channel_notification_replies import answers, deliver, in_thread, reaction_to, session_of
@@ -40,7 +40,7 @@ pytestmark = pytest.mark.asyncio
 CHANNEL = "C0123ABCD"
 THREAD = "1700000000.000100"
 KEY = f"slack:{CHANNEL}:{THREAD}"
-REACTION = '[Reaction: thumbsup on message: "is it done?"]'
+REACTION = f'{FROM_MEMBER}\n[Reaction: thumbsup on message: "is it done?"]'
 DIRECT = "D0123ABCD"
 
 
@@ -71,7 +71,7 @@ def following(kind: str) -> tuple[dict[str, Any], str]:
     """The event that follows the first reply, a message or a reaction on that reply, and the text of its turn."""
     if kind == "reaction":
         return reaction_to(reply()), REACTION
-    return reply("and now?", "1700000000.000300"), "and now?"
+    return reply("and now?", "1700000000.000300"), f"{FROM_MEMBER}\nand now?"
 
 
 @pytest.mark.parametrize("kind", ["message", "reaction"])
@@ -191,4 +191,6 @@ class TestDirectConversationInThreads:
         assert run["session_id"] == await session_of(hosted, f"slack:{DIRECT}:{FIRST_MESSAGE_ID}")
         assert await session_of(hosted, f"slack:{DIRECT}") is None
         line = thread_note("slack", f"{DIRECT}:{FIRST_MESSAGE_ID}", reaction=True)
-        assert run["user_message"] == f'{line}\n\n[Reaction: thumbsup on message: "The report is ready."]'
+        assert run["user_message"] == (
+            f'{line}\n\n{FROM_MEMBER}\n[Reaction: thumbsup on message: "The report is ready."]'
+        )

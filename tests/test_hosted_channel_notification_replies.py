@@ -29,7 +29,7 @@ from nerve.channels.hosted.channel import thread_note
 from nerve.channels.hosted.providers import EMAIL, SLACK
 from nerve.gateway.auth import AUTH_MODE_ENV, AUTH_MODE_EXTERNAL, pin_auth_mode
 
-from tests.fake_channel_gateway import NOTIFICATION_CONVERSATION, message_event
+from tests.fake_channel_gateway import FROM_MEMBER, NOTIFICATION_CONVERSATION, message_event
 from tests.test_hosted_channel import Hosted, Turns, start_hosted, stop_hosted
 from tests.test_hosted_channel_actor import BOB, invoked_by, person
 from tests.test_hosted_channel_behaviour import LONG_AGO, StreamingTurns, turn_of
@@ -148,7 +148,9 @@ class TestReplyUnderACard:
         run = await turn_of(hosted, stream, thread_reply(conversation, card_id), StreamingTurns())
 
         # The session knows the notification, so the text has no line about the thread.
-        assert (run["session_id"], run["user_message"], run["channel"]) == (RAISED, "roll it back", "slack")
+        assert (run["session_id"], run["user_message"], run["channel"]) == (
+            RAISED, f"{FROM_MEMBER}\nroll it back", "slack",
+        )
         assert await session_of(hosted, f"slack:{conversation}:{card_id}") == RAISED
 
     async def test_the_answer_goes_to_the_thread_of_the_reply(self, hosted):
@@ -204,7 +206,7 @@ class TestReplyUnderACard:
         [saved] = list(uploads.iterdir())
         assert run["session_id"] == RAISED
         assert run["user_message"].startswith(
-            f"[File: rollback.log (0 KB, text/plain)]\n[Saved to {saved}]\n```\nrollback log\n```",
+            f"{FROM_MEMBER}\n[File: rollback.log (0 KB, text/plain)]\n[Saved to {saved}]\n```\nrollback log\n```",
         )
         assert saved.read_bytes() == b"rollback log"
 
@@ -241,7 +243,8 @@ class TestReplyUnderACard:
         run = await deliver(hosted, stream, thread_reply(conversation, card_id))
 
         # The reply starts a session in the middle of its thread, as a reply under any other message does.
-        assert run["user_message"] == f"{thread_note('slack', f'{conversation}:{card_id}')}\n\nroll it back"
+        note = thread_note("slack", f"{conversation}:{card_id}")
+        assert run["user_message"] == f"{note}\n\n{FROM_MEMBER}\nroll it back"
         assert run["session_id"] == await session_of(hosted, f"slack:{conversation}:{card_id}") != RAISED
 
     async def test_a_lookup_that_fails_leaves_the_reply_for_the_next_read(self, hosted, monkeypatch):
@@ -279,7 +282,7 @@ class TestReplyUnderACopy:
 
         run = await turn_of(hosted, stream, copy_reply(card_id), StreamingTurns())
 
-        assert (run["session_id"], run["user_message"]) == (RAISED, "roll it back")
+        assert (run["session_id"], run["user_message"]) == (RAISED, f"{FROM_MEMBER}\nroll it back")
         # The thread has the session. The conversation has none.
         assert await session_of(hosted, f"slack:{MEMBER_DM}:{COPY_THREAD}") == RAISED
         assert await session_of(hosted, f"slack:{MEMBER_DM}") is None
@@ -418,13 +421,13 @@ class TestSessionClosesBeforeTheTurn:
 
         run = await deliver(hosted, stream, reply)
 
-        assert hosted.turns.refused == ["roll it back"]
-        assert (run["session_id"], run["user_message"]) == (conversation_session, "roll it back")
+        assert hosted.turns.refused == [f"{FROM_MEMBER}\nroll it back"]
+        assert (run["session_id"], run["user_message"]) == (conversation_session, f"{FROM_MEMBER}\nroll it back")
         assert len(hosted.turns.runs) == 1
         # A reaction to the reply goes where the reply went.
         reaction = await deliver(hosted, stream, reaction_to(reply))
         assert reaction["session_id"] == conversation_session
-        assert reaction["user_message"] == '[Reaction: thumbsup on message: "roll it back"]'
+        assert reaction["user_message"] == f'{FROM_MEMBER}\n[Reaction: thumbsup on message: "roll it back"]'
 
     async def test_a_session_deleted_while_the_turn_starts_does_not_lose_the_reply(self, hosted, monkeypatch):
         stream = await notify_stream(hosted)
@@ -440,7 +443,7 @@ class TestSessionClosesBeforeTheTurn:
 
         run = await deliver(hosted, stream, copy_reply(card_id))
 
-        assert run["user_message"] == "roll it back"
+        assert run["user_message"] == f"{FROM_MEMBER}\nroll it back"
         assert run["session_id"] == await session_of(hosted, f"slack:{MEMBER_DM}:{COPY_THREAD}") != RAISED
         assert await session_of(hosted, f"slack:{MEMBER_DM}") is None
 
@@ -476,8 +479,8 @@ class TestSessionClosesBeforeTheTurn:
 
         run = await deliver(hosted, stream, thread_reply(conversation, card_id))
 
-        assert hosted.turns.refused == ["roll it back"]
-        assert run["user_message"] == "roll it back"
+        assert hosted.turns.refused == [f"{FROM_MEMBER}\nroll it back"]
+        assert run["user_message"] == f"{FROM_MEMBER}\nroll it back"
         assert run["session_id"] == await session_of(hosted, f"slack:{conversation}:{card_id}") != RAISED
         assert len(hosted.turns.runs) == 1
 

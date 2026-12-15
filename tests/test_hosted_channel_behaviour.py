@@ -61,6 +61,7 @@ from nerve.inference_principal import CUSTOM_HEADERS_ENV
 from tests.fake_channel_gateway import (
     CONNECTION_ID,
     EVENT_TIMEOUT,
+    FROM_MEMBER,
     FakeChannelGateway,
     NerveServer,
     message_event,
@@ -181,6 +182,10 @@ class TestProviderTable:
     def test_only_the_direct_conversations_of_slack_have_threads(self, switch):
         assert SLACK.direct_threads
         assert not EMAIL.direct_threads and not chat_provider(switch).direct_threads
+
+    def test_only_the_turns_of_slack_have_the_line_that_names_the_author(self, switch):
+        assert SLACK.names_authors
+        assert not EMAIL.names_authors and not chat_provider(switch).names_authors
 
 
 @pytest.mark.asyncio
@@ -453,7 +458,7 @@ class TestToolAnswer:
         # The read tool reads no message of the test provider, so no line names it.
         assert chat["user_message"] == f"{answer_note(CHAT)}\n\nFYI"
         line = thread_note("slack", "D0DIRECT:1700000000.000100")
-        assert slack["user_message"] == f"{line}\n\n{answer_note('slack')}\n\nFYI"
+        assert slack["user_message"] == f"{line}\n\n{answer_note('slack')}\n\n{FROM_MEMBER}\nFYI"
 
     async def test_an_error_of_the_turn_is_not_posted(self, two):
         stream = await two.stream(advertise=False)
@@ -483,7 +488,7 @@ class TestToolAnswer:
 
         run = await turn_of(two, stream, slack_event(text="how are the deploys?"), StreamingTurns())
 
-        assert run["user_message"] == "how are the deploys?"
+        assert run["user_message"] == f"{FROM_MEMBER}\nhow are the deploys?"
         assert {"reaction", "send", "delete"} <= set(kinds(two))
         assert two.gateway.sent_operations("send")[-1]["content"][0]["text"]["body"] == "The report is fine."
 
@@ -800,7 +805,8 @@ class TestToolAnswerInTheSession:
 
         note = thread_note("slack", "C_FIXTURE_CHANNEL:1700000500.000100")
         assert said == [
-            ("user", f"{note}\n\nis it done?"), ("assistant", "ok"), ("user", "and now?"), ("assistant", "ok"),
+            ("user", f"{note}\n\n{FROM_MEMBER}\nis it done?"), ("assistant", "ok"),
+            ("user", f"{FROM_MEMBER}\nand now?"), ("assistant", "ok"),
         ]
 
     async def test_a_reply_in_the_thread_of_a_direct_message_goes_on_in_its_session_without_the_line(
@@ -819,4 +825,7 @@ class TestToolAnswerInTheSession:
             assert (await hosted.acknowledged(inbox_id))[inbox_id] == "accepted"
             said = await transcript(hosted.db, f"slack:D0DIRECT:{root}", 2 * number)
 
-        assert said == [("user", "message 1"), ("assistant", "ok"), ("user", "message 2"), ("assistant", "ok")]
+        assert said == [
+            ("user", f"{FROM_MEMBER}\nmessage 1"), ("assistant", "ok"),
+            ("user", f"{FROM_MEMBER}\nmessage 2"), ("assistant", "ok"),
+        ]

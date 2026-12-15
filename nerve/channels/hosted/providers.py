@@ -86,7 +86,11 @@ class HostedChatProvider:
     of a direct conversation then roots its own thread, as in a channel: it
     has the target and the session key of that thread, and the answer goes
     into the thread. Without it, a direct conversation is one target with
-    one session key.
+    one session key. ``names_authors`` says that the text of a message of
+    the provider does not say who wrote it. The text of each turn then
+    starts with a line that names the author
+    (:func:`~nerve.channels.hosted.channel.author_note`). A provider whose
+    messages name their author in the text, as a mail does, leaves it off.
     """
 
     name: str
@@ -97,6 +101,7 @@ class HostedChatProvider:
     subscribes: bool = False
     outbound_setting: str = ""
     direct_threads: bool = False
+    names_authors: bool = False
 
 
 # ---------------------------------------------------------------------- #
@@ -194,6 +199,7 @@ SLACK = HostedChatProvider(
     channel_options=_slack_channel_options,
     outbound_setting="slack.allow_outbound",
     direct_threads=True,
+    names_authors=True,
 )
 
 

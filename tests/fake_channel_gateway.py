@@ -100,6 +100,10 @@ MESSAGE_EVENT: dict[str, Any] = {
     ],
 }
 
+# The line that the text of a hosted Slack turn starts with for the author of
+# the sample event, while Nerve has no other name for that author.
+FROM_MEMBER = "From <@U_FIXTURE_MEMBER|Example Member>:"
+
 
 def gateway_negotiation(**limits: int) -> dict[str, Any]:
     receive_limits = {
