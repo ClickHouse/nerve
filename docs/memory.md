@@ -90,6 +90,8 @@ Reinforced items rank higher in search results via salience-aware ranking: `simi
 memU uses two or three LLM profiles depending on configuration:
 - **Chat** — Anthropic API for recall routing (claude-sonnet-5-5)
 - **Fast** — Anthropic API for fact extraction and categorization (claude-haiku-5-5)
+
+The Chat and Fast profiles use the endpoint's OpenAI-compatible chat completions API by default, or the Anthropic Messages API with `memory.chat_api: messages` (always on Bedrock).
 - **Embedding** *(optional)* — OpenAI text-embedding-3-small for vector search. Only active with an embeddings key: `memory.embed_api_key` or `openai_api_key`. `memory.embed_base_url` sends embeddings to another OpenAI-compatible endpoint, for example an LLM gateway (default `https://api.openai.com/v1`).
 
 Without an embeddings key, memU uses **LLM-based recall** instead of vector search — the Chat profile ranks memories directly, requiring no embeddings. This uses more Anthropic API tokens per recall but removes the OpenAI dependency entirely.

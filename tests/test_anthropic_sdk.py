@@ -358,7 +358,7 @@ async def test_the_memory_bedrock_client_sends_no_temperature(stand_in, model):
     """memU gives a temperature; the real SDK client gets none for any model."""
     from nerve.memory.memu_bridge import MemUBridge
 
-    client = MemUBridge(_bedrock_config())._make_bedrock_client(model)
+    client = MemUBridge(_bedrock_config())._make_chat_client(model)
     try:
         text, _ = await client.chat("hello", temperature=0.3)
     finally:

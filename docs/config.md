@@ -2528,6 +2528,7 @@ vision use it too.
 | `memory.memorize_model` | string | `claude-sonnet-5-5` | Model for extraction & preprocessing |
 | `memory.fast_model` | string | `claude-haiku-5-5` | Model for categorization, date resolution, knowledge filtering |
 | `memory.embed_model` | string | *(empty)* | Embedding model, e.g. `text-embedding-3-small`; set it whenever an embeddings key is set. Existing vectors stay comparable only with the same model and dimensions |
+| `memory.chat_api` | string | `chat_completions` | The API of memU's chat profiles (`recall_model`, `memorize_model`, `fast_model`). `chat_completions` sends them to the OpenAI-compatible `POST <endpoint>/v1/chat/completions` of the Anthropic endpoint. `messages` sends them to the Anthropic Messages API (`POST <endpoint>/v1/messages`), with a prompt-cache breakpoint after the system prompt; use it with a gateway that serves Claude only on Messages, or caches only there. Bedrock always uses `messages`. Case does not matter; any other value refuses to load. Needs a restart |
 | `memory.embed_base_url` | string | *(empty)* | OpenAI-compatible embeddings endpoint, with the version path (Nerve sends `POST <url>/embeddings`), for example an LLM gateway. Empty means `https://api.openai.com/v1`. An invalid value stops startup. Needs a restart |
 | `memory.embed_api_key` | string | *(empty)* | Key for the embeddings endpoint, sent as `Authorization: Bearer <key>`. Empty means `openai_api_key`. With neither key, memU uses LLM-based recall. A secret: keep it in `config.local.yaml` or reference it as `${VAR}`, not in `settings.yaml`. Needs a restart |
 | `memory.semantic_dedup_threshold` | float | `0.85` | Cosine similarity threshold for semantic deduplication (0 to disable) |
@@ -4039,7 +4040,8 @@ Setting `ANTHROPIC_BASE_URL` in Nerve's environment is not the same. The CLI
 inherits it, but the direct calls and memU still go to `api.anthropic.com`.
 
 The endpoint must serve `POST /v1/messages`. memU also needs
-`POST /v1/chat/completions`, and model discovery uses `GET /v1/models`. The model
+`POST /v1/chat/completions`, unless `memory.chat_api` is `messages`, and model
+discovery uses `GET /v1/models`. The model
 IDs in `agent.*` and `memory.*` must be ones the endpoint serves, including the
 CLI aliases in `agent.model_aliases`.
 

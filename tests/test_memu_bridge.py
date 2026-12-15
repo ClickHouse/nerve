@@ -1426,17 +1426,15 @@ def _bad_request(message: str):
 
 
 def _fake_bedrock_client(model: str, create):
-    """A real _BedrockLLMClient whose Anthropic client is ``create``."""
+    """A real _AnthropicLLMClient whose Anthropic client is ``create``."""
     from types import SimpleNamespace
 
-    from nerve.memory.memu_bridge import _BedrockLLMClient
+    from nerve.memory.memu_bridge import _AnthropicLLMClient
 
-    client = _BedrockLLMClient(
-        chat_model=model, aws_region="us-east-1",
-        aws_access_key_id="test", aws_secret_access_key="test",
+    return _AnthropicLLMClient(
+        chat_model=model,
+        client=SimpleNamespace(messages=SimpleNamespace(create=create)),
     )
-    client._bedrock = SimpleNamespace(messages=SimpleNamespace(create=create))
-    return client
 
 
 def _bedrock_ok():
@@ -1634,3 +1632,48 @@ class TestOpenAIChatTemperature:
 
         await client.chat("again")
         assert ["temperature" in b for b in bodies] == [True, False, False]
+
+
+class TestChatApi:
+    """``memory.chat_api`` picks the API of memU's chat profiles."""
+
+    @staticmethod
+    def _uses_messages(config: dict) -> bool:
+        from nerve.config import NerveConfig
+        from nerve.memory.memu_bridge import MemUBridge
+
+        return MemUBridge(NerveConfig.from_dict(config))._chat_uses_messages_api()
+
+    def test_chat_completions_is_the_default(self):
+        assert not self._uses_messages({})
+
+    def test_messages_is_opt_in(self):
+        assert self._uses_messages({"memory": {"chat_api": "Messages"}})
+
+    def test_bedrock_always_uses_messages(self):
+        assert self._uses_messages({"provider": {
+            "type": "bedrock", "aws_access_key_id": "test", "aws_secret_access_key": "test",
+        }})
+
+    def test_an_unknown_api_refuses_to_load(self):
+        from nerve.config import NerveConfig
+
+        with pytest.raises(ValueError, match="memory.chat_api"):
+            NerveConfig.from_dict({"memory": {"chat_api": "completions"}})
+
+    def test_sdk_retries_are_off_except_on_bedrock(self):
+        """The chat wrapper retries 429 and 5xx; Bedrock keeps the SDK's
+        retries as well, which also cover a dropped connection."""
+        import anthropic
+
+        from nerve.config import NerveConfig
+        from nerve.memory.memu_bridge import MemUBridge
+
+        def retries(config: dict) -> int:
+            bridge = MemUBridge(NerveConfig.from_dict(config))
+            return bridge._make_chat_client("claude-test")._client.max_retries
+
+        assert retries({"anthropic_api_key": "test", "memory": {"chat_api": "messages"}}) == 0
+        assert retries({"provider": {
+            "type": "bedrock", "aws_access_key_id": "test", "aws_secret_access_key": "test",
+        }}) == anthropic.DEFAULT_MAX_RETRIES

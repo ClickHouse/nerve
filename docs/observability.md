@@ -18,15 +18,16 @@ off while the session works: see [Tracing chosen sessions](#tracing-chosen-sessi
 | Surface                                  | Source                                       | Tags                                              |
 |------------------------------------------|----------------------------------------------|---------------------------------------------------|
 | Agent turns + tool calls (Claude backend) | `claude_agent_sdk` via LangSmith integration | `source:*`, `model:*`, `channel:*` (when present) |
-| memU chat / summarize on Bedrock         | `anthropic` SDK via `AnthropicInstrumentor`  | `component:memu`, `purpose:summarize`             |
+| memU chat / summarize on Bedrock or with `memory.chat_api: messages` | `anthropic` SDK via `AnthropicInstrumentor`  | `component:memu`, `purpose:summarize`             |
 | Other direct Anthropic calls (session titles, prompt rewrite, source condensing, image analysis, memU date resolution) | `anthropic` SDK via `AnthropicInstrumentor` | none (no session id) |
 
 Not captured:
 
 - **Codex turns.** Langfuse tracing covers the Claude backend only.
-- **memU on providers other than Bedrock.** memU's own client uses the
-  OpenAI SDK, which Nerve does not instrument, so memU extraction and
-  recall calls do not appear.
+- **memU with `memory.chat_api: chat_completions` (the default) on
+  providers other than Bedrock.** memU's own client uses the OpenAI SDK,
+  which Nerve does not instrument, so memU extraction and recall calls do
+  not appear.
 
 Trace-level attributes (`session_id`, `metadata.parent_session_id`,
 `metadata.fork_from`) are propagated to every span emitted inside a turn

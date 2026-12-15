@@ -78,7 +78,7 @@ def _regions(config: NerveConfig) -> set[str]:
     return {
         config.create_anthropic_client().aws_region,
         config.create_async_anthropic_client().aws_region,
-        MemUBridge(config)._make_bedrock_client("model")._bedrock.aws_region,
+        MemUBridge(config)._make_chat_client("model")._client.aws_region,
     }
 
 
