@@ -863,18 +863,23 @@ async def test_image_inputs_convert_to_data_urls(tmp_path, monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_idle_stream_is_absent(tmp_path, monkeypatch):
+async def test_the_idle_stream_reads_the_buffered_notifications(tmp_path, monkeypatch):
+    """Between turns the idle stream has the sub-agents' work: with nothing
+    buffered there is nothing to read, and a wait for it times out."""
     _mode(monkeypatch, "basic")
     cfg = _config(tmp_path)
     backend = CodexBackend(_deps(cfg))
-    assert backend.capabilities.supports_idle_stream is False
+    assert backend.capabilities.supports_idle_stream is True
     assert backend.capabilities.cost_is_cumulative is False
     assert backend.capabilities.supports_cache_ttl is False
     client = await backend.create_client(_spec(cfg))
     try:
+        while not client._transport.notifications.empty():
+            client._transport.notifications.get_nowait()
         assert client.try_receive_idle_events() is None
-        assert await client.receive_idle_events(0.1) is None
         assert client.buffer_used() == 0
+        with pytest.raises(asyncio.TimeoutError):
+            await client.receive_idle_events(0.1)
     finally:
         await client.disconnect()
 

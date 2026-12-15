@@ -23,7 +23,8 @@ import { loadVirtualSession, persistVirtualSession, clearVirtualSession } from '
 import { onViewerStorageChange } from './helpers/viewerStorage';
 import { registerSessionsLoader, reloadSessionsSoon } from './helpers/sessionsReload';
 // Handlers
-import { discardStreamDeltas, flushStreamDeltas, handleThinking, handleToken, handleToolUse, handleToolResult, handleToolOutput, handleSteerDelivered, handleDone, turnEndCount, handleStopped, handleError, handleWakeup, handleAutoTurn, handleModelChanged } from './handlers/streamingHandlers';
+import { withLiveContext } from '../components/Chat/contextUsage';
+import { discardStreamDeltas, flushStreamDeltas, handleThinking, handleToken, handleToolUse, handleToolResult, handleToolOutput, handleSteerDelivered, handleContextUsage, handleDone, turnEndCount, handleStopped, handleError, handleWakeup, handleAutoTurn, handleModelChanged } from './handlers/streamingHandlers';
 import { handleSessionUpdated, handleSessionStatus, handleSessionSwitched, handleSessionNotFound, handleSessionForked, handleSessionResumed, handleSessionArchived, handleSessionRunning, handleSessionAwaitingInput, handleAnswerInjected, handleUserMessage, handleLibraryDecision, handleReviewLoopUpdate, emptyChatView, exitStreaming } from './handlers/sessionHandlers';
 import { handlePlanUpdate, handleWorkflowProgress } from './handlers/panelHandlers';
 import { handleInteraction, handleInteractionResolved, handlePlanSummary, handleFileChanged, handleNotification, handleNotificationAnswered, handleNotificationExpired, handleNotificationDismissed } from './handlers/auxiliaryHandlers';
@@ -191,7 +192,7 @@ function chatNote(state: ChatState, sessionId: string, text: string): Partial<Ch
 const VIEW_SCOPED_EVENTS = new Set<WSMessage['type']>([
   'thinking', 'token', 'tool_use', 'tool_result', 'tool_output', 'steer_delivered', 'done', 'stopped', 'error',
   'wakeup', 'auto_turn', 'model_changed', 'session_status', 'session_not_found', 'plan_update', 'plan_summary',
-  'backend_status', 'workflow_progress',
+  'backend_status', 'workflow_progress', 'context_usage',
   'agent_update', 'agent_event', 'queue_update', 'interaction',
   'interaction_resolved', 'file_changed',
 ]);
@@ -1041,8 +1042,15 @@ export const useChatStore = create<ChatState>((set, get) => ({
         messagesHasMore: !!data.has_more,
         loading: false,
       };
-      // Restore context usage from last turn (for context bar)
-      if (data.last_usage) update.contextUsage = contextUsageFrom(data.last_usage);
+      // Restore context usage from last turn (for context bar). The replay of
+      // the running turn can have set a newer context use: it stays.
+      if (data.last_usage) {
+        const stored = contextUsageFrom(data.last_usage);
+        const live = get().isStreaming ? get().contextUsage : null;
+        update.contextUsage = live?.context_tokens != null
+          ? withLiveContext(stored, live.context_tokens, live.max_context_tokens)
+          : stored;
+      }
       const history = withHistoryCalls(hydrated, data.history_calls);
       // Restore todos from last TodoWrite call in history (legacy)
       update.currentTodos = extractTodosFromMessages(history);
@@ -1972,6 +1980,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
       case 'tool_result':  return handleToolResult(msg, get, set);
       case 'tool_output':  return handleToolOutput(msg, get, set);
       case 'steer_delivered': return handleSteerDelivered(msg, get, set);
+      case 'context_usage': return handleContextUsage(msg, get, set);
       case 'done':         return handleDone(msg, get, set);
       case 'wakeup':       return handleWakeup(msg, get, set);
       case 'auto_turn':    return handleAutoTurn(msg, get, set);

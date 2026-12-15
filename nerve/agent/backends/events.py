@@ -160,6 +160,20 @@ class SubagentUsage:
     message_id: str | None
     model: str | None
     usage: dict[str, Any]
+    # The call's cost when the backend prices it itself (Codex: its pricing
+    # table). ``None``: the registry estimates it from ``usage``.
+    cost_usd: float | None = None
+
+
+@dataclass
+class ContextObserved:
+    """The context use of the orchestrator after one model call of the
+    running turn: ``tokens`` is that call's input, ``max_tokens`` the model's
+    context window (``None`` when unknown). The context meter shows it before
+    the turn ends."""
+
+    tokens: int
+    max_tokens: int | None = None
 
 
 # The model name on a message that the Claude CLI wrote itself (the text of
@@ -250,6 +264,7 @@ AgentEvent = (
     | ToolOutputDelta
     | SubagentStarted
     | SubagentUsage
+    | ContextObserved
     | ModelObserved
     | SystemEvent
     | SteerDelivered

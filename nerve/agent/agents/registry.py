@@ -600,14 +600,12 @@ class AgentRegistry:
         """A settled record keeps no working state in memory: the last text
         (already the result), the recent tool calls and the open usage
         frames (folded into the totals, which do not change)."""
-        from nerve.db.usage import estimate_turn_cost
-
         rec.last_text = ""
         rec.recent_tool_calls.clear()
         if rec.usage_by_msg:
-            for model, usage in rec.usage_by_msg.values():
+            for model, usage, priced in rec.usage_by_msg.values():
                 _add_usage(rec.usage_folded, usage)
-                rec.cost_folded += _estimate(estimate_turn_cost, usage, model)
+                rec.cost_folded += _call_cost(usage, model, priced)
             rec.usage_by_msg.clear()
 
     def _stop_reason(self, st: _Session, rec: AgentRecord) -> str:
@@ -989,24 +987,22 @@ class AgentRegistry:
                 self._terminal(st, rec, "completed", "completed")
 
     def _usage(self, st: _Session, rec: AgentRecord, event: SubagentUsage) -> None:
-        from nerve.db.usage import estimate_turn_cost
-
         usage = event.usage if isinstance(event.usage, dict) else {}
         mid = event.message_id
         if not mid:
             st.anon_usage += 1
             mid = f"_anon{st.anon_usage}"
-        rec.usage_by_msg[mid] = (event.model, dict(usage))
+        rec.usage_by_msg[mid] = (event.model, dict(usage), event.cost_usd)
         rec.usage_by_msg.move_to_end(mid)
         while len(rec.usage_by_msg) > OPEN_USAGE_IDS:
-            _old, (model, old_usage) = rec.usage_by_msg.popitem(last=False)
+            _old, (model, old_usage, priced) = rec.usage_by_msg.popitem(last=False)
             _add_usage(rec.usage_folded, old_usage)
-            rec.cost_folded += _estimate(estimate_turn_cost, old_usage, model)
+            rec.cost_folded += _call_cost(old_usage, model, priced)
         totals = dict(rec.usage_folded)
         cost = rec.cost_folded
-        for model, open_usage in rec.usage_by_msg.values():
+        for model, open_usage, priced in rec.usage_by_msg.values():
             _add_usage(totals, open_usage)
-            cost += _estimate(estimate_turn_cost, open_usage, model)
+            cost += _call_cost(open_usage, model, priced)
         rec.usage = totals
         rec.cost_usd = cost
         if event.model and event.model not in rec.models:
@@ -1524,6 +1520,9 @@ class AgentRegistry:
     def _task_notification(self, st: _Session, rec: AgentRecord, data: dict) -> None:
         was_terminal = rec.terminal
         summary = m.cap_chars(_str(data.get("summary")), m.MAX_SUMMARY)
+        result = _str(data.get("result"))
+        if result and (not was_terminal or not rec.result_text):
+            rec.result_text = m.cap_text(result, m.MAX_RESULT)[0] or None
         output_file = _str(data.get("output_file"))
         usage = data.get("usage") if isinstance(data.get("usage"), dict) else {}
         total = _int(usage.get("total_tokens"))
@@ -2145,3 +2144,13 @@ def _estimate(fn: Callable[..., float], usage: dict, model: str | None) -> float
         return float(fn(usage, model))
     except Exception:  # noqa: BLE001 — an unpriceable frame costs nothing
         return 0.0
+
+
+def _call_cost(usage: dict, model: str | None, priced: float | None) -> float:
+    """The cost of one sub-agent model call: the backend's own price when it
+    gave one (``SubagentUsage.cost_usd``), else the estimate from tokens."""
+    if priced is not None:
+        return float(priced)
+    from nerve.db.usage import estimate_turn_cost
+
+    return _estimate(estimate_turn_cost, usage, model)

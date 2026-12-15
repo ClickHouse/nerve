@@ -18,6 +18,21 @@ export interface ContextUsage {
   context_tokens?: number;
 }
 
+/**
+ * `usage` with the context use after a model call of the running turn. The
+ * last turn's numbers stay (the popover shows them as the last turn); with no
+ * turn yet, they are 0.
+ */
+export function withLiveContext(
+  usage: ContextUsage | null, tokens: number, maxTokens?: number | null,
+): ContextUsage {
+  const base: ContextUsage = usage ?? {
+    input_tokens: 0, output_tokens: 0, cache_creation_input_tokens: 0, cache_read_input_tokens: 0,
+    max_context_tokens: 200_000, num_turns: 0,
+  };
+  return { ...base, context_tokens: tokens, max_context_tokens: maxTokens || base.max_context_tokens };
+}
+
 export const COMPACT_CONFIRM_TEXT =
   'Summarizes earlier messages to free context. The full transcript stays in Nerve.';
 

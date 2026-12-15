@@ -3151,6 +3151,11 @@ those for another session. Events marked *global* go to every socket.
 // (the runtime stopped that answer): remove it from the end of the reply.
 { type: "steer_delivered", session_id: "main", client_msg_id: "4b6f…", content: "also check the logs", blocks: null, actor_id: "…", retracted_text: "" }
 
+// The context use after one model call of the running turn (Codex): the
+// context bar shows it before the turn ends. max_context_tokens is null when
+// the model's window is not known.
+{ type: "context_usage", session_id: "main", context_tokens: 20662, max_context_tokens: 272000 }
+
 // Turn complete (context usage). After a compact, usage also has
 // context_tokens: the measured context use, which the context bar shows.
 { type: "done", session_id: "main", usage?: { input_tokens: 1234, output_tokens: 567, cache_read_input_tokens: 890, cache_creation_input_tokens: 0, context_tokens?: 20662 }, max_context_tokens?: 1048576, num_turns?: 1 }

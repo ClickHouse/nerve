@@ -42,6 +42,7 @@ from nerve.agent.backends import (
     AgentBackend,
     AgentClient,
     BackendDeps,
+    ContextObserved,
     ForkSourceMissingError,
     ModelObserved,
     SessionSpec,
@@ -4830,6 +4831,16 @@ class AgentEngine:
                 parent_tool_use_id=event.parent_tool_use_id,
             )
 
+        elif isinstance(event, ContextObserved):
+            # The context meter moves during the turn; ``done`` sets it again
+            # at the end.
+            await broadcaster.broadcast(session_id, {
+                "type": "context_usage",
+                "session_id": session_id,
+                "context_tokens": event.tokens,
+                "max_context_tokens": event.max_tokens,
+            })
+
         elif isinstance(event, ModelObserved):
             # Main-agent serving-model observation (backends already gate
             # out sub-agent models). More reliable than config.
@@ -6535,8 +6546,10 @@ class AgentEngine:
         agent silence can never trip it.  A framed turn with nothing
         visible records its usage but stores no message.
 
-        Backends without an idle stream (codex) return ``None`` from the
-        probe immediately — the drain is a no-op for them.
+        Backends without an idle stream return ``None`` from the probe
+        immediately: the drain is a no-op for them. Codex's idle stream has
+        only its sub-agents' work (sidechain events and task frames): this
+        thread starts no turn of its own.
 
         Caller must hold the per-session run lock.  ``manage_framing``
         controls session-level run framing (mark_running/session_running/
@@ -6655,6 +6668,10 @@ class AgentEngine:
                         break
                     # No turn open — only consume what's already buffered.
                     batch = client.try_receive_idle_events()
+                    if inspect.isawaitable(batch):
+                        # Codex maps a buffered notification asynchronously
+                        # (an item can read a file); it never parks.
+                        batch = await batch
                     if batch is None:
                         break  # nothing buffered / stream closed
                     idle_batches += 1
@@ -6843,8 +6860,8 @@ class AgentEngine:
     ) -> None:
         """Spawn the idle stream watcher for a freshly connected client.
 
-        No-op for backends without an idle stream (codex has no
-        autonomous turns — the watcher would only burn a poll loop).
+        No-op for backends without an idle stream (the watcher would only
+        burn a poll loop).
         """
         backend = self._backend_for_live_session(session_id)
         if not backend.capabilities.supports_idle_stream:
