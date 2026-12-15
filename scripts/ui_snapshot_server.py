@@ -179,12 +179,64 @@ async def seed(db_path: Path, workspace: Path) -> None:
             created_at=minute(1), actor=None,
         )
 
-        await db.upsert_task("task-snap-1", "memory/tasks/active/task-snap-1.md",
-                             "Pin the clock in the date parser test", status="pending", tags="tests")
-        await db.upsert_task("task-snap-2", "memory/tasks/active/task-snap-2.md",
-                             "Draft the release notes", status="in_progress", tags="docs")
-        await db.create_plan("plan-snap-1", "task-snap-1",
-                             "# Plan\n\n1. Inject a fixed date.\n2. Run the test 100 times.")
+        # --- Demo tasks: every board column populated -----------------------
+        # (task_id, title, status, tags, deadline)
+        demo_tasks = [
+            ("task-backlog-1", "Add a retry budget to the webhook sender", "backlog", "reliability", None),
+            ("task-backlog-2", "Document the cron schedule format", "backlog", "docs", None),
+            ("task-backlog-3", "Investigate memory growth in long sessions", "backlog", "perf", None),
+            ("task-snap-1", "Pin the clock in the date parser test", "pending", "tests", "2026-01-20"),
+            ("task-pending-2", "Upgrade to the new Claude Agent SDK", "pending", "deps", None),
+            ("task-pending-3", "Add Slack thread support to the gateway", "pending", "gateway,slack", "2026-01-22"),
+            ("task-pending-4", "Rotate the staging API keys", "pending", "security", "2026-01-16"),
+            ("task-planreview-1", "Migrate session storage to the new schema", "plan_review", "db", None),
+            ("task-planreview-2", "Split the artifact upload service out", "plan_review", "artifacts", None),
+            ("task-planreview-3", "Create a changelog-writer skill", "plan_review", "skills", None),
+            ("task-snap-2", "Draft the release notes", "in_progress", "docs", None),
+            ("task-inprogress-2", "Fix the flaky date parser test", "in_progress", "tests,bug", None),
+            ("task-inprogress-3", "Wire up the usage dashboard", "in_progress", "frontend", "2026-01-18"),
+            ("task-done-1", "Add dark mode to the web UI", "done", "frontend", None),
+            ("task-done-2", "Ship release 1.4", "done", "release", None),
+            ("task-done-3", "Set up the nightly deploy", "done", "infra,ci", None),
+        ]
+        for task_id, title, status, tags, deadline in demo_tasks:
+            await db.upsert_task(
+                task_id, f"memory/tasks/active/{task_id}.md", title,
+                status=status, tags=tags, deadline=deadline,
+                content=f"# {title}\n\nDemo task seeded for the UI mock.",
+            )
+
+        # --- Demo plans: a spread across the filter states ------------------
+        # (plan_id, task_id, status, plan_type, version, model, summary, content)
+        demo_plans = [
+            ("plan-snap-1", "task-snap-1", "approved", "generic", 2, "claude-opus-4-8",
+             "Inject a fixed clock into the test",
+             "# Plan\n\n1. Inject a fixed date.\n2. Run the test 100 times.\n3. Drop the `today()` call."),
+            ("plan-planreview-1", "task-planreview-1", "pending", "generic", 3, "claude-opus-4-8",
+             "Online migration in three phases",
+             "# Migration plan\n\n1. Dual-write to the new schema.\n2. Backfill.\n3. Cut reads over."),
+            ("plan-planreview-2", "task-planreview-2", "pending", "generic", 1, "claude-sonnet-5",
+             "Extract the upload service behind a relay",
+             "# Plan\n\n1. Stand up the relay.\n2. Move the upload routes.\n3. Deprecate the old path."),
+            ("plan-skill", "task-planreview-3", "pending", "skill-create", 1, "claude-opus-4-8",
+             "A changelog-writer skill",
+             "# Skill: changelog-writer\n\nSummarize merged PRs into release notes."),
+            ("plan-usage", "task-inprogress-3", "implementing", "generic", 1, "claude-sonnet-5",
+             "Build the usage dashboard page",
+             "# Plan\n\n1. Add the usage API.\n2. Chart spend by day."),
+            ("plan-declined", "task-backlog-3", "declined", "generic", 1, "claude-opus-4-8",
+             "Rewrite the parser in Rust",
+             "# Plan\n\nRewrite the hot path in Rust.\n\n_Declined: not worth the complexity yet._"),
+        ]
+        for plan_id, task_id, status, plan_type, version, model, summary, content in demo_plans:
+            await db.create_plan(plan_id, task_id, content, model=model, version=version,
+                                 plan_type=plan_type, summary=summary)
+            if status != "pending":
+                await db.update_plan(plan_id, status=status)
+        # Sentence case for the status labels (the migration ships "In Progress").
+        await db.db.execute("UPDATE task_statuses SET label = 'In progress' WHERE name = 'in_progress'")
+        await db.db.commit()
+
         await db.create_notification("notif-snap-1", "snap-deploy", "question",
                                      "Roll back the nightly deploy?",
                                      body="The smoke test failed on two of five hosts.",

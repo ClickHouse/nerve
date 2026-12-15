@@ -8,7 +8,7 @@ import { PlanStatusBadge } from '../components/Plans/PlanStatusBadge';
 /** Plan type is identity, not status — hence `purple` rather than a feedback tone. */
 const TYPE_LABELS: Record<string, string> = {
   'skill-create': 'Skill',
-  'skill-update': 'Skill Update',
+  'skill-update': 'Skill update',
 };
 
 const FILTERS = [
