@@ -134,7 +134,7 @@ _SLACK_MESSAGE_PATH = re.compile(r"/archives/([A-Z0-9]+)/p([0-9]+)([0-9]{6})")
 _SLACK_MESSAGE_ID = re.compile(r"[0-9]+\.[0-9]{6}")
 
 
-def slack_message_link(link: str) -> str | None:
+def _slack_message_link(link: str) -> str | None:
     """The target ``<conversation>:<thread>`` that a Slack message link names, or ``None``.
 
     A link is ``https://<workspace>.slack.com/archives/<conversation>/p<digits>``,
@@ -176,7 +176,7 @@ def _slack_channel_options() -> dict[str, Any]:
         "is_channel_id": _slack_channel_id,
         "reaction_names": slack_emoji_by_name(),
         "button_style": approval_style,
-        "message_link": slack_message_link,
+        "message_link": _slack_message_link,
     }
 
 

@@ -1274,13 +1274,14 @@ def decode_history_page(data: bytes, read: HistoryReadOperation, connection_id: 
     except UnicodeDecodeError:
         malformed("history page is not UTF-8 text")
     raw = parse_json(text)
-    if not (
-        isinstance(raw, dict) and isinstance(raw.get("events"), list) and isinstance(raw.get("complete"), bool)
-    ):
-        malformed("history page is not a JSON object with events and a complete member")
+    if not isinstance(raw, dict):
+        malformed("history page is not a JSON object")
+    # Checked before the events: a page of another version can hold other events.
+    if raw.get("version") != HISTORY_PAGE_VERSION:
+        reject(RejectionReason.VERSION_UNSUPPORTED, f"unknown history page version {raw.get('version')!r}")
+    if not (isinstance(raw.get("events"), list) and isinstance(raw.get("complete"), bool)):
+        malformed("history page has no events or no complete member")
     page: HistoryPage = decode_record(HistoryPage, raw, "page")
-    if page.version != HISTORY_PAGE_VERSION:
-        reject(RejectionReason.VERSION_UNSUPPORTED, f"unknown history page version {page.version!r}")
     if len(page.events) > read.maximum_events:
         reject(RejectionReason.LIMIT_EXCEEDED, "history page exceeds the read event limit")
     if page.complete == bool(page.next_cursor):

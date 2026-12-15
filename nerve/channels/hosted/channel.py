@@ -1270,7 +1270,7 @@ class HostedChannel(BaseChannel):
         ``history_read``: without that, no tool reads the thread.
         """
         thread = event.thread
-        if thread is None or thread.id == event.message.id or self._operations is None:
+        if thread is None or thread.id in ("", event.message.id) or self._operations is None:
             return None
         if event.connection_id not in self._operations.streams.connections(HISTORY_READ, self._provider):
             return None
