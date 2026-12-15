@@ -5996,7 +5996,8 @@ class AgentEngine:
         if not internal and session:
             current_title = session.get("title")
             if current_title in (None, "", session_id):
-                placeholder = user_message[:40].strip()
+                # One line: a title with a line break shows badly in a list.
+                placeholder = " ".join(user_message[:40].split())
                 if len(user_message) > 40:
                     placeholder = (
                         placeholder.rsplit(' ', 1)[0] + '...'

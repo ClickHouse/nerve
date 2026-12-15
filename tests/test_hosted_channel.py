@@ -50,6 +50,7 @@ from tests.fake_channel_gateway import (
     AGENT_ID,
     CONNECTION_ID,
     EVENT_TIMEOUT,
+    FROM_MEMBER,
     ISSUER,
     TENANT_ID,
     FakeChannelGateway,
@@ -463,7 +464,7 @@ class TestInvoke:
         assert mapping is not None
         run = hosted.turns.runs[0]
         assert (run["session_id"], run["user_message"], run["channel"]) == (
-            mapping["session_id"], "what is on today?", "slack",
+            mapping["session_id"], f"{FROM_MEMBER}\nwhat is on today?", "slack",
         )
         # A direct conversation has no channel name.
         session = await hosted.db.get_session(mapping["session_id"])
@@ -483,7 +484,7 @@ class TestInvoke:
         await hosted.turns.wait_for(1)
         mapping = await hosted.db.get_channel_session("slack:C_FIXTURE_CHANNEL:1700000300.000100")
         assert mapping
-        assert hosted.turns.runs[0]["user_message"] == "summarize the deploys"
+        assert hosted.turns.runs[0]["user_message"] == f"{FROM_MEMBER}\nsummarize the deploys"
         # The session's origin names the channel with its display name.
         session = await hosted.db.get_session(mapping["session_id"])
         assert session["trigger"] == "slack"
@@ -516,7 +517,8 @@ class TestInvoke:
         assert (await hosted.acknowledged(inbox_id))[inbox_id] == "accepted"
         await hosted.turns.wait_for(1)
         assert await hosted.db.get_channel_session("slack:C_FIXTURE_CHANNEL:1700000500.000100")
-        assert hosted.turns.runs[0]["user_message"].endswith("\n\nis it done?")
+        note = thread_note("slack", "C_FIXTURE_CHANNEL:1700000500.000100")
+        assert hosted.turns.runs[0]["user_message"] == f"{note}\n\n{FROM_MEMBER}\nis it done?"
 
     async def test_a_reply_in_a_thread_with_a_session_continues_it(self, hosted):
         session_id = await hosted.router.create_session(
@@ -543,7 +545,7 @@ class TestInvoke:
 
         assert (await hosted.acknowledged(inbox_id))[inbox_id] == "accepted"
         await hosted.turns.wait_for(1)
-        assert hosted.turns.runs[0]["user_message"] == "summarize"
+        assert hosted.turns.runs[0]["user_message"] == f"{FROM_MEMBER}\nsummarize"
 
     async def test_an_unsupported_kind_is_rejected(self, hosted):
         stream = await hosted.stream()
@@ -668,7 +670,7 @@ class TestThreadNote:
             'To read them, call read_channel_messages with channel "slack" and target '
             '"C_FIXTURE_CHANNEL:1700000500.000100".'
         )
-        assert run["user_message"] == f"{self.NOTE}\n\nis it done?"
+        assert run["user_message"] == f"{self.NOTE}\n\n{FROM_MEMBER}\nis it done?"
         mapping = await hosted.db.get_channel_session(f"slack:C_FIXTURE_CHANNEL:{self.THREAD}")
         assert run["session_id"] == mapping["session_id"]
 
@@ -685,7 +687,9 @@ class TestThreadNote:
         await hosted.acknowledged(*replies)
         await hosted.turns.wait_for(1)
         await asyncio.sleep(0.2)
-        assert "\n\n".join(run["user_message"] for run in hosted.turns.runs) == f"{self.NOTE}\n\nfirst\n\nsecond"
+        assert "\n\n".join(run["user_message"] for run in hosted.turns.runs) == (
+            f"{self.NOTE}\n\n{FROM_MEMBER}\nfirst\n\n{FROM_MEMBER}\nsecond"
+        )
 
     async def test_the_root_of_a_thread_has_no_line(self, hosted):
         stream = await hosted.stream()
@@ -694,7 +698,7 @@ class TestThreadNote:
             hosted, stream, text="summarize", mention_agent=True, message_id=self.THREAD, thread=self.THREAD,
         )
 
-        assert run["user_message"] == "summarize"
+        assert run["user_message"] == f"{FROM_MEMBER}\nsummarize"
 
     async def test_a_connection_that_does_not_read_messages_gives_no_line(self, hosted):
         stream = await hosted.stream(advertise=False)
@@ -703,7 +707,7 @@ class TestThreadNote:
 
         run = await self.turn(hosted, stream, text="is it done?", message_id="1700000500.000200", thread=self.THREAD)
 
-        assert run["user_message"] == "is it done?"
+        assert run["user_message"] == f"{FROM_MEMBER}\nis it done?"
 
     async def test_a_reply_in_a_direct_conversation_names_its_thread(self, hosted):
         stream = await hosted.stream()
@@ -713,7 +717,7 @@ class TestThreadNote:
             message_id="1700000500.000200", thread=self.THREAD,
         )
 
-        assert run["user_message"] == f"{thread_note('slack', f'D0DIRECT:{self.THREAD}')}\n\nand this?"
+        assert run["user_message"] == f"{thread_note('slack', f'D0DIRECT:{self.THREAD}')}\n\n{FROM_MEMBER}\nand this?"
         mapping = await hosted.db.get_channel_session(f"slack:D0DIRECT:{self.THREAD}")
         assert mapping["session_id"] == run["session_id"]
 

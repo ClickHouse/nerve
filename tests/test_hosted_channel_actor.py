@@ -45,7 +45,7 @@ from nerve.identity import ACTOR_KIND_HUMAN, Actor
 from nerve.inference_principal import CUSTOM_HEADERS_ENV
 from nerve.sources.registry import build_source_runners
 
-from tests.fake_channel_gateway import EVENT_TIMEOUT, FakeChannelGateway, NerveServer, message_event
+from tests.fake_channel_gateway import EVENT_TIMEOUT, FROM_MEMBER, FakeChannelGateway, NerveServer, message_event
 from tests.test_hosted_channel import (
     FAST_OPERATIONS,
     FAST_READER,
@@ -778,7 +778,7 @@ class TestInferencePrincipal:
 
         session_id, said = await user_messages(hosted_engine.db, DIRECT_KEY, 1)
 
-        assert said == [("what is on today?", ADA)]
+        assert said == [(f"{FROM_MEMBER}\nwhat is on today?", ADA)]
         assert (await hosted_engine.db.get_session(session_id))["caused_by_actor_id"] == ADA
         process = await process_after(cli, turns=1)
         assert process.spec.inference_principal == ADA
@@ -793,7 +793,7 @@ class TestInferencePrincipal:
         ))
 
         session_id, said = await user_messages(hosted_engine.db, DIRECT_KEY, 2)
-        assert said == [("start", BOB), ("my turn", ADA)]
+        assert said == [(f"{FROM_MEMBER}\nstart", BOB), (f"{FROM_MEMBER}\nmy turn", ADA)]
         session = await hosted_engine.db.get_session(session_id)
         assert (session["created_by_actor_id"], session["caused_by_actor_id"]) == (BOB, BOB)
         process = await process_after(cli, turns=2)

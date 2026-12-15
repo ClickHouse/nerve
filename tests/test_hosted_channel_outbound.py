@@ -71,6 +71,7 @@ from nerve.gateway import server as gateway_server
 from tests.fake_channel_gateway import (
     CAPABILITIES,
     CONNECTION_ID,
+    FROM_MEMBER,
     NOTIFICATION_CONVERSATION,
     FakeChannelGateway,
     NerveServer,
@@ -1581,7 +1582,7 @@ class TestAttachments:
 
         text = hosted.turns.runs[0]["user_message"]
         note = thread_note("slack", "D0DIRECT:1700000400.000100")
-        assert text.startswith(f"{note}\n\n[File: rollback.log (0 KB, text/plain)]\n[Saved to ")
+        assert text.startswith(f"{note}\n\n{FROM_MEMBER}\n[File: rollback.log (0 KB, text/plain)]\n[Saved to ")
         assert text.endswith("see the files")
 
     async def test_the_files_are_read_only_after_the_gateway_has_the_acknowledgement(self, hosted):
@@ -1622,7 +1623,9 @@ class TestAttachments:
             (0, MAX_TRANSFER_BYTES), (MAX_TRANSFER_BYTES, len(archive) - MAX_TRANSFER_BYTES),
         ]
         assert saved_line(run["user_message"], "logs.tar").read_bytes() == archive
-        assert run["user_message"].startswith("[File: logs.tar (16.8 MB, application/x-tar)]\n[Saved to ")
+        assert run["user_message"].startswith(
+            f"{FROM_MEMBER}\n[File: logs.tar (16.8 MB, application/x-tar)]\n[Saved to ",
+        )
         assert run["images"] is None
 
     async def test_an_image_over_the_model_limit_stays_a_saved_file_and_the_turn_runs(self, hosted):
@@ -1635,8 +1638,8 @@ class TestAttachments:
 
         path = saved_line(run["user_message"], "photo.png")
         assert run["user_message"] == (
-            f"[File: photo.png (5.2 MB, image/png)]\n[Saved to {path}]\n"
-            "(Too large to inline: 5.2 MB)\n\nsee the files"
+            f"{FROM_MEMBER}\n[File: photo.png (5.2 MB, image/png)]\n[Saved to {path}]\n"
+            f"(Too large to inline: 5.2 MB)\n\nsee the files"
         )
         assert run["images"] is None
         assert await saved_files(hosted, run["session_id"]) == {"photo.png": photo}
@@ -1666,7 +1669,7 @@ class TestAttachments:
             {"id": "F_DATA", "name": "data.bin", "size_bytes": MAX_TRANSFER_BYTES + 5},
         ])
 
-        assert run["user_message"] == "[File: data.bin (16.8 MB, unknown type)]\n\nsee the files"
+        assert run["user_message"] == f"{FROM_MEMBER}\n[File: data.bin (16.8 MB, unknown type)]\n\nsee the files"
         assert len(hosted.gateway.sent_operations("file_read")) == (1 if failing == "first" else 2)
         assert await saved_files(hosted, run["session_id"]) == {}
         assert not (hosted.config.workspace / ".uploads").exists()
@@ -1712,7 +1715,7 @@ class TestAttachments:
         with caplog.at_level(logging.INFO):
             run = await turn_with(hosted, [{"id": "F_DATA", "name": "secret-plan.bin", "size_bytes": 10}])
 
-        assert run["user_message"] == "[File: secret-plan.bin (0 KB, unknown type)]\n\nsee the files"
+        assert run["user_message"] == f"{FROM_MEMBER}\n[File: secret-plan.bin (0 KB, unknown type)]\n\nsee the files"
         assert await saved_files(hosted, run["session_id"]) == {}
         # The log names the attachment ID and the reason, never the sender's file name.
         assert "attachment F_DATA was not saved: No space left on device" in caplog.text
@@ -1753,7 +1756,7 @@ class TestAttachments:
 
         run = await turn_with(hosted, [{"id": "F_DATA", "name": "data.bin", "size_bytes": 10}])
 
-        assert run["user_message"] == "[File: data.bin (0 KB, unknown type)]\n\nsee the files"
+        assert run["user_message"] == f"{FROM_MEMBER}\n[File: data.bin (0 KB, unknown type)]\n\nsee the files"
         assert list((hosted.config.workspace / ".uploads" / run["session_id"]).iterdir()) == []
 
 
