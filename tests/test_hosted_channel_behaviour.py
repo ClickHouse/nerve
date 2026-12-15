@@ -42,7 +42,7 @@ from nerve.channels.base import (
     InboundMessage,
     OutboundMessage,
 )
-from nerve.channels.hosted.channel import answer_note
+from nerve.channels.hosted.channel import answer_note, thread_note
 from nerve.channels.hosted.operations import OperationFailed
 from nerve.channels.hosted import providers as providers_module
 from nerve.channels.hosted.providers import (
@@ -177,6 +177,10 @@ class TestProviderTable:
 
         assert provider.settings(NerveConfig()) == HostedChannelSettings()
         assert provider.channel_options() == {}
+
+    def test_only_the_direct_conversations_of_slack_have_threads(self, switch):
+        assert SLACK.direct_threads
+        assert not EMAIL.direct_threads and not chat_provider(switch).direct_threads
 
 
 @pytest.mark.asyncio
@@ -434,6 +438,23 @@ class TestToolAnswer:
         assert run["user_message"] == f"{answer_note(CHAT)}\n\nFYI"
         assert answer_note(CHAT).endswith("This channel does not send answers.")
 
+    async def test_the_line_of_a_thread_comes_before_the_note_and_only_where_the_tool_reads(self, two):
+        stream = await two.stream(advertise=False)
+        for provider, connection_id in ((CHAT, CHAT_CONNECTION), ("slack", CONNECTION_ID)):
+            await stream.advertise(
+                connection_id=connection_id, provider=provider, behaviour={"answer": "tool"},
+                operations=[*OPERATIONS, "history_read"],
+            )
+        turns = StreamingTurns()
+
+        chat = await turn_of(two, stream, chat_event(text="FYI", thread="m-0"), turns)
+        slack = await turn_of(two, stream, slack_event(text="FYI", thread="1700000000.000100"), turns)
+
+        # The read tool reads no message of the test provider, so no line names it.
+        assert chat["user_message"] == f"{answer_note(CHAT)}\n\nFYI"
+        line = thread_note("slack", "D0DIRECT:1700000000.000100")
+        assert slack["user_message"] == f"{line}\n\n{answer_note('slack')}\n\nFYI"
+
     async def test_an_error_of_the_turn_is_not_posted(self, two):
         stream = await two.stream(advertise=False)
         await announce(stream, CHAT, CHAT_CONNECTION, answer="tool")
@@ -452,6 +473,8 @@ class TestToolAnswer:
         assert "send" in kinds(two) and "reaction" in kinds(two)
         final = two.gateway.sent_operations("send")[-1]
         assert final["content"][0]["text"]["body"] == "The report is fine."
+        # The direct conversations of this provider have no threads, so the answer is a top-level message.
+        assert final["destination"] == {"conversation": {"id": "room-1"}}
 
     @pytest.mark.parametrize("behaviour", [None, SLACK_BEHAVIOUR], ids=["absent", "explicit"])
     async def test_slack_posts_its_answer_as_before(self, two, behaviour):
@@ -758,3 +781,42 @@ class TestToolAnswerInTheSession:
         ]
         await asyncio.sleep(0.3)
         assert hosted.gateway.operations == []
+
+    async def test_only_the_first_reply_of_a_session_has_the_line_of_its_thread(self, engine_two, cli):
+        """The engine stores the message of a turn, so a later reply finds a session with messages."""
+        hosted = engine_two
+        stream = await hosted.stream()
+        key = "slack:C_FIXTURE_CHANNEL:1700000500.000100"
+
+        for number, text in enumerate(("is it done?", "and now?"), start=1):
+            inbox_id = hosted.gateway.store(message_event(
+                text=text, message_id=f"1700000500.000{number + 1}00", thread="1700000500.000100",
+            ))
+            await stream.nudge("invoke")
+            assert (await hosted.acknowledged(inbox_id))[inbox_id] == "accepted"
+            said = await transcript(hosted.db, key, 2 * number)
+            # As after a restart: the channel no longer knows that it asked for the session.
+            hosted.runtime.channels["slack"]._thread_checked.clear()
+
+        note = thread_note("slack", "C_FIXTURE_CHANNEL:1700000500.000100")
+        assert said == [
+            ("user", f"{note}\n\nis it done?"), ("assistant", "ok"), ("user", "and now?"), ("assistant", "ok"),
+        ]
+
+    async def test_a_reply_in_the_thread_of_a_direct_message_goes_on_in_its_session_without_the_line(
+        self, engine_two, cli,
+    ):
+        """The session has the message that roots the thread, so the reply names no call that reads it."""
+        hosted = engine_two
+        stream = await hosted.stream()
+        root = "1700000000.000100"
+
+        for number, thread in enumerate((None, root), start=1):
+            inbox_id = hosted.gateway.store(
+                slack_event(f"1700000000.000{number}00", text=f"message {number}", thread=thread),
+            )
+            await stream.nudge("invoke")
+            assert (await hosted.acknowledged(inbox_id))[inbox_id] == "accepted"
+            said = await transcript(hosted.db, f"slack:D0DIRECT:{root}", 2 * number)
+
+        assert said == [("user", "message 1"), ("assistant", "ok"), ("user", "message 2"), ("assistant", "ok")]

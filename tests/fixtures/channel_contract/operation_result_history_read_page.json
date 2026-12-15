@@ -1,0 +1,18 @@
+{
+  "version": "1",
+  "kind": "operation_result",
+  "correlation_id": "n-31",
+  "connection_id": "3d9a4f2e-1c7b-4a85-9e60-2f8b7c1d5a43",
+  "payload": {
+    "operation_result": {
+      "kind": "history_read",
+      "outcome": "succeeded",
+      "transfer": {
+        "transfer_id": "transfer-history-001",
+        "kind": "history_page",
+        "serialization": "history_page_json_v1",
+        "total_bytes": 1969
+      }
+    }
+  }
+}

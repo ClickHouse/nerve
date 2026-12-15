@@ -13,9 +13,9 @@ not sent again. The abandoned request still counts against the gateway's
 ``in_flight_operations``, until the response arrives or the stream closes. A
 late response gets the same checks and is then discarded.
 
-Transfers belong to the stream and the operation that owns them. A
-``file_read`` ends at the final chunk of the transfer that its result
-declares. Nerve sends a read only while the requested length,
+Transfers belong to the stream and the operation that owns them. A read
+(``file_read``, ``history_read``) ends at the final chunk of the transfer
+that its result declares. Nerve sends a read only while the requested length,
 together with the reads already in flight, fits its own ``memory_bytes``, so
 the gateway never has to exceed it. An upload (``file_send``) sends its
 chunks after the operation frame, sized to the gateway's ``frame_bytes``, and
@@ -75,7 +75,12 @@ from nerve.channels.hosted.contract import (
     validate_inbox_read_result,
     validate_operation_result,
 )
-from nerve.channels.hosted.contract.model import MAX_TRANSFER_CHUNK_BYTES, TransferChunk, byte_length
+from nerve.channels.hosted.contract.model import (
+    HISTORY_READ,
+    MAX_TRANSFER_CHUNK_BYTES,
+    TransferChunk,
+    byte_length,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -162,8 +167,11 @@ def read_bytes(operation: str, payload: Any) -> int:
     """The largest transfer that a read operation can bring, else 0.
 
     *payload* is the operation's own member, such as a ``FileReadOperation``.
+    A ``history_read`` brings one page of at most its ``maximum_bytes``.
     """
-    return payload.length_bytes if operation == "file_read" else 0
+    if operation == "file_read":
+        return payload.length_bytes
+    return payload.maximum_bytes if operation == HISTORY_READ else 0
 
 
 def _request_read_bytes(kind: str, body: Any) -> int:

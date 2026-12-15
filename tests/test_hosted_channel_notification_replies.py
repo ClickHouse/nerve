@@ -8,21 +8,25 @@ notification service, and a stand-in for the agent turn.
 
 Covered here: a reply in the thread under a card that is a message of the
 notification conversation; a reply under a copy of a card in a direct
-conversation, whose event names the card in ``reply_to``; the conversation
-that keeps its own session; replies that answer no notification; a session
-that is archived or deleted, before the reply and between the check and the
-turn; a lookup that fails; and the lookups of the database and the
-notification service on their own.
+conversation, whose event names the card in ``reply_to``; a direct
+conversation without threads, which keeps its own session; replies that
+answer no notification; a session that is archived or deleted, before the
+reply and between the check and the turn; a lookup that fails; and the
+lookups of the database and the notification service on their own.
 """
 
 from __future__ import annotations
 
+from dataclasses import replace
 from typing import Any
 
 import pytest
 import pytest_asyncio
 
 from nerve.agent.engine import SessionClosedError
+from nerve.channels.hosted import providers as providers_module
+from nerve.channels.hosted.channel import thread_note
+from nerve.channels.hosted.providers import EMAIL, SLACK
 from nerve.gateway.auth import AUTH_MODE_ENV, AUTH_MODE_EXTERNAL, pin_auth_mode
 
 from tests.fake_channel_gateway import NOTIFICATION_CONVERSATION, message_event
@@ -55,6 +59,12 @@ def external(monkeypatch):
     """Run the test in external mode, as ``create_app()`` would pin it."""
     monkeypatch.setenv(AUTH_MODE_ENV, AUTH_MODE_EXTERNAL)
     pin_auth_mode(AUTH_MODE_EXTERNAL)
+
+
+@pytest.fixture
+def one_target(monkeypatch):
+    """Slack as a provider whose direct conversations have no threads, before the channel is built."""
+    monkeypatch.setattr(providers_module, "HOSTED_CHAT_PROVIDERS", (replace(SLACK, direct_threads=False), EMAIL))
 
 
 @pytest_asyncio.fixture
@@ -137,6 +147,7 @@ class TestReplyUnderACard:
 
         run = await turn_of(hosted, stream, thread_reply(conversation, card_id), StreamingTurns())
 
+        # The session knows the notification, so the text has no line about the thread.
         assert (run["session_id"], run["user_message"], run["channel"]) == (RAISED, "roll it back", "slack")
         assert await session_of(hosted, f"slack:{conversation}:{card_id}") == RAISED
 
@@ -229,7 +240,8 @@ class TestReplyUnderACard:
 
         run = await deliver(hosted, stream, thread_reply(conversation, card_id))
 
-        assert run["user_message"] == "roll it back"
+        # The reply starts a session in the middle of its thread, as a reply under any other message does.
+        assert run["user_message"] == f"{thread_note('slack', f'{conversation}:{card_id}')}\n\nroll it back"
         assert run["session_id"] == await session_of(hosted, f"slack:{conversation}:{card_id}") != RAISED
 
     async def test_a_lookup_that_fails_leaves_the_reply_for_the_next_read(self, hosted, monkeypatch):
@@ -302,7 +314,8 @@ class TestReplyUnderACopy:
         [upload] = hosted.gateway.sent_operations("file_send")
         assert upload["destination"] == thread
 
-    async def test_a_message_outside_the_thread_goes_to_the_session_of_the_conversation(self, hosted):
+    async def test_a_message_outside_the_thread_goes_to_the_session_of_the_conversation(self, one_target, hosted):
+        """A direct conversation without threads is one target with one session key."""
         stream = await notify_stream(hosted)
         _, card_id = await card(hosted, copies=True)
         turns = StreamingTurns()
@@ -328,15 +341,15 @@ class TestReplyUnderACopy:
         ]
 
     @pytest.mark.parametrize("reply_to", [None, "card-0002"], ids=["older_gateway", "another_message"])
-    async def test_a_reply_that_names_no_card_is_a_message_of_the_conversation(self, hosted, reply_to):
+    async def test_a_reply_that_names_no_card_is_a_message_of_its_thread(self, hosted, reply_to):
         """A gateway that sends no ``reply_to``, and one that names a message that is no card."""
         stream = await notify_stream(hosted)
         await card(hosted, copies=True)
 
         run = await turn_of(hosted, stream, copy_reply(reply_to), StreamingTurns())
 
-        assert run["session_id"] == await session_of(hosted, f"slack:{MEMBER_DM}") != RAISED
-        assert (await answers(hosted))[-1] == ("The report is fine.", {"conversation": {"id": MEMBER_DM}})
+        assert run["session_id"] == await session_of(hosted, f"slack:{MEMBER_DM}:{COPY_THREAD}") != RAISED
+        assert (await answers(hosted))[-1] == ("The report is fine.", in_thread(MEMBER_DM, COPY_THREAD))
 
     async def test_a_message_id_that_was_delivered_in_two_targets_names_no_notification(self, hosted):
         stream = await notify_stream(hosted)
@@ -346,7 +359,7 @@ class TestReplyUnderACopy:
 
         run = await deliver(hosted, stream, copy_reply(card_id))
 
-        assert run["session_id"] == await session_of(hosted, f"slack:{MEMBER_DM}") != RAISED
+        assert run["session_id"] == await session_of(hosted, f"slack:{MEMBER_DM}:{COPY_THREAD}") != RAISED
 
     async def test_a_reply_to_wins_over_the_thread(self, hosted):
         """The event names the card, and its thread is the root of another card."""
@@ -394,7 +407,8 @@ def reaction_to(event: dict[str, Any]) -> dict[str, Any]:
 
 
 class TestSessionClosesBeforeTheTurn:
-    async def test_a_reply_under_a_copy_goes_to_the_session_of_the_conversation(self, hosted):
+    async def test_a_reply_under_a_copy_goes_to_the_session_of_the_conversation(self, one_target, hosted):
+        """In a direct conversation without threads, the reply leaves its thread with the session."""
         stream = await notify_stream(hosted)
         _, card_id = await card(hosted, copies=True)
         conversation_session = await hosted.router.create_session(f"slack:{MEMBER_DM}", source="slack")
@@ -427,8 +441,8 @@ class TestSessionClosesBeforeTheTurn:
         run = await deliver(hosted, stream, copy_reply(card_id))
 
         assert run["user_message"] == "roll it back"
-        assert run["session_id"] == await session_of(hosted, f"slack:{MEMBER_DM}") != RAISED
-        assert await session_of(hosted, f"slack:{MEMBER_DM}:{COPY_THREAD}") is None
+        assert run["session_id"] == await session_of(hosted, f"slack:{MEMBER_DM}:{COPY_THREAD}") != RAISED
+        assert await session_of(hosted, f"slack:{MEMBER_DM}") is None
 
     async def test_the_files_of_a_reply_whose_session_is_deleted_go_with_its_turn(self, hosted, monkeypatch):
         stream = await notify_stream(hosted)
@@ -447,7 +461,7 @@ class TestSessionClosesBeforeTheTurn:
 
         run = await deliver(hosted, stream, reply)
 
-        assert run["session_id"] == await session_of(hosted, f"slack:{MEMBER_DM}") != RAISED
+        assert run["session_id"] == await session_of(hosted, f"slack:{MEMBER_DM}:{COPY_THREAD}") != RAISED
         assert await saved_files(hosted, run["session_id"]) == {"rollback.log": b"rollback log"}
         [saved] = list((hosted.config.workspace / ".uploads" / run["session_id"]).resolve().iterdir())
         assert f"[Saved to {saved}]" in run["user_message"]

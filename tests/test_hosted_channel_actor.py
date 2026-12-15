@@ -391,9 +391,16 @@ async def deliver(hosted: Hosted, *events: dict[str, Any]) -> None:
     assert set(acknowledged.values()) == {"accepted"}
 
 
-def direct(principal_id: str, *, text: str = "what is on today?", message_id: str = "1700000200.000100"):
+# The session key of the thread that the first direct message roots.
+DIRECT_KEY = "slack:D0DIRECT:1700000200.000100"
+
+
+def direct(
+    principal_id: str, *, text: str = "what is on today?", message_id: str = "1700000200.000100",
+    thread: str | None = None,
+):
     return invoked_by(message_event(
-        text=text, conversation="D0DIRECT", conversation_kind="direct", message_id=message_id,
+        text=text, conversation="D0DIRECT", conversation_kind="direct", message_id=message_id, thread=thread,
     ), principal_id)
 
 
@@ -405,7 +412,7 @@ class TestHostedTurns:
 
         await hosted.turns.wait_for(1)
         assert hosted.turns.runs[0]["actor"] == person(ADA)
-        mapping = await hosted.db.get_channel_session("slack:D0DIRECT")
+        mapping = await hosted.db.get_channel_session(DIRECT_KEY)
         session = await hosted.db.get_session(mapping["session_id"])
         assert (session["created_by_actor_id"], session["caused_by_actor_id"]) == (ADA, ADA)
         assert (await hosted.db.get_actor_ref(ADA))["kind"] == ACTOR_KIND_HUMAN
@@ -429,7 +436,7 @@ class TestHostedTurns:
 
         await hosted.turns.wait_for(1)
         assert hosted.turns.runs[0]["actor"] is None
-        mapping = await hosted.db.get_channel_session("slack:D0DIRECT")
+        mapping = await hosted.db.get_channel_session(DIRECT_KEY)
         session = await hosted.db.get_session(mapping["session_id"])
         assert (session["created_by_actor_id"], session["caused_by_actor_id"]) == (None, None)
 
@@ -440,7 +447,7 @@ class TestHostedTurns:
 
         await hosted.turns.wait_for(1)
         assert hosted.turns.runs[0]["actor"] is None
-        mapping = await hosted.db.get_channel_session("slack:D0DIRECT")
+        mapping = await hosted.db.get_channel_session(DIRECT_KEY)
         assert (await hosted.db.get_session(mapping["session_id"]))["created_by_actor_id"] is None
         assert await hosted.db.get_actor_ref(ADA) is None
 
@@ -457,7 +464,8 @@ class TestHostedTurns:
         await deliver(hosted, reaction)
 
         await hosted.turns.wait_for(2)
-        assert hosted.turns.runs[1]["user_message"].startswith("[Reaction: thumbsup")
+        # The turn stand-in stores no message, so the reaction has the line of a turn that starts a session.
+        assert hosted.turns.runs[1]["user_message"].endswith('[Reaction: thumbsup on message: "what is on today?"]')
         assert hosted.turns.runs[1]["actor"] == person(BOB)
 
 
@@ -768,7 +776,7 @@ class TestInferencePrincipal:
     async def test_a_session_that_a_hosted_message_starts_names_its_person(self, hosted_engine, cli):
         await deliver(hosted_engine, direct(ADA))
 
-        session_id, said = await user_messages(hosted_engine.db, "slack:D0DIRECT", 1)
+        session_id, said = await user_messages(hosted_engine.db, DIRECT_KEY, 1)
 
         assert said == [("what is on today?", ADA)]
         assert (await hosted_engine.db.get_session(session_id))["caused_by_actor_id"] == ADA
@@ -778,11 +786,13 @@ class TestInferencePrincipal:
 
     async def test_a_hosted_turn_in_an_existing_session_keeps_its_cause(self, hosted_engine, cli):
         await deliver(hosted_engine, direct(BOB, text="start", message_id="1700000200.000100"))
-        await user_messages(hosted_engine.db, "slack:D0DIRECT", 1)
+        await user_messages(hosted_engine.db, DIRECT_KEY, 1)
 
-        await deliver(hosted_engine, direct(ADA, text="my turn", message_id="1700000200.000200"))
+        await deliver(hosted_engine, direct(
+            ADA, text="my turn", message_id="1700000200.000200", thread="1700000200.000100",
+        ))
 
-        session_id, said = await user_messages(hosted_engine.db, "slack:D0DIRECT", 2)
+        session_id, said = await user_messages(hosted_engine.db, DIRECT_KEY, 2)
         assert said == [("start", BOB), ("my turn", ADA)]
         session = await hosted_engine.db.get_session(session_id)
         assert (session["created_by_actor_id"], session["caused_by_actor_id"]) == (BOB, BOB)

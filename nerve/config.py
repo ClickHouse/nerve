@@ -5454,7 +5454,9 @@ class NerveConfig:
         Only hosted Slack can: the channel gateway lists them. Without usable
         ``channels.hosted`` settings the runtime builds no hosted channel.
         Empty means that ``list_channel_conversations`` has nothing to list,
-        so it is not offered.
+        so it is not offered. The channel gateway also reads the messages of
+        a conversation for these transports, so ``read_channel_messages`` is
+        offered with it.
         """
         hosted = self.slack.enabled and self.slack.mode == "hosted" and not self.channels.hosted.problems()
         return ["slack"] if hosted else []

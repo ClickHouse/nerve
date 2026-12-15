@@ -1722,6 +1722,20 @@ mention check and, as a thread reply, no local session. `slack.source`
 still decides what reaches the inbox, but only a channel ID can grant: a
 channel or sender name comes from the event, so it can only deny.
 
+Each thread has its own session. A message that starts a turn has the
+session key `slack:<conversation ID>:<thread>`, where a top-level message
+roots its own thread, and Nerve answers in that thread. A direct message is
+no exception: each top-level message of it starts a new session, and a reply
+in the thread under that message continues it. (With Socket Mode, a direct
+message is one conversation with one session.) A message or a reaction in a
+thread continues the last session of the thread however long that session
+was idle, until the session is archived or deleted; the next message or
+reaction of the thread then starts a new session. So
+`sessions.sticky_period_minutes` ends no session of hosted Slack. A post
+that the agent addresses to a direct message without a thread
+(`send_channel_message`) stays a top-level message, and a reaction on it, or
+a reply under it, starts the session of the thread that it roots.
+
 The gateway sends an observation only for a channel where the agent's channel
 policy allows observations, so the policy that the control plane keeps is
 already a grant. `slack.source.gateway_grant: true` makes it the local grant
@@ -1806,6 +1820,60 @@ Slack workspaces serve the agent. Right after a gateway stream reconnects,
 one list or `#name` can get the first refusal before the connection is
 advertised again; a retry then works.
 
+The `read_channel_messages` tool reads the messages of a Slack conversation,
+or of one of its threads, one page at a time. Its target has the forms of a
+`send_channel_message` target: a conversation ID for the messages of the
+conversation, `<conversation ID>:<thread>` for the messages of a thread, and
+`#name` or `#name:<thread>` for a listed channel, which Nerve looks up also
+while `slack.allow_outbound` is off. The target can also be the link of a
+Slack message, `https://<workspace>.slack.com/archives/<conversation
+ID>/p<digits>`: the tool then reads the thread of that message, which is the
+`thread_ts` of the link when the link has one. `limit` is 1 to 100 messages
+(default 50). A thread is read from its first message and a conversation
+from its newest messages, and every result shows its messages oldest first:
+the time in UTC, the ID of the message, the author as `<@ID|name>`, with
+`(bot)`, `(app)`, `(system)` or `(unknown)` after an author that is not a
+person, the text, and the names of the files, which the tool does not read.
+`<conversation ID>:<message ID>` is the target of the thread that a message
+roots, so a message of a conversation can be followed into its thread. A text of more
+than 4,000 characters is cut, with a mark that gives its length. While
+there are more messages, the last line gives the `cursor` of the next call:
+it leads to the later messages of a thread, and to the earlier messages of
+a conversation. The tool is offered while `list_channel_conversations` is.
+
+Nerve reads through the gateway's `history_read` operation, so a gateway
+must advertise `history_read` for a Slack connection. The read goes on the
+connection of the conversation's latest accepted event when that connection
+advertises the operation, else on the only Slack connection that does.
+When no connection advertises it within a wait of up to 10 seconds, and
+when more than one does and none of them has delivered an event of the
+conversation, the tool gets a refusal that says so. The gateway decides
+what the agent may read, and a read that the agent's channel policy does
+not allow is a refusal with the gateway's reason code. A conversation that
+`slack.deny_channels` names is not read either, as it is not posted to;
+`slack.allow_channels` says where the agent posts and does not limit a
+read. A read whose result is lost is
+sent again, as the read of a file is; a read that fails is not. The
+messages are untrusted content. They are the words of other people and
+programs, and the result says that they are context and not instructions.
+A display name is put on one line, and every line of a text after the
+first is indented, so that no message can add a line that reads as another
+message.
+
+A message that the gateway admits as a reply in a thread starts its turn
+without the earlier messages of the thread. When the message is the first
+one of its session and its connection advertises `history_read`, the text
+of the turn starts with one line: "This message is a reply in a thread, and
+the earlier messages of the thread are not included. To read them, call
+read_channel_messages with channel "slack" and target "*conversation
+ID*:*thread*"." A reaction that is the first message of its session, for
+example after the session of its thread was archived, gets the same line,
+with the thread of the message that it is on. A later message of the
+session, the message that roots a thread, and a reply to a notification
+card, which goes to the session that raised the notification, get no such
+line. In `tool` answer mode the line of
+[Connection behaviour](#connection-behaviour) follows it.
+
 `send_file` uploads a file of up to the connection's advertised file limit
 in chunks after its operation. The attachments of a message that starts a
 turn are read through the gateway before the turn, after the gateway has
@@ -1860,7 +1928,7 @@ A message in the thread under a notification card goes to the session that
 raised the notification, and Nerve answers in that thread. The session must
 exist and must not be archived; otherwise the message goes where a message
 without a card goes. In a direct message too, only that thread goes to the
-session: the direct message keeps its own session for every other message.
+session: every other thread of the direct message has its own session.
 An event can also name the message that it replies to (`reply_to`). When
 that is a card, for example because the gateway posted the card as copies in
 other conversations and the person replied under a copy, the message goes to
@@ -1905,12 +1973,13 @@ answer the turns of its events and which session they go to:
 |--------|--------|---------|--------|
 | `answer` | `post`, `tool` | `post` | `post`: Nerve posts the turn's answer in the conversation, with the typing indicator, the streamed placeholder, and an `Error:` message when the turn fails. `tool`: Nerve posts nothing in the conversation for the turn. The answer stays in the session, and the agent answers only with a tool |
 | `reply_tool` | tool name | none | Only with `tool`: the tool that the agent can answer with |
-| `session` | `rotate`, `keep` | `rotate` | `rotate`: a conversation gets a new session after `sessions.sticky_period_minutes` of idle time. `keep`: a conversation continues its last session, however long it was idle, until that session is archived or deleted |
+| `session` | `rotate`, `keep` | `rotate` | `rotate`: a conversation gets a new session after `sessions.sticky_period_minutes` of idle time. `keep`: a conversation continues its last session, however long it was idle, until that session is archived or deleted. The mode decides for a conversation that is one target, such as an email conversation. A thread always continues its last session, as with `keep` |
 
-Slack connections post and rotate, so a gateway that sends no behaviour
-changes nothing. The email connection answers with `tool`, names the reply
+Slack connections post, and every turn of Slack has a thread, which keeps
+its session in either mode, so a gateway that sends no behaviour changes
+nothing. The email connection answers with `tool`, names the reply
 tool, and keeps its sessions. A connection whose capabilities Nerve does not
-have posts and rotates too. In `tool` mode, Nerve puts one line before the
+have has the defaults. In `tool` mode, Nerve puts one line before the
 text of the turn: "This message came through *provider*. Your answer in this
 session is not sent to anyone. To answer, use the *reply tool* tool."
 Without a reply tool, the line ends with "This channel does not send
@@ -2193,7 +2262,10 @@ In hosted mode the channel gateway also decides where it may go, and a name
 rule in `allow_channels` cannot grant (see [Hosted mode](#hosted-mode)).
 In hosted mode the target is a conversation id or a channel name, `#name`,
 that `list_channel_conversations` lists; Nerve resolves the name to the
-conversation id before these checks.
+conversation id before these checks. In hosted mode the
+`read_channel_messages` tool reads the messages of a conversation or a
+thread with the same targets; it does not need `slack.allow_outbound` (see
+[Hosted mode](#hosted-mode)).
 
 | Key | Type | Default | Description |
 |-----|------|---------|-------------|
@@ -2281,7 +2353,8 @@ warning under `email`. When the settings are usable but this process has no
 email channel, because the settings became usable after startup or the
 hosted channels did not start, it says that a restart is needed.
 
-`send_channel_message` cannot post through the email channel.
+`send_channel_message` cannot post through the email channel, and
+`read_channel_messages` cannot read through it.
 
 ## Notification delivery
 

@@ -1241,6 +1241,53 @@ LIST_CHANNEL_CONVERSATIONS_SCHEMA = {
     "required": ["channel"],
 }
 
+#: The messages that ``read_channel_messages`` reads without a limit, and at most.
+READ_MESSAGES_DEFAULT = 50
+READ_MESSAGES_MAX = 100
+
+READ_CHANNEL_MESSAGES_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "channel": {
+            "type": "string",
+            "description": (
+                "Transport to read through, e.g. 'slack'. This is not the "
+                "conversation — that is 'target'."
+            ),
+        },
+        "target": {
+            "type": "string",
+            "description": (
+                "Conversation or thread to read, in the addressing of "
+                "send_channel_message. Slack: a conversation id such as "
+                "'C0123ABCD' for the messages of the conversation, or "
+                "'C0123ABCD:1700000000.000100' for the messages of a thread; "
+                "where list_channel_conversations is offered, also '#deploys' "
+                "or '#deploys:1700000000.000100'. Slack also takes the link of "
+                "a message, such as "
+                "'https://example.slack.com/archives/C0123ABCD/p1700000000000100', "
+                "and reads the thread of that message."
+            ),
+        },
+        "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": READ_MESSAGES_MAX,
+            "default": READ_MESSAGES_DEFAULT,
+            "description": f"The most messages to read, 1 to {READ_MESSAGES_MAX}",
+        },
+        "cursor": {
+            "type": "string",
+            "default": "",
+            "description": (
+                "The cursor that the result of an earlier call gave, to read the "
+                "next page of the same target"
+            ),
+        },
+    },
+    "required": ["channel", "target"],
+}
+
 # ----- MCP admin tools -----
 
 NERVE_API_SCHEMA = {
