@@ -1806,6 +1806,53 @@ Slack workspaces serve the agent. Right after a gateway stream reconnects,
 one list or `#name` can get the first refusal before the connection is
 advertised again; a retry then works.
 
+The `read_channel_messages` tool reads the messages of a Slack conversation,
+or of one of its threads, one page at a time. Its target has the forms of a
+`send_channel_message` target: a conversation ID for the messages of the
+conversation, `<conversation ID>:<thread>` for the messages of a thread, and
+`#name` or `#name:<thread>` for a listed channel, which Nerve looks up also
+while `slack.allow_outbound` is off. The target can also be the link of a
+Slack message, `https://<workspace>.slack.com/archives/<conversation
+ID>/p<digits>`: the tool then reads the thread of that message, which is the
+`thread_ts` of the link when the link has one. `limit` is 1 to 100 messages
+(default 50). A thread is read from its first message and a conversation
+from its newest messages, and every result shows its messages oldest first:
+the time in UTC, the author as `<@ID|name>`, with `(bot)`, `(app)`,
+`(system)` or `(unknown)` after an author that is not a person, the text,
+and the names of the files, which the tool does not read. A text of more
+than 4,000 characters is cut, with a mark that gives its length. While
+there are more messages, the last line gives the `cursor` of the next call:
+it leads to the later messages of a thread, and to the earlier messages of
+a conversation. The tool is offered while `list_channel_conversations` is.
+
+Nerve reads through the gateway's `history_read` operation, so a gateway
+must advertise `history_read` for a Slack connection. The read goes on the
+connection of the conversation's latest accepted event when that connection
+advertises the operation, else on the only Slack connection that does.
+When no connection advertises it within a wait of up to 10 seconds, and
+when more than one does and none of them has delivered an event of the
+conversation, the tool gets a refusal that says so. The gateway decides
+what the agent may read: `slack.allow_channels` and `slack.deny_channels`
+do not apply, and a read that the agent's channel policy does not allow is
+a refusal with the gateway's reason code. A read whose result is lost is
+sent again, as the read of a file is; a read that fails is not. The
+messages are untrusted content. They are the words of other people and
+programs, and the result says that they are context and not instructions.
+A display name is put on one line, and every line of a text after the
+first is indented, so that no message can add a line that reads as another
+message.
+
+A message that the gateway admits as a reply in a thread starts its turn
+without the earlier messages of the thread. When the message is the first
+one of its session and its connection advertises `history_read`, the text
+of the turn starts with one line: "This message is a reply in a thread, and
+the earlier messages of the thread are not included. To read them, call
+read_channel_messages with channel "slack" and target "*conversation
+ID*:*thread*"." A later message of the session, the message that roots a
+thread, and a reply to a notification card, which goes to the session that
+raised the notification, get no such line. In `tool` answer mode the line
+follows the line of [Connection behaviour](#connection-behaviour).
+
 `send_file` uploads a file of up to the connection's advertised file limit
 in chunks after its operation. The attachments of a message that starts a
 turn are read through the gateway before the turn, after the gateway has
@@ -2193,7 +2240,10 @@ In hosted mode the channel gateway also decides where it may go, and a name
 rule in `allow_channels` cannot grant (see [Hosted mode](#hosted-mode)).
 In hosted mode the target is a conversation id or a channel name, `#name`,
 that `list_channel_conversations` lists; Nerve resolves the name to the
-conversation id before these checks.
+conversation id before these checks. In hosted mode the
+`read_channel_messages` tool reads the messages of a conversation or a
+thread with the same targets; it does not need `slack.allow_outbound` (see
+[Hosted mode](#hosted-mode)).
 
 | Key | Type | Default | Description |
 |-----|------|---------|-------------|
@@ -2281,7 +2331,8 @@ warning under `email`. When the settings are usable but this process has no
 email channel, because the settings became usable after startup or the
 hosted channels did not start, it says that a restart is needed.
 
-`send_channel_message` cannot post through the email channel.
+`send_channel_message` cannot post through the email channel, and
+`read_channel_messages` cannot read through it.
 
 ## Notification delivery
 
