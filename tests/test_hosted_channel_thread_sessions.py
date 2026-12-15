@@ -10,10 +10,12 @@ agent turn.
 
 Covered here: a message and a reaction in a thread whose session is idle
 past the sticky period, on a connection that reads messages and on one that
-does not; the session that starts after the old one is archived; a top-level
-direct message with its answer, the next one, and a reply in a thread; and a
-reaction on a top-level post of the agent. A direct conversation without
-threads is in ``test_hosted_channel_notification_replies``.
+does not; the session that starts after the old one is archived, with the
+line that names the call that reads the thread; a reaction whose session is
+archived just before its turn; a top-level direct message with its answer,
+the next one, and a reply in a thread; and a reaction on a top-level post of
+the agent. A direct conversation without threads is in
+``test_hosted_channel_notification_replies``.
 """
 
 from __future__ import annotations
@@ -23,11 +25,12 @@ from typing import Any
 import pytest
 import pytest_asyncio
 
+from nerve.agent.engine import SessionClosedError
 from nerve.channels.base import OutboundMessage
 from nerve.channels.hosted.channel import thread_note
 
 from tests.fake_channel_gateway import message_event
-from tests.test_hosted_channel import Hosted, start_hosted, stop_hosted
+from tests.test_hosted_channel import Hosted, Turns, start_hosted, stop_hosted
 from tests.test_hosted_channel_behaviour import LONG_AGO, StreamingTurns, turn_of
 from tests.test_hosted_channel_notification_replies import answers, deliver, in_thread, reaction_to, session_of
 from tests.test_hosted_channel_outbound import FIRST_MESSAGE_ID
@@ -95,8 +98,37 @@ class TestThreadKeepsItsSession:
         run = await deliver(hosted, stream, event)
 
         assert run["session_id"] == await session_of(hosted, KEY) != first["session_id"]
-        # A message that starts a session in the middle of a thread names the call that reads the thread.
-        assert run["user_message"] == (f"{NOTE}\n\n{text}" if reads and kind == "message" else text)
+        # A turn that starts a session in the middle of a thread names the call that reads the thread.
+        assert run["user_message"] == (f"{NOTE}\n\n{text}" if reads else text)
+
+
+class ClosingTurns(Turns):
+    """Turns whose session *closing* is archived just before its turn, which the engine then refuses."""
+
+    def __init__(self, db: Any, closing: str) -> None:
+        super().__init__()
+        self.db, self.closing = db, closing
+
+    async def run(self, **kwargs: Any) -> str:
+        if kwargs["session_id"] == self.closing:
+            await self.db.change_session_status(self.closing, "archived", event_type="archived")
+            raise SessionClosedError("archived")
+        return await super().run(**kwargs)
+
+
+class TestSessionClosesBeforeTheTurn:
+    async def test_a_reaction_stays_in_the_thread_of_its_message(self, hosted):
+        stream = await hosted.stream()
+        first = await deliver(hosted, stream, reply())
+        hosted.turns = ClosingTurns(hosted.db, first["session_id"])
+        hosted.router.engine.run = hosted.turns.run
+
+        run = await deliver(hosted, stream, reaction_to(reply()))
+
+        assert run["session_id"] == await session_of(hosted, KEY) != first["session_id"]
+        assert run["user_message"] == REACTION
+        # The message that the reaction is on roots no thread.
+        assert await session_of(hosted, f"slack:{CHANNEL}:{reply()['message']['id']}") is None
 
 
 def direct(text: str, message_id: str = THREAD, **changes: Any) -> dict[str, Any]:
@@ -142,4 +174,5 @@ class TestDirectConversationInThreads:
         assert post["destination"] == {"conversation": {"id": DIRECT}}
         assert run["session_id"] == await session_of(hosted, f"slack:{DIRECT}:{FIRST_MESSAGE_ID}")
         assert await session_of(hosted, f"slack:{DIRECT}") is None
-        assert run["user_message"] == '[Reaction: thumbsup on message: "The report is ready."]'
+        line = thread_note("slack", f"{DIRECT}:{FIRST_MESSAGE_ID}")
+        assert run["user_message"] == f'{line}\n\n[Reaction: thumbsup on message: "The report is ready."]'

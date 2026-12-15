@@ -464,7 +464,8 @@ class TestHostedTurns:
         await deliver(hosted, reaction)
 
         await hosted.turns.wait_for(2)
-        assert hosted.turns.runs[1]["user_message"].startswith("[Reaction: thumbsup")
+        # The turn stand-in stores no message, so the reaction has the line of a turn that starts a session.
+        assert hosted.turns.runs[1]["user_message"].endswith('[Reaction: thumbsup on message: "what is on today?"]')
         assert hosted.turns.runs[1]["actor"] == person(BOB)
 
 

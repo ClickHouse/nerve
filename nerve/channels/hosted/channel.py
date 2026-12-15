@@ -84,7 +84,9 @@ that replies in a thread and is the first message of its session does not
 bring the earlier messages of the thread. When its connection advertises
 ``history_read``, the turn's text starts with a line that says so and names
 the tool call that reads them (:func:`thread_note`); an answer note follows
-that line. A reply to a notification gets no such line.
+that line. A reaction that starts a session gets the line too, with the
+thread of the message that it is on. A reply to a notification gets no such
+line.
 
 Files go out through ``file_send``. The attachments of a message that starts
 a turn are read through ``file_read`` before the turn and after the reader
@@ -1297,7 +1299,7 @@ class HostedChannel(BaseChannel):
     async def _starts_session(
         self, message: InboundMessage, event: Event, behaviour: ConnectionBehaviour,
     ) -> bool:
-        """Whether *message*, a reply in a thread, is the first message of its session.
+        """Whether *message*, a reply or a reaction in a thread, is the first message of its session.
 
         The message gets its session first (:meth:`_landing_session`). The
         engine stores the message of a turn when the turn starts, so a
@@ -1316,20 +1318,26 @@ class HostedChannel(BaseChannel):
         """The target of the thread that the message of *event* replies in, or ``None``.
 
         A message with a thread whose ID is not its own ID is a reply. It
-        gives the target only when its connection advertises
-        ``history_read`` and the provider is one whose messages the
-        ``read_channel_messages`` tool reads: without that, no tool reads
-        the thread.
+        gives the target only when a tool can read the thread
+        (:meth:`_reads_threads`).
         """
         thread = event.thread
-        if thread is None or thread.id in ("", event.message.id) or self._operations is None:
-            return None
-        if (
-            event.connection_id not in self._operations.streams.connections(HISTORY_READ, self._provider)
-            or self._provider not in self._config().listing_channels
-        ):
+        if thread is None or thread.id in ("", event.message.id) or not self._reads_threads(event):
             return None
         return f"{event.conversation.id}:{thread.id}"
+
+    def _reads_threads(self, event: Event) -> bool:
+        """Whether a tool can read the threads of the conversation of *event*.
+
+        The connection of the event advertises ``history_read``, and the
+        provider is one whose messages the ``read_channel_messages`` tool
+        reads: without that, no tool reads a thread.
+        """
+        return (
+            self._operations is not None
+            and event.connection_id in self._operations.streams.connections(HISTORY_READ, self._provider)
+            and self._provider in self._config().listing_channels
+        )
 
     # ------------------------------------------------------------------ #
     #  Connection knowledge                                                #
@@ -1521,8 +1529,9 @@ class HostedChannel(BaseChannel):
     ) -> str:
         """The one session of the files and the turn of a message with attachments.
 
-        A reply in a thread that a tool can read gets its session here too,
-        before its turn says whether it is the first message of the session.
+        A reply or a reaction in a thread that a tool can read gets its
+        session here too, before its turn says whether it is the first
+        message of the session.
         It is the session of the notification that the message replies to,
         while that session is open. When it closed while the message waited
         for its acknowledgement, the message goes on without it
@@ -1758,7 +1767,9 @@ class HostedChannel(BaseChannel):
         message without a thread takes a reaction only in a direct
         conversation, where it roots its own thread when the direct
         conversations of the provider have threads, as a top-level message
-        does (:meth:`_target`).
+        does (:meth:`_target`). The turn goes on with the target of the
+        thread when a tool can read it (:meth:`_reads_threads`): it names
+        that target when the reaction is the first message of its session.
         """
         cached = self._message_cache.get((event.conversation.id, event.message.id))
         if cached is None:
@@ -1777,7 +1788,7 @@ class HostedChannel(BaseChannel):
             sender_id=target,
             text=f'[Reaction: {label} on message: "{snippet}"]',
             metadata={},
-        ), event)
+        ), event, thread=target if ":" in target and self._reads_threads(event) else None)
 
     def _dispatch(
         self, message: InboundMessage, event: Event, *, attachments: bool = False, thread: str | None = None,
@@ -1788,8 +1799,8 @@ class HostedChannel(BaseChannel):
         task first resolves the event's person into the message's actor.
         With *attachments*, it also reads the event's attachments, after the
         reader has the acknowledgement of the event's row. *thread* is the
-        target of the thread that the message replies in, when a tool can
-        read it.
+        target of the thread of a reply or a reaction, when a tool can read
+        it.
         """
         if not self.can_accept():
             return Disposition.deferred(f"{self._provider} has {len(self._inflight)} turns starting")
@@ -1824,10 +1835,10 @@ class HostedChannel(BaseChannel):
         attachments (*acknowledged* is given) waits until the reader has the
         acknowledgement of the event's row, then gets its session once
         (:meth:`_landing_session`), and its files are saved for that session.
-        A reply in a thread that a tool can read (*thread* is its target)
-        gets its session in the same way, and when it is the first message
-        of that session, :func:`thread_note` comes first of all, before the
-        answer note.
+        A reply or a reaction in a thread that a tool can read (*thread* is
+        its target) gets its session in the same way, and when it is the
+        first message of that session, :func:`thread_note` comes first of
+        all, before the answer note.
         When the session of the message closed after the check, the message
         goes once more, without it (:meth:`_retarget`). Such a message, and
         a message that has no session yet, goes to the session that it
@@ -1884,7 +1895,12 @@ class HostedChannel(BaseChannel):
 
         The message gets the session key and the target of its conversation
         or thread, and no session. A later reaction to it goes there too.
+        A reaction has the session key and the target of the message that it
+        is on, and keeps them: it only loses the session.
         """
+        if event.kind != "message":
+            message.session_id = None
+            return
         target = self._target(event)
         logger.info(
             "Hosted %s: session %s closed before the turn of its message ran; "
