@@ -1,14 +1,19 @@
-"""The session of a thread in a hosted channel.
+"""The session of a thread in a hosted channel, and direct conversations in threads.
 
 A turn whose target has a thread continues the last session of that thread
-however long the session was idle, until the session is archived. The
-harness is the one of ``test_hosted_channel``: the fake gateway against the
-real stream endpoint, with a real router, session manager, and database, and
-a stand-in for the agent turn.
+however long the session was idle, until the session is archived. A direct
+conversation of Slack is answered in threads: each top-level message roots
+its own thread and session. The harness is the one of
+``test_hosted_channel``: the fake gateway against the real stream endpoint,
+with a real router, session manager, and database, and a stand-in for the
+agent turn.
 
 Covered here: a message and a reaction in a thread whose session is idle
 past the sticky period, on a connection that reads messages and on one that
-does not, and the session that starts after the old one is archived.
+does not; the session that starts after the old one is archived; a top-level
+direct message with its answer, the next one, and a reply in a thread; and a
+reaction on a top-level post of the agent. A direct conversation without
+threads is in ``test_hosted_channel_notification_replies``.
 """
 
 from __future__ import annotations
@@ -18,12 +23,14 @@ from typing import Any
 import pytest
 import pytest_asyncio
 
+from nerve.channels.base import OutboundMessage
 from nerve.channels.hosted.channel import thread_note
 
 from tests.fake_channel_gateway import message_event
 from tests.test_hosted_channel import Hosted, start_hosted, stop_hosted
-from tests.test_hosted_channel_behaviour import LONG_AGO
-from tests.test_hosted_channel_notification_replies import deliver, reaction_to, session_of
+from tests.test_hosted_channel_behaviour import LONG_AGO, StreamingTurns, turn_of
+from tests.test_hosted_channel_notification_replies import answers, deliver, in_thread, reaction_to, session_of
+from tests.test_hosted_channel_outbound import FIRST_MESSAGE_ID
 
 pytestmark = pytest.mark.asyncio
 
@@ -32,6 +39,7 @@ THREAD = "1700000000.000100"
 KEY = f"slack:{CHANNEL}:{THREAD}"
 NOTE = thread_note("slack", f"{CHANNEL}:{THREAD}")
 REACTION = '[Reaction: thumbsup on message: "is it done?"]'
+DIRECT = "D0123ABCD"
 
 
 @pytest_asyncio.fixture
@@ -89,3 +97,49 @@ class TestThreadKeepsItsSession:
         assert run["session_id"] == await session_of(hosted, KEY) != first["session_id"]
         # A message that starts a session in the middle of a thread names the call that reads the thread.
         assert run["user_message"] == (f"{NOTE}\n\n{text}" if reads and kind == "message" else text)
+
+
+def direct(text: str, message_id: str = THREAD, **changes: Any) -> dict[str, Any]:
+    """A message of the direct conversation, which roots its own thread unless it replies in one."""
+    return message_event(text=text, conversation=DIRECT, conversation_kind="direct", message_id=message_id, **changes)
+
+
+class TestDirectConversationInThreads:
+    async def test_a_top_level_message_is_answered_in_the_thread_that_it_roots(self, hosted):
+        stream = await hosted.stream()
+
+        run = await turn_of(hosted, stream, direct("what is on today?"), StreamingTurns())
+
+        assert run["session_id"] == await session_of(hosted, f"slack:{DIRECT}:{THREAD}")
+        assert await session_of(hosted, f"slack:{DIRECT}") is None
+        thread = in_thread(DIRECT, THREAD)
+        assert await answers(hosted) == [("⏳", thread), ("The report is fine.", thread)]
+        # The typing mark is on the message itself.
+        [typing] = hosted.gateway.sent_operations("reaction")
+        assert typing["target"] == {"conversation": {"id": DIRECT}, "message": {"id": THREAD}}
+
+    async def test_each_top_level_message_starts_a_session_and_a_reply_continues_that_of_its_thread(self, hosted):
+        stream = await hosted.stream()
+        first = await deliver(hosted, stream, direct("good morning"))
+        second = await deliver(hosted, stream, direct("another matter", "1700000000.000300"))
+        await hosted.db.update_session_fields(first["session_id"], {"status": "idle", "last_activity_at": LONG_AGO})
+
+        reply = await deliver(hosted, stream, direct("and now?", "1700000000.000400", thread=THREAD))
+
+        assert reply["session_id"] == first["session_id"] != second["session_id"]
+        assert await session_of(hosted, f"slack:{DIRECT}:1700000000.000300") == second["session_id"]
+        assert await session_of(hosted, f"slack:{DIRECT}") is None
+
+    async def test_a_reaction_on_a_top_level_post_of_the_agent_starts_the_session_of_its_thread(self, hosted):
+        stream = await hosted.stream()
+        await hosted.gateway.wait_for(lambda: hosted.runtime.streams.connections("send"))
+        await hosted.runtime.channels["slack"].send(OutboundMessage(target=DIRECT, text="The report is ready."))
+        [post] = hosted.gateway.sent_operations("send")
+
+        run = await deliver(hosted, stream, reaction_to(direct("The report is ready.", FIRST_MESSAGE_ID)))
+
+        # The post stays at the top level, and roots the thread of the reaction.
+        assert post["destination"] == {"conversation": {"id": DIRECT}}
+        assert run["session_id"] == await session_of(hosted, f"slack:{DIRECT}:{FIRST_MESSAGE_ID}")
+        assert await session_of(hosted, f"slack:{DIRECT}") is None
+        assert run["user_message"] == '[Reaction: thumbsup on message: "The report is ready."]'

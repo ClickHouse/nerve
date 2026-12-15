@@ -178,6 +178,10 @@ class TestProviderTable:
         assert provider.settings(NerveConfig()) == HostedChannelSettings()
         assert provider.channel_options() == {}
 
+    def test_only_the_direct_conversations_of_slack_have_threads(self, switch):
+        assert SLACK.direct_threads
+        assert not EMAIL.direct_threads and not chat_provider(switch).direct_threads
+
 
 @pytest.mark.asyncio
 class TestProviderWithoutSettings:
@@ -469,6 +473,8 @@ class TestToolAnswer:
         assert "send" in kinds(two) and "reaction" in kinds(two)
         final = two.gateway.sent_operations("send")[-1]
         assert final["content"][0]["text"]["body"] == "The report is fine."
+        # The direct conversations of this provider have no threads, so the answer is a top-level message.
+        assert final["destination"] == {"conversation": {"id": "room-1"}}
 
     @pytest.mark.parametrize("behaviour", [None, SLACK_BEHAVIOUR], ids=["absent", "explicit"])
     async def test_slack_posts_its_answer_as_before(self, two, behaviour):
@@ -796,3 +802,21 @@ class TestToolAnswerInTheSession:
         assert said == [
             ("user", f"{note}\n\nis it done?"), ("assistant", "ok"), ("user", "and now?"), ("assistant", "ok"),
         ]
+
+    async def test_a_reply_in_the_thread_of_a_direct_message_goes_on_in_its_session_without_the_line(
+        self, engine_two, cli,
+    ):
+        """The session has the message that roots the thread, so the reply names no call that reads it."""
+        hosted = engine_two
+        stream = await hosted.stream()
+        root = "1700000000.000100"
+
+        for number, thread in enumerate((None, root), start=1):
+            inbox_id = hosted.gateway.store(
+                slack_event(f"1700000000.000{number}00", text=f"message {number}", thread=thread),
+            )
+            await stream.nudge("invoke")
+            assert (await hosted.acknowledged(inbox_id))[inbox_id] == "accepted"
+            said = await transcript(hosted.db, f"slack:D0DIRECT:{root}", 2 * number)
+
+        assert said == [("user", "message 1"), ("assistant", "ok"), ("user", "message 2"), ("assistant", "ok")]
