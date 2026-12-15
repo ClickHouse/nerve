@@ -796,6 +796,74 @@ class TestHistoryPages:
         assert error.value.reason == expected
 
 
+# Copies of the contract's samples of a history read. A read of one thread
+# (``testdata/frames/nerve/operation_history_read.json``) and the result that
+# refuses it (``testdata/frames/gateway/operation_result_history_read.json``).
+# A read that succeeds (``testdata/frames/nerve/operation_history_read_page.json``),
+# its result with the transfer of a page
+# (``testdata/frames/gateway/operation_result_history_read_page.json``), and the
+# transfer chunk that carries the page
+# (``testdata/frames/gateway/transfer_history_read.json``). Each copy must match
+# the SHA-256 of its sample.
+HISTORY_SAMPLES = {
+    "operation_history_read.json": "84edc082f5eb5b1f4cfefa054017122eb359ad3684adc9c472d45ed56cbdc5c1",
+    "operation_result_history_read.json": "4da234c5b7465f2a49c5cb6955de7e308a135aac9be738129cf409bf0e7dc8f6",
+    "operation_history_read_page.json": "d3ced41444512cb0213d94700640e401cda1547f0ce5c9f777f1e994c23cfff6",
+    "operation_result_history_read_page.json": "9a7f7450ffbc3088f9695e688dd4a58a36bdbf99b62350d416ebecfb2c4bbdfa",
+    "transfer_history_read.json": "38ec06f1f37fe21ff3aaccd9acc465dfc013d7fa2887b7bf10b097bd0a4e3321",
+}
+
+
+def sample_read(maximum_events: int, maximum_bytes: int) -> Operation:
+    """The read of the samples' thread, with the bounds of one of the two operation samples."""
+    return Operation(kind="history_read", deadline_millis=30000, history_read=HistoryReadOperation(
+        conversation=ConversationReference(id="C_FIXTURE_CHANNEL"), thread=ThreadReference(id="1700000000.000100"),
+        maximum_events=maximum_events, maximum_bytes=maximum_bytes,
+    ))
+
+
+class TestHistorySamples:
+    @pytest.mark.parametrize("name", sorted(HISTORY_SAMPLES))
+    def test_the_copy_of_the_contract_sample_has_its_exact_bytes(self, name):
+        assert hashlib.sha256((FIXTURES / name).read_bytes()).hexdigest() == HISTORY_SAMPLES[name]
+
+    @pytest.mark.parametrize(("name", "operation"), [
+        ("operation_history_read.json", sample_read(50, 1048576)),
+        ("operation_history_read_page.json", sample_read(2, 65536)),
+    ])
+    def test_nerve_sends_the_operation_of_the_sample(self, name, operation):
+        value = sample(name)["payload"]["operation"]
+
+        assert encode_record(operation) == value
+        assert decode_record(Operation, value) == operation
+
+    def test_the_result_sample_that_refuses_a_read_passes_the_checks(self):
+        result = decode(sample("operation_result_history_read.json")).body
+
+        validate_operation_result(sample_read(50, 1048576), result)
+        assert (result.outcome, result.reason_code, result.transfer) == ("forbidden", "policy_denied", None)
+
+    def test_the_page_of_the_samples_decodes_against_the_read_that_it_answers(self):
+        read = sample_read(2, 65536)
+        result = decode(sample("operation_result_history_read_page.json")).body
+        carried = sample("transfer_history_read.json")
+        chunk = decode(carried).body
+
+        validate_operation_result(read, result)
+        assert (result.transfer.kind, result.transfer.serialization) == ("history_page", "history_page_json_v1")
+        # The one chunk carries the whole transfer that the result declares.
+        assert (chunk.transfer_id, chunk.offset, chunk.final) == (result.transfer.transfer_id, 0, True)
+        assert len(chunk.data) == chunk.total_bytes == result.transfer.total_bytes
+
+        page = decode_history_page(chunk.data, read.history_read, uuid.UUID(carried["connection_id"]))
+
+        assert [event.message.id for event in page.events] == ["1700000000.000100", "1700000001.000200"]
+        # The root of the thread carries no thread; the reply names it.
+        assert (page.events[0].thread, page.events[1].thread) == (None, ThreadReference(id="1700000000.000100"))
+        assert (page.next_cursor, page.complete) == ("fixture-history-cursor-2", False)
+
+
+
 TIME =datetime(2026, 9, 16, 10, 0, 0, 250000, tzinfo=timezone.utc)
 MESSAGE = MessageTarget(conversation=ConversationReference(id="C1"), message=MessageReference(id="1.2"))
 MESSAGE_JSON = {"conversation": {"id": "C1"}, "message": {"id": "1.2"}}
