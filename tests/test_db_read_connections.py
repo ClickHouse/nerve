@@ -13,7 +13,7 @@ import pytest
 import pytest_asyncio
 
 from nerve.config import DatabaseConfig, NerveConfig
-from nerve.db import Database, connection_settings
+from nerve.db import Database, connection_settings, connections
 
 # Counts in SQLite, with no table to read: long enough to see on a clock.
 _COUNT_TO = (
@@ -328,6 +328,49 @@ class TestClose:
         assert _connection_threads() == before  # at the return, not later
         # The read ends too: the main connection serves it if the read gets
         # there before the close, and refuses it if not.
+        await asyncio.wait({reading}, timeout=5)
+        assert reading.done()
+        reading.exception()
+
+    async def test_close_waits_until_an_opened_connection_is_handed_over(
+        self, tmp_path, monkeypatch,
+    ):
+        # When its opening ends, a connection is in no set of the pool until
+        # the read that asked for it runs again and closes it. A close that
+        # looks at the pool in between must not take the pool for empty. With
+        # no pause between its looks, the close looks in every such moment.
+        monkeypatch.setattr(connections, "_INTERRUPT_EVERY", 0)
+        db = Database(tmp_path / "test.db")
+        await db.connect()
+        pool = db._read_pool
+        opened, open_connection = asyncio.Event(), pool._open
+        closed, close_connection = [], pool._close
+
+        async def held_open():
+            conn = await open_connection()
+            await opened.wait()
+            return conn
+
+        def recorded_close(conn):
+            close_connection(conn)
+            closed.append(conn)
+
+        async def close_and_look():
+            await pool.close()
+            return len(closed), len(pool._closing)  # at the return, not later
+
+        pool._open, pool._close = held_open, recorded_close
+        reading = asyncio.ensure_future(db.count_sessions())  # opens the first one
+        try:
+            await _wait_for(lambda: pool._opening)
+            closing = asyncio.ensure_future(close_and_look())
+            await asyncio.sleep(0.05)
+            assert not closing.done()
+            opened.set()
+            assert await asyncio.wait_for(closing, 10) == (1, 0)
+        finally:
+            opened.set()
+            await asyncio.wait_for(db.close(), 10)
         await asyncio.wait({reading}, timeout=5)
         assert reading.done()
         reading.exception()

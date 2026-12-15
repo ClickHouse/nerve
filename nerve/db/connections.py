@@ -250,14 +250,18 @@ class ReadPool:
             return None
         if self._idle:
             return self._idle.pop()
+        # Counted as being opened until it is in ``_all`` or being closed. The
+        # count goes down where that happens, with no await in between: after
+        # its opening ends, the connection is in no set until this read runs
+        # again, and :meth:`close` must not take the pool for empty meanwhile.
         self._opening += 1
         opening = asyncio.ensure_future(self._open())
-        opening.add_done_callback(self._opened)
         try:
             # Shielded: a connection whose opening is cut off half-way would
             # be left for the garbage collector to close.
             conn = await asyncio.shield(opening)
         except Exception as e:  # noqa: BLE001 - the read still has the main connection
+            self._opening -= 1
             self._slots.release()
             if not self._open_failed:
                 self._open_failed = True
@@ -271,6 +275,7 @@ class ReadPool:
             self._slots.release()
             opening.add_done_callback(self._close_unclaimed)
             raise
+        self._opening -= 1
         self._open_failed = False
         if self._closed:  # closed while this one was being opened
             self._slots.release()
@@ -279,10 +284,8 @@ class ReadPool:
         self._all.add(conn)
         return conn
 
-    def _opened(self, opening: asyncio.Future) -> None:
-        self._opening -= 1
-
     def _close_unclaimed(self, opening: asyncio.Future) -> None:
+        self._opening -= 1
         if not opening.cancelled() and opening.exception() is None:
             self._close(opening.result())
 
