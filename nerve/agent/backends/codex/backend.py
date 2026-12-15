@@ -254,6 +254,9 @@ _USAGE_KEYS = ("inputTokens", "cachedInputTokens", "outputTokens")
 # an older CLI, which named only spawns.
 _COLLAB_SPAWN_TOOLS = frozenset({"spawnAgent", "spawn_agent", ""})
 
+# Notifications that one idle-stream batch maps (see try_receive_idle_events).
+_IDLE_NOTES_PER_BATCH = 500
+
 # The status of a sub-agent's turn -> the task status the agent registry reads.
 _SUBAGENT_TURN_STATUS = {
     "completed": "completed", "interrupted": "stopped", "failed": "failed",
@@ -1542,15 +1545,16 @@ class CodexClient(AgentClient):
         self._ultracode_runs.clear()
         # Drain notifications that straggled in after the previous turn
         # (late tokenUsage updates etc.) so they can't bleed into this one.
-        # A sub-agent's notifications are its work: receive_turn maps them
-        # first.
+        # Another thread's notifications can be a sub-agent's work:
+        # receive_turn maps them first, in order (a spawn that one of them
+        # makes names the threads of the next ones).
         while not self._transport.notifications.empty():
             try:
                 note = self._transport.notifications.get_nowait()
             except Exception:
                 break
             thread = (note.get("params") or {}).get("threadId")
-            if thread and str(thread) in self._subagents:
+            if thread and str(thread) != self._thread_id:
                 self._held_notes.append(note)
             else:
                 self._take_usage_baseline(note)
@@ -3028,17 +3032,31 @@ class CodexClient(AgentClient):
     # baseline (see _route_note).
 
     def try_receive_idle_events(self) -> Any:
-        """The events of the next buffered notification: an awaitable of a
-        list (mapping an item can read a file for the diff panel), or
-        ``None`` when nothing is buffered or the app-server ended."""
+        """The events of the buffered notifications, at most
+        ``_IDLE_NOTES_PER_BATCH`` of them: an awaitable of a list (mapping an
+        item can read a file for the diff panel), or ``None`` when nothing
+        is buffered or the app-server ended. Sub-agents can stream many
+        deltas a second, and the transport fails when its queue is full:
+        one notification per batch would not keep up."""
         queue = self._transport.notifications
         if queue.empty():
             return None
-        note = queue.get_nowait()
-        if note.get("method") == "__transport_died__":
-            # The next turn finds the transport dead (receive_turn).
-            return None
-        return self._route_note(note, in_turn=False)
+        notes: list[dict] = []
+        while not queue.empty() and len(notes) < _IDLE_NOTES_PER_BATCH:
+            note = queue.get_nowait()
+            if note.get("method") == "__transport_died__":
+                # The next turn finds the transport dead (receive_turn).
+                if not notes:
+                    return None
+                break
+            notes.append(note)
+        return self._route_notes(notes)
+
+    async def _route_notes(self, notes: list[dict]) -> list[ev.AgentEvent]:
+        events: list[ev.AgentEvent] = []
+        for note in notes:
+            events.extend(await self._route_note(note, in_turn=False))
+        return events
 
     async def receive_idle_events(
         self, timeout: float | None,

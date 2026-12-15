@@ -365,11 +365,13 @@ async def test_the_idle_stream_maps_sub_agent_notifications(tmp_path):
     queue.put_nowait(_on(PARENT, TURN, "item/completed", item=_spawn_item("completed", call_id="x")))
     queue.put_nowait({"method": "__transport_died__", "params": {}})
     assert client.buffer_used() == 3
+    # The parent's own activity item adds nothing; the batch ends at the
+    # transport's end.
     (end,) = await client.try_receive_idle_events()
     assert (end.subtype, end.data["status"]) == ("task_notification", "completed")
-    assert await client.try_receive_idle_events() == []
-    assert client.try_receive_idle_events() is None  # the app-server ended
     assert client.try_receive_idle_events() is None  # nothing buffered
+    queue.put_nowait({"method": "__transport_died__", "params": {}})
+    assert client.try_receive_idle_events() is None  # the app-server ended
 
 
 @pytest.mark.asyncio
@@ -533,3 +535,49 @@ async def test_a_new_turn_of_an_ended_sub_agent_is_a_new_run_of_its_record(db, t
     }})], st)
     assert (rec.status, rec.result_text) == ("completed", "second answer")
     assert len(engine.agents._sessions[SID].records) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_turn_maps_a_nested_spawn_and_its_thread_that_came_before_it(tmp_path):
+    """A sub-agent spawned between turns by a sub-agent: its thread is not
+    known until the spawn item is mapped, and its notifications that came
+    in the same drain are its work too."""
+    client = _client(tmp_path)
+    await _spawned(client)
+    client._turn_id = None
+    client._transport.request = _Requests()
+    queue = client._transport.notifications
+    nested = _spawn_item(call_id="call-nested", thread="thread-grandchild", path="/root/review/lint")
+    queue.put_nowait(_on(CHILD, CHILD_TURN, "item/started", item=nested))
+    queue.put_nowait(_note("turn/started", {"threadId": "thread-grandchild", "turn": {"id": "turn-g"}}))
+    queue.put_nowait(_on("thread-grandchild", "turn-g", "thread/tokenUsage/updated",
+                         tokenUsage=_usage((800, 0, 8), (800, 0, 8))))
+    await client.start_turn(TurnInput(text="next"))
+    queue.put_nowait(_note("turn/completed", {
+        "threadId": PARENT, "turn": {"id": "turn-next", "status": "completed"},
+    }))
+    events = [e async for e in client.receive_turn()]
+    starts = [e for e in events if isinstance(e, ev.SystemEvent) and e.subtype == "task_started"]
+    assert [s.data["task_id"] for s in starts] == ["thread-grandchild"]
+    usage = [e for e in events if isinstance(e, ev.SubagentUsage)]
+    assert [(u.parent_tool_use_id, u.usage["input_tokens"]) for u in usage] == [("call-nested", 800)]
+    assert client._subagents["thread-grandchild"].turn_id == "turn-g"
+    # The parent's baseline is its own.
+    assert client._last_total is None
+
+
+@pytest.mark.asyncio
+async def test_one_idle_batch_maps_many_buffered_notifications(tmp_path):
+    client = _client(tmp_path)
+    await _spawned(client)
+    client._turn_id = None
+    queue = client._transport.notifications
+    for n in range(700):
+        queue.put_nowait(_on(CHILD, CHILD_TURN, "item/agentMessage/delta", itemId="m", delta="x"))
+    queue.put_nowait(_on(CHILD, CHILD_TURN, "item/completed", item={
+        "type": "agentMessage", "id": "m", "text": "x" * 700,
+    }))
+    assert await client.try_receive_idle_events() == []  # 500 deltas
+    (text,) = await client.try_receive_idle_events()     # the rest and the answer
+    assert text.text == "x" * 700
+    assert client.try_receive_idle_events() is None

@@ -295,6 +295,22 @@ describe('context usage', () => {
     });
   });
 
+  it('keeps the live value of a running turn when the history comes after the replay', async () => {
+    const { api } = await import('../../api/client');
+    let answer!: (value: Awaited<ReturnType<typeof api.getMessages>>) => void;
+    vi.mocked(api.getMessages).mockReturnValueOnce(new Promise(resolve => { answer = resolve; }));
+    const opened = useChatStore.getState().switchSession('s3');
+    // The socket's replay of the running turn sets the meter first.
+    useChatStore.setState({ isStreaming: true });
+    send({ type: 'context_usage', session_id: 's3', context_tokens: 41000, max_context_tokens: 272000 });
+    answer({
+      messages: [{ role: 'user', content: 'hi' }],
+      last_usage: { ...usage, context_tokens: 17862, max_context_tokens: 272000, num_turns: 2 },
+    });
+    await opened;
+    expect(useChatStore.getState().contextUsage).toMatchObject({ context_tokens: 41000, num_turns: 2 });
+  });
+
   it('keeps it from the last usage when a session opens', async () => {
     const { api } = await import('../../api/client');
     vi.mocked(api.getMessages).mockResolvedValueOnce({

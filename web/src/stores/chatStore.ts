@@ -23,6 +23,7 @@ import { loadVirtualSession, persistVirtualSession, clearVirtualSession } from '
 import { onViewerStorageChange } from './helpers/viewerStorage';
 import { registerSessionsLoader, reloadSessionsSoon } from './helpers/sessionsReload';
 // Handlers
+import { withLiveContext } from '../components/Chat/contextUsage';
 import { discardStreamDeltas, flushStreamDeltas, handleThinking, handleToken, handleToolUse, handleToolResult, handleToolOutput, handleSteerDelivered, handleContextUsage, handleDone, turnEndCount, handleStopped, handleError, handleWakeup, handleAutoTurn, handleModelChanged } from './handlers/streamingHandlers';
 import { handleSessionUpdated, handleSessionStatus, handleSessionSwitched, handleSessionNotFound, handleSessionForked, handleSessionResumed, handleSessionArchived, handleSessionRunning, handleSessionAwaitingInput, handleAnswerInjected, handleUserMessage, handleLibraryDecision, handleReviewLoopUpdate, emptyChatView, exitStreaming } from './handlers/sessionHandlers';
 import { handlePlanUpdate, handleWorkflowProgress } from './handlers/panelHandlers';
@@ -1041,8 +1042,15 @@ export const useChatStore = create<ChatState>((set, get) => ({
         messagesHasMore: !!data.has_more,
         loading: false,
       };
-      // Restore context usage from last turn (for context bar)
-      if (data.last_usage) update.contextUsage = contextUsageFrom(data.last_usage);
+      // Restore context usage from last turn (for context bar). The replay of
+      // the running turn can have set a newer context use: it stays.
+      if (data.last_usage) {
+        const stored = contextUsageFrom(data.last_usage);
+        const live = get().isStreaming ? get().contextUsage : null;
+        update.contextUsage = live?.context_tokens != null
+          ? withLiveContext(stored, live.context_tokens, live.max_context_tokens)
+          : stored;
+      }
       const history = withHistoryCalls(hydrated, data.history_calls);
       // Restore todos from last TodoWrite call in history (legacy)
       update.currentTodos = extractTodosFromMessages(history);
