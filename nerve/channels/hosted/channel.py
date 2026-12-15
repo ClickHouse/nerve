@@ -1839,11 +1839,12 @@ class HostedChannel(BaseChannel):
         its target) gets its session in the same way, and when it is the
         first message of that session, :func:`thread_note` comes first of
         all, before the answer note.
-        When the session of the message closed after the check, the message
-        goes once more, without it (:meth:`_retarget`). Such a message, and
-        a message that has no session yet, goes to the session that it
+        A message that has no session by then goes to the session that it
         continues however long it was idle (:meth:`_kept_session`), if it
-        still has one.
+        has one.
+        When the session of the message closed after the check, the message
+        goes once more, without it (:meth:`_retarget`): to the session that
+        it then continues, else to the one that the router gives it.
         """
         try:
             message.actor = await self.router.actor_for_principal(
@@ -1860,6 +1861,8 @@ class HostedChannel(BaseChannel):
             if thread is not None and await self._starts_session(message, event, behaviour):
                 note = thread_note(self._provider, thread)
                 message.text = f"{note}\n\n{message.text}" if message.text else note
+            if message.session_id is None:
+                message.session_id = await self._kept_session(message, behaviour)
             if message.session_id is not None:
                 try:
                     # A delete since the check leaves no row, and the router
@@ -1870,7 +1873,7 @@ class HostedChannel(BaseChannel):
                     return
                 except SessionClosedError:
                     self._retarget(message, event)
-            message.session_id = await self._kept_session(message, behaviour)
+                    message.session_id = await self._kept_session(message, behaviour)
             await self.router.handle_message(message)
         except asyncio.CancelledError:
             raise

@@ -130,6 +130,20 @@ class TestSessionClosesBeforeTheTurn:
         # The message that the reaction is on roots no thread.
         assert await session_of(hosted, f"slack:{CHANNEL}:{reply()['message']['id']}") is None
 
+    @pytest.mark.parametrize("kind", ["message", "reaction"])
+    async def test_a_turn_on_a_connection_that_reads_nothing_starts_a_new_session(self, hosted, kind):
+        """No tool reads the thread there, so the turn gets its session only when it runs."""
+        stream = await open_stream(hosted, reads=False)
+        first = await deliver(hosted, stream, reply())
+        hosted.turns = ClosingTurns(hosted.db, first["session_id"])
+        hosted.router.engine.run = hosted.turns.run
+        event, text = following(kind)
+
+        run = await deliver(hosted, stream, event)
+
+        assert run["session_id"] == await session_of(hosted, KEY) != first["session_id"]
+        assert run["user_message"] == text
+
 
 def direct(text: str, message_id: str = THREAD, **changes: Any) -> dict[str, Any]:
     """A message of the direct conversation, which roots its own thread unless it replies in one."""
