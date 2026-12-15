@@ -1281,9 +1281,9 @@ class TestReadTool:
             'cursor "next \\"2\\"" for the later messages of the thread.'
         )]
         assert conversation.splitlines()[-1].endswith('cursor "older" for the earlier messages of the conversation.')
-        # A limit outside 1 to 100 takes the default.
+        # A limit above the most messages of one read is cut to it.
         reads = hosted.gateway.sent_operations("history_read")
-        assert [(read.get("cursor"), read["maximum_events"]) for read in reads] == [(None, 1), ('next "2"', 50)]
+        assert [(read.get("cursor"), read["maximum_events"]) for read in reads] == [(None, 1), ('next "2"', 100)]
 
     @pytest.mark.parametrize(("link", "thread"), [
         ("https://example.slack.com/archives/C0123ABCD/p1700000000000100", THREAD),

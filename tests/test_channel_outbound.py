@@ -714,7 +714,7 @@ class TestReadChannelMessagesHandler:
 
         assert await self.text(channel) == ("No messages of slack conversation C0123ABCD.", False)
         await self.text(channel, target=" C0123ABCD:1.1 ", limit=7, cursor=" next ")
-        await self.text(channel, limit=0)
+        await self.text(channel, limit="many")
 
         assert [(call.args, call.kwargs) for call in channel.read_messages.await_args_list] == [
             (("C0123ABCD",), {"limit": 50, "cursor": ""}),

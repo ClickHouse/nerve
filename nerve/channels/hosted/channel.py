@@ -1182,9 +1182,10 @@ class HostedChannel(BaseChannel):
         *limit* messages, cut to 1 to :data:`MAX_HISTORY_EVENTS`, and
         *cursor* is the next cursor of the page before.
 
-        The read goes on :meth:`_history_connection`, and it is not sent
-        again after a failure. The gateway decides what the agent may read;
-        the local channel lists do not apply. Raises
+        The read goes on :meth:`_history_connection`. As a file read, it is
+        sent again when its result is lost, and not after a failure. The
+        gateway decides what the agent may read; the local channel lists do
+        not apply. Raises
         :class:`OutboundRefused` while the provider is switched off, for a
         target or a cursor that names nothing to read, when no single
         connection reads messages, and when the gateway forbids the read,

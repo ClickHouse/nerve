@@ -43,7 +43,6 @@ from nerve.agent.tools.schemas import (
     REACT_SCHEMA,
     READ_CHANNEL_MESSAGES_SCHEMA,
     READ_MESSAGES_DEFAULT,
-    READ_MESSAGES_MAX,
     SEND_CHANNEL_MESSAGE_SCHEMA,
     SEND_FILE_SCHEMA,
     SEND_STICKER_SCHEMA,
@@ -704,13 +703,13 @@ def _read_messages_text(name: str, page) -> str:
 async def read_channel_messages_handler(ctx: ToolContext, args: dict) -> ToolResult:
     """Read one page of the messages of a conversation or a thread on a transport.
 
-    The channel resolves the target and reads the page, and the result is
-    :func:`_read_messages_text`. A limit outside 1 to
-    :data:`READ_MESSAGES_MAX` takes the default. A transport that cannot
-    read messages gets a plain answer at once: the transports that can are
-    the ones that list their channels (``listing_channels`` of the config).
-    A refusal of the channel or of the channel gateway is a plain answer
-    with its reason; a failure is ``is_error``.
+    The channel resolves the target, cuts the limit to the most messages of
+    one read, and reads the page; the result is :func:`_read_messages_text`.
+    A transport that cannot read messages gets a plain answer at once: the
+    transports that can are the ones that list their channels
+    (``listing_channels`` of the config). A refusal of the channel or of the
+    channel gateway is a plain answer with its reason; a failure is
+    ``is_error``.
     """
     from nerve.channels.base import OutboundRefused
     from nerve.config import get_config
@@ -731,7 +730,7 @@ async def read_channel_messages_handler(ctx: ToolContext, args: dict) -> ToolRes
     if name not in config.listing_channels or reader is None:
         return ToolResult.text(f"The {name} channel cannot read its messages.")
     limit = args.get("limit", READ_MESSAGES_DEFAULT)
-    if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= READ_MESSAGES_MAX:
+    if isinstance(limit, bool) or not isinstance(limit, int):
         limit = READ_MESSAGES_DEFAULT
     try:
         page = await reader(target, limit=limit, cursor=str(args.get("cursor") or "").strip())
