@@ -22,7 +22,7 @@ import { StopAllDialog } from '../components/Chat/agents/StopAllDialog';
 import { StopEscalationBanner } from '../components/Chat/agents/StopEscalationBanner';
 import { ReviewLoopCard } from '../components/Chat/ReviewLoopCard';
 import { SessionCreator } from '../components/Chat/ActorLabel';
-import { AlertTriangle, Loader2, Files, GitBranch, ListChecks } from '../components/ui/icons';
+import { AlertTriangle, Loader2, Files, GitBranch, ListChecks, Plus } from '../components/ui/icons';
 import { Button, PaneToggle } from '../components/ui';
 import { api } from '../api/client';
 import { useKeyboardShortcuts } from '../hooks/useKeyboardShortcuts';
@@ -437,11 +437,12 @@ function ChatPageView() {
           inert={panelCoversColumn ? true : undefined}
         >
           {/* Header — fixed 48px so its bottom border lines up with the
-              session list's New-chat header (SessionSidebar). */}
-          <div className="h-12 box-border border-b border-border-subtle px-3 md:px-5 flex items-center justify-between gap-2 bg-bg shrink-0">
+              session list's search header (SessionSidebar) and matches the
+              PageHeader bar on every other page. */}
+          <div className="h-12 box-border border-b border-border-subtle px-4 lg:px-6 flex items-center justify-between gap-2 bg-bg shrink-0">
             <div className="flex items-center gap-2 min-w-0">
               <PaneToggle open={sessionListOpen} onToggle={toggleSessionList} label="sidebar" />
-              <span className="font-medium text-base truncate">
+              <span className="font-medium text-sm truncate">
                 {sessionMissing
                   ? 'Session not found'
                   : virtualSession?.id === activeSession
@@ -620,6 +621,16 @@ function ChatPageView() {
                   onToggle={setSessionLangfuseTrace}
                 />
               )}
+              {/* The page's primary CTA, far top-right like every other page. */}
+              <Button
+                variant="primary"
+                size="sm"
+                onClick={() => void handleCreateSession()}
+                title="New chat"
+                className="shrink-0 whitespace-nowrap"
+              >
+                <Plus size={14} /> New chat
+              </Button>
             </div>
           </div>
 

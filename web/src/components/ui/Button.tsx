@@ -36,14 +36,13 @@ export type ButtonSize = 'xs' | 'sm' | 'md';
 
 const VARIANTS: Record<ButtonVariant, string> = {
   /**
-   * The page's one committing action.
-   *
-   * `text-on-accent`, never `text-white`: the accent is ClickHouse yellow in
-   * dark mode, where white is unreadable on it. `overridable` lets a call site
-   * correct a wrong default, but 1.1:1 text is not something a reviewer will
-   * spot at the call site, so it has to be right here.
+   * The page's one committing action — the ClickHouse brand yellow in both
+   * themes, so every primary CTA across the app reads the same (the `accent`
+   * token flips to near-black in the light theme, which made CTAs inconsistent
+   * page to page). Dark ink, since the yellow is light. `overridable` still
+   * lets a call site correct it.
    */
-  primary: 'text-on-accent bg-accent hover:bg-accent-hover rounded-lg font-medium',
+  primary: 'text-[#1a1a17] bg-[#faff69] hover:brightness-95 rounded-lg font-medium',
   /** Sits beside a primary without competing with it. */
   secondary:
     'text-text-secondary bg-surface-raised hover:bg-surface-hover border border-border rounded-lg',
