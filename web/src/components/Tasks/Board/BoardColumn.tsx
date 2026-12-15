@@ -136,7 +136,7 @@ export function BoardColumn({
 
       <div
         ref={setNodeRef}
-        className={`flex-1 overflow-y-auto min-h-0 p-2 space-y-2 rounded-b-xl transition-colors
+        className={`flex-1 overflow-y-auto min-h-0 px-2 pt-3 pb-2 space-y-2 rounded-b-xl transition-colors
           ${isOver ? 'bg-accent/5' : ''}`}
       >
         <SortableContext

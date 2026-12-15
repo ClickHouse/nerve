@@ -221,7 +221,7 @@ export function TasksPage() {
               aria-label="New task"
               className="whitespace-nowrap"
             >
-              <Plus size={14} /> <span className="hidden sm:inline">New Task</span>
+              <Plus size={14} /> <span className="hidden sm:inline">New task</span>
             </Button>
           </>
         }

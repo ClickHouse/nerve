@@ -163,7 +163,7 @@ export function TaskBoard({ onOpenTask }: { onOpenTask: (task: Task) => void }) 
         onDragCancel={() => { setActiveTask(null); setActiveColumn(null); }}
         accessibility={{ announcements }}
       >
-        <div className="flex-1 min-h-0 overflow-x-auto overflow-y-hidden px-4 pb-4">
+        <div className="flex-1 min-h-0 overflow-x-auto overflow-y-hidden px-4 pt-4 pb-4">
           <div className="flex gap-3 h-full items-start min-w-min">
             <SortableContext
               items={lanes.map((l) => columnDragId(l.status))}
