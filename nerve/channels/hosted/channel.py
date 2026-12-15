@@ -339,17 +339,20 @@ def answer_note(provider: str, reply_tool: str = "") -> str:
     return f"This message came through {provider}. Your answer in this session is not sent to anyone. {how}"
 
 
-def thread_note(provider: str, target: str) -> str:
+def thread_note(provider: str, target: str, *, reaction: bool = False) -> str:
     """The line before the text of a turn that starts in the middle of a thread.
 
     It says that the turn does not hold the earlier messages of the thread,
     and names the tool call that reads them, with *target*, the target of
-    the thread.
+    the thread. For a *reaction* it says that the reaction is on a message
+    of a thread, because the turn's text is the reaction and not a reply.
     """
-    return (
+    opening = (
+        "This reaction is on a message in a thread, and the messages of the thread are not included. "
+        if reaction else
         "This message is a reply in a thread, and the earlier messages of the thread are not included. "
-        f'To read them, call read_channel_messages with channel "{provider}" and target "{target}".'
     )
+    return opening + f'To read them, call read_channel_messages with channel "{provider}" and target "{target}".'
 
 
 @dataclass(frozen=True)
@@ -1860,7 +1863,7 @@ class HostedChannel(BaseChannel):
                 note = answer_note(self._provider, behaviour.reply_tool)
                 message.text = f"{note}\n\n{message.text}" if message.text else note
             if thread is not None and await self._starts_session(message, event, behaviour):
-                note = thread_note(self._provider, thread)
+                note = thread_note(self._provider, thread, reaction=event.kind == "reaction_added")
                 message.text = f"{note}\n\n{message.text}" if message.text else note
             if message.session_id is None:
                 message.session_id = await self._kept_session(message, behaviour)

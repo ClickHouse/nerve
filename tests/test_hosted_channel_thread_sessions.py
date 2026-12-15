@@ -40,7 +40,6 @@ pytestmark = pytest.mark.asyncio
 CHANNEL = "C0123ABCD"
 THREAD = "1700000000.000100"
 KEY = f"slack:{CHANNEL}:{THREAD}"
-NOTE = thread_note("slack", f"{CHANNEL}:{THREAD}")
 REACTION = '[Reaction: thumbsup on message: "is it done?"]'
 DIRECT = "D0123ABCD"
 
@@ -98,8 +97,11 @@ class TestThreadKeepsItsSession:
         run = await deliver(hosted, stream, event)
 
         assert run["session_id"] == await session_of(hosted, KEY) != first["session_id"]
-        # A turn that starts a session in the middle of a thread names the call that reads the thread.
-        assert run["user_message"] == (f"{NOTE}\n\n{text}" if reads else text)
+        # A turn that starts a session in the middle of a thread names the call that reads the thread,
+        # and the line of a reaction says that the reaction is on a message of the thread.
+        note = thread_note("slack", f"{CHANNEL}:{THREAD}", reaction=kind == "reaction")
+        assert run["user_message"] == (f"{note}\n\n{text}" if reads else text)
+        assert note.startswith("This reaction is on" if kind == "reaction" else "This message is a reply")
 
 
 class ClosingTurns(Turns):
@@ -188,5 +190,5 @@ class TestDirectConversationInThreads:
         assert post["destination"] == {"conversation": {"id": DIRECT}}
         assert run["session_id"] == await session_of(hosted, f"slack:{DIRECT}:{FIRST_MESSAGE_ID}")
         assert await session_of(hosted, f"slack:{DIRECT}") is None
-        line = thread_note("slack", f"{DIRECT}:{FIRST_MESSAGE_ID}")
+        line = thread_note("slack", f"{DIRECT}:{FIRST_MESSAGE_ID}", reaction=True)
         assert run["user_message"] == f'{line}\n\n[Reaction: thumbsup on message: "The report is ready."]'
