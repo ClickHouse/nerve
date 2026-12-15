@@ -23,6 +23,7 @@ import pytest
 import pytest_asyncio
 
 from nerve.agent.engine import SessionClosedError
+from nerve.channels.hosted.channel import thread_note
 from nerve.gateway.auth import AUTH_MODE_ENV, AUTH_MODE_EXTERNAL, pin_auth_mode
 
 from tests.fake_channel_gateway import NOTIFICATION_CONVERSATION, message_event
@@ -137,6 +138,7 @@ class TestReplyUnderACard:
 
         run = await turn_of(hosted, stream, thread_reply(conversation, card_id), StreamingTurns())
 
+        # The session knows the notification, so the text has no line about the thread.
         assert (run["session_id"], run["user_message"], run["channel"]) == (RAISED, "roll it back", "slack")
         assert await session_of(hosted, f"slack:{conversation}:{card_id}") == RAISED
 
@@ -229,7 +231,8 @@ class TestReplyUnderACard:
 
         run = await deliver(hosted, stream, thread_reply(conversation, card_id))
 
-        assert run["user_message"] == "roll it back"
+        # The reply starts a session in the middle of its thread, as a reply under any other message does.
+        assert run["user_message"] == f"{thread_note('slack', f'{conversation}:{card_id}')}\n\nroll it back"
         assert run["session_id"] == await session_of(hosted, f"slack:{conversation}:{card_id}") != RAISED
 
     async def test_a_lookup_that_fails_leaves_the_reply_for_the_next_read(self, hosted, monkeypatch):
