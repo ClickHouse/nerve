@@ -1426,17 +1426,15 @@ def _bad_request(message: str):
 
 
 def _fake_bedrock_client(model: str, create):
-    """A real _BedrockLLMClient whose Anthropic client is ``create``."""
+    """A real _AnthropicLLMClient whose Anthropic client is ``create``."""
     from types import SimpleNamespace
 
-    from nerve.memory.memu_bridge import _BedrockLLMClient
+    from nerve.memory.memu_bridge import _AnthropicLLMClient
 
-    client = _BedrockLLMClient(
-        chat_model=model, aws_region="us-east-1",
-        aws_access_key_id="test", aws_secret_access_key="test",
+    return _AnthropicLLMClient(
+        chat_model=model,
+        client=SimpleNamespace(messages=SimpleNamespace(create=create)),
     )
-    client._bedrock = SimpleNamespace(messages=SimpleNamespace(create=create))
-    return client
 
 
 def _bedrock_ok():

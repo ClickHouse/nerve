@@ -99,8 +99,8 @@ def _sends_temperature(model: str) -> bool:
     An id with no readable generation (a gateway alias, for example) keeps
     it until the API rejects it once; the chat wrapper in
     :meth:`MemUBridge._instrument_llm_timeouts` then records the id in
-    :data:`_TEMPERATURE_REJECTED`. The Bedrock client never sends it (see
-    :class:`_BedrockLLMClient`).
+    :data:`_TEMPERATURE_REJECTED`. The chat profiles use
+    :class:`_AnthropicLLMClient`, which never sends it.
     """
     if model in _TEMPERATURE_REJECTED:
         return False
@@ -464,38 +464,22 @@ def _content_hash_reinforce(
     return item
 
 
-class _BedrockLLMClient:
-    """Drop-in replacement for memU's OpenAISDKClient that uses AsyncAnthropicBedrock.
+class _AnthropicLLMClient:
+    """memU chat client on the Anthropic Messages API.
 
     memU's MemoryService expects LLM clients with .chat(), .summarize(), and
-    attribute-level .chat_model / .embed_model.  The default OpenAISDKClient
-    uses the OpenAI SDK, which requires a base_url and api_key — both empty
-    when the provider is Bedrock (Bedrock uses IAM auth, not API keys).
-
-    This adapter wraps AsyncAnthropicBedrock and translates between memU's
-    OpenAI-style interface and the Anthropic Messages API format.
+    attribute-level .chat_model / .embed_model. Its own OpenAISDKClient sends
+    Claude models to an OpenAI-compatible ``/chat/completions``, which Bedrock
+    does not serve and where a gateway that translates to Messages cannot
+    place cache breakpoints. This adapter sends memU's calls to
+    ``/v1/messages`` instead, through ``client``: an ``AsyncAnthropic`` or
+    ``AsyncAnthropicBedrock`` from :meth:`NerveConfig.create_async_anthropic_client`.
     """
 
-    def __init__(self, *, chat_model: str, aws_region: str = "", aws_profile: str = "",
-                 aws_access_key_id: str = "", aws_secret_access_key: str = "",
-                 timeout: float = 120.0,
-                 default_headers: dict[str, str] | None = None):
-        from anthropic import AsyncAnthropicBedrock
-
-        kwargs: dict[str, Any] = {"timeout": timeout, **ANTHROPIC_CLIENT_OPTIONS}
-        if default_headers:
-            kwargs["default_headers"] = default_headers
-        if aws_region:
-            kwargs["aws_region"] = aws_region
-        if aws_profile:
-            kwargs["aws_profile"] = aws_profile
-        if aws_access_key_id:
-            kwargs["aws_access_key"] = aws_access_key_id
-            kwargs["aws_secret_key"] = aws_secret_access_key
-
-        self._bedrock = AsyncAnthropicBedrock(**kwargs)
+    def __init__(self, *, chat_model: str, client: Any):
+        self._client = client
         self.chat_model = chat_model
-        self.embed_model = ""  # Bedrock doesn't do embeddings via this client
+        self.embed_model = ""  # embeddings use the OpenAI embedding profile
 
     async def chat(
         self,
@@ -509,6 +493,10 @@ class _BedrockLLMClient:
 
         memU gives a ``temperature``. It is not sent: the Anthropic SDK has
         no sampling parameters, and API version 2026-10-21 rejects them.
+
+        The system prompt is the part that repeats across calls, so it ends
+        with a cache breakpoint. A prompt shorter than the model's cache
+        minimum is not cached and costs nothing extra.
         """
         kwargs: dict[str, Any] = {
             "model": self.chat_model,
@@ -516,12 +504,16 @@ class _BedrockLLMClient:
             "max_tokens": max_tokens or 4096,
         }
         if system_prompt:
-            kwargs["system"] = system_prompt
+            kwargs["system"] = [{
+                "type": "text",
+                "text": system_prompt,
+                "cache_control": {"type": "ephemeral"},
+            }]
         # Tag the OTEL spans emitted by AnthropicInstrumentor so memU calls
         # are filterable in Langfuse separately from the agent loop. No-op
         # when Langfuse is disabled.
         with lf_attrs(tags=["component:memu", f"model:{self.chat_model}"]):
-            response = await self._bedrock.messages.create(**kwargs)
+            response = await self._client.messages.create(**kwargs)
         return response_text(response), response
 
     async def summarize(
@@ -536,12 +528,12 @@ class _BedrockLLMClient:
             return await self.chat(text, max_tokens=max_tokens, system_prompt=prompt)
 
     async def embed(self, inputs: list[str]) -> tuple[list[list[float]], None]:
-        raise NotImplementedError("Bedrock LLM client does not support embeddings — use the OpenAI embedding profile")
+        raise NotImplementedError("the memU chat client does not embed — use the OpenAI embedding profile")
 
     async def close(self) -> None:
         """Close the underlying httpx transport."""
         try:
-            await self._bedrock.close()
+            await self._client.close()
         except Exception:
             pass
 
@@ -951,7 +943,7 @@ class MemUBridge:
             getattr(self._service, "_llm_clients", {}).items()
         ):
             try:
-                if isinstance(client, _BedrockLLMClient):
+                if isinstance(client, _AnthropicLLMClient):
                     await client.close()
                 else:
                     inner = getattr(client, "client", None)
@@ -1687,17 +1679,10 @@ class MemUBridge:
             # right after the service is constructed.
             self._setup_sqlite_pragmas(sqlite_dsn)
 
-            # ── Bedrock detection ──
-            # When provider is Bedrock, anthropic_api_base_url and
-            # effective_api_key are both empty (Bedrock uses IAM auth).
-            # memU's OpenAISDKClient can't talk to Bedrock, so we:
-            # 1. Pass a placeholder base_url so LLMConfig validation passes
-            # 2. After MemoryService init, inject _BedrockLLMClient instances
-            is_bedrock = self.config.provider.is_bedrock
-
-            # For Bedrock we still need a base_url that passes validation
-            # inside memU's LLMConfig.  It will never be used because we
-            # replace the clients immediately after init.
+            # The chat profiles get _AnthropicLLMClient instances after
+            # MemoryService init (see _inject_chat_clients). memU still
+            # validates a base_url and key for each profile, so they are
+            # filled in here; Bedrock has neither and gets a placeholder.
             chat_base_url = self.config.anthropic_api_base_url or "https://placeholder.invalid/v1"
             # The configured key, else ANTHROPIC_API_KEY from the environment
             # (an env-provisioned instance), else a placeholder that passes
@@ -1831,14 +1816,11 @@ class MemUBridge:
             ) or "memu_memory_items"
             self._ensure_sqlite_indexes(sqlite_dsn, item_table)
 
-            # ── Bedrock client injection ──
-            # Replace the placeholder OpenAISDKClient instances with real
-            # Bedrock-backed clients, and give the remaining OpenAI clients
-            # the principal header.  Must happen before any LLM call
-            # (warmup, category sync, etc.).
-            if is_bedrock:
-                self._inject_bedrock_clients()
-            self._name_system_principal(bedrock=is_bedrock)
+            # Replace memU's OpenAISDKClient chat clients with Messages API
+            # clients, and give the embedding client the principal header.
+            # Must happen before any LLM call (warmup, category sync, etc.).
+            self._inject_chat_clients()
+            self._name_system_principal()
 
             await self._ensure_categories()
 
@@ -1980,22 +1962,11 @@ class MemUBridge:
             for profile in warm_profiles:
                 try:
                     client = self._service._get_llm_base_client(profile)
-                    if isinstance(client, _BedrockLLMClient):
-                        await asyncio.wait_for(
-                            client.chat("ping", max_tokens=1),
-                            timeout=15,
-                        )
-                        logger.debug("Warmed up Bedrock LLM client: %s", profile)
-                    elif hasattr(client, "client"):  # OpenAISDKClient
-                        await asyncio.wait_for(
-                            client.client.chat.completions.create(
-                                model=client.chat_model,
-                                messages=[{"role": "user", "content": "ping"}],
-                                max_tokens=1,
-                            ),
-                            timeout=15,
-                        )
-                        logger.debug("Warmed up LLM client: %s", profile)
+                    await asyncio.wait_for(
+                        client.chat("ping", max_tokens=1),
+                        timeout=15,
+                    )
+                    logger.debug("Warmed up LLM client: %s", profile)
                 except Exception as e:
                     logger.debug("LLM client warmup for %s: %s", profile, e)
 
@@ -2223,56 +2194,50 @@ class MemUBridge:
     _DATE_SWEEP_MAX_ROWS = 2000
     _DATE_SWEEP_COMMIT_EVERY = 500
 
-    def _make_bedrock_client(self, chat_model: str) -> _BedrockLLMClient:
-        """Create a _BedrockLLMClient using Nerve's provider config.
+    def _make_chat_client(self, chat_model: str) -> _AnthropicLLMClient:
+        """Create a Messages API chat client from Nerve's provider config.
 
-        In external mode its requests name the system actor as principal.
+        Bedrock, the proxy, ``anthropic_base_url`` or api.anthropic.com, as
+        for Nerve's other Anthropic clients. In external mode its requests
+        name the system actor as principal. SDK retries are off: the chat
+        wrapper of :meth:`_instrument_llm_timeouts` retries transient errors.
         """
-        return _BedrockLLMClient(
+        import anthropic
+
+        return _AnthropicLLMClient(
             chat_model=chat_model,
-            aws_region=self.config.bedrock_region(),
-            aws_profile=self.config.provider.aws_profile,
-            aws_access_key_id=self.config.provider.aws_access_key_id,
-            aws_secret_access_key=self.config.provider.aws_secret_access_key,
-            default_headers=system_inference_headers(),
+            client=self.config.create_async_anthropic_client(
+                timeout=anthropic.Timeout(self._LLM_CALL_TIMEOUT, connect=10.0),
+                max_retries=0,
+            ),
         )
 
-    def _inject_bedrock_clients(self) -> None:
-        """Replace placeholder OpenAISDKClient instances with Bedrock clients.
+    def _inject_chat_clients(self) -> None:
+        """Replace memU's OpenAISDKClient chat clients with Messages API ones.
 
-        Called once after MemoryService init when provider is Bedrock.
-        The placeholder clients were necessary for memU's config validation
-        but can't actually make API calls.
+        memU makes an OpenAISDKClient for each profile, which would send the
+        chat profiles to ``/chat/completions``. The embedding profile keeps
+        its OpenAI client. Called after MemoryService init and after a reset.
         """
-        profiles_to_replace = {}
         for name, cfg in self._service.llm_profiles.profiles.items():
-            # Skip the embedding profile — it uses OpenAI directly
             if name == "embedding":
                 continue
-            profiles_to_replace[name] = cfg.chat_model
+            self._service._llm_clients[name] = self._make_chat_client(cfg.chat_model)
+            logger.info("Injected Messages API LLM client for profile '%s' (model=%s)", name, cfg.chat_model)
 
-        for name, model in profiles_to_replace.items():
-            self._service._llm_clients[name] = self._make_bedrock_client(model)
-            logger.info("Injected Bedrock LLM client for profile '%s' (model=%s)", name, model)
+    def _name_system_principal(self) -> None:
+        """Make memU's OpenAI embedding client name the system actor.
 
-    def _name_system_principal(self, *, bedrock: bool = False) -> None:
-        """Make memU's OpenAI clients name the system actor.
-
-        memU makes these clients and gives them no headers. In external mode
-        their requests name the system actor as principal, as the Bedrock
-        clients do. The embedding profile names it too when it goes to
-        ``memory.embed_base_url``; sent to the OpenAI API it gets no header.
-        With ``bedrock`` the chat profiles are Bedrock clients, and only the
-        embedding profile is an OpenAI client.
+        memU makes it and gives it no headers. In external mode its requests
+        name the system actor as principal, as the chat clients do, when it
+        goes to ``memory.embed_base_url``; sent to the OpenAI API it gets no
+        header.
         """
         headers = system_inference_headers()
-        if not headers:
+        if not headers or not self.config.memory.embed_base_url:
             return
         for name in self._service.llm_profiles.profiles:
-            if name == "embedding":
-                if not self.config.memory.embed_base_url:
-                    continue
-            elif bedrock:
+            if name != "embedding":
                 continue
             client = self._service._get_llm_base_client(name)
             inner = getattr(client, "client", None)  # OpenAISDKClient.client = AsyncOpenAI
@@ -2282,9 +2247,11 @@ class MemUBridge:
     def _instrument_llm_timeouts(self) -> None:
         """Configure per-call timeouts on LLM clients (two layers).
 
-        Layer 1: httpx-level timeout on the AsyncOpenAI transport.  This
-        catches unresponsive API calls at the socket level and raises
-        openai.APITimeoutError with a descriptive message.
+        Layer 1: httpx-level timeout on the SDK transport, set when the
+        client is made (:meth:`_make_chat_client`), with SDK retries off:
+        inside the 120s asyncio.wait_for below they only waste time. It
+        catches unresponsive API calls at the socket level and raises the
+        SDK's APITimeoutError.
 
         Layer 2: asyncio.wait_for() wrapper on the base client's .chat()
         method.  Safety net in case the httpx timeout doesn't fire
@@ -2292,26 +2259,9 @@ class MemUBridge:
         It works because LLMClientWrapper.chat() delegates to
         self._client.chat() which resolves the instance attribute we set.
         """
-        import httpx as _httpx
-
         for profile in ("memorize", "fast", "default"):
             try:
                 client = self._service._get_llm_base_client(profile)
-
-                # --- Layer 1: httpx timeout + disable SDK retries ---
-                # (Bedrock clients use their own timeout; skip Layer 1 for them)
-                if not isinstance(client, _BedrockLLMClient):
-                    inner = getattr(client, "client", None)  # OpenAISDKClient.client = AsyncOpenAI
-                    if inner is not None:
-                        inner.timeout = _httpx.Timeout(
-                            self._LLM_CALL_TIMEOUT,
-                            connect=10.0,
-                        )
-                        # The OpenAI SDK defaults to max_retries=2 and 600s timeout.
-                        # With our 120s asyncio.wait_for wrapper, SDK retries just
-                        # waste time inside a doomed coroutine.  Disable them so the
-                        # httpx timeout fires cleanly and propagates immediately.
-                        inner.max_retries = 0
 
                 # --- Layer 2: asyncio.wait_for wrapper ---
                 if not callable(getattr(client, "chat", None)):
@@ -2442,22 +2392,18 @@ class MemUBridge:
     def _is_llm_timeout(exc: Exception) -> bool:
         """Check if exception is an LLM-level timeout (not a logic error).
 
-        httpx-level timeouts raise openai.APITimeoutError (or httpx.TimeoutException)
+        Transport-level timeouts raise the SDK's APITimeoutError (anthropic
+        for the chat clients, openai for embeddings) or httpx.TimeoutException,
         which should trigger retry, not immediate failure.
         """
-        try:
-            import httpx as _httpx
-            if isinstance(exc, _httpx.TimeoutException):
-                return True
-        except ImportError:
-            pass
-        try:
-            from openai import APITimeoutError
-            if isinstance(exc, APITimeoutError):
-                return True
-        except ImportError:
-            pass
-        return False
+        import anthropic
+        import httpx as _httpx
+        import openai
+
+        return isinstance(
+            exc,
+            (_httpx.TimeoutException, anthropic.APITimeoutError, openai.APITimeoutError),
+        )
 
     async def _probe_api_health(self, profile: str = "fast") -> str:
         """Quick health check against the API after a timeout.
@@ -2469,22 +2415,10 @@ class MemUBridge:
         try:
             client = self._service._get_llm_base_client(profile)
             t0 = time.monotonic()
-            if isinstance(client, _BedrockLLMClient):
-                await asyncio.wait_for(
-                    client.chat("ping", max_tokens=1),
-                    timeout=15,
-                )
-            elif hasattr(client, "client"):
-                await asyncio.wait_for(
-                    client.client.chat.completions.create(
-                        model=client.chat_model,
-                        messages=[{"role": "user", "content": "ping"}],
-                        max_tokens=1,
-                    ),
-                    timeout=15,
-                )
-            else:
-                return "unknown (no SDK client)"
+            await asyncio.wait_for(
+                client.chat("ping", max_tokens=1),
+                timeout=15,
+            )
             elapsed = time.monotonic() - t0
             return f"ok ({profile}/{client.chat_model} responded in {elapsed:.1f}s)"
         except Exception as e:
@@ -2506,8 +2440,6 @@ class MemUBridge:
         client so _get_llm_base_client() creates a new one, then re-apply
         per-call timeouts.
         """
-        is_bedrock = self.config.provider.is_bedrock
-
         # Probe API health before resetting — helps diagnose whether the
         # issue is model-specific throttling vs. API-wide outage.
         health = await self._probe_api_health("fast")
@@ -2519,58 +2451,31 @@ class MemUBridge:
                 if client is None:
                     continue
                 # Close the underlying transport
-                if isinstance(client, _BedrockLLMClient):
-                    await client.close()
-                else:
-                    inner = getattr(client, "client", None)  # OpenAISDKClient
-                    http = getattr(inner, "_client", None) or getattr(inner, "http_client", None)
-                    if http:
-                        if hasattr(http, "aclose"):
-                            try:
-                                await http.aclose()
-                            except Exception:
-                                pass  # Best-effort async close
-                        elif hasattr(http, "close"):
-                            http.close()
+                await client.close()
                 # Evict so next access creates a fresh client
                 del self._service._llm_clients[profile]
                 logger.info("Evicted stale LLM client for profile '%s'", profile)
             except Exception as e:
                 logger.warning("Could not reset LLM client for '%s': %s", profile, e)
 
-        # For Bedrock, re-inject fresh Bedrock clients (memU's default
-        # _get_llm_base_client would recreate broken OpenAISDK ones).
-        # memU recreates the OpenAI clients without the principal header.
-        if is_bedrock:
-            self._inject_bedrock_clients()
-        self._name_system_principal(bedrock=is_bedrock)
+        # Re-inject Messages API clients: memU's _get_llm_base_client would
+        # recreate OpenAISDKClient ones.
+        self._inject_chat_clients()
 
         # Re-apply per-call timeouts on the fresh clients
         self._instrument_llm_timeouts()
 
         # Warm up the new clients — the first HTTP/2 request on a fresh
-        # AsyncOpenAI→httpx connection can stall.  A cheap throwaway call
-        # forces the connection open before the real memorize call.
+        # httpx connection can stall.  A cheap throwaway call forces the
+        # connection open before the real memorize call.
         for profile in ("memorize", "fast"):
             try:
                 client = self._service._get_llm_base_client(profile)
-                if isinstance(client, _BedrockLLMClient):
-                    # Bedrock warmup — use the adapter's chat method directly
-                    await asyncio.wait_for(
-                        client.chat("ping", max_tokens=1),
-                        timeout=15,
-                    )
-                    logger.info("Warmed up Bedrock LLM client after reset: %s", profile)
-                elif hasattr(client, "client"):
-                    await asyncio.wait_for(
-                        client.client.chat.completions.create(
-                            model=client.chat_model,
-                            messages=[{"role": "user", "content": "ping"}],
-                            max_tokens=1,
-                        ),
-                        timeout=15,
-                    )
-                    logger.info("Warmed up LLM client after reset: %s", profile)
+                await asyncio.wait_for(
+                    client.chat("ping", max_tokens=1),
+                    timeout=15,
+                )
+                logger.info("Warmed up LLM client after reset: %s", profile)
             except Exception as e:
                 logger.warning("LLM warmup after reset for %s: %s", profile, e)
 

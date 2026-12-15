@@ -4038,8 +4038,8 @@ daemon's environment when it is unset; the Claude CLI alone also takes
 Setting `ANTHROPIC_BASE_URL` in Nerve's environment is not the same. The CLI
 inherits it, but the direct calls and memU still go to `api.anthropic.com`.
 
-The endpoint must serve `POST /v1/messages`. memU also needs
-`POST /v1/chat/completions`, and model discovery uses `GET /v1/models`. The model
+The endpoint must serve `POST /v1/messages`, which memU uses too. Model
+discovery uses `GET /v1/models`. The model
 IDs in `agent.*` and `memory.*` must be ones the endpoint serves, including the
 CLI aliases in `agent.model_aliases`.
 
