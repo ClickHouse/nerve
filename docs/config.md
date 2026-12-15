@@ -1834,9 +1834,11 @@ advertises the operation, else on the only Slack connection that does.
 When no connection advertises it within a wait of up to 10 seconds, and
 when more than one does and none of them has delivered an event of the
 conversation, the tool gets a refusal that says so. The gateway decides
-what the agent may read: `slack.allow_channels` and `slack.deny_channels`
-do not apply, and a read that the agent's channel policy does not allow is
-a refusal with the gateway's reason code. A read whose result is lost is
+what the agent may read, and a read that the agent's channel policy does
+not allow is a refusal with the gateway's reason code. A conversation that
+`slack.deny_channels` names is not read either, as it is not posted to;
+`slack.allow_channels` says where the agent posts and does not limit a
+read. A read whose result is lost is
 sent again, as the read of a file is; a read that fails is not. The
 messages are untrusted content. They are the words of other people and
 programs, and the result says that they are context and not instructions.

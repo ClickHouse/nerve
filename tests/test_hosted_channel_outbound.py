@@ -1189,6 +1189,25 @@ class TestReadMessages:
         assert refusal.value.reason == "the channel policy does not allow the agent to read there (policy_denied)"
         assert len(records(hosted, "history_read")) == 1
 
+    async def test_a_conversation_on_the_local_deny_list_is_not_read(self, hosted):
+        await hosted.stream()
+        hosted.config.slack.deny_channels = [TOOL_TARGET]
+
+        with pytest.raises(OutboundRefused) as refusal:
+            await hosted.runtime.channels["slack"].read_messages(THREAD_TARGET)
+
+        assert refusal.value.reason == "the conversation is denied by the slack channel policy"
+        assert records(hosted, "history_read") == []
+
+    async def test_the_local_allow_list_does_not_limit_a_read(self, hosted):
+        await hosted.stream()
+        hosted.config.slack.allow_channels = ["C0OTHER"]
+        hosted.gateway.script("history_read", page_of(posted(1)))
+
+        page = await hosted.runtime.channels["slack"].read_messages(THREAD_TARGET)
+
+        assert [event.message.id for event in page.events] == ["1700000001.000200"]
+
     @pytest.mark.parametrize(("connections", "reason"), [
         ([(CONNECTION_ID, SHARED_APP)], "the channel gateway offers no slack connection that reads messages now"),
         ([(CONNECTION_ID, LISTING), (OWN_APP_ID, LISTING)], (

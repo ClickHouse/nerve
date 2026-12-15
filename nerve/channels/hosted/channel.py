@@ -1186,10 +1186,13 @@ class HostedChannel(BaseChannel):
 
         The read goes on :meth:`_history_connection`. As a file read, it is
         sent again when its result is lost, and not after a failure. The
-        gateway decides what the agent may read; the local channel lists do
-        not apply. Raises
+        gateway decides what the agent may read. Of the local channel lists,
+        ``deny_channels`` applies: a conversation that it names is not read.
+        ``allow_channels`` says where the agent posts and does not limit a
+        read. Raises
         :class:`OutboundRefused` while the provider is switched off, for a
-        target or a cursor that names nothing to read, when no single
+        target or a cursor that names nothing to read, for a conversation
+        that the local deny list names, when no single
         connection reads messages, and when the gateway forbids the read,
         with the gateway's reason code. Other failures raise
         :class:`OperationFailed`, also a page that fails its checks
@@ -1210,6 +1213,18 @@ class HostedChannel(BaseChannel):
             raise OutboundRefused(f"no {self._provider} conversation ID in the target")
         if self._is_id is not None and not (self._is_id(conversation) or self._is_channel(conversation)):
             raise OutboundRefused(f"target must be a {self._provider} conversation ID, not a name")
+        deny = list(self._settings().deny_channels)
+        if deny:
+            # A conversation that the local deny list names is not read, as it
+            # is not posted to. The allow list does not apply: it says where
+            # the agent posts, and a thread that addressed the agent can be
+            # read wherever the gateway delivers its messages.
+            gate = PatternGate("conversation", deny=deny)
+            verdict = gate.check(self._identity(conversation, "", gate))
+            if not verdict.allowed:
+                # The detail names the matching pattern, so it goes to the log only.
+                logger.info("Hosted %s refused a read of messages: %s", self._provider, verdict.reason)
+                raise OutboundRefused(f"the conversation is denied by the {self._provider} channel policy")
         if cursor and not valid_identifier(cursor):
             raise OutboundRefused("the cursor is not the cursor of an earlier page")
         connection = await self._history_connection(conversation)
