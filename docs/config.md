@@ -1746,6 +1746,13 @@ adds about a thread or about the `tool` answer mode, both described below,
 come before that line. The files that Nerve read from the message and the
 text of the message follow it.
 
+While `slack.allow_outbound` is on, the line also names the target of the
+message's thread, as
+`From <@U0123ABCD|Jane Doe> in slack target "C0123ABCD:1700000000.000100":`.
+The answer of the turn goes to the thread without it. The agent needs it to
+hand the thread to another session: a task or a cron run that gets the
+target posts in the same thread later with `send_channel_message`.
+
 The gateway sends an observation only for a channel where the agent's channel
 policy allows observations, so the policy that the control plane keeps is
 already a grant. `slack.source.gateway_grant: true` makes it the local grant
@@ -1818,6 +1825,12 @@ a send names the ID. A lookup answer with another name or an ID that is not
 valid is a failure, and nothing is sent. A name is looked up only while
 `slack.allow_outbound` is on. The tool is offered while Slack is on in
 hosted mode with usable `channels.hosted` settings.
+
+A `send_channel_message` target can also be the link of a Slack message,
+`https://<workspace>.slack.com/archives/<conversation ID>/p<digits>`. The
+message then goes to the thread of the linked message, which is the
+`thread_ts` of the link when the link has one, and the answer of the send
+names the target. Any other link is a refusal, and nothing is sent.
 
 Nerve lists and looks up names on the one Slack connection that advertises
 `conversation_list`, the agent's own Slack app; a shared app does not list.
@@ -2270,9 +2283,10 @@ and `slack.allow_channels` then bounds where it may go. With Socket Mode the
 target must be a literal conversation id.
 In hosted mode the channel gateway also decides where it may go, and a name
 rule in `allow_channels` cannot grant (see [Hosted mode](#hosted-mode)).
-In hosted mode the target is a conversation id or a channel name, `#name`,
-that `list_channel_conversations` lists; Nerve resolves the name to the
-conversation id before these checks. In hosted mode the
+In hosted mode the target is a conversation id, a channel name, `#name`,
+that `list_channel_conversations` lists, or the link of a Slack message;
+Nerve resolves the name or the link to the conversation id before these
+checks. In hosted mode the
 `read_channel_messages` tool reads the messages of a conversation or a
 thread with the same targets; it does not need `slack.allow_outbound` (see
 [Hosted mode](#hosted-mode)).

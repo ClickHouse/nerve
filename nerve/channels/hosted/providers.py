@@ -89,8 +89,10 @@ class HostedChatProvider:
     one session key. ``names_authors`` says that the text of a message of
     the provider does not say who wrote it. The text of each turn then
     starts with a line that names the author
-    (:func:`~nerve.channels.hosted.channel.author_note`). A provider whose
-    messages name their author in the text, as a mail does, leaves it off.
+    (:func:`~nerve.channels.hosted.channel.author_note`), and the target of
+    the message while the agent may post to a conversation that it names. A
+    provider whose messages name their author in the text, as a mail does,
+    leaves it off.
     """
 
     name: str

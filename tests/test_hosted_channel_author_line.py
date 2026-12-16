@@ -12,8 +12,9 @@ Covered here: the line of a message in a thread, of a top-level direct
 message, and of a reaction, which shows its message without the line of that
 message; two people in one thread; what comes before the line, which is the
 line of a thread and the note of the ``tool`` answer mode, and what comes
-after it, the files of the message; and the name that the line shows. The
-line itself is in
+after it, the files of the message; the name that the line shows; and the
+target of the message's thread, which the line names while the agent may
+post to a conversation that it names. The line itself is in
 ``test_hosted_channel_parts``. A provider whose entry does not ask for the
 line is in ``test_hosted_channel_behaviour`` and ``test_hosted_email_channel``.
 """
@@ -28,13 +29,13 @@ import pytest_asyncio
 from nerve.channels.hosted.channel import answer_note, thread_note
 from nerve.gateway.auth import AUTH_MODE_ENV, AUTH_MODE_EXTERNAL, pin_auth_mode
 
-from tests.fake_channel_gateway import CONNECTION_ID, FROM_MEMBER, MESSAGE_EVENT
+from tests.fake_channel_gateway import CONNECTION_ID, FROM_MEMBER, MESSAGE_EVENT, from_member_in, message_event
 from tests.test_hosted_channel import start_hosted, stop_hosted
 from tests.test_hosted_channel_actor import linked_to, person
 from tests.test_hosted_channel_behaviour import announce
 from tests.test_hosted_channel_notification_replies import deliver, reaction_to
 from tests.test_hosted_channel_outbound import saved_line
-from tests.test_hosted_channel_thread_sessions import CHANNEL, THREAD, direct, open_stream, reply
+from tests.test_hosted_channel_thread_sessions import CHANNEL, DIRECT, THREAD, direct, open_stream, reply
 
 pytestmark = pytest.mark.asyncio
 
@@ -176,3 +177,59 @@ class TestNameInTheLine:
         run = await deliver(hosted, stream, event)
 
         assert run["user_message"] == "From <@U_FIXTURE_MEMBER>:\nis it done?"
+
+
+class TestTargetInTheLine:
+    """While the agent may post to a conversation that it names (``slack.allow_outbound``), the line
+    also names the target of the message's thread. A task or a cron run that gets it posts in the
+    thread later. Without the switch, the line names the author alone, as in every other test here."""
+
+    @pytest_asyncio.fixture
+    async def posting(self, hosted):
+        hosted.config.slack.allow_outbound = True
+        return hosted
+
+    async def test_a_top_level_message_of_a_channel_names_the_thread_that_it_roots(self, posting):
+        stream = await open_stream(posting, reads=False)
+        mention = message_event(
+            text="summarize the deploys", conversation=CHANNEL, message_id="1700000500.000100", mention_agent=True,
+        )
+
+        run = await deliver(posting, stream, mention)
+
+        assert run["user_message"] == f"{from_member_in(f'{CHANNEL}:1700000500.000100')}\nsummarize the deploys"
+
+    async def test_a_reply_and_a_reaction_name_the_thread_of_their_message(self, posting):
+        stream = await open_stream(posting, reads=False)
+
+        message = await deliver(posting, stream, reply())
+        reaction = await deliver(posting, stream, reaction_to(reply()))
+
+        line = from_member_in(f"{CHANNEL}:{THREAD}")
+        assert message["user_message"] == f"{line}\nis it done?"
+        assert reaction["user_message"] == f'{line}\n[Reaction: thumbsup on message: "is it done?"]'
+
+    async def test_a_top_level_direct_message_names_the_thread_that_it_roots(self, posting):
+        stream = await open_stream(posting, reads=False)
+
+        run = await deliver(posting, stream, direct("what is on today?"))
+
+        assert run["user_message"] == f"{from_member_in(f'{DIRECT}:{THREAD}')}\nwhat is on today?"
+
+    async def test_the_line_of_a_thread_names_the_same_target_before_it(self, posting):
+        stream = await open_stream(posting, reads=True)
+
+        run = await deliver(posting, stream, reply())
+
+        target = f"{CHANNEL}:{THREAD}"
+        assert run["user_message"] == f"{thread_note('slack', target)}\n\n{from_member_in(target)}\nis it done?"
+
+    async def test_the_switch_is_read_for_each_turn(self, posting):
+        stream = await open_stream(posting, reads=False)
+
+        first = await deliver(posting, stream, reply())
+        posting.config.slack.allow_outbound = False
+        second = await deliver(posting, stream, reply("and now?", "1700000000.000300"))
+
+        assert first["user_message"] == f"{from_member_in(f'{CHANNEL}:{THREAD}')}\nis it done?"
+        assert second["user_message"] == f"{FROM_MEMBER}\nand now?"

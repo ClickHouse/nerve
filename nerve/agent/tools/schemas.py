@@ -1219,6 +1219,9 @@ SEND_CHANNEL_MESSAGE_SCHEMA = {
                 "Where list_channel_conversations is offered, also a channel "
                 "name such as '#deploys', or '#deploys:1700000000.000100'; a "
                 "name that matches no channel or more than one is refused. "
+                "There, Slack also takes the link of a message, such as "
+                "'https://example.slack.com/archives/C0123ABCD/p1700000000000100', "
+                "and posts in the thread of that message. "
                 "A successful send names the target of its own thread."
             ),
         },
