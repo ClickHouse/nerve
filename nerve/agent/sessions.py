@@ -901,12 +901,15 @@ class SessionManager:
 
     async def create_cron_session(
         self, job_id: str, run_id: str | None = None, *, actor: Actor | None,
-        cause: CauseArg = CAUSE_FROM_ACTOR,
+        cause: CauseArg = CAUSE_FROM_ACTOR, backend: str | None = None,
     ) -> dict:
         """Create an isolated session for a single cron run.
 
         When run_id is provided, each run gets its own session to prevent
         unbounded message accumulation.
+
+        ``backend`` is the backend the job names; ``None`` is the cron
+        backend of the config.
 
         ``actor`` is the agent's system principal in production because a
         scheduled run is the instance's own work, regardless of who wrote the
@@ -919,7 +922,7 @@ class SessionManager:
             session_id = f"cron:{job_id}"
         return await self.get_or_create(
             session_id, title=f"Cron: {job_id}", source="cron", actor=actor,
-            cause=cause, origin=cron_origin(job_id),
+            cause=cause, origin=cron_origin(job_id), backend=backend,
         )
 
     async def create_hook_session(

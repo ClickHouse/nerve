@@ -111,6 +111,13 @@ jobs:
     schedule: "1h"
     prompt_file: prompts/repo-watch.md   # Same prompt, shared between jobs
     enabled: true
+
+  - id: second-opinion
+    schedule: "0 6 * * *"
+    prompt: "Review the changes merged yesterday..."
+    backend: codex                   # This job's sessions run on Codex
+    model: gpt-5.6-sol               # Optional: a model of that backend
+    enabled: true
 ```
 
 ### Prompt Files
@@ -128,6 +135,27 @@ prompt definition.
   prompt is used as a fallback when the file can't be read.
 - A job must define at least one of `prompt` / `prompt_file` / `workflow`.
 
+### Backend of a job
+
+A job runs on the cron backend of the config: `agent.cron_backend`, else
+`agent.backend` (see [Agent Backends](config.md#agent-backends-claude--codex--antigravity)).
+`backend` puts one job on another backend, so that one instance can run some
+jobs on Claude and others on Codex or Antigravity.
+
+- Values: `claude`, `codex`, `antigravity`. A job with another value is
+  refused at load, and `nerve config validate` reports it.
+- `model` is then a model of that backend. Without `model`, the job runs that
+  backend's cron model (`agent.cron_model`; `codex.cron_model`, else
+  `codex.model`; `antigravity.cron_model`, else `antigravity.model`).
+- The backend must work on the instance (for Codex, `nerve codex doctor`
+  shows it). At load, Nerve checks a backend's settings only when the config
+  selects that backend. A job that names another backend finds a fault in its
+  settings at its first run, which fails with the backend's error.
+- A session never changes its backend. A persistent job whose `backend`
+  changes starts a new chat at its next run. The old chat stays as it is, as
+  after a context rotation.
+- A workflow job takes no `backend`: its `engine` selects the backend.
+
 ## Job Fields
 
 | Field | Type | Required | Description |
@@ -137,7 +165,8 @@ prompt definition.
 | `prompt` | string | yes* | Message sent to the agent |
 | `prompt_file` | string | yes* | Path to a file containing the prompt (relative to the YAML's directory). Read fresh each run; shareable between jobs. *One of `prompt`/`prompt_file` is required |
 | `description` | string | no | Human-readable description |
-| `model` | string | no | Override model (default: `agent.cron_model`) |
+| `model` | string | no | Override model (default: `agent.cron_model`; for a job with `backend`, that backend's cron model) |
+| `backend` | string | no | Agent backend of the job's sessions: `claude`, `codex` or `antigravity` (default: `agent.cron_backend`). See [Backend of a job](#backend-of-a-job) |
 | `cache_ttl` | string | no | Prompt-cache TTL override for this job's sessions: `5m`, `1h`, or `auto` (default: `agent.cache_ttl`). Sparse-schedule persistent jobs benefit from `1h` — see `nerve/agent/cache_policy.py` |
 | `target` | string | no | Delivery channel (default: `telegram`) |
 | `session_mode` | string | no | `isolated` (new session per run), `persistent` (reuse context), or `main` |

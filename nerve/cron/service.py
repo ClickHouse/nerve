@@ -1736,16 +1736,19 @@ class CronService:
 
     async def _start_new_generation(
         self, job_id: str, *, cause: CauseArg = CAUSE_FROM_ACTOR,
+        backend: str | None = None,
     ) -> str:
         """Create a fresh chat session for a persistent job and map it.
 
         ``cause`` is the session's cause: by default the system actor; the
-        person whose "Run now" creates the generation.
+        person whose "Run now" creates the generation. ``backend`` is the
+        backend the job names; ``None`` is the cron backend of the config.
         """
         session_id = f"cron:{job_id}:{new_cron_run_id()}"
         await self.engine.sessions.get_or_create(
             session_id, title=f"Cron: {job_id}", source="cron",
             actor=self.db.system_actor, cause=cause, origin=cron_origin(job_id),
+            backend=backend,
         )
         await self.db.set_channel_session(self._channel_key(job_id), session_id)
         logger.info(
@@ -1897,8 +1900,23 @@ class CronService:
                     current = None
                     rotated = True
 
+        if current and job.backend:
+            # A session never changes its backend, so a job that now names
+            # another one continues in a new chat.
+            session = await self.db.get_session(current)
+            stored = str((session or {}).get("backend") or "claude")
+            if session and stored != job.backend:
+                await self._retire_session(
+                    job.id, current,
+                    f"backend changed from {stored} to {job.backend}",
+                )
+                current = None
+                rotated = True
+
         if current is None:
-            current = await self._start_new_generation(job.id, cause=cause)
+            current = await self._start_new_generation(
+                job.id, cause=cause, backend=job.backend or None,
+            )
         return current, rotated
 
     # -- End persistent session generations ----------------------------------
@@ -2172,7 +2190,11 @@ class CronService:
         session_id: str | None = None
 
         try:
-            model = job.model or self.config.agent.cron_model
+            backend = job.backend or None
+            # agent.cron_model belongs to the cron backend of the config. A
+            # job that names its backend and no model gets that backend's
+            # cron model from the engine.
+            model = job.model or (None if backend else self.config.agent.cron_model)
             effort = job.effort or None  # per-job effort override; None = source default (cron_effort)
             rotated = False
             base_prompt = job.resolve_prompt()
@@ -2245,6 +2267,7 @@ class CronService:
                     effort=effort,
                     cause=attribution.caused_by_actor_id,
                     next_run=lambda: self._scheduled_next_run(job.id),
+                    backend=backend,
                 )
             else:
                 record_run()
@@ -2257,6 +2280,7 @@ class CronService:
                     effort=effort,
                     cause=attribution.caused_by_actor_id,
                     next_run=lambda: self._scheduled_next_run(job.id),
+                    backend=backend,
                 )
 
             response = result.text
@@ -2924,7 +2948,9 @@ class CronService:
         new_session_id: str | None = None
         if session_id and session:
             await self._retire_session(job_id, session_id, "manual")
-            new_session_id = await self._start_new_generation(job_id)
+            new_session_id = await self._start_new_generation(
+                job_id, backend=job.backend or None,
+            )
             rotated = True
 
         logger.info(

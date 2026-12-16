@@ -694,6 +694,146 @@ class TestCronJobEffort:
 
 
 # ---------------------------------------------------------------------------
+# CronJob.backend field (per-job agent backend)
+# ---------------------------------------------------------------------------
+
+class TestCronJobBackend:
+    def test_default_empty(self):
+        assert _make_job().backend == ""
+
+    def test_from_dict_default(self):
+        job = CronJob.from_dict({"id": "x", "schedule": "1h", "prompt": "p"})
+        assert job.backend == ""
+
+    def test_from_dict_explicit_is_normalized(self):
+        job = CronJob.from_dict({
+            "id": "x", "schedule": "1h", "prompt": "p", "backend": " Codex ",
+        })
+        assert job.backend == "codex"
+
+    def test_unknown_backend_is_refused(self):
+        with pytest.raises(ValueError, match="'backend' must be one of"):
+            CronJob.from_dict({
+                "id": "x", "schedule": "1h", "prompt": "p", "backend": "gpt",
+            })
+
+    def test_backend_is_refused_on_a_workflow_job(self):
+        with pytest.raises(ValueError, match="does not apply to a workflow job"):
+            CronJob.from_dict({
+                "id": "x", "schedule": "1h", "backend": "codex",
+                "workflow": {
+                    "engine": "codex-ultracode", "prompt": "p", "budget_usd": 1,
+                },
+            })
+
+    def test_round_trips_through_save_load(self, tmp_path):
+        from nerve.cron.jobs import load_jobs, save_jobs
+
+        job = CronJob.from_dict({
+            "id": "x", "schedule": "1h", "prompt": "p", "backend": "codex",
+        })
+        out = tmp_path / "out.yaml"
+        save_jobs([job], out)
+        assert load_jobs(out)[0].backend == "codex"
+
+    @pytest.mark.asyncio
+    async def test_run_without_backend_keeps_the_config_cron_model(self, cron_service):
+        await cron_service._run_job_inner(_make_job())
+
+        kwargs = cron_service.engine.run_cron.call_args.kwargs
+        assert kwargs["backend"] is None
+        assert kwargs["model"] == "test-model"
+
+    @pytest.mark.asyncio
+    async def test_run_with_backend_leaves_the_model_to_the_backend(self, cron_service):
+        """agent.cron_model is a model of the config's cron backend, so it
+        must not go to a backend that the job names."""
+        await cron_service._run_job_inner(_make_job(backend="codex"))
+
+        kwargs = cron_service.engine.run_cron.call_args.kwargs
+        assert kwargs["backend"] == "codex"
+        assert kwargs["model"] is None
+
+    @pytest.mark.asyncio
+    async def test_run_with_backend_and_model_passes_both(self, cron_service):
+        await cron_service._run_job_inner(
+            _make_job(backend="codex", model="some-model"),
+        )
+
+        kwargs = cron_service.engine.run_cron.call_args.kwargs
+        assert kwargs["backend"] == "codex"
+        assert kwargs["model"] == "some-model"
+
+    @pytest.mark.asyncio
+    async def test_persistent_first_chat_is_created_on_the_backend(self, cron_service):
+        await cron_service._run_job_inner(_pers_job(backend="codex"))
+
+        created = cron_service.engine.sessions.get_or_create.call_args.kwargs
+        assert created["backend"] == "codex"
+        kwargs = cron_service.engine.run_persistent_cron.call_args.kwargs
+        assert kwargs["backend"] == "codex"
+        assert kwargs["model"] is None
+
+    @pytest.mark.asyncio
+    async def test_persistent_chat_on_another_backend_is_retired(self, cron_service):
+        """A session never changes its backend, so the job continues in a
+        new chat on the backend it names now."""
+        _map_current(cron_service, "cron:pers", {
+            "connected_at": _hours_ago(1),
+            "sdk_session_id": "sdk-123",
+            "status": "idle",
+            "title": "Cron: pers",
+            "metadata": "{}",
+            "backend": "claude",
+        })
+
+        await cron_service._run_job_inner(
+            _pers_job(context_rotate_hours=24, backend="codex"),
+        )
+
+        kwargs = cron_service.engine.run_persistent_cron.call_args.kwargs
+        assert kwargs["session_id"].startswith("cron:pers:")
+        created = cron_service.engine.sessions.get_or_create.call_args.kwargs
+        assert created["backend"] == "codex"
+        # The old chat was retired as a rotation does it.
+        cron_service.engine.schedule_memorize.assert_awaited_once_with("cron:pers")
+
+    @pytest.mark.asyncio
+    async def test_persistent_chat_on_the_same_backend_is_kept(self, cron_service):
+        _map_current(cron_service, "cron:pers", {
+            "connected_at": _hours_ago(1),
+            "sdk_session_id": "sdk-123",
+            "status": "idle",
+            "backend": "codex",
+        })
+
+        await cron_service._run_job_inner(
+            _pers_job(context_rotate_hours=24, backend="codex"),
+        )
+
+        kwargs = cron_service.engine.run_persistent_cron.call_args.kwargs
+        assert kwargs["session_id"] == "cron:pers"
+        cron_service.engine.schedule_memorize.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_persistent_job_without_backend_keeps_its_chat(self, cron_service):
+        """Only a job that names a backend starts a new chat for it: a change
+        of agent.cron_backend leaves the chats of other jobs as they are."""
+        _map_current(cron_service, "cron:pers", {
+            "connected_at": _hours_ago(1),
+            "sdk_session_id": "sdk-123",
+            "status": "idle",
+            "backend": "codex",
+        })
+
+        await cron_service._run_job_inner(_pers_job(context_rotate_hours=24))
+
+        kwargs = cron_service.engine.run_persistent_cron.call_args.kwargs
+        assert kwargs["session_id"] == "cron:pers"
+        cron_service.engine.schedule_memorize.assert_not_awaited()
+
+
+# ---------------------------------------------------------------------------
 # Job lock (concurrent run serialization)
 # ---------------------------------------------------------------------------
 
@@ -811,6 +951,8 @@ class TestRotation:
             # own tests (test_attribution.py, test_schedule_attribution.py);
             # this one is about rotation.
             actor=ANY, cause=ANY, origin=cron_origin("pers"),
+            # The job names no backend: the config's cron backend.
+            backend=None,
         )
         cron_service.db.set_channel_session.assert_awaited_once_with(
             "cron:pers", session_id,
