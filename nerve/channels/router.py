@@ -67,14 +67,21 @@ def turn_stop_note(result: dict[str, Any], session_id: str) -> str | None:
     return None
 
 
-def _turns_by_actor(
+def _turns_by_conversation(
     pending: list[tuple[InboundMessage, asyncio.Future[str]]],
 ) -> list[list[tuple[InboundMessage, asyncio.Future[str]]]]:
-    """Split pending messages into consecutive runs from one actor, in order.
+    """Split pending messages into consecutive runs from one actor in one
+    conversation, in arrival order.
 
-    Messages without an actor count as one actor.
+    A conversation is the channel of a message and its reply target
+    (``sender_id``). Messages without an actor count as one actor.
     """
-    runs = itertools.groupby(pending, key=lambda item: actor_id_of(item[0].actor))
+    runs = itertools.groupby(
+        pending,
+        key=lambda item: (
+            actor_id_of(item[0].actor), item[0].channel_name, item[0].sender_id,
+        ),
+    )
     return [list(run) for _, run in runs]
 
 
@@ -197,9 +204,13 @@ class ChannelRouter:
         batched turn.  Messages that arrive while the engine is busy are
         queued for the next batch.
 
-        A turn runs as one actor. When a batch holds messages from more than
-        one actor, each consecutive run of messages from one actor is a
-        separate turn, in arrival order.
+        A turn runs as one actor in one conversation (a channel and a reply
+        target). When a batch holds messages from more than one actor or
+        conversation, each consecutive run of messages from one actor in one
+        conversation is a separate turn, in arrival order. Each turn runs
+        with the channel of its own messages and answers in its own
+        conversation. A turn whose channel was unregistered while its
+        messages waited fails, and the other turns run.
 
         A turn whose messages do not ask to post their answer
         (``post_answer``) sends nothing to the channel: no typing
@@ -228,8 +239,7 @@ class ChannelRouter:
 
     async def _handle_message(self, msg: InboundMessage) -> str:
         """:meth:`handle_message` for one session resolution."""
-        channel = self._channels.get(msg.channel_name)
-        if not channel:
+        if not self._channels.get(msg.channel_name):
             raise ValueError(f"Unknown channel: {msg.channel_name}")
 
         future: asyncio.Future[str] = asyncio.get_running_loop().create_future()
@@ -260,8 +270,14 @@ class ChannelRouter:
             await asyncio.sleep(self.BATCH_DEBOUNCE)
 
             while pending := self._pending_batches.pop(session_id, None):
-                for turn in _turns_by_actor(pending):
+                for turn in _turns_by_conversation(pending):
                     try:
+                        # The channel of the turn's own messages, as
+                        # registered when the turn starts.
+                        channel_name = turn[0][0].channel_name
+                        channel = self._channels.get(channel_name)
+                        if not channel:
+                            raise ValueError(f"Unknown channel: {channel_name}")
                         if len(turn) == 1:
                             response = await self._run_single(
                                 channel, turn[0][0], session_id,
@@ -360,8 +376,9 @@ class ChannelRouter:
     ) -> str:
         """Combine pending messages into one turn and run.
 
-        Every message in *pending* has the same actor. The turn posts its
-        answer only when every message asks for it.
+        Every message in *pending* has the same actor, channel and reply
+        target. The turn posts its answer only when every message asks for
+        it.
         """
         last_msg = pending[-1][0]
         sender_id = last_msg.sender_id
