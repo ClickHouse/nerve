@@ -46,7 +46,11 @@ When the provider's entry says that its messages do not name their author
 of the message, or before the reaction, names the author,
 ``From <@ID|name>:`` (:func:`author_note`), with the name of that person
 where Nerve or the event has one, else the author's own: display text, not
-an identity.
+an identity. While the agent may post to a conversation that it names
+(``allow_outbound`` of the settings), the line also names the target of the
+message's thread, ``From <@ID|name> in slack target "<target>":``
+(:func:`target_words`), so that the agent can give the thread to another
+session, which then posts there.
 
 Observe events go to the source inbox through ``router.observe`` under the
 provider's local source grant (for Slack, ``slack.source``). With
@@ -76,7 +80,9 @@ The one connection of the provider that advertises ``conversation_list``,
 the agent's own app, lists the channels that the agent can name, and finds
 them by name with ``conversation_lookup``. A target ``#<name>[:<thread>]``
 resolves to the one channel of that name
-(:meth:`HostedChannel.resolve_target`). A channel without a connection from
+(:meth:`HostedChannel.resolve_target`). A target that is the link of a
+message resolves to the thread of that message, where the provider has
+message links. A channel without a connection from
 an event uses that connection when several connections can send. No such
 connection, or more than one, gives a refusal that asks for the
 conversation ID.
@@ -231,6 +237,8 @@ TYPING_REACTION = "\U0001f440"
 REFUSAL_REASON = "the channel gateway does not allow a message to this destination"
 # A target that starts with it names a channel: ``#<name>[:<thread>]``.
 CHANNEL_NAME_PREFIX = "#"
+# A target that starts with one of them is a link, which can name a message.
+LINK_PREFIXES = ("http://", "https://")
 # What the agent learns when no connection lists channels and finds them by
 # name now, and when more than one does.
 NAMES_UNAVAILABLE = "cannot list or resolve {provider} channel names now; use the conversation ID"
@@ -342,7 +350,7 @@ def describe_author(author: AuthorReference) -> str:
     return who if author.kind == "human" else f"{who} ({label_text(author.kind) or 'unknown'})"
 
 
-def author_note(author: AuthorReference | None, name: str | None = None) -> str:
+def author_note(author: AuthorReference | None, name: str | None = None, where: str = "") -> str:
     """The line before the text of a turn, which says who wrote the message.
 
     The text of a message does not name its author, so without this line
@@ -351,14 +359,29 @@ def author_note(author: AuthorReference | None, name: str | None = None) -> str:
     which is also the form in which the agent addresses a person. *name* is
     the display name of the person that the channel gateway resolved the
     author to; without it the provider's name of the author stands, and
-    without both the ID alone. An event without an author gives no line.
+    without both the ID alone. *where* is the place of the message as
+    :func:`target_words` writes it: the line then also says where the
+    message is. An event without an author gives no line.
     """
     if author is None or not author.id:
         return ""
     # The first name that still is one after it is made fit for the line.
     shown = next((label for label in (name, author.display_name) if label and _name_text(label_text(label))), "")
     named = AuthorReference(id=author.id, kind=author.kind, display_name=shown)
-    return f"From {describe_author(named)}:"
+    return f"From {describe_author(named)}{f' in {where}' if where else ''}:"
+
+
+def target_words(provider: str, target: str) -> str:
+    """The place of a message in the line of its author: the provider and the target.
+
+    *target* is the target of the message's thread, the address that the
+    ``send_channel_message`` and ``read_channel_messages`` tools take. The
+    answer of a turn goes to its thread without it. With it, the agent can
+    give the thread to another session, such as a cron run, which then
+    posts there. The IDs of the target come from the gateway, and they are
+    made fit for one line as an author's ID is.
+    """
+    return f'{provider} target "{label_text(target)}"'
 
 
 def answer_note(provider: str, reply_tool: str = "") -> str:
@@ -1102,18 +1125,36 @@ class HostedChannel(BaseChannel):
         return entries
 
     async def resolve_target(self, target: str) -> str:
-        """The conversation that a ``#<name>[:<thread>]`` target names.
+        """The conversation that a ``#<name>[:<thread>]`` target or the link of a message names.
 
+        The link of a message names the thread of that message
+        (:meth:`_linked_target`), and :meth:`_named_target` looks up a name.
         Another target is returned as it is. So is every target while the
         provider is switched off or does not allow outbound messages:
         :meth:`authorize_outbound` then refuses it with its reason, and no
-        lookup goes to the gateway. :meth:`_named_target` looks up the name.
+        lookup goes to the gateway.
         """
-        if not (
-            target.startswith(CHANNEL_NAME_PREFIX) and self._switched_on() and self._settings().allow_outbound
-        ):
+        if not (self._switched_on() and self._settings().allow_outbound):
             return target
-        return await self._named_target(target)
+        if target.startswith(LINK_PREFIXES):
+            return self._linked_target(target)
+        if target.startswith(CHANNEL_NAME_PREFIX):
+            return await self._named_target(target)
+        return target
+
+    def _linked_target(self, link: str) -> str:
+        """The target ``<conversation>:<thread>`` that the link of a message names.
+
+        Where the provider has message links (``message_link`` of its
+        options), the link of a message names the thread of that message:
+        the thread that the link gives, else the one that the message roots.
+        Any other link, and every link of a provider without message links,
+        raises :class:`OutboundRefused`.
+        """
+        linked = self._message_link(link) if self._message_link is not None else None
+        if linked is None:
+            raise OutboundRefused(f"the target is not the link of a {self._provider} message")
+        return linked
 
     async def _named_target(self, target: str) -> str:
         """The target ``<id>[:<thread>]`` that a ``#<name>[:<thread>]`` target names.
@@ -1250,11 +1291,8 @@ class HostedChannel(BaseChannel):
         """
         if not self._switched_on():
             raise OutboundRefused(self._switched_off_reason())
-        if target.startswith(("http://", "https://")):
-            linked = self._message_link(target) if self._message_link is not None else None
-            if linked is None:
-                raise OutboundRefused(f"the target is not the link of a {self._provider} message")
-            target = linked
+        if target.startswith(LINK_PREFIXES):
+            target = self._linked_target(target)
         elif target.startswith(CHANNEL_NAME_PREFIX):
             target = await self._named_target(target)
         conversation, thread = parse_target(target)
@@ -1870,7 +1908,9 @@ class HostedChannel(BaseChannel):
         person sent: the line that names the person who wrote the message or
         left the reaction, then the attachments that were read, then the
         text. So in a turn that joins the messages of several people, the
-        files of each stand under its author.
+        files of each stand under its author. While the agent may post to a
+        conversation that it names (``allow_outbound`` of the settings), the
+        line also names the target of the message (:func:`target_words`).
         When the connection does not post answers, :func:`answer_note` comes
         before the attachments that were read and the text. A reply
         to a notification goes to the session that raised it. A message with
@@ -1901,6 +1941,8 @@ class HostedChannel(BaseChannel):
             if self._spec.names_authors:
                 who = author_note(
                     event.author, (message.actor.display_name if message.actor else None) or person_name,
+                    # The target is of use while the agent may post to a conversation that it names.
+                    target_words(self._provider, message.sender_id) if self._settings().allow_outbound else "",
                 )
                 if who:
                     message.text = f"{who}\n{message.text}" if message.text else who

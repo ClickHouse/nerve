@@ -857,7 +857,12 @@ SEND_CHANNEL_MESSAGE_SPEC = ToolSpec(
         "a refusal comes back with the reason. Unsolicited direct messages "
         "are not supported. Where list_channel_conversations is offered, "
         "the target can also be a channel name such as '#deploys', or "
-        "'#deploys:<thread>' for a thread, and that tool lists the names."
+        "'#deploys:<thread>' for a thread, and that tool lists the names. "
+        "A turn that came from Slack can name the target of its thread, in "
+        "the line that names the author of its message: 'From <@U0123ABCD|Jane "
+        "Doe> in slack target \"C0123ABCD:1700000000.000100\":'. Give that "
+        "target to a task or a cron run that has to post in the same thread "
+        "later."
     ),
     input_schema=SEND_CHANNEL_MESSAGE_SCHEMA,
     handler=send_channel_message_handler,

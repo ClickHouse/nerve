@@ -105,6 +105,12 @@ MESSAGE_EVENT: dict[str, Any] = {
 FROM_MEMBER = "From <@U_FIXTURE_MEMBER|Example Member>:"
 
 
+def from_member_in(target: str) -> str:
+    """The line of that author that also names *target*, the target of the message's thread: the
+    line while the agent may post to a conversation that it names."""
+    return f'From <@U_FIXTURE_MEMBER|Example Member> in slack target "{target}":'
+
+
 def gateway_negotiation(**limits: int) -> dict[str, Any]:
     receive_limits = {
         "frame_bytes": 262144,

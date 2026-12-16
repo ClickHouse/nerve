@@ -71,10 +71,10 @@ from nerve.gateway import server as gateway_server
 from tests.fake_channel_gateway import (
     CAPABILITIES,
     CONNECTION_ID,
-    FROM_MEMBER,
     NOTIFICATION_CONVERSATION,
     FakeChannelGateway,
     NerveServer,
+    from_member_in,
     history_event,
     history_page,
     message_event,
@@ -129,6 +129,11 @@ def attachment_event(
     )
     event["attachments"] = attachments
     return event
+
+
+# The line of the author of that message. The agent of these tests may post to a conversation
+# that it names, so the line names the target of the message's thread.
+FROM_MEMBER = from_member_in("D0DIRECT:1700000400.000300")
 
 
 def interaction_event(action_id: str, *, message_id: str, conversation: str = TOOL_TARGET) -> dict[str, Any]:
@@ -1372,6 +1377,79 @@ class TestReadTool:
         assert failed == (f"Failed to read slack target {THREAD_TARGET}: history_read operation unavailable", True)
 
 
+# ---------------------------------------------------------------------- #
+#  The link of a message as the target of a send                           #
+# ---------------------------------------------------------------------- #
+
+
+class TestSendToMessageLink:
+    """``send_channel_message`` takes the link of a Slack message, as ``read_channel_messages`` does:
+    the message goes to the thread of the linked message."""
+
+    @pytest.mark.parametrize(("link", "thread"), [
+        ("https://example.slack.com/archives/C0123ABCD/p1700000000000100", THREAD),
+        (
+            "https://example.slack.com/archives/C0123ABCD/p1700000001000200?thread_ts=1700000000.000100&cid=C0123ABCD",
+            THREAD,
+        ),
+    ], ids=["a_root", "a_reply_with_its_thread"])
+    async def test_a_slack_link_posts_in_the_thread_of_its_message(self, hosted, link, thread):
+        await hosted.stream()
+
+        text, is_error = await send_tool(hosted, target=link, text="The fix is merged.")
+
+        assert (text, is_error) == (
+            f"Message sent to slack target {link} ({TOOL_TARGET}:{thread}). "
+            f"To reply in its thread, use target {TOOL_TARGET}:{thread}.",
+            False,
+        )
+        [send] = hosted.gateway.sent_operations("send")
+        assert send["destination"] == {"conversation": {"id": TOOL_TARGET}, "thread": {"id": thread}}
+
+    @pytest.mark.parametrize("link", [
+        "https://example.slack.com/archives/C0123ABCD",
+        "https://example.com/archives/C0123ABCD/p1700000000000100",
+        "http://example.slack.com/archives/C0123ABCD/p1700000000000100",
+    ], ids=["no_message", "another_host", "not_https"])
+    async def test_a_link_that_names_no_message_is_refused_without_an_operation(self, hosted, link):
+        await hosted.stream()
+
+        text, is_error = await send_tool(hosted, target=link)
+
+        assert (text, is_error) == (
+            f"Refused: cannot send to slack target {link} — the target is not the link of a slack message", False,
+        )
+        assert hosted.gateway.operations == []
+
+    async def test_the_local_allow_list_applies_to_the_conversation_of_the_link(self, hosted):
+        await hosted.stream()
+        hosted.config.slack.allow_channels = ["C0OTHER"]
+
+        text, _ = await send_tool(hosted, target="https://example.slack.com/archives/C0123ABCD/p1700000000000100")
+
+        assert "not approved by the slack channel policy" in text
+        assert hosted.gateway.operations == []
+
+    async def test_a_link_gets_the_reason_of_the_switch_while_the_channel_may_not_post(self, hosted):
+        await hosted.stream()
+        hosted.config.slack.allow_outbound = False
+
+        text, _ = await send_tool(hosted, target="https://example.com/not-a-message")
+
+        assert "slack.allow_outbound is not enabled" in text
+        assert hosted.gateway.operations == []
+
+    async def test_a_cron_delivery_resolves_a_link_too(self, hosted):
+        await hosted.stream()
+
+        await hosted.router.deliver(
+            "slack", "https://example.slack.com/archives/C0123ABCD/p1700000000000100", "Nightly report",
+        )
+
+        [send] = hosted.gateway.sent_operations("send")
+        assert send["destination"] == {"conversation": {"id": TOOL_TARGET}, "thread": {"id": THREAD}}
+
+
 async def small_frame_stream(hosted: Hosted, **limits: int):
     """A stream whose gateway takes frames of at most 16 KiB."""
     stream = await hosted.stream(negotiate=False)
@@ -1582,7 +1660,8 @@ class TestAttachments:
 
         text = hosted.turns.runs[0]["user_message"]
         note = thread_note("slack", "D0DIRECT:1700000400.000100")
-        assert text.startswith(f"{note}\n\n{FROM_MEMBER}\n[File: rollback.log (0 KB, text/plain)]\n[Saved to ")
+        line = from_member_in("D0DIRECT:1700000400.000100")
+        assert text.startswith(f"{note}\n\n{line}\n[File: rollback.log (0 KB, text/plain)]\n[Saved to ")
         assert text.endswith("see the files")
 
     async def test_the_files_are_read_only_after_the_gateway_has_the_acknowledgement(self, hosted):
