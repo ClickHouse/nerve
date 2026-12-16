@@ -1,11 +1,13 @@
 import { useEffect } from 'react';
 import {
-  actorDiscriminators, actorName, isSystemActor, useActorStore,
+  actorDiscriminators, actorName, isAgentActor, isSystemActor, useActorStore,
 } from '../stores/actorStore';
 
 export interface Attribution {
   name: string;
   system: boolean;
+  /** Another agent, not a person of this agent. */
+  agent?: boolean;
   anonymous: boolean;
   ambiguous: boolean;
 }
@@ -25,6 +27,7 @@ export function useAttribution(actorId: string | null | undefined): Attribution 
   return {
     name: discriminator ? `${base} (${discriminator})` : base,
     system,
+    agent: isAgentActor(actor),
     anonymous: !system && !actor?.display_name?.trim() && !actor?.username?.trim(),
     ambiguous: !!discriminator,
   };

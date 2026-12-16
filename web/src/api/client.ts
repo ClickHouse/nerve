@@ -631,7 +631,8 @@ export interface Account {
  *  travels with it. */
 export interface ActorRef {
   id: string;
-  kind: 'human' | 'system';
+  /** `agent`: another agent that the gateway admits on the MCP endpoint. */
+  kind: 'human' | 'system' | 'agent';
   display_name: string | null;
   username: string | null;
 }
@@ -715,6 +716,8 @@ export interface Task {
   content?: string;
   /** The sessions of the task. Only `GET /api/tasks/{id}` returns it. */
   sessions?: TaskSession[];
+  /** The actor that created the task. Only `GET /api/tasks/{id}` returns it. */
+  created_by_actor_id?: string | null;
 }
 
 /** How a session relates to a task, in order of precedence. */

@@ -4,6 +4,7 @@ import { useTaskStore } from '../../stores/taskStore';
 import { Button, IconButton } from '../ui';
 import { Calendar, Edit3, ExternalLink, Eye, History, Save } from '../ui/icons';
 import { StatusSelect } from './StatusControls';
+import { AgentCreatorMark } from '../Chat/ActorLabel';
 import { MarkdownContent } from '../Chat/MarkdownContent';
 import { TaskComments } from './TaskComments';
 import { TaskPlan } from './TaskPlan';
@@ -90,6 +91,7 @@ export function TaskDetailBody({ task }: { task: Task }) {
             {fromSession
               ? <CreatedInLink task={task} />
               : task.source && <span className="min-w-0 truncate text-text-faint">from {task.source}</span>}
+            <AgentCreatorMark actorId={task.created_by_actor_id} />
             {task.source_url && (
               <a
                 href={task.source_url}
