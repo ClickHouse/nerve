@@ -4216,7 +4216,7 @@ The proxy binary is automatically downloaded from [CLIProxyAPI](https://github.c
 |-----|------|---------|-------------|
 | `sessions.archive_after_days` | int | `30` | Auto-archive idle/stopped sessions older than this |
 | `sessions.interactive_archive_after_hours` | int | `0` | Auto-close interactive (web/telegram/…) sessions after this many idle hours (`0` = disabled; opt-in). Cron/persistent sessions are unaffected. |
-| `sessions.max_sessions` | int | `500` | Max active (non-archived) sessions before cleanup archives the oldest. The runs of cron jobs and hooks (the System group) and the conversations are counted separately: each group keeps up to this many, so the runs of busy jobs do not push a person's conversation out |
+| `sessions.max_sessions` | int | `500` | Max active (non-archived) sessions before cleanup archives the oldest. The runs of cron jobs and hooks (the System group), the sessions that the agent starts with `session_create`, and the conversations are counted separately: each group keeps up to this many, so the runs of busy jobs and the agent's own sessions do not push a person's conversation out |
 | `sessions.cron_session_mode` | string | `per_run` | `per_run` (unique session per cron run) or `reuse` (shared session per job) |
 | `sessions.sidebar_page_size` | int | `50` | Rows per sidebar request: caps the conversation feed and sizes one lazy Archived/System page. `0` = unlimited (a group loads in a single request). Starred sessions are exempt and always returned in full. |
 | `sessions.spawn.enabled` | bool | `true` | The session tools of the agent (`session_create`, `session_send`, `session_wait`, `session_stop`, `session_list`). Off: no session gets them. See [agent-sessions.md](agent-sessions.md) |
@@ -4231,6 +4231,7 @@ The proxy binary is automatically downloaded from [CLIProxyAPI](https://github.c
 | `sessions.spawn.max_wait_seconds` | int | `3600` | The longest wait of one `session_wait` call. Nerve also keeps it 60 s below the runtime's limit for one tool call (about an hour on Claude, `codex.tool_timeout_sec`, `antigravity.tool_timeout_sec`). The agent calls again to wait longer |
 | `sessions.spawn.default_budget_usd` | float | `10` | Budget of a spawned session when `session_create` gives none |
 | `sessions.spawn.max_budget_usd` | float | `500` | The most that `budget_usd` of `session_create` or `session_send` can be |
+| `sessions.spawn.max_daily_budget_usd` | float | `1000` | All spawned sessions of the agent: their spend in the last 24 hours plus the rest of the budget of each running turn stays at or below this |
 | `sessions.spawn.max_caller_budget_usd` | float | `500` | All sessions that one caller started: their spend plus the rest of the budget of each running turn stays at or below this |
 | `sessions.plan_attention_days` | int | `7` | Days a pending plan puts its proposing session in the sidebar's "Needs you" group, counted from the proposal (a new version with `plan_update` starts the count again). `0` = no limit. The Plans page still lists older pending plans. Questions and approvals are not affected: they expire on their own (`notifications.default_expiry_hours`). |
 

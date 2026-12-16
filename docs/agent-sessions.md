@@ -110,7 +110,11 @@ message's turn.
   `answer_chars` is the whole length and `next_answer_offset` the start of the
   next page.
 - A person who writes in the session meanwhile is counted in
-  `intervening_messages`. It is not prevented.
+  `intervening_messages` (their messages after this turn's message and before
+  the caller's next one). It is not prevented, and it shares the conversation:
+  a turn's answer ends at the next user message, so text that the runtime
+  adds after a person's message (a turn that it starts by itself after
+  background work) is not in the answer.
 
 A state has `session_id`, `send_id`, `title`, `status` (`running`,
 `waiting_for_answer`, `done` or `failed`), `turns`, `spent_usd`, `budget_usd`,
@@ -189,8 +193,14 @@ cannot pass a limit together.
   with a larger `budget_usd` (the whole new budget) goes on in the same
   conversation. All sessions of one caller share `max_caller_budget_usd`
   ($500): what they spent, plus the rest of the budget of each running turn,
-  must stay at or below it. A Codex or Antigravity model without a price entry
-  is refused, because its spend would read as $0.
+  must stay at or below it. All spawned sessions of the agent share
+  `max_daily_budget_usd` ($1000) the same way: what they spent in the last 24
+  hours, plus the rest of the budget of each running turn. A Codex or
+  Antigravity model without a price entry is refused, because its spend would
+  read as $0.
+- The session cap: spawned sessions are a group of their own for
+  `sessions.max_sessions`, as the system sessions are, so sessions that the
+  agent starts never push a person's conversation into Archived.
 
 Nerve records the cost of a turn when the turn ends, so the budgets are checked
 when a turn is admitted (`session_create`, `session_send`), and one turn can

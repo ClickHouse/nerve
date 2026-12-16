@@ -3723,6 +3723,9 @@ class SessionSpawnConfig:
     # The recorded spend of all the sessions that one caller started, plus
     # what their running turns may still spend, is kept at or below this.
     max_caller_budget_usd: float = 500.0
+    # The same for all spawned sessions of the agent: what they spent in the
+    # last 24 hours, plus what their running turns may still spend.
+    max_daily_budget_usd: float = 1000.0
 
     @classmethod
     @_coerced
@@ -3750,6 +3753,7 @@ class SessionSpawnConfig:
             default_budget_usd=_usd("default_budget_usd", 10.0),
             max_budget_usd=_usd("max_budget_usd", 500.0),
             max_caller_budget_usd=_usd("max_caller_budget_usd", 500.0),
+            max_daily_budget_usd=_usd("max_daily_budget_usd", 1000.0),
         )
 
 

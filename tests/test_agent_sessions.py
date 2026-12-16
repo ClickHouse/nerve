@@ -60,14 +60,18 @@ class _Client:
         self.native_session_id = spec.resume_native_id or f"native-{spec.session_id}"
         self.resume_dropped = runtime.drop_resume
         self.interrupted = False
+        self.text = ""
 
     async def start_turn(self, turn):
         self.runtime.turns.append((self.spec.session_id, turn.text))
+        self.text = turn.text
         self.runtime.started.set()
 
     async def receive_turn(self):
         runtime = self.runtime
-        gate = runtime.gates.get(self.spec.session_id) or runtime.gate
+        gate = runtime.gates.get(self.spec.session_id) or next(
+            (event for word, event in runtime.gate_words.items() if word in self.text), None,
+        ) or runtime.gate
         if gate is not None:
             await gate.wait()
         if self.interrupted:
@@ -114,6 +118,8 @@ class _Runtime:
         self.answer: list = [TextDelta("The answer")]
         self.gate: asyncio.Event | None = None
         self.gates: dict[str, asyncio.Event] = {}
+        # A turn whose text has the word waits for the event.
+        self.gate_words: dict[str, asyncio.Event] = {}
         self.answers: dict[str, list] = {}
         self.interrupts = 0
         self.fail: str | None = None
@@ -692,11 +698,9 @@ class TestSendAndWait:
 
     async def test_all_and_any(self, inst):
         caller = await inst.caller()
-        inst.runtime.gate = asyncio.Event()
+        slow_gate = inst.runtime.gate_words["slow"] = asyncio.Event()
         slow = (await inst.create(caller, "slow"))["session_id"]
-        inst.runtime.gate = None
         fast = (await inst.create(caller, "fast"))["session_id"]
-        inst.runtime.gates[slow] = asyncio.Event()
 
         anyone = await _wait(inst, caller, slow, fast, until="any")
         assert {s["session_id"]: s["status"] for s in anyone["sessions"]} == {
@@ -705,7 +709,7 @@ class TestSendAndWait:
         assert anyone["timed_out"] is False
         assert "answer" not in anyone["sessions"][0]
 
-        inst.runtime.gates[slow].set()
+        slow_gate.set()
         everyone = await _wait(inst, caller, slow, fast)
         assert [s["status"] for s in everyone["sessions"]] == ["done", "done"]
 
@@ -1216,14 +1220,14 @@ class TestWakeOnDone:
         child = (await inst.create(caller, wake_on_done=True))["session_id"]
         [state] = (await _wait(inst, caller, child))["sessions"]
         assert state["status"] == "done"
-        await asyncio.sleep(1.5)
+        await asyncio.sleep(3.0)
         assert _wakes(inst, caller) == []
 
     async def test_no_wake_up_without_wake_on_done(self, inst):
         caller = await inst.caller()
         child = (await inst.create(caller))["session_id"]
         await inst.settle(child)
-        await asyncio.sleep(1.5)
+        await asyncio.sleep(3.0)
         assert _wakes(inst, caller) == []
 
     async def test_turns_that_end_together_wake_the_caller_once(self, inst):
@@ -1278,3 +1282,103 @@ class TestWakeOnDone:
         sent = await _turn(inst, caller, child, "Again", wake_on_done=True)
         await _until(lambda: _wakes(inst, caller))
         assert f"failed (turn_failed), send_id {sent['send_id']}" in _wakes(inst, caller)[0]
+
+
+# --------------------------------------------------------------------------- #
+#  Review: the session cap, the agent's daily budget, watches and wake-ups     #
+# --------------------------------------------------------------------------- #
+
+
+@pytest.mark.asyncio
+class TestReviewFixes:
+    async def test_spawned_sessions_have_their_own_cap_group(self, inst):
+        for i in range(3):
+            await inst.engine.sessions.get_or_create(
+                f"chat-{i}", source="web", actor=inst.person, origin=Origin(TRIGGER_CHAT),
+            )
+        caller = "chat-0"
+        children = []
+        for i in range(4):
+            children.append((await inst.create(caller, f"p{i}"))["session_id"])
+            await inst.settle(children[-1])
+        for sid in ["chat-0", "chat-1", "chat-2", *children]:
+            # As after the idle sweep: only a session without a live runtime is evicted.
+            await inst.db.update_session_fields(sid, {"status": "idle"})
+        await inst.engine.sessions.run_cleanup(max_sessions=3)
+
+        archived = {
+            sid for sid in ["chat-0", "chat-1", "chat-2", *children]
+            if (await inst.db.get_session(sid))["status"] == "archived"
+        }
+        # The oldest spawned session goes; no person's chat does.
+        assert archived == {children[0]}
+
+    async def test_the_agents_daily_budget(self, inst):
+        _spawn(inst).max_daily_budget_usd = 10.0
+        first = await inst.caller()
+        child = (await inst.create(first, budget_usd=2))["session_id"]
+        await inst.settle(child)
+        await inst.db.record_turn_usage(
+            session_id=child, input_tokens=1, output_tokens=1, cache_creation=0,
+            cache_read=0, max_context=1, model="m", cost_usd=8.0,
+        )
+        # Another caller, with a total of its own: the agent's total still holds.
+        other = await inst.caller("caller-2")
+        refused = await inst.create(other, budget_usd=5)
+        assert refused["error_code"] == "budget_exhausted"
+        assert "max_daily_budget_usd" in refused["error"]
+        assert "error_code" not in await inst.create(other, budget_usd=1.5)
+
+    async def test_an_older_watch_stops_nothing_after_a_newer_message(self, inst):
+        caller = await inst.caller()
+        child = (await inst.create(caller))["session_id"]
+        await _wait(inst, caller, child)
+        await _set_turn_timeout(inst, child, 1)
+        background = {"live": False}
+        stops: list[str] = []
+
+        async def _stop_all(session_id, **kwargs):
+            stops.append(session_id)
+            return {}
+
+        with patch.object(inst.engine, "has_live_background_tasks",
+                          lambda sid: sid == child and background["live"]), \
+             patch.object(inst.engine, "stop_all", _stop_all):
+            sent = await _turn(inst, caller, child, "Start a background job")
+            background["live"] = True
+            await _until(lambda: child not in inst.engine.spawned_sessions._tasks)
+            # A newer message of the session (as after a send that came when
+            # the background work ended).
+            inst.engine.spawned_sessions._last_send[child] = sent["send_id"] + 1000
+            await asyncio.sleep(2.5)
+        assert stops == []
+
+    async def test_a_turn_read_before_its_watch_ends_wakes_nothing(self, inst):
+        service = inst.engine.spawned_sessions
+        real = service._watch_turn
+
+        async def _late(*args, **kwargs):
+            await real(*args, **kwargs)
+            await asyncio.sleep(0.5)  # the watch notices the end late
+
+        caller = await inst.caller()
+        with patch.object(service, "_watch_turn", _late):
+            child = (await inst.create(caller, wake_on_done=True))["session_id"]
+            [state] = (await _wait(inst, caller, child))["sessions"]
+            assert state["status"] == "done"
+            # The late watch, the settle time of a wake-up and its turn.
+            await asyncio.sleep(3.5)
+        assert _wakes(inst, caller) == []
+
+    async def test_a_person_counts_only_until_the_callers_next_message(self, inst):
+        caller = await inst.caller()
+        child = (await inst.create(caller))["session_id"]
+        first = (await _wait(inst, caller, child))["sessions"][0]
+        person = await inst.human()
+        await inst.db.add_message(child, "user", "a person writes", actor=person)
+        await _turn(inst, caller, child, "Next")
+        await _wait(inst, caller, child)
+        await inst.db.add_message(child, "user", "the person again", actor=person)
+
+        [state] = (await _wait(inst, caller, child, seconds=0, send_id=first["send_id"]))["sessions"]
+        assert state["intervening_messages"] == 1

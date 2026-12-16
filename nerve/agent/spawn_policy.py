@@ -8,10 +8,11 @@ from __future__ import annotations
 import json
 from typing import TYPE_CHECKING
 
+from nerve.db.sessions import SPAWNED_SOURCE
+
 if TYPE_CHECKING:
     from nerve.config import NerveConfig
 
-SPAWNED_SOURCE = "agent"
 
 SESSION_CREATE = "session_create"
 SESSION_SEND = "session_send"

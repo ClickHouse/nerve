@@ -200,6 +200,12 @@ class SpawnedSessions:
         self._dispatched: set[str] = set()
         # The watches of the turns, kept until they end.
         self._watches: set[asyncio.Task] = set()
+        # The newest message that each spawned session got from its caller in
+        # this process: a watch of an older one stops nothing.
+        self._last_send: dict[str, int] = {}
+        # The messages with wake_on_done whose ended turn the caller has
+        # neither read nor been woken for.
+        self._wake_wanted: set[int] = set()
         # The ended turns with wake_on_done whose caller was not woken yet,
         # by caller: send_id -> session. The task that wakes each caller.
         self._wakes: dict[str, dict[int, str]] = {}
@@ -279,6 +285,20 @@ class SpawnedSessions:
                 held += max(0.0, budget - cost)
         return spent, held
 
+    async def _agent_spend(self, *, exclude: str | None = None) -> tuple[float, float]:
+        """What the spawned sessions of the agent spent in the last 24 hours,
+        and what their running turns may still spend. ``exclude``: a session
+        whose hold is left out."""
+        db = self.engine.db
+        held = 0.0
+        for session_id in list(self._dispatched):
+            if session_id == exclude or not self._turn_busy(session_id):
+                continue
+            budget = budget_of(await db.get_session(session_id))
+            if budget is not None:
+                held += max(0.0, budget - await db.get_session_effective_cost(session_id))
+        return await db.spawned_cost_last_day(), held
+
     async def _admission_refusal(
         self, caller_id: str, headroom: float, *, child: str | None = None,
     ) -> ToolResult | None:
@@ -305,6 +325,15 @@ class SpawnedSessions:
                 f"{len(mine)} sessions that this session started run a turn now, "
                 "the most for one session (sessions.spawn.max_running_per_caller). "
                 "Wait for one to end"
+            ))
+        daily, held_all = await self._agent_spend(exclude=child)
+        if daily + held_all + headroom > spawn.max_daily_budget_usd + 1e-9:
+            return refuse(BUDGET, (
+                f"The spawned sessions of this agent spent {usd(daily)} in the last 24 "
+                f"hours, and their running turns may spend {usd(held_all)} more. A turn "
+                f"with {usd(headroom)} to spend would pass the total of "
+                f"{usd(spawn.max_daily_budget_usd)} (sessions.spawn.max_daily_budget_usd). "
+                "Give a smaller budget_usd, or wait"
             ))
         spent, held = await self._caller_spend(caller_id, exclude=child)
         cap = spawn.max_caller_budget_usd
@@ -366,7 +395,10 @@ class SpawnedSessions:
         )
         self._tasks[child] = task
         self._sends[child] = delivery
+        self._last_send[child] = delivery
         self._dispatched.add(child)
+        if wake:
+            self._wake_wanted.add(delivery)
 
         def _done(ended: asyncio.Task) -> None:
             if self._tasks.get(child) is ended:
@@ -423,7 +455,9 @@ class SpawnedSessions:
         if wake:
             # The end of the turn is recorded first.
             await asyncio.wait({runner})
-            self._queue_wake(caller_id, child, delivery)
+            if delivery in self._wake_wanted:
+                self._wake_wanted.discard(delivery)
+                self._queue_wake(caller_id, child, delivery)
 
     async def _watch_turn(
         self, child: str, caller_id: str, delivery: int, timeout: int,
@@ -456,13 +490,19 @@ class SpawnedSessions:
             await asyncio.sleep(_QUEUE_POLL_SECONDS)
         deadline = loop.time() + timeout
         while loop.time() < deadline:
-            if runner.done() and not engine.has_live_background_tasks(child):
+            if runner.done() and (
+                not engine.has_live_background_tasks(child)
+                # A newer message runs now, with a watch of its own.
+                or self._last_send.get(child) != delivery
+            ):
                 return
             left = deadline - loop.time()
             if not runner.done():
                 await asyncio.wait({runner}, timeout=left)
             else:
                 await asyncio.sleep(min(_BACKGROUND_POLL_SECONDS, left))
+        if runner.done() and self._last_send.get(child) != delivery:
+            return
         await self._record_stop(
             child, caller_id, delivery, TIMED_OUT,
             f"the turn ran longer than its limit of {duration(timeout)}",
@@ -492,7 +532,9 @@ class SpawnedSessions:
         task.add_done_callback(_done)
 
     def _read(self, caller_id: str, send_id: int | None) -> None:
-        """The caller read the ended turn of ``send_id``: no wake-up for it."""
+        """The caller read the ended turn of ``send_id``: no wake-up for it,
+        also when the watch of the turn has not queued one yet."""
+        self._wake_wanted.discard(send_id)
         pending = self._wakes.get(caller_id)
         if pending is not None and send_id is not None:
             pending.pop(send_id, None)
@@ -954,11 +996,15 @@ class SpawnedSessions:
             state["error"] = turn_delivery.cut(error, ERROR_MAX_CHARS)[0]
             state["error_code"] = code
         if message_id is not None:
-            others = await db.messages_between(session_id, message_id, role="user")
+            # A person's messages after this turn's message and before the
+            # caller's next one.
             system_id = db.system_actor.actor_id if db.system_actor else None
-            state["intervening_messages"] = sum(
-                1 for m in others if m.get("actor_id") != system_id
-            )
+            count = 0
+            for message in await db.messages_between(session_id, message_id, role="user"):
+                if message.get("actor_id") == system_id:
+                    break
+                count += 1
+            state["intervening_messages"] = count
         if with_answer and status != "running" and message_id is not None:
             text = await self._answer(session_id, message_id, answer)
             offset = max(0, offset)

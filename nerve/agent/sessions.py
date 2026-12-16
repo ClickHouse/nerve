@@ -24,6 +24,7 @@ from typing import Any, Awaitable, Callable, Literal
 from nerve.agent.effort import METADATA_KEY as EFFORT_METADATA_KEY
 from nerve.agent.effort import session_effort
 from nerve.db import Database
+from nerve.db.sessions import CAP_GROUPS
 from nerve.identity import (
     CAUSE_FROM_ACTOR,
     UNATTRIBUTED,
@@ -1364,9 +1365,10 @@ class SessionManager:
         ``max_sessions`` cap — they are neither counted toward it nor evicted,
         so the cap governs only cap-eligible (non-starred) sessions. A starred
         session is kept until it is explicitly unstarred or deleted. The cap
-        holds for the system sessions (the runs of cron jobs and hooks) and
-        for the conversations separately: each group keeps up to
-        ``max_sessions`` sessions and loses its own oldest beyond that.
+        holds for the conversations, the system sessions (the runs of cron
+        jobs and hooks) and the spawned sessions (started by the agent's
+        session tools) separately: each group keeps up to ``max_sessions``
+        sessions and loses its own oldest beyond that.
         Returns cleanup statistics.
         """
         now = datetime.now(timezone.utc)
@@ -1414,18 +1416,19 @@ class SessionManager:
                 archived_stale += 1
 
         # Enforce max session count (archive oldest beyond limit). The cap
-        # counts the system sessions (the runs of cron jobs and hooks) and
-        # the conversations each by themselves, and cuts each group by its
-        # own oldest sessions: the runs of busy jobs then never push a
-        # person's conversation out. Starred sessions are off-budget:
-        # excluded from the count and never evicted, so the cap governs only
-        # cap-eligible (non-starred) sessions.
+        # counts the conversations, the system sessions (the runs of cron
+        # jobs and hooks) and the spawned sessions (started by the agent's
+        # session tools) each by themselves, and cuts each group by its own
+        # oldest sessions: the runs of busy jobs and the sessions that the
+        # agent starts then never push a person's conversation out. Starred
+        # sessions are off-budget: excluded from the count and never evicted,
+        # so the cap governs only cap-eligible (non-starred) sessions.
         overflow = 0
-        for of_jobs in (False, True):
-            count = await self.db.count_active_sessions(exclude_starred=True, system=of_jobs)
+        for group in CAP_GROUPS:
+            count = await self.db.count_active_sessions(exclude_starred=True, group=group)
             if count <= max_sessions:
                 continue
-            excess = await self.db.get_oldest_sessions(count - max_sessions, system=of_jobs)
+            excess = await self.db.get_oldest_sessions(count - max_sessions, group=group)
             for s in excess:
                 if await _archive(s["id"], "overflow"):
                     overflow += 1
