@@ -1173,3 +1173,108 @@ class TestChildrenStayContained:
         finally:
             inst.engine._semaphore.release()
         assert child not in broadcaster._session_buffers
+
+
+# --------------------------------------------------------------------------- #
+#  wake_on_done                                                                #
+# --------------------------------------------------------------------------- #
+
+
+def _wakes(inst, caller: str) -> list[str]:
+    """The texts of the turns that the caller's runtime got."""
+    return [text for sid, text in inst.runtime.turns if sid == caller]
+
+
+async def _until(predicate, seconds: float = 8.0) -> None:
+    for _ in range(int(seconds / 0.05)):
+        if predicate():
+            return
+        await asyncio.sleep(0.05)
+    raise AssertionError("the condition never came")
+
+
+@pytest.mark.asyncio
+class TestWakeOnDone:
+    async def test_the_caller_is_woken_when_the_turn_ends(self, inst):
+        caller = await inst.caller()
+        created = await inst.create(caller, title="Plan A", wake_on_done=True)
+        child = created["session_id"]
+
+        await _until(lambda: _wakes(inst, caller))
+        [wake] = _wakes(inst, caller)
+        assert f'{child} "Plan A": done, send_id {created["send_id"]}' in wake
+        assert f'session_wait(session_ids=["{child}"], wait_seconds=0)' in wake
+        [delivery] = await inst.db.latest_session_events(child, event_type=SESSION_SEND_DELIVERY)
+        assert delivery["details"]["wake_on_done"] is True
+        # The message is in the caller's chat, from Nerve.
+        [message] = await inst.db.messages_between(caller, 0, role="user")
+        assert message["content"].startswith("[Nerve] A turn of a session")
+        assert message["actor_id"] == inst.db.system_actor.actor_id
+
+    async def test_no_wake_up_for_a_turn_that_the_caller_read(self, inst):
+        caller = await inst.caller()
+        child = (await inst.create(caller, wake_on_done=True))["session_id"]
+        [state] = (await _wait(inst, caller, child))["sessions"]
+        assert state["status"] == "done"
+        await asyncio.sleep(1.5)
+        assert _wakes(inst, caller) == []
+
+    async def test_no_wake_up_without_wake_on_done(self, inst):
+        caller = await inst.caller()
+        child = (await inst.create(caller))["session_id"]
+        await inst.settle(child)
+        await asyncio.sleep(1.5)
+        assert _wakes(inst, caller) == []
+
+    async def test_turns_that_end_together_wake_the_caller_once(self, inst):
+        caller = await inst.caller()
+        first = (await inst.create(caller, "one", wake_on_done=True))["session_id"]
+        second = (await inst.create(caller, "two", wake_on_done=True))["session_id"]
+
+        await _until(lambda: _wakes(inst, caller))
+        await asyncio.sleep(1.5)
+        [wake] = _wakes(inst, caller)
+        assert first in wake and second in wake
+
+    async def test_the_wake_up_waits_for_the_callers_own_turn(self, inst):
+        caller = await inst.caller()
+        inst.runtime.gates[caller] = asyncio.Event()
+        busy = asyncio.create_task(inst.engine.run(
+            caller, "my own work", "web", "web", actor=await inst.human(),
+        ))
+        await _until(lambda: inst.engine.sessions.is_running(caller))
+        child = (await inst.create(caller, wake_on_done=True))["session_id"]
+        await inst.settle(child)
+        await asyncio.sleep(1.5)
+        assert len(_wakes(inst, caller)) == 1  # only the caller's own turn
+
+        inst.runtime.gates[caller].set()
+        await busy
+        await _until(lambda: len(_wakes(inst, caller)) == 2)
+        assert child in _wakes(inst, caller)[1]
+
+    async def test_the_wake_up_comes_after_the_background_work(self, inst):
+        caller = await inst.caller()
+        background = {"live": False}
+        with patch.object(inst.engine, "has_live_background_tasks",
+                          lambda sid: sid != caller and background["live"]):
+            inst.runtime.gate = asyncio.Event()
+            child = (await inst.create(caller, wake_on_done=True))["session_id"]
+            background["live"] = True
+            inst.runtime.gate.set()
+            await inst.settle(child)
+            await asyncio.sleep(1.5)
+            assert _wakes(inst, caller) == []
+            background["live"] = False
+            await _until(lambda: _wakes(inst, caller))
+        assert child in _wakes(inst, caller)[0]
+
+    async def test_a_failed_send_wakes_the_caller_too(self, inst):
+        caller = await inst.caller()
+        child = (await inst.create(caller))["session_id"]
+        await _wait(inst, caller, child)
+        inst.runtime.fail = "the model refused"
+        inst.runtime.answer = []
+        sent = await _turn(inst, caller, child, "Again", wake_on_done=True)
+        await _until(lambda: _wakes(inst, caller))
+        assert f"failed (turn_failed), send_id {sent['send_id']}" in _wakes(inst, caller)[0]

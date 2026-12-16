@@ -73,6 +73,17 @@ async def session_list_handler(ctx: ToolContext, args: dict) -> ToolResult:
     return await service.list(ctx, args)
 
 
+_WAKE_ON_DONE = {
+    "type": "boolean",
+    "description": (
+        "When this turn of the session ends (with the background work that it "
+        "started), Nerve starts a turn in this session that names it, after this "
+        "session's own turn. Use it for work that takes long: end your turn and "
+        "read the answer when you are woken. Ended turns that you read with "
+        "session_wait first wake nothing. Default false."
+    ),
+}
+
 SESSION_CREATE_SCHEMA = {
     "type": "object",
     "properties": {
@@ -139,6 +150,7 @@ SESSION_CREATE_SCHEMA = {
                 "starts nothing and returns the session of the first call."
             ),
         },
+        "wake_on_done": _WAKE_ON_DONE,
     },
     "required": ["prompt"],
     "additionalProperties": False,
@@ -151,9 +163,10 @@ SESSION_CREATE_SPEC = ToolSpec(
         "with the prompt as its first message, and do not wait. The session shows "
         "in the session list, nested under this session. Give budget_usd for the "
         "size of the task (the default is $10 unless configured). Returns JSON at "
-        "once with session_id, send_id and status running. Read the answer with "
-        "session_wait; send more messages into the same conversation with "
-        "session_send."
+        "once with session_id, send_id and status running. For a short turn, wait "
+        "for the answer with session_wait; for a long one, pass wake_on_done, end "
+        "your turn, and read it with session_wait(wait_seconds=0) when you are "
+        "woken. Send more messages into the same conversation with session_send."
     ),
     input_schema=SESSION_CREATE_SCHEMA,
     handler=session_create_handler,
@@ -190,6 +203,7 @@ SESSION_SEND_SCHEMA = {
                 "next step needs more. At most sessions.spawn.max_budget_usd."
             ),
         },
+        "wake_on_done": _WAKE_ON_DONE,
     },
     "required": ["session_id", "message"],
     "additionalProperties": False,
@@ -305,11 +319,12 @@ SESSION_SEND_SPEC = ToolSpec(
 SESSION_WAIT_SPEC = ToolSpec(
     name=SESSION_WAIT,
     description=(
-        "Wait for sessions that this session started, and read the answer of a "
-        "turn. Waits at most wait_seconds (one call waits at most an hour by "
-        "default) for all or any of them to stop running, then returns JSON: "
-        "sessions, timed_out, and wait_skipped when it could not wait. " + _STATE +
-        " Call again while a status is running."
+        "Read the sessions that this session started, and the answer of a turn. "
+        "Waits at most wait_seconds (one call waits at most an hour by default) for "
+        "all or any of them to stop running, then returns JSON: sessions, "
+        "timed_out, and wait_skipped when it could not wait. " + _STATE +
+        " Call again while a status is running. A long wait holds this turn: for "
+        "long work, prefer wake_on_done and wait_seconds=0."
     ),
     input_schema=SESSION_WAIT_SCHEMA,
     handler=session_wait_handler,

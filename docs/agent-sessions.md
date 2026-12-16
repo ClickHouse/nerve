@@ -8,8 +8,8 @@ backends (Claude, Codex, Antigravity), as caller and as target:
 
 | Tool | Main arguments | Result |
 |---|---|---|
-| `session_create` | `prompt` (required), `backend`, `model`, `effort`, `cwd`, `title`, `parent_session_id`, `sandbox`, `budget_usd`, `turn_timeout_seconds`, `idempotency_key` | At once: `session_id`, `send_id`, `status: "running"`, `backend`, `model`, `cwd`, `parent_session_id`, `budget_usd` |
-| `session_send` | `session_id`, `message` (both required), `idempotency_key`, `budget_usd` | At once: `session_id`, `send_id`, `status: "running"` |
+| `session_create` | `prompt` (required), `backend`, `model`, `effort`, `cwd`, `title`, `parent_session_id`, `sandbox`, `budget_usd`, `turn_timeout_seconds`, `idempotency_key`, `wake_on_done` | At once: `session_id`, `send_id`, `status: "running"`, `backend`, `model`, `cwd`, `parent_session_id`, `budget_usd` |
+| `session_send` | `session_id`, `message` (both required), `idempotency_key`, `budget_usd`, `wake_on_done` | At once: `session_id`, `send_id`, `status: "running"` |
 | `session_wait` | `session_ids` (1 to 8) and `wait_seconds` (both required), `until` (`all` or `any`), `send_id` and `answer_offset` (one session only), `max_answer_chars`, `answer` (`final` or `full`) | `sessions` (one state each), `timed_out`, `waited_seconds`, and `wait_clamped` or `wait_skipped` when they apply |
 | `session_stop` | `session_id` (required), `send_id`, `reason` | The state, and `stopped` |
 | `session_list` | `status`, `limit` | The caller's sessions, newest first, and what they spent together |
@@ -121,6 +121,31 @@ background work still runs: a later turn of the runtime can still add to the
 answer. `error_code` of a failed turn is `turn_failed`, `interrupted`,
 `stopped`, `timed_out`, `queue_timed_out`, `context_lost` or `not_started`.
 
+## Waking the caller
+
+With `wake_on_done: true` on `session_create` or `session_send`, the caller
+does not have to wait. When the turn of that message ends, with the background
+work that it started, Nerve starts a turn in the caller (source `wakeup`) with
+a short message from Nerve. The message names each session whose turn ended,
+with its status, `error_code` and `send_id`, and says how to read the answers:
+`session_wait(session_ids=[...], wait_seconds=0)`. The message is stored in
+the caller's chat, so a person sees why the agent went on.
+
+- The wake-up comes after the caller's own turn: while the caller has a turn
+  that runs or waits, it waits.
+- Turns that end close together, or while the caller is busy, go in one
+  wake-up.
+- A turn whose end the caller read already with `session_wait` wakes nothing.
+- A failed turn wakes the caller too.
+- After a restart, no wake-up comes for the turns of the earlier process:
+  `session_list` shows their state.
+- A spawned session cannot ask for wake-ups: it cannot start sessions.
+
+Use it for work that takes longer than some minutes: the caller ends its turn
+and holds no engine slot meanwhile. Use `session_wait` with a wait for short
+turns, and for a caller whose reply must be in the same turn (a cron run, a
+Slack reply, `/api/chat`): the reply of a wake-up turn stays in the session.
+
 ## Waiting
 
 `session_wait` waits at most `wait_seconds` for all (`until: "all"`) or any of
@@ -137,8 +162,8 @@ an hour. While the call waits, the runtime's idle timeout
 A waiting turn holds one of the engine's `agent.max_concurrent` slots for its
 whole wait. When no slot is free and a turn that the call waits for has not
 started, the wait returns at once with `wait_skipped`: the turn cannot start
-while the caller holds the slot. Then end the turn and read the sessions
-later, for example from a wakeup of the caller. A wait longer than the
+while the caller holds the slot. Then end the turn, with `wake_on_done` on
+the message (see [Waking the caller](#waking-the-caller)). A wait longer than the
 caller's prompt-cache time (5 minutes or an hour) makes the caller's next
 model call read its conversation again at full price.
 
@@ -190,13 +215,14 @@ budget. The time limit bounds one turn.
 ## Example: two rounds with three models
 
 ```text
-session_create(prompt="<brief>", backend="claude", model="<model A>", title="Plan A", idempotency_key="plan-a")
-session_create(prompt="<brief>", backend="codex", model="<model B>", title="Plan B", idempotency_key="plan-b")
-session_create(prompt="<brief>", backend="antigravity", model="<model C>", title="Plan C", idempotency_key="plan-c")
-session_wait(session_ids=[A, B, C], wait_seconds=3600)   # again while a status is running
-session_send(session_id=A, message="<round 2: plans B and C>", idempotency_key="plan-a-2")
+session_create(prompt="<brief>", backend="claude", model="<model A>", title="Plan A", idempotency_key="plan-a", wake_on_done=true)
+session_create(prompt="<brief>", backend="codex", model="<model B>", title="Plan B", idempotency_key="plan-b", wake_on_done=true)
+session_create(prompt="<brief>", backend="antigravity", model="<model C>", title="Plan C", idempotency_key="plan-c", wake_on_done=true)
+# end the turn; each wake-up names the sessions that ended
+session_wait(session_ids=[A, B, C], wait_seconds=0)      # in a wake-up turn: read what ended
+# when all three ended:
+session_send(session_id=A, message="<round 2: plans B and C>", idempotency_key="plan-a-2", wake_on_done=true)
 ...
-session_wait(session_ids=[A, B, C], wait_seconds=3600)
 ```
 
 Give each session a budget for its task when the default of $10 does not fit,

@@ -38,6 +38,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import json
 import logging
 import math
 import re
@@ -101,6 +102,10 @@ _STOP_SETTLE_SECONDS = 10.0
 # and whether its background work still runs, after the turn ended.
 _QUEUE_POLL_SECONDS = 1.0
 _BACKGROUND_POLL_SECONDS = 2.0
+# A wake-up waits this long for more ended turns to put in the same message,
+# and checks this often whether the caller's own turn has ended.
+_WAKE_SETTLE_SECONDS = 1.0
+_WAKE_POLL_SECONDS = 1.0
 # The turn records after a delivery that are read to find the run of its
 # message: a person's turns in the session can come first.
 _RECORDS_AFTER_A_SEND = 500
@@ -195,6 +200,10 @@ class SpawnedSessions:
         self._dispatched: set[str] = set()
         # The watches of the turns, kept until they end.
         self._watches: set[asyncio.Task] = set()
+        # The ended turns with wake_on_done whose caller was not woken yet,
+        # by caller: send_id -> session. The task that wakes each caller.
+        self._wakes: dict[str, dict[int, str]] = {}
+        self._wakers: dict[str, asyncio.Task] = {}
 
     @property
     def _spawn(self):
@@ -348,7 +357,7 @@ class SpawnedSessions:
 
     def _dispatch(
         self, child: str, caller_id: str, message: str, delivery: int, *,
-        strict: bool, timeout: int, note: str,
+        strict: bool, timeout: int, note: str, wake: bool = False,
     ) -> None:
         task = turn_delivery.start(
             child,
@@ -366,7 +375,7 @@ class SpawnedSessions:
 
         task.add_done_callback(_done)
         watch = asyncio.create_task(
-            self._watch(child, caller_id, delivery, timeout, task),
+            self._watch(child, caller_id, delivery, timeout, task, wake),
             name=f"session_send_watch:{child}",
         )
         self._watches.add(watch)
@@ -406,11 +415,24 @@ class SpawnedSessions:
 
     async def _watch(
         self, child: str, caller_id: str, delivery: int, timeout: int,
+        runner: asyncio.Task, wake: bool,
+    ) -> None:
+        """Watch the turn (:meth:`_watch_turn`). With ``wake``, then queue
+        the wake-up of the caller (:meth:`_queue_wake`)."""
+        await self._watch_turn(child, caller_id, delivery, timeout, runner)
+        if wake:
+            # The end of the turn is recorded first.
+            await asyncio.wait({runner})
+            self._queue_wake(caller_id, child, delivery)
+
+    async def _watch_turn(
+        self, child: str, caller_id: str, delivery: int, timeout: int,
         runner: asyncio.Task,
     ) -> None:
         """Cancel a turn that has not started ``max_queue_seconds`` after its
         message. Stop the turn, and the background work that it started,
-        ``timeout`` seconds after the turn started."""
+        ``timeout`` seconds after the turn started. Returns when the turn and
+        its background work ended."""
         engine = self.engine
         loop = asyncio.get_running_loop()
         deadline = loop.time() + self._spawn.max_queue_seconds
@@ -429,6 +451,7 @@ class SpawnedSessions:
                     f"the turn did not start within {self._spawn.max_queue_seconds} s",
                 )
                 runner.cancel()
+                await asyncio.wait({runner})
                 return
             await asyncio.sleep(_QUEUE_POLL_SECONDS)
         deadline = loop.time() + timeout
@@ -446,6 +469,76 @@ class SpawnedSessions:
         )
         # The stop runs to its end, also when the turn that it stops ends first.
         await asyncio.shield(engine.stop_all(child, attribution=self._attribution(caller_id)))
+
+    # ------------------------------------------------------------------ #
+    #  wake_on_done                                                       #
+    # ------------------------------------------------------------------ #
+
+    def _queue_wake(self, caller_id: str, child: str, delivery: int) -> None:
+        """Wake the caller for the ended turn of ``delivery``, once the
+        caller has no turn of its own. Not during a drain."""
+        if not self.engine.accepting_turns:
+            return
+        self._wakes.setdefault(caller_id, {})[delivery] = child
+        if caller_id in self._wakers:
+            return
+        task = asyncio.create_task(self._wake(caller_id), name=f"session_wake:{caller_id}")
+        self._wakers[caller_id] = task
+
+        def _done(ended: asyncio.Task) -> None:
+            if self._wakers.get(caller_id) is ended:
+                del self._wakers[caller_id]
+
+        task.add_done_callback(_done)
+
+    def _read(self, caller_id: str, send_id: int | None) -> None:
+        """The caller read the ended turn of ``send_id``: no wake-up for it."""
+        pending = self._wakes.get(caller_id)
+        if pending is not None and send_id is not None:
+            pending.pop(send_id, None)
+            if not pending:
+                del self._wakes[caller_id]
+
+    async def _wake(self, caller_id: str) -> None:
+        """Run one turn in the caller for the ended turns that it has not
+        read yet, after its own turn. Ended turns that come meanwhile go in
+        the same turn, or in the next one."""
+        engine = self.engine
+        while self._wakes.get(caller_id):
+            await asyncio.sleep(_WAKE_SETTLE_SECONDS)
+            while engine.sessions.has_turn_work(caller_id):
+                await asyncio.sleep(_WAKE_POLL_SECONDS)
+            pending = self._wakes.pop(caller_id, {})
+            if not pending or not engine.accepting_turns:
+                continue
+            message = await self._wake_message(pending)
+            try:
+                await engine.run(
+                    caller_id, message, source="wakeup",
+                    actor=engine.db.system_actor,
+                )
+            except Exception as e:  # noqa: BLE001 - a closed caller, a drain
+                logger.info("No wake-up for session %s: %s", caller_id, e)
+
+    async def _wake_message(self, pending: dict[int, str]) -> str:
+        lines = ["[Nerve] A turn of a session that you started ended:"]
+        ids: list[str] = []
+        for send_id, child in sorted(pending.items()):
+            row = await self.engine.db.get_session(child)
+            if row is None:
+                continue
+            state = await self.state(row, send_id, with_answer=False)
+            what = state["status"]
+            if state.get("error_code"):
+                what += f" ({state['error_code']})"
+            lines.append(f"- {child} \"{row.get('title') or child}\": {what}, send_id {send_id}")
+            if child not in ids:
+                ids.append(child)
+        lines.append(
+            "Read the answers with session_wait(session_ids="
+            + json.dumps(ids) + ", wait_seconds=0)."
+        )
+        return "\n".join(lines)
 
     def _attribution(self, caller_id: str):
         engine = self.engine
@@ -610,6 +703,9 @@ class SpawnedSessions:
         sandbox = self._sandbox_arg(args.get("sandbox"), options.backend)
         if isinstance(sandbox, ToolResult):
             return sandbox
+        wake = args.get("wake_on_done", False)
+        if not isinstance(wake, bool):
+            return refuse(INVALID, "wake_on_done must be true or false")
         if self._unmetered(options.backend, options.model):
             return refuse(INVALID, (
                 f"The model {options.model!r} has no {options.backend}.pricing entry, "
@@ -620,6 +716,7 @@ class SpawnedSessions:
         result = await asyncio.shield(self._admit_create(
             ctx, caller, prompt=prompt, key=key, title=title, parent=parent,
             budget=budget, timeout=timeout, options=options, sandbox=sandbox, depth=depth,
+            wake=wake,
         ))
         return result
 
@@ -638,7 +735,7 @@ class SpawnedSessions:
     async def _admit_create(
         self, ctx: ToolContext, caller: dict, *, prompt: str, key: str | None,
         title: str, parent: str | None, budget: float, timeout: int, options: Any,
-        sandbox: str | None, depth: int,
+        sandbox: str | None, depth: int, wake: bool,
     ) -> ToolResult:
         engine = self.engine
         db = engine.db
@@ -679,7 +776,7 @@ class SpawnedSessions:
                 return await self._create_and_dispatch(
                     caller, session_id, prompt=prompt, key=key, title=title,
                     parent=parent, timeout=timeout, options=options,
-                    metadata=metadata, cause=cause,
+                    metadata=metadata, cause=cause, wake=wake,
                 )
             finally:
                 self._admitting.discard(session_id)
@@ -687,7 +784,7 @@ class SpawnedSessions:
     async def _create_and_dispatch(
         self, caller: dict, session_id: str, *, prompt: str, key: str | None,
         title: str, parent: str | None, timeout: int, options: Any,
-        metadata: dict, cause: str | None,
+        metadata: dict, cause: str | None, wake: bool,
     ) -> ToolResult:
         """Create the row, write the delivery and start the turn, under the
         admission lock."""
@@ -702,9 +799,11 @@ class SpawnedSessions:
             parent_session_id=parent,
         )
         note = await self.turn_note(row, caller_id)
-        details = {"by": caller_id}
+        details: dict[str, Any] = {"by": caller_id}
         if key is not None:
             details[DETAIL_IDEMPOTENCY_KEY] = key
+        if wake:
+            details["wake_on_done"] = True
         delivery = await turn_delivery.log_delivery(
             engine, session_id, SESSION_SEND_DELIVERY,
             attribution=attribution_for(db.system_actor, cause), details=details,
@@ -716,7 +815,7 @@ class SpawnedSessions:
             ))
         self._dispatch(
             session_id, caller_id, prompt, delivery,
-            strict=False, timeout=timeout, note=note,
+            strict=False, timeout=timeout, note=note, wake=wake,
         )
         await broadcaster.broadcast("__global__", {
             "type": "session_created",
@@ -948,11 +1047,16 @@ class SpawnedSessions:
             budget = self._budget_arg(args["budget_usd"])
             if isinstance(budget, ToolResult):
                 return budget
-        return await asyncio.shield(self._admit_send(ctx, caller_id, row, message, key, budget))
+        wake = args.get("wake_on_done", False)
+        if not isinstance(wake, bool):
+            return refuse(INVALID, "wake_on_done must be true or false")
+        return await asyncio.shield(self._admit_send(
+            ctx, caller_id, row, message, key, budget, wake,
+        ))
 
     async def _admit_send(
         self, ctx: ToolContext, caller_id: str, row: dict, message: str, key: str | None,
-        new_budget: float | None,
+        new_budget: float | None, wake: bool,
     ) -> ToolResult:
         engine = self.engine
         db = engine.db
@@ -997,9 +1101,11 @@ class SpawnedSessions:
             if not isinstance(timeout, int) or timeout <= 0:
                 timeout = spawn.default_turn_timeout_seconds
             note = await self.turn_note(row, caller_id)
-            details = {"by": caller_id}
+            details: dict[str, Any] = {"by": caller_id}
             if key is not None:
                 details[DETAIL_IDEMPOTENCY_KEY] = key
+            if wake:
+                details["wake_on_done"] = True
             self._admitting.add(session_id)
             try:
                 delivery = await turn_delivery.log_delivery(
@@ -1011,7 +1117,7 @@ class SpawnedSessions:
                     return refuse(UNAVAILABLE, "The message could not be recorded, so it did not run")
                 self._dispatch(
                     session_id, caller_id, message, delivery,
-                    strict=True, timeout=timeout, note=note,
+                    strict=True, timeout=timeout, note=note, wake=wake,
                 )
             finally:
                 self._admitting.discard(session_id)
@@ -1081,9 +1187,13 @@ class SpawnedSessions:
         states = []
         for session_id in ids:
             row = await self.engine.db.get_session(session_id) or rows[session_id]
-            states.append(await self.state(
+            state = await self.state(
                 row, send_id, answer=answer, offset=offset, max_chars=max_chars,
-            ))
+            )
+            if state["status"] != "running":
+                # The caller has the end of this turn: no wake-up for it.
+                self._read(caller_id, state.get("send_id"))
+            states.append(state)
         result.update(waited_seconds=round(waited, 1), timed_out=timed_out, sessions=states)
         if skipped:
             result["wait_skipped"] = skipped
