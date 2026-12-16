@@ -20,6 +20,24 @@ export function getToolSummary(tool: string, input: Record<string, unknown>): st
     default: break;
   }
 
+  // Session tools (mcp__nerve__session_create, ...)
+  const sessionTool = /(?:^|__)session_(create|send|wait|stop|list)$/.exec(tool)?.[1];
+  if (sessionTool === 'create') {
+    const parts = [input.backend, input.model, input.title].filter(
+      (v): v is string => typeof v === 'string' && v.length > 0,
+    );
+    return truncate(parts.length ? parts.join(' · ') : String(input.prompt || ''));
+  }
+  if (sessionTool === 'send') {
+    return truncate(`${String(input.session_id || '')}: ${String(input.message || '')}`);
+  }
+  if (sessionTool === 'wait') {
+    const ids = Array.isArray(input.session_ids) ? input.session_ids.join(', ') : '';
+    return truncate(input.wait_seconds ? `${ids} (${String(input.wait_seconds)} s)` : ids);
+  }
+  if (sessionTool === 'stop') return truncate(String(input.session_id || ''));
+  if (sessionTool === 'list') return input.status ? String(input.status) : '';
+
   // MCP source tools
   if (tool.includes('list_sources')) {
     const consumer = String(input.consumer || '');

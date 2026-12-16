@@ -320,6 +320,28 @@ export function SessionSidebar({ sessions, activeSession, agentStatus, onCreate,
     return { childrenByParent: kids, topLevel: top };
   }, [conversations]);
 
+  // The sessions with a nested session that runs (a session that it started,
+  // a workflow leg), at any depth: they count as running, so that work that
+  // runs stays in sight while its parent is collapsed.
+  const runningBelow = useMemo(() => {
+    const byId = new Map(conversations.map(s => [s.id, s]));
+    const ids = new Set<string>();
+    for (const s of conversations) {
+      const isRunning = s.id === activeSession ? activeIsRunning : !!s.is_running;
+      if ((!isRunning && !isParked(s)) || needsYou(s)) continue;
+      const seen = new Set<string>([s.id]);
+      let pid = s.parent_session_id;
+      while (pid && byId.has(pid) && !seen.has(pid)) {
+        ids.add(pid);
+        seen.add(pid);
+        const parent = byId.get(pid)!;
+        if (needsYou(parent)) break;
+        pid = parent.parent_session_id;
+      }
+    }
+    return ids;
+  }, [conversations, activeSession, activeIsRunning]);
+
   // Split TOP-LEVEL conversations into pinned Needs you / Running / Starred /
   // rest. Each session is in one group only, the first that applies. Children
   // never appear here — they ride under their parent wherever it renders,
@@ -334,7 +356,7 @@ export function SessionSidebar({ sessions, activeSession, agentStatus, onCreate,
       if (needsYou(s)) waiting.push(s);
       // Parked sessions count as running: work is still pending, it just
       // isn't executing this second.
-      else if (isRunning || isParked(s)) running.push(s);
+      else if (isRunning || isParked(s) || runningBelow.has(s.id)) running.push(s);
       else if (s.starred) starred.push(s);
       else rest.push(s);
     }
@@ -342,7 +364,7 @@ export function SessionSidebar({ sessions, activeSession, agentStatus, onCreate,
     starred.sort(byUpdatedDesc);
     rest.sort(byUpdatedDesc);
     return { pinnedNeedsYou: waiting, pinnedRunning: running, pinnedStarred: starred, restConversations: rest };
-  }, [topLevel, activeSession, activeIsRunning]);
+  }, [topLevel, activeSession, activeIsRunning, runningBelow]);
 
   const groupedConversations = useMemo(() => groupByDate(restConversations), [restConversations]);
 

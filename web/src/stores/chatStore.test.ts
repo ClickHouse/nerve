@@ -1585,3 +1585,23 @@ describe('per-chat effort', () => {
     expect(useChatStore.getState().systemSessions?.[0].effort).toBeNull();
   });
 });
+
+describe('session_created', () => {
+  afterEach(() => { vi.useRealTimers(); });
+
+  it('reads the session list again, once for a burst', async () => {
+    vi.useFakeTimers();
+    useChatStore.setState({
+      sessions: [], sessionsNextOffset: 0, sessionsHasMore: false,
+      archivedSessions: null, systemSessions: null, activeSession: '', virtualSession: null,
+    });
+
+    for (const id of ['c1', 'c2', 'c3']) {
+      dispatch({ type: 'session_created', session_id: id, parent_session_id: 'p1' } as never);
+    }
+    expect(api.listSessions).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(600);
+
+    expect(vi.mocked(api.listSessions).mock.calls.length).toBe(1);
+  });
+});

@@ -2021,6 +2021,9 @@ export const useChatStore = create<ChatState>((set, get) => ({
       case 'session_resumed':  return handleSessionResumed(msg, get, set);
       case 'session_archived': return handleSessionArchived(msg, get, set);
       case 'session_running':  return handleSessionRunning(msg, get, set);
+      // A session that the list does not have yet (one that another session
+      // started, an imported thread): the list is read again.
+      case 'session_created':  return reloadSessionsSoon();
       case 'session_awaiting_input': return handleSessionAwaitingInput(msg, get, set);
       case 'answer_injected':  return handleAnswerInjected(msg, get, set);
       case 'user_message':     return handleUserMessage(msg, get, set);
