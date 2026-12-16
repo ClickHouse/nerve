@@ -5,11 +5,13 @@ sub-agent frames, but a channel reply must not pick up a sub-agent's text,
 nor agent and queue state, even from a mixed deploy.
 
 A channel with a typing indicator gets the done mark of the message that a
-completed turn answered, after the answer, and none for a failed turn.
+completed turn answered, after the answer, also when the answer could not be
+sent, and none for a failed or stopped turn.
 """
 
 from __future__ import annotations
 
+import asyncio
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -117,6 +119,26 @@ async def test_a_completed_turn_without_an_answer_is_marked_too():
     await adapter.on_event("s1", {"type": "done"})
     channel.send.assert_not_awaited()
     channel.send_done.assert_awaited_once_with("C1", "1.5")
+
+
+@pytest.mark.asyncio
+async def test_a_completed_turn_whose_answer_fails_is_marked_too():
+    adapter, channel = _adapter(typing=True, message_id="1.5")
+    channel.send.side_effect = RuntimeError("rate limited")
+    await adapter.on_event("s1", {"type": "token", "content": "All green."})
+    with pytest.raises(RuntimeError):
+        await adapter.on_event("s1", {"type": "done"})
+    channel.send_done.assert_awaited_once_with("C1", "1.5")
+
+
+@pytest.mark.asyncio
+async def test_a_turn_stopped_while_its_answer_is_sent_is_not_marked():
+    adapter, channel = _adapter(typing=True, message_id="1.5")
+    channel.send.side_effect = asyncio.CancelledError
+    await adapter.on_event("s1", {"type": "token", "content": "All green."})
+    with pytest.raises(asyncio.CancelledError):
+        await adapter.on_event("s1", {"type": "done"})
+    channel.send_done.assert_not_awaited()
 
 
 @pytest.mark.asyncio

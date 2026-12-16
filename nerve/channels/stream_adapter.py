@@ -7,7 +7,8 @@ Each inbound message gets a StreamAdapter that handles the response lifecycle:
   everything, sends once on "done".
 
 A channel with a typing indicator also gets ``send_done`` for the message
-that the turn answered, after the answer of a turn that completed.
+that the turn answered, after the answer of a turn that completed, also when
+that answer could not be sent.
 """
 
 from __future__ import annotations
@@ -101,7 +102,12 @@ class StreamAdapter:
             self._tool_since_text = True
 
         elif msg_type == "done":
-            await self._handle_done()
+            try:
+                await self._handle_done()
+            except Exception:
+                # The turn completed even though its answer was not sent.
+                await self._mark_done()
+                raise
             await self._mark_done()
 
         elif msg_type == "error":
