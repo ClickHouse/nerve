@@ -17,6 +17,7 @@ from unittest.mock import patch
 import pytest
 import pytest_asyncio
 
+from nerve.agent import interactive
 from nerve.agent.backends.base import CONTEXT_LOST
 from nerve.agent.backends.events import TextDelta, ToolResult as ToolResultEvent, ToolUse, TurnCompleted
 from nerve.agent.engine import AgentEngine
@@ -291,7 +292,9 @@ class TestCreate:
         spec = inst.runtime.spec_of(child)
         assert spec.interactive.interactive_capable is False
         assert "# Started by another session" in spec.system_prompt
-        assert "$2.50 for this session" in spec.system_prompt
+        assert "- Budget:" in spec.system_prompt
+        # The amounts change, so the prompt does not name them.
+        assert "$2.50" not in spec.system_prompt
         assert "at most 10 minutes" in spec.system_prompt
         assert "# Offer to automate" not in spec.system_prompt
         assert {"schedule_wakeup", "workflow_run_start", "review_loop_start", "plan_approve"} <= spec.excluded_tools
@@ -676,6 +679,16 @@ class TestSendAndWait:
         assert refused["error_code"] == "budget_exhausted"
         [state] = (await _wait(inst, caller, child, seconds=0))["sessions"]
         assert (state["spent_usd"], state["budget_usd"]) == (1.25, 1.0)
+        # A larger budget goes on in the same conversation.
+        too_small = await inst.call(caller, SESSION_SEND, {
+            "session_id": child, "message": "more", "budget_usd": 1.2,
+        })
+        assert too_small["error_code"] == "budget_exhausted"
+        await _turn(inst, caller, child, "more", budget_usd=3)
+        [state] = (await _wait(inst, caller, child))["sessions"]
+        assert (state["status"], state["budget_usd"]) == ("done", 3.0)
+        assert "of its $3.00 budget" in inst.runtime.turns[-1][1]
+        assert len([s for s in inst.runtime.specs if s.session_id == child]) == 1
 
     async def test_all_and_any(self, inst):
         caller = await inst.caller()
@@ -709,10 +722,26 @@ class TestSendAndWait:
         assert 0.9 <= waited["waited_seconds"] < 5
         inst.runtime.gate.set()
 
-    async def test_the_ceiling_stays_below_the_idle_timeout(self, inst):
-        inst.engine.config.agent.cli_idle_timeout_seconds = 100
+    async def test_the_ceiling_stays_below_the_limit_of_one_tool_call(self, inst):
         service = inst.engine.spawned_sessions
-        assert service._wait_ceiling({"backend": "claude"}) == 40
+        assert service._wait_ceiling({"backend": "claude"}) == 3600
+        inst.engine.config.codex.tool_timeout_sec = 100
+        inst.engine.config.antigravity.tool_timeout_sec = 200
+        assert service._wait_ceiling({"backend": "codex"}) == 40
+        assert service._wait_ceiling({"backend": "antigravity"}) == 140
+
+    async def test_the_runtime_is_not_hung_while_a_wait_runs(self, inst):
+        """The idle timeout of the caller's runtime defers while it waits."""
+        inst.runtime.gate = asyncio.Event()
+        caller = await inst.caller()
+        child = (await inst.create(caller))["session_id"]
+        waiting = asyncio.create_task(_wait(inst, caller, child, seconds=30))
+        await asyncio.sleep(0.2)
+        assert interactive.defer_idle_timeout(None, caller, logged=True) is True
+        assert interactive.defer_idle_timeout(None, child, logged=True) is False
+        inst.runtime.gate.set()
+        await waiting
+        assert interactive.defer_idle_timeout(None, caller, logged=True) is False
 
     async def test_a_wait_that_would_starve_the_turn_returns_at_once(self, inst):
         caller = await inst.caller()

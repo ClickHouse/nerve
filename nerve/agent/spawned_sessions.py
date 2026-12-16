@@ -45,7 +45,7 @@ import uuid
 from datetime import datetime, timedelta, timezone
 from typing import TYPE_CHECKING, Any
 
-from nerve.agent import turn_delivery
+from nerve.agent import interactive, turn_delivery
 from nerve.agent.backends.base import CONTEXT_LOST
 from nerve.agent.spawn_policy import (
     SESSION_CREATE,
@@ -54,6 +54,8 @@ from nerve.agent.spawn_policy import (
     budget_of,
     depth_of,
     duration,
+    metadata_of,
+    spawn_limits,
     spawn_limits_of,
     usd,
 )
@@ -102,9 +104,8 @@ _BACKGROUND_POLL_SECONDS = 2.0
 # The turn records after a delivery that are read to find the run of its
 # message: a person's turns in the session can come first.
 _RECORDS_AFTER_A_SEND = 500
-# A runtime reads a silent tool call this long before its idle timeout as a
-# hung one.
-_IDLE_MARGIN_SECONDS = 60
+# One wait ends this long before the runtime's limit for one tool call.
+_TOOL_LIMIT_MARGIN_SECONDS = 60
 
 # Stable error codes of the results.
 NOT_ALLOWED = "not_allowed"
@@ -310,17 +311,20 @@ class SpawnedSessions:
 
     def _wait_ceiling(self, caller: dict) -> int:
         """The longest wait of one call: ``sessions.spawn.max_wait_seconds``,
-        and :data:`_IDLE_MARGIN_SECONDS` below the time after which the
-        caller's runtime reads a silent tool call as a hung one."""
+        and :data:`_TOOL_LIMIT_MARGIN_SECONDS` below the caller's runtime's
+        limit for one Nerve tool call. The runtime's idle timeout does not
+        apply while the call waits (:func:`interactive.waiting_tool_call`)."""
         config = self.engine.config
-        idle = int(config.agent.cli_idle_timeout_seconds)
         backend = caller.get("backend")
         if backend == "antigravity":
-            idle = int(config.antigravity.turn_idle_timeout_seconds or idle)
-            idle = min(idle, int(config.antigravity.tool_timeout_sec))
+            limit = int(config.antigravity.tool_timeout_sec)
         elif backend == "codex":
-            idle = min(idle, int(config.codex.tool_timeout_sec))
-        return max(0, min(int(self._spawn.max_wait_seconds), idle - _IDLE_MARGIN_SECONDS))
+            limit = int(config.codex.tool_timeout_sec)
+        else:
+            from nerve.agent.tools.claude_sdk_adapter import NERVE_TOOL_TIMEOUT_MS
+
+            limit = NERVE_TOOL_TIMEOUT_MS // 1000
+        return max(0, min(int(self._spawn.max_wait_seconds), limit - _TOOL_LIMIT_MARGIN_SECONDS))
 
     # ------------------------------------------------------------------ #
     #  Turns                                                              #
@@ -901,6 +905,18 @@ class SpawnedSessions:
         cwd = str(row.get("cwd") or engine.config.workspace)
         return not backend.validate_resume_target(native, cwd)
 
+    async def _set_budget(self, row: dict, budget: float) -> dict:
+        """Give the session a new budget, and return its row."""
+        db = self.engine.db
+        async with self.engine._metadata_lock(row["id"]):
+            meta = metadata_of(await db.get_session(row["id"]) or row)
+            limits = dict(spawn_limits(meta))
+            limits["budget_usd"] = budget
+            meta[SPAWN_META] = limits
+            await db.update_session_metadata(row["id"], meta)
+        logger.info("Spawned session %s: budget is now %s", row["id"], usd(budget))
+        return await db.get_session(row["id"]) or row
+
     async def _keyed_send(self, row: dict, key: str) -> ToolResult | None:
         """The answer to a repeated ``session_send`` key of the session."""
         for delivery in await self._deliveries(row["id"]):
@@ -927,10 +943,16 @@ class SpawnedSessions:
         key = args.get("idempotency_key")
         if key is not None and (not isinstance(key, str) or not IDEMPOTENCY_KEY.fullmatch(key)):
             return refuse(INVALID, "The idempotency_key must be 1 to 128 characters of A-Z, a-z, 0-9 and _.:-")
-        return await asyncio.shield(self._admit_send(ctx, caller_id, row, message, key))
+        budget = None
+        if args.get("budget_usd") is not None:
+            budget = self._budget_arg(args["budget_usd"])
+            if isinstance(budget, ToolResult):
+                return budget
+        return await asyncio.shield(self._admit_send(ctx, caller_id, row, message, key, budget))
 
     async def _admit_send(
         self, ctx: ToolContext, caller_id: str, row: dict, message: str, key: str | None,
+        new_budget: float | None,
     ) -> ToolResult:
         engine = self.engine
         db = engine.db
@@ -956,10 +978,11 @@ class SpawnedSessions:
                     "(sessions.spawn.max_turns_per_session)"
                 ))
             spent = await db.get_session_effective_cost(session_id)
-            budget = budget_of(row)
+            budget = new_budget if new_budget is not None else budget_of(row)
             if budget is not None and spent >= budget:
                 return refuse(BUDGET, (
-                    f"The session spent {usd(spent)} of its budget of {usd(budget)}"
+                    f"The session spent {usd(spent)} of its budget of {usd(budget)}. "
+                    "Send the message again with a larger budget_usd to go on"
                 ))
             refused = await self._admission_refusal(
                 caller_id, max(0.0, (budget or 0.0) - spent), child=session_id,
@@ -968,6 +991,8 @@ class SpawnedSessions:
                 return refused
             if await self._context_lost(row):
                 return refuse(CONTEXT_LOST_CODE, CONTEXT_LOST)
+            if new_budget is not None and new_budget != budget_of(row):
+                row = await self._set_budget(row, new_budget)
             timeout = spawn_limits_of(row).get("turn_timeout_seconds")
             if not isinstance(timeout, int) or timeout <= 0:
                 timeout = spawn.default_turn_timeout_seconds
@@ -1047,9 +1072,12 @@ class SpawnedSessions:
         if seconds > ceiling:
             result["wait_clamped"] = (
                 f"{seconds:g} s is above the most of {ceiling} s for one call "
-                "(sessions.spawn.max_wait_seconds and the runtime's idle timeout)"
+                "(sessions.spawn.max_wait_seconds, and below the runtime's limit "
+                "for one tool call). Call again to wait longer"
             )
-        waited, timed_out, skipped = await self._wait_for(ids, send_id, applied, until)
+        # The runtime is silent while the call waits: not hung.
+        with interactive.waiting_tool_call(caller_id):
+            waited, timed_out, skipped = await self._wait_for(ids, send_id, applied, until)
         states = []
         for session_id in ids:
             row = await self.engine.db.get_session(session_id) or rows[session_id]

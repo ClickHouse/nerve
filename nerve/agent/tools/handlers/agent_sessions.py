@@ -119,8 +119,12 @@ SESSION_CREATE_SCHEMA = {
             "type": "number",
             "exclusiveMinimum": 0,
             "description": (
-                "Dollar budget of the session. Default: sessions.spawn.default_budget_usd. "
-                "Checked before each turn: one turn can spend past it."
+                "Dollar budget of the session. Size it to the task: a long or wide task "
+                "on a large model with high effort can cost many times a short lookup. "
+                "Default: sessions.spawn.default_budget_usd ($10 unless configured), at "
+                "most sessions.spawn.max_budget_usd. Checked before each turn: one turn "
+                "can spend past it. When it is spent, session_send with a larger "
+                "budget_usd goes on in the same conversation."
             ),
         },
         "turn_timeout_seconds": {
@@ -145,9 +149,11 @@ SESSION_CREATE_SPEC = ToolSpec(
     description=(
         "Start a new session of this agent on a backend and model of your choice, "
         "with the prompt as its first message, and do not wait. The session shows "
-        "in the session list, nested under this session. Returns JSON at once with "
-        "session_id, send_id and status running. Read the answer with session_wait; "
-        "send more messages into the same conversation with session_send."
+        "in the session list, nested under this session. Give budget_usd for the "
+        "size of the task (the default is $10 unless configured). Returns JSON at "
+        "once with session_id, send_id and status running. Read the answer with "
+        "session_wait; send more messages into the same conversation with "
+        "session_send."
     ),
     input_schema=SESSION_CREATE_SCHEMA,
     handler=session_create_handler,
@@ -175,6 +181,15 @@ SESSION_SEND_SCHEMA = {
                 "sends nothing and returns the send_id of the first call."
             ),
         },
+        "budget_usd": {
+            "type": "number",
+            "exclusiveMinimum": 0,
+            "description": (
+                "A new budget for the session: the whole budget, not an addition. "
+                "Use it when the budget is spent (error_code budget_exhausted) or the "
+                "next step needs more. At most sessions.spawn.max_budget_usd."
+            ),
+        },
     },
     "required": ["session_id", "message"],
     "additionalProperties": False,
@@ -194,9 +209,10 @@ SESSION_WAIT_SCHEMA = {
             "type": "number",
             "minimum": 0,
             "description": (
-                "Wait at most this long. 0 reads the state now. A longer wait is cut "
-                "to sessions.spawn.max_wait_seconds (240 by default); call again while "
-                "a status is running."
+                "Wait at most this long. 0 reads the state now. One call waits at most "
+                "sessions.spawn.max_wait_seconds (an hour by default, and a minute "
+                "below the runtime's limit for one tool call); to wait for hours, call "
+                "again while a status is running."
             ),
         },
         "until": {
@@ -277,7 +293,8 @@ SESSION_SEND_SPEC = ToolSpec(
     description=(
         "Send the next message to a session that this session started, in the same "
         "conversation, and do not wait. Refused while the session has a turn that "
-        "runs (error_code busy), when it is archived, out of budget, or when its "
+        "runs (error_code busy), when it is archived, out of budget "
+        "(budget_exhausted: send again with a larger budget_usd), or when its "
         "conversation cannot be resumed (context_lost). Returns JSON with "
         "session_id, send_id and status running. Read the answer with session_wait."
     ),
@@ -289,10 +306,10 @@ SESSION_WAIT_SPEC = ToolSpec(
     name=SESSION_WAIT,
     description=(
         "Wait for sessions that this session started, and read the answer of a "
-        "turn. Waits at most wait_seconds (cut to 240 s by default) for all or any "
-        "of them to stop running, then returns JSON: sessions, timed_out, and "
-        "wait_skipped when it could not wait. " + _STATE + " Call again while a "
-        "status is running."
+        "turn. Waits at most wait_seconds (one call waits at most an hour by "
+        "default) for all or any of them to stop running, then returns JSON: "
+        "sessions, timed_out, and wait_skipped when it could not wait. " + _STATE +
+        " Call again while a status is running."
     ),
     input_schema=SESSION_WAIT_SCHEMA,
     handler=session_wait_handler,

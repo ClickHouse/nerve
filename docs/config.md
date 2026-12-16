@@ -4228,10 +4228,10 @@ The proxy binary is automatically downloaded from [CLIProxyAPI](https://github.c
 | `sessions.spawn.default_turn_timeout_seconds` | int | `2700` | Wall-clock limit of one turn when `session_create` gives none. Then Nerve stops the turn |
 | `sessions.spawn.max_turn_timeout_seconds` | int | `7200` | The most that `turn_timeout_seconds` can be |
 | `sessions.spawn.max_queue_seconds` | int | `900` | A turn that has not started this long after its message is cancelled |
-| `sessions.spawn.max_wait_seconds` | int | `240` | The longest wait of one `session_wait` call. Nerve also keeps it 60 s below `agent.cli_idle_timeout_seconds` |
-| `sessions.spawn.default_budget_usd` | float | `5` | Budget of a spawned session when `session_create` gives none |
-| `sessions.spawn.max_budget_usd` | float | `30` | The most that `budget_usd` can be |
-| `sessions.spawn.max_caller_budget_usd` | float | `30` | All sessions that one caller started: their spend plus the rest of the budget of each running turn stays at or below this |
+| `sessions.spawn.max_wait_seconds` | int | `3600` | The longest wait of one `session_wait` call. Nerve also keeps it 60 s below the runtime's limit for one tool call (about an hour on Claude, `codex.tool_timeout_sec`, `antigravity.tool_timeout_sec`). The agent calls again to wait longer |
+| `sessions.spawn.default_budget_usd` | float | `10` | Budget of a spawned session when `session_create` gives none |
+| `sessions.spawn.max_budget_usd` | float | `500` | The most that `budget_usd` of `session_create` or `session_send` can be |
+| `sessions.spawn.max_caller_budget_usd` | float | `500` | All sessions that one caller started: their spend plus the rest of the budget of each running turn stays at or below this |
 | `sessions.plan_attention_days` | int | `7` | Days a pending plan puts its proposing session in the sidebar's "Needs you" group, counted from the proposal (a new version with `plan_update` starts the count again). `0` = no limit. The Plans page still lists older pending plans. Questions and approvals are not affected: they expire on their own (`notifications.default_expiry_hours`). |
 
 **Starred sessions are exempt from all auto-archival.** A session starred via

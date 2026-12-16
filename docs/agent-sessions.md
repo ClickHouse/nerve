@@ -9,7 +9,7 @@ backends (Claude, Codex, Antigravity), as caller and as target:
 | Tool | Main arguments | Result |
 |---|---|---|
 | `session_create` | `prompt` (required), `backend`, `model`, `effort`, `cwd`, `title`, `parent_session_id`, `sandbox`, `budget_usd`, `turn_timeout_seconds`, `idempotency_key` | At once: `session_id`, `send_id`, `status: "running"`, `backend`, `model`, `cwd`, `parent_session_id`, `budget_usd` |
-| `session_send` | `session_id`, `message` (both required), `idempotency_key` | At once: `session_id`, `send_id`, `status: "running"` |
+| `session_send` | `session_id`, `message` (both required), `idempotency_key`, `budget_usd` | At once: `session_id`, `send_id`, `status: "running"` |
 | `session_wait` | `session_ids` (1 to 8) and `wait_seconds` (both required), `until` (`all` or `any`), `send_id` and `answer_offset` (one session only), `max_answer_chars`, `answer` (`final` or `full`) | `sessions` (one state each), `timed_out`, `waited_seconds`, and `wait_clamped` or `wait_skipped` when they apply |
 | `session_stop` | `session_id` (required), `send_id`, `reason` | The state, and `stopped` |
 | `session_list` | `status`, `limit` | The caller's sessions, newest first, and what they spent together |
@@ -54,11 +54,12 @@ The turns of a spawned session run without a person:
 
 - Interactive questions (`AskUserQuestion`, `ExitPlanMode`, forms) are denied
   at once, and the system prompt has no "Offer to automate" section.
-- Its system prompt has a section with its budget, the total budget of the
-  caller's sessions and the time limit of a turn. It asks the model to work
-  fast and to end each turn with the complete answer after the last tool call.
-  Each turn's input also has a note with what the session and the caller's
-  sessions spent so far (not stored, as the time note is).
+- Its system prompt has a section with the time limit of a turn, and says that
+  the session has a budget. It asks the model to work fast and to end each turn
+  with the complete answer after the last tool call. Each turn's input has a
+  note with the session's budget, the caller's total, and what each has spent
+  so far (not stored, as the time note is). The amounts are in the note, not in
+  the prompt, because they change: so the prompt stays the same.
 - It cannot start sessions (`sessions.spawn.max_depth`), schedule wakeups
   (`schedule_wakeup` and Claude's `ScheduleWakeup`), start workflow runs or
   review loops, approve or revise plans, or write through `nerve_api` (it can
@@ -125,17 +126,21 @@ answer. `error_code` of a failed turn is `turn_failed`, `interrupted`,
 `session_wait` waits at most `wait_seconds` for all (`until: "all"`) or any of
 the sessions to stop running, then returns their states. `wait_seconds: 0`
 reads them at once. The caller gives the wait; Nerve cuts it to
-`sessions.spawn.max_wait_seconds` (240 by default), and keeps it 60 s below the
-time after which the caller's runtime reads a silent tool call as a hung one
-(`agent.cli_idle_timeout_seconds`, 900 by default). `wait_clamped` says when
-it cut the wait. For a 30-minute turn the caller calls it some times; each call
-is cheap.
+`sessions.spawn.max_wait_seconds` (3600 by default), and keeps it 60 s below
+the limit of the caller's runtime for one Nerve tool call: about an hour on
+Claude, `codex.tool_timeout_sec` and `antigravity.tool_timeout_sec` (3600 by
+default) on the others. `wait_clamped` says when it cut the wait. To wait for
+hours, the caller calls it again while a status is `running`: one tool call
+an hour. While the call waits, the runtime's idle timeout
+(`agent.cli_idle_timeout_seconds`) does not read the silent runtime as hung.
 
-A waiting turn holds one of the engine's `agent.max_concurrent` slots. When no
-slot is free and a turn that the call waits for has not started, the wait
-returns at once with `wait_skipped`: the turn cannot start while the caller
-holds the slot. Then, and for runs of hours, end the turn and read the
-sessions later, for example from a wakeup of the caller.
+A waiting turn holds one of the engine's `agent.max_concurrent` slots for its
+whole wait. When no slot is free and a turn that the call waits for has not
+started, the wait returns at once with `wait_skipped`: the turn cannot start
+while the caller holds the slot. Then end the turn and read the sessions
+later, for example from a wakeup of the caller. A wait longer than the
+caller's prompt-cache time (5 minutes or an hour) makes the caller's next
+model call read its conversation again at full price.
 
 ## Limits
 
@@ -153,11 +158,14 @@ cannot pass a limit together.
   started and that runs after the turn ends: at the limit Nerve stops the turn
   and its background work. A turn that has not started `max_queue_seconds`
   after its message is cancelled.
-- Budgets: each session has `budget_usd` (default `default_budget_usd`, at most
-  `max_budget_usd`). All sessions of one caller share `max_caller_budget_usd`:
-  what they spent, plus the rest of the budget of each running turn, must stay
-  at or below it. A Codex or Antigravity model without a price entry is
-  refused, because its spend would read as $0.
+- Budgets: each session has `budget_usd` (default `default_budget_usd`, $10, at
+  most `max_budget_usd`, $500). Size it to the task. When a session has spent
+  its budget, `session_send` refuses with `budget_exhausted`; the same message
+  with a larger `budget_usd` (the whole new budget) goes on in the same
+  conversation. All sessions of one caller share `max_caller_budget_usd`
+  ($500): what they spent, plus the rest of the budget of each running turn,
+  must stay at or below it. A Codex or Antigravity model without a price entry
+  is refused, because its spend would read as $0.
 
 Nerve records the cost of a turn when the turn ends, so the budgets are checked
 when a turn is admitted (`session_create`, `session_send`), and one turn can
@@ -185,14 +193,15 @@ budget. The time limit bounds one turn.
 session_create(prompt="<brief>", backend="claude", model="<model A>", title="Plan A", idempotency_key="plan-a")
 session_create(prompt="<brief>", backend="codex", model="<model B>", title="Plan B", idempotency_key="plan-b")
 session_create(prompt="<brief>", backend="antigravity", model="<model C>", title="Plan C", idempotency_key="plan-c")
-session_wait(session_ids=[A, B, C], wait_seconds=240)   # again while a status is running
+session_wait(session_ids=[A, B, C], wait_seconds=3600)   # again while a status is running
 session_send(session_id=A, message="<round 2: plans B and C>", idempotency_key="plan-a-2")
 ...
-session_wait(session_ids=[A, B, C], wait_seconds=240)
+session_wait(session_ids=[A, B, C], wait_seconds=3600)
 ```
 
-Give each session a budget when the default does not fit: with the default
-`max_caller_budget_usd` of $30, three sessions of $10 each use all of it.
+Give each session a budget for its task when the default of $10 does not fit,
+for example `budget_usd=40` for a planner on a large model that reads a whole
+repository.
 
 ## In the web UI
 

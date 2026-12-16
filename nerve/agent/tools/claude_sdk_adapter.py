@@ -52,8 +52,8 @@ if TYPE_CHECKING:
 #: the CLI would. Without it the CLI would apply an ``MCP_TOOL_TIMEOUT`` set in
 #: the environment Nerve runs in, else its default (1e8 ms in CLI 2.1.284). The
 #: CLI's schema takes a positive integer only: a float would fail the whole
-#: ``--mcp-config``. ``session_wait`` waits some minutes at most
-#: (``sessions.spawn.max_wait_seconds``); no other Nerve tool runs for minutes.
+#: ``--mcp-config``. ``session_wait`` ends its wait a minute before this
+#: budget; no other Nerve tool runs for minutes.
 NERVE_TOOL_TIMEOUT_MS = (INTERACTION_TIMEOUT + 100) * 1000
 
 

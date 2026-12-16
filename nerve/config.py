@@ -3713,16 +3713,16 @@ class SessionSpawnConfig:
     # A turn that has not started this long after its message is cancelled.
     max_queue_seconds: int = 900
     # The longest wait of one session_wait call. It is also kept 60 s below
-    # agent.cli_idle_timeout_seconds, after which a runtime reads a silent
-    # tool call as a hung one.
-    max_wait_seconds: int = 240
+    # the runtime's limit for one tool call (about an hour by default); to
+    # wait longer, the agent calls again.
+    max_wait_seconds: int = 3600
     # The budget of a spawned session when the caller gives none, and the
     # most that a caller can give.
-    default_budget_usd: float = 5.0
-    max_budget_usd: float = 30.0
+    default_budget_usd: float = 10.0
+    max_budget_usd: float = 500.0
     # The recorded spend of all the sessions that one caller started, plus
     # what their running turns may still spend, is kept at or below this.
-    max_caller_budget_usd: float = 30.0
+    max_caller_budget_usd: float = 500.0
 
     @classmethod
     @_coerced
@@ -3746,10 +3746,10 @@ class SessionSpawnConfig:
             default_turn_timeout_seconds=_int("default_turn_timeout_seconds", 2700, 60),
             max_turn_timeout_seconds=_int("max_turn_timeout_seconds", 7200, 60),
             max_queue_seconds=_int("max_queue_seconds", 900, 10),
-            max_wait_seconds=_int("max_wait_seconds", 240, 0),
-            default_budget_usd=_usd("default_budget_usd", 5.0),
-            max_budget_usd=_usd("max_budget_usd", 30.0),
-            max_caller_budget_usd=_usd("max_caller_budget_usd", 30.0),
+            max_wait_seconds=_int("max_wait_seconds", 3600, 0),
+            default_budget_usd=_usd("default_budget_usd", 10.0),
+            max_budget_usd=_usd("max_budget_usd", 500.0),
+            max_caller_budget_usd=_usd("max_caller_budget_usd", 500.0),
         )
 
 

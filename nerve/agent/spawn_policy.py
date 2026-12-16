@@ -99,9 +99,10 @@ def usd(value: float) -> str:
 
 
 def spawned_prompt_section(session_meta: dict) -> str:
-    """The system prompt section of a spawned session. It names the limits,
-    which are fixed when the session is created, so the prompt stays the same
-    over rebuilds. The spend so far goes with each turn (:meth:`SpawnedSessions.turn_note`)."""
+    """The system prompt section of a spawned session. It names the time
+    limit, which is fixed when the session is created, so the prompt stays
+    the same over rebuilds. The budgets and the spend so far go with each
+    turn (:meth:`SpawnedSessions.turn_note`)."""
     spawn = spawn_limits(session_meta)
     lines = [
         "",
@@ -113,18 +114,14 @@ def spawned_prompt_section(session_meta: dict) -> str:
         "while you work.",
         "",
     ]
-    budget = spawn.get("budget_usd")
-    caller_budget = spawn.get("caller_budget_usd")
-    if isinstance(budget, (int, float)):
-        text = f"- Budget: {usd(float(budget))} for this session"
-        if isinstance(caller_budget, (int, float)):
-            text += (
-                f"; all sessions that the same session starts share "
-                f"{usd(float(caller_budget))}"
-            )
+    # The amounts change (the caller can raise the budget, the spend grows):
+    # the note of each message gives them, and the prompt stays the same.
+    if isinstance(spawn.get("budget_usd"), (int, float)):
         lines.append(
-            text + ". Each message says how much is spent. When the budget is "
-            "spent, the next message is refused."
+            "- Budget: this session has a dollar budget, and all sessions that "
+            "the same session starts share a total. Each message gives both and "
+            "what is spent. When the budget is spent, the next message is refused "
+            "unless the caller gives more."
         )
     timeout = spawn.get("turn_timeout_seconds")
     if isinstance(timeout, int):
