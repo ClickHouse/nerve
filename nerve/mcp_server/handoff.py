@@ -47,9 +47,10 @@ Another agent that the gateway admits (an actor of kind ``agent``, see
 :mod:`nerve.mcp_server.person`) gets them too, when its actor context names
 them, with two differences. Its ``session_id`` must name a session that this
 agent created (see :func:`person_session`): any other ID is answered as an ID
-that does not exist. And the text that the model receives starts with the line
-``From agent <name>:`` and an empty line (see :func:`_from_agent`), so that
-the model tells another agent from its own people.
+that does not exist. And the text of a message that runs as a turn starts with
+the line ``From agent <name>:`` and an empty line (see :func:`_from_agent`), so
+that the model tells another agent from its own people. An answer to an open
+question is the agent's text as it is, as for a person.
 """
 
 from __future__ import annotations
@@ -441,10 +442,13 @@ async def agent_send_handler(ctx: ToolContext, args: dict) -> ToolResult:
     if person is None or ctx.engine is None or ctx.db is None:
         return ToolResult.text(ONLY_FOR_A_PERSON, is_error=True)
     engine = ctx.engine
-    message = args["message"]
-    if not message.strip():
+    # The text of an answer is the caller's own text, as for a person; the
+    # line that names another agent goes only into a message that runs as a
+    # turn.
+    answer = args["message"]
+    if not answer.strip():
         return ToolResult.text("The message is empty", is_error=True)
-    message = _from_agent(person, message)
+    message = _from_agent(person, answer)
     key = args.get("idempotency_key")
     if key is not None and not IDEMPOTENCY_KEY.fullmatch(key):
         return ToolResult.text(BAD_KEY, is_error=True)
@@ -466,7 +470,7 @@ async def agent_send_handler(ctx: ToolContext, args: dict) -> ToolResult:
             await engine.reopen_archived(session_id, attribution=attribution_for(person))
             delivery = await _delivered(engine, session_id, person)
             try:
-                answered = await _answer_open_question(ctx, person, session_id, message)
+                answered = await _answer_open_question(ctx, person, session_id, answer)
             except Exception as e:  # noqa: BLE001 - a drain refuses the answer
                 refused = f"The answer was not taken: {e}"
                 await _no_run(engine, session_id, delivery, "failed", refused)
