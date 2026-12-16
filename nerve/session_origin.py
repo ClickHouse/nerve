@@ -62,9 +62,10 @@ DETAIL_TASK_ID = "task_id"
 DETAIL_FORK_OF = "fork_of"            # the session that the fork copies
 DETAIL_WORKFLOW_RUN = "workflow_run"
 DETAIL_CLIENT = "client"              # name of the external client
-DETAIL_TOOL = "tool"                  # the MCP tool that started the session (agent_send)
+DETAIL_TOOL = "tool"                  # the tool that started the session (agent_send, session_create)
 DETAIL_IDEMPOTENCY_KEY = "idempotency_key"  # the key of the message that started it
 DETAIL_HOOK = "hook"
+DETAIL_SPAWNED_BY = "spawned_by"      # the session that started it with session_create
 
 # Channel name (and ``source``) of a channel session, to its trigger.
 _CHANNEL_TRIGGERS = {
@@ -190,6 +191,29 @@ def external_origin(client: str) -> Origin:
     return Origin(TRIGGER_EXTERNAL, {DETAIL_CLIENT: client})
 
 
+def spawned_origin(
+    caller: Origin, caller_id: str, tool: str, idempotency_key: str | None = None,
+) -> Origin:
+    """The origin of a session that the session ``caller_id`` (whose origin
+    is ``caller``) started with the agent tool ``tool``.
+
+    The trigger and the detail of the origin tag (:func:`origin_tag`) are
+    those of the caller, so that the model requests of the new session name
+    the event that started the work, as the caller's do. The details also
+    name the tool, the caller (:data:`DETAIL_SPAWNED_BY`, which is the record
+    of who owns the session) and the idempotency key, if any.
+    """
+    detail = {
+        DETAIL_TOOL: tool,
+        DETAIL_SPAWNED_BY: caller_id,
+        DETAIL_IDEMPOTENCY_KEY: idempotency_key or "",
+    }
+    if caller.trigger in _TAG_DETAILS:
+        key = _TAG_DETAILS[caller.trigger][1]
+        detail[key] = caller.detail.get(key, "")
+    return Origin(caller.trigger, detail)
+
+
 def _metadata(row: Mapping) -> dict:
     raw = row.get("metadata")
     if isinstance(raw, dict):
@@ -247,6 +271,8 @@ def session_origin(row: Mapping, channel_key: str | None = None) -> Origin:
 def origin_label(origin: Origin) -> str:
     """One short sentence that says where the session comes from."""
     trigger, detail = origin.trigger, origin.detail
+    if detail.get(DETAIL_SPAWNED_BY):
+        return "Started by another session"
     if trigger == TRIGGER_SLACK:
         if name := detail.get(DETAIL_CHANNEL_NAME):
             return f"Started from Slack #{name}"

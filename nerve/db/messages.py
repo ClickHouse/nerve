@@ -497,6 +497,45 @@ class MessageStore:
             row = await cursor.fetchone()
         return dict(row) if row else None
 
+    async def messages_between(
+        self, session_id: str, after_id: int, before_id: int | None = None,
+        *, role: str | None = None, limit: int = 500,
+    ) -> list[dict]:
+        """The messages of the session with an ID above ``after_id`` and, with
+        ``before_id``, below it, oldest first (by ID), at most ``limit``.
+        With ``role``, only the messages of that role. ``blocks`` is parsed."""
+        where, params = "session_id = ? AND id > ?", [session_id, after_id]
+        if before_id is not None:
+            where += " AND id < ?"
+            params.append(before_id)
+        if role is not None:
+            where += " AND role = ?"
+            params.append(role)
+        async with self.db.execute(
+            f"SELECT * FROM messages WHERE {where} ORDER BY id LIMIT ?",
+            (*params, limit),
+        ) as cursor:
+            rows = [dict(row) async for row in cursor]
+        for row in rows:
+            if row.get("blocks"):
+                try:
+                    row["blocks"] = json.loads(row["blocks"])
+                except (TypeError, ValueError):
+                    row["blocks"] = None
+        return rows
+
+    async def first_message_id_after(
+        self, session_id: str, role: str, after_id: int,
+    ) -> int | None:
+        """The ID of the first message of ``role`` with an ID above
+        ``after_id``, or ``None``."""
+        async with self.db.execute(
+            "SELECT MIN(id) FROM messages WHERE session_id = ? AND role = ? AND id > ?",
+            (session_id, role, after_id),
+        ) as cursor:
+            row = await cursor.fetchone()
+        return row[0] if row and row[0] is not None else None
+
     async def get_messages(
         self, session_id: str, limit: int = 500, offset: int = 0
     ) -> list[dict]:

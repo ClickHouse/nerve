@@ -1,0 +1,808 @@
+"""Sessions that the agent starts and drives with its session tools.
+
+An agent session (on any backend) starts another session with
+``session_create``, gives it more messages with ``session_send``, reads the
+answer of each turn with ``session_wait``, stops a turn with
+``session_stop`` and finds its sessions again with ``session_list``. See
+``docs/agent-sessions.md``.
+
+A spawned session is an ordinary session row with the source
+:data:`SPAWNED_SOURCE`. It shows in the session list, nested under its parent,
+and a person can open it and write in it. Its turns run without a person:
+interactive questions are denied at once. The system actor creates it, for the
+cause of the caller. Its origin has the caller's trigger and the detail
+``spawned_by`` (:func:`nerve.session_origin.spawned_origin`), which Nerve
+writes once: that detail is the record of the owner. The tools act only on
+the sessions that the calling session started. ``parent_session_id`` only
+places the session in the sidebar and gives nothing.
+
+Each message (the prompt of ``session_create`` and each ``session_send``)
+writes the delivery event :data:`~nerve.agent.turn_delivery.SESSION_SEND_DELIVERY`
+first. Its event ID is the ``send_id`` of the message. The turn of the message
+is the first run of a message after the delivery (see
+:mod:`nerve.agent.turn_delivery`), and its answer is in the assistant messages
+after the turn's user message and before the next user message.
+
+One turn of a spawned session runs at a time: ``session_send`` refuses a
+session with a turn that runs or waits. A follow-up turn must continue the
+session's conversation: when the runtime cannot resume it, the turn fails
+with ``context_lost`` and no new conversation starts.
+
+The limits are in ``sessions.spawn`` (:class:`nerve.config.SessionSpawnConfig`),
+read at each call. Budgets are checked when a turn is admitted, because the
+engine records the cost of a turn when it ends. Nothing runs again by itself
+after a restart.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import math
+import re
+import uuid
+from datetime import datetime, timedelta, timezone
+from typing import TYPE_CHECKING, Any
+
+from nerve.agent import turn_delivery
+from nerve.agent.backends.base import CONTEXT_LOST
+from nerve.agent.spawn_policy import (
+    SESSION_CREATE,
+    SPAWN_META,
+    SPAWNED_SOURCE,
+    budget_of,
+    depth_of,
+    duration,
+    spawn_limits_of,
+    usd,
+)
+from nerve.agent.session_options import SessionOptionsError, resolve_session_options
+from nerve.agent.streaming import broadcaster
+from nerve.agent.tools.registry import ToolContext, ToolResult
+from nerve.agent.turn_delivery import SESSION_SEND_DELIVERY, json_result
+from nerve.agent.turn_records import RUNNING, TURN_EVENT
+from nerve.identity import attribution_for
+from nerve.session_origin import (
+    DETAIL_IDEMPOTENCY_KEY,
+    DETAIL_SPAWNED_BY,
+    session_origin,
+    spawned_origin,
+)
+
+if TYPE_CHECKING:
+    from nerve.agent.engine import AgentEngine
+
+logger = logging.getLogger(__name__)
+
+# The session event that records why the session tools stopped a turn.
+TURN_STOPPED_EVENT = "session_send_stopped"
+
+# Sources of sessions that cannot call the tools: an MCP satellite (its agent
+# runs outside Nerve) and a workflow-run leg (one budgeted job).
+_REFUSED_CALLER_SOURCES = ("external", "workflow")
+
+IDEMPOTENCY_KEY = re.compile(r"[A-Za-z0-9_.:-]{1,128}")
+TITLE_MAX_CHARS = 200
+SESSION_IDS_MAX = 8
+ANSWER_DEFAULT_CHARS = 12_000
+ANSWER_MAX_CHARS = 50_000
+ERROR_MAX_CHARS = 2_000
+LIST_DEFAULT = 20
+LIST_MAX = 100
+
+# How often a wait checks again without an event, and how long a stop waits
+# for the end of the turn.
+_POLL_SECONDS = 2.0
+_STOP_SETTLE_SECONDS = 10.0
+# How often a turn checks whether it has started, while it waits for a slot.
+_QUEUE_POLL_SECONDS = 1.0
+# A runtime reads a silent tool call this long before its idle timeout as a
+# hung one.
+_IDLE_MARGIN_SECONDS = 60
+
+# Stable error codes of the results.
+NOT_ALLOWED = "not_allowed"
+INVALID = "invalid"
+NOT_FOUND = "not_found"
+BUSY = "busy"
+CLOSED = "closed"
+LIMIT = "limit"
+BUDGET = "budget_exhausted"
+CONTEXT_LOST_CODE = "context_lost"
+DRAINING = "draining"
+DISABLED = "disabled"
+UNAVAILABLE = "unavailable"
+NOT_STARTED_CODE = "not_started"
+TIMED_OUT = "timed_out"
+QUEUE_TIMED_OUT = "queue_timed_out"
+STOPPED = "stopped"
+TURN_FAILED = "turn_failed"
+INTERRUPTED = "interrupted"
+
+ONLY_FOR_AGENT = (
+    "The session tools are only for the agent's own sessions: not for a "
+    "person's MCP client, an external client, a workflow run or an Ultracode worker"
+)
+NOT_STARTED = "the message started no turn: Nerve restarted, or it could not start the turn"
+
+
+def refuse(code: str, message: str) -> ToolResult:
+    """A refusal: JSON with ``error_code`` and ``error``."""
+    return json_result({"error_code": code, "error": message}, is_error=True)
+
+
+def final_answer(messages: list[dict]) -> str:
+    """The text of the assistant ``messages`` of a turn after its last tool
+    call: the text blocks after the last ``tool_call`` block, in order. A
+    message without blocks counts as one text block of its content."""
+    blocks: list[dict] = []
+    for message in messages:
+        stored = message.get("blocks")
+        if isinstance(stored, list) and stored:
+            blocks.extend(block for block in stored if isinstance(block, dict))
+        elif (message.get("content") or "").strip():
+            blocks.append({"type": "text", "content": message["content"]})
+    last_tool = max(
+        (i for i, block in enumerate(blocks) if block.get("type") == "tool_call"),
+        default=-1,
+    )
+    texts = [
+        str(block.get("content") or "")
+        for block in blocks[last_tool + 1:]
+        if block.get("type") == "text"
+    ]
+    return "\n\n".join(text for text in texts if text.strip())
+
+
+def full_answer(messages: list[dict]) -> str:
+    """All the text of the assistant ``messages`` of a turn."""
+    return "\n\n".join(
+        str(m.get("content") or "") for m in messages if (m.get("content") or "").strip()
+    )
+
+
+def _positive_number(value: Any) -> float | None:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    value = float(value)
+    return value if math.isfinite(value) and value > 0 else None
+
+
+class SpawnedSessions:
+    """The session tools of one engine. See the module docstring."""
+
+    def __init__(self, engine: "AgentEngine") -> None:
+        self.engine = engine
+        # Limits are checked and rows created under this lock, so parallel
+        # calls cannot pass a limit together.
+        self._admission = asyncio.Lock()
+        # The task of the turn that each spawned session runs now.
+        self._tasks: dict[str, asyncio.Task] = {}
+
+    @property
+    def _spawn(self):
+        return self.engine.config.sessions.spawn
+
+    # ------------------------------------------------------------------ #
+    #  Who may call, and on what                                          #
+    # ------------------------------------------------------------------ #
+
+    async def _caller(self, ctx: ToolContext) -> dict | ToolResult:
+        """The row of the calling session, or the refusal. Callers are the
+        agent's own sessions: never a person (the person's MCP client), an
+        MCP satellite, a workflow-run leg or an Ultracode worker."""
+        if ctx.engine is None or ctx.db is None:
+            return refuse(UNAVAILABLE, "The session tools are not available: no engine")
+        if not self._spawn.enabled:
+            return refuse(DISABLED, "The session tools are off (sessions.spawn.enabled)")
+        actor = ctx.actor
+        runtime = ctx.runtime_metadata or {}
+        if (
+            actor is None or actor.is_human
+            or runtime.get("worker_id") or runtime.get("mcp_session_id")
+        ):
+            return refuse(NOT_ALLOWED, ONLY_FOR_AGENT)
+        row = await ctx.db.get_session(ctx.session_id)
+        if row is None or row.get("source") in _REFUSED_CALLER_SOURCES:
+            return refuse(NOT_ALLOWED, ONLY_FOR_AGENT)
+        return row
+
+    async def _child(self, caller_id: str, session_id: Any) -> dict | None:
+        """The row of ``session_id`` when the caller started it, else ``None``
+        (an unknown and a foreign session read the same)."""
+        if not isinstance(session_id, str) or not session_id:
+            return None
+        row = await self.engine.db.get_session(session_id)
+        if row is None or row.get("source") != SPAWNED_SOURCE:
+            return None
+        if session_origin(row).detail.get(DETAIL_SPAWNED_BY) != caller_id:
+            return None
+        return row
+
+    def _turn_busy(self, session_id: str) -> bool:
+        """A turn of the session runs, waits or is about to start, or its
+        background work still runs (a later turn of the runtime can still
+        change the answer)."""
+        task = self._tasks.get(session_id)
+        return (
+            (task is not None and not task.done())
+            or turn_delivery.running(self.engine, session_id)
+            or self.engine.has_live_background_tasks(session_id)
+        )
+
+    async def _busy(self, session_id: str) -> bool:
+        return self._turn_busy(session_id) or await turn_delivery.turn_ahead(
+            self.engine, session_id,
+        )
+
+    # ------------------------------------------------------------------ #
+    #  Limits                                                             #
+    # ------------------------------------------------------------------ #
+
+    async def _caller_spend(self, caller_id: str, *, exclude: str | None = None) -> tuple[float, float]:
+        """What the sessions of the caller spent, and what their running
+        turns may still spend (their budget minus their spend). ``exclude``:
+        a session whose hold is left out."""
+        spent = held = 0.0
+        for row in await self.engine.db.sessions_spawned_by(caller_id):
+            cost = await self.engine.db.get_session_effective_cost(row["id"])
+            spent += cost
+            budget = budget_of(row)
+            if row["id"] != exclude and budget is not None and self._turn_busy(row["id"]):
+                held += max(0.0, budget - cost)
+        return spent, held
+
+    async def _admission_refusal(
+        self, caller_id: str, headroom: float, *, child: str | None = None,
+    ) -> ToolResult | None:
+        """Why a new turn (of a new session when ``child`` is ``None``) with
+        ``headroom`` dollars to spend is refused now, or ``None``. Call it
+        under the admission lock."""
+        spawn = self._spawn
+        if not self.engine.accepting_turns:
+            from nerve.agent.engine import NotAcceptingTurnsError
+
+            return refuse(DRAINING, str(NotAcceptingTurnsError()))
+        running = [sid for sid in list(self._tasks) if self._turn_busy(sid)]
+        if len(running) >= spawn.max_running:
+            return refuse(LIMIT, (
+                f"{len(running)} spawned sessions run a turn now, the most for "
+                f"this agent (sessions.spawn.max_running). Wait for one to end"
+            ))
+        mine = [
+            row["id"] for row in await self.engine.db.sessions_spawned_by(caller_id)
+            if self._turn_busy(row["id"])
+        ]
+        if len(mine) >= spawn.max_running_per_caller:
+            return refuse(LIMIT, (
+                f"{len(mine)} sessions that this session started run a turn now, "
+                "the most for one session (sessions.spawn.max_running_per_caller). "
+                "Wait for one to end"
+            ))
+        spent, held = await self._caller_spend(caller_id, exclude=child)
+        cap = spawn.max_caller_budget_usd
+        if spent + held + headroom > cap + 1e-9:
+            return refuse(BUDGET, (
+                f"The sessions that this session started spent {usd(spent)}, and "
+                f"their running turns may spend {usd(held)} more. A turn with "
+                f"{usd(headroom)} to spend would pass the total of {usd(cap)} "
+                "(sessions.spawn.max_caller_budget_usd). Give a smaller budget_usd, "
+                "or wait for a turn to end"
+            ))
+        return None
+
+    def _wait_ceiling(self, caller: dict) -> int:
+        """The longest wait of one call: ``sessions.spawn.max_wait_seconds``,
+        and :data:`_IDLE_MARGIN_SECONDS` below the time after which the
+        caller's runtime reads a silent tool call as a hung one."""
+        config = self.engine.config
+        idle = int(config.agent.cli_idle_timeout_seconds)
+        backend = caller.get("backend")
+        if backend == "antigravity":
+            idle = int(config.antigravity.turn_idle_timeout_seconds or idle)
+            idle = min(idle, int(config.antigravity.tool_timeout_sec))
+        elif backend == "codex":
+            idle = min(idle, int(config.codex.tool_timeout_sec))
+        return max(0, min(int(self._spawn.max_wait_seconds), idle - _IDLE_MARGIN_SECONDS))
+
+    # ------------------------------------------------------------------ #
+    #  Turns                                                              #
+    # ------------------------------------------------------------------ #
+
+    async def turn_note(self, child: dict, caller_id: str) -> str:
+        """The note that goes with the model's input of a turn of ``child``
+        (not stored): what the session and the caller's sessions spent."""
+        db = self.engine.db
+        spent = await db.get_session_effective_cost(child["id"])
+        budget = budget_of(child)
+        caller_spent, _ = await self._caller_spend(caller_id)
+        parts = []
+        if budget is not None:
+            parts.append(f"this session spent {usd(spent)} of its {usd(budget)} budget")
+        parts.append(
+            f"all sessions that your caller started spent {usd(caller_spent)} of "
+            f"{usd(self._spawn.max_caller_budget_usd)}"
+        )
+        return "[Nerve: " + "; ".join(parts) + ".]"
+
+    def _dispatch(
+        self, child: str, caller_id: str, message: str, delivery: int, *,
+        strict: bool, timeout: int, note: str,
+    ) -> None:
+        task = turn_delivery.start(
+            child,
+            self._drive(child, caller_id, message, delivery, strict=strict,
+                        timeout=timeout, note=note),
+            name=f"session_send:{child}",
+        )
+        self._tasks[child] = task
+
+        def _done(ended: asyncio.Task) -> None:
+            if self._tasks.get(child) is ended:
+                del self._tasks[child]
+
+        task.add_done_callback(_done)
+
+    async def _drive(
+        self, child: str, caller_id: str, message: str, delivery: int, *,
+        strict: bool, timeout: int, note: str,
+    ) -> None:
+        """Run the turn of a message, with a deadline for its start and a
+        time limit for its run. Records how a message that started no turn
+        ended (:func:`turn_delivery.no_run`)."""
+        from nerve.agent.engine import turn_options
+
+        engine = self.engine
+        runner = asyncio.current_task()
+        watch = asyncio.create_task(
+            self._watch(child, caller_id, delivery, timeout, runner),
+            name=f"session_send_watch:{child}",
+        )
+        try:
+            with turn_options(strict_resume=strict, note=note):
+                result = await engine.run_turn(
+                    child, message, SPAWNED_SOURCE, None,
+                    actor=engine.db.system_actor, origin=SPAWNED_SOURCE,
+                )
+        except asyncio.CancelledError:
+            await asyncio.shield(turn_delivery.no_run(
+                engine, child, delivery, "interrupted", "the turn was cancelled before it started",
+            ))
+            raise
+        except Exception as e:  # noqa: BLE001 - recorded for session_wait
+            logger.info("session turn in %s did not run: %s", child, e)
+            await turn_delivery.no_run(engine, child, delivery, "failed", str(e))
+            return
+        finally:
+            watch.cancel()
+        await turn_delivery.no_run(
+            engine, child, delivery, result.outcome.status, result.outcome.error,
+        )
+
+    async def _watch(
+        self, child: str, caller_id: str, delivery: int, timeout: int,
+        runner: asyncio.Task | None,
+    ) -> None:
+        """Cancel a turn that has not started ``max_queue_seconds`` after its
+        message, and stop a turn that runs longer than ``timeout``."""
+        engine = self.engine
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + self._spawn.max_queue_seconds
+        while True:
+            if runner is None or runner.done():
+                return
+            if engine.sessions.is_running(child) and await turn_delivery.turn_after(
+                engine.db, child, delivery,
+            ) is not None:
+                break
+            if loop.time() >= deadline:
+                await self._record_stop(
+                    child, caller_id, delivery, QUEUE_TIMED_OUT,
+                    f"the turn did not start within {self._spawn.max_queue_seconds} s",
+                )
+                runner.cancel()
+                return
+            await asyncio.sleep(_QUEUE_POLL_SECONDS)
+        await asyncio.sleep(timeout)
+        if runner.done():
+            return
+        await self._record_stop(
+            child, caller_id, delivery, TIMED_OUT,
+            f"the turn ran longer than its limit of {duration(timeout)}",
+        )
+        await engine.stop_turn(child, attribution=self._attribution(caller_id), force=True)
+
+    def _attribution(self, caller_id: str):
+        engine = self.engine
+        return attribution_for(engine.db.system_actor, engine.session_cause(caller_id))
+
+    async def _record_stop(
+        self, child: str, caller_id: str, delivery: int, code: str, error: str,
+    ) -> None:
+        try:
+            await self.engine.db.log_session_event(
+                child, TURN_STOPPED_EVENT,
+                {"send_id": delivery, "error_code": code, "error": error, "by": caller_id},
+                attribution=self._attribution(caller_id),
+            )
+        except Exception:  # noqa: BLE001 - the stop goes on
+            logger.warning("No %s event for %s", TURN_STOPPED_EVENT, child)
+
+    # ------------------------------------------------------------------ #
+    #  session_create                                                     #
+    # ------------------------------------------------------------------ #
+
+    def _budget_arg(self, value: Any) -> float | ToolResult:
+        spawn = self._spawn
+        if value is None:
+            return min(spawn.default_budget_usd, spawn.max_budget_usd)
+        budget = _positive_number(value)
+        if budget is None:
+            return refuse(INVALID, "budget_usd must be a number above 0")
+        if budget > spawn.max_budget_usd:
+            return refuse(INVALID, (
+                f"budget_usd {usd(budget)} is above the most of "
+                f"{usd(spawn.max_budget_usd)} (sessions.spawn.max_budget_usd)"
+            ))
+        return budget
+
+    def _timeout_arg(self, value: Any) -> int | ToolResult:
+        spawn = self._spawn
+        if value is None:
+            return min(spawn.default_turn_timeout_seconds, spawn.max_turn_timeout_seconds)
+        seconds = _positive_number(value)
+        if seconds is None or seconds < 60:
+            return refuse(INVALID, "turn_timeout_seconds must be at least 60")
+        if seconds > spawn.max_turn_timeout_seconds:
+            return refuse(INVALID, (
+                f"turn_timeout_seconds is above the most of "
+                f"{spawn.max_turn_timeout_seconds} (sessions.spawn.max_turn_timeout_seconds)"
+            ))
+        return int(seconds)
+
+    def _sandbox_arg(self, value: Any, backend: str) -> str | None | ToolResult:
+        from nerve.config import _CODEX_SANDBOX_MODES
+
+        if not value:
+            return None
+        if backend != "codex":
+            return refuse(INVALID, "sandbox is only for a session on the codex backend")
+        if value not in _CODEX_SANDBOX_MODES:
+            return refuse(INVALID, f"sandbox must be one of {', '.join(_CODEX_SANDBOX_MODES)}")
+        configured = str(self.engine.config.codex.sandbox)
+        if configured not in _CODEX_SANDBOX_MODES or (
+            _CODEX_SANDBOX_MODES.index(value) > _CODEX_SANDBOX_MODES.index(configured)
+        ):
+            return refuse(INVALID, (
+                f"sandbox {value!r} is less restrictive than codex.sandbox "
+                f"({configured!r}): a session can only tighten the sandbox"
+            ))
+        return value
+
+    def _unmetered(self, backend: str, model: str) -> bool:
+        """Whether the spend of ``model`` on ``backend`` reads as $0: a Codex
+        or Antigravity model without a price entry."""
+        from nerve.agent.backends.codex.pricing import match_pricing
+
+        config = self.engine.config
+        table = {
+            "codex": config.codex.pricing, "antigravity": config.antigravity.pricing,
+        }.get(backend)
+        return table is not None and match_pricing(model, table) is None
+
+    async def _parent_arg(self, caller: dict, value: Any) -> str | None | ToolResult:
+        if value in (None, ""):
+            return caller["id"]
+        if value == "none":
+            return None
+        if value in (caller["id"], caller.get("parent_session_id")):
+            return value
+        if await self._child(caller["id"], value) is not None:
+            return value
+        return refuse(INVALID, (
+            "parent_session_id must be this session, 'none', the parent of this "
+            "session, or a session that this session started"
+        ))
+
+    async def _new_session_id(self) -> str | None:
+        db = self.engine.db
+        for _ in range(5):
+            session_id = str(uuid.uuid4())[:8]
+            # The ID of a deleted session is not used again.
+            if await db.closed_session_reason(session_id) is not None:
+                continue
+            if await db.get_session(session_id) is None:
+                return session_id
+        return None
+
+    def _created(self, row: dict, send_id: int | None, status: str, **extra: Any) -> dict:
+        spawn = spawn_limits_of(row)
+        return {
+            "session_id": row["id"],
+            "send_id": send_id,
+            "status": status,
+            "title": row.get("title"),
+            "backend": row.get("backend"),
+            "model": row.get("model"),
+            "cwd": row.get("cwd"),
+            "parent_session_id": row.get("parent_session_id"),
+            "budget_usd": spawn.get("budget_usd"),
+            "turn_timeout_seconds": spawn.get("turn_timeout_seconds"),
+            **extra,
+        }
+
+    async def create(self, ctx: ToolContext, args: dict) -> ToolResult:
+        caller = await self._caller(ctx)
+        if isinstance(caller, ToolResult):
+            return caller
+        spawn = self._spawn
+        caller_id = caller["id"]
+        depth = depth_of(caller) + 1
+        if depth > spawn.max_depth:
+            return refuse(NOT_ALLOWED, (
+                "A session that another session started cannot start sessions "
+                "(sessions.spawn.max_depth)"
+            ))
+        prompt = str(args.get("prompt") or "").strip()
+        if not prompt:
+            return refuse(INVALID, "The prompt is empty")
+        key = args.get("idempotency_key")
+        if key is not None and (not isinstance(key, str) or not IDEMPOTENCY_KEY.fullmatch(key)):
+            return refuse(INVALID, "The idempotency_key must be 1 to 128 characters of A-Z, a-z, 0-9 and _.:-")
+        if key is not None:
+            repeated = await self._keyed(caller_id, key)
+            if repeated is not None:
+                return repeated
+        title = " ".join(str(args.get("title") or "").split())[:TITLE_MAX_CHARS]
+        parent = await self._parent_arg(caller, args.get("parent_session_id"))
+        if isinstance(parent, ToolResult):
+            return parent
+        budget = self._budget_arg(args.get("budget_usd"))
+        if isinstance(budget, ToolResult):
+            return budget
+        timeout = self._timeout_arg(args.get("turn_timeout_seconds"))
+        if isinstance(timeout, ToolResult):
+            return timeout
+        try:
+            options = await resolve_session_options(
+                self.engine, backend=args.get("backend") or None,
+                model=args.get("model") or None, effort=args.get("effort") or None,
+                cwd=args.get("cwd") or caller.get("cwd") or None,
+                source=SPAWNED_SOURCE, make_cwd=False,
+            )
+        except SessionOptionsError as e:
+            return refuse(UNAVAILABLE if e.status == 503 else INVALID, str(e))
+        sandbox = self._sandbox_arg(args.get("sandbox"), options.backend)
+        if isinstance(sandbox, ToolResult):
+            return sandbox
+        if self._unmetered(options.backend, options.model):
+            return refuse(INVALID, (
+                f"The model {options.model!r} has no {options.backend}.pricing entry, "
+                "so its spend cannot be metered against a budget. Pick a priced model"
+            ))
+        # The admission runs to its end when the caller is cancelled: a row
+        # never stays without the task of its first turn.
+        result = await asyncio.shield(self._admit_create(
+            ctx, caller, prompt=prompt, key=key, title=title, parent=parent,
+            budget=budget, timeout=timeout, options=options, sandbox=sandbox, depth=depth,
+        ))
+        return result
+
+    async def _keyed(self, caller_id: str, key: str) -> ToolResult | None:
+        rows = await self.engine.db.sessions_spawned_by(caller_id, idempotency_key=key, limit=1)
+        if not rows:
+            return None
+        row = rows[0]
+        state = await self.state(row, with_answer=False)
+        return json_result(self._created(
+            row, state.get("send_id"), state["status"], repeated=True,
+        ))
+
+    async def _admit_create(
+        self, ctx: ToolContext, caller: dict, *, prompt: str, key: str | None,
+        title: str, parent: str | None, budget: float, timeout: int, options: Any,
+        sandbox: str | None, depth: int,
+    ) -> ToolResult:
+        engine = self.engine
+        db = engine.db
+        spawn = self._spawn
+        caller_id = caller["id"]
+        async with self._admission:
+            if key is not None:
+                repeated = await self._keyed(caller_id, key)
+                if repeated is not None:
+                    return repeated
+            since = (datetime.now(timezone.utc) - timedelta(days=1)).isoformat()
+            created = len(await db.sessions_spawned_by(caller_id, since=since))
+            if created >= spawn.max_created_per_caller_per_day:
+                return refuse(LIMIT, (
+                    f"This session started {created} sessions in the last 24 hours, "
+                    "the most (sessions.spawn.max_created_per_caller_per_day)"
+                ))
+            refused = await self._admission_refusal(caller_id, budget)
+            if refused is not None:
+                return refused
+            session_id = await self._new_session_id()
+            if session_id is None:
+                return refuse(UNAVAILABLE, "No session could be created")
+            metadata = {
+                **(options.metadata or {}),
+                SPAWN_META: {
+                    "budget_usd": budget,
+                    "turn_timeout_seconds": timeout,
+                    "caller_budget_usd": spawn.max_caller_budget_usd,
+                    "depth": depth,
+                },
+            }
+            if sandbox:
+                metadata["codex_sandbox"] = sandbox
+            cause = ctx.cause_id
+            row = await engine.sessions.get_or_create(
+                session_id, title=title or None, source=SPAWNED_SOURCE,
+                metadata=metadata, backend=options.backend, model=options.model,
+                cwd=options.cwd, actor=db.system_actor, cause=cause,
+                origin=spawned_origin(session_origin(caller), caller_id, SESSION_CREATE, key),
+                parent_session_id=parent,
+            )
+            details = {"by": caller_id}
+            if key is not None:
+                details[DETAIL_IDEMPOTENCY_KEY] = key
+            delivery = await turn_delivery.log_delivery(
+                engine, session_id, SESSION_SEND_DELIVERY,
+                attribution=attribution_for(db.system_actor, cause), details=details,
+            )
+            if delivery is None:
+                return refuse(UNAVAILABLE, (
+                    f"The session {session_id} was created, but its message could not "
+                    "be recorded, so it did not run"
+                ))
+            note = await self.turn_note(row, caller_id)
+            self._dispatch(
+                session_id, caller_id, prompt, delivery,
+                strict=False, timeout=timeout, note=note,
+            )
+        await broadcaster.broadcast("__global__", {
+            "type": "session_created",
+            "session_id": session_id,
+            "parent_session_id": parent,
+        })
+        logger.info(
+            "Session %s started session %s (%s, %s)",
+            caller_id, session_id, options.backend, options.model,
+        )
+        return json_result(self._created(row, delivery, "running"))
+
+    # ------------------------------------------------------------------ #
+    #  State                                                              #
+    # ------------------------------------------------------------------ #
+
+    async def _deliveries(self, session_id: str) -> list[dict]:
+        """The deliveries of the session, newest first."""
+        return await self.engine.db.latest_session_events(
+            session_id, event_type=SESSION_SEND_DELIVERY,
+            limit=self._spawn.max_turns_per_session + 50,
+        )
+
+    async def _turn_end(self, session_id: str, turn: int) -> dict | None:
+        for record in await self.engine.db.session_events_after(
+            turn, event_type=TURN_EVENT, session_id=session_id,
+            limit=turn_delivery.RECORDS_AFTER_A_DELIVERY,
+        ):
+            details = record.get("details")
+            if isinstance(details, dict) and details.get("turn") == turn:
+                return details
+        return None
+
+    async def _stop_of(self, session_id: str, send_id: int) -> dict | None:
+        for event in await self.engine.db.session_events_after(
+            send_id, event_type=TURN_STOPPED_EVENT, session_id=session_id, limit=20,
+        ):
+            details = event.get("details")
+            if isinstance(details, dict) and details.get("send_id") == send_id:
+                return details
+        return None
+
+    async def state(
+        self, row: dict, send_id: int | None = None, *, answer: str = "final",
+        offset: int = 0, max_chars: int = ANSWER_DEFAULT_CHARS, with_answer: bool = True,
+    ) -> dict:
+        """The state of a spawned session and of the turn of one of its
+        messages (default: the newest)."""
+        from nerve.agent.engine import TurnOutcome
+
+        engine = self.engine
+        db = engine.db
+        session_id = row["id"]
+        deliveries = await self._deliveries(session_id)
+        if send_id is None:
+            delivery = deliveries[0] if deliveries else None
+        else:
+            delivery = next((d for d in deliveries if d["id"] == send_id), None)
+        latest = delivery is not None and delivery is (deliveries[0] if deliveries else None)
+        spent = await db.get_session_effective_cost(session_id)
+        state: dict[str, Any] = {
+            "session_id": session_id,
+            "send_id": delivery["id"] if delivery else None,
+            "title": row.get("title"),
+            "status": "done",
+            "turns": len(deliveries),
+            "spent_usd": round(spent, 4),
+            "budget_usd": budget_of(row),
+        }
+        if delivery is None:
+            if send_id is not None:
+                state.update(status="failed", error_code=NOT_FOUND,
+                             error=f"No message {send_id} in this session")
+            return state
+        status, error, code, message_id = "running", None, None, None
+        record = await turn_delivery.turn_after(db, session_id, delivery["id"])
+        if record is None:
+            if not latest or not (
+                self._turn_busy(session_id) or turn_delivery.waits_to_start(engine, delivery)
+            ):
+                status, error, code = "failed", NOT_STARTED, NOT_STARTED_CODE
+        else:
+            details = record.get("details") or {}
+            if details.get("status") != RUNNING:
+                # The run ended before it started.
+                outcome = TurnOutcome(details.get("status") or "failed", details.get("error"))
+                status = "done" if outcome.ok else "failed"
+                error = None if outcome.ok else outcome.describe()
+            else:
+                message_id = details.get("message_id")
+                end = await self._turn_end(session_id, record["id"])
+                if end is not None:
+                    outcome = TurnOutcome(end.get("status") or "failed", end.get("error"))
+                    status = "done" if outcome.ok else "failed"
+                    error = None if outcome.ok else outcome.describe()
+                    if outcome.ok and latest and await self._continues(session_id, message_id):
+                        status = "running"
+        if status == "failed":
+            stop = await self._stop_of(session_id, delivery["id"])
+            if stop is not None:
+                code, error = stop.get("error_code"), stop.get("error") or error
+            elif error and CONTEXT_LOST in error:
+                code = CONTEXT_LOST_CODE
+            elif code is None:
+                code = INTERRUPTED if error and error.startswith("turn interrupted") else TURN_FAILED
+        if latest and status != "failed":
+            question = await turn_delivery.open_question(db, session_id)
+            if question is not None:
+                status = "waiting_for_answer"
+                state["question"] = question
+        state["status"] = status
+        if error is not None:
+            state["error"] = turn_delivery.cut(error, ERROR_MAX_CHARS)[0]
+            state["error_code"] = code
+        if message_id is not None:
+            others = await db.messages_between(session_id, message_id, role="user")
+            system_id = db.system_actor.actor_id if db.system_actor else None
+            state["intervening_messages"] = sum(
+                1 for m in others if m.get("actor_id") != system_id
+            )
+        if with_answer and status != "running" and message_id is not None:
+            text = await self._answer(session_id, message_id, answer)
+            offset = max(0, offset)
+            page = text[offset:offset + max_chars]
+            state["answer"] = page
+            state["answer_chars"] = len(text)
+            state["answer_offset"] = offset
+            if offset + len(page) < len(text):
+                state["next_answer_offset"] = offset + len(page)
+        return state
+
+    async def _continues(self, session_id: str, message_id: int | None) -> bool:
+        """Whether the runtime still works after the turn's end: background
+        work runs, or a turn that the runtime started by itself runs before
+        any later message."""
+        if self.engine.has_live_background_tasks(session_id):
+            return True
+        if not self.engine.is_session_running(session_id) or message_id is None:
+            return False
+        return await self.engine.db.first_message_id_after(session_id, "user", message_id) is None
+
+    async def _answer(self, session_id: str, message_id: int, mode: str) -> str:
+        db = self.engine.db
+        upper = await db.first_message_id_after(session_id, "user", message_id)
+        messages = await db.messages_between(session_id, message_id, upper, role="assistant")
+        return full_answer(messages) if mode == "full" else final_answer(messages)

@@ -190,12 +190,14 @@ class SessionManager:
         actor: Actor | None,
         cause: CauseArg = CAUSE_FROM_ACTOR,
         origin: Origin | None = None,
+        parent_session_id: str | None = None,
     ) -> dict:
         """Get an existing session or create a new one.
 
-        ``actor``, ``cause`` and ``origin`` (the trigger and origin details,
-        see :mod:`nerve.session_origin`) are only used when a row is actually
-        created.
+        ``actor``, ``cause``, ``origin`` (the trigger and origin details,
+        see :mod:`nerve.session_origin`) and ``parent_session_id`` (the
+        session that it nests under in the sidebar) are only used when a row
+        is actually created.
         An existing session keeps the creator and the cause it was stamped
         with, so re-resolving a session someone else started never
         re-attributes it. ``actor`` is required keyword-only, like the store
@@ -205,6 +207,7 @@ class SessionManager:
         if not session:
             session = await self._create_session(
                 session_id, title=title, source=source, metadata=metadata,
+                parent_session_id=parent_session_id,
                 backend=backend, model=model, cwd=cwd, actor=actor, cause=cause,
                 origin=origin,
             )

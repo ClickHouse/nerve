@@ -978,7 +978,10 @@ class ClaudeBackend:
             #
             # Also remove the tools of the MCP gateway's catalog that only the
             # runtime calls (``_runtime_only_tools``).
-            disallowed_tools=["CronCreate", "CronList", "CronDelete", *self._runtime_only_tools()],
+            disallowed_tools=[
+                "CronCreate", "CronList", "CronDelete", *self._runtime_only_tools(),
+                *sorted(spec.disallowed_builtins),
+            ],
             env=self._build_env(
                 cache_ttl=spec.cache_ttl,
                 inference_principal=spec.inference_principal,

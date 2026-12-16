@@ -17,6 +17,7 @@ import logging
 import uuid
 
 from nerve.agent.plan_service import plan_link
+from nerve.agent.spawn_policy import SPAWNED_SOURCE
 from nerve.agent.tools.registry import ToolContext, ToolResult, ToolSpec
 from nerve.agent.tools.schemas import (
     PLAN_APPROVE_SCHEMA,
@@ -372,6 +373,14 @@ async def plan_approve_handler(ctx: ToolContext, args: dict) -> ToolResult:
 
     if not ctx.db:
         return ToolResult.text("Database not available.")
+    session = await ctx.db.get_session(ctx.session_id) if ctx.session_id else None
+    if (session or {}).get("source") == SPAWNED_SOURCE:
+        # An approval starts paid work outside the caller's limits.
+        return ToolResult.text(
+            "plan_approve is not available in a session that another session "
+            "started.",
+            is_error=True,
+        )
     if args.get("implement_here"):
         return await _record_plan_approval(ctx, plan_id)
     if not ctx.engine:

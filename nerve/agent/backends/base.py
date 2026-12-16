@@ -53,6 +53,23 @@ class TurnRefusedError(BackendError):
     """
 
 
+# The error of a turn that must continue the session's conversation and
+# cannot (see ContextLostError).
+CONTEXT_LOST = (
+    "The conversation of this session cannot be resumed, so the message did "
+    "not run: a new conversation would not have the earlier turns"
+)
+
+
+class ContextLostError(TurnRefusedError):
+    """A turn that must continue the session's native conversation found no
+    conversation to resume: none is stored, the runtime no longer has it, or
+    the runtime dropped it at resume. Nothing of the turn was sent."""
+
+    def __init__(self) -> None:
+        super().__init__(CONTEXT_LOST)
+
+
 @dataclass
 class TurnInput:
     """One user turn, engine-normalized.
@@ -126,6 +143,10 @@ class SessionSpec:
     # exclusions: the ones of no use on the surface the session is read on
     # (nerve.agent.prompts.surface_excluded_tools).
     excluded_tools: frozenset[str] = frozenset()
+    # Built-in tools of the runtime that this session is not offered (a
+    # session that another session started cannot schedule a wakeup with
+    # Claude's ScheduleWakeup). A runtime without such a tool ignores it.
+    disallowed_builtins: frozenset[str] = frozenset()
     extra: dict[str, Any] = field(default_factory=dict)
 
 
@@ -382,7 +403,9 @@ def config_excluded_tools(config: Any, library: Any = None) -> set[str]:
     of the skills library (``library_search``, ``library_propose_change``,
     ``library_proposals``) exist only where Nerve reads a library and
     ``library`` (the engine's :class:`~nerve.skills.library.GatewayLibrary`)
-    has a library document; with no ``library`` they are left out.
+    has a library document; with no ``library`` they are left out. The
+    session tools (``session_create`` and the others) are left out while
+    ``sessions.spawn.enabled`` is off.
     """
     excluded: set[str] = set()
     if not config.outbound_channels:
@@ -402,6 +425,10 @@ def config_excluded_tools(config: Any, library: Any = None) -> set[str]:
     from nerve.skills.library_proposals import excluded_library_tools
 
     excluded.update(excluded_library_tools(config, library))
+    if not config.sessions.spawn.enabled:
+        from nerve.agent.spawn_policy import SESSION_TOOLS
+
+        excluded.update(SESSION_TOOLS)
     return excluded
 
 

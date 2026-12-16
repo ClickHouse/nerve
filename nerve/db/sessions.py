@@ -1057,6 +1057,30 @@ class SessionStore:
         ) as cursor:
             return [row[0] async for row in cursor]
 
+    async def sessions_spawned_by(
+        self, session_id: str, *, idempotency_key: str | None = None,
+        since: str | None = None, limit: int = -1,
+    ) -> list[dict]:
+        """The sessions that the session ``session_id`` started with the
+        agent's ``session_create`` tool (origin detail ``spawned_by``), the
+        session inserted last first, at most ``limit`` (``-1``: all). With
+        ``idempotency_key``, only the session of that key; with ``since`` (an
+        ISO time in UTC), only the sessions created at or after it."""
+        where = ["source = 'agent'", "json_extract(origin_detail, '$.spawned_by') = ?"]
+        params: list[object] = [session_id]
+        if idempotency_key is not None:
+            where.append("json_extract(origin_detail, '$.idempotency_key') = ?")
+            params.append(idempotency_key)
+        if since is not None:
+            where.append("created_at >= ?")
+            params.append(since)
+        async with self.db.execute(
+            f"SELECT * FROM sessions WHERE {' AND '.join(where)}"
+            " ORDER BY rowid DESC LIMIT ?",
+            (*params, limit),
+        ) as cursor:
+            return [dict(row) async for row in cursor]
+
     async def session_events_after(
         self, after_id: int, *, event_type: str, session_id: str | None = None,
         limit: int = -1,

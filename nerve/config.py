@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import os
 import re
 import unicodedata
@@ -3683,6 +3684,76 @@ class HouseOfAgentsConfig:
 
 
 @dataclass
+class SessionSpawnConfig:
+    """Limits of the sessions that the agent starts with ``session_create``
+    (see docs/agent-sessions.md). Read live: a reload takes effect at the
+    next tool call.
+
+    Budgets are dollars of recorded spend. The engine records the cost of a
+    turn when the turn ends, so the budgets are checked when a turn is
+    admitted, and one turn can spend past them; the turn time limit bounds
+    one turn.
+    """
+
+    enabled: bool = True
+    # How deep spawned sessions nest: 1 means that a spawned session cannot
+    # start sessions of its own.
+    max_depth: int = 1
+    # Spawned sessions of one caller that run a turn at the same time.
+    max_running_per_caller: int = 4
+    # Spawned sessions of the instance that run a turn at the same time.
+    max_running: int = 8
+    # Sessions that one caller can start in 24 hours.
+    max_created_per_caller_per_day: int = 50
+    # Turns (the first message and each session_send) of one spawned session.
+    max_turns_per_session: int = 20
+    # Wall-clock limit of one turn, from when it starts to run.
+    default_turn_timeout_seconds: int = 2700
+    max_turn_timeout_seconds: int = 7200
+    # A turn that has not started this long after its message is cancelled.
+    max_queue_seconds: int = 900
+    # The longest wait of one session_wait call. It is also kept 60 s below
+    # agent.cli_idle_timeout_seconds, after which a runtime reads a silent
+    # tool call as a hung one.
+    max_wait_seconds: int = 240
+    # The budget of a spawned session when the caller gives none, and the
+    # most that a caller can give.
+    default_budget_usd: float = 5.0
+    max_budget_usd: float = 30.0
+    # The recorded spend of all the sessions that one caller started, plus
+    # what their running turns may still spend, is kept at or below this.
+    max_caller_budget_usd: float = 30.0
+
+    @classmethod
+    @_coerced
+    def from_dict(cls, d: dict) -> SessionSpawnConfig:
+        def _int(key: str, default: int, floor: int) -> int:
+            value = _lenient_int(d.get(key), default, label=f"sessions.spawn.{key}")
+            return max(floor, value)
+
+        def _usd(key: str, default: float) -> float:
+            value = _lenient_float(d.get(key), default, label=f"sessions.spawn.{key}")
+            # NaN, infinity and values <= 0 give the default.
+            return value if math.isfinite(value) and value > 0 else default
+
+        return cls(
+            enabled=d.get("enabled", True),
+            max_depth=_int("max_depth", 1, 0),
+            max_running_per_caller=_int("max_running_per_caller", 4, 1),
+            max_running=_int("max_running", 8, 1),
+            max_created_per_caller_per_day=_int("max_created_per_caller_per_day", 50, 1),
+            max_turns_per_session=_int("max_turns_per_session", 20, 1),
+            default_turn_timeout_seconds=_int("default_turn_timeout_seconds", 2700, 60),
+            max_turn_timeout_seconds=_int("max_turn_timeout_seconds", 7200, 60),
+            max_queue_seconds=_int("max_queue_seconds", 900, 10),
+            max_wait_seconds=_int("max_wait_seconds", 240, 0),
+            default_budget_usd=_usd("default_budget_usd", 5.0),
+            max_budget_usd=_usd("max_budget_usd", 30.0),
+            max_caller_budget_usd=_usd("max_caller_budget_usd", 30.0),
+        )
+
+
+@dataclass
 class SessionsConfig:
     archive_after_days: int = 30
     interactive_archive_after_hours: int = 0  # Interactive (web/telegram/…) sessions auto-close after this many idle hours (0 = disabled; opt in via config). Starred sessions are exempt and never auto-close.
@@ -3696,6 +3767,8 @@ class SessionsConfig:
     sidebar_page_size: int = 50
     # Days a pending plan puts its session in the sidebar's "Needs you" group, counted from the proposal (0 = no limit). The Plans page still lists older plans.
     plan_attention_days: int = 7
+    # The sessions that the agent starts with session_create.
+    spawn: SessionSpawnConfig = field(default_factory=SessionSpawnConfig)
 
     @classmethod
     @_coerced
@@ -3711,6 +3784,7 @@ class SessionsConfig:
             star_project_hook=d.get("star_project_hook", False),
             sidebar_page_size=max(0, _lenient_int(d.get("sidebar_page_size"), 50)),
             plan_attention_days=max(0, _lenient_int(d.get("plan_attention_days"), 7)),
+            spawn=SessionSpawnConfig.from_dict(d.get("spawn") or {}),
         )
 
 

@@ -1112,6 +1112,7 @@ def _config(gateway_url: str = "http://192.0.2.1:3130") -> SimpleNamespace:
         outbound_channels=[], listing_channels=[], memory=SimpleNamespace(backend="memu"),
         artifacts=SimpleNamespace(publish=False, viewer_origin="", upload_origins=[]),
         mcp_gateway_url=gateway_url, sandbox=SimpleNamespace(enabled=False),
+        sessions=SimpleNamespace(spawn=SimpleNamespace(enabled=True)),
     )
 
 

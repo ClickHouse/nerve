@@ -15,6 +15,7 @@ from __future__ import annotations
 import json
 import logging
 
+from nerve.agent.spawn_policy import SPAWNED_SOURCE
 from nerve.agent.tools.registry import ToolContext, ToolResult, ToolSpec
 
 logger = logging.getLogger(__name__)
@@ -168,6 +169,12 @@ async def _reject_restricted(ctx: ToolContext) -> ToolResult | None:
         return ToolResult.text(
             "workflow-run sessions cannot start or kill review loops — a "
             "run's budget must bound all spend it causes.",
+            is_error=True,
+        )
+    if source == SPAWNED_SOURCE:
+        return ToolResult.text(
+            "A session that another session started cannot start or kill "
+            "review loops: its caller's limits must bound all spend it causes.",
             is_error=True,
         )
     return None
