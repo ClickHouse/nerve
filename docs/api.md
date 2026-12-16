@@ -1009,7 +1009,8 @@ every label and moves no stored row.
 |---|---|
 | `GET /api/actors` | `{ "actors": [...] }`, oldest first. One row per person plus the system principal, so a single call labels a whole list |
 
-`kind` is `human` or `system`.
+`kind` is `human`, `system`, or `agent` for another agent that the gateway
+admits on the MCP endpoint in external mode.
 
 `username` is the login name of the account behind a human actor, or `null` for
 the system principal and for an account that has not been given one. It is here
@@ -1725,6 +1726,10 @@ Response: {
   ...
 }
 ```
+
+The detail also has `created_by_actor_id`: the actor of the event that created
+the task, or `null` when no event names one. Its kind and name come from
+[`GET /api/actors`](#actors).
 
 Every task row (list, search, board, detail, the `task_updated` broadcast) has
 `created_session_id` (`null` when no session created the task) and

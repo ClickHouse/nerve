@@ -402,6 +402,18 @@ class TaskStore:
         ) as cursor:
             return [dict(row) async for row in cursor]
 
+    async def get_task_creator(self, task_id: str) -> str | None:
+        """The actor ID of the event that created the task (the first event
+        without a ``from_status``), or ``None`` when no such event names one:
+        a task older than the status history or the actor columns."""
+        async with self.db.execute(
+            "SELECT actor_id FROM task_events WHERE task_id = ? AND from_status IS NULL "
+            "ORDER BY id ASC LIMIT 1",
+            (task_id,),
+        ) as cursor:
+            row = await cursor.fetchone()
+        return row[0] if row else None
+
     async def get_status_entry_times(self, task_ids: list[str]) -> dict[str, str]:
         """When each task last *entered* its current status.
 

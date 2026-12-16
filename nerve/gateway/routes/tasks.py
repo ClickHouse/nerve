@@ -391,7 +391,13 @@ async def get_task(task_id: str):
     if file_path.exists():
         content = await asyncio.to_thread(file_path.read_text, encoding="utf-8")
     sessions = await deps.db.list_task_sessions(task_id)
-    return {**dict(task), "content": content, "sessions": sessions}
+    # The actor that created the task. Its kind and name come from
+    # GET /api/actors, as for the creator of a session.
+    creator = await deps.db.get_task_creator(task_id)
+    return {
+        **dict(task), "content": content, "sessions": sessions,
+        "created_by_actor_id": creator,
+    }
 
 
 @router.patch("/api/tasks/{task_id}")

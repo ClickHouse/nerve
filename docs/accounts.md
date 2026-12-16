@@ -109,8 +109,9 @@ password.
 
 ## Request identity
 
-Nerve resolves every authenticated request to either a human actor or the
-installation's system actor.
+Nerve resolves every authenticated request to a human actor or the
+installation's system actor, or, on the MCP endpoint in external mode, to
+another agent (see [External mode](#external-mode)).
 
 | Credential | Acts as |
 |---|---|
@@ -135,6 +136,7 @@ and names the person behind each request. See
 |---|---|
 | `X-Nerve-Actor-Context` header | The human actor that the header names |
 | `X-Nerve-Actor-Context` header on the MCP endpoint (`/mcp/v1`) | The human actor that the header names, only for a person who signed in at the gateway with an API token, and with only the tools that the header names. See [Calls from a person in external mode](external-mcp.md#calls-from-a-person-in-external-mode) |
+| `X-Nerve-Actor-Context` header that names another agent (`actor_kind` `agent`) | On the MCP endpoint only, the actor of kind `agent` that the header names, with only the tools that the header names. Every other route answers `403`. See [Calls from another agent](external-mcp.md#calls-from-another-agent) |
 | Login session | Refused with `401` |
 | Nerve CLI and internal API token | The system actor |
 | Backend and external MCP token | The system actor. The MCP endpoint reads it only from the `Authorization` header |
@@ -161,8 +163,10 @@ present, Nerve does not read `Authorization`, the `nerve_token` cookie or
 `?token=`. The gateway also sends the header on the WebSocket upgrade request.
 The connection keeps the actor of that request until it closes.
 
-Nerve adds an `actor_refs` row of kind `human` when it sees a principal for the
-first time, and writes the display name again when it changes. The row has no
+Nerve adds an `actor_refs` row of kind `human` (of kind `agent` for another
+agent) when it sees a principal for the first time, and writes the display
+name again when it changes. A principal keeps its kind: a header that names
+it with another kind gives `401`. The row has no
 `accounts` row. Nerve does not check the access of the person; the gateway
 does.
 
@@ -339,6 +343,7 @@ never changes it:
 | An external MCP client's session | None |
 | The session of a person's MCP client, in external mode | That person |
 | A session that a person's `agent_send` starts, in external mode | That person |
+| The session of another agent's MCP client, and a session that its `agent_send` starts, in external mode | That agent |
 
 Everything the agent does in a session (a tool call, a task it changes, a plan
 it approves, a session it starts) records the system actor as actor and the
