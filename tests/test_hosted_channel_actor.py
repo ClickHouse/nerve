@@ -11,7 +11,8 @@ person. In local mode, a nil principal, or the system actor's ID, the turn
 runs without an actor. Self-hosted channels set no actor.
 
 A batch of messages for one session runs as one turn for each consecutive run
-of messages from one actor.
+of messages from one actor in one conversation. Each turn runs with the
+channel of its own messages and answers to its own reply target.
 
 The author of an event can also name the person that the gateway linked to
 it. That person is attribution only. An observation stores and shows it, but
@@ -37,7 +38,7 @@ from nerve.agent.backends import claude as claude_backend
 from nerve.agent.engine import AgentEngine
 from nerve.channels.base import ChannelCapability, InboundMessage
 from nerve.channels.hosted.runtime import HostedChannelRuntime
-from nerve.channels.router import ChannelRouter
+from nerve.channels.router import ChannelRouter, _turns_by_conversation
 from nerve.config import NerveConfig, set_config
 from nerve.gateway import server as gateway_server
 from nerve.gateway.auth import AUTH_MODE_ENV, AUTH_MODE_EXTERNAL, pin_auth_mode
@@ -260,40 +261,66 @@ class TestStoredAttribution:
 
 
 class Recorder:
-    """The engine's run: records each turn and replies with its text."""
+    """The engine's run: records each turn and replies with its text.
 
-    def __init__(self, fail_for: str | None = None) -> None:
+    ``streams`` records the channel and the target that each turn streams
+    its answer to. A turn waits for *hold* when it is given.
+    """
+
+    def __init__(self, fail_for: str | None = None, hold: asyncio.Event | None = None) -> None:
         self.turns: list[tuple[str, str | None]] = []
+        self.streams: list[tuple[str, str]] = []
         self.fail_for = fail_for
+        self.hold = hold
+        self.running = asyncio.Event()
 
     async def run(self, **kwargs: Any) -> str:
         actor = kwargs["actor"]
         self.turns.append((kwargs["user_message"], actor.actor_id if actor else None))
+        self.running.set()
+        if self.hold is not None:
+            await self.hold.wait()
         if actor is not None and actor.actor_id == self.fail_for:
             raise RuntimeError("the turn failed")
         return f"reply to {kwargs['user_message']}"
 
 
-def batching_router(recorder: Recorder, channel: Any = None) -> ChannelRouter:
+def batching_router(recorder: Recorder, *channels: Any) -> ChannelRouter:
     engine = MagicMock()
     engine.sessions.get_active_session = AsyncMock(return_value="s1")
     engine.run = recorder.run
     router = ChannelRouter(engine)
     router.BATCH_DEBOUNCE = 0.05
-    router._channels["slack"] = channel or SimpleNamespace(name="slack", capabilities=set())
+    for channel in channels or [SimpleNamespace(name="slack", capabilities=set())]:
+        router._channels[channel.name] = channel
 
-    async def noop(*args, **kwargs):
-        return None
+    async def stream(channel: Any, target: str, session_id: str) -> None:
+        recorder.streams.append((channel.name, target))
 
-    router._setup_streaming = noop
+    router._setup_streaming = stream
     return router
 
 
-def said(text: str, actor_id: str | None) -> InboundMessage:
+def said(
+    text: str, actor_id: str | None, channel_name: str = "slack", target: str = "C1:1.1",
+) -> InboundMessage:
     return InboundMessage(
-        channel_name="slack", channel_key="slack:C1:1.1", sender_id="C1:1.1", text=text,
-        actor=person(actor_id) if actor_id else None,
+        channel_name=channel_name, channel_key=f"{channel_name}:{target}", sender_id=target,
+        text=text, actor=person(actor_id) if actor_id else None,
     )
+
+
+def plain_channel(name: str) -> SimpleNamespace:
+    return SimpleNamespace(name=name, capabilities=set())
+
+
+async def queued(router: ChannelRouter, count: int) -> None:
+    """Wait until *count* messages wait for the session of the router."""
+    async def waiting() -> None:
+        while len(router._pending_batches.get("s1", [])) < count:
+            await asyncio.sleep(0.001)
+
+    await asyncio.wait_for(waiting(), EVENT_TIMEOUT)
 
 
 THREAD = [
@@ -358,6 +385,78 @@ class TestBatchesSplitByActor:
         # The call of the first message runs the turns, so the cancellation
         # comes out of it.
         assert all(isinstance(r, asyncio.CancelledError) for r in [results[0], *results[2:]])
+
+
+class TestTurnsSplitByConversation:
+    async def test_a_message_of_another_channel_runs_with_its_own_channel(self):
+        hold = asyncio.Event()
+        recorder = Recorder(hold=hold)
+        router = batching_router(recorder, plain_channel("telegram"), plain_channel("slack"))
+
+        first = asyncio.create_task(router.handle_message(said("t1", ADA, "telegram", "42")))
+        await asyncio.wait_for(recorder.running.wait(), EVENT_TIMEOUT)
+        second = asyncio.create_task(router.handle_message(said("s1", ADA)))
+        await queued(router, 1)
+        hold.set()
+
+        assert await asyncio.gather(first, second) == ["reply to t1", "reply to s1"]
+        assert recorder.turns == [("t1", ADA), ("s1", ADA)]
+        assert recorder.streams == [("telegram", "42"), ("slack", "C1:1.1")]
+
+    async def test_messages_of_one_actor_in_two_conversations_are_two_turns(self):
+        recorder = Recorder()
+        router = batching_router(recorder)
+        messages = [
+            said("x1", ADA), said("x2", ADA), said("y1", ADA, target="C2:2.2"), said("x3", ADA),
+        ]
+
+        results = await asyncio.gather(*(router.handle_message(m) for m in messages))
+
+        assert recorder.turns == [("x1\n\nx2", ADA), ("y1", ADA), ("x3", ADA)]
+        assert recorder.streams == [("slack", "C1:1.1"), ("slack", "C2:2.2"), ("slack", "C1:1.1")]
+        assert results == ["reply to x1\n\nx2"] * 2 + ["reply to y1", "reply to x3"]
+
+    async def test_messages_without_an_actor_in_two_conversations_are_two_turns(self):
+        recorder = Recorder()
+        router = batching_router(recorder, plain_channel("telegram"), plain_channel("slack"))
+        messages = [said("t1", None, "telegram", "42"), said("s1", None), said("s2", None)]
+
+        results = await asyncio.gather(*(router.handle_message(m) for m in messages))
+
+        assert recorder.turns == [("t1", None), ("s1\n\ns2", None)]
+        assert recorder.streams == [("telegram", "42"), ("slack", "C1:1.1")]
+        assert results == ["reply to t1"] + ["reply to s1\n\ns2"] * 2
+
+    async def test_one_target_in_two_channels_is_two_conversations(self):
+        pending = [(said(t, ADA, name, "42"), None) for t, name in (("t1", "telegram"), ("d1", "discord"))]
+
+        turns = _turns_by_conversation(pending)
+
+        assert [[m.text for m, _ in turn] for turn in turns] == [["t1"], ["d1"]]
+
+    async def test_a_channel_unregistered_while_its_message_waits_fails_only_that_message(self):
+        hold = asyncio.Event()
+        recorder = Recorder(hold=hold)
+        slack = plain_channel("slack")
+        router = batching_router(recorder, plain_channel("telegram"), slack)
+
+        first = asyncio.create_task(router.handle_message(said("t1", ADA, "telegram", "42")))
+        await asyncio.wait_for(recorder.running.wait(), EVENT_TIMEOUT)
+        second = asyncio.create_task(router.handle_message(said("s1", ADA)))
+        await queued(router, 1)
+        third = asyncio.create_task(router.handle_message(said("t2", ADA, "telegram", "42")))
+        await queued(router, 2)
+        assert router.unregister(slack)
+        hold.set()
+
+        results = await asyncio.gather(first, second, third, return_exceptions=True)
+
+        assert results[0] == "reply to t1"
+        assert isinstance(results[1], ValueError)
+        assert str(results[1]) == "Unknown channel: slack"
+        assert results[2] == "reply to t2"
+        assert recorder.turns == [("t1", ADA), ("t2", ADA)]
+        assert recorder.streams == [("telegram", "42"), ("telegram", "42")]
 
 
 # ---------------------------------------------------------------------- #
