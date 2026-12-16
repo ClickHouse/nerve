@@ -1138,6 +1138,7 @@ async def real_db_service(db):
     config = MagicMock()
     config.timezone = "UTC"
     config.agent.cron_model = "test-model"
+    config.agent.resolved_cron_backend = "claude"
     engine = AsyncMock()
     engine.run_cron = AsyncMock(return_value=TurnResult("done", TurnOutcome()))
     engine.current_mcp_servers = MagicMock(return_value=[_server()])

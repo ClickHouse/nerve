@@ -1900,15 +1900,16 @@ class CronService:
                     current = None
                     rotated = True
 
-        if current and job.backend:
-            # A session never changes its backend, so a job that now names
-            # another one continues in a new chat.
+        if current:
+            # A session never changes its backend, so a job whose backend
+            # changed continues in a new chat.
+            backend = job.backend or self.config.agent.resolved_cron_backend
             session = await self.db.get_session(current)
             stored = str((session or {}).get("backend") or "claude")
-            if session and stored != job.backend:
+            if session and stored != backend:
                 await self._retire_session(
                     job.id, current,
-                    f"backend changed from {stored} to {job.backend}",
+                    f"backend changed from {stored} to {backend}",
                 )
                 current = None
                 rotated = True

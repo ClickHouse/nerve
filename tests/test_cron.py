@@ -73,6 +73,7 @@ def _make_cron_service(timezone_name: str = "UTC") -> CronService:
     config.cron.system_file = MagicMock()
     config.cron.jobs_file = MagicMock()
     config.agent.cron_model = "test-model"
+    config.agent.resolved_cron_backend = "claude"
     config.sessions.cron_session_mode = "per_run"
 
     engine = AsyncMock()
@@ -816,9 +817,35 @@ class TestCronJobBackend:
         cron_service.engine.schedule_memorize.assert_not_awaited()
 
     @pytest.mark.asyncio
-    async def test_persistent_job_without_backend_keeps_its_chat(self, cron_service):
-        """Only a job that names a backend starts a new chat for it: a change
-        of agent.cron_backend leaves the chats of other jobs as they are."""
+    async def test_persistent_job_whose_backend_was_cleared_starts_a_new_chat(
+        self, cron_service,
+    ):
+        """A job without a backend runs on agent.cron_backend with
+        agent.cron_model, so a chat left on the backend it named before is
+        retired."""
+        _map_current(cron_service, "cron:pers", {
+            "connected_at": _hours_ago(1),
+            "sdk_session_id": "sdk-123",
+            "status": "idle",
+            "backend": "codex",
+        })
+
+        await cron_service._run_job_inner(_pers_job(context_rotate_hours=24))
+
+        kwargs = cron_service.engine.run_persistent_cron.call_args.kwargs
+        assert kwargs["session_id"].startswith("cron:pers:")
+        assert kwargs["backend"] is None
+        assert kwargs["model"] == "test-model"
+        created = cron_service.engine.sessions.get_or_create.call_args.kwargs
+        assert created["backend"] is None
+        cron_service.engine.schedule_memorize.assert_awaited_once_with("cron:pers")
+
+    @pytest.mark.asyncio
+    async def test_persistent_job_without_backend_keeps_a_chat_on_the_cron_backend(
+        self, cron_service,
+    ):
+        """Dropping a `backend` equal to agent.cron_backend changes nothing."""
+        cron_service.config.agent.resolved_cron_backend = "codex"
         _map_current(cron_service, "cron:pers", {
             "connected_at": _hours_ago(1),
             "sdk_session_id": "sdk-123",

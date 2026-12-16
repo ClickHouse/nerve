@@ -151,9 +151,11 @@ jobs on Claude and others on Codex or Antigravity.
   shows it). At load, Nerve checks a backend's settings only when the config
   selects that backend. A job that names another backend finds a fault in its
   settings at its first run, which fails with the backend's error.
-- A session never changes its backend. A persistent job whose `backend`
-  changes starts a new chat at its next run. The old chat stays as it is, as
-  after a context rotation.
+- A session never changes its backend. A persistent job whose backend
+  changes starts a new chat at its next run. That is its `backend`, or
+  `agent.cron_backend` for a job without one, so removing `backend` also
+  starts a new chat unless it named the cron backend. The old chat stays as
+  it is, as after a context rotation.
 - A workflow job takes no `backend`: its `engine` selects the backend.
 
 ## Job Fields
