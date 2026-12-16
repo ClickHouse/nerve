@@ -20,6 +20,7 @@ from nerve.gateway.auth import ACTOR_CONTEXT_HEADER
 from nerve.mcp_server.handoff import AGENT_SEND, AGENT_SESSION, NOT_FOUND, ONLY_FOR_A_PERSON
 from nerve.mcp_server.person import AGENT_CREDENTIAL_DETAIL, PERSON_CREDENTIAL_DETAIL
 from nerve.mcp_server.session_tools import SESSION_SEARCH
+from nerve.notifications.service import NotificationService
 from nerve.session_origin import TRIGGER_CHAT, Origin
 from tests.test_mcp_handoff import (  # noqa: F401 (fixtures)
     _payload,
@@ -140,6 +141,19 @@ class TestAdmission:
         assert (status, body) == (403, {"error": detail})
         assert instance.calls == []
         assert await instance.db.list_sessions(limit=50) == []
+        # Refused before the actor is resolved: no row, so no kind is fixed.
+        assert await instance.db.get_actor_ref(HELPER) is None
+
+    async def test_a_refused_pair_does_not_fix_the_kind_of_an_id(self, instance, monkeypatch):
+        monkeypatch.setattr(actor_context, "check_actor_kind", lambda claims: None)
+        refused = _helper(instance, kind="agent", source="api", method="api_token")
+        assert (await _refusal(instance, refused))[0] == 403
+
+        person = Person(instance.signer, HELPER, "Helper", tools=[PROBE])
+        seen = json.loads(_text(await instance.result(person, None, PROBE)))
+
+        assert seen["actor_kind"] == "human"
+        assert (await instance.db.get_actor_ref(HELPER))["kind"] == "human"
 
     async def test_an_id_keeps_its_kind(self, instance):
         helper = _helper(instance)
@@ -311,6 +325,31 @@ class TestHandoff:
             alice, None, AGENT_SESSION, {"session_id": "alice-01"},
         ))
         assert state["session_id"] == "alice-01"
+
+    async def test_an_agent_answers_a_question_with_options_as_a_person_does(
+        self, instance, runtime,
+    ):
+        engine = instance.engine
+        engine.set_notification_service(NotificationService(engine.config, instance.db, engine))
+        helper = _helper(instance, tools=HANDOFF)
+        sent = await _send(instance, helper, None, "deploy it")
+        session_id = sent["session_id"]
+        await _read(instance, helper, None, session_id)
+        await _settle(instance, session_id)
+        await instance.db.create_notification(
+            "n-1", session_id, "question", "Which region?", options=["eu", "us"],
+        )
+
+        answered = await _send(instance, helper, None, "eu", session_id)
+        await _read(instance, helper, None, session_id)
+        await _settle(instance, session_id)
+
+        assert answered == {"session_id": session_id, "status": "running"}
+        notification = await instance.db.get_notification("n-1")
+        assert (notification["status"], notification["answer"]) == ("answered", "eu")
+        assert notification["answered_by_actor_id"] == HELPER
+        assert "[Answer to: Which region?]\n\neu" in runtime.turns[-1]
+        assert "From agent" not in runtime.turns[-1]
 
     async def test_session_search_refuses_an_agent(self, instance):
         helper = _helper(instance, tools=[SESSION_SEARCH, *HANDOFF])

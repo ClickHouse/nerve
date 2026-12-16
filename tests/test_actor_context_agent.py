@@ -9,10 +9,21 @@ application other than the MCP endpoint refuses it (see
 
 from __future__ import annotations
 
-import pytest
+import uuid
+from types import SimpleNamespace
+from unittest.mock import MagicMock
 
+import httpx
+import pytest
+from fastapi import FastAPI
+
+from nerve.channels.router import ChannelRouter
 from nerve.gateway import auth
-from nerve.gateway.auth import ACTOR_CONTEXT_HEADER, AGENT_ACTOR_DETAIL
+from nerve.gateway.auth import (
+    ACTOR_CONTEXT_HEADER,
+    AGENT_ACTOR_DETAIL,
+    create_mcp_session_token,
+)
 from nerve.identity import ACTOR_KIND_AGENT, ACTOR_KINDS, Actor
 from tests.test_actor_context_verify import (  # noqa: F401 (fixtures)
     NOW,
@@ -27,7 +38,13 @@ from tests.test_actor_context_verify import (  # noqa: F401 (fixtures)
     verifier,
     ws_instance,
 )
-from tests.test_external_auth import _close_code
+from tests.test_external_auth import (  # noqa: F401 (fixtures)
+    _as,
+    _bearer,
+    _close_code,
+    external,
+    install,
+)
 
 HELPER = "3c1f7e2a-9b4d-4c6e-8f0a-1b2c3d4e5f60"
 AGENT_LINK = {"source": "agent_link", "authentication_method": "agent_token"}
@@ -160,3 +177,61 @@ class TestApplication:
 
         assert code == 4001
         assert server._live_sockets == {}
+
+
+# --------------------------------------------------------------------------- #
+#  Other ways in                                                               #
+# --------------------------------------------------------------------------- #
+
+
+def _worker_app(monkeypatch) -> FastAPI:
+    from nerve.config import get_config
+    from nerve.gateway.routes import codex as codex_routes
+
+    monkeypatch.setattr(
+        codex_routes, "get_deps",
+        lambda: SimpleNamespace(engine=SimpleNamespace(config=get_config())),
+    )
+    app = FastAPI()
+    app.include_router(codex_routes.router)
+    return app
+
+
+@pytest.mark.asyncio
+class TestOtherWaysIn:
+    async def test_a_channel_event_for_an_agents_id_has_no_actor(self, db, external):
+        await db.upsert_external_actor(HELPER, "Helper", kind=ACTOR_KIND_AGENT)
+        engine = MagicMock()
+        engine.db = db
+
+        actor = await ChannelRouter(engine).actor_for_principal(
+            uuid.UUID(HELPER), display_name="Someone",
+        )
+
+        assert actor is None
+        row = await db.get_actor_ref(HELPER)
+        assert (row["kind"], row["display_name"]) == ("agent", "Helper")
+
+    async def test_the_worker_token_route_refuses_the_actor_context(
+        self, install, monkeypatch,
+    ):
+        from nerve.gateway.routes.codex import WORKER_TOKEN_HEADER_DETAIL
+
+        token = create_mcp_session_token(auth.effective_jwt_secret(), "engine-sess-1")
+        worker = {"worker_id": "ultracode-0123456789abcdef"}
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=_worker_app(monkeypatch)),
+            base_url="http://nerve-test",
+        ) as client:
+            refused = await client.post(
+                "/api/codex/worker-token",
+                headers={**_bearer(token), **_as(HELPER, "Helper")},
+                json=worker,
+            )
+            exchanged = await client.post(
+                "/api/codex/worker-token", headers=_bearer(token), json=worker,
+            )
+
+        assert refused.status_code == 403
+        assert refused.json()["detail"] == WORKER_TOKEN_HEADER_DETAIL
+        assert exchanged.status_code == 200
