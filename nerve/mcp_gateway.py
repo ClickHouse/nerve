@@ -240,6 +240,13 @@ UPSTREAM_TIMEOUT_MESSAGE = "MCP server timed out"
 SESSION_ENDED_MESSAGE = "MCP server session ended; the state of earlier calls is lost"
 
 
+# What httpx raises when an open connection breaks under a request: while it is
+# written, while its answer is read, or closed by the peer with no answer.
+_CONNECTION_BROKE = (
+    httpx.ReadError, httpx.WriteError, httpx.CloseError, httpx.RemoteProtocolError,
+)
+
+
 class GatewayCallError(Exception):
     """A tool call that produced no tool result.
 
@@ -248,9 +255,11 @@ class GatewayCallError(Exception):
     ``reason`` the gateway's reason code for a response without a JSON-RPC
     message. ``retryable`` says whether the same call may succeed later;
     ``timed_out`` that the request was sent and no answer came in time (the
-    gateway was reached; the upstream may still be working on it);
-    ``rpc_message`` the JSON-RPC error's message as received. The message
-    never holds an argument or a credential.
+    gateway was reached; the upstream may still be working on it); ``cut``
+    that the connection broke under the call (the gateway was reached and
+    went away before its answer came: a restart closes the connections it
+    holds); ``rpc_message`` the JSON-RPC error's message as received. The
+    message never holds an argument or a credential.
     """
 
     def __init__(
@@ -263,6 +272,7 @@ class GatewayCallError(Exception):
         retryable: bool = False,
         retry_after: float | None = None,
         timed_out: bool = False,
+        cut: bool = False,
         rpc_message: str = "",
     ):
         super().__init__(message)
@@ -272,6 +282,7 @@ class GatewayCallError(Exception):
         self.retryable = retryable
         self.retry_after = retry_after
         self.timed_out = timed_out
+        self.cut = cut
         self.rpc_message = rpc_message
 
 
@@ -405,6 +416,7 @@ class McpGatewayServer:
             raise GatewayCallError(
                 f"MCP gateway request for {name} failed ({type(e).__name__})",
                 retryable=True,
+                cut=isinstance(e, _CONNECTION_BROKE),
             ) from None
         message = _jsonrpc_message(response)
         error = message.get("error") if isinstance(message, dict) else None

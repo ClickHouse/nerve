@@ -2771,7 +2771,11 @@ call gets no answer
 in time (a read gives up long before the gateway's call limit, extraction a
 little after it), calls fail at once for 15 seconds, doubling with each such
 failure in a row up to 5 minutes: the gateway's own circuit does not count
-calls Nerve gave up on. The catalog is read at most every 30 seconds, also
+calls Nerve gave up on. A connection that broke under a call does not start
+that wait: a gateway that restarts closes the connections it holds, so the
+call in flight fails (a read goes again once, a batch waits for the sweep)
+and the calls after it are sent on a new connection. The catalog is read at
+most every 30 seconds, also
 while none could be read; a policy refusal makes the next call read it again,
 and the one HTTP client for Loom's URL is kept until the catalog names
 another. A request Loom refused as invalid is logged, not retried, except a
