@@ -71,7 +71,7 @@ from nerve.gateway.auth import (
     resolve_external_actor,
 )
 from nerve.gateway.actor_context import AGENT_CREDENTIAL
-from nerve.identity import Actor, ActorResolutionError
+from nerve.identity import ACTOR_KIND_AGENT, Actor, ActorResolutionError
 
 if TYPE_CHECKING:
     from mcp.server.context import ServerRequestContext
@@ -156,7 +156,9 @@ async def admit_person(
         # adds or renames no actor_refs row.
         raise PersonRefused(403, UNVERIFIED_DETAIL)
     try:
-        actor = await resolve_external_actor(store, values, Request(scope), allow_agent=True)
+        actor = await resolve_external_actor(
+            store, values, Request(scope), allow_agent=True, before_write=_credential_fits,
+        )
     except ActorKeysUnavailable as e:
         raise PersonRefused(503, str(e)) from e
     except ActorResolutionError as e:
@@ -169,12 +171,7 @@ async def admit_person(
         credential = actor_context_credential(values[0])
     except ActorContextError:  # pragma: no cover - resolved above, so readable
         credential = (None, None)
-    # The credential fits the kind: the check of the header makes sure of it
-    # too, and this endpoint does not rely on that alone.
-    if actor.is_agent:
-        if credential != AGENT_CREDENTIAL:
-            raise PersonRefused(403, AGENT_CREDENTIAL_DETAIL)
-    elif credential != PERSON_CREDENTIAL:
+    if credential != PERSON_CREDENTIAL and not actor.is_agent:
         raise PersonRefused(403, PERSON_CREDENTIAL_DETAIL)
     try:
         tools = actor_context_mcp_tools(values[0])
@@ -182,6 +179,22 @@ async def admit_person(
     except ActorContextError as e:
         raise PersonRefused(401, str(e)) from e
     return actor, tools if tools is not None else frozenset(), client
+
+
+def _credential_fits(kind: str, value: str) -> None:
+    """Refuse an actor context whose credential does not fit its kind,
+    before the actor is written: another agent only over an agent link, and
+    a person never with the agent link's pair. The check of the header makes
+    sure of it too, and this endpoint does not rely on that alone."""
+    try:
+        credential = actor_context_credential(value)
+    except ActorContextError:  # pragma: no cover - read just before, so readable
+        credential = (None, None)
+    if kind == ACTOR_KIND_AGENT:
+        if credential != AGENT_CREDENTIAL:
+            raise PersonRefused(403, AGENT_CREDENTIAL_DETAIL)
+    elif credential == AGENT_CREDENTIAL:
+        raise PersonRefused(403, PERSON_CREDENTIAL_DETAIL)
 
 
 def _let_through_unchecked(scope: Scope) -> bool:

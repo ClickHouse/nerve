@@ -19,6 +19,7 @@ import os
 import re
 import sqlite3
 from datetime import datetime, timedelta, timezone
+from collections.abc import Callable
 from typing import TYPE_CHECKING
 from uuid import UUID, uuid4
 
@@ -839,6 +840,7 @@ async def resolve_external_actor(
     connection: Request | WebSocket,
     *,
     allow_agent: bool = False,
+    before_write: Callable[[str, str], None] | None = None,
 ) -> Actor:
     """Resolve the actor context header of a request to its actor.
 
@@ -850,6 +852,9 @@ async def resolve_external_actor(
     agent, an actor of kind ``agent``. Only the MCP endpoint serves another
     agent, and passes ``allow_agent``: for every other route and WebSocket
     this function raises :class:`ActorNotAllowed`, before it writes anything.
+    ``before_write``, when given, is called with the kind and the header
+    value after the header is read (and checked), before anything is
+    written: what it raises refuses the request and leaves no row.
 
     Adds the ``actor_refs`` row on first sight and writes a changed display
     name, before the request can write anything that refers to the actor.
@@ -867,6 +872,8 @@ async def resolve_external_actor(
         raise ActorResolutionError(str(e)) from e
     if kind == ACTOR_KIND_AGENT and not allow_agent:
         raise ActorNotAllowed(AGENT_ACTOR_DETAIL)
+    if before_write is not None:
+        before_write(kind, values[0])
     try:
         if kind == ACTOR_KIND_AGENT:
             await store.upsert_external_actor(actor_id, display_name, kind=kind)
