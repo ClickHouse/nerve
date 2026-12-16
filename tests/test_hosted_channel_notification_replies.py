@@ -134,6 +134,15 @@ async def answers(hosted: Hosted, turns: int = 1) -> list[tuple[str, dict[str, A
     return [(body(send), send["destination"]) for send in hosted.gateway.sent_operations("send")]
 
 
+async def turn_marks(hosted: Hosted) -> dict[str, Any]:
+    """The message that a completed turn's typing and done reactions mark, in that order."""
+    await hosted.gateway.wait_for(lambda: len(hosted.gateway.sent_operations("reaction")) >= 2)
+    typing, done = hosted.gateway.sent_operations("reaction")
+    assert [typing["reaction"]["name"], done["reaction"]["name"]] == ["\U0001f440", "✅"]
+    assert done["target"] == typing["target"]
+    return typing["target"]
+
+
 # ---------------------------------------------------------------------- #
 #  A card that is a message of the notification conversation              #
 # ---------------------------------------------------------------------- #
@@ -161,8 +170,7 @@ class TestReplyUnderACard:
 
         thread = in_thread(conversation, card_id)
         assert await answers(hosted) == [("⏳", thread), ("The report is fine.", thread)]
-        [typing] = hosted.gateway.sent_operations("reaction")
-        assert typing["target"] == {**thread, "message": {"id": REPLY_ID}}
+        assert await turn_marks(hosted) == {**thread, "message": {"id": REPLY_ID}}
         [placeholder] = hosted.gateway.sent_operations("delete")
         assert placeholder["target"]["thread"] == {"id": card_id}
 
@@ -295,8 +303,7 @@ class TestReplyUnderACopy:
 
         thread = in_thread(MEMBER_DM, COPY_THREAD)
         assert await answers(hosted) == [("⏳", thread), ("The report is fine.", thread)]
-        [typing] = hosted.gateway.sent_operations("reaction")
-        assert typing["target"] == {**thread, "message": {"id": REPLY_ID}}
+        assert await turn_marks(hosted) == {**thread, "message": {"id": REPLY_ID}}
 
     async def test_a_reaction_and_a_file_of_the_session_go_to_the_thread_too(self, hosted, tmp_path):
         stream = await notify_stream(hosted)

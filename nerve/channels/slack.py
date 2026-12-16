@@ -1813,6 +1813,7 @@ class SlackChannel(BaseChannel):
         Slack has no typing indicator a bot may raise, and a "thinking…"
         message would be one more post to clean up. A reaction on the message
         being answered says the same thing and disappears with it.
+        :meth:`send_done` adds ✅ to it when the turn completes.
         """
         if not self.is_available:
             return
@@ -1827,6 +1828,18 @@ class SlackChannel(BaseChannel):
         except Exception as e:
             # already_reacted is the normal case on a follow-up message.
             logger.debug("Slack reactions.add (ack) failed: %s", e)
+
+    async def send_done(self, target: str, message_id: str) -> None:
+        """Mark the message that a completed turn answered with a ``white_check_mark`` reaction."""
+        if not self.is_available:
+            return
+        channel_id, _ = parse_target(target)
+        try:
+            await self._web.reactions_add(
+                channel=channel_id, timestamp=message_id, name="white_check_mark",
+            )
+        except Exception as e:
+            logger.debug("Slack reactions.add (done) failed: %s", e)
 
     async def set_reaction(self, target: str, message_id: Any, emoji: str) -> None:
         """Set an emoji reaction on a message."""

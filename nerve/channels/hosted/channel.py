@@ -69,7 +69,8 @@ the provider that supports the operation. :meth:`send` posts CommonMark text
 in parts of at most the connection's advisory ``text_characters``. Streaming
 uses a placeholder message, edits paced by ``edit_interval_millis``, and a
 delete. The typing indicator is an ``eyes`` reaction on the message that
-started the turn. The gateway decides where the agent may post: a
+started the turn, and a turn that completes adds a ``white_check_mark``
+reaction to that message. The gateway decides where the agent may post: a
 ``forbidden`` result of a send is a refusal, not a transport failure.
 
 The one connection of the provider that advertises ``conversation_list``,
@@ -131,7 +132,7 @@ import uuid
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Awaitable, Callable, Mapping
+from typing import TYPE_CHECKING, Any, Awaitable, Callable, Coroutine, Mapping
 
 from nerve.agent.engine import NotAcceptingTurnsError, SessionClosedError
 from nerve.channels.access import Decision, Identity, PatternGate, needs_name_resolution
@@ -226,6 +227,7 @@ DEFAULT_TEXT_CHARACTERS = 3900
 DEFAULT_EDIT_INTERVAL_MILLIS = 1200
 PLACEHOLDER_TEXT = "⏳"
 TYPING_REACTION = "\U0001f440"
+DONE_REACTION = "\u2705"
 # What the agent learns when the gateway refuses a message. The gateway's
 # reason is telemetry, so it is not passed on.
 REFUSAL_REASON = "the channel gateway does not allow a message to this destination"
@@ -530,8 +532,10 @@ class HostedChannel(BaseChannel):
         )
         # reply target -> (conversation, message) of its latest turn message.
         self._last_inbound: collections.OrderedDict[str, tuple[str, str]] = collections.OrderedDict()
-        # Turn messages that already carry the typing reaction.
-        self._typing_marked: collections.OrderedDict[tuple[str, str], None] = collections.OrderedDict()
+        # Turn messages that already carry the typing reaction, with the task
+        # that sends it, and those that carry the done reaction.
+        self._typing_marked: collections.OrderedDict[tuple[str, str], asyncio.Task] = collections.OrderedDict()
+        self._done_marked: collections.OrderedDict[tuple[str, str], None] = collections.OrderedDict()
         # (conversation, message) -> start time of its latest edit.
         self._last_edit: collections.OrderedDict[tuple[str, str], float] = collections.OrderedDict()
         self._editing: set[tuple[str, str]] = set()
@@ -881,12 +885,34 @@ class HostedChannel(BaseChannel):
         latest = self._last_inbound.get(target)
         if latest is None or latest in self._typing_marked:
             return
-        _remember(self._typing_marked, latest, None, _TARGET_CACHE_MAX)
-        task = asyncio.create_task(
-            self._react(target, latest[1], TYPING_REACTION, rate_limit_retries=0, stream_wait=0),
-        )
+        typing = self._react_in_background(self._react(
+            target, latest[1], TYPING_REACTION, rate_limit_retries=0, stream_wait=0,
+        ))
+        _remember(self._typing_marked, latest, typing, _TARGET_CACHE_MAX)
+
+    async def send_done(self, target: str, message_id: str) -> None:
+        """Mark a message that carries the typing reaction with a ``white_check_mark`` reaction, once.
+
+        Sent in the background after the typing reaction, so it comes second.
+        """
+        conversation, _ = parse_target(target)
+        key = (conversation, message_id)
+        typing = self._typing_marked.get(key)
+        if typing is None or key in self._done_marked:
+            return
+        _remember(self._done_marked, key, None, _TARGET_CACHE_MAX)
+
+        async def react() -> None:
+            await asyncio.wait([typing])
+            await self._react(target, message_id, DONE_REACTION, rate_limit_retries=0, stream_wait=0)
+
+        self._react_in_background(react())
+
+    def _react_in_background(self, reaction: Coroutine[Any, Any, None]) -> asyncio.Task:
+        task = asyncio.create_task(reaction)
         self._background.add(task)
         task.add_done_callback(self._background.discard)
+        return task
 
     async def _react(self, target: str, message_id: str, name: str, **options: Any) -> None:
         try:

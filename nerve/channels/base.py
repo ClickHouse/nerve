@@ -228,6 +228,13 @@ class BaseChannel(abc.ABC):
         Only called if channel declares TYPING_INDICATOR capability.
         """
 
+    async def send_done(self, target: str, message_id: str) -> None:
+        """Mark *message_id*, the message that a completed turn answered.
+
+        A failed or stopped turn gets no mark. Only called if channel
+        declares TYPING_INDICATOR capability.
+        """
+
     # ------------------------------------------------------------------ #
     #  Optional: reactions support                                          #
     #  Only called if channel declares ChannelCapability.REACTIONS.         #

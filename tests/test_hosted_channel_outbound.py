@@ -216,9 +216,13 @@ class TestStreamedReply:
             assert edit["operation"]["edit"]["target"]["message"]["id"] == PLACEHOLDER_ID
             assert body(edit["operation"]["edit"]).endswith("⏳⏳⏳")
         assert hosted.gateway.sent_operations("delete")[0]["target"]["message"]["id"] == PLACEHOLDER_ID
-        [typing] = hosted.gateway.sent_operations("reaction")
+        # The completed turn marks its message with the typing reaction, then the done one.
+        await hosted.gateway.wait_for(lambda: len(records(hosted, "reaction")) == 2)
+        typing, done = hosted.gateway.sent_operations("reaction")
         assert typing["target"]["message"]["id"] == message_id
         assert typing["reaction"] == {"action": "add", "name": "\U0001f440"}
+        assert done["target"] == typing["target"]
+        assert done["reaction"] == {"action": "add", "name": "✅"}
 
     async def test_a_refused_final_message_becomes_a_final_edit(self, hosted):
         stream = await hosted.stream(advertise=False)
@@ -517,6 +521,24 @@ class TestReactions:
         [reaction] = hosted.gateway.sent_operations("reaction")
         assert reaction["target"]["message"]["id"] == message_id
         assert reaction["reaction"]["name"] == "\U0001f440"
+
+    async def test_done_marks_only_a_message_with_the_typing_mark_and_once(self, hosted):
+        stream = await hosted.stream()
+        message_id = await direct_turn(hosted, stream)
+        await hosted.turns.wait_for(1)
+        await hosted.gateway.wait_for(lambda: len(records(hosted, "reaction")) == 1)
+        channel = hosted.runtime.channels["slack"]
+        target = f"D0DIRECT:{message_id}"
+
+        await channel.send_done(target, "1700000400.000999")
+        await channel.send_done(target, message_id)
+        await channel.send_done(target, message_id)
+        await hosted.gateway.wait_for(lambda: len(records(hosted, "reaction")) == 2)
+        await asyncio.sleep(0.1)
+
+        typing, done = hosted.gateway.sent_operations("reaction")
+        assert done["target"] == typing["target"]
+        assert done["reaction"] == {"action": "add", "name": "✅"}
 
     async def test_reactions_use_emoji_and_map_short_names(self, hosted):
         stream = await hosted.stream()
