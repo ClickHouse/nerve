@@ -42,6 +42,14 @@ offers them only to a request whose limit names them (``limited`` of
 :func:`~nerve.mcp_server.server.build_mcp_server`): a person's request, in
 external mode, when the actor context of the request names them. A token
 client and local mode do not get them.
+
+Another agent that the gateway admits (an actor of kind ``agent``, see
+:mod:`nerve.mcp_server.person`) gets them too, when its actor context names
+them, with two differences. Its ``session_id`` must name a session that this
+agent created (see :func:`person_session`): any other ID is answered as an ID
+that does not exist. And the text that the model receives starts with the line
+``From agent <name>:`` and an empty line (see :func:`_from_agent`), so that
+the model tells another agent from its own people.
 """
 
 from __future__ import annotations
@@ -150,8 +158,25 @@ async def _one_send_per_key(person: Actor, key: str | None) -> AsyncIterator[Non
 
 
 def _person(ctx: ToolContext) -> Actor | None:
+    """The person of the call, or ``None`` for each other caller, another
+    agent too."""
     actor = ctx.actor
     return actor if actor is not None and actor.is_human else None
+
+
+def _caller(ctx: ToolContext) -> Actor | None:
+    """The person or the other agent of the call, or ``None``."""
+    actor = ctx.actor
+    return actor if actor is not None and (actor.is_human or actor.is_agent) else None
+
+
+def _from_agent(caller: Actor, message: str) -> str:
+    """The text that the model receives for ``message``: as it is from a
+    person, and after the line ``From agent <name>:`` and an empty line from
+    another agent."""
+    if not caller.is_agent:
+        return message
+    return f"From agent {caller.display_name or caller.actor_id}:\n\n{message}"
 
 
 def _json(payload: dict[str, Any], *, is_error: bool = False) -> ToolResult:
@@ -164,13 +189,23 @@ def _cut(text: str, limit: int) -> tuple[str, bool]:
     return (text, False) if len(text) <= limit else (text[:limit], True)
 
 
-async def person_session(db: Any, session_id: str) -> dict | None:
+async def person_session(
+    db: Any, session_id: str, caller: Actor | None = None,
+) -> dict | None:
     """The row of ``session_id`` when the tools accept it, as the web chat
     does: each session that exists, of each source and of each creator, also
     an archived one. A deleted session has no row. The engine refuses a turn
     as for a message in the web chat (a session that closes meanwhile, a
-    drain, a full queue)."""
-    return await db.get_session(session_id)
+    drain, a full queue).
+
+    For another agent (``caller`` of kind ``agent``), only a session that
+    this agent created: the row of any other session is ``None``, as for an
+    ID that does not exist."""
+    row = await db.get_session(session_id)
+    if row is not None and caller is not None and caller.is_agent:
+        if row.get("created_by_actor_id") != caller.actor_id:
+            return None
+    return row
 
 
 async def _agent_send_session(db: Any, person: Actor, session_id: str) -> dict | None:
@@ -402,13 +437,14 @@ async def agent_send_handler(ctx: ToolContext, args: dict) -> ToolResult:
     of it ran or runs, and it goes in with the key when none did. Sends of
     one person with one key run one after the other.
     """
-    person = _person(ctx)
+    person = _caller(ctx)
     if person is None or ctx.engine is None or ctx.db is None:
         return ToolResult.text(ONLY_FOR_A_PERSON, is_error=True)
     engine = ctx.engine
     message = args["message"]
     if not message.strip():
         return ToolResult.text("The message is empty", is_error=True)
+    message = _from_agent(person, message)
     key = args.get("idempotency_key")
     if key is not None and not IDEMPOTENCY_KEY.fullmatch(key):
         return ToolResult.text(BAD_KEY, is_error=True)
@@ -421,7 +457,7 @@ async def agent_send_handler(ctx: ToolContext, args: dict) -> ToolResult:
     msg_id = _msg_id(person, key)
     async with _one_send_per_key(person, key):
         if session_id:
-            if await person_session(ctx.db, session_id) is None:
+            if await person_session(ctx.db, session_id, person) is None:
                 return ToolResult.text(NOT_FOUND.format(session_id=session_id), is_error=True)
             if msg_id is not None and engine.client_msg_seen(session_id, msg_id):
                 return await _sent(engine, session_id)
@@ -592,12 +628,12 @@ async def _turn_ahead(engine: "AgentEngine", session_id: str) -> bool:
 
 
 async def agent_session_handler(ctx: ToolContext, args: dict) -> ToolResult:
-    person = _person(ctx)
+    person = _caller(ctx)
     if person is None or ctx.engine is None or ctx.db is None:
         return ToolResult.text(ONLY_FOR_A_PERSON, is_error=True)
     engine = ctx.engine
     session_id = args["session_id"]
-    row = await person_session(ctx.db, session_id)
+    row = await person_session(ctx.db, session_id, person)
     if row is None:
         return ToolResult.text(NOT_FOUND.format(session_id=session_id), is_error=True)
 

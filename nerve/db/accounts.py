@@ -9,6 +9,10 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 
+class ActorKindConflict(ValueError):
+    """An actor that the gateway names has a stored row of another kind."""
+
+
 BOOTSTRAP_CREDENTIAL_SOURCES = ("config", "none")
 CREDENTIAL_SOURCES = ("config", "local", "none")
 JWT_SECRET_NAME = "jwt_secret"
@@ -313,28 +317,39 @@ class AccountStore:
         return await self.get_actor_ref(actor_id)
 
     async def upsert_external_actor(
-        self, actor_id: str, display_name: str | None,
+        self, actor_id: str, display_name: str | None, *, kind: str = "human",
     ) -> None:
-        """Add a human actor that the gateway names, or write its new name.
+        """Add an actor that the gateway names, or write its new name.
 
-        ``_external_actor_names`` holds the last name written for each ID in
-        this process. When the name is the same, no statement runs, so a
-        normal request does not take the SQLite write lock.
+        *kind* is ``human`` for a person and ``agent`` for another agent
+        (see :mod:`nerve.identity`). ``_external_actor_names`` holds the kind
+        and the last name written for each ID in this process. When both are
+        the same, no statement runs, so a normal request does not take the
+        SQLite write lock.
 
         Raises :class:`sqlite3.IntegrityError` for the system actor's ID: the
-        trigger ``system_actor_cannot_be_replaced`` aborts the insert.
+        trigger ``system_actor_cannot_be_replaced`` aborts the insert. Raises
+        :class:`ActorKindConflict`, and writes nothing, when the row of the ID
+        has another kind: an ID never changes its kind.
         """
         written = self._external_actor_names
-        if actor_id in written and written[actor_id] == display_name:
+        if written.get(actor_id) == (kind, display_name):
             return
         await self._write(
             """INSERT INTO actor_refs (id, kind, display_name, created_at)
-               VALUES (?, 'human', ?, ?)
+               VALUES (?, ?, ?, ?)
                ON CONFLICT(id) DO UPDATE SET display_name = excluded.display_name
-               WHERE actor_refs.display_name IS NOT excluded.display_name""",
-            (actor_id, display_name, _now()),
+               WHERE actor_refs.kind = excluded.kind
+                 AND actor_refs.display_name IS NOT excluded.display_name""",
+            (actor_id, kind, display_name, _now()),
         )
-        written[actor_id] = display_name
+        async with self.db.execute(
+            "SELECT kind FROM actor_refs WHERE id = ?", (actor_id,)
+        ) as cursor:
+            row = await cursor.fetchone()
+        if row is None or row[0] != kind:
+            raise ActorKindConflict(f"actor {actor_id} is not of kind {kind!r}")
+        written[actor_id] = (kind, display_name)
 
     async def ensure_external_actor(
         self, actor_id: str, display_name: str | None = None,

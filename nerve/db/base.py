@@ -438,8 +438,9 @@ class Database(
         # connect and kept by create_session, get_session and delete_session;
         # a session's cause never changes. Read through session_cause().
         self._session_causes: dict[str, str | None] = {}
-        # Actor ID to the last display name upsert_external_actor() wrote.
-        self._external_actor_names: dict[str, str | None] = {}
+        # Actor ID to the kind and the last display name that
+        # upsert_external_actor() wrote.
+        self._external_actor_names: dict[str, tuple[str, str | None]] = {}
         # The state-file modes connect() found after its repair. The identity
         # bootstrap reads this before it stores a signing secret in the
         # database (nerve.migrate._refuse_insecure_secret_storage).

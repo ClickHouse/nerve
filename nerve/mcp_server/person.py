@@ -33,6 +33,18 @@ A person has no MCP session. The stateless manager of the endpoint (see
 on its own: the endpoint admits each request, and keeps no state of the
 person between two requests. A ``GET`` or a ``DELETE`` gets ``405``.
 
+The gateway can also admit another agent on this endpoint, over an agent
+link: the header then has the ``actor_kind`` ``agent``, and the ``source`` and
+``authentication_method`` ``agent_link`` and ``agent_token``
+(:data:`AGENT_CREDENTIAL`). Such a request is served as that agent, an actor of
+kind ``agent``, in the same way: the tools of ``mcp_tools`` only, in the
+agent's satellite session of the client (see
+:meth:`~nerve.mcp_server.session.SatelliteSessionResolver.resolve_person`).
+The credential must fit the kind: the person's pair with the kind ``agent``,
+or the agent's pair with the kind ``human``, is refused. The rest of this
+module says "person" for both. No other route serves an agent (see
+:func:`~nerve.gateway.auth.resolve_external_actor`).
+
 The loopback listener (:mod:`nerve.mcp_server.loopback`) refuses each request
 with the header. In local mode, the main listener ignores the header.
 """
@@ -58,6 +70,7 @@ from nerve.gateway.auth import (
     identity_store,
     resolve_external_actor,
 )
+from nerve.gateway.actor_context import AGENT_CREDENTIAL
 from nerve.identity import Actor, ActorResolutionError
 
 if TYPE_CHECKING:
@@ -68,6 +81,7 @@ if TYPE_CHECKING:
 PERSON_CREDENTIAL: tuple[str, str] = ("api", "api_token")
 
 PERSON_CREDENTIAL_DETAIL = "A person can call the MCP endpoint only with an API token"
+AGENT_CREDENTIAL_DETAIL = "Another agent can call the MCP endpoint only over an agent link"
 NO_KEY_FILE_DETAIL = (
     "A person can call the MCP endpoint only when Nerve checks the actor "
     "context; set auth.external.gateway_jwks_file"
@@ -127,8 +141,9 @@ async def admit_person(
     one header and an ``mcp_tools`` or ``mcp_client`` of another form,
     ``403`` for a header that ``verification: log`` lets through without a
     passed check (refused before the actor is resolved, so it changes no
-    actor row), for a person who did not sign in with an API token and for
-    an instance that does not check the header, ``503`` before startup
+    actor row), for a person who did not sign in with an API token, for an
+    agent that did not come over an agent link and for an instance that does
+    not check the header, ``503`` before startup
     completes and when the gateway's keys are not available.
     """
     if get_config().auth.external.gateway_jwks_file is None:
@@ -141,7 +156,7 @@ async def admit_person(
         # adds or renames no actor_refs row.
         raise PersonRefused(403, UNVERIFIED_DETAIL)
     try:
-        actor = await resolve_external_actor(store, values, Request(scope))
+        actor = await resolve_external_actor(store, values, Request(scope), allow_agent=True)
     except ActorKeysUnavailable as e:
         raise PersonRefused(503, str(e)) from e
     except ActorResolutionError as e:
@@ -154,7 +169,12 @@ async def admit_person(
         credential = actor_context_credential(values[0])
     except ActorContextError:  # pragma: no cover - resolved above, so readable
         credential = (None, None)
-    if credential != PERSON_CREDENTIAL:
+    # The credential fits the kind: the check of the header makes sure of it
+    # too, and this endpoint does not rely on that alone.
+    if actor.is_agent:
+        if credential != AGENT_CREDENTIAL:
+            raise PersonRefused(403, AGENT_CREDENTIAL_DETAIL)
+    elif credential != PERSON_CREDENTIAL:
         raise PersonRefused(403, PERSON_CREDENTIAL_DETAIL)
     try:
         tools = actor_context_mcp_tools(values[0])

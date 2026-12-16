@@ -34,12 +34,14 @@ from nerve.config import (
     NerveConfig,
     get_config,
 )
+from nerve.db.accounts import ActorKindConflict
 from nerve.gateway.actor_context import (
     ActorContextVerifier,
     AssertionRejected,
     KeysUnavailable,
 )
 from nerve.identity import (
+    ACTOR_KIND_AGENT,
     ACTOR_KIND_HUMAN,
     Actor,
     ActorResolutionError,
@@ -566,6 +568,23 @@ def actor_context_credential(value: str) -> tuple[str | None, str | None]:
     )
 
 
+def actor_context_kind(value: str) -> str:
+    """Return the kind of actor that an actor context header names.
+
+    ``agent`` when its ``actor_kind`` is ``agent``: another agent, which the
+    gateway admits on the MCP endpoint only. ``human`` for each other value,
+    as before the gateway named agents. With
+    ``auth.external.gateway_jwks_file`` set, the check of the header lets
+    only ``human`` and ``agent`` through (see
+    :func:`nerve.gateway.actor_context.check_actor_kind`). As
+    :func:`decode_actor_context`, this function does not check the
+    signature. Raises :class:`ActorContextError` when the value cannot be
+    read.
+    """
+    kind = _actor_context_claims(value).get("actor_kind")
+    return ACTOR_KIND_AGENT if kind == ACTOR_KIND_AGENT else ACTOR_KIND_HUMAN
+
+
 # The actor context member that names the tools of a person's MCP client for
 # the request (see nerve.mcp_server.person). The gateway sets it only on a
 # person's request to the MCP endpoint.
@@ -807,14 +826,30 @@ def read_actor_context(
     return outcome
 
 
+AGENT_ACTOR_DETAIL = "Another agent can call only the MCP endpoint"
+
+
+class ActorNotAllowed(ActorResolutionError):
+    """A verified actor context names an actor that this route does not serve."""
+
+
 async def resolve_external_actor(
-    store: "Database", values: list[str], connection: Request | WebSocket,
+    store: "Database",
+    values: list[str],
+    connection: Request | WebSocket,
+    *,
+    allow_agent: bool = False,
 ) -> Actor:
-    """Resolve the actor context header of a request to a human actor.
+    """Resolve the actor context header of a request to its actor.
 
     ``values`` holds each actor context header of ``connection``, the
     request or the WebSocket upgrade. A request must have exactly one, so
     that no reader can take a different value.
+
+    The actor is a person (kind ``human``), or, when the header names another
+    agent, an actor of kind ``agent``. Only the MCP endpoint serves another
+    agent, and passes ``allow_agent``: for every other route and WebSocket
+    this function raises :class:`ActorNotAllowed`, before it writes anything.
 
     Adds the ``actor_refs`` row on first sight and writes a changed display
     name, before the request can write anything that refers to the actor.
@@ -827,18 +862,28 @@ async def resolve_external_actor(
         )
     try:
         actor_id, display_name = read_actor_context(values[0], connection)
+        kind = actor_context_kind(values[0])
     except ActorContextError as e:
         raise ActorResolutionError(str(e)) from e
+    if kind == ACTOR_KIND_AGENT and not allow_agent:
+        raise ActorNotAllowed(AGENT_ACTOR_DETAIL)
     try:
-        await store.upsert_external_actor(actor_id, display_name)
+        if kind == ACTOR_KIND_AGENT:
+            await store.upsert_external_actor(actor_id, display_name, kind=kind)
+        else:
+            await store.upsert_external_actor(actor_id, display_name)
     except sqlite3.IntegrityError as e:
         # A schema trigger refuses the system actor's ID.
         raise ActorResolutionError(
             "The actor context names an actor that cannot act as a person"
         ) from e
+    except ActorKindConflict as e:
+        raise ActorResolutionError(
+            f"The actor context names an actor that is not of kind {kind}"
+        ) from e
     return Actor(
         actor_id=actor_id,
-        kind=ACTOR_KIND_HUMAN,
+        kind=kind,
         account_id=None,
         display_name=display_name,
     )
@@ -865,6 +910,8 @@ async def require_auth(request: Request) -> Actor:
             return await resolve_external_actor(store, contexts, request)
         except ActorKeysUnavailable as e:
             raise HTTPException(status_code=503, detail=str(e)) from e
+        except ActorNotAllowed as e:
+            raise HTTPException(status_code=403, detail=str(e)) from e
         except ActorResolutionError as e:
             raise HTTPException(status_code=401, detail=str(e)) from e
 

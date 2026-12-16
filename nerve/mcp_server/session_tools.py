@@ -73,7 +73,9 @@ async def _entry(engine: "AgentEngine", row: dict) -> dict[str, Any]:
 
 
 async def session_search_handler(ctx: ToolContext, args: dict) -> ToolResult:
-    """Find sessions: see :data:`SESSION_SEARCH_SPEC`."""
+    """Find sessions: see :data:`SESSION_SEARCH_SPEC`. Only for a person:
+    another agent sees only the sessions that it created, so it gets no list
+    of the others, also when its actor context names this tool."""
     if _person(ctx) is None or ctx.engine is None or ctx.db is None:
         return ToolResult.text(ONLY_FOR_A_PERSON, is_error=True)
     query = args.get("query")
