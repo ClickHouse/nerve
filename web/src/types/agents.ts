@@ -109,4 +109,4 @@ export type AgentWSMessage =
   | { type: 'agent_event'; session_id: string; agent_id: string; item: AgentEventItem }
   | { type: 'queue_update'; session_id: string; queue: QueueEntryView[]; steering?: SteeringEntryView[]; removed?: QueueRemoval[] }
   | { type: 'session_agents'; session_id: string; background_count: number; has_background_tasks: boolean }
-  | { type: 'agent_foreground'; session_id: string; tool_use_ids: string[] };
+  | { type: 'agent_foreground'; session_id: string; tool_use_ids: string[]; generated_at?: string };

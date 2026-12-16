@@ -233,6 +233,7 @@ export function makeAgentStoreSeed(
     queue: [],
     steering: [],
     foreground: [],
+    foregroundAt: null,
     pendingSends: {},
     transcripts: {},
     seen: {},

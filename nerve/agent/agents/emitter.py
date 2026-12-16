@@ -250,15 +250,12 @@ class AgentEmitter:
                 self._fg_due.pop(sid, None)
                 if self._registry is None:
                     continue
-                ids = tuple(self._registry.foreground(sid))
+                message = self._registry.foreground_message(sid)
+                ids = tuple(message["tool_use_ids"])
                 if self._last_fg.get(sid, ()) == ids:
                     continue
                 self._last_fg[sid] = ids
-                await self._send(sid, {
-                    "type": "agent_foreground",
-                    "session_id": sid,
-                    "tool_use_ids": list(ids),
-                })
+                await self._send(sid, message)
 
     async def _send(self, channel: str, message: dict) -> None:
         try:

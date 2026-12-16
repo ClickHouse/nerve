@@ -1822,6 +1822,17 @@ class AgentRegistry:
                 ids.append(rec.spawn_tool_use_id)
         return list(dict.fromkeys(ids))
 
+    def foreground_message(self, sid: str) -> dict[str, Any]:
+        """The ``agent_foreground`` event: the list now, stamped as the
+        snapshot's ``generated_at`` is, so that a client keeps the newer of
+        the two."""
+        return {
+            "type": "agent_foreground",
+            "session_id": sid,
+            "tool_use_ids": self.foreground(sid),
+            "generated_at": self._now_iso(),
+        }
+
     def any_live(self) -> bool:
         """Whether any session has a live, non-ambient agent.
 

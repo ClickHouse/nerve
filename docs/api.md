@@ -3231,8 +3231,9 @@ those for another session. Events marked *global* go to every socket.
 // Live-agent counts changed between turns (global, debounced 1 s)
 { type: "session_agents", session_id: "s-1234", background_count: 5, has_background_tasks: true }
 // The running calls that can be moved to the background changed (the full
-// list, as the snapshot's foreground; 50 ms after the change, never buffered)
-{ type: "agent_foreground", session_id: "s-1234", tool_use_ids: ["toolu_01…"] }
+// list, as the snapshot's foreground; 50 ms after the change, never buffered).
+// Keep the list with the newer generated_at (this event's or the snapshot's).
+{ type: "agent_foreground", session_id: "s-1234", tool_use_ids: ["toolu_01…"], generated_at: "2026-02-27T02:06:01.000Z" }
 // The turn queue: the full queue, the steered messages that the model has
 // not read yet, plus what just left the queue (never buffered)
 { type: "queue_update", session_id: "s-1234", queue: [QueueEntryView], steering: [SteeringEntryView], removed?: [{ queue_id: "q_9c1d2e3f" | null, client_msg_id: "4b6f…" | null, reason: "started" | "cancelled" | "duplicate" | "refused" }] }

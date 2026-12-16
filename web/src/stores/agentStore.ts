@@ -63,6 +63,8 @@ export interface AgentStoreState {
   steering: SteeringEntryView[];
   /** The tool-use ids of the running calls that can be moved to the background (`agent_foreground`). */
   foreground: string[];
+  /** The server time of `foreground` (the event's or the snapshot's `generated_at`): an older list never replaces it. */
+  foregroundAt: string | null;
   pendingSends: Record<string, PendingSend>;  // by client_msg_id
   transcripts: Record<string, TranscriptState>;
   seen: Record<string, true>;                 // persisted per session (agentSeen.ts)
@@ -141,7 +143,7 @@ export const GAP_FETCH_LIMIT = 500;
 const MAX_CATCH_UP_ROUNDS = 3;
 
 type AgentData = Pick<AgentStoreState,
-  'sessionId' | 'agents' | 'bySpawn' | 'summary' | 'capabilities' | 'queue' | 'steering' | 'foreground' | 'pendingSends' | 'transcripts'
+  'sessionId' | 'agents' | 'bySpawn' | 'summary' | 'capabilities' | 'queue' | 'steering' | 'foreground' | 'foregroundAt' | 'pendingSends' | 'transcripts'
   | 'seen' | 'escalation' | 'stopDialog' | 'stopInFlight' | 'stopError' | 'composerInsert'>;
 
 function emptyData(sessionId: string | null): AgentData {
@@ -154,6 +156,7 @@ function emptyData(sessionId: string | null): AgentData {
     queue: [],
     steering: [],
     foreground: [],
+    foregroundAt: null,
     pendingSends: {},
     transcripts: {},
     seen: sessionId ? loadSeen(sessionId) : {},
@@ -476,6 +479,10 @@ export const useAgentStore = create<AgentStoreState>((set, get) => {
       // records keep their highest rev, and an older snapshot neither rolls
       // the summary back nor revives a queue entry that already left.
       const behind = snapshotIsBehind(s.agents, snapshot);
+      // A foreground Bash call has no record, so the revs cannot tell an
+      // old list: the server times can.
+      const foregroundBehind = !adopt && !!s.foregroundAt && !!snapshot.generated_at
+        && snapshot.generated_at < s.foregroundAt;
       const agents = mergeViews(s.agents, snapshot.agents, sessionId);
       set({
         ...(adopt ? { sessionId, seen: loadSeen(sessionId) } : {}),
@@ -485,7 +492,10 @@ export const useAgentStore = create<AgentStoreState>((set, get) => {
         capabilities: snapshot.capabilities ?? DEFAULT_AGENT_CAPABILITIES,
         queue: (snapshot.queue ?? []).filter(q => !removedQueueIds.has(q.queue_id)),
         steering: (snapshot.steering ?? []).filter(e => !deliveredSteers.has(e.client_msg_id)),
-        foreground: behind ? s.foreground : snapshot.foreground ?? [],
+        ...(foregroundBehind ? {} : {
+          foreground: snapshot.foreground ?? [],
+          foregroundAt: snapshot.generated_at ?? null,
+        }),
       });
     },
 
@@ -748,7 +758,8 @@ export const useAgentStore = create<AgentStoreState>((set, get) => {
     applyForeground: (msg) => {
       const s = get();
       if (!s.sessionId || msg.session_id !== s.sessionId) return;
-      set({ foreground: msg.tool_use_ids ?? [] });
+      if (s.foregroundAt && msg.generated_at && msg.generated_at < s.foregroundAt) return;
+      set({ foreground: msg.tool_use_ids ?? [], foregroundAt: msg.generated_at ?? s.foregroundAt });
     },
 
     backgroundTask: async (toolUseId) => {
@@ -758,20 +769,27 @@ export const useAgentStore = create<AgentStoreState>((set, get) => {
       // The line goes away at once, so a second press sends nothing; the
       // server's agent_foreground has the final list.
       const before = get().foreground;
-      set({ foreground: before.filter(id => id !== toolUseId) });
+      const pressed = before.filter(id => id !== toolUseId);
+      set({ foreground: pressed });
+      // The call did not move: its line comes back, unless the server sent
+      // a newer list in the meantime.
+      const fail = (reason: string) => {
+        if (gen !== generation) return;
+        set({
+          stopError: `Couldn't move it to the background: ${reason}.`,
+          ...(get().foreground === pressed ? { foreground: before } : {}),
+        });
+      };
       try {
         const res = await api.backgroundTasks(sessionId, toolUseId);
-        return !!res?.backgrounded;
+        if (res?.backgrounded) return true;
+        fail('it no longer runs in the foreground');
+        return false;
       } catch (e) {
-        if (gen !== generation) return false;
-        const code = apiErrorCode(e);
-        if (code !== 'no_runtime') {
+        // No runtime: the server settled the session, nothing comes back.
+        if (apiErrorCode(e) !== 'no_runtime') {
           console.error('Failed to move the call to the background:', e);
-          set({ stopError: `Couldn't move it to the background: ${failureReason(e)}.` });
-        }
-        // Still running and still foreground: the line comes back.
-        if (code !== 'no_runtime' && !get().foreground.includes(toolUseId) && before.includes(toolUseId)) {
-          set({ foreground: [...get().foreground, toolUseId] });
+          fail(failureReason(e));
         }
         return false;
       }

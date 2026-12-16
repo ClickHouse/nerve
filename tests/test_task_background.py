@@ -179,8 +179,11 @@ class TestForegroundList:
         assert (await reg.snapshot(SID))["foreground"] == ["toolu_fg"]
         await reg.emitter.flush()
         assert _foreground_messages(reg) == [["toolu_fg"]]
-        channel = next(ch for ch, m in reg.emitted if m["type"] == "agent_foreground")
+        channel, message = next((ch, m) for ch, m in reg.emitted if m["type"] == "agent_foreground")
         assert channel == SID
+        # Stamped as the snapshot is, so a client keeps the newer list.
+        assert set(message) == {"type", "session_id", "tool_use_ids", "generated_at"}
+        assert message["generated_at"].endswith("Z")
         # A frame that does not change the list sends nothing.
         await reg.on_system_event(SID, _sys("task_progress", task_id="bfg000001", usage={}))
         await reg.emitter.flush()

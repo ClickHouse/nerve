@@ -19,7 +19,7 @@ vi.mock('../../../api/websocket', () => ({
 const { api } = await import('../../../api/client');
 const { ApiError } = await import('../../../api/hosted');
 const { useAgentStore } = await import('../../../stores/agentStore');
-const { FX_CAPABILITIES, FX_SESSION_ID, makeAgentStoreSeed, makeAgentView } = await import('../../../test/agentFixtures');
+const { FX_CAPABILITIES, FX_SESSION_ID, makeAgentStoreSeed, makeAgentView, makeSnapshot } = await import('../../../test/agentFixtures');
 const { BackgroundHint } = await import('./BackgroundHint');
 const { BashToolBlock } = await import('../tools/BashToolBlock');
 
@@ -85,6 +85,29 @@ describe('BackgroundHint', () => {
   });
 });
 
+describe('a call that did not move', () => {
+  it('gets its line back with a note when the server found no such call', async () => {
+    backgroundTasks.mockResolvedValue({ backgrounded: false });
+    render(<BackgroundHint toolUseId="toolu_fg" running what="command" />);
+    await userEvent.click(screen.getByRole('button', { name: 'run in background' }));
+    expect(await screen.findByRole('button', { name: 'run in background' })).toBeInTheDocument();
+    expect(useAgentStore.getState().stopError)
+      .toBe("Couldn't move it to the background: it no longer runs in the foreground.");
+  });
+
+  it('keeps a list that the server sent in the meantime', async () => {
+    backgroundTasks.mockImplementation(async () => {
+      useAgentStore.getState().applyForeground({
+        type: 'agent_foreground', session_id: FX_SESSION_ID, tool_use_ids: ['toolu_next'],
+        generated_at: '2026-02-27T02:11:00.000Z',
+      });
+      return { backgrounded: false };
+    });
+    await useAgentStore.getState().backgroundTask('toolu_fg');
+    expect(useAgentStore.getState().foreground).toEqual(['toolu_next']);
+  });
+});
+
 describe('agent_foreground', () => {
   it('replaces the list of the shown session only', () => {
     const { applyForeground } = useAgentStore.getState();
@@ -92,6 +115,25 @@ describe('agent_foreground', () => {
     expect(useAgentStore.getState().foreground).toEqual(['toolu_fg']);
     applyForeground({ type: 'agent_foreground', session_id: FX_SESSION_ID, tool_use_ids: [] });
     expect(useAgentStore.getState().foreground).toEqual([]);
+  });
+
+  it('keeps the newer of the event and the snapshot', () => {
+    const { applyForeground, hydrate } = useAgentStore.getState();
+    applyForeground({
+      type: 'agent_foreground', session_id: FX_SESSION_ID, tool_use_ids: ['toolu_new'],
+      generated_at: '2026-02-27T02:10:05.000Z',
+    });
+    // A snapshot made before the event, answered after it.
+    hydrate(makeSnapshot([], { foreground: [], generated_at: '2026-02-27T02:10:04.000Z' }));
+    expect(useAgentStore.getState().foreground).toEqual(['toolu_new']);
+    // An event older than what the store has.
+    applyForeground({
+      type: 'agent_foreground', session_id: FX_SESSION_ID, tool_use_ids: [],
+      generated_at: '2026-02-27T02:10:03.000Z',
+    });
+    expect(useAgentStore.getState().foreground).toEqual(['toolu_new']);
+    hydrate(makeSnapshot([], { foreground: ['toolu_later'], generated_at: '2026-02-27T02:10:06.000Z' }));
+    expect(useAgentStore.getState().foreground).toEqual(['toolu_later']);
   });
 });
 
