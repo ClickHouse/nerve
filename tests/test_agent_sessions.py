@@ -56,8 +56,9 @@ class _Client:
         self.runtime = runtime
         self.spec = spec
         self.model = spec.model
-        self.native_session_id = f"native-{spec.session_id}"
+        self.native_session_id = spec.resume_native_id or f"native-{spec.session_id}"
         self.resume_dropped = runtime.drop_resume
+        self.interrupted = False
 
     async def start_turn(self, turn):
         self.runtime.turns.append((self.spec.session_id, turn.text))
@@ -65,8 +66,16 @@ class _Client:
 
     async def receive_turn(self):
         runtime = self.runtime
-        if runtime.gate is not None:
-            await runtime.gate.wait()
+        gate = runtime.gates.get(self.spec.session_id) or runtime.gate
+        if gate is not None:
+            await gate.wait()
+        if self.interrupted:
+            self.interrupted = False
+            yield TurnCompleted(
+                native_session_id=self.native_session_id, model=self.model,
+                status="interrupted", error="interrupted",
+            )
+            return
         for event in runtime.events(self.spec.session_id):
             yield event
         yield TurnCompleted(
@@ -84,9 +93,12 @@ class _Client:
     def try_receive_idle_events(self):
         return None
 
-    async def interrupt(self):
-        if self.runtime.gate is not None:
-            self.runtime.gate.set()
+    async def interrupt(self, *, cancel_queued: bool = False):
+        self.runtime.interrupts += 1
+        self.interrupted = True
+        gate = self.runtime.gates.get(self.spec.session_id) or self.runtime.gate
+        if gate is not None:
+            gate.set()
 
     async def disconnect(self):
         pass
@@ -100,13 +112,16 @@ class _Runtime:
         self.turns: list[tuple[str, str]] = []
         self.answer: list = [TextDelta("The answer")]
         self.gate: asyncio.Event | None = None
+        self.gates: dict[str, asyncio.Event] = {}
+        self.answers: dict[str, list] = {}
+        self.interrupts = 0
         self.fail: str | None = None
         self.drop_resume = False
         self.resumable = True
         self.started = asyncio.Event()
 
     def events(self, session_id: str) -> list:
-        return list(self.answer)
+        return list(self.answers.get(session_id, self.answer))
 
     async def create_client(self, spec):
         self.specs.append(spec)
@@ -137,6 +152,11 @@ class Instance:
     def person(self) -> Actor:
         return self.db.system_actor  # a cause that the tests can name
 
+    async def human(self) -> Actor:
+        actor_id = "00000000-0000-4000-8000-000000000002"
+        await self.db.upsert_external_actor(actor_id, "Alice")
+        return Actor(actor_id=actor_id, kind="human")
+
     def ctx(self, session_id: str, **fields):
         ctx = self.engine._build_tool_context(session_id)
         for key, value in fields.items():
@@ -146,7 +166,8 @@ class Instance:
     async def call(self, session_id: str, tool: str, args: dict, **ctx_fields) -> dict:
         result = await self.registry.invoke(tool, self.ctx(session_id, **ctx_fields), args)
         payload = json.loads(result.text_content)
-        assert result.is_error == ("error_code" in payload), payload
+        # A refusal is an error with its code; a state can name the error of a turn.
+        assert result.is_error == (set(payload) == {"error_code", "error"}), payload
         return payload
 
     async def create(self, caller: str, prompt: str = "Plan the work", **args) -> dict:
@@ -510,3 +531,469 @@ def test_final_answer_is_the_text_after_the_last_tool_call():
     assert final_answer(messages) == "Here is the plan."
     assert final_answer([{"content": "plain", "blocks": None}]) == "plain"
     assert final_answer([{"content": "x", "blocks": [{"type": "tool_call"}]}]) == ""
+
+
+# --------------------------------------------------------------------------- #
+#  session_send and session_wait                                               #
+# --------------------------------------------------------------------------- #
+
+
+async def _wait(inst, caller, *ids, seconds=5, **args) -> dict:
+    return await inst.call(caller, SESSION_WAIT, {
+        "session_ids": list(ids), "wait_seconds": seconds, **args,
+    })
+
+
+async def _turn(inst, caller, child, message, **args) -> dict:
+    sent = await inst.call(caller, SESSION_SEND, {"session_id": child, "message": message, **args})
+    assert sent["status"] == "running", sent
+    return sent
+
+
+@pytest.mark.asyncio
+class TestSendAndWait:
+    async def test_two_turns_in_one_conversation(self, inst):
+        caller = await inst.caller()
+        created = await inst.create(caller)
+        child = created["session_id"]
+        first = await _wait(inst, caller, child)
+        [state] = first["sessions"]
+        assert state["status"] == "done"
+        assert state["answer"] == "The answer"
+        assert state["send_id"] == created["send_id"]
+
+        inst.runtime.answer = [TextDelta("The second answer")]
+        sent = await _turn(inst, caller, child, "Now refine it")
+        [state] = (await _wait(inst, caller, child))["sessions"]
+        assert (state["send_id"], state["answer"], state["turns"]) == (
+            sent["send_id"], "The second answer", 2,
+        )
+        # One runtime client: the second turn ran in the same conversation.
+        assert len([s for s in inst.runtime.specs if s.session_id == child]) == 1
+        # The first turn stays readable.
+        [again] = (await _wait(inst, caller, child, send_id=created["send_id"]))["sessions"]
+        assert again["answer"] == "The answer"
+
+    async def test_the_answer_is_the_text_after_the_last_tool_call(self, inst):
+        inst.runtime.answer = [
+            TextDelta("Let me read the code."),
+            ToolUse(tool_use_id="t1", name="Read", input={"path": "a.py"}),
+            ToolResultEvent(tool_use_id="t1", content="code", is_error=False),
+            TextDelta("Here is the plan."),
+        ]
+        caller = await inst.caller()
+        child = (await inst.create(caller))["session_id"]
+        [final] = (await _wait(inst, caller, child))["sessions"]
+        [full] = (await _wait(inst, caller, child, answer="full"))["sessions"]
+        assert final["answer"] == "Here is the plan."
+        assert "Let me read the code." in full["answer"] and "Here is the plan." in full["answer"]
+
+    async def test_answers_page(self, inst):
+        inst.runtime.answer = [TextDelta("abcdefghij")]
+        caller = await inst.caller()
+        child = (await inst.create(caller))["session_id"]
+        [page] = (await _wait(inst, caller, child, max_answer_chars=4))["sessions"]
+        assert (page["answer"], page["answer_chars"], page["next_answer_offset"]) == ("abcd", 10, 4)
+        [last] = (await _wait(inst, caller, child, max_answer_chars=4, answer_offset=8))["sessions"]
+        assert last["answer"] == "ij" and "next_answer_offset" not in last
+
+    async def test_a_failed_turn_does_not_return_the_earlier_answer(self, inst):
+        caller = await inst.caller()
+        child = (await inst.create(caller))["session_id"]
+        await _wait(inst, caller, child)
+        inst.runtime.fail = "the model refused"
+        inst.runtime.answer = []
+        await _turn(inst, caller, child, "Again")
+        [state] = (await _wait(inst, caller, child))["sessions"]
+        assert state["status"] == "failed"
+        assert state["error_code"] == "turn_failed"
+        assert "the model refused" in state["error"]
+        assert "The answer" not in state["answer"]
+
+    async def test_a_busy_or_archived_session_takes_no_message(self, inst):
+        inst.runtime.gate = asyncio.Event()
+        caller = await inst.caller()
+        child = (await inst.create(caller))["session_id"]
+        busy = await inst.call(caller, SESSION_SEND, {"session_id": child, "message": "more"})
+        assert busy["error_code"] == "busy"
+        inst.runtime.gate.set()
+        await inst.settle(child)
+
+        await inst.db.update_session_fields(child, {"status": "archived"})
+        closed = await inst.call(caller, SESSION_SEND, {"session_id": child, "message": "more"})
+        assert closed["error_code"] == "closed"
+        assert len(await inst.db.latest_session_events(child, event_type=SESSION_SEND_DELIVERY)) == 1
+
+    async def test_another_sessions_child_is_not_found(self, inst):
+        owner = await inst.caller()
+        other = await inst.caller("caller-2")
+        child = (await inst.create(owner))["session_id"]
+        for tool, args in [
+            (SESSION_SEND, {"session_id": child, "message": "hi"}),
+            (SESSION_WAIT, {"session_ids": [child], "wait_seconds": 0}),
+            (SESSION_STOP, {"session_id": child}),
+        ]:
+            assert (await inst.call(other, tool, args))["error_code"] == "not_found"
+        # Nor a session that no tool started.
+        assert (await inst.call(owner, SESSION_SEND, {"session_id": other, "message": "hi"}))[
+            "error_code"] == "not_found"
+        assert (await inst.call(other, SESSION_LIST, {}))["sessions"] == []
+
+    async def test_a_repeated_send_key_sends_nothing(self, inst):
+        caller = await inst.caller()
+        child = (await inst.create(caller))["session_id"]
+        await _wait(inst, caller, child)
+        sent = await _turn(inst, caller, child, "Again", idempotency_key="s2")
+        again = await inst.call(caller, SESSION_SEND, {
+            "session_id": child, "message": "Again", "idempotency_key": "s2",
+        })
+        assert again["send_id"] == sent["send_id"] and again["repeated"] is True
+        await inst.settle(child)
+        assert len(inst.runtime.turns) == 2
+
+    async def test_a_person_in_the_child_is_counted(self, inst):
+        caller = await inst.caller()
+        child = (await inst.create(caller))["session_id"]
+        await _wait(inst, caller, child)
+        await inst.db.add_message(child, "user", "a person writes", actor=await inst.human())
+        [state] = (await _wait(inst, caller, child, seconds=0))["sessions"]
+        assert state["intervening_messages"] == 1
+
+    async def test_the_turn_limit_and_the_budget_of_a_session(self, inst):
+        _spawn(inst).max_turns_per_session = 1
+        caller = await inst.caller()
+        child = (await inst.create(caller, budget_usd=1))["session_id"]
+        await _wait(inst, caller, child)
+        refused = await inst.call(caller, SESSION_SEND, {"session_id": child, "message": "more"})
+        assert refused["error_code"] == "limit"
+
+        _spawn(inst).max_turns_per_session = 5
+        await inst.db.record_turn_usage(
+            session_id=child, input_tokens=1, output_tokens=1, cache_creation=0,
+            cache_read=0, max_context=1, model="m", cost_usd=1.25,
+        )
+        refused = await inst.call(caller, SESSION_SEND, {"session_id": child, "message": "more"})
+        assert refused["error_code"] == "budget_exhausted"
+        [state] = (await _wait(inst, caller, child, seconds=0))["sessions"]
+        assert (state["spent_usd"], state["budget_usd"]) == (1.25, 1.0)
+
+    async def test_all_and_any(self, inst):
+        caller = await inst.caller()
+        inst.runtime.gate = asyncio.Event()
+        slow = (await inst.create(caller, "slow"))["session_id"]
+        inst.runtime.gate = None
+        fast = (await inst.create(caller, "fast"))["session_id"]
+        inst.runtime.gates[slow] = asyncio.Event()
+
+        anyone = await _wait(inst, caller, slow, fast, until="any")
+        assert {s["session_id"]: s["status"] for s in anyone["sessions"]} == {
+            slow: "running", fast: "done",
+        }
+        assert anyone["timed_out"] is False
+        assert "answer" not in anyone["sessions"][0]
+
+        inst.runtime.gates[slow].set()
+        everyone = await _wait(inst, caller, slow, fast)
+        assert [s["status"] for s in everyone["sessions"]] == ["done", "done"]
+
+    async def test_a_wait_is_cut_to_the_ceiling(self, inst):
+        _spawn(inst).max_wait_seconds = 1
+        inst.runtime.gate = asyncio.Event()
+        caller = await inst.caller()
+        child = (await inst.create(caller))["session_id"]
+
+        waited = await _wait(inst, caller, child, seconds=30)
+        assert waited["wait_seconds"] == 1
+        assert "wait_clamped" in waited
+        assert waited["timed_out"] is True
+        assert 0.9 <= waited["waited_seconds"] < 5
+        inst.runtime.gate.set()
+
+    async def test_the_ceiling_stays_below_the_idle_timeout(self, inst):
+        inst.engine.config.agent.cli_idle_timeout_seconds = 100
+        service = inst.engine.spawned_sessions
+        assert service._wait_ceiling({"backend": "claude"}) == 40
+
+    async def test_a_wait_that_would_starve_the_turn_returns_at_once(self, inst):
+        caller = await inst.caller()
+        inst.engine._semaphore = asyncio.Semaphore(1)
+        await inst.engine._semaphore.acquire()  # the caller's own turn
+        try:
+            child = (await inst.create(caller))["session_id"]
+            waited = await _wait(inst, caller, child, seconds=30)
+        finally:
+            inst.engine._semaphore.release()
+        assert "wait_skipped" in waited
+        assert waited["waited_seconds"] < 2
+        assert waited["sessions"][0]["status"] == "running"
+        await inst.settle(child)
+
+    async def test_background_work_keeps_the_turn_running(self, inst):
+        caller = await inst.caller()
+        child = (await inst.create(caller))["session_id"]
+        await inst.settle(child)
+        with patch.object(inst.engine, "has_live_background_tasks", lambda sid: sid == child):
+            [state] = (await _wait(inst, caller, child, seconds=0))["sessions"]
+            assert state["status"] == "running"
+        [state] = (await _wait(inst, caller, child, seconds=0))["sessions"]
+        assert state["status"] == "done"
+
+
+@pytest.mark.asyncio
+class TestContext:
+    async def test_a_follow_up_resumes_after_the_client_is_gone(self, inst):
+        caller = await inst.caller()
+        child = (await inst.create(caller))["session_id"]
+        await _wait(inst, caller, child)
+        inst.engine.sessions.remove_client(child)
+
+        await _turn(inst, caller, child, "Go on")
+        [state] = (await _wait(inst, caller, child))["sessions"]
+        assert state["status"] == "done"
+        assert inst.runtime.spec_of(child).resume_native_id == f"native-{child}"
+
+    async def test_no_conversation_to_resume_refuses_the_message(self, inst):
+        caller = await inst.caller()
+        child = (await inst.create(caller))["session_id"]
+        await _wait(inst, caller, child)
+        inst.engine.sessions.remove_client(child)
+        inst.runtime.resumable = False
+
+        refused = await inst.call(caller, SESSION_SEND, {"session_id": child, "message": "Go on"})
+        assert refused["error_code"] == "context_lost"
+        assert len(await inst.db.latest_session_events(child, event_type=SESSION_SEND_DELIVERY)) == 1
+        assert len(inst.runtime.turns) == 1
+
+    async def test_a_runtime_that_drops_the_conversation_fails_the_turn(self, inst):
+        caller = await inst.caller()
+        child = (await inst.create(caller))["session_id"]
+        await _wait(inst, caller, child)
+        inst.engine.sessions.remove_client(child)
+        inst.runtime.drop_resume = True
+
+        await _turn(inst, caller, child, "Go on")
+        [state] = (await _wait(inst, caller, child))["sessions"]
+        assert state["status"] == "failed"
+        assert state["error_code"] == "context_lost"
+        assert CONTEXT_LOST in state["error"]
+        # Nothing of the turn reached a runtime.
+        assert len(inst.runtime.turns) == 1
+
+    async def test_the_engine_starts_fresh_for_a_turn_that_is_not_strict(self, inst):
+        """A person's message in the child: a missing conversation starts a
+        new one, as in any session."""
+        caller = await inst.caller()
+        child = (await inst.create(caller))["session_id"]
+        await _wait(inst, caller, child)
+        inst.engine.sessions.remove_client(child)
+        inst.runtime.resumable = False
+        await inst.engine.run(child, "hello", "web", "web", actor=await inst.human())
+        assert len(inst.runtime.turns) == 2
+
+
+@pytest.mark.asyncio
+class TestStopAndLimits:
+    async def test_stop_ends_the_turn_and_the_session_goes_on(self, inst):
+        inst.runtime.gate = asyncio.Event()
+        caller = await inst.caller()
+        child = (await inst.create(caller))["session_id"]
+        await asyncio.wait_for(inst.runtime.started.wait(), 5)
+
+        stopped = await inst.call(caller, SESSION_STOP, {"session_id": child, "reason": "wrong plan"})
+        assert stopped["stopped"] is True
+        assert stopped["status"] == "failed"
+        assert stopped["error_code"] == "stopped"
+        assert "wrong plan" in stopped["error"]
+
+        inst.runtime.gate = None
+        await _turn(inst, caller, child, "Start again")
+        [state] = (await _wait(inst, caller, child))["sessions"]
+        assert state["status"] == "done"
+        again = await inst.call(caller, SESSION_STOP, {"session_id": child})
+        assert again["stopped"] is False
+
+    async def test_a_turn_over_its_time_limit_is_stopped(self, inst, monkeypatch):
+        caller = await inst.caller()
+        child = (await inst.create(caller))["session_id"]
+        await _wait(inst, caller, child)
+        row = await inst.db.get_session(child)
+        meta = json.loads(row["metadata"])
+        meta["spawn"]["turn_timeout_seconds"] = 1
+        await inst.db.update_session_metadata(child, meta)
+        inst.runtime.gate = asyncio.Event()
+
+        await _turn(inst, caller, child, "Take long")
+        [state] = (await _wait(inst, caller, child, seconds=10))["sessions"]
+        assert state["status"] == "failed"
+        assert state["error_code"] == "timed_out"
+        assert inst.runtime.interrupts >= 1
+
+    async def test_a_turn_that_gets_no_slot_is_cancelled(self, inst):
+        _spawn(inst).max_queue_seconds = 0.2
+        caller = await inst.caller()
+        inst.engine._semaphore = asyncio.Semaphore(1)
+        await inst.engine._semaphore.acquire()
+        try:
+            child = (await inst.create(caller))["session_id"]
+            await inst.settle(child)
+        finally:
+            inst.engine._semaphore.release()
+        [state] = (await _wait(inst, caller, child, seconds=0))["sessions"]
+        assert state["status"] == "failed"
+        assert state["error_code"] == "queue_timed_out"
+        assert inst.runtime.turns == []
+
+
+@pytest.mark.asyncio
+class TestRestart:
+    async def test_a_message_of_an_earlier_process_reads_as_not_started(self, inst):
+        caller = await inst.caller()
+        child = (await inst.create(caller))["session_id"]
+        await _wait(inst, caller, child)
+        await inst.db.log_session_event(child, SESSION_SEND_DELIVERY, {"by": caller})
+        inst.engine._turns_checked_through = await inst.db.max_session_event_id()
+
+        [state] = (await _wait(inst, caller, child, seconds=0))["sessions"]
+        assert state["status"] == "failed"
+        assert state["error_code"] == "not_started"
+
+    async def test_a_turn_that_a_restart_cut_reads_as_interrupted(self, inst):
+        from nerve.agent.turn_records import end_unfinished_turns
+
+        inst.runtime.gate = asyncio.Event()
+        caller = await inst.caller()
+        child = (await inst.create(caller))["session_id"]
+        await asyncio.wait_for(inst.runtime.started.wait(), 5)
+        # What a restart leaves: the start of the turn, no task, no end.
+        task = inst.engine.spawned_sessions._tasks.pop(child)
+        engine = AgentEngine(inst.engine.config, inst.db)
+        engine._turns_checked_through = await end_unfinished_turns(inst.db)
+        row = await inst.db.get_session(child)
+        state = await engine.spawned_sessions.state(row)
+        assert state["status"] == "failed"
+        assert state["error_code"] == "interrupted"
+        inst.runtime.gate.set()
+        await asyncio.wait_for(task, 5)
+
+    async def test_a_drain_refuses_a_message(self, inst):
+        caller = await inst.caller()
+        child = (await inst.create(caller))["session_id"]
+        await _wait(inst, caller, child)
+        inst.engine.stop_accepting_turns()
+        refused = await inst.call(caller, SESSION_SEND, {"session_id": child, "message": "more"})
+        assert refused["error_code"] == "draining"
+
+
+@pytest.mark.asyncio
+async def test_session_list_finds_the_callers_sessions(inst):
+    caller = await inst.caller()
+    done = (await inst.create(caller, title="Done one"))["session_id"]
+    await inst.settle(done)
+    inst.runtime.gate = asyncio.Event()
+    running = (await inst.create(caller, title="Running one"))["session_id"]
+
+    listed = await inst.call(caller, SESSION_LIST, {})
+    assert [s["session_id"] for s in listed["sessions"]] == [running, done]
+    assert {s["session_id"]: s["status"] for s in listed["sessions"]} == {
+        running: "running", done: "done",
+    }
+    assert listed["started_sessions"] == 2
+    assert listed["held_usd"] == _spawn(inst).default_budget_usd
+    only = await inst.call(caller, SESSION_LIST, {"status": "running"})
+    assert [s["session_id"] for s in only["sessions"]] == [running]
+    inst.runtime.gate.set()
+
+
+# --------------------------------------------------------------------------- #
+#  Callers on each backend, through the MCP endpoint                           #
+# --------------------------------------------------------------------------- #
+
+
+@pytest_asyncio.fixture
+async def endpoint(tmp_path, wire_identity_store):
+    """The MCP endpoint of create_app(), in local mode, with the stand-in
+    runtime on each backend: a Codex or Antigravity session calls the tools
+    there with its session-bound token."""
+    from tests.test_mcp_person_calls import _running, _serve
+
+    _signer, db, engine, manager, app, _calls = await _serve(
+        tmp_path, wire_identity_store, key_file=True, middleware=False,
+    )
+    runtime = _Runtime()
+
+    async def _no_check(*args, **kwargs):
+        return None
+
+    async def _available(*args, **kwargs):
+        return {"available": True}
+
+    try:
+        for name in BACKENDS:
+            backend = engine._backends[name]
+            patch.object(backend, "create_client", runtime.create_client).start()
+            patch.object(backend, "validate_resume_target", lambda *a, **k: True).start()
+            patch.object(backend, "validate_model", _no_check, create=True).start()
+            patch.object(backend, "preflight", _available, create=True).start()
+        async with _running(manager):
+            import httpx
+
+            async with httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=app), base_url="http://nerve-test",
+            ) as client:
+                from tests.test_mcp_person_calls import Instance as McpInstance
+
+                yield McpInstance(db, engine, client, _signer, _calls), runtime
+    finally:
+        for task in list(engine.spawned_sessions._tasks.values()):
+            task.cancel()
+        patch.stopall()
+        await db.close()
+        set_config(NerveConfig())
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("caller_backend", ["codex", "antigravity"])
+@pytest.mark.parametrize("target", BACKENDS)
+async def test_a_session_on_each_backend_drives_one_on_each_backend(endpoint, caller_backend, target):
+    from nerve.gateway.auth import create_mcp_session_token
+    from tests.test_mcp_person_calls import _SECRET
+
+    mcp, runtime = endpoint
+    caller = "caller-mcp"
+    await mcp.engine.sessions.get_or_create(
+        caller, source="web", backend=caller_backend, actor=mcp.db.system_actor,
+        origin=Origin(TRIGGER_CHAT),
+    )
+    token = {"Authorization": f"Bearer {create_mcp_session_token(_SECRET, caller)}"}
+    sid = await mcp.connect(token)
+    assert SESSION_TOOLS <= await mcp.tool_names(token, sid)
+
+    async def call(tool, args):
+        result = await mcp.result(token, sid, tool, args)
+        assert not result.get("isError"), result
+        return json.loads(result["content"][0]["text"])
+
+    created = await call(SESSION_CREATE, {"prompt": "Remember the word kumquat", "backend": target})
+    child = created["session_id"]
+    [state] = (await call(SESSION_WAIT, {"session_ids": [child], "wait_seconds": 5}))["sessions"]
+    assert state["status"] == "done" and state["answer"] == "The answer"
+
+    runtime.answers[child] = [TextDelta("kumquat")]
+    await call(SESSION_SEND, {"session_id": child, "message": "Which word?"})
+    [state] = (await call(SESSION_WAIT, {"session_ids": [child], "wait_seconds": 5}))["sessions"]
+    assert state["status"] == "done" and state["answer"] == "kumquat"
+    row = await mcp.db.get_session(child)
+    assert row["backend"] == target
+    assert session_origin(row).detail["spawned_by"] == caller
+    assert len([s for s in runtime.specs if s.session_id == child]) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_satellite_on_the_endpoint_is_refused(endpoint):
+    from tests.test_mcp_person_calls import _system
+
+    mcp, _runtime = endpoint
+    sid = await mcp.connect(_system())
+    result = await mcp.result(_system(), sid, SESSION_CREATE, {"prompt": "x"})
+    assert result.get("isError") is True
+    assert json.loads(result["content"][0]["text"])["error_code"] == "not_allowed"

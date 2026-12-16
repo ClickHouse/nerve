@@ -10,7 +10,13 @@ from __future__ import annotations
 
 import json
 
-from nerve.agent.spawn_policy import SESSION_CREATE
+from nerve.agent.spawn_policy import (
+    SESSION_CREATE,
+    SESSION_LIST,
+    SESSION_SEND,
+    SESSION_STOP,
+    SESSION_WAIT,
+)
 from nerve.agent.tools.registry import ToolContext, ToolResult, ToolSpec
 
 _IDEMPOTENCY_KEY = {
@@ -37,6 +43,34 @@ async def session_create_handler(ctx: ToolContext, args: dict) -> ToolResult:
     if service is None:
         return _unavailable()
     return await service.create(ctx, args)
+
+
+async def session_send_handler(ctx: ToolContext, args: dict) -> ToolResult:
+    service = _service(ctx)
+    if service is None:
+        return _unavailable()
+    return await service.send(ctx, args)
+
+
+async def session_wait_handler(ctx: ToolContext, args: dict) -> ToolResult:
+    service = _service(ctx)
+    if service is None:
+        return _unavailable()
+    return await service.wait(ctx, args)
+
+
+async def session_stop_handler(ctx: ToolContext, args: dict) -> ToolResult:
+    service = _service(ctx)
+    if service is None:
+        return _unavailable()
+    return await service.stop(ctx, args)
+
+
+async def session_list_handler(ctx: ToolContext, args: dict) -> ToolResult:
+    service = _service(ctx)
+    if service is None:
+        return _unavailable()
+    return await service.list(ctx, args)
 
 
 SESSION_CREATE_SCHEMA = {
@@ -119,4 +153,174 @@ SESSION_CREATE_SPEC = ToolSpec(
     handler=session_create_handler,
 )
 
-AGENT_SESSION_SPECS = [SESSION_CREATE_SPEC]
+_SESSION_ID = {
+    "type": "string",
+    "minLength": 1,
+    "description": "A session that this session started (from session_create or session_list).",
+}
+
+SESSION_SEND_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "session_id": _SESSION_ID,
+        "message": {
+            "type": "string",
+            "minLength": 1,
+            "description": "The next message, in the same conversation as the earlier turns.",
+        },
+        "idempotency_key": {
+            **_IDEMPOTENCY_KEY,
+            "description": (
+                "A key of your own for this message. A second call with the same key "
+                "sends nothing and returns the send_id of the first call."
+            ),
+        },
+    },
+    "required": ["session_id", "message"],
+    "additionalProperties": False,
+}
+
+SESSION_WAIT_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "session_ids": {
+            "type": "array",
+            "items": {"type": "string", "minLength": 1},
+            "minItems": 1,
+            "maxItems": 8,
+            "description": "The sessions to wait for (1 to 8), started by this session.",
+        },
+        "wait_seconds": {
+            "type": "number",
+            "minimum": 0,
+            "description": (
+                "Wait at most this long. 0 reads the state now. A longer wait is cut "
+                "to sessions.spawn.max_wait_seconds (240 by default); call again while "
+                "a status is running."
+            ),
+        },
+        "until": {
+            "type": "string",
+            "enum": ["all", "any"],
+            "description": "Return when all sessions (default) or any session stopped running.",
+        },
+        "send_id": {
+            "type": "integer",
+            "description": "One session only: the message whose turn to read. Default: the newest.",
+        },
+        "answer_offset": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "One session only: the first character of the answer to return, for the next page.",
+        },
+        "max_answer_chars": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 50000,
+            "description": "The most characters of each answer (default 12000).",
+        },
+        "answer": {
+            "type": "string",
+            "enum": ["final", "full"],
+            "description": (
+                "final (default): the text after the turn's last tool call. full: all "
+                "text of the turn, progress notes too."
+            ),
+        },
+    },
+    "required": ["session_ids", "wait_seconds"],
+    "additionalProperties": False,
+}
+
+SESSION_STOP_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "session_id": _SESSION_ID,
+        "send_id": {
+            "type": "integer",
+            "description": "Stop only when this message's turn is the one that runs.",
+        },
+        "reason": {"type": "string", "description": "Why, recorded with the stop."},
+    },
+    "required": ["session_id"],
+    "additionalProperties": False,
+}
+
+SESSION_LIST_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "status": {
+            "type": "string",
+            "enum": ["all", "running", "waiting_for_answer", "done", "failed"],
+            "description": "Only the sessions with this status. Default: all.",
+        },
+        "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 100,
+            "description": "The most sessions to return, the newest first (default 20).",
+        },
+    },
+    "required": [],
+    "additionalProperties": False,
+}
+
+_STATE = (
+    "Each session has status (running, waiting_for_answer, done or failed), "
+    "answer (when not running; answer_chars and next_answer_offset tell when "
+    "it is cut), error and error_code (for failed), question, spent_usd and "
+    "budget_usd."
+)
+
+SESSION_SEND_SPEC = ToolSpec(
+    name=SESSION_SEND,
+    description=(
+        "Send the next message to a session that this session started, in the same "
+        "conversation, and do not wait. Refused while the session has a turn that "
+        "runs (error_code busy), when it is archived, out of budget, or when its "
+        "conversation cannot be resumed (context_lost). Returns JSON with "
+        "session_id, send_id and status running. Read the answer with session_wait."
+    ),
+    input_schema=SESSION_SEND_SCHEMA,
+    handler=session_send_handler,
+)
+
+SESSION_WAIT_SPEC = ToolSpec(
+    name=SESSION_WAIT,
+    description=(
+        "Wait for sessions that this session started, and read the answer of a "
+        "turn. Waits at most wait_seconds (cut to 240 s by default) for all or any "
+        "of them to stop running, then returns JSON: sessions, timed_out, and "
+        "wait_skipped when it could not wait. " + _STATE + " Call again while a "
+        "status is running."
+    ),
+    input_schema=SESSION_WAIT_SCHEMA,
+    handler=session_wait_handler,
+)
+
+SESSION_STOP_SPEC = ToolSpec(
+    name=SESSION_STOP,
+    description=(
+        "Stop the running turn of a session that this session started, with its "
+        "background work. The session and its conversation stay: send it another "
+        "message later. Returns JSON with the session's state and stopped."
+    ),
+    input_schema=SESSION_STOP_SCHEMA,
+    handler=session_stop_handler,
+)
+
+SESSION_LIST_SPEC = ToolSpec(
+    name=SESSION_LIST,
+    description=(
+        "List the sessions that this session started, the newest first, with status, "
+        "turns, spent_usd and budget_usd, and the total that they spent. Use it to "
+        "find them again, for example after a restart."
+    ),
+    input_schema=SESSION_LIST_SCHEMA,
+    handler=session_list_handler,
+)
+
+AGENT_SESSION_SPECS = [
+    SESSION_CREATE_SPEC, SESSION_SEND_SPEC, SESSION_WAIT_SPEC,
+    SESSION_STOP_SPEC, SESSION_LIST_SPEC,
+]

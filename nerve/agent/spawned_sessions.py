@@ -37,6 +37,7 @@ after a restart.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 import math
 import re
@@ -410,7 +411,7 @@ class SpawnedSessions:
             child, caller_id, delivery, TIMED_OUT,
             f"the turn ran longer than its limit of {duration(timeout)}",
         )
-        await engine.stop_turn(child, attribution=self._attribution(caller_id), force=True)
+        await engine.stop_all(child, attribution=self._attribution(caller_id))
 
     def _attribution(self, caller_id: str):
         engine = self.engine
@@ -589,14 +590,16 @@ class SpawnedSessions:
         return result
 
     async def _keyed(self, caller_id: str, key: str) -> ToolResult | None:
+        """The answer to a repeated ``session_create`` key: the session of
+        the first call, and the state of its first message."""
         rows = await self.engine.db.sessions_spawned_by(caller_id, idempotency_key=key, limit=1)
         if not rows:
             return None
         row = rows[0]
-        state = await self.state(row, with_answer=False)
-        return json_result(self._created(
-            row, state.get("send_id"), state["status"], repeated=True,
-        ))
+        deliveries = await self._deliveries(row["id"])
+        first = deliveries[-1]["id"] if deliveries else None
+        state = await self.state(row, first, with_answer=False)
+        return json_result(self._created(row, first, state["status"], repeated=True))
 
     async def _admit_create(
         self, ctx: ToolContext, caller: dict, *, prompt: str, key: str | None,
@@ -806,3 +809,328 @@ class SpawnedSessions:
         upper = await db.first_message_id_after(session_id, "user", message_id)
         messages = await db.messages_between(session_id, message_id, upper, role="assistant")
         return full_answer(messages) if mode == "full" else final_answer(messages)
+
+    # ------------------------------------------------------------------ #
+    #  session_send                                                       #
+    # ------------------------------------------------------------------ #
+
+    async def _context_lost(self, row: dict) -> bool:
+        """Whether a new turn of the session would find no conversation to
+        resume: no live client, and no stored conversation that the
+        backend still has. A live client has the conversation."""
+        engine = self.engine
+        if engine.sessions.get_client(row["id"]) is not None:
+            return False
+        native = row.get("sdk_session_id")
+        backend = engine._backends.get(row.get("backend") or "claude")
+        if not native or backend is None:
+            return True
+        cwd = str(row.get("cwd") or engine.config.workspace)
+        return not backend.validate_resume_target(native, cwd)
+
+    async def _keyed_send(self, row: dict, key: str) -> ToolResult | None:
+        """The answer to a repeated ``session_send`` key of the session."""
+        for delivery in await self._deliveries(row["id"]):
+            details = delivery.get("details")
+            if isinstance(details, dict) and details.get(DETAIL_IDEMPOTENCY_KEY) == key:
+                state = await self.state(row, delivery["id"], with_answer=False)
+                return json_result({
+                    "session_id": row["id"], "send_id": delivery["id"],
+                    "status": state["status"], "repeated": True,
+                })
+        return None
+
+    async def send(self, ctx: ToolContext, args: dict) -> ToolResult:
+        caller = await self._caller(ctx)
+        if isinstance(caller, ToolResult):
+            return caller
+        caller_id = caller["id"]
+        row = await self._child(caller_id, args.get("session_id"))
+        if row is None:
+            return refuse(NOT_FOUND, f"No session {args.get('session_id')!r} that this session started")
+        message = str(args.get("message") or "").strip()
+        if not message:
+            return refuse(INVALID, "The message is empty")
+        key = args.get("idempotency_key")
+        if key is not None and (not isinstance(key, str) or not IDEMPOTENCY_KEY.fullmatch(key)):
+            return refuse(INVALID, "The idempotency_key must be 1 to 128 characters of A-Z, a-z, 0-9 and _.:-")
+        return await asyncio.shield(self._admit_send(ctx, caller_id, row, message, key))
+
+    async def _admit_send(
+        self, ctx: ToolContext, caller_id: str, row: dict, message: str, key: str | None,
+    ) -> ToolResult:
+        engine = self.engine
+        db = engine.db
+        spawn = self._spawn
+        session_id = row["id"]
+        async with self._admission:
+            row = await db.get_session(session_id) or row
+            if key is not None:
+                repeated = await self._keyed_send(row, key)
+                if repeated is not None:
+                    return repeated
+            if row.get("status") == "archived" or engine.sessions.closing_reason(session_id):
+                return refuse(CLOSED, "The session is archived. A person can unarchive it in the web UI")
+            if await self._busy(session_id):
+                return refuse(BUSY, (
+                    "The session has a turn that runs or waits. Wait for it with "
+                    "session_wait, or stop it with session_stop"
+                ))
+            turns = len(await self._deliveries(session_id))
+            if turns >= spawn.max_turns_per_session:
+                return refuse(LIMIT, (
+                    f"The session had {turns} turns, the most for one session "
+                    "(sessions.spawn.max_turns_per_session)"
+                ))
+            spent = await db.get_session_effective_cost(session_id)
+            budget = budget_of(row)
+            if budget is not None and spent >= budget:
+                return refuse(BUDGET, (
+                    f"The session spent {usd(spent)} of its budget of {usd(budget)}"
+                ))
+            refused = await self._admission_refusal(
+                caller_id, max(0.0, (budget or 0.0) - spent), child=session_id,
+            )
+            if refused is not None:
+                return refused
+            if await self._context_lost(row):
+                return refuse(CONTEXT_LOST_CODE, CONTEXT_LOST)
+            details = {"by": caller_id}
+            if key is not None:
+                details[DETAIL_IDEMPOTENCY_KEY] = key
+            delivery = await turn_delivery.log_delivery(
+                engine, session_id, SESSION_SEND_DELIVERY,
+                attribution=attribution_for(db.system_actor, ctx.cause_id), details=details,
+            )
+            if delivery is None:
+                return refuse(UNAVAILABLE, "The message could not be recorded, so it did not run")
+            timeout = spawn_limits_of(row).get("turn_timeout_seconds")
+            if not isinstance(timeout, int) or timeout <= 0:
+                timeout = spawn.default_turn_timeout_seconds
+            self._dispatch(
+                session_id, caller_id, message, delivery,
+                strict=True, timeout=timeout, note=await self.turn_note(row, caller_id),
+            )
+        return json_result({"session_id": session_id, "send_id": delivery, "status": "running"})
+
+    # ------------------------------------------------------------------ #
+    #  session_wait                                                       #
+    # ------------------------------------------------------------------ #
+
+    async def wait(self, ctx: ToolContext, args: dict) -> ToolResult:
+        caller = await self._caller(ctx)
+        if isinstance(caller, ToolResult):
+            return caller
+        caller_id = caller["id"]
+        ids = args.get("session_ids")
+        if (
+            not isinstance(ids, list) or not 1 <= len(ids) <= SESSION_IDS_MAX
+            or not all(isinstance(i, str) and i for i in ids)
+        ):
+            return refuse(INVALID, f"session_ids must be a list of 1 to {SESSION_IDS_MAX} session IDs")
+        ids = list(dict.fromkeys(ids))
+        rows: dict[str, dict] = {}
+        for session_id in ids:
+            row = await self._child(caller_id, session_id)
+            if row is None:
+                return refuse(NOT_FOUND, f"No session {session_id!r} that this session started")
+            rows[session_id] = row
+        send_id = args.get("send_id")
+        offset = args.get("answer_offset") or 0
+        if (send_id is not None or offset) and len(ids) != 1:
+            return refuse(INVALID, "send_id and answer_offset are for a wait on one session")
+        if send_id is not None:
+            if isinstance(send_id, bool) or not isinstance(send_id, int) or send_id not in {
+                d["id"] for d in await self._deliveries(ids[0])
+            }:
+                return refuse(NOT_FOUND, f"No message {send_id!r} in the session {ids[0]}")
+        if isinstance(offset, bool) or not isinstance(offset, int) or offset < 0:
+            return refuse(INVALID, "answer_offset must be a whole number of 0 or more")
+        seconds = args.get("wait_seconds")
+        if isinstance(seconds, bool) or not isinstance(seconds, (int, float)) or not (
+            math.isfinite(seconds) and seconds >= 0
+        ):
+            return refuse(INVALID, "wait_seconds must be a number of 0 or more")
+        until = args.get("until") or "all"
+        if until not in ("all", "any"):
+            return refuse(INVALID, "until must be 'all' or 'any'")
+        answer = args.get("answer") or "final"
+        if answer not in ("final", "full"):
+            return refuse(INVALID, "answer must be 'final' or 'full'")
+        max_chars = args.get("max_answer_chars") or ANSWER_DEFAULT_CHARS
+        if isinstance(max_chars, bool) or not isinstance(max_chars, int) or max_chars < 1:
+            return refuse(INVALID, "max_answer_chars must be a whole number above 0")
+        max_chars = min(max_chars, ANSWER_MAX_CHARS)
+
+        ceiling = self._wait_ceiling(caller)
+        applied = min(float(seconds), float(ceiling))
+        result: dict[str, Any] = {"wait_seconds": applied}
+        if seconds > ceiling:
+            result["wait_clamped"] = (
+                f"{seconds:g} s is above the most of {ceiling} s for one call "
+                "(sessions.spawn.max_wait_seconds and the runtime's idle timeout)"
+            )
+        waited, timed_out, skipped = await self._wait_for(ids, send_id, applied, until)
+        states = []
+        for session_id in ids:
+            row = await self.engine.db.get_session(session_id) or rows[session_id]
+            states.append(await self.state(
+                row, send_id, answer=answer, offset=offset, max_chars=max_chars,
+            ))
+        result.update(waited_seconds=round(waited, 1), timed_out=timed_out, sessions=states)
+        if skipped:
+            result["wait_skipped"] = skipped
+        return json_result(result)
+
+    async def _running_send(self, session_id: str, send_id: int | None) -> bool:
+        row = await self.engine.db.get_session(session_id)
+        if row is None:
+            return False
+        state = await self.state(row, send_id, with_answer=False)
+        return state["status"] == "running"
+
+    def _starved(self, pending: list[str]) -> str | None:
+        """Why a blocking wait would hold a slot that the turns it waits for
+        need, or ``None``. The waiting turn holds one of the engine's
+        ``agent.max_concurrent`` slots; a turn that has not started needs
+        another one."""
+        if self.engine.free_turn_slots() > 0:
+            return None
+        for session_id in pending:
+            task = self._tasks.get(session_id)
+            if task is not None and not task.done() and not self.engine.is_session_running(session_id):
+                return (
+                    "No free turn slot (agent.max_concurrent): the turns that this "
+                    "call waits for cannot start while this turn waits. End this "
+                    "turn and read the sessions later"
+                )
+        return None
+
+    async def _wait_for(
+        self, ids: list[str], send_id: int | None, seconds: float, until: str,
+    ) -> tuple[float, bool, str | None]:
+        """Wait at most ``seconds`` until all (or any) of the sessions has no
+        running turn. Returns how long it waited, whether sessions still run
+        at the end, and why it did not wait, if so."""
+        loop = asyncio.get_running_loop()
+        started = loop.time()
+        deadline = started + seconds
+        wake = asyncio.Event()
+        watched = set(ids)
+
+        def _on_running(session_id: str, _running: bool) -> None:
+            if session_id in watched:
+                wake.set()
+
+        self.engine.sessions.add_running_listener(_on_running)
+        for session_id in ids:
+            task = self._tasks.get(session_id)
+            if task is not None:
+                task.add_done_callback(lambda _task: wake.set())
+        try:
+            while True:
+                # Cleared before the check: a turn that ends during the check
+                # wakes the wait below.
+                wake.clear()
+                pending = [sid for sid in ids if await self._running_send(sid, send_id)]
+                if not pending or (until == "any" and len(pending) < len(ids)):
+                    return loop.time() - started, False, None
+                now = loop.time()
+                if now >= deadline:
+                    return now - started, True, None
+                skipped = self._starved(pending)
+                if skipped:
+                    return now - started, True, skipped
+                with contextlib.suppress(asyncio.TimeoutError):
+                    await asyncio.wait_for(wake.wait(), min(_POLL_SECONDS, deadline - now))
+        finally:
+            self.engine.sessions.remove_running_listener(_on_running)
+
+    # ------------------------------------------------------------------ #
+    #  session_stop                                                       #
+    # ------------------------------------------------------------------ #
+
+    async def stop(self, ctx: ToolContext, args: dict) -> ToolResult:
+        caller = await self._caller(ctx)
+        if isinstance(caller, ToolResult):
+            return caller
+        caller_id = caller["id"]
+        row = await self._child(caller_id, args.get("session_id"))
+        if row is None:
+            return refuse(NOT_FOUND, f"No session {args.get('session_id')!r} that this session started")
+        session_id = row["id"]
+        deliveries = await self._deliveries(session_id)
+        latest = deliveries[0]["id"] if deliveries else None
+        send_id = args.get("send_id")
+        if send_id is not None and send_id not in {d["id"] for d in deliveries}:
+            return refuse(NOT_FOUND, f"No message {send_id!r} in the session {session_id}")
+        reason = " ".join(str(args.get("reason") or "").split())[:500]
+        stopped = False
+        if (send_id is None or send_id == latest) and latest is not None and self._turn_busy(session_id):
+            error = "stopped by the caller" + (f": {reason}" if reason else "")
+            await self._record_stop(session_id, caller_id, latest, STOPPED, error)
+            task = self._tasks.get(session_id)
+            if task is not None and await turn_delivery.turn_after(
+                self.engine.db, session_id, latest,
+            ) is None:
+                # The turn has not started: its message leaves the queue.
+                task.cancel()
+            else:
+                await self.engine.stop_all(session_id, attribution=self._attribution(caller_id))
+            stopped = True
+            await self._settle(session_id)
+        state = await self.state(
+            await self.engine.db.get_session(session_id) or row, send_id, with_answer=False,
+        )
+        state["stopped"] = stopped
+        return json_result(state)
+
+    async def _settle(self, session_id: str) -> None:
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + _STOP_SETTLE_SECONDS
+        while self._turn_busy(session_id) and loop.time() < deadline:
+            await asyncio.sleep(0.1)
+
+    # ------------------------------------------------------------------ #
+    #  session_list                                                       #
+    # ------------------------------------------------------------------ #
+
+    async def list(self, ctx: ToolContext, args: dict) -> ToolResult:
+        caller = await self._caller(ctx)
+        if isinstance(caller, ToolResult):
+            return caller
+        caller_id = caller["id"]
+        wanted = args.get("status") or "all"
+        if wanted not in ("all", "running", "waiting_for_answer", "done", "failed"):
+            return refuse(INVALID, "status must be all, running, waiting_for_answer, done or failed")
+        limit = args.get("limit") or LIST_DEFAULT
+        if isinstance(limit, bool) or not isinstance(limit, int) or limit < 1:
+            return refuse(INVALID, "limit must be a whole number above 0")
+        limit = min(limit, LIST_MAX)
+        rows = await self.engine.db.sessions_spawned_by(caller_id)
+        sessions = []
+        for row in rows:
+            state = await self.state(row, with_answer=False)
+            if wanted != "all" and state["status"] != wanted:
+                continue
+            entry = {
+                key: state[key]
+                for key in ("session_id", "send_id", "title", "status", "turns",
+                            "spent_usd", "budget_usd", "error_code")
+                if key in state
+            }
+            entry.update(
+                backend=row.get("backend"), model=row.get("model"),
+                created_at=row.get("created_at"), archived=row.get("status") == "archived",
+            )
+            sessions.append(entry)
+            if len(sessions) >= limit:
+                break
+        spent, held = await self._caller_spend(caller_id)
+        return json_result({
+            "sessions": sessions,
+            "started_sessions": len(rows),
+            "spent_usd": round(spent, 4),
+            "held_usd": round(held, 4),
+            "total_budget_usd": self._spawn.max_caller_budget_usd,
+        })
