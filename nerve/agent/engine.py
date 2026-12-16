@@ -42,6 +42,7 @@ from nerve.agent.backends import (
     AgentBackend,
     AgentClient,
     BackendDeps,
+    BackendError,
     ContextObserved,
     ForkSourceMissingError,
     ModelObserved,
@@ -3246,6 +3247,43 @@ class AgentEngine:
         )
         return self.agents.to_view(rec), [t.id for t in targets]
 
+    async def background_tasks(
+        self, session_id: str, *, tool_use_id: str | None = None,
+        attribution: Attribution = UNATTRIBUTED,
+    ) -> bool:
+        """Move running foreground work to the background: the call
+        ``tool_use_id`` names (a Bash call or a sub-agent of the turn), or
+        all of it when ``tool_use_id`` is ``None``, as Ctrl+B does in Claude
+        Code. The call's tool use returns at once and the turn goes on; the
+        work keeps running as a background task and gets its agent record
+        from the runtime's task frames.
+
+        Returns ``False`` when no running call has that id (it ended, or it
+        never was foreground work). Raises :class:`NoRuntime` (no live
+        runtime) or :class:`Unsupported` (the runtime cannot do it, or it
+        refused).
+        """
+        client = self.sessions.get_client(session_id)
+        if client is None:
+            raise NoRuntime("The session's runtime is not running")
+        if not getattr(client, "supports_task_background", False):
+            raise Unsupported("This runtime cannot move a running call to the background")
+        try:
+            moved = await client.background_tasks(tool_use_id)
+        except TransportDiedError:
+            self.agents.on_client_gone(session_id, "process_ended")
+            raise NoRuntime("The session's runtime went away") from None
+        except asyncio.TimeoutError:
+            raise Unsupported("The runtime did not answer in time") from None
+        except BackendError as e:
+            raise Unsupported(str(e)) from None
+        await self._log_stop_event(
+            session_id, "task_background_requested",
+            {"tool_use_id": tool_use_id, "backgrounded": bool(moved)},
+            attribution,
+        )
+        return bool(moved)
+
     async def stop_all(
         self, session_id: str, *, attribution: Attribution = UNATTRIBUTED,
         include_shells: bool = True,
@@ -3416,6 +3454,7 @@ class AgentEngine:
             "agents": snap["agents"],
             "summary": snap["summary"],
             "capabilities": capabilities,
+            "foreground": snap["foreground"],
             "queue": self.queue_view(session_id),
             "steering": self.steering_view(session_id),
             "generated_at": snap["generated_at"],
@@ -4029,9 +4068,11 @@ class AgentEngine:
             stop = bool(getattr(client, "supports_task_stop", False))
             spares = bool(getattr(client, "interrupt_spares_background", False))
             steer = bool(getattr(client, "supports_steer", False))
+            background = bool(getattr(client, "supports_task_background", False))
         else:
             stop = bool(getattr(caps, "supports_task_stop", False))
             steer = bool(getattr(caps, "supports_steer", False))
+            background = bool(getattr(caps, "supports_task_background", False))
             subagents = getattr(self.config.agent, "subagents", None)
             spares = name == "claude" and bool(
                 getattr(subagents, "per_task_stop_affordance", False),
@@ -4042,6 +4083,7 @@ class AgentEngine:
             "output": name == "claude",
             "interrupt_spares_background": spares,
             "steer": steer,
+            "background_task": background,
         }
 
     async def _stop_agent_task(self, session_id: str, task_id: str) -> None:

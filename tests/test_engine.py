@@ -1927,11 +1927,11 @@ async def test_agent_snapshot_has_every_contract_key(tmp_path, db):
     engine = _sidechain_engine(tmp_path, db)
     snap = await engine.agent_snapshot("s-fresh")
     assert list(snap) == [
-        "session_id", "agents", "summary", "capabilities", "queue", "steering",
+        "session_id", "agents", "summary", "capabilities", "foreground", "queue", "steering",
         "generated_at",
     ]
     assert snap["session_id"] == "s-fresh" and snap["agents"] == [] and snap["queue"] == []
-    assert snap["steering"] == []
+    assert snap["steering"] == [] and snap["foreground"] == []
     assert snap["summary"] == {
         "total": 0, "live": 0, "starting": 0, "running": 0, "stopping": 0,
         "completed": 0, "failed": 0, "stopped": 0, "interrupted": 0, "lost": 0,
@@ -1940,7 +1940,7 @@ async def test_agent_snapshot_has_every_contract_key(tmp_path, db):
     }
     assert set(snap["capabilities"]) == {
         "stop_task", "transcript", "output", "interrupt_spares_background",
-        "steer", "quiet_after_minutes",
+        "steer", "background_task", "quiet_after_minutes",
     }
     assert snap["capabilities"]["quiet_after_minutes"] == 10
     assert snap["generated_at"].endswith("Z")

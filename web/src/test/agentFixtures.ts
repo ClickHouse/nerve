@@ -232,6 +232,7 @@ export function makeAgentStoreSeed(
     capabilities: FX_CAPABILITIES,
     queue: [],
     steering: [],
+    foreground: [],
     pendingSends: {},
     transcripts: {},
     seen: {},

@@ -61,6 +61,8 @@ export interface AgentStoreState {
   queue: QueueEntryView[];
   /** Messages in the running turn that the model has not read yet, in send order. */
   steering: SteeringEntryView[];
+  /** The tool-use ids of the running calls that can be moved to the background (`agent_foreground`). */
+  foreground: string[];
   pendingSends: Record<string, PendingSend>;  // by client_msg_id
   transcripts: Record<string, TranscriptState>;
   seen: Record<string, true>;                 // persisted per session (agentSeen.ts)
@@ -84,6 +86,12 @@ export interface AgentStoreState {
   applyAgentUpdate(msg: Extract<AgentWSMessage, { type: 'agent_update' }>): void;
   applyAgentEvent(msg: Extract<AgentWSMessage, { type: 'agent_event' }>): void;
   applyQueueUpdate(msg: Extract<AgentWSMessage, { type: 'queue_update' }>): { started: PendingSend[]; cancelled: PendingSend[] };
+  applyForeground(msg: Extract<AgentWSMessage, { type: 'agent_foreground' }>): void;
+  /**
+   * Move the running call `toolUseId` (a Bash call or a sub-agent) to the
+   * background. Resolves true when the server moved it.
+   */
+  backgroundTask(toolUseId: string): Promise<boolean>;
   /** Merge records fetched on their own (the detail route) under the rev rule; the summary stays. */
   upsertAgents(views: AgentView[]): void;
   addPendingSend(p: PendingSend): void;
@@ -133,7 +141,7 @@ export const GAP_FETCH_LIMIT = 500;
 const MAX_CATCH_UP_ROUNDS = 3;
 
 type AgentData = Pick<AgentStoreState,
-  'sessionId' | 'agents' | 'bySpawn' | 'summary' | 'capabilities' | 'queue' | 'steering' | 'pendingSends' | 'transcripts'
+  'sessionId' | 'agents' | 'bySpawn' | 'summary' | 'capabilities' | 'queue' | 'steering' | 'foreground' | 'pendingSends' | 'transcripts'
   | 'seen' | 'escalation' | 'stopDialog' | 'stopInFlight' | 'stopError' | 'composerInsert'>;
 
 function emptyData(sessionId: string | null): AgentData {
@@ -145,6 +153,7 @@ function emptyData(sessionId: string | null): AgentData {
     capabilities: DEFAULT_AGENT_CAPABILITIES,
     queue: [],
     steering: [],
+    foreground: [],
     pendingSends: {},
     transcripts: {},
     seen: sessionId ? loadSeen(sessionId) : {},
@@ -476,6 +485,7 @@ export const useAgentStore = create<AgentStoreState>((set, get) => {
         capabilities: snapshot.capabilities ?? DEFAULT_AGENT_CAPABILITIES,
         queue: (snapshot.queue ?? []).filter(q => !removedQueueIds.has(q.queue_id)),
         steering: (snapshot.steering ?? []).filter(e => !deliveredSteers.has(e.client_msg_id)),
+        foreground: behind ? s.foreground : snapshot.foreground ?? [],
       });
     },
 
@@ -732,6 +742,38 @@ export const useAgentStore = create<AgentStoreState>((set, get) => {
           void catchUp(agentId, token);
         }
         // 'loading': the tail fetch in flight applies what it finds.
+      }
+    },
+
+    applyForeground: (msg) => {
+      const s = get();
+      if (!s.sessionId || msg.session_id !== s.sessionId) return;
+      set({ foreground: msg.tool_use_ids ?? [] });
+    },
+
+    backgroundTask: async (toolUseId) => {
+      const sessionId = get().sessionId;
+      if (!sessionId) return false;
+      const gen = generation;
+      // The line goes away at once, so a second press sends nothing; the
+      // server's agent_foreground has the final list.
+      const before = get().foreground;
+      set({ foreground: before.filter(id => id !== toolUseId) });
+      try {
+        const res = await api.backgroundTasks(sessionId, toolUseId);
+        return !!res?.backgrounded;
+      } catch (e) {
+        if (gen !== generation) return false;
+        const code = apiErrorCode(e);
+        if (code !== 'no_runtime') {
+          console.error('Failed to move the call to the background:', e);
+          set({ stopError: `Couldn't move it to the background: ${failureReason(e)}.` });
+        }
+        // Still running and still foreground: the line comes back.
+        if (code !== 'no_runtime' && !get().foreground.includes(toolUseId) && before.includes(toolUseId)) {
+          set({ foreground: [...get().foreground, toolUseId] });
+        }
+        return false;
       }
     },
 

@@ -193,7 +193,7 @@ const VIEW_SCOPED_EVENTS = new Set<WSMessage['type']>([
   'thinking', 'token', 'tool_use', 'tool_result', 'tool_output', 'steer_delivered', 'done', 'stopped', 'error',
   'wakeup', 'auto_turn', 'model_changed', 'session_status', 'session_not_found', 'plan_update', 'plan_summary',
   'backend_status', 'workflow_progress', 'context_usage',
-  'agent_update', 'agent_event', 'queue_update', 'interaction',
+  'agent_update', 'agent_event', 'agent_foreground', 'queue_update', 'interaction',
   'interaction_resolved', 'file_changed',
 ]);
 
@@ -2032,6 +2032,9 @@ export const useChatStore = create<ChatState>((set, get) => ({
         return;
       case 'agent_event':
         useAgentStore.getState().applyAgentEvent(msg);
+        return;
+      case 'agent_foreground':
+        useAgentStore.getState().applyForeground(msg);
         return;
       case 'queue_update': {
         const { started } = useAgentStore.getState().applyQueueUpdate(msg);

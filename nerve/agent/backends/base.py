@@ -139,6 +139,9 @@ class BackendCapabilities:
     # One background task (sub-agent, shell, workflow) can be stopped on its
     # own (AgentClient.stop_task).
     supports_task_stop: bool = False
+    # A running foreground Bash call or sub-agent can be moved to the
+    # background (AgentClient.background_tasks).
+    supports_task_background: bool = False
     # Sub-agents stream their own transcript (sidechain events) to the host.
     supports_agent_transcripts: bool = False
     # The live client tells its context use by category
@@ -214,6 +217,19 @@ class AgentClient(Protocol):
     @property
     def supports_task_stop(self) -> bool:
         """Whether :meth:`stop_task` works on this client."""
+        return False
+
+    async def background_tasks(self, tool_use_id: str | None = None) -> bool:
+        """Move running foreground work (a Bash call, a sub-agent) to the
+        background: its tool call returns at once and the turn goes on, while
+        the work keeps running as a background task. ``tool_use_id`` names
+        the call; ``None`` moves all foreground work. Returns ``False`` when
+        no running call has that id. The default: unsupported."""
+        raise BackendError("background_tasks unsupported")
+
+    @property
+    def supports_task_background(self) -> bool:
+        """Whether :meth:`background_tasks` works on this client."""
         return False
 
     @property

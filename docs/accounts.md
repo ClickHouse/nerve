@@ -413,6 +413,7 @@ work uses the system actor.
 | `archived`, `unarchived` | The session is archived or restored | `cascade_root` for a session that an archive of an ancestor archives; `reason` for an automatic archive (`idle_interactive`, `stale`, `overflow`, `codex_thread_archived`) |
 | `stop_requested` | A stop request reaches a running turn; each request is one event | `scope` (`turn`), `outcome` (`stopped`, `killed`, `not_stopped`, …), `live_agents` |
 | `agent_stop_requested` | One agent is stopped (with the agents it started) | `agent_ids`, `task_ids`, `cascade` |
+| `task_background_requested` | A running Bash call or sub-agent is moved to the background | `tool_use_id` (`null`: all of them), `backgrounded` |
 | `agents_stop_all_requested` | Every live agent of the session is stopped | `agent_ids`, `include_shells` |
 | `force_stop_requested` | The session's runtime is stopped by force | `ended_agent_ids` |
 | `external_tool_call` | An external MCP client calls a tool | The tool call |

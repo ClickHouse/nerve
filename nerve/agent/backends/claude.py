@@ -710,6 +710,7 @@ class ClaudeBackend:
         interactive_builtins=True,
         reports_context_window=False,
         supports_task_stop=True,
+        supports_task_background=True,
         supports_agent_transcripts=True,
         supports_compact=True,
     )
@@ -1604,6 +1605,8 @@ def _build_transport(options: ClaudeAgentOptions, extras: dict[str, Any]) -> Any
 STOP_TASK_TIMEOUT = 10.0
 # The raw interrupt control request (cancel_queued) waits at most this long.
 INTERRUPT_TIMEOUT = 10.0
+# The background_tasks control request waits at most this long.
+BACKGROUND_TASKS_TIMEOUT = 10.0
 # The get_context_usage control request waits at most this long.
 CONTEXT_USAGE_TIMEOUT = 10.0
 # The CLI command that replaces the conversation with a summary.
@@ -1937,6 +1940,27 @@ class ClaudeClient(AgentClient):
             await asyncio.wait_for(self._sdk.stop_task(task_id), timeout=STOP_TASK_TIMEOUT)
         except CLIConnectionError as e:
             raise TransportDiedError(str(e)) from e
+
+    @property
+    def supports_task_background(self) -> bool:
+        query = getattr(self._sdk, "_query", None)
+        return query is not None and hasattr(query, "_send_control_request")
+
+    async def background_tasks(self, tool_use_id: str | None = None) -> bool:
+        """The ``background_tasks`` control request: what Ctrl+B does in
+        Claude Code. The CLI answers the moved call's tool use with a "moved
+        to the background" result, the turn goes on, and the task reports
+        ``task_updated{is_backgrounded}`` now and ``task_notification`` when
+        it ends. The SDK has no method for the request (see
+        :meth:`_control_request`). The CLI refuses it when
+        ``CLAUDE_CODE_DISABLE_BACKGROUND_TASKS`` is set."""
+        request: dict[str, Any] = {"subtype": "background_tasks"}
+        if tool_use_id:
+            request["tool_use_id"] = tool_use_id
+        response = await self._control_request(request, BACKGROUND_TASKS_TIMEOUT)
+        moved = response.get("backgrounded") if isinstance(response, dict) else None
+        # With no tool_use_id the CLI answers an empty object: all moved.
+        return moved if isinstance(moved, bool) else True
 
     async def interrupt(self, *, cancel_queued: bool = False) -> None:
         """End the current turn. ``cancel_queued`` also cancels what the CLI

@@ -813,7 +813,9 @@ async def test_snapshot_and_summary_shapes(reg):
         await _launched_agent(reg, tool_use_id=f"toolu_d{n}", task_id=f"ad{n}")
         await reg.on_system_event(SID, _sys("task_notification", task_id=f"ad{n}", status="failed"))
     snap = await reg.snapshot(SID, limit=3)
-    assert list(snap) == ["session_id", "agents", "summary", "capabilities", "generated_at"]
+    assert list(snap) == [
+        "session_id", "agents", "summary", "capabilities", "foreground", "generated_at",
+    ]
     # Every live record, then the newest terminal ones up to the limit.
     assert len(snap["agents"]) == 3
     assert snap["agents"][0]["id"] == live.id
@@ -827,7 +829,7 @@ async def test_snapshot_and_summary_shapes(reg):
     assert snap["capabilities"] == {
         "stop_task": False, "transcript": False, "output": False,
         "interrupt_spares_background": False, "steer": False,
-        "quiet_after_minutes": 10,
+        "background_task": False, "quiet_after_minutes": 10,
     }
     empty = await reg.snapshot("s-empty")
     assert empty["agents"] == [] and empty["summary"]["total"] == 0
