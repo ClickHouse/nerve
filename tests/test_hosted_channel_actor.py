@@ -440,16 +440,14 @@ class TestTurnsSplitByConversation:
         slack = plain_channel("slack")
         router = batching_router(recorder, plain_channel("telegram"), slack)
 
-        first = asyncio.create_task(router.handle_message(said("t1", ADA, "telegram", "42")))
+        messages = [said("t1", ADA, "telegram", "42"), said("s1", ADA), said("t2", ADA, "telegram", "42")]
+        calls = [asyncio.create_task(router.handle_message(m)) for m in messages]
+        # All three messages are in one batch, and its first turn runs.
         await asyncio.wait_for(recorder.running.wait(), EVENT_TIMEOUT)
-        second = asyncio.create_task(router.handle_message(said("s1", ADA)))
-        await queued(router, 1)
-        third = asyncio.create_task(router.handle_message(said("t2", ADA, "telegram", "42")))
-        await queued(router, 2)
         assert router.unregister(slack)
         hold.set()
 
-        results = await asyncio.gather(first, second, third, return_exceptions=True)
+        results = await asyncio.gather(*calls, return_exceptions=True)
 
         assert results[0] == "reply to t1"
         assert isinstance(results[1], ValueError)
