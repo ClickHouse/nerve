@@ -1138,11 +1138,17 @@ Session payloads also carry where the session comes from:
   `"Started from Slack #general"` or `"Started by cron job daily-digest"`.
 - `origin_detail`: an object with the details that apply, each optional:
   `channel`, `channel_name`, `thread`, `cron_job`, `run_later`, `plan_id`,
-  `task_id`, `fork_of`, `workflow_run`, `client`, `hook`, `tool` (the MCP tool
+  `task_id`, `fork_of`, `workflow_run`, `client`, `hook`, `tool` (the tool
   that started the session: `agent_send`, see
-  [The hand-off tools](external-mcp.md#the-hand-off-tools)),
-  `idempotency_key` (the key of the `agent_send` message that started the
-  session, when it had one).
+  [The hand-off tools](external-mcp.md#the-hand-off-tools), or
+  `session_create`, see [agent-sessions.md](agent-sessions.md)),
+  `idempotency_key` (the key of the `agent_send` message or the
+  `session_create` call that started the session, when it had one),
+  `spawned_by` (the session that started this one with `session_create`).
+  A session that `session_create` started has the `source` `agent`, the
+  `trigger` of the session that started it, and the detail of that
+  session's origin tag (for example `cron_job`). Its `origin_label` is
+  "Started by another session".
 
 `POST /api/sessions` gives `chat` when `source` is `web` (the default) and
 `api` for another `source`. `POST /api/chat` with a new `session_id` gives
@@ -3219,6 +3225,11 @@ those for another session. Events marked *global* go to every socket.
 // every connect, as it does for any session on screen, and a session_status
 // for it ends the notice.
 { type: "session_not_found", session_id: "abc123" }
+
+// A new session that the session list does not have yet (global): a session
+// that another session started with session_create. The web UI reads the
+// list again.
+{ type: "session_created", session_id: "def456", parent_session_id: "abc123" }
 
 // Turn boundary (global): is_running is the orchestrator's turn only;
 // has_background_tasks / background_count are live agents

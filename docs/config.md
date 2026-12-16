@@ -4019,7 +4019,9 @@ its own model calls. The value is the kind of event that started the work:
 | Nerve's own model calls (the second row of the table above) | `system` |
 
 Nerve sets a session's trigger when it creates the session, from the code
-path that creates it, and never changes it. A session from before the
+path that creates it, and never changes it. A session that another session
+started with `session_create` has the trigger of that session, and the same
+origin header (see [agent-sessions.md](agent-sessions.md)). A session from before the
 trigger field sends the value that Nerve derives from its source and its
 id. The header has the same rules as the principal header: local mode sends
 none, Nerve removes an inherited line for it from `ANTHROPIC_CUSTOM_HEADERS`,
@@ -4217,6 +4219,19 @@ The proxy binary is automatically downloaded from [CLIProxyAPI](https://github.c
 | `sessions.max_sessions` | int | `500` | Max active (non-archived) sessions before cleanup archives the oldest. The runs of cron jobs and hooks (the System group) and the conversations are counted separately: each group keeps up to this many, so the runs of busy jobs do not push a person's conversation out |
 | `sessions.cron_session_mode` | string | `per_run` | `per_run` (unique session per cron run) or `reuse` (shared session per job) |
 | `sessions.sidebar_page_size` | int | `50` | Rows per sidebar request: caps the conversation feed and sizes one lazy Archived/System page. `0` = unlimited (a group loads in a single request). Starred sessions are exempt and always returned in full. |
+| `sessions.spawn.enabled` | bool | `true` | The session tools of the agent (`session_create`, `session_send`, `session_wait`, `session_stop`, `session_list`). Off: no session gets them. See [agent-sessions.md](agent-sessions.md) |
+| `sessions.spawn.max_depth` | int | `1` | How deep spawned sessions nest. `1`: a spawned session cannot start sessions |
+| `sessions.spawn.max_running_per_caller` | int | `4` | Spawned sessions of one caller that run a turn at the same time |
+| `sessions.spawn.max_running` | int | `8` | Spawned sessions of the agent that run a turn at the same time |
+| `sessions.spawn.max_created_per_caller_per_day` | int | `50` | Sessions that one caller can start in 24 hours |
+| `sessions.spawn.max_turns_per_session` | int | `20` | Turns (the first message and each `session_send`) of one spawned session |
+| `sessions.spawn.default_turn_timeout_seconds` | int | `2700` | Wall-clock limit of one turn when `session_create` gives none. Then Nerve stops the turn |
+| `sessions.spawn.max_turn_timeout_seconds` | int | `7200` | The most that `turn_timeout_seconds` can be |
+| `sessions.spawn.max_queue_seconds` | int | `900` | A turn that has not started this long after its message is cancelled |
+| `sessions.spawn.max_wait_seconds` | int | `240` | The longest wait of one `session_wait` call. Nerve also keeps it 60 s below `agent.cli_idle_timeout_seconds` |
+| `sessions.spawn.default_budget_usd` | float | `5` | Budget of a spawned session when `session_create` gives none |
+| `sessions.spawn.max_budget_usd` | float | `30` | The most that `budget_usd` can be |
+| `sessions.spawn.max_caller_budget_usd` | float | `30` | All sessions that one caller started: their spend plus the rest of the budget of each running turn stays at or below this |
 | `sessions.plan_attention_days` | int | `7` | Days a pending plan puts its proposing session in the sidebar's "Needs you" group, counted from the proposal (a new version with `plan_update` starts the count again). `0` = no limit. The Plans page still lists older pending plans. Questions and approvals are not affected: they expire on their own (`notifications.default_expiry_hours`). |
 
 **Starred sessions are exempt from all auto-archival.** A session starred via

@@ -1,0 +1,194 @@
+# Agent Sessions
+
+An agent session can start other sessions of the same agent, on any backend
+and model, and drive them: send each one more messages in the same
+conversation, wait for the answer of each turn, stop a turn, and find its
+sessions again. Five tools in the agent's own tool set do this, on all three
+backends (Claude, Codex, Antigravity), as caller and as target:
+
+| Tool | Main arguments | Result |
+|---|---|---|
+| `session_create` | `prompt` (required), `backend`, `model`, `effort`, `cwd`, `title`, `parent_session_id`, `sandbox`, `budget_usd`, `turn_timeout_seconds`, `idempotency_key` | At once: `session_id`, `send_id`, `status: "running"`, `backend`, `model`, `cwd`, `parent_session_id`, `budget_usd` |
+| `session_send` | `session_id`, `message` (both required), `idempotency_key` | At once: `session_id`, `send_id`, `status: "running"` |
+| `session_wait` | `session_ids` (1 to 8) and `wait_seconds` (both required), `until` (`all` or `any`), `send_id` and `answer_offset` (one session only), `max_answer_chars`, `answer` (`final` or `full`) | `sessions` (one state each), `timed_out`, `waited_seconds`, and `wait_clamped` or `wait_skipped` when they apply |
+| `session_stop` | `session_id` (required), `send_id`, `reason` | The state, and `stopped` |
+| `session_list` | `status`, `limit` | The caller's sessions, newest first, and what they spent together |
+
+Results are JSON text (and the same object as `structured`). A refusal is an
+error result with `error_code` and `error`.
+
+Use them when a task needs several models, or one model in several fresh
+contexts, and the caller reads each answer: for example a planning skill that
+asks three models for a plan, then sends each one the others' plans for a
+second round. For one budgeted job that orchestrates its own sub-agents, use
+a [workflow run](workflow-runs.md).
+
+## A spawned session
+
+`session_create` makes an ordinary session row:
+
+- `source` is `agent`. The session is in the session list and in the
+  conversation feed, nested under its parent. A person can open it, read it and
+  write in it.
+- The prompt is its first message, as it is: Nerve adds no wrapper.
+- Defaults: `backend` is `agent.backend`, `model` is the backend's default,
+  `effort` is the default, and `cwd` is the caller's working folder, else the
+  workspace. The folder must exist. Nerve checks the backend, model, effort,
+  folder and sandbox before the row exists, as `POST /api/sessions` does.
+- `sandbox` is for a Codex session only, and must be equal to or stricter than
+  `codex.sandbox`.
+- The system actor creates the session, for the caller's cause: spend meters
+  to the person behind the caller.
+- Its `trigger` and the detail of its origin tag are the caller's (for
+  example `cron` and the cron job), so its model requests name the event that
+  started the work. Its `origin_detail` also has `tool: "session_create"`,
+  `spawned_by` (the caller) and the `idempotency_key`. Nerve writes them once.
+  `spawned_by` is the record of the owner.
+- `parent_session_id` is the caller by default. `"none"` makes a top-level
+  session; the caller's own parent and a session that the caller started are
+  also accepted. The parent only places the session in the list (and an
+  archive of the parent archives it too). It gives no access, and the new
+  session does not see the parent's conversation.
+
+The turns of a spawned session run without a person:
+
+- Interactive questions (`AskUserQuestion`, `ExitPlanMode`, forms) are denied
+  at once, and the system prompt has no "Offer to automate" section.
+- Its system prompt has a section with its budget, the total budget of the
+  caller's sessions and the time limit of a turn. It asks the model to work
+  fast and to end each turn with the complete answer after the last tool call.
+  Each turn's input also has a note with what the session and the caller's
+  sessions spent so far (not stored, as the time note is).
+- It cannot start sessions (`sessions.spawn.max_depth`), schedule wakeups
+  (`schedule_wakeup` and Claude's `ScheduleWakeup`), start workflow runs or
+  review loops, or approve plans. Each of these starts work that runs after
+  the caller stops waiting, or outside the caller's limits. On Claude the
+  tools are not offered; on Codex and Antigravity the tool list comes from the
+  MCP endpoint, which is the same for all sessions, and the tools refuse.
+
+## Who may call, and on what
+
+Callers are the agent's own sessions on any backend: a Claude session in
+process, a Codex or Antigravity session through the MCP endpoint with its
+session-bound token. Refused (`not_allowed`): a person's MCP client, an MCP
+satellite, a workflow-run leg, an Ultracode worker, and a spawned session at
+`max_depth`.
+
+`session_send`, `session_wait`, `session_stop` and `session_list` act only on
+the sessions whose `spawned_by` is the caller. Any other ID, also one that does
+not exist, gives `not_found`. The agent cannot write into a person's chat, a
+channel thread or a cron session with these tools.
+
+## Turns and answers
+
+Each message (the prompt of `session_create` and each `session_send`) writes a
+delivery event to the session first. Its event ID is the message's `send_id`.
+The turn of the message is the first turn of a message after that event.
+
+- **One turn at a time.** `session_send` is refused (`busy`) while the session
+  has a turn that runs or waits, also while its background work still runs. It
+  is also refused for an archived session (`closed`).
+- **The same conversation.** A follow-up must resume the session's native
+  conversation. When none is left (no live runtime, and no stored conversation
+  that the backend still has), `session_send` is refused with `context_lost`
+  and nothing runs. When the runtime drops the conversation while it resumes
+  it, the turn fails with `context_lost` before anything is sent. A new
+  conversation never starts in its place.
+- **The answer of a turn** is in the assistant messages after the turn's user
+  message and before the next user message, so the answer of turn 1 stays
+  readable after turn 2, and a failed turn 2 never returns turn 1's answer. By
+  default (`answer: "final"`) it is the text after the turn's last tool call:
+  the progress notes of the turn are left out. `answer: "full"` gives all the
+  text. `max_answer_chars` (default 12000, at most 50000) cuts it;
+  `answer_chars` is the whole length and `next_answer_offset` the start of the
+  next page.
+- A person who writes in the session meanwhile is counted in
+  `intervening_messages`. It is not prevented.
+
+A state has `session_id`, `send_id`, `title`, `status` (`running`,
+`waiting_for_answer`, `done` or `failed`), `turns`, `spent_usd`, `budget_usd`,
+and when they apply `answer`, `answer_chars`, `answer_offset`,
+`next_answer_offset`, `error`, `error_code`, `question` and
+`intervening_messages`. A turn counts as `running` while the session's
+background work still runs: a later turn of the runtime can still add to the
+answer. `error_code` of a failed turn is `turn_failed`, `interrupted`,
+`stopped`, `timed_out`, `queue_timed_out`, `context_lost` or `not_started`.
+
+## Waiting
+
+`session_wait` waits at most `wait_seconds` for all (`until: "all"`) or any of
+the sessions to stop running, then returns their states. `wait_seconds: 0`
+reads them at once. The caller gives the wait; Nerve cuts it to
+`sessions.spawn.max_wait_seconds` (240 by default), and keeps it 60 s below the
+time after which the caller's runtime reads a silent tool call as a hung one
+(`agent.cli_idle_timeout_seconds`, 900 by default). `wait_clamped` says when
+it cut the wait. For a 30-minute turn the caller calls it some times; each call
+is cheap.
+
+A waiting turn holds one of the engine's `agent.max_concurrent` slots. When no
+slot is free and a turn that the call waits for has not started, the wait
+returns at once with `wait_skipped`: the turn cannot start while the caller
+holds the slot. Then, and for runs of hours, end the turn and read the
+sessions later, for example from a wakeup of the caller.
+
+## Limits
+
+The limits are in [`sessions.spawn`](config.md#sessions), read at each call.
+Admission (the checks and the new row) runs under one lock, so parallel calls
+cannot pass a limit together.
+
+- Running turns: per caller (`max_running_per_caller`) and per agent
+  (`max_running`).
+- Sessions per caller in 24 hours (`max_created_per_caller_per_day`) and turns
+  per session (`max_turns_per_session`).
+- Time: each turn runs at most `turn_timeout_seconds` (default
+  `default_turn_timeout_seconds`, at most `max_turn_timeout_seconds`); then
+  Nerve stops it with its background work. A turn that has not started
+  `max_queue_seconds` after its message is cancelled.
+- Budgets: each session has `budget_usd` (default `default_budget_usd`, at most
+  `max_budget_usd`). All sessions of one caller share `max_caller_budget_usd`:
+  what they spent, plus the rest of the budget of each running turn, must stay
+  at or below it. A Codex or Antigravity model without a price entry is
+  refused, because its spend would read as $0.
+
+Nerve records the cost of a turn when the turn ends, so the budgets are checked
+when a turn is admitted (`session_create`, `session_send`), and one turn can
+spend past its budget. Only the Codex backend reports usage during a turn, and
+no backend reports cost, so there is no stop in the middle of a turn at the
+budget. The time limit bounds one turn.
+
+## Restart and failure
+
+- Nothing runs again by itself after a restart: paid work is not replayed.
+- A turn that the restart cut ends as `interrupted`; a message whose turn did
+  not start reads as `failed` with `not_started`.
+- The session and its native conversation stay. A later `session_send`
+  continues the conversation, or fails with `context_lost`. `session_list`
+  finds the sessions again, for example after the caller's context was
+  compacted.
+- While Nerve drains, `session_create` and `session_send` refuse (`draining`).
+- When the caller is stopped, its sessions go on: they show as running in the
+  session list, and the time limit bounds them. Stop one with `session_stop`
+  or in the web UI.
+
+## Example: two rounds with three models
+
+```text
+session_create(prompt="<brief>", backend="claude", model="<model A>", title="Plan A", idempotency_key="plan-a")
+session_create(prompt="<brief>", backend="codex", model="<model B>", title="Plan B", idempotency_key="plan-b")
+session_create(prompt="<brief>", backend="antigravity", model="<model C>", title="Plan C", idempotency_key="plan-c")
+session_wait(session_ids=[A, B, C], wait_seconds=240)   # again while a status is running
+session_send(session_id=A, message="<round 2: plans B and C>", idempotency_key="plan-a-2")
+...
+session_wait(session_ids=[A, B, C], wait_seconds=240)
+```
+
+Give each session a budget when the default does not fit: with the default
+`max_caller_budget_usd` of $30, three sessions of $10 each use all of it.
+
+## In the web UI
+
+A spawned session shows its own icon in the session list and "From another
+session" above its first message, with a link to the session that started it.
+The list reads itself again on the `session_created` WebSocket event. A parent
+whose nested session runs stays in the Running group. See [web-ui.md](web-ui.md).

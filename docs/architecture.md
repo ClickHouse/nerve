@@ -403,6 +403,13 @@ The protocol, the limits and the behaviour are in
 [config.md](config.md#skills-from-the-mcp-gateway).
 
 ### House of Agents (retired)
+Agent sessions (`nerve/agent/spawned_sessions.py`, the `session_*` tools):
+an agent session starts other sessions on any backend and model, sends them
+follow-ups in the same native conversation, and reads the answer of each turn.
+The turn delivery core (`nerve/agent/turn_delivery.py`) is shared with the
+hand-off tools of a person's MCP client. See
+[agent-sessions.md](agent-sessions.md).
+
 The houseofagents multi-agent runtime was retired in favor of **workflow runs** (`nerve/workflows/`, the `workflow_run_*` tools) — budget-capped multi-agent runs with journals, live spend tracking, and run-scoped kill. See [workflow-runs.md](workflow-runs.md). The `hoa_*` tool names remain registered as deprecation stubs (gated by `houseofagents.enabled`) that point callers at `workflow_run_start`.
 
 ### Proxy (`nerve/proxy/`)
