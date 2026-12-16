@@ -61,7 +61,7 @@ from nerve.agent.session_options import SessionOptionsError, resolve_session_opt
 from nerve.agent.streaming import broadcaster
 from nerve.agent.tools.registry import ToolContext, ToolResult
 from nerve.agent.turn_delivery import SESSION_SEND_DELIVERY, json_result
-from nerve.agent.turn_records import RUNNING, TURN_EVENT
+from nerve.agent.turn_records import RUNNING, TURN_EVENT, TurnRecord, is_run_of_a_message
 from nerve.identity import attribution_for
 from nerve.session_origin import (
     DETAIL_IDEMPOTENCY_KEY,
@@ -95,8 +95,13 @@ LIST_MAX = 100
 # for the end of the turn.
 _POLL_SECONDS = 2.0
 _STOP_SETTLE_SECONDS = 10.0
-# How often a turn checks whether it has started, while it waits for a slot.
+# How often a turn checks whether it has started, while it waits for a slot,
+# and whether its background work still runs, after the turn ended.
 _QUEUE_POLL_SECONDS = 1.0
+_BACKGROUND_POLL_SECONDS = 2.0
+# The turn records after a delivery that are read to find the run of its
+# message: a person's turns in the session can come first.
+_RECORDS_AFTER_A_SEND = 500
 # A runtime reads a silent tool call this long before its idle timeout as a
 # hung one.
 _IDLE_MARGIN_SECONDS = 60
@@ -177,8 +182,18 @@ class SpawnedSessions:
         # Limits are checked and rows created under this lock, so parallel
         # calls cannot pass a limit together.
         self._admission = asyncio.Lock()
-        # The task of the turn that each spawned session runs now.
+        # The task of the turn that each spawned session runs now, and the
+        # delivery (send_id) of its message.
         self._tasks: dict[str, asyncio.Task] = {}
+        self._sends: dict[str, int] = {}
+        # Sessions whose message is being admitted: the row or the delivery
+        # exists, the task not yet.
+        self._admitting: set[str] = set()
+        # The spawned sessions that this process ran a turn of, for the
+        # instance-wide count of running sessions.
+        self._dispatched: set[str] = set()
+        # The watches of the turns, kept until they end.
+        self._watches: set[asyncio.Task] = set()
 
     @property
     def _spawn(self):
@@ -226,7 +241,8 @@ class SpawnedSessions:
         change the answer)."""
         task = self._tasks.get(session_id)
         return (
-            (task is not None and not task.done())
+            session_id in self._admitting
+            or (task is not None and not task.done())
             or turn_delivery.running(self.engine, session_id)
             or self.engine.has_live_background_tasks(session_id)
         )
@@ -264,7 +280,7 @@ class SpawnedSessions:
             from nerve.agent.engine import NotAcceptingTurnsError
 
             return refuse(DRAINING, str(NotAcceptingTurnsError()))
-        running = [sid for sid in list(self._tasks) if self._turn_busy(sid)]
+        running = [sid for sid in list(self._dispatched) if self._turn_busy(sid)]
         if len(running) >= spawn.max_running:
             return refuse(LIMIT, (
                 f"{len(running)} spawned sessions run a turn now, the most for "
@@ -332,68 +348,75 @@ class SpawnedSessions:
     ) -> None:
         task = turn_delivery.start(
             child,
-            self._drive(child, caller_id, message, delivery, strict=strict,
-                        timeout=timeout, note=note),
+            self._drive(child, message, delivery, strict=strict, note=note),
             name=f"session_send:{child}",
         )
         self._tasks[child] = task
+        self._sends[child] = delivery
+        self._dispatched.add(child)
 
         def _done(ended: asyncio.Task) -> None:
             if self._tasks.get(child) is ended:
                 del self._tasks[child]
+                self._sends.pop(child, None)
 
         task.add_done_callback(_done)
+        watch = asyncio.create_task(
+            self._watch(child, caller_id, delivery, timeout, task),
+            name=f"session_send_watch:{child}",
+        )
+        self._watches.add(watch)
+        watch.add_done_callback(self._watches.discard)
 
     async def _drive(
-        self, child: str, caller_id: str, message: str, delivery: int, *,
-        strict: bool, timeout: int, note: str,
+        self, child: str, message: str, delivery: int, *, strict: bool, note: str,
     ) -> None:
-        """Run the turn of a message, with a deadline for its start and a
-        time limit for its run. Records how a message that started no turn
-        ended (:func:`turn_delivery.no_run`)."""
+        """Run the turn of a message. Records how a message that started no
+        turn ended (:meth:`_no_run`)."""
         from nerve.agent.engine import turn_options
 
         engine = self.engine
-        runner = asyncio.current_task()
-        watch = asyncio.create_task(
-            self._watch(child, caller_id, delivery, timeout, runner),
-            name=f"session_send_watch:{child}",
-        )
         try:
-            with turn_options(strict_resume=strict, note=note):
+            with turn_options(strict_resume=strict, note=note, delivery=delivery):
                 result = await engine.run_turn(
                     child, message, SPAWNED_SOURCE, None,
                     actor=engine.db.system_actor, origin=SPAWNED_SOURCE,
                 )
         except asyncio.CancelledError:
-            await asyncio.shield(turn_delivery.no_run(
-                engine, child, delivery, "interrupted", "the turn was cancelled before it started",
+            await asyncio.shield(self._no_run(
+                child, delivery, "interrupted", "the turn was cancelled before it started",
             ))
             raise
         except Exception as e:  # noqa: BLE001 - recorded for session_wait
             logger.info("session turn in %s did not run: %s", child, e)
-            await turn_delivery.no_run(engine, child, delivery, "failed", str(e))
+            await self._no_run(child, delivery, "failed", str(e))
             return
-        finally:
-            watch.cancel()
-        await turn_delivery.no_run(
-            engine, child, delivery, result.outcome.status, result.outcome.error,
-        )
+        await self._no_run(child, delivery, result.outcome.status, result.outcome.error)
+
+    async def _no_run(self, child: str, delivery: int, status: str, error: str | None) -> None:
+        """When no turn record names the delivery, write the end of a run
+        that ended before it started, with the delivery: so its message reads
+        as ended, not as waiting."""
+        if await self._turn_of(child, delivery) is None:
+            await TurnRecord(self.engine.db, child, delivery=delivery).end(status, error)
 
     async def _watch(
         self, child: str, caller_id: str, delivery: int, timeout: int,
-        runner: asyncio.Task | None,
+        runner: asyncio.Task,
     ) -> None:
         """Cancel a turn that has not started ``max_queue_seconds`` after its
-        message, and stop a turn that runs longer than ``timeout``."""
+        message. Stop the turn, and the background work that it started,
+        ``timeout`` seconds after the turn started."""
         engine = self.engine
         loop = asyncio.get_running_loop()
         deadline = loop.time() + self._spawn.max_queue_seconds
         while True:
-            if runner is None or runner.done():
-                return
-            if engine.sessions.is_running(child) and await turn_delivery.turn_after(
-                engine.db, child, delivery,
+            if runner.done():
+                if await self._turn_of(child, delivery) is None:
+                    return
+                break
+            if engine.sessions.is_running(child) and await self._turn_of(
+                child, delivery,
             ) is not None:
                 break
             if loop.time() >= deadline:
@@ -404,14 +427,21 @@ class SpawnedSessions:
                 runner.cancel()
                 return
             await asyncio.sleep(_QUEUE_POLL_SECONDS)
-        await asyncio.sleep(timeout)
-        if runner.done():
-            return
+        deadline = loop.time() + timeout
+        while loop.time() < deadline:
+            if runner.done() and not engine.has_live_background_tasks(child):
+                return
+            left = deadline - loop.time()
+            if not runner.done():
+                await asyncio.wait({runner}, timeout=left)
+            else:
+                await asyncio.sleep(min(_BACKGROUND_POLL_SECONDS, left))
         await self._record_stop(
             child, caller_id, delivery, TIMED_OUT,
             f"the turn ran longer than its limit of {duration(timeout)}",
         )
-        await engine.stop_all(child, attribution=self._attribution(caller_id))
+        # The stop runs to its end, also when the turn that it stops ends first.
+        await asyncio.shield(engine.stop_all(child, attribution=self._attribution(caller_id)))
 
     def _attribution(self, caller_id: str):
         engine = self.engine
@@ -640,30 +670,50 @@ class SpawnedSessions:
             if sandbox:
                 metadata["codex_sandbox"] = sandbox
             cause = ctx.cause_id
-            row = await engine.sessions.get_or_create(
-                session_id, title=title or None, source=SPAWNED_SOURCE,
-                metadata=metadata, backend=options.backend, model=options.model,
-                cwd=options.cwd, actor=db.system_actor, cause=cause,
-                origin=spawned_origin(session_origin(caller), caller_id, SESSION_CREATE, key),
-                parent_session_id=parent,
-            )
-            details = {"by": caller_id}
-            if key is not None:
-                details[DETAIL_IDEMPOTENCY_KEY] = key
-            delivery = await turn_delivery.log_delivery(
-                engine, session_id, SESSION_SEND_DELIVERY,
-                attribution=attribution_for(db.system_actor, cause), details=details,
-            )
-            if delivery is None:
-                return refuse(UNAVAILABLE, (
-                    f"The session {session_id} was created, but its message could not "
-                    "be recorded, so it did not run"
-                ))
-            note = await self.turn_note(row, caller_id)
-            self._dispatch(
-                session_id, caller_id, prompt, delivery,
-                strict=False, timeout=timeout, note=note,
-            )
+            self._admitting.add(session_id)
+            try:
+                return await self._create_and_dispatch(
+                    caller, session_id, prompt=prompt, key=key, title=title,
+                    parent=parent, timeout=timeout, options=options,
+                    metadata=metadata, cause=cause,
+                )
+            finally:
+                self._admitting.discard(session_id)
+
+    async def _create_and_dispatch(
+        self, caller: dict, session_id: str, *, prompt: str, key: str | None,
+        title: str, parent: str | None, timeout: int, options: Any,
+        metadata: dict, cause: str | None,
+    ) -> ToolResult:
+        """Create the row, write the delivery and start the turn, under the
+        admission lock."""
+        engine = self.engine
+        db = engine.db
+        caller_id = caller["id"]
+        row = await engine.sessions.get_or_create(
+            session_id, title=title or None, source=SPAWNED_SOURCE,
+            metadata=metadata, backend=options.backend, model=options.model,
+            cwd=options.cwd, actor=db.system_actor, cause=cause,
+            origin=spawned_origin(session_origin(caller), caller_id, SESSION_CREATE, key),
+            parent_session_id=parent,
+        )
+        note = await self.turn_note(row, caller_id)
+        details = {"by": caller_id}
+        if key is not None:
+            details[DETAIL_IDEMPOTENCY_KEY] = key
+        delivery = await turn_delivery.log_delivery(
+            engine, session_id, SESSION_SEND_DELIVERY,
+            attribution=attribution_for(db.system_actor, cause), details=details,
+        )
+        if delivery is None:
+            return refuse(UNAVAILABLE, (
+                f"The session {session_id} was created, but its message could not "
+                "be recorded, so it did not run"
+            ))
+        self._dispatch(
+            session_id, caller_id, prompt, delivery,
+            strict=False, timeout=timeout, note=note,
+        )
         await broadcaster.broadcast("__global__", {
             "type": "session_created",
             "session_id": session_id,
@@ -685,6 +735,21 @@ class SpawnedSessions:
             session_id, event_type=SESSION_SEND_DELIVERY,
             limit=self._spawn.max_turns_per_session + 50,
         )
+
+    async def _turn_of(self, session_id: str, delivery: int) -> dict | None:
+        """The first turn record of the run of the message of ``delivery``
+        (both records of that run name the delivery), or ``None``."""
+        for record in await self.engine.db.session_events_after(
+            delivery, event_type=TURN_EVENT, session_id=session_id,
+            limit=_RECORDS_AFTER_A_SEND,
+        ):
+            details = record.get("details")
+            if (
+                isinstance(details, dict) and details.get("delivery") == delivery
+                and is_run_of_a_message(details)
+            ):
+                return record
+        return None
 
     async def _turn_end(self, session_id: str, turn: int) -> dict | None:
         for record in await self.engine.db.session_events_after(
@@ -732,17 +797,25 @@ class SpawnedSessions:
             "spent_usd": round(spent, 4),
             "budget_usd": budget_of(row),
         }
+        if delivery is None and session_id in self._admitting:
+            state["status"] = "running"
+            return state
         if delivery is None:
             if send_id is not None:
                 state.update(status="failed", error_code=NOT_FOUND,
                              error=f"No message {send_id} in this session")
             return state
         status, error, code, message_id = "running", None, None, None
-        record = await turn_delivery.turn_after(db, session_id, delivery["id"])
+        record = await self._turn_of(session_id, delivery["id"])
         if record is None:
-            if not latest or not (
-                self._turn_busy(session_id) or turn_delivery.waits_to_start(engine, delivery)
-            ):
+            task = self._tasks.get(session_id)
+            waiting = (
+                latest and session_id in self._admitting
+            ) or (
+                self._sends.get(session_id) == delivery["id"]
+                and task is not None and not task.done()
+            )
+            if not waiting:
                 status, error, code = "failed", NOT_STARTED, NOT_STARTED_CODE
         else:
             details = record.get("details") or {}
@@ -895,22 +968,28 @@ class SpawnedSessions:
                 return refused
             if await self._context_lost(row):
                 return refuse(CONTEXT_LOST_CODE, CONTEXT_LOST)
-            details = {"by": caller_id}
-            if key is not None:
-                details[DETAIL_IDEMPOTENCY_KEY] = key
-            delivery = await turn_delivery.log_delivery(
-                engine, session_id, SESSION_SEND_DELIVERY,
-                attribution=attribution_for(db.system_actor, ctx.cause_id), details=details,
-            )
-            if delivery is None:
-                return refuse(UNAVAILABLE, "The message could not be recorded, so it did not run")
             timeout = spawn_limits_of(row).get("turn_timeout_seconds")
             if not isinstance(timeout, int) or timeout <= 0:
                 timeout = spawn.default_turn_timeout_seconds
-            self._dispatch(
-                session_id, caller_id, message, delivery,
-                strict=True, timeout=timeout, note=await self.turn_note(row, caller_id),
-            )
+            note = await self.turn_note(row, caller_id)
+            details = {"by": caller_id}
+            if key is not None:
+                details[DETAIL_IDEMPOTENCY_KEY] = key
+            self._admitting.add(session_id)
+            try:
+                delivery = await turn_delivery.log_delivery(
+                    engine, session_id, SESSION_SEND_DELIVERY,
+                    attribution=attribution_for(db.system_actor, ctx.cause_id),
+                    details=details,
+                )
+                if delivery is None:
+                    return refuse(UNAVAILABLE, "The message could not be recorded, so it did not run")
+                self._dispatch(
+                    session_id, caller_id, message, delivery,
+                    strict=True, timeout=timeout, note=note,
+                )
+            finally:
+                self._admitting.discard(session_id)
         return json_result({"session_id": session_id, "send_id": delivery, "status": "running"})
 
     # ------------------------------------------------------------------ #
@@ -1070,9 +1149,7 @@ class SpawnedSessions:
             error = "stopped by the caller" + (f": {reason}" if reason else "")
             await self._record_stop(session_id, caller_id, latest, STOPPED, error)
             task = self._tasks.get(session_id)
-            if task is not None and await turn_delivery.turn_after(
-                self.engine.db, session_id, latest,
-            ) is None:
+            if task is not None and await self._turn_of(session_id, latest) is None:
                 # The turn has not started: its message leaves the queue.
                 task.cancel()
             else:

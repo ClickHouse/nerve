@@ -240,11 +240,13 @@ class TurnOptions:
     native conversation. When it cannot, the turn fails with
     :class:`~nerve.agent.backends.base.ContextLostError`, and no new
     conversation starts. ``note``: text added to the model's input of the
-    turn, not stored, as the time note is.
+    turn, not stored, as the time note is. ``delivery``: the delivery event
+    of the message, written into the turn's records.
     """
 
     strict_resume: bool = False
     note: str | None = None
+    delivery: int | None = None
     task: asyncio.Task | None = None
 
 
@@ -254,10 +256,14 @@ _TURN_OPTIONS: contextvars.ContextVar[TurnOptions | None] = contextvars.ContextV
 
 
 @contextlib.contextmanager
-def turn_options(*, strict_resume: bool = False, note: str | None = None) -> Iterator[None]:
+def turn_options(
+    *, strict_resume: bool = False, note: str | None = None, delivery: int | None = None,
+) -> Iterator[None]:
     """Give the runs that the current task makes in the block these options.
     A task that the run starts (a title, the idle watcher) does not get them."""
-    token = _TURN_OPTIONS.set(TurnOptions(strict_resume, note, asyncio.current_task()))
+    token = _TURN_OPTIONS.set(
+        TurnOptions(strict_resume, note, delivery, asyncio.current_task()),
+    )
     try:
         yield
     finally:
@@ -2499,7 +2505,12 @@ class AgentEngine:
             # Create interactive hub for this session.
             # Non-web sessions (telegram, cron, hook) cannot handle
             # interactive pauses — auto-deny them to prevent deadlocks.
-            is_interactive = source in ("web",)
+            # Neither can a session that another session started, also when
+            # a person's message builds its client.
+            is_interactive = (
+                source in ("web",)
+                and (session or {}).get("source") != SPAWNED_SOURCE
+            )
             handler = InteractiveToolHandler(
                 session_id=session_id,
                 broadcast_fn=broadcaster.broadcast,
@@ -5766,6 +5777,7 @@ class AgentEngine:
             return TurnResult("", TurnOutcome("completed"))
         record = TurnRecord(
             self.db, session_id, checked_through=self._turns_checked_through,
+            delivery=_current_turn_options().delivery,
         )
         try:
             result = await self._run_recorded(
@@ -5958,8 +5970,10 @@ class AgentEngine:
         """The turn of :meth:`run`, with the run lock held: framing
         (buffering, running state, ``session_running``) around
         :meth:`_run_inner`, or around :meth:`_compact_inner` for a compact."""
-        broadcaster.start_buffering(session_id)
         async with self._semaphore:
+            # Buffered from here: a run cancelled while it waits for a slot
+            # leaves no buffer behind.
+            broadcaster.start_buffering(session_id)
             # Check again: a drain can start after the check in _run_turn,
             # for example while this turn waits for a concurrency slot. No
             # await between this check and mark_running, so drain() cannot

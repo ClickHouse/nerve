@@ -23,15 +23,30 @@ SESSION_TOOLS = frozenset({
 })
 
 # What a spawned session cannot do: each of these starts work that runs
-# after the caller stopped waiting, or outside the limits of the caller.
+# after the caller stopped waiting, or outside the limits of the caller, or
+# (ask_user) waits for a person that the caller cannot be.
 SPAWNED_REFUSED_TOOLS = frozenset({
     "schedule_wakeup", "workflow_run_start", "review_loop_start", "plan_approve",
+    "plan_revise", "ask_user",
 })
 # Claude's own wakeup tool, for the same reason.
 SPAWNED_DISALLOWED_BUILTINS = frozenset({"ScheduleWakeup"})
 
 # The key of the session metadata with the limits of a spawned session.
 SPAWN_META = "spawn"
+
+async def is_spawned_session(db, session_id: str | None) -> bool:
+    """Whether ``session_id`` is a session that another session started. A
+    read that fails gives ``False``, as the other gates of the tool
+    handlers read it."""
+    if db is None or not session_id:
+        return False
+    try:
+        row = await db.get_session(session_id)
+    except Exception:  # noqa: BLE001
+        return False
+    return (row or {}).get("source") == SPAWNED_SOURCE
+
 
 def metadata_of(row: dict | None) -> dict:
     raw = (row or {}).get("metadata")
@@ -123,8 +138,9 @@ def spawned_prompt_section(session_meta: dict) -> str:
         "call. The caller gets only the text after the last tool call.",
         "- Nobody can answer a question: interactive questions are denied. When "
         "something is not clear, say what you assume and go on.",
-        "- You cannot schedule wakeups, start workflow runs or review loops, or "
-        "approve plans.",
+        "- You cannot ask a person (ask_user), schedule wakeups, start workflow "
+        "runs or review loops, approve or revise plans, or change Nerve through "
+        "nerve_api.",
     ]
     return "\n".join(lines)
 

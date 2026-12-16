@@ -856,7 +856,11 @@ class SessionManager:
         session = await self._create_session(
             fork_id,
             title=fork_title,
-            source=source or parent.get("source", "web"),
+            # A fork of a session that another session started is a
+            # person's chat, without the limits of a spawned session.
+            source=source or (
+                "web" if parent.get("source") == "agent" else parent.get("source", "web")
+            ),
             metadata=(
                 {EFFORT_METADATA_KEY: parent_effort} if parent_effort else None
             ),

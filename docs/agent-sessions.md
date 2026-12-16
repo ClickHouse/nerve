@@ -61,10 +61,14 @@ The turns of a spawned session run without a person:
   sessions spent so far (not stored, as the time note is).
 - It cannot start sessions (`sessions.spawn.max_depth`), schedule wakeups
   (`schedule_wakeup` and Claude's `ScheduleWakeup`), start workflow runs or
-  review loops, or approve plans. Each of these starts work that runs after
-  the caller stops waiting, or outside the caller's limits. On Claude the
-  tools are not offered; on Codex and Antigravity the tool list comes from the
-  MCP endpoint, which is the same for all sessions, and the tools refuse.
+  review loops, approve or revise plans, or write through `nerve_api` (it can
+  read with `GET`). Each of these starts work that runs after the caller stops
+  waiting, or outside the caller's limits. It cannot ask a person with
+  `ask_user` either: the caller reads its answers and cannot answer. On Claude
+  the tools are not offered; on Codex and Antigravity the tool list comes from
+  the MCP endpoint, which is the same for all sessions, and the tools refuse.
+- A person who writes in it does not make its turns interactive. A fork of it
+  is a person's chat (source `web`) without these limits.
 
 ## Who may call, and on what
 
@@ -82,8 +86,10 @@ channel thread or a cron session with these tools.
 ## Turns and answers
 
 Each message (the prompt of `session_create` and each `session_send`) writes a
-delivery event to the session first. Its event ID is the message's `send_id`.
-The turn of the message is the first turn of a message after that event.
+delivery event to the session first. Its event ID is the message's `send_id`,
+and the records of the message's turn name it, so a person's message in the
+session, or a message whose turn never started, never takes another
+message's turn.
 
 - **One turn at a time.** `session_send` is refused (`busy`) while the session
   has a turn that runs or waits, also while its background work still runs. It
@@ -142,9 +148,11 @@ cannot pass a limit together.
 - Sessions per caller in 24 hours (`max_created_per_caller_per_day`) and turns
   per session (`max_turns_per_session`).
 - Time: each turn runs at most `turn_timeout_seconds` (default
-  `default_turn_timeout_seconds`, at most `max_turn_timeout_seconds`); then
-  Nerve stops it with its background work. A turn that has not started
-  `max_queue_seconds` after its message is cancelled.
+  `default_turn_timeout_seconds`, at most `max_turn_timeout_seconds`), counted
+  from its start. The limit also covers the background work that the turn
+  started and that runs after the turn ends: at the limit Nerve stops the turn
+  and its background work. A turn that has not started `max_queue_seconds`
+  after its message is cancelled.
 - Budgets: each session has `budget_usd` (default `default_budget_usd`, at most
   `max_budget_usd`). All sessions of one caller share `max_caller_budget_usd`:
   what they spent, plus the rest of the budget of each running turn, must stay

@@ -997,3 +997,150 @@ async def test_a_satellite_on_the_endpoint_is_refused(endpoint):
     result = await mcp.result(_system(), sid, SESSION_CREATE, {"prompt": "x"})
     assert result.get("isError") is True
     assert json.loads(result["content"][0]["text"])["error_code"] == "not_allowed"
+
+
+# --------------------------------------------------------------------------- #
+#  Background work, matching a turn to its message, children's limits          #
+# --------------------------------------------------------------------------- #
+
+
+async def _set_turn_timeout(inst, child: str, seconds: int) -> None:
+    row = await inst.db.get_session(child)
+    meta = json.loads(row["metadata"])
+    meta["spawn"]["turn_timeout_seconds"] = seconds
+    await inst.db.update_session_metadata(child, meta)
+
+
+@pytest.mark.asyncio
+class TestTheTimeLimitCoversBackgroundWork:
+    async def test_background_work_after_the_turn_is_stopped_at_the_limit(self, inst):
+        caller = await inst.caller()
+        child = (await inst.create(caller))["session_id"]
+        await _wait(inst, caller, child)
+        await _set_turn_timeout(inst, child, 1)
+        background = {"live": False}
+        stops: list[str] = []
+
+        async def _stop_all(session_id, **kwargs):
+            await asyncio.sleep(0.2)  # the stop outlasts nothing it cancels
+            background["live"] = False
+            stops.append(session_id)
+            return {}
+
+        with patch.object(inst.engine, "has_live_background_tasks",
+                          lambda sid: sid == child and background["live"]), \
+             patch.object(inst.engine, "stop_all", _stop_all):
+            await _turn(inst, caller, child, "Start a background job")
+            background["live"] = True  # the turn left a background job
+            for _ in range(60):
+                if stops:
+                    break
+                await asyncio.sleep(0.1)
+        assert stops == [child]
+        [state] = (await _wait(inst, caller, child, seconds=0))["sessions"]
+        events = await inst.db.latest_session_events(child, event_type="session_send_stopped")
+        assert events[0]["details"]["error_code"] == "timed_out"
+        assert state["status"] == "done"  # the turn itself had ended
+
+    async def test_the_stop_at_the_limit_is_not_cut_short(self, inst):
+        caller = await inst.caller()
+        child = (await inst.create(caller))["session_id"]
+        await _wait(inst, caller, child)
+        await _set_turn_timeout(inst, child, 1)
+        inst.runtime.gate = asyncio.Event()
+        finished: list[str] = []
+        real = inst.engine.stop_all
+
+        async def _stop_all(session_id, **kwargs):
+            result = await real(session_id, **kwargs)
+            await asyncio.sleep(0.2)
+            finished.append(session_id)
+            return result
+
+        with patch.object(inst.engine, "stop_all", _stop_all):
+            await _turn(inst, caller, child, "Take long")
+            await _wait(inst, caller, child, seconds=10)
+            for _ in range(30):
+                if finished:
+                    break
+                await asyncio.sleep(0.1)
+        assert finished == [child]
+
+
+@pytest.mark.asyncio
+class TestEachMessageHasItsOwnTurn:
+    async def test_a_message_that_never_ran_does_not_take_a_later_answer(self, inst):
+        caller = await inst.caller()
+        child = (await inst.create(caller))["session_id"]
+        await _wait(inst, caller, child)
+        # A delivery that an earlier process wrote, whose turn never started.
+        lost = await inst.db.log_session_event(child, SESSION_SEND_DELIVERY, {"by": caller})
+        inst.engine._turns_checked_through = await inst.db.max_session_event_id()
+        inst.runtime.answer = [TextDelta("The later answer")]
+        sent = await _turn(inst, caller, child, "Later")
+        await _wait(inst, caller, child)
+
+        [old] = (await _wait(inst, caller, child, seconds=0, send_id=lost))["sessions"]
+        assert old["status"] == "failed" and old["error_code"] == "not_started"
+        assert "answer" not in old
+        [new] = (await _wait(inst, caller, child, seconds=0, send_id=sent["send_id"]))["sessions"]
+        assert new["answer"] == "The later answer"
+
+    async def test_a_persons_turn_is_not_the_turn_of_the_callers_message(self, inst):
+        caller = await inst.caller()
+        child = (await inst.create(caller))["session_id"]
+        await _wait(inst, caller, child)
+        inst.runtime.answer = [TextDelta("For the person")]
+        await inst.engine.run(child, "a person writes", "web", "web", actor=await inst.human())
+
+        [state] = (await _wait(inst, caller, child, seconds=0))["sessions"]
+        assert state["answer"] == "The answer"
+        assert state["intervening_messages"] == 1
+
+
+@pytest.mark.asyncio
+class TestChildrenStayContained:
+    async def test_ask_user_plan_revise_and_api_writes_are_refused(self, inst):
+        from nerve.notifications.service import NotificationService
+
+        caller = await inst.caller()
+        child = (await inst.create(caller))["session_id"]
+        await inst.settle(child)
+        ctx = inst.ctx(child, notification_service=NotificationService(
+            inst.engine.config, inst.db, inst.engine,
+        ))
+        for tool, args in [
+            ("ask_user", {"title": "Which one?"}),
+            ("plan_revise", {"plan_id": "plan-1", "feedback": "x"}),
+            ("nerve_api", {"endpoint": "chat", "method": "POST", "body": "{}"}),
+        ]:
+            result = await inst.registry.invoke(tool, ctx, args)
+            assert result.is_error and "another session" in result.text_content, tool
+        assert {"ask_user", "plan_revise"} <= inst.runtime.spec_of(child).excluded_tools
+
+    async def test_a_persons_message_does_not_make_the_child_interactive(self, inst):
+        caller = await inst.caller()
+        child = (await inst.create(caller))["session_id"]
+        await _wait(inst, caller, child)
+        inst.engine.sessions.remove_client(child)
+        await inst.engine.run(child, "hello", "web", "web", actor=await inst.human())
+        assert inst.runtime.spec_of(child).interactive.interactive_capable is False
+
+    async def test_a_fork_of_a_child_is_a_persons_chat(self, inst):
+        caller = await inst.caller()
+        child = (await inst.create(caller))["session_id"]
+        await _wait(inst, caller, child)
+        fork = await inst.engine.sessions.fork_session(child, actor=await inst.human())
+        assert fork["source"] == "web"
+
+    async def test_a_turn_cancelled_in_the_queue_leaves_no_buffer(self, inst):
+        _spawn(inst).max_queue_seconds = 0.2
+        caller = await inst.caller()
+        inst.engine._semaphore = asyncio.Semaphore(1)
+        await inst.engine._semaphore.acquire()
+        try:
+            child = (await inst.create(caller))["session_id"]
+            await inst.settle(child)
+        finally:
+            inst.engine._semaphore.release()
+        assert child not in broadcaster._session_buffers
