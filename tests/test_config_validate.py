@@ -225,6 +225,33 @@ class TestValidateBundle:
         result = validate_config_bundle(_cfg(tmp_path, workspace=ws), workspace_override=ws)
         assert not result.ok
 
+    def test_unknown_job_backend_is_error(self, tmp_path):
+        ws = tmp_path / "ws"
+        cron = ws / "config" / "cron"
+        cron.mkdir(parents=True)
+        (cron / "jobs.yaml").write_text(
+            yaml.safe_dump({"jobs": [
+                {"id": "bad", "schedule": "1h", "prompt": "hi", "backend": "gpt"},
+            ]}),
+            encoding="utf-8",
+        )
+        result = validate_config_bundle(_cfg(tmp_path, workspace=ws), workspace_override=ws)
+        assert not result.ok
+        assert any("'backend' must be one of" in e for e in result.errors)
+
+    def test_job_backend_is_accepted(self, tmp_path):
+        ws = tmp_path / "ws"
+        cron = ws / "config" / "cron"
+        cron.mkdir(parents=True)
+        (cron / "jobs.yaml").write_text(
+            yaml.safe_dump({"jobs": [
+                {"id": "ok", "schedule": "1h", "prompt": "hi", "backend": "codex"},
+            ]}),
+            encoding="utf-8",
+        )
+        result = validate_config_bundle(_cfg(tmp_path, workspace=ws), workspace_override=ws)
+        assert result.ok, result.errors
+
     def test_valid_cron_reported(self, tmp_path):
         ws = tmp_path / "ws"
         cron = ws / "config" / "cron"

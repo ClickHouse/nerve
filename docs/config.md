@@ -1039,6 +1039,9 @@ client build and always wins over config afterwards, so flipping the
 defaults never crosses an existing conversation (or its wakeups) onto a
 runtime that can't resume it. See `docs/plans/codex-backend.md`.
 
+A cron job can name its own backend with `backend:` in the job, whatever
+`agent.cron_backend` is (see [Backend of a job](cron.md#backend-of-a-job)).
+
 ```yaml
 agent:
   backend: claude          # claude | codex | antigravity: new interactive sessions

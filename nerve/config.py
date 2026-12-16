@@ -1193,6 +1193,11 @@ class SubagentsConfig:
         )
 
 
+# The agent runtimes a session can run on: ``agent.backend``,
+# ``agent.cron_backend`` and a cron job's ``backend``.
+AGENT_BACKENDS: tuple[str, ...] = ("claude", "codex", "antigravity")
+
+
 @dataclass
 class AgentConfig:
     # Agent backend for NEW sessions: "claude" (Claude Agent SDK),
@@ -5701,7 +5706,7 @@ class NerveConfig:
             **kwargs,
         )
 
-    _KNOWN_BACKENDS = ("claude", "codex", "antigravity")
+    _KNOWN_BACKENDS = AGENT_BACKENDS
 
     def _validate_backend_config(self) -> None:
         """Fail fast on unusable backend settings (called from from_dict).

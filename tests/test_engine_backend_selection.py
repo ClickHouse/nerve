@@ -106,6 +106,100 @@ class TestDefaultModels:
         assert engine._backends["codex"].default_model("web") == "gpt-5.6-sol"
 
 
+class TestCronJobBackend:
+    """A cron job that names its backend (``backend`` in the job)."""
+
+    @staticmethod
+    def _engine(tmp_path, db) -> AgentEngine:
+        return AgentEngine(NerveConfig.from_dict({
+            "workspace": str(tmp_path / "ws"),
+            "agent": {"model": "claude-web", "cron_model": "claude-cron"},
+            "codex": {
+                "home_dir": str(tmp_path / "h"),
+                "model": "gpt-web", "cron_model": "gpt-cron",
+            },
+        }), db)
+
+    def test_cron_model_of_the_named_backend(self, tmp_path, db):
+        engine = self._engine(tmp_path, db)
+        assert engine._cron_model(None, "codex") == "gpt-cron"
+        assert engine._cron_model(None, "claude") == "claude-cron"
+
+    def test_a_job_model_wins(self, tmp_path, db):
+        engine = self._engine(tmp_path, db)
+        assert engine._cron_model("gpt-other", "codex") == "gpt-other"
+
+    def test_no_backend_leaves_the_model_to_the_turn(self, tmp_path, db):
+        engine = self._engine(tmp_path, db)
+        assert engine._cron_model(None, None) is None
+        assert engine._cron_model("claude-other", None) == "claude-other"
+
+    @pytest.mark.asyncio
+    async def test_cron_session_is_created_on_the_named_backend(self, tmp_path, db):
+        engine = self._engine(tmp_path, db)
+        session = await engine.sessions.create_cron_session(
+            "nightly", run_id="r1", actor=None, backend="codex",
+        )
+        assert session["backend"] == "codex"
+        assert engine._backend_for(session, "cron").name == "codex"
+
+    @pytest.mark.asyncio
+    async def test_cron_session_without_backend_is_on_the_config_one(self, tmp_path, db):
+        engine = self._engine(tmp_path, db)
+        session = await engine.sessions.create_cron_session(
+            "nightly", run_id="r1", actor=None,
+        )
+        assert session["backend"] == "claude"
+
+    @pytest.mark.asyncio
+    async def test_run_cron_runs_the_turn_on_the_named_backend(
+        self, tmp_path, db, monkeypatch,
+    ):
+        engine = self._engine(tmp_path, db)
+        await ensure_actor_row(db, db.system_actor)
+        turns: list[dict] = []
+
+        async def _run_turn(**kwargs):
+            turns.append(kwargs)
+
+        async def _noop(*_args, **_kwargs):
+            return None
+
+        monkeypatch.setattr(engine, "_run_turn", _run_turn)
+        monkeypatch.setattr(engine, "_teardown_oneshot_client", _noop)
+
+        await engine.run_cron(job_id="nightly", prompt="p", run_id="r1", backend="codex")
+
+        session = await db.get_session("cron:nightly:r1")
+        assert session["backend"] == "codex"
+        assert turns[0]["model"] == "gpt-cron"
+
+    @pytest.mark.asyncio
+    async def test_run_persistent_cron_creates_the_chat_on_the_named_backend(
+        self, tmp_path, db, monkeypatch,
+    ):
+        engine = self._engine(tmp_path, db)
+        await ensure_actor_row(db, db.system_actor)
+        turns: list[dict] = []
+
+        async def _run_turn(**kwargs):
+            turns.append(kwargs)
+
+        async def _noop(*_args, **_kwargs):
+            return None
+
+        monkeypatch.setattr(engine, "_run_turn", _run_turn)
+        monkeypatch.setattr(engine, "_teardown_oneshot_client", _noop)
+
+        await engine.run_persistent_cron(
+            job_id="watch", prompt="p", session_id="cron:watch:g1", backend="codex",
+        )
+
+        session = await db.get_session("cron:watch:g1")
+        assert session["backend"] == "codex"
+        assert turns[0]["model"] == "gpt-cron"
+
+
 class TestExcludedTools:
     def test_claude_excludes_schedule_wakeup(self, tmp_path, db):
         engine = _engine(tmp_path, db)

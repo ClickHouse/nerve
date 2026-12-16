@@ -156,6 +156,7 @@ async def svc(db):
     config = MagicMock()
     config.timezone = "UTC"
     config.agent.cron_model = "test-model"
+    config.agent.resolved_cron_backend = "claude"
     return CronService(config, AsyncMock(), db)
 
 

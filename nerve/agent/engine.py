@@ -7090,6 +7090,18 @@ class AgentEngine:
         meta.update(updates)
         await self.db.update_session_metadata(session_id, meta)
 
+    def _cron_model(self, model: str | None, backend: str | None) -> str | None:
+        """The model of a cron run whose job names its backend.
+
+        A job with a backend and no model runs that backend's cron model.
+        Without this the turn would take the model of the new session row,
+        which is the backend's model for interactive sessions.
+        """
+        if model or not backend:
+            return model
+        named = self._backends.get(backend)
+        return named.default_model("cron") if named is not None else None
+
     async def run_cron(
         self,
         job_id: str,
@@ -7101,6 +7113,7 @@ class AgentEngine:
         *,
         cause: CauseArg = CAUSE_FROM_ACTOR,
         next_run: NextRunFn | None = None,
+        backend: str | None = None,
     ) -> TurnResult:
         """Run an agent turn for a cron job in an isolated session.
 
@@ -7113,7 +7126,8 @@ class AgentEngine:
         ``cause``: the cause of the run's session: the system actor (the
         default) for a scheduled run; the person who asked for the run when
         a person started it. ``next_run``: reads the job's next scheduled run,
-        which the turn's time notes name.
+        which the turn's time notes name. ``backend``: the backend the job
+        names for its sessions; ``None`` is the cron backend of the config.
 
         Returns the run's text and how its turn ended.
         """
@@ -7124,7 +7138,7 @@ class AgentEngine:
         # cause of the run's session.
         actor = self.db.system_actor
         session = await self.sessions.create_cron_session(
-            job_id, run_id=run_id, actor=actor, cause=cause,
+            job_id, run_id=run_id, actor=actor, cause=cause, backend=backend,
         )
         session_id = session["id"]
         await self._stamp_cron_session_meta(session_id, "isolated", cache_ttl)
@@ -7133,7 +7147,8 @@ class AgentEngine:
                 session_id=session_id,
                 user_message=prompt,
                 source="cron",
-                model=model,  # backend default_model(source) fills cron defaults
+                # backend default_model(source) fills cron defaults
+                model=self._cron_model(model, backend),
                 effort_override=effort,
                 actor=actor,
                 next_run=next_run,
@@ -7152,6 +7167,7 @@ class AgentEngine:
         *,
         cause: CauseArg = CAUSE_FROM_ACTOR,
         next_run: NextRunFn | None = None,
+        backend: str | None = None,
     ) -> TurnResult:
         """Run a persistent cron job that maintains context across runs.
 
@@ -7168,9 +7184,10 @@ class AgentEngine:
         background task that outlives its run is not resumed (use an
         isolated cron for long background work).
 
-        ``cause`` is as for :meth:`run_cron`. It applies only when this call
-        creates the session; a session of earlier runs keeps its cause.
-        ``next_run`` is as for :meth:`run_cron`.
+        ``cause`` and ``backend`` are as for :meth:`run_cron`. They apply
+        only when this call creates the session; a session of earlier runs
+        keeps its cause and its backend. ``next_run`` is as for
+        :meth:`run_cron`.
 
         Returns the run's text and how its turn ended.
         """
@@ -7178,7 +7195,7 @@ class AgentEngine:
         actor = self.db.system_actor
         await self.sessions.get_or_create(
             session_id, title=f"Cron: {job_id}", source="cron", actor=actor,
-            cause=cause, origin=cron_origin(job_id),
+            cause=cause, origin=cron_origin(job_id), backend=backend,
         )
         await self._stamp_cron_session_meta(session_id, "persistent", cache_ttl)
         try:
@@ -7186,7 +7203,8 @@ class AgentEngine:
                 session_id=session_id,
                 user_message=prompt,
                 source="cron",
-                model=model,  # backend default_model(source) fills cron defaults
+                # backend default_model(source) fills cron defaults
+                model=self._cron_model(model, backend),
                 effort_override=effort,
                 actor=actor,
                 next_run=next_run,

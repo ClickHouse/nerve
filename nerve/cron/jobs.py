@@ -74,6 +74,11 @@ class CronJob:
     description: str = ""
     model: str = ""  # Override model; empty = use config default
     effort: str = ""  # Override reasoning effort (low/medium/high/xhigh/max); empty = source default (cron_effort)
+    # Agent backend for this job's sessions: "claude", "codex" or
+    # "antigravity"; empty = agent.cron_backend. With a backend and no model,
+    # the job runs that backend's cron model. A persistent job whose backend
+    # changes starts a new chat: a session never changes its backend.
+    backend: str = ""
     # Per-job prompt-cache TTL override: "5m", "1h" or "auto"; empty = use
     # agent.cache_ttl from config. See nerve/agent/cache_policy.py.
     cache_ttl: str = ""
@@ -106,6 +111,7 @@ class CronJob:
 
     def __post_init__(self) -> None:
         self.gates = self._build_gates()
+        self._validate_backend()
         if self.workflow is not None:
             self._validate_workflow()
         elif not self.prompt and not self.prompt_file:
@@ -116,6 +122,30 @@ class CronJob:
         if self.prompt_file and self.prompt_path is None:
             # Direct construction (tests, programmatic) — resolve against cwd.
             self.prompt_path = Path(self.prompt_file).expanduser()
+
+    def _validate_backend(self) -> None:
+        """Normalize ``backend`` and refuse a name that is no backend.
+
+        Raises ValueError, so the job is dropped at load with a log: a typo
+        would otherwise fail every run of the job.
+        """
+        from nerve.config import AGENT_BACKENDS
+
+        # Only a missing value is "no backend": YAML reads `no` and `off` as
+        # False, which must be refused like any other name.
+        self.backend = "" if self.backend is None else str(self.backend).strip().lower()
+        if not self.backend:
+            return
+        if self.backend not in AGENT_BACKENDS:
+            raise ValueError(
+                f"Cron job {self.id!r}: 'backend' must be one of "
+                f"{AGENT_BACKENDS}, got {self.backend!r}"
+            )
+        if self.workflow is not None:
+            raise ValueError(
+                f"Cron job {self.id!r}: 'backend' does not apply to a "
+                "workflow job (the workflow's 'engine' selects the backend)"
+            )
 
     def _validate_workflow(self) -> None:
         """Validate the workflow declaration at construction time.
@@ -252,6 +282,7 @@ class CronJob:
             description=d.get("description", ""),
             model=d.get("model", ""),
             effort=d.get("effort", ""),
+            backend=d.get("backend"),
             cache_ttl=d.get("cache_ttl", ""),
             session_mode=d.get("session_mode", "isolated"),
             context_rotate_hours=int(d.get("context_rotate_hours", 24)),
@@ -447,6 +478,7 @@ def save_jobs(jobs: list[CronJob], jobs_file: Path) -> None:
             "description": job.description,
             "model": job.model,
             "effort": job.effort,
+            "backend": job.backend,
             "cache_ttl": job.cache_ttl,
             "session_mode": job.session_mode,
             "context_rotate_hours": job.context_rotate_hours,
