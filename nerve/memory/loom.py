@@ -174,7 +174,9 @@ _EXTRACT_TIMEOUT_S = 130.0
 # fast for this long, doubling with each such failure in a row up to the
 # second figure, instead of making every session start wait out the timeout
 # again. The gateway's own circuit does not see these: a call Nerve gave up
-# on does not count there.
+# on does not count there. A connection that broke under a call does not
+# start it: a gateway that restarts closes the connections it holds, and the
+# next call opens a new one.
 _BREAKER_S = 15.0
 _BREAKER_MAX_S = 300.0
 # A Retry-After up to this long (the gateway's per-agent limit sends 1) is
@@ -807,7 +809,7 @@ class LoomMemory:
                 no_answer = e.status is None and e.code is None
                 if no_answer and op in _HELD_ALONE_OPS:
                     self._held[op] = (time.monotonic() + _HOLD_MAX_S, str(e))
-                elif no_answer:
+                elif no_answer and not e.cut:
                     # The gateway was not reached, or did not answer in
                     # time: a read gives up long before the gateway's own
                     # call limit, and extraction a little after it, so the
@@ -818,7 +820,11 @@ class LoomMemory:
                     # Loom left the agent's catalog, or the policy changed:
                     # the next call reads the catalog again.
                     self._catalog_stale = True
-                retry = op in _RETRIED_OPS and attempt < attempts and e.retryable and not no_answer
+                # A read whose connection broke goes again, on a new one.
+                retry = (
+                    op in _RETRIED_OPS and attempt < attempts and e.retryable
+                    and (e.cut or not no_answer)
+                )
                 wait = e.retry_after
                 if retry and wait is not None and wait <= _RETRY_AFTER_WAIT_S:
                     await asyncio.sleep(wait)

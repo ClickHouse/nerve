@@ -1191,6 +1191,43 @@ async def test_an_extraction_the_gateway_does_not_answer_opens_the_breaker(make_
 
 
 @pytest.mark.asyncio
+async def test_a_connection_that_broke_under_an_extraction_leaves_the_breaker_closed(
+    make_memory,
+) -> None:
+    """A gateway that restarts closes the connections it holds. The
+    extraction in flight fails and is not sent again (the sweep offers its
+    window again); the rest of the sweep and the session starts go through
+    on a new connection instead of failing at once."""
+    gateway = FakeGateway()
+    memory = await make_memory(gateway)
+    gateway.fail(
+        "loom_memory_set_from_messages",
+        httpx.RemoteProtocolError("Server disconnected without sending a response."),
+    )
+    with pytest.raises(MemoryBackendUnavailable, match="RemoteProtocolError"):
+        await memory.memorize_conversation("s", _messages(3, datetime.now(UTC)))
+    assert len(gateway.args("loom_memory_set_from_messages")) == 1
+    assert await memory.memorize_conversation("other", _messages(3, datetime.now(UTC)))
+    assert await memory.startup_recall("anything") == []
+    assert memory._breaker_failures == 0 and memory._down_until == 0.0
+
+
+@pytest.mark.asyncio
+async def test_a_read_whose_connection_broke_goes_again(make_memory) -> None:
+    gateway = FakeGateway()
+    memory = await make_memory(gateway)
+    gateway.fail("loom_context_pack", httpx.ReadError("connection reset"))
+    assert await memory.startup_recall("anything") == []
+    assert len(gateway.args("loom_context_pack")) == 2
+    # Broken twice in a row, the read fails, and the next call is still sent.
+    gateway.fail("loom_context_pack", httpx.ReadError("reset"), httpx.WriteError("broken pipe"))
+    with pytest.raises(MemoryBackendUnavailable, match="WriteError"):
+        await memory.startup_recall("anything")
+    assert len(gateway.args("loom_context_pack")) == 4
+    assert await memory.startup_recall("anything") == []
+
+
+@pytest.mark.asyncio
 async def test_without_a_catalog_calls_fail_at_once_between_reads(make_memory) -> None:
     gateway = FakeGateway(catalog_status=503)
     memory = await make_memory(gateway)
