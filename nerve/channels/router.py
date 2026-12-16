@@ -31,6 +31,7 @@ from nerve.channels.base import (
     OutboundRefused,
 )
 from nerve.channels.stream_adapter import StreamAdapter
+from nerve.db.accounts import ActorKindConflict
 from nerve.db.observations import DEFAULT_MAX_ROWS
 from nerve.gateway.auth import is_external_mode
 from nerve.identity import ACTOR_KIND_HUMAN, UNATTRIBUTED, Actor, actor_id_of
@@ -162,8 +163,9 @@ class ChannelRouter:
         the turn writes anything that refers to it, and keeps the display name
         that a web request stored. *display_name*, the name that the event
         gives the person, is written only when the row has no name. The nil
-        UUID, the system actor's ID, and a failed write give ``None``: the
-        event then has no actor.
+        UUID, the system actor's ID, the ID of an actor that is not a person
+        (another agent), and a failed write give ``None``: the event then has
+        no actor.
         """
         if not is_external_mode():
             return None
@@ -177,6 +179,12 @@ class ChannelRouter:
             # A schema trigger refuses the system actor's ID.
             logger.warning(
                 "A channel event names the system actor as its person, so it has no actor",
+            )
+            return None
+        except ActorKindConflict:
+            # Another agent's ID never acts as a person.
+            logger.warning(
+                "A channel event names an actor that is not a person, so it has no actor",
             )
             return None
         except Exception as e:

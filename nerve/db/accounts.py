@@ -362,20 +362,25 @@ class AccountStore:
         stored stays.
 
         Raises :class:`sqlite3.IntegrityError` for the system actor's ID: the
-        trigger ``system_actor_cannot_be_replaced`` aborts the insert.
+        trigger ``system_actor_cannot_be_replaced`` aborts the insert. Raises
+        :class:`ActorKindConflict`, and writes nothing, when the row of the ID
+        is not a person (another agent): such an ID never acts as a person.
         """
         await self._write(
             """INSERT INTO actor_refs (id, kind, display_name, created_at)
                VALUES (?, 'human', ?, ?)
                ON CONFLICT(id) DO UPDATE SET display_name = excluded.display_name
-               WHERE actor_refs.display_name IS NULL
+               WHERE actor_refs.kind = 'human'
+                 AND actor_refs.display_name IS NULL
                  AND excluded.display_name IS NOT NULL""",
             (actor_id, display_name or None, _now()),
         )
         async with self.db.execute(
-            "SELECT display_name FROM actor_refs WHERE id = ?", (actor_id,)
+            "SELECT display_name, kind FROM actor_refs WHERE id = ?", (actor_id,)
         ) as cursor:
             row = await cursor.fetchone()
+        if row is not None and row[1] != "human":
+            raise ActorKindConflict(f"actor {actor_id} is not a person")
         return row[0] if row else None
 
     # -- system actor ID -----------------------------------------------------
