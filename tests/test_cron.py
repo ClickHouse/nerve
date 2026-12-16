@@ -718,6 +718,21 @@ class TestCronJobBackend:
                 "id": "x", "schedule": "1h", "prompt": "p", "backend": "gpt",
             })
 
+    @pytest.mark.parametrize("value", [False, 0])
+    def test_a_yaml_false_backend_is_refused(self, value):
+        """`backend: no` and `backend: off` are False in YAML: a wrong name,
+        not a job without a backend."""
+        with pytest.raises(ValueError, match="'backend' must be one of"):
+            CronJob.from_dict({
+                "id": "x", "schedule": "1h", "prompt": "p", "backend": value,
+            })
+
+    def test_an_empty_backend_key_is_no_backend(self):
+        job = CronJob.from_dict({
+            "id": "x", "schedule": "1h", "prompt": "p", "backend": None,
+        })
+        assert job.backend == ""
+
     def test_backend_is_refused_on_a_workflow_job(self):
         with pytest.raises(ValueError, match="does not apply to a workflow job"):
             CronJob.from_dict({
@@ -858,6 +873,69 @@ class TestCronJobBackend:
         kwargs = cron_service.engine.run_persistent_cron.call_args.kwargs
         assert kwargs["session_id"] == "cron:pers"
         cron_service.engine.schedule_memorize.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("named, kept", [("claude", True), ("codex", False)])
+    async def test_a_chat_without_a_stored_backend_is_a_claude_chat(
+        self, cron_service, named, kept,
+    ):
+        """A session row from before the backend column has no backend."""
+        _map_current(cron_service, "cron:pers", {
+            "connected_at": _hours_ago(1),
+            "sdk_session_id": "sdk-123",
+            "status": "idle",
+            "title": "Cron: pers",
+            "metadata": "{}",
+            "backend": None,
+        })
+
+        await cron_service._run_job_inner(
+            _pers_job(context_rotate_hours=24, backend=named),
+        )
+
+        kwargs = cron_service.engine.run_persistent_cron.call_args.kwargs
+        assert (kwargs["session_id"] == "cron:pers") is kept
+
+    @pytest.mark.asyncio
+    async def test_new_chat_after_a_backend_change_gets_the_full_prompt(
+        self, cron_service,
+    ):
+        """Like the first run after a context rotation, not the short
+        reminder of a resumed chat."""
+        _map_current(cron_service, "cron:pers", {
+            "connected_at": _hours_ago(1),
+            "sdk_session_id": "sdk-123",
+            "status": "idle",
+            "title": "Cron: pers",
+            "metadata": "{}",
+            "backend": "claude",
+        })
+
+        await cron_service._run_job_inner(
+            _pers_job(context_rotate_hours=24, backend="codex", reminder_mode=True),
+        )
+
+        kwargs = cron_service.engine.run_persistent_cron.call_args.kwargs
+        assert kwargs["session_id"].startswith("cron:pers:")
+        assert kwargs["prompt"].startswith("do stuff")
+
+    @pytest.mark.asyncio
+    async def test_manual_rotation_creates_the_chat_on_the_job_backend(self, cron_service):
+        cron_service._jobs = [_pers_job(context_rotate_hours=0, backend="codex")]
+        _map_current(cron_service, "cron:pers", {
+            "connected_at": _hours_ago(1),
+            "sdk_session_id": "sdk-123",
+            "status": "idle",
+            "title": "Cron: pers",
+            "metadata": "{}",
+            "backend": "codex",
+        })
+
+        result = await cron_service.rotate_session("pers")
+
+        assert result["rotated"] is True
+        created = cron_service.engine.sessions.get_or_create.call_args.kwargs
+        assert created["backend"] == "codex"
 
 
 # ---------------------------------------------------------------------------

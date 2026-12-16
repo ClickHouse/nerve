@@ -131,7 +131,9 @@ class CronJob:
         """
         from nerve.config import AGENT_BACKENDS
 
-        self.backend = str(self.backend or "").strip().lower()
+        # Only a missing value is "no backend": YAML reads `no` and `off` as
+        # False, which must be refused like any other name.
+        self.backend = "" if self.backend is None else str(self.backend).strip().lower()
         if not self.backend:
             return
         if self.backend not in AGENT_BACKENDS:
@@ -280,7 +282,7 @@ class CronJob:
             description=d.get("description", ""),
             model=d.get("model", ""),
             effort=d.get("effort", ""),
-            backend=d.get("backend") or "",
+            backend=d.get("backend"),
             cache_ttl=d.get("cache_ttl", ""),
             session_mode=d.get("session_mode", "isolated"),
             context_rotate_hours=int(d.get("context_rotate_hours", 24)),

@@ -143,10 +143,14 @@ A job runs on the cron backend of the config: `agent.cron_backend`, else
 jobs on Claude and others on Codex or Antigravity.
 
 - Values: `claude`, `codex`, `antigravity`. A job with another value is
-  refused at load, and `nerve config validate` reports it.
+  refused at load, and `nerve config validate` reports it. YAML reads `no`
+  and `off` as false, which is refused too.
 - `model` is then a model of that backend. Without `model`, the job runs that
   backend's cron model (`agent.cron_model`; `codex.cron_model`, else
   `codex.model`; `antigravity.cron_model`, else `antigravity.model`).
+- On an instance whose cron backend is Codex or Antigravity,
+  `agent.cron_model` is a model of that backend. A job there that names
+  `claude` needs its own `model`.
 - The backend must work on the instance (for Codex, `nerve codex doctor`
   shows it). At load, Nerve checks a backend's settings only when the config
   selects that backend. A job that names another backend finds a fault in its
