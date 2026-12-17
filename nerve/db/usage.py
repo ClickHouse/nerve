@@ -160,6 +160,24 @@ class UsageStore:
                         "total_web_searches": 0, "total_web_fetches": 0}
             return dict(row)
 
+    async def spawned_cost_last_day(self) -> float:
+        """The effective cost (see :meth:`get_session_effective_cost`) of the
+        turns that the spawned sessions (source ``agent``) recorded in the
+        last 24 hours."""
+        async with self.db.execute(
+            """
+            SELECT COALESCE(SUM(
+                CASE WHEN u.cost_usd IS NOT NULL AND u.cost_usd > 0
+                     THEN u.cost_usd
+                     ELSE COALESCE(u.estimated_cost_usd, 0)
+                END), 0)
+            FROM session_usage u JOIN sessions s ON s.id = u.session_id
+            WHERE s.source = 'agent' AND u.created_at >= datetime('now', '-1 day')
+            """,
+        ) as cursor:
+            row = await cursor.fetchone()
+            return float(row[0] or 0.0)
+
     async def get_session_effective_cost(self, session_id: str) -> float:
         """Best-available dollar spend for a session.
 

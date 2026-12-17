@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import logging
 
+from nerve.agent.spawn_policy import SPAWNED_SOURCE
 from nerve.agent.tools.registry import ToolContext, ToolResult, ToolSpec
 
 logger = logging.getLogger(__name__)
@@ -78,6 +79,14 @@ async def schedule_wakeup_handler(ctx: ToolContext, args: dict) -> ToolResult:
             "schedule_wakeup is not available inside workflow-run sessions — "
             "wakeups fire after the run ends and would spend outside its "
             "budget. Wait for conditions in-turn instead.",
+            is_error=True,
+        )
+    if session and session.get("source") == SPAWNED_SOURCE:
+        # A wakeup would run after the caller stopped waiting for the
+        # session, outside the caller's limits.
+        return ToolResult.text(
+            "schedule_wakeup is not available in a session that another "
+            "session started. Do the work in this turn.",
             is_error=True,
         )
 

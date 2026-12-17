@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import contextvars
 import inspect
 import json
 import logging
@@ -62,6 +63,7 @@ from nerve.agent.backends import (
     TurnRefusedError,
     build_backends,
 )
+from nerve.agent.backends.base import ContextLostError
 from nerve.agent.backends.events import TurnStatus
 from nerve.agent.cache_policy import resolve_cache_ttl
 from nerve.agent.effort import session_effort
@@ -83,6 +85,13 @@ from nerve.agent.prompts import (
     surface_excluded_tools,
 )
 from nerve.agent.session_titles import REPLACEABLE_SOURCES, STYLE_EXAMPLES, outcome_title
+from nerve.agent.spawn_policy import (
+    SPAWNED_DISALLOWED_BUILTINS,
+    SPAWNED_SOURCE,
+    spawned_excluded_tools,
+    spawned_prompt_section,
+)
+from nerve.agent.spawned_sessions import SpawnedSessions
 from nerve.agent.sessions import SessionManager, SessionStatus, new_cron_run_id
 from nerve.agent.streaming import TurnListener, broadcaster
 from nerve.agent.turn_clock import (
@@ -221,6 +230,51 @@ class CompactError(RuntimeError):
     def __init__(self, code: str, message: str) -> None:
         super().__init__(message)
         self.code = code
+
+
+@dataclass(frozen=True)
+class TurnOptions:
+    """Options of the runs that one task makes (see :func:`turn_options`).
+
+    ``strict_resume``: a new client of the session must resume the session's
+    native conversation. When it cannot, the turn fails with
+    :class:`~nerve.agent.backends.base.ContextLostError`, and no new
+    conversation starts. ``note``: text added to the model's input of the
+    turn, not stored, as the time note is. ``delivery``: the delivery event
+    of the message, written into the turn's records.
+    """
+
+    strict_resume: bool = False
+    note: str | None = None
+    delivery: int | None = None
+    task: asyncio.Task | None = None
+
+
+_TURN_OPTIONS: contextvars.ContextVar[TurnOptions | None] = contextvars.ContextVar(
+    "nerve_turn_options", default=None,
+)
+
+
+@contextlib.contextmanager
+def turn_options(
+    *, strict_resume: bool = False, note: str | None = None, delivery: int | None = None,
+) -> Iterator[None]:
+    """Give the runs that the current task makes in the block these options.
+    A task that the run starts (a title, the idle watcher) does not get them."""
+    token = _TURN_OPTIONS.set(
+        TurnOptions(strict_resume, note, delivery, asyncio.current_task()),
+    )
+    try:
+        yield
+    finally:
+        _TURN_OPTIONS.reset(token)
+
+
+def _current_turn_options() -> TurnOptions:
+    options = _TURN_OPTIONS.get()
+    if options is None or options.task is not asyncio.current_task():
+        return TurnOptions()
+    return options
 
 
 def _sanitize_surrogates(s: str) -> str:
@@ -589,6 +643,8 @@ class AgentEngine:
         self.sessions = SessionManager(db, default_cwd=str(config.workspace))
         self.config = config
         self._semaphore = asyncio.Semaphore(config.agent.max_concurrent)
+        # The sessions that the agent starts with its session tools.
+        self.spawned_sessions = SpawnedSessions(self)
         # Cleared by stop_accepting_turns(). Never set again: a drain ends
         # with the process exit.
         self._accepting_turns = True
@@ -2273,10 +2329,13 @@ class AgentEngine:
             # materialized (claude: the conversation .jsonl under
             # ~/.claude/projects; codex: no cheap check — create_client
             # falls back and reports resume_dropped instead).
+            strict_resume = _current_turn_options().strict_resume
             if sdk_resume_id:
                 if not backend.validate_resume_target(
                     sdk_resume_id, session_cwd,
                 ):
+                    if strict_resume:
+                        raise ContextLostError()
                     logger.warning(
                         "Session %s resume target %s is missing on the %s "
                         "backend; starting a fresh conversation.",
@@ -2286,6 +2345,8 @@ class AgentEngine:
                         session_id, {"sdk_session_id": None},
                     )
                     sdk_resume_id = None
+            if strict_resume and not sdk_resume_id and not fork_from:
+                raise ContextLostError()
 
             is_fork = bool(fork_from) and not sdk_resume_id
             fork_last_turn_id: str | None = None
@@ -2444,7 +2505,12 @@ class AgentEngine:
             # Create interactive hub for this session.
             # Non-web sessions (telegram, cron, hook) cannot handle
             # interactive pauses — auto-deny them to prevent deadlocks.
-            is_interactive = source in ("web",)
+            # Neither can a session that another session started, also when
+            # a person's message builds its client.
+            is_interactive = (
+                source in ("web",)
+                and (session or {}).get("source") != SPAWNED_SOURCE
+            )
             handler = InteractiveToolHandler(
                 session_id=session_id,
                 broadcast_fn=broadcaster.broadcast,
@@ -2522,7 +2588,20 @@ class AgentEngine:
                         "files in its workspace — you would race the running leg."
                     )
 
+            # A session that another session started (session_create): its
+            # budget and time limit. Fixed for the session, so the prompt
+            # stays the same over rebuilds; the spend so far goes with each
+            # turn (spawned_sessions.turn_note).
+            spawned = (session or {}).get("source") == SPAWNED_SOURCE
+            if spawned:
+                system_prompt += spawned_prompt_section(session_meta)
+
             async def _record_wakeup_cb(sid: str, tool_input: dict) -> Any:
+                if spawned:
+                    # A wakeup would run after the caller stopped waiting,
+                    # outside its limits (the built-in is disallowed too).
+                    logger.warning("Session %s: no wakeup in a spawned session", sid)
+                    return None
                 # An agent action in a session: the system actor, for the
                 # session's cause.
                 return await self._record_wakeup(
@@ -2590,7 +2669,10 @@ class AgentEngine:
                 # The tools of no use on the surface the session is read on.
                 excluded_tools=frozenset(surface_excluded_tools(
                     (session or {}).get("source") or source,
-                )),
+                ) | (spawned_excluded_tools(session_meta, self.config) if spawned else set())),
+                disallowed_builtins=(
+                    SPAWNED_DISALLOWED_BUILTINS if spawned else frozenset()
+                ),
                 extra={
                     # Per-session codex sandbox override (review-loop verifier
                     # legs run workspace-write instead of the global default).
@@ -2620,6 +2702,12 @@ class AgentEngine:
                 self._session_skill_sets[session_id] = skill_set
             try:
                 client = await _create(spec)
+                if getattr(client, "resume_dropped", False) and strict_resume:
+                    # The turn must continue the conversation that the
+                    # runtime dropped: no new one starts.
+                    unregister_handler(session_id)
+                    await self._safe_disconnect(client)
+                    raise ContextLostError()
                 if getattr(client, "resume_dropped", False):
                     # The backend had to discard the stale native id (codex
                     # resume-miss recovery) — clear the persisted column AND
@@ -3431,6 +3519,11 @@ class AgentEngine:
             attribution,
         )
         return {"scope": "force", "turn": outcome, "ended": ended}
+
+    def free_turn_slots(self) -> int:
+        """How many turns can start now before one waits for a slot
+        (``agent.max_concurrent`` minus the turns that hold one)."""
+        return self._semaphore._value
 
     def is_session_running(self, session_id: str) -> bool:
         return self.sessions.is_running(session_id)
@@ -5684,6 +5777,7 @@ class AgentEngine:
             return TurnResult("", TurnOutcome("completed"))
         record = TurnRecord(
             self.db, session_id, checked_through=self._turns_checked_through,
+            delivery=_current_turn_options().delivery,
         )
         try:
             result = await self._run_recorded(
@@ -5876,8 +5970,10 @@ class AgentEngine:
         """The turn of :meth:`run`, with the run lock held: framing
         (buffering, running state, ``session_running``) around
         :meth:`_run_inner`, or around :meth:`_compact_inner` for a compact."""
-        broadcaster.start_buffering(session_id)
         async with self._semaphore:
+            # Buffered from here: a run cancelled while it waits for a slot
+            # leaves no buffer behind.
+            broadcaster.start_buffering(session_id)
             # Check again: a drain can start after the check in _run_turn,
             # for example while this turn waits for a concurrency slot. No
             # await between this check and mark_running, so drain() cannot
@@ -6163,6 +6259,11 @@ class AgentEngine:
             # count from this time (see _start_turn_clock).
             clock = self._start_turn_clock(session_id, next_run=next_run)
             query_text = self._with_time_note(user_message, images, clock)
+            # A note of the sender of the turn (spawned sessions: the spend
+            # so far), not stored either.
+            turn_note = _current_turn_options().note
+            if turn_note:
+                query_text = f"{query_text}\n\n{turn_note}" if query_text else turn_note
             # Background work that ended outside the orchestrator's control
             # since its last turn (a gateway restart, the runtime ending, a
             # force stop, a model switch): the CLI cannot tell the model, so

@@ -21,6 +21,11 @@ no actor and no cause. A turn has two records:
   that ends before it starts (its sender cancels it in the queue, Nerve
   refuses it) has only the end, without ``turn``.
 
+Both records of the run of a message that a session tool delivered also
+have ``delivery``: the event ID of the delivery (see
+:mod:`nerve.agent.turn_delivery`), so the run of each message is found
+exactly.
+
 The ID of a turn is the event ID of its first record, so the latest turn of a
 session (:func:`latest_turn`) is the run that started last or ended without a
 start last. Records are read and compared by event ID, the order in which
@@ -69,10 +74,12 @@ class TurnRecord:
 
     def __init__(
         self, db: "Database", session_id: str, *, checked_through: int | None = None,
+        delivery: int | None = None,
     ) -> None:
         self._db = db
         self._session_id = session_id
         self._checked_through = checked_through
+        self._delivery = delivery
         self.turn: int | None = None
         self.message_id: int | None = None
         self._starting: asyncio.Future | None = None
@@ -87,6 +94,8 @@ class TurnRecord:
         details: dict[str, Any] = {"status": RUNNING, "message_id": message_id}
         if self._checked_through is not None:
             details["checked_through"] = self._checked_through
+        if self._delivery is not None:
+            details["delivery"] = self._delivery
         self._starting = asyncio.ensure_future(self._write(details))
         self.turn = await asyncio.shield(self._starting)
 
@@ -104,6 +113,8 @@ class TurnRecord:
             }
             if self.turn is not None:
                 details["turn"] = self.turn
+            if self._delivery is not None:
+                details["delivery"] = self._delivery
             self._ending = asyncio.ensure_future(self._write(details))
         ending = self._ending
         stored = await asyncio.shield(ending)

@@ -16,7 +16,9 @@ imported here — this module sits on the engine side of the backend seam.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
+from collections.abc import Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, Coroutine
@@ -493,6 +495,26 @@ def get_awaiting_ids() -> set[str]:
     return {sid for sid, handler in _handlers.items() if handler.has_pending}
 
 
+# The Nerve tool calls that wait on purpose (session_wait), by session.
+_waiting_calls: dict[str, int] = {}
+
+
+@contextlib.contextmanager
+def waiting_tool_call(session_id: str) -> Iterator[None]:
+    """Mark a Nerve tool call of *session_id* that waits on purpose, for its
+    whole run: the runtime is silent meanwhile, and not hung (see
+    :func:`defer_idle_timeout`). The call bounds its own wait."""
+    _waiting_calls[session_id] = _waiting_calls.get(session_id, 0) + 1
+    try:
+        yield
+    finally:
+        left = _waiting_calls.get(session_id, 1) - 1
+        if left > 0:
+            _waiting_calls[session_id] = left
+        else:
+            _waiting_calls.pop(session_id, None)
+
+
 def defer_idle_timeout(hub: Any, session_id: str, *, logged: bool) -> bool:
     """True when an idle timeout of *session_id*'s runtime is no hang.
 
@@ -502,16 +524,20 @@ def defer_idle_timeout(hub: Any, session_id: str, *, logged: bool) -> bool:
     interaction pending, the caller keeps waiting instead of treating the
     runtime as hung. The wait stays bounded: the pause has its own timeout
     (:data:`INTERACTION_TIMEOUT`); when it ends the runtime gets its answer,
-    speaks again, and the idle timeout applies as before.
+    speaks again, and the idle timeout applies as before. The same holds
+    while a Nerve tool call of the session waits on purpose
+    (:func:`waiting_tool_call`): the call ends its own wait.
 
     Logs the deferral unless *logged* (callers log once per silent stretch).
     """
-    if hub is None or not hub.has_pending:
+    pending = hub is not None and hub.has_pending
+    if not pending and not _waiting_calls.get(session_id):
         return False
     if not logged:
         logger.info(
-            "idle timeout deferred for session %s: waiting for the person (%s pending)",
-            session_id, ", ".join(hub.pending_interaction_types()),
+            "idle timeout deferred for session %s: %s", session_id,
+            f"waiting for the person ({', '.join(hub.pending_interaction_types())} pending)"
+            if pending else "a tool call waits",
         )
     return True
 

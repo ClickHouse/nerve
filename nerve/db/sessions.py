@@ -20,6 +20,16 @@ from nerve.session_origin import Origin
 # Sources the sidebar treats as "system" (machine-driven); everything else is a conversation by exclusion, so a new source shows up in the feed by default.
 SYSTEM_SOURCES = ("cron", "hook")
 _SYSTEM_SQL = "('" + "', '".join(SYSTEM_SOURCES) + "')"
+# The source of the sessions that the agent's session tools start.
+SPAWNED_SOURCE = "agent"
+
+# The groups of the session cap (see :meth:`SessionStore.count_active_sessions`),
+# by the SQL that selects each one.
+CAP_GROUPS = {
+    "conversations": f"source NOT IN {_SYSTEM_SQL} AND source != '{SPAWNED_SOURCE}'",
+    "system": f"source IN {_SYSTEM_SQL}",
+    "spawned": f"source = '{SPAWNED_SOURCE}'",
+}
 
 # Session fields whose change :meth:`SessionStore.change_session_fields`
 # records as a session event, with the event type and the details key of the
@@ -1057,6 +1067,30 @@ class SessionStore:
         ) as cursor:
             return [row[0] async for row in cursor]
 
+    async def sessions_spawned_by(
+        self, session_id: str, *, idempotency_key: str | None = None,
+        since: str | None = None, limit: int = -1,
+    ) -> list[dict]:
+        """The sessions that the session ``session_id`` started with the
+        agent's ``session_create`` tool (origin detail ``spawned_by``), the
+        session inserted last first, at most ``limit`` (``-1``: all). With
+        ``idempotency_key``, only the session of that key; with ``since`` (an
+        ISO time in UTC), only the sessions created at or after it."""
+        where = ["source = 'agent'", "json_extract(origin_detail, '$.spawned_by') = ?"]
+        params: list[object] = [session_id]
+        if idempotency_key is not None:
+            where.append("json_extract(origin_detail, '$.idempotency_key') = ?")
+            params.append(idempotency_key)
+        if since is not None:
+            where.append("created_at >= ?")
+            params.append(since)
+        async with self.db.execute(
+            f"SELECT * FROM sessions WHERE {' AND '.join(where)}"
+            " ORDER BY rowid DESC LIMIT ?",
+            (*params, limit),
+        ) as cursor:
+            return [dict(row) async for row in cursor]
+
     async def session_events_after(
         self, after_id: int, *, event_type: str, session_id: str | None = None,
         limit: int = -1,
@@ -1229,42 +1263,42 @@ class SessionStore:
             return [dict(row) async for row in cursor]
 
     async def count_active_sessions(
-        self, exclude_starred: bool = False, system: bool | None = None,
+        self, exclude_starred: bool = False, group: str | None = None,
     ) -> int:
         """Count non-archived sessions.
 
         When ``exclude_starred`` is set, starred sessions are omitted: they are
         off-budget for the ``max_sessions`` cap, so the overflow check counts
-        only cap-eligible sessions. With ``system``, only one group is
-        counted: the system sessions (the runs of cron jobs and hooks) when it
-        is true, the conversations when it is false. The cap counts each
+        only cap-eligible sessions. With ``group`` (a key of
+        :data:`CAP_GROUPS`), only one group is counted: the conversations,
+        the system sessions (the runs of cron jobs and hooks) or the spawned
+        sessions (started by the agent's session tools). The cap counts each
         group by itself.
         """
         query = "SELECT COUNT(*) FROM sessions WHERE status != 'archived'"
         if exclude_starred:
             query += " AND starred = 0"
-        if system is not None:
-            query += f" AND source {'IN' if system else 'NOT IN'} {_SYSTEM_SQL}"
+        if group is not None:
+            query += f" AND {CAP_GROUPS[group]}"
         async with self._read(query) as cursor:
             row = await cursor.fetchone()
             return row[0] if row else 0
 
     async def get_oldest_sessions(
-        self, count: int, exclude_ids: list[str] | None = None, system: bool | None = None,
+        self, count: int, exclude_ids: list[str] | None = None, group: str | None = None,
     ) -> list[dict]:
         """Get the oldest non-active, non-archived sessions for cleanup.
 
         Starred sessions are excluded: they are never evicted to enforce the
-        session-count limit. With ``system``, the sessions come from one
-        group only: the system sessions (the runs of cron jobs and hooks)
-        when it is true, the conversations when it is false.
+        session-count limit. With ``group`` (a key of :data:`CAP_GROUPS`),
+        the sessions come from that group only.
         """
         excludes = exclude_ids or []
         conditions = ["status NOT IN ('active', 'archived')", "starred = 0"]
         if excludes:
             conditions.append(f"id NOT IN ({','.join('?' for _ in excludes)})")
-        if system is not None:
-            conditions.append(f"source {'IN' if system else 'NOT IN'} {_SYSTEM_SQL}")
+        if group is not None:
+            conditions.append(CAP_GROUPS[group])
         query = (
             f"SELECT * FROM sessions WHERE {' AND '.join(conditions)}"
             " ORDER BY updated_at ASC LIMIT ?"

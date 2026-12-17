@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from nerve.agent.tools.registry import ToolRegistry
 
+from nerve.agent.tools.handlers.agent_sessions import AGENT_SESSION_SPECS
 from nerve.agent.tools.handlers.artifacts import ARTIFACT_SPECS
 from nerve.agent.tools.handlers.config_pr import CONFIG_PR_SPECS
 from nerve.agent.tools.handlers.forms import FORM_SPECS
@@ -54,6 +55,7 @@ def build_default_registry() -> ToolRegistry:
         *LIBRARY_SPECS,
         *WORKFLOW_RUN_SPECS,
         *REVIEW_LOOP_SPECS,
+        *AGENT_SESSION_SPECS,
         *HOA_SPECS,
     ):
         registry.register(spec)

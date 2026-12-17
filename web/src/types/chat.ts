@@ -175,6 +175,10 @@ export interface SessionOriginDetail {
   workflow_run?: string;
   client?: string;
   hook?: string;
+  /** The tool that started the session (agent_send, session_create). */
+  tool?: string;
+  /** The session that started this one with session_create. */
+  spawned_by?: string;
 }
 
 export interface Session {

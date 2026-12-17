@@ -10,6 +10,10 @@ Use a run whenever an agent should burn real money unattended: large fan-out
 research, dataset audits, adversarial review loops. The run is the unit you
 budget, watch, and kill.
 
+To start plain sessions on any backend and model, send them follow-ups and
+read the answer of each turn yourself, use the session tools instead (see
+[agent-sessions.md](agent-sessions.md)).
+
 ## Anatomy of a Run
 
 Starting a run creates:

@@ -16,6 +16,7 @@ from nerve.agent.backends.base import BackendError
 from nerve.agent.backends.codex import daybreak
 from nerve.agent.effort import normalize_effort, session_effort
 from nerve.agent.interactive import get_awaiting_ids
+from nerve.agent.session_options import SessionOptionsError, resolve_session_options
 from nerve.config import get_config
 from nerve.gateway.auth import require_auth
 from nerve.gateway.routes._deps import get_deps
@@ -36,9 +37,6 @@ from nerve.session_origin import (
 logger = logging.getLogger(__name__)
 
 router = APIRouter()
-
-# The names of the agent backends in error messages.
-_BACKEND_LABELS = {"claude": "Claude", "codex": "Codex", "antigravity": "Antigravity"}
 
 
 async def _cleanup_uploaded_files(db: object, session_id: str) -> None:
@@ -500,64 +498,17 @@ async def list_system_sessions(offset: int = 0, actor: Actor = Depends(require_a
 async def create_session(req: SessionCreateRequest, actor: Actor = Depends(require_auth)):
     deps = get_deps()
     try:
-        effort = normalize_effort(req.effort)
-    except ValueError as e:
-        raise HTTPException(status_code=400, detail=str(e)) from e
-    metadata = None
-    if req.backend:
-        backend = req.backend.strip().lower()
-        if backend not in deps.engine._backends:
-            raise HTTPException(
-                status_code=400,
-                detail=f"Unknown backend {backend!r} "
-                       f"(known: {sorted(deps.engine._backends)})",
-            )
-        metadata = {"backend_override": backend}
-    else:
-        backend = deps.engine.config.agent.backend
-    run_preflight = getattr(deps.engine._backends[backend], "preflight", None)
-    if run_preflight is not None:
-        preflight = await run_preflight()
-        if not preflight.get("available"):
-            label = _BACKEND_LABELS.get(backend, backend)
-            raise HTTPException(
-                status_code=503,
-                detail=f"{label} is unavailable: {preflight.get('reason', 'preflight failed')}",
-            )
-    cwd = str(deps.engine.config.workspace)
-    if req.cwd:
-        path = Path(req.cwd).expanduser().resolve()
-        if not path.is_dir():
-            # Auto-create missing workdirs (review loops and chats may
-            # target a fresh scratch directory).
-            try:
-                path.mkdir(parents=True, exist_ok=True)
-            except OSError as e:
-                raise HTTPException(
-                    status_code=400,
-                    detail=f"Cannot create working directory {path}: {e}",
-                ) from e
-        cwd = str(path)
-    selected_backend = deps.engine._backends[backend]
-    requested_model = (req.model or "").strip()
-    if requested_model:
-        # Same optional-validation seam the engine uses per turn: backends
-        # that can cheaply reject a model (codex) do so here, before a row
-        # with an unservable model is minted; claude accepts any ID (Ollama
-        # models ride the claude backend, so the list is open-ended).
-        validate_model = getattr(selected_backend, "validate_model", None)
-        if validate_model is not None:
-            try:
-                await validate_model(requested_model)
-            except BackendError as e:
-                raise HTTPException(status_code=400, detail=str(e)) from e
-    model = requested_model or selected_backend.default_model(req.source)
+        options = await resolve_session_options(
+            deps.engine, backend=req.backend, model=req.model, effort=req.effort,
+            cwd=req.cwd, source=req.source, make_cwd=True,
+        )
+    except SessionOptionsError as e:
+        raise HTTPException(status_code=e.status, detail=str(e)) from e
+    backend, model, cwd, metadata = options.backend, options.model, options.cwd, options.metadata
     if req.codex_daybreak is not None:
         await _validate_daybreak(deps, backend == "codex", model, req.codex_daybreak)
         if req.codex_daybreak:
             metadata = {**(metadata or {}), daybreak.METADATA_KEY: True}
-    if effort is not None:
-        metadata = {**(metadata or {}), "effort": effort}
     session_id = str(uuid.uuid4())[:8]
     session = await deps.engine.sessions.get_or_create(
         session_id, title=req.title, source=req.source, metadata=metadata,

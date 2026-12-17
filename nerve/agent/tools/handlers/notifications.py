@@ -33,6 +33,7 @@ import uuid
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
+from nerve.agent.spawn_policy import is_spawned_session
 from nerve.agent.tools.registry import ToolContext, ToolResult, ToolSpec
 from nerve.agent.tools.schemas import (
     ASK_USER_SCHEMA,
@@ -164,6 +165,13 @@ async def _read_notify_outcome(service, notification_id: str) -> tuple[str | Non
 async def ask_user_handler(ctx: ToolContext, args: dict) -> ToolResult:
     if not ctx.notification_service:
         return ToolResult.text("Notification service not available.")
+    if await is_spawned_session(ctx.db, ctx.session_id):
+        # The session that started it reads its answers, and cannot answer.
+        return ToolResult.text(
+            "ask_user is not available in a session that another session "
+            "started. State your assumption in the answer and go on.",
+            is_error=True,
+        )
 
     title = unescape_newlines(args["title"])
     body = unescape_newlines(args.get("body", ""))
