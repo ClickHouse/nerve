@@ -55,7 +55,7 @@ beforeEach(() => {
   vi.mocked(api.updateSession).mockClear();
   useChatStore.setState({
     drafts: {}, messages: [{ role: 'user', blocks: [{ type: 'text', content: 'go' }] }],
-    archivedSessions: null, systemSessions: null, quotes: [],
+    archivedSessions: null, systemSessions: null, quoteDrafts: {},
     availableModels: [
       { id: 'model-a', provider: 'anthropic', backend: 'claude' },
       { id: 'model-b', provider: 'anthropic', backend: 'claude' },

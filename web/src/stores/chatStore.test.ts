@@ -59,7 +59,7 @@ vi.mock('../api/websocket', () => ({
 
 const { api } = await import('../api/client');
 const { ws } = await import('../api/websocket');
-const { useChatStore, registerComposerFlush, AGENTS_PANEL_ID, MAX_AGENT_TABS, EMPTY_REVIEW_LOOP } = await import('./chatStore');
+const { useChatStore, registerComposerFlush, hasUnsentDraft, AGENTS_PANEL_ID, MAX_AGENT_TABS, EMPTY_REVIEW_LOOP } = await import('./chatStore');
 const { reenter, setAuthMode, useHostedStore } = await import('../api/hosted');
 const { useAgentStore } = await import('./agentStore');
 const fx = await import('../test/agentFixtures');
@@ -1603,5 +1603,181 @@ describe('session_created', () => {
     await vi.advanceTimersByTimeAsync(600);
 
     expect(vi.mocked(api.listSessions).mock.calls.length).toBe(1);
+  });
+});
+
+describe('the quote cards of a draft', () => {
+  const texts = (sessionId: string) =>
+    (useChatStore.getState().quoteDrafts[sessionId] ?? []).map(q => q.text);
+  const stored = (sessionId: string) =>
+    JSON.parse(localStorage.getItem(`nerve_quotes_${sessionId}`) ?? '[]').map((q: { text: string }) => q.text);
+
+  beforeEach(() => {
+    localStorage.clear();
+    onSession({ quoteDrafts: {} });
+  });
+
+  it('stay with the chat they were made in', () => {
+    useChatStore.getState().addQuote('a line of the first chat', 'note');
+    useChatStore.setState({ activeSession: 's-other' });
+    useChatStore.getState().addQuote('a line of the other chat', 'add');
+    useChatStore.getState().addQuote('one more', 'question');
+
+    expect(texts(SID)).toEqual(['a line of the first chat']);
+    expect(texts('s-other')).toEqual(['a line of the other chat', 'one more']);
+    expect(stored(SID)).toEqual(['a line of the first chat']);
+    expect(stored('s-other')).toEqual(['a line of the other chat', 'one more']);
+  });
+
+  it('are edited and removed in the chat on screen only', () => {
+    useChatStore.getState().addQuote('kept', 'note');
+    useChatStore.setState({ activeSession: 's-other' });
+    useChatStore.getState().addQuote('edited', 'note');
+    useChatStore.getState().addQuote('removed', 'note');
+    const [edited, removed] = useChatStore.getState().quoteDrafts['s-other'];
+
+    useChatStore.getState().updateQuoteInstruction(edited.id, 'say why');
+    useChatStore.getState().removeQuote(removed.id);
+
+    expect(useChatStore.getState().quoteDrafts['s-other']).toEqual([{ ...edited, instruction: 'say why' }]);
+    expect(stored('s-other')).toEqual(['edited']);
+    expect(texts(SID)).toEqual(['kept']);
+  });
+
+  it('of the chat that sent go, and the cards of another chat stay', () => {
+    useChatStore.getState().addQuote('sent', 'note');
+    useChatStore.setState({ activeSession: 's-other' });
+    useChatStore.getState().addQuote('waits', 'note');
+
+    useChatStore.getState().clearQuotes(SID);
+
+    expect(useChatStore.getState().quoteDrafts).not.toHaveProperty(SID);
+    expect(localStorage.getItem(`nerve_quotes_${SID}`)).toBeNull();
+    expect(texts('s-other')).toEqual(['waits']);
+    expect(stored('s-other')).toEqual(['waits']);
+  });
+
+  it('follow a new chat to the id that the server gives it', async () => {
+    useChatStore.setState({
+      activeSession: 'v-1', virtualSession: { id: 'v-1', title: '', source: 'web', updated_at: '' },
+    });
+    useChatStore.getState().addQuote('a line', 'note');
+    vi.mocked(api.createSession).mockResolvedValueOnce({ id: 'real-9', title: 'New chat', source: 'web' });
+
+    await useChatStore.getState().ensureRealSession();
+
+    expect(texts('real-9')).toEqual(['a line']);
+    expect(stored('real-9')).toEqual(['a line']);
+    expect(useChatStore.getState().quoteDrafts).not.toHaveProperty('v-1');
+    expect(localStorage.getItem('nerve_quotes_v-1')).toBeNull();
+  });
+
+  it('go with a session that is deleted', async () => {
+    useChatStore.getState().addQuote('a line', 'note');
+    vi.mocked(api.deleteSession).mockResolvedValueOnce(undefined as never);
+
+    await useChatStore.getState().deleteSession(SID);
+
+    expect(useChatStore.getState().quoteDrafts).not.toHaveProperty(SID);
+    expect(localStorage.getItem(`nerve_quotes_${SID}`)).toBeNull();
+  });
+
+  it('go with a session that is archived, and stay with one that was not', async () => {
+    useChatStore.getState().addQuote('a line', 'note');
+    vi.mocked(api.archiveSession).mockResolvedValueOnce({ archived: true, archived_ids: [], skipped: [] });
+    await useChatStore.getState().archiveSession(SID);
+    expect(texts(SID)).toEqual(['a line']);
+
+    vi.mocked(api.archiveSession).mockResolvedValueOnce({ archived: true, archived_ids: [SID], skipped: [] });
+    await useChatStore.getState().archiveSession(SID);
+
+    expect(useChatStore.getState().quoteDrafts).not.toHaveProperty(SID);
+    expect(localStorage.getItem(`nerve_quotes_${SID}`)).toBeNull();
+  });
+
+  it('go with the unsent chat that Run later drops', async () => {
+    useChatStore.setState({
+      activeSession: 'v-1', virtualSession: { id: 'v-1', title: '', source: 'web', updated_at: '' },
+    });
+    useChatStore.getState().addQuote('a line', 'note');
+    vi.mocked(api.createSession).mockResolvedValueOnce({ id: 'real-8', title: 'New chat', source: 'web' });
+    (api as unknown as Record<string, unknown>).runLater = vi.fn(async () => ({ ack: 'Will run later.' }));
+
+    await useChatStore.getState().runLater('look at this tomorrow', '1h');
+
+    expect(useChatStore.getState().virtualSession).toBeNull();
+    expect(useChatStore.getState().quoteDrafts).not.toHaveProperty('v-1');
+    expect(localStorage.getItem('nerve_quotes_v-1')).toBeNull();
+  });
+
+  it('count as an unsent draft, with or without text', () => {
+    const note = { id: 'q1', text: 'a line', action: 'note' as const, instruction: '' };
+    const state = {
+      drafts: { typed: 'half a thought', blank: '   ', both: 'half a thought' },
+      quoteDrafts: { quoted: [note], both: [note] },
+    };
+
+    expect(['typed', 'quoted', 'both', 'blank', 'neither'].map(id => hasUnsentDraft(state, id)))
+      .toEqual([true, true, true, false, false]);
+  });
+
+  it('keep a new chat that is left with nothing typed', async () => {
+    useChatStore.setState({
+      sessions: [], drafts: {}, newChatReviewLoop: null,
+      activeSession: 'v-1', virtualSession: { id: 'v-1', title: '', source: 'web', updated_at: '' },
+    });
+    useChatStore.getState().addQuote('a line', 'note');
+
+    await useChatStore.getState().switchSession('s-other');
+
+    expect(useChatStore.getState().virtualSession?.id).toBe('v-1');
+    expect(texts('v-1')).toEqual(['a line']);
+  });
+
+  it('of a session that does not exist move to the new chat', async () => {
+    useChatStore.setState({ activeSession: 'gone1234', missingSession: 'gone1234', drafts: {} });
+    useChatStore.getState().addQuote('a line of the lost chat', 'note');
+
+    await useChatStore.getState().createSession();
+
+    const { virtualSession, activeSession, quoteDrafts } = useChatStore.getState();
+    expect(activeSession).toBe(virtualSession!.id);
+    expect(texts(virtualSession!.id)).toEqual(['a line of the lost chat']);
+    expect(stored(virtualSession!.id)).toEqual(['a line of the lost chat']);
+    expect(quoteDrafts).not.toHaveProperty('gone1234');
+    expect(localStorage.getItem('nerve_quotes_gone1234')).toBeNull();
+  });
+
+  it('of a session that does not exist go after the cards that an unsent chat holds already', async () => {
+    useChatStore.setState({
+      activeSession: 'v-1', virtualSession: { id: 'v-1', title: '', source: 'web', updated_at: '' }, drafts: {},
+    });
+    useChatStore.getState().addQuote('its own line', 'note');
+    useChatStore.setState({ activeSession: 'gone1234', missingSession: 'gone1234' });
+    useChatStore.getState().addQuote('a line of the lost chat', 'note');
+
+    await useChatStore.getState().createSession();
+
+    expect(useChatStore.getState().activeSession).toBe('v-1');
+    expect(texts('v-1')).toEqual(['its own line', 'a line of the lost chat']);
+    expect(useChatStore.getState().quoteDrafts).not.toHaveProperty('gone1234');
+  });
+
+  it('bring an unsent chat back when the store reads its storage again', async () => {
+    // What a page load does. The switch to another person's storage runs the same read.
+    const { selectViewerStorage } = await import('./helpers/viewerStorage');
+    const scoped = (key: string) => `nerve_principal_p1:${key}`;
+    localStorage.setItem(scoped('nerve_virtual_session'), JSON.stringify({ id: 'v-7', created: '2026-03-01T00:00:00Z' }));
+    localStorage.setItem(scoped('nerve_quotes_v-7'), JSON.stringify([
+      { id: 'q1', text: 'a line', action: 'note', instruction: '' },
+    ]));
+    try {
+      selectViewerStorage('p1');
+
+      expect(useChatStore.getState().virtualSession?.id).toBe('v-7');
+      expect(texts('v-7')).toEqual(['a line']);
+    } finally {
+      selectViewerStorage(null);
+    }
   });
 });
