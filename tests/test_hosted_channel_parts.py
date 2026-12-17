@@ -20,7 +20,7 @@ from nerve.agent.backends.images import MAX_IMAGE_BYTES
 from nerve.channels.archives import MAX_TEXT_SIZE
 from nerve.channels.hosted import attachments as hosted_attachments
 from nerve.channels.hosted.attachments import extract_attachments
-from nerve.channels.hosted.channel import author_note, describe_attachments, render_content, target_words
+from nerve.channels.hosted.channel import author_note, describe_attachments, describe_author, render_content, target_words
 from nerve.channels.hosted.contract import ContentPart
 from nerve.channels.hosted.contract.model import (
     MAX_ACTION_ELEMENTS,
@@ -140,6 +140,12 @@ class TestRenderContent:
 
 
 class TestAuthorNote:
+    def test_only_history_marks_the_agents_own_bot(self):
+        bot = AuthorReference(id="U0123ABCD", kind="bot", display_name="Example", self=True)
+        assert describe_author(bot) == "<@U0123ABCD|Example> (you)"
+        assert describe_author(dataclasses.replace(bot, self=False)) == "<@U0123ABCD|Example> (bot)"
+        assert author_note(bot) == "From <@U0123ABCD|Example> (bot):"
+
     def test_the_line_names_the_author_as_a_mention_with_the_id_and_a_name(self):
         jane = AuthorReference(id="U0123ABCD", kind="human", display_name="Jane Doe")
 

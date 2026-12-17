@@ -414,6 +414,7 @@ class AuthorReference:
     kind: str = ""
     display_name: str = omit_empty()
     linked_principal: LinkedPrincipal | None = omit_empty(None)
+    self: bool = omit_empty(False)
 
     @property
     def linked_person(self) -> LinkedPrincipal | None:
@@ -698,6 +699,8 @@ class Event:
         if self.admission is not None or self.delivery is not None:
             malformed("history event carries an admission or a delivery")
         _one_of("author kind", self.author.kind, AUTHOR_KINDS)
+        if self.author.self and self.author.kind != "bot":
+            malformed("only a bot author can be self")
         if self.connection_id != connection_id or self.conversation.id != read.conversation.id:
             reject(RejectionReason.SCOPE_MISMATCH, "history event is of another connection or conversation")
         if read.thread is not None and read.thread.id != (

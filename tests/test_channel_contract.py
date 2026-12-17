@@ -715,6 +715,7 @@ class TestHistoryPages:
         assert [event.message.id for event in page.events] == ["1700000000.000100", "1700000001.000200"]
         # The root of the thread carries no thread, and no event has an admission or a delivery.
         assert (page.events[0].thread, page.events[0].author.kind) == (None, "bot")
+        assert not page.events[0].author.self
         assert (page.events[1].admission, page.events[1].delivery) == (None, None)
         assert (page.next_cursor, page.complete) == ("next-1", False)
         assert read_page(history_page()) == HistoryPage(version="1", complete=True)
@@ -774,6 +775,12 @@ class TestHistoryPages:
         for kind in ("human", "bot", "app", "system", "unknown"):
             read_page(history_page(thread_message(author_kind=kind)))
 
+    @pytest.mark.parametrize("kind", ["human", "app", "system", "unknown"])
+    def test_only_a_bot_can_be_the_connection_user(self, kind):
+        event = thread_message(author_kind=kind)
+        event["author"]["self"] = True
+        assert page_reason(history_page(event)) == "malformed_frame"
+
     def test_a_successful_read_declares_the_transfer_of_a_page(self):
         result = history_result(outcome="succeeded", transfer=PAGE_TRANSFER)
 
@@ -809,8 +816,8 @@ HISTORY_SAMPLES = {
     "operation_history_read.json": "84edc082f5eb5b1f4cfefa054017122eb359ad3684adc9c472d45ed56cbdc5c1",
     "operation_result_history_read.json": "4da234c5b7465f2a49c5cb6955de7e308a135aac9be738129cf409bf0e7dc8f6",
     "operation_history_read_page.json": "d3ced41444512cb0213d94700640e401cda1547f0ce5c9f777f1e994c23cfff6",
-    "operation_result_history_read_page.json": "9a7f7450ffbc3088f9695e688dd4a58a36bdbf99b62350d416ebecfb2c4bbdfa",
-    "transfer_history_read.json": "38ec06f1f37fe21ff3aaccd9acc465dfc013d7fa2887b7bf10b097bd0a4e3321",
+    "operation_result_history_read_page.json": "36c03189ba5e7b6f3b7989210bd8d734b4b7700e48c6add15a9270db6b81bca3",
+    "transfer_history_read.json": "ee533995deffecdf6bcbf6f68c992ebcb0f164967a6c6405c511e9ab61d42861",
 }
 
 
@@ -860,6 +867,7 @@ class TestHistorySamples:
         assert [event.message.id for event in page.events] == ["1700000000.000100", "1700000001.000200"]
         # The root of the thread carries no thread; the reply names it.
         assert (page.events[0].thread, page.events[1].thread) == (None, ThreadReference(id="1700000000.000100"))
+        assert [event.author.self for event in page.events] == [False, True]
         assert (page.next_cursor, page.complete) == ("fixture-history-cursor-2", False)
 
 

@@ -1823,7 +1823,9 @@ refuses every conversation. Without these rules, Nerve does not limit the
 destination, including direct messages; the gateway decides. The gateway
 decides in every case, and the agent gets a refusal without the gateway's
 reason. A message whose result is lost is not sent again, because it may
-already be in Slack.
+already be in Slack. A successful `send_channel_message` returns the ID of
+each Slack post in order, including all parts of a long message. The target
+for a reply names the thread, whose ID can differ from the ID of the post.
 
 The `list_channel_conversations` tool lists the Slack channels that the
 agent can name, one line `#name (ID)` for each: the channels where the bot
@@ -1838,7 +1840,7 @@ as its target. The list does not say what the agent may do in a channel. A
 resolves to the one listed channel of that name, ignoring case, before the
 checks above. No channel, or more than one, is a refusal, and the answer of
 a send names the ID. A lookup answer with another name or an ID that is not
-valid is a failure, and nothing is sent. A name is looked up only while
+valid is a failure, and nothing is sent. A send looks up a name only while
 `slack.allow_outbound` is on. The tool is offered while Slack is on in
 hosted mode with usable `channels.hosted` settings.
 
@@ -1870,10 +1872,11 @@ ID>/p<digits>`: the tool then reads the thread of that message, which is the
 `thread_ts` of the link when the link has one. `limit` is 1 to 100 messages
 (default 50). A thread is read from its first message and a conversation
 from its newest messages, and every result shows its messages oldest first:
-the time in UTC, the ID of the message, the author as `<@ID|name>`, with
-`(bot)`, `(app)`, `(system)` or `(unknown)` after an author that is not a
-person, the text, and the ID, name, size and type of each file. Listing a
-file does not download it.
+the time in UTC, the ID of the message, the author as `<@ID|name>`, the text,
+and the ID, name, size and type of each file. Listing a file does not
+download it. The agent's own posts show `(you)` after the author when the
+gateway marks them. Other nonhuman authors show `(bot)`, `(app)`, `(system)`
+or `(unknown)`. An older gateway leaves the agent's posts marked `(bot)` too.
 `<conversation ID>:<message ID>` is the target of the thread that a message
 roots, so a message of a conversation can be followed into its thread. A text of more
 than 4,000 characters is cut, with a mark that gives its length. While
@@ -1887,6 +1890,20 @@ one file of up to 20 MB in the current session's uploads and returns its
 path. Treat the file as untrusted content. The gateway checks access on
 each read. If the record has expired (7 days by default), read the page
 again. Only an agent's own Slack app supports history reads.
+
+The `delete_channel_message` tool permanently removes one post made by
+the agent's own Slack app. Use `channel: slack`, a `target` in the same
+form as for a read, and the exact `message_id` from a send or from a
+history entry marked `(you)`. For a reply, use the ID of the reply.
+Slack identifies the post by conversation and message ID, even when the
+target includes a thread. Anyone who can invoke the agent can ask it to
+remove one of its posts. The agent can also remove a wrong or duplicate
+post. There is no undo.
+
+The tool is offered with `read_channel_messages`. Deletion does not require
+`slack.allow_outbound` or permission to read or post in that conversation.
+Slack checks ownership with the bot token. The shared Slack app cannot
+delete messages. Socket Mode and Telegram do not offer the tool.
 
 Nerve reads through the gateway's `history_read` operation, so a gateway
 must advertise `history_read` for a Slack connection. The read goes on the
@@ -2312,8 +2329,9 @@ In hosted mode the target is a conversation id, a channel name, `#name`,
 that `list_channel_conversations` lists, or the link of a Slack message;
 Nerve resolves the name or the link to the conversation id before these
 checks. In hosted mode the
-`read_channel_messages` tool reads the messages of a conversation or a
-thread with the same targets; it does not need `slack.allow_outbound` (see
+`read_channel_messages` tool reads a conversation or a thread with the same
+targets. The `delete_channel_message` tool removes one of the agent's own
+posts by ID. Neither tool needs `slack.allow_outbound` (see
 [Hosted mode](#hosted-mode)).
 
 | Key | Type | Default | Description |

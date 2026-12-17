@@ -16,7 +16,9 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from nerve.channels.base import ChannelCapability, ChannelConstraints
+from nerve.channels.base import ChannelCapability, ChannelConstraints, OutboundRefused
+from nerve.channels.hosted.channel import HostedChannel
+from nerve.channels.hosted.operations import OperationFailed
 from nerve.channels.stream_adapter import StreamAdapter
 
 
@@ -110,6 +112,27 @@ async def test_a_completed_turn_marks_its_message_after_the_answer(streaming):
     await adapter.on_event("s1", {"type": "token", "content": "All green."})
     await adapter.on_event("s1", {"type": "done"})
     assert [name for name, _, _ in order.mock_calls] == ["send", "send_done"]
+    channel.send_done.assert_awaited_once_with("C1", "1.5")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure", [
+    OutboundRefused("no such message"),
+    OperationFailed("delete", "unavailable", "provider_unavailable"),
+])
+async def test_hosted_placeholder_cleanup_logs_failure_and_finishes_the_turn(caplog, failure):
+    adapter, channel = _adapter(streaming=True, typing=True, message_id="1.5")
+    adapter._placeholder_id = "1.6"
+    channel._provider = "slack"
+    channel.remove_message = AsyncMock(side_effect=failure)
+    channel.delete_message = HostedChannel.delete_message.__get__(channel)
+
+    await adapter.on_event("s1", {"type": "token", "content": "All green."})
+    await adapter.on_event("s1", {"type": "done"})
+
+    channel.remove_message.assert_awaited_once_with("C1", "1.6", placeholder=True)
+    assert "Hosted slack delete in C1 failed" in caplog.text
+    channel.send.assert_awaited_once()
     channel.send_done.assert_awaited_once_with("C1", "1.5")
 
 

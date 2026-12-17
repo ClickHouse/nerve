@@ -1222,7 +1222,8 @@ SEND_CHANNEL_MESSAGE_SCHEMA = {
                 "There, Slack also takes the link of a message, such as "
                 "'https://example.slack.com/archives/C0123ABCD/p1700000000000100', "
                 "and posts in the thread of that message. "
-                "A successful send names the target of its own thread."
+                "A successful send names the target of its own thread. "
+                "Hosted Slack also returns the ID of each post."
             ),
         },
         "text": {
@@ -1300,6 +1301,28 @@ READ_CHANNEL_FILE_SCHEMA = {
         "file_id": {"type": "string", "description": "ID after 'File' in that message's file listing."},
     },
     "required": ["channel", "target", "message_id", "file_id"],
+}
+
+DELETE_CHANNEL_MESSAGE_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "channel": {
+            "type": "string",
+            "description": "Transport that posted the message. Use 'slack'.",
+        },
+        "target": {
+            "type": "string",
+            "description": (
+                "Conversation containing the message. Use its ID or #name, optionally "
+                "followed by :<thread>, or a link to a Slack message in the conversation."
+            ),
+        },
+        "message_id": {
+            "type": "string",
+            "description": "ID of the exact post to delete, including the fractional part, e.g. '1700000001.000200'.",
+        },
+    },
+    "required": ["channel", "target", "message_id"],
 }
 
 # ----- MCP admin tools -----

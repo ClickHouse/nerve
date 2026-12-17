@@ -5546,8 +5546,9 @@ class NerveConfig:
         Only hosted Slack can (:attr:`slack_hosted`): the channel gateway
         lists them. Empty means that ``list_channel_conversations`` has
         nothing to list, so it is not offered. The channel gateway also
-        reads the messages of a conversation for these transports, so
-        ``read_channel_messages`` is offered with it.
+        reads messages and files and removes the agent's own posts, so
+        ``read_channel_messages``, ``read_channel_file`` and ``delete_channel_message``
+        are offered with it.
         """
         return ["slack"] if self.slack_hosted else []
 

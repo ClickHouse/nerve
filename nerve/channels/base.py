@@ -80,6 +80,7 @@ class OutboundMessage:
     text: str
     session_id: str = ""
     metadata: dict[str, Any] = field(default_factory=dict)
+    sent_ids: list[str] = field(default_factory=list)  # IDs of the posts, in send order when available
 
 
 @dataclass
@@ -207,6 +208,10 @@ class BaseChannel(abc.ABC):
         Only called if channel declares STREAMING capability and
         constraints.supports_message_edit is True.
         """
+
+    async def remove_message(self, target: str, message_id: str) -> None:
+        """Remove one of the agent's posts or raise a refusal or transport error."""
+        raise OutboundRefused("this channel cannot delete messages")
 
     async def delete_message(self, target: str, message_id: str) -> None:
         """Delete a previously sent message.
