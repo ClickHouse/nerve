@@ -302,7 +302,7 @@ class TestClose:
             await db.close()
 
     async def test_close_waits_for_a_connection_that_is_being_opened(self, tmp_path):
-        before = _connection_threads()
+        before = set(threading.enumerate())
         db = Database(tmp_path / "test.db")
         await db.connect()
         pool = db._read_pool
@@ -325,7 +325,12 @@ class TestClose:
             opened.set()
             if closing is not None:
                 await closing
-        assert _connection_threads() == before  # at the return, not later
+        # aiosqlite reports the close of a connection just before its thread
+        # ends. So the test waits for the threads, but with no turn of the
+        # event loop: a thread that the close did not stop does not end here.
+        for thread in set(threading.enumerate()) - before:
+            thread.join(5)
+        assert set(threading.enumerate()) <= before
         # The read ends too: the main connection serves it if the read gets
         # there before the close, and refuses it if not.
         await asyncio.wait({reading}, timeout=5)
