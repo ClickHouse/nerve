@@ -1757,11 +1757,14 @@ hand the thread to another session: a task or a cron run that gets the
 target posts in the same thread later with `send_channel_message`.
 
 A mention of a person in the text of a message also has the form
-`<@U0123ABCD|Jane Doe>`. The gateway posts `<@U0123ABCD>` in an answer or a
-`send_channel_message` text as a mention, and a plain `@Jane Doe` as text,
-which notifies nobody. So the Session Context of a Slack session has a
-`Mentions` line that tells the agent to write `<@ID>`, and the description of
-`send_channel_message` says the same.
+`<@U0123ABCD|Jane Doe>`, and a mention of a user group the form
+`<!subteam^S0123ABCD|oncall>`. The gateway posts `<@U0123ABCD>` and
+`<!subteam^S0123ABCD>` in an answer or a `send_channel_message` text as
+mentions, and a plain `@Jane Doe` as text, which notifies nobody. `@here`,
+`@channel` and `@everyone` are always text. So the Session Context of a
+Slack session has a `Mentions` line that tells the agent to write `<@ID>` or
+`<!subteam^ID>`, and the description of `send_channel_message` says the
+same.
 
 The gateway sends an observation only for a channel where the agent's channel
 policy allows observations, so the policy that the control plane keeps is

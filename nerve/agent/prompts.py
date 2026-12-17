@@ -1104,16 +1104,20 @@ TEXT_RENDERING_NOTE = (
     "blocks here; give the structure as words or a list."
 )
 # The Session Context's "Mentions" line for a session read on hosted Slack.
-# The prompt names each person of a message as <@ID|name>
-# (nerve/channels/hosted/channel.py, _mention_text). The channel gateway
-# posts <@ID> as a mention and escapes all other angle brackets, so a plain
-# @name notifies nobody. Self-hosted Slack shows @name without the ID and
-# escapes the form, so its sessions do not get the line.
+# The prompt names each person of a message as <@ID|name> and each user
+# group as <!subteam^ID|name> (nerve/channels/hosted/channel.py,
+# _mention_text). The channel gateway posts <@ID> and <!subteam^ID> as
+# mentions and escapes all other angle brackets, so a plain @name notifies
+# nobody, and @here, @channel and @everyone are always text. Self-hosted
+# Slack shows @name without the ID and escapes the form, so its sessions do
+# not get the line.
 SLACK_MENTION_SOURCE = "slack"
 SLACK_MENTION_NOTE = (
     "- **Mentions:** to mention a person, write `<@ID>` with the ID from "
-    "the `<@ID|name>` that names the person in a message. A plain `@name` "
-    "is only text and notifies nobody."
+    "the `<@ID|name>` that names the person in a message; to mention a user "
+    "group, write `<!subteam^ID>` from its `<!subteam^ID|name>`. A plain "
+    "`@name` is only text and notifies nobody, and so are `@here`, "
+    "`@channel` and `@everyone`."
 )
 # The widget sentences of the "Rendering" line: the web chat also draws a
 # fenced ```widget block, a small piece of HTML, live inside the message
