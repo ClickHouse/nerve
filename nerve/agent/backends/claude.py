@@ -30,6 +30,7 @@ import re
 import stat
 import time
 import uuid
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, AsyncIterator
 
@@ -714,6 +715,7 @@ class ClaudeBackend:
         supports_task_background=True,
         supports_agent_transcripts=True,
         supports_compact=True,
+        supports_steer=True,
     )
 
     def __init__(self, deps: Any):
@@ -917,7 +919,11 @@ class ClaudeBackend:
                 # Non-debug lines (e.g. raw warnings from the CLI)
                 logger.warning("CLI stderr [%s]: %s", session_id[:8], stripped)
 
-        extra_args: dict[str, str | None] = {"debug-to-stderr": None}
+        # The CLI sends each user message back when the model reads it: a
+        # steered message (ClaudeClient.steer) is delivered at its echo.
+        extra_args: dict[str, str | None] = {
+            "debug-to-stderr": None, "replay-user-messages": None,
+        }
         # Opus 4.7 defaults thinking.display to "omitted", returning empty
         # thinking blocks with only a signature (for multi-turn continuity).
         # Force "summarized" so the UI actually has thinking text to render.
@@ -1610,6 +1616,13 @@ INTERRUPT_TIMEOUT = 10.0
 BACKGROUND_TASKS_TIMEOUT = 10.0
 # The get_context_usage control request waits at most this long.
 CONTEXT_USAGE_TIMEOUT = 10.0
+# A steered message that the turn did not read: after the turn's result, the
+# CLI runs it in a turn of its own. Its echo comes within this many seconds,
+# or the message is taken back (cancel_async_message, which waits at most
+# CANCEL_STEER_TIMEOUT) and the engine queues it.
+STEER_FOLLOW_WAIT = 30.0
+STEER_FOLLOW_POLL = 0.5
+CANCEL_STEER_TIMEOUT = 5.0
 # The CLI command that replaces the conversation with a summary.
 COMPACT_COMMAND = "/compact"
 # MCP Apps (nerve/mcp_apps.py). The mcp_status control request waits at most
@@ -1626,6 +1639,64 @@ MCP_READ_RESOURCE_TIMEOUT = 30.0
 # waits up to 30 seconds for a server that is not connected yet.
 MCP_APP_TOOL_TIMEOUT = 60.0
 MCP_CALL_GRACE = 40.0
+
+
+@dataclass
+class _Steers:
+    """The steered messages of a client's current turn (ClaudeClient.steer).
+
+    ``unread``: written to the CLI, not yet echoed back (in send order).
+    ``arrived``: the model has them (their echo came, or the CLI kept them
+    when asked to take them back). ``turn_open``: a turn runs that takes
+    steered messages (from ``start_turn`` until its last result)."""
+
+    unread: dict[str, None] = field(default_factory=dict)
+    arrived: set[str] = field(default_factory=set)
+    turn_open: bool = False
+
+
+def _sum_usage(a: dict[str, Any], b: dict[str, Any]) -> dict[str, Any]:
+    """Two Anthropic-shaped usage dicts added up: numbers are summed, nested
+    dicts (``cache_creation``) too; any other value comes from ``b``."""
+    out = dict(a)
+    for key, value in b.items():
+        mine = out.get(key)
+        if isinstance(value, dict) and isinstance(mine, dict):
+            out[key] = _sum_usage(mine, value)
+        elif (
+            isinstance(value, (int, float)) and isinstance(mine, (int, float))
+            and not isinstance(value, bool) and not isinstance(mine, bool)
+        ):
+            out[key] = mine + value
+        else:
+            out[key] = value
+    return out
+
+
+def _add(a: int | None, b: int | None) -> int | None:
+    return b if a is None else a if b is None else a + b
+
+
+def _merge_results(first: ev.TurnCompleted | None, last: ev.TurnCompleted) -> ev.TurnCompleted:
+    """One ``TurnCompleted`` for a turn that took two CLI results: the CLI
+    answered a steered message in a turn of its own. Usage, durations and
+    model calls add up; the running cost total, the status and the fork
+    anchor are those of the last result."""
+    if first is None:
+        return last
+    if first.usage is None or last.usage is None:
+        usage = last.usage or first.usage
+    else:
+        usage = ev.NormalizedUsage.from_anthropic(
+            _sum_usage(first.usage.to_anthropic_shape(), last.usage.to_anthropic_shape()),
+        )
+    return replace(
+        last,
+        usage=usage,
+        duration_ms=_add(first.duration_ms, last.duration_ms),
+        duration_api_ms=_add(first.duration_api_ms, last.duration_api_ms),
+        num_turns=_add(first.num_turns, last.num_turns),
+    )
 
 
 class ClaudeClient(AgentClient):
@@ -1708,6 +1779,10 @@ class ClaudeClient(AgentClient):
         # (errors out early) must not inherit the previous turn's uuid —
         # a stale anchor would fork at the WRONG turn.
         self._last_entry_uuid = None
+        steers = self._steer_state()
+        steers.unread.clear()
+        steers.arrived.clear()
+        steers.turn_open = False
         try:
             if turn.images or turn.documents:
                 # Off the event loop: checking a PDF decodes and scans the
@@ -1726,6 +1801,113 @@ class ClaudeClient(AgentClient):
                 await self._sdk.query(self._escape_slash(turn.text))
         except CLIConnectionError as e:
             raise TransportDiedError(str(e)) from e
+        steers.turn_open = True
+
+    def _steer_state(self) -> _Steers:
+        """This client's :class:`_Steers`, made on first use (test doubles
+        built with ``__new__`` have none)."""
+        return self.__dict__.setdefault("_steers", _Steers())
+
+    @property
+    def supports_steer(self) -> bool:
+        """Steering needs the control request seam: a message that the turn
+        did not read is taken back with ``cancel_async_message``."""
+        query = getattr(self._sdk, "_query", None)
+        return query is not None and hasattr(query, "_send_control_request")
+
+    async def steer(self, turn: TurnInput, client_msg_id: str) -> bool:
+        """Write the message into the running turn, as a user message whose
+        ``uuid`` is ``client_msg_id``. The CLI gives it to the model after
+        the running tool call, or, when the turn ends first, in a turn of its
+        own (see :meth:`receive_turn`). Its echo (``--replay-user-messages``)
+        tells when the model has it. ``False``: no open turn, or the write
+        failed; the engine then queues the message."""
+        steers = self._steer_state()
+        if (
+            not client_msg_id or not steers.turn_open
+            or client_msg_id in steers.unread or client_msg_id in steers.arrived
+        ):
+            return False
+        if turn.images or turn.documents:
+            content: Any = await asyncio.to_thread(self._build_content_blocks, turn)
+        else:
+            content = self._escape_slash(turn.text)
+        # The build can outlast the turn: look again.
+        if not steers.turn_open:
+            return False
+        message = {
+            "type": "user",
+            "message": {"role": "user", "content": content},
+            "parent_tool_use_id": None,
+            "uuid": client_msg_id,
+        }
+
+        async def _one():
+            yield message
+
+        # Listed before the write: the echo can come before it returns.
+        steers.unread[client_msg_id] = None
+        try:
+            await self._sdk.query(_one())
+        except CLIConnectionError as e:
+            steers.unread.pop(client_msg_id, None)
+            logger.info(
+                "Claude session %s: steer not written: %s", self._spec.session_id[:8], e,
+            )
+            return False
+        except BaseException:
+            steers.unread.pop(client_msg_id, None)
+            raise
+        return True
+
+    def arrived_steers(self) -> set[str]:
+        """The ids of the steered messages of this turn that the model has."""
+        return set(self._steer_state().arrived)
+
+    def _steer_echo(self, message: Any) -> str | None:
+        """The id of the steered message that ``message`` echoes (the model
+        has it now), once; else ``None``."""
+        if not isinstance(message, UserMessage) or message.parent_tool_use_id is not None:
+            return None
+        steers = self._steer_state()
+        msg_id = getattr(message, "uuid", None)
+        if not msg_id or msg_id not in steers.unread:
+            return None
+        del steers.unread[msg_id]
+        steers.arrived.add(msg_id)
+        return msg_id
+
+    async def _cancel_unread_steers(self) -> None:
+        """Take back each steered message that the model did not read
+        (``cancel_async_message``). A message taken back stays out of
+        :meth:`arrived_steers`, so the engine queues it. One that the CLI
+        kept, or that it could not answer for, counts as arrived: the CLI
+        runs it itself, and it must not run twice."""
+        steers = self._steer_state()
+
+        async def cancel(msg_id: str) -> None:
+            try:
+                answer = await self._control_request(
+                    {"subtype": "cancel_async_message", "message_uuid": msg_id},
+                    CANCEL_STEER_TIMEOUT,
+                )
+            except TransportDiedError:
+                # The process is gone, and the message with it: it stays
+                # unread, and the engine queues it.
+                return
+            except (BackendError, asyncio.TimeoutError) as e:
+                logger.warning(
+                    "Claude session %s: steered message %s not taken back: %s",
+                    self._spec.session_id[:8], msg_id, e,
+                )
+                answer = {}
+            if msg_id not in steers.unread:
+                return    # its echo came meanwhile
+            del steers.unread[msg_id]
+            if not (isinstance(answer, dict) and answer.get("cancelled") is True):
+                steers.arrived.add(msg_id)
+
+        await asyncio.gather(*(cancel(msg_id) for msg_id in list(steers.unread)))
 
     async def context_usage(self) -> dict[str, Any]:
         """The CLI's context report, idle or while a turn runs."""
@@ -1855,22 +2037,38 @@ class ClaudeClient(AgentClient):
         switch is off as the turn starts reads the stream without LangSmith,
         so the turn builds no spans
         (:func:`nerve.observability.langfuse.read_untraced`).
+
+        Steered messages (:meth:`steer`): the echo of one yields
+        ``SteerDelivered``. When a result comes while one is unread (the turn
+        ended before its next step), the CLI answers it in a turn of its own,
+        so the turn goes on to that turn's result, and one ``TurnCompleted``
+        covers both (:func:`_merge_results`). Without its echo within
+        ``STEER_FOLLOW_WAIT`` seconds, or once :meth:`interrupt` took it
+        back, the turn ends with the results so far.
         """
         idle_timeout = self._spec.idle_timeout
         untraced = lf_observability.read_untraced(self._sdk, self._spec.session_id)
+        steers = self._steer_state()
+        loop = asyncio.get_running_loop()
         response_iter = self._sdk.receive_response()
         read: asyncio.Task | None = None    # the __anext__() in flight
         deferred = False                    # a deferral was logged
+        held: ev.TurnCompleted | None = None   # the results of this turn so far
+        follow_until: float | None = None   # the echo of an unread message is due by then
         try:
             while True:
                 try:
-                    if idle_timeout and idle_timeout > 0:
+                    wait = idle_timeout if idle_timeout and idle_timeout > 0 else None
+                    if follow_until is not None:
+                        # Short waits: a Stop can take the message back meanwhile.
+                        wait = min(wait or STEER_FOLLOW_POLL, STEER_FOLLOW_POLL)
+                    if wait is not None:
                         if read is None:
                             read = asyncio.create_task(
                                 response_iter.__anext__(),
                                 context=asyncio.current_task().get_context(),
                             )
-                        await asyncio.wait((read,), timeout=idle_timeout)
+                        await asyncio.wait((read,), timeout=wait)
                         if not read.done():
                             raise asyncio.TimeoutError
                         message = read.result()
@@ -1886,6 +2084,13 @@ class ClaudeClient(AgentClient):
                         "claude runtime ended the turn without a result",
                     ) from None
                 except asyncio.TimeoutError:
+                    if follow_until is not None:
+                        if steers.unread and loop.time() < follow_until:
+                            continue
+                        steers.turn_open = False
+                        await self._cancel_unread_steers()
+                        yield held
+                        return
                     if defer_idle_timeout(
                         self._spec.interactive, self._spec.session_id,
                         logged=deferred,
@@ -1899,14 +2104,34 @@ class ClaudeClient(AgentClient):
                     )
                     raise
                 deferred = False
-                done = False
+                delivered = self._steer_echo(message)
+                if delivered is not None:
+                    follow_until = None
+                    yield ev.SteerDelivered(client_msg_id=delivered)
+                result: ev.TurnCompleted | None = None
                 for event in self._translate_and_capture(message):
                     if isinstance(event, ev.TurnCompleted):
-                        done = True
-                    yield event
-                if done:
-                    return
+                        result = event
+                    else:
+                        yield event
+                if result is None:
+                    continue
+                held = _merge_results(held, result)
+                if steers.unread and result.status == "completed":
+                    # The CLI answers the unread messages in a turn of its
+                    # own, on a new response stream.
+                    follow_until = loop.time() + STEER_FOLLOW_WAIT
+                    with contextlib.suppress(Exception):
+                        await response_iter.aclose()
+                    response_iter = self._sdk.receive_response()
+                    continue
+                steers.turn_open = False
+                if steers.unread:
+                    await self._cancel_unread_steers()
+                yield held
+                return
         finally:
+            steers.turn_open = False
             if read is not None:
                 # A real hang, an error or the caller leaving: end the read
                 # first (aclose() refuses an iterator that is running).
@@ -1929,7 +2154,8 @@ class ClaudeClient(AgentClient):
         # tool_use and user tool_result rows both count — a turn ending on
         # an end-turn tool closes on a user entry). Sidechain (subagent)
         # entries are skipped: they interleave mid-turn and are not valid
-        # truncation points for ``resume_session_at``.
+        # truncation points for ``resume_session_at``. The echo of a user
+        # message (``--replay-user-messages``) has the uuid of its entry.
         if isinstance(message, (AssistantMessage, UserMessage)):
             if getattr(message, "parent_tool_use_id", None) is None:
                 entry_uuid = getattr(message, "uuid", None)
@@ -1995,7 +2221,15 @@ class ClaudeClient(AgentClient):
         queued (task notifications that would wake the orchestrator); the SDK
         cannot send that field, so it goes through the private
         ``_send_control_request`` seam when present (pinned like
-        ``_message_stream``)."""
+        ``_message_stream``).
+
+        Steered messages that the model did not read are taken back first:
+        the CLI would run them after the interrupt, and the engine queues
+        them too."""
+        steers = self._steer_state()
+        steers.turn_open = False
+        if steers.unread:
+            await self._cancel_unread_steers()
         query = getattr(self._sdk, "_query", None)
         if (
             cancel_queued

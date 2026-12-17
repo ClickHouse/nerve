@@ -228,7 +228,7 @@ export function ChatInput({ onSend, onStop, isStreaming, disabled, seed = null }
   // Switching the model recreates the runtime, which would end every live
   // agent of this session (the server refuses it too).
   const liveAgents = useAgentStore(s => (s.sessionId === activeSession ? s.summary.live : 0));
-  // The running turn takes a message into it (Codex): Enter and Send steer,
+  // The running turn takes a message into it (Codex, Claude): Enter and Send steer,
   // and Cmd/Ctrl+Enter or the caret queues.
   const steerable = useAgentStore(s => s.sessionId === activeSession && !!s.capabilities.steer) && isStreaming;
 

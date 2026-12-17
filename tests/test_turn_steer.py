@@ -479,7 +479,7 @@ async def test_a_repeated_steer_runs_once(db, tmp_path):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("backend,steer", [("codex", True), ("claude", False)])
+@pytest.mark.parametrize("backend,steer", [("codex", True), ("claude", True), ("antigravity", False)])
 async def test_the_snapshot_says_whether_a_new_chat_can_steer(db, tmp_path, backend, steer):
     # No client yet (a new chat, or a chat after a restart): the backend of
     # the session decides.
