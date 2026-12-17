@@ -2586,13 +2586,16 @@ class CronService:
 
     async def _cleanup_expired(self) -> None:
         """Clean up expired source messages, cursors, cron logs, observations,
-        and old reply routes."""
+        old reply routes, and old unseen posts."""
         try:
             msg_count = await self.db.cleanup_expired_messages()
             cursor_count = await self.db.cleanup_expired_consumer_cursors()
             cron_log_count = await self.db.cleanup_old_cron_logs(days=14)
             obs_count = await self.db.cleanup_expired_channel_observations()
             route_count = await self.db.cleanup_old_reply_routes()
+            post_count = await self.db.cleanup_old_unseen_posts()
+            if post_count:
+                logger.info("Cleanup: %d posts that their thread's session never got", post_count)
             if msg_count or cursor_count or cron_log_count or obs_count or route_count:
                 logger.info(
                     "Cleanup: %d expired messages, %d expired consumer cursors, "

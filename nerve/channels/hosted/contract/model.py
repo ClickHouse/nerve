@@ -532,9 +532,19 @@ class EventAdmission:
 
 @_record
 class EventDelivery:
-    """The inbox row that carries an event."""
+    """The inbox row that carries an event.
+
+    ``undelivered_thread_messages`` is on a message that invokes the agent in
+    a thread. It counts the messages of that thread that the gateway got and
+    did not deliver as an invocation since the last such message: messages
+    of bots and apps, and of people whose messages do not invoke the agent.
+    The agent's own messages are not counted. It is for the agent's
+    attention and not an exact number. A gateway that does not count leaves
+    it out.
+    """
 
     inbox_id: str = ""
+    undelivered_thread_messages: int = omit_empty(0)
 
 
 @_record

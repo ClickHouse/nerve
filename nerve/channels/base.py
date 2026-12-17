@@ -178,6 +178,14 @@ class BaseChannel(abc.ABC):
         """
         ...
 
+    def how_to_read(self, target: str) -> str:
+        """The tool call that reads the messages of *target*, as words for a turn.
+
+        It completes a sentence such as "To read them, ...". Empty when no
+        tool reads the messages of this channel, which is the default.
+        """
+        return ""
+
     def format_response(self, text: str) -> str:
         """Format agent response for this channel. Override for channel-specific formatting."""
         return text

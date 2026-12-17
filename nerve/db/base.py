@@ -50,6 +50,7 @@ from nerve.db.skills import SkillStore
 from nerve.db.sources import SourceStore
 from nerve.db.task_statuses import TaskStatusStore
 from nerve.db.tasks import TaskStore
+from nerve.db.unseen_posts import UnseenPostStore
 from nerve.db.usage import UsageStore
 from nerve.db.wakeups import WakeupStore
 from nerve.db.widget_states import WidgetStateStore
@@ -386,6 +387,7 @@ class Database(
     NotificationStore,
     ObservationStore,
     ReplyRouteStore,
+    UnseenPostStore,
     SourceStore,
     CronStore,
     SkillStore,

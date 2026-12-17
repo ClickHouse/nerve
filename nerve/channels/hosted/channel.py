@@ -424,6 +424,24 @@ def thread_note(provider: str, target: str, *, reaction: bool = False) -> str:
     )
 
 
+def undelivered_note(count: int, how_to_read: str = "") -> str:
+    """The line before the text of a turn in a thread that got messages the agent was not given.
+
+    The gateway gives the agent the messages of its members. It counts the
+    other messages of a thread in which the agent takes part, those of bots
+    and of people who cannot address the agent, and the next message that
+    the agent gets from the thread carries the count. The count is for the
+    agent's attention and not an exact number. *how_to_read* is the tool
+    call that reads the thread, or empty when no tool reads it.
+    """
+    what = "1 other message was" if count == 1 else f"{count:,} other messages were"
+    note = (
+        f"Since the last message that you got in this thread, {what} posted in it and not given "
+        "to you: messages of bots, or of people who cannot address you."
+    )
+    return f"{note} To read {'it' if count == 1 else 'them'}, {how_to_read}." if how_to_read else note
+
+
 @dataclass(frozen=True)
 class MessagesRead:
     """One page of the messages of a conversation, or of one of its threads.
@@ -1510,6 +1528,20 @@ class HostedChannel(BaseChannel):
         _remember(self._thread_checked, message.session_id, None, _TARGET_CACHE_MAX)
         return not await self.router.count_session_messages(message.session_id)
 
+    def how_to_read(self, target: str) -> str:
+        """The call of ``read_channel_messages`` that reads *target*, as words for a turn.
+
+        Empty when the tool does not read the provider's messages, or when
+        no connection of the provider advertises ``history_read`` now.
+        """
+        if (
+            self._operations is None
+            or not self._operations.streams.connections(HISTORY_READ, self._provider)
+            or self._provider not in self._config().listing_channels
+        ):
+            return ""
+        return f'call read_channel_messages with channel "{self._provider}" and target "{label_text(target)}"'
+
     def _thread_to_read(self, event: Event) -> str | None:
         """The target of the thread that the message of *event* replies in, or ``None``.
 
@@ -2049,7 +2081,10 @@ class HostedChannel(BaseChannel):
         A reply or a reaction in a thread that a tool can read (*thread* is
         its target) gets its session in the same way, and when it is the
         first message of that session, :func:`thread_note` comes first of
-        all, before the answer note.
+        all, before the answer note. A later message of a thread whose
+        delivery counts messages that the agent was not given
+        (``undelivered_thread_messages``) gets :func:`undelivered_note` in
+        that place.
         A message that has no session by then goes to the session that it
         continues however long it was idle (:meth:`_kept_session`), if it
         has one.
@@ -2078,8 +2113,14 @@ class HostedChannel(BaseChannel):
             if not behaviour.posts_answer:
                 note = answer_note(self._provider, behaviour.reply_tool)
                 message.text = f"{note}\n\n{message.text}" if message.text else note
+            undelivered = event.delivery.undelivered_thread_messages if event.delivery is not None else 0
             if thread is not None and await self._starts_session(message, event, behaviour):
                 note = thread_note(self._provider, thread, reaction=event.kind == "reaction_added")
+                message.text = f"{note}\n\n{message.text}" if message.text else note
+            elif undelivered > 0:
+                # The thread note already says that the turn lacks the
+                # earlier messages, so the count is for a later message.
+                note = undelivered_note(undelivered, self.how_to_read(thread) if thread is not None else "")
                 message.text = f"{note}\n\n{message.text}" if message.text else note
             if message.session_id is None:
                 message.session_id = await self._kept_session(message, behaviour)
