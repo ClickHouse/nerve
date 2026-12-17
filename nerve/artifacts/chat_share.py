@@ -649,14 +649,17 @@ def scan_tokens(texts: list[str]) -> list[dict[str, Any]]:
 
 def actor_name(ref: dict | None) -> str:
     """The display name of an actor, else its login name, else ``Nerve``
-    for the system actor and ``Unknown`` for any other."""
+    for the system actor and ``Unknown`` for any other. The name of another
+    agent (kind ``agent``) ends in `` (agent)``, as in the web panel."""
     if ref is None:
         return UNNAMED_ACTOR
+    name = SYSTEM_ACTOR_NAME if ref.get("kind") == "system" else UNNAMED_ACTOR
     for key in ("display_name", "username"):
         value = ref.get(key)
         if isinstance(value, str) and value.strip():
-            return _clean(" ".join(value.split()))
-    return SYSTEM_ACTOR_NAME if ref.get("kind") == "system" else UNNAMED_ACTOR
+            name = _clean(" ".join(value.split()))
+            break
+    return f"{name} (agent)" if ref.get("kind") == "agent" else name
 
 
 def agent_name(workspace: Path | str) -> str:

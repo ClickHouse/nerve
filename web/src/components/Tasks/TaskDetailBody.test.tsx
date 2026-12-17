@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { MockInstance } from 'vitest';
 
 import { api, type Task } from '../../api/client';
+import { useActorStore } from '../../stores/actorStore';
 import { useTaskStatusStore } from '../../stores/taskStatusStore';
 import { TaskDetailBody } from './TaskDetailBody';
 
@@ -211,5 +212,35 @@ describe('TaskDetailBody status', () => {
     for (const el of screen.getAllByText('Pending')) {
       expect(el.tagName).toBe('OPTION');
     }
+  });
+});
+
+describe('TaskDetailBody creator', () => {
+  it('marks a task that another agent created', () => {
+    useActorStore.setState({
+      actors: {
+        'actor-helper': {
+          id: 'actor-helper', kind: 'agent', display_name: 'Helper', username: null,
+        },
+      },
+    });
+
+    render(<TaskDetailBody task={{ ...task('# from Helper'), created_by_actor_id: 'actor-helper' }} />);
+
+    expect(screen.getByText('From Helper (agent)')).toBeInTheDocument();
+  });
+
+  it('shows the mark when it is the only fact of the task', () => {
+    useActorStore.setState({
+      actors: {
+        'actor-helper': {
+          id: 'actor-helper', kind: 'agent', display_name: 'Helper', username: null,
+        },
+      },
+    });
+
+    render(<TaskDetailBody task={{ ...task('# alone'), source: '', created_by_actor_id: 'actor-helper' }} />);
+
+    expect(screen.getByText('From Helper (agent)')).toBeInTheDocument();
   });
 });

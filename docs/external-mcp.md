@@ -114,7 +114,8 @@ these are true:
   person from it: the header adds or renames no actor.
 - The person signed in at the gateway with a personal API token: the header
   has `source` `api` and `authentication_method` `api_token`. A browser
-  session (`web`, `gateway_session`) is refused.
+  session (`web`, `gateway_session`) is refused. A header that names another
+  agent has its own pair: see [Calls from another agent](#calls-from-another-agent).
 
 | Request | Response |
 |---|---|
@@ -371,6 +372,63 @@ client, the next call starts a new session, with a generation above every
 earlier one, deleted ones too. A call never writes into an archived or
 deleted session, does not bring one back, and does not start a second open
 session.
+
+### Calls from another agent
+
+The gateway can also admit another agent on the MCP endpoint, over what it
+calls an agent link. The header then names that agent instead of a person:
+
+| Member | Value |
+|---|---|
+| `actor_kind` | `agent` |
+| `source`, `authentication_method` | `agent_link`, `agent_token` |
+| `principal_id` | The ID of the calling agent |
+| `profile.display_name` | The name of the calling agent (no email) |
+| `mcp_tools` | The tools that the calling agent may use |
+| `mcp_client` | A short name of the calling agent, for its satellite session |
+
+The other members, and the check of the header, are as for a person. Nerve
+stores the caller as an actor of kind `agent`, with no account. It is served
+as a person's client is, with these rules:
+
+1. The check of the header accepts `actor_kind` `human` and `agent`, and
+   nothing else. An `agent` header passes only with `source` `agent_link`
+   and `authentication_method` `agent_token`, and a `human` header never
+   with that pair.
+2. Only the MCP endpoint serves another agent. Every other route answers a
+   header that names an agent with `403`, and a WebSocket upgrade with such
+   a header is refused. Nerve writes no actor row for it. A hosted channel
+   event that names the ID of another agent has no actor.
+3. On the MCP endpoint, the credential must fit the kind: a person's pair
+   (`api`, `api_token`) with the kind `agent`, or the agent pair with the
+   kind `human`, gets `403`, before Nerve writes the actor. The agent gets
+   the tools of `mcp_tools` that Nerve has and that the configuration does
+   not turn off, and no tool without the member. Its calls run as the agent, in one satellite session
+   for each calling agent and client name, with the title
+   `<display_name> (agent)`.
+4. `agent_send` and `agent_session` work for another agent when the header
+   names them. Its `session_id` must name a session that this agent created
+   (one that its `agent_send` started, or its satellite session): any other
+   ID gets `No session '<id>'`, as an ID that does not exist. A session that
+   its `agent_send` starts has the agent as its creator and cause. A message
+   that runs as a turn starts with the line `From agent <display_name>:` and
+   an empty line, then the message, so that the model can tell another agent
+   from its own people. Another agent never answers or closes what a
+   session waits on for the agent's people (an open `ask_user` question, a
+   form, a plan, an approval): its message goes in as an ordinary message,
+   behind a turn that waits as behind any running turn, the question stays
+   open, and the result has a `note` that says so.
+5. `session_search` refuses another agent, also when the header names it.
+
+Beyond these rules, the tools that the header names in `mcp_tools` are the
+only limit on what a calling agent can call, and it calls them as itself. So
+whoever signs the assertions for agents names only tools that are meant for
+an agent: tools that decide for the agent's people (`plan_approve`,
+`plan_decline`, `plan_revise`, `review_loop_kill`) and `nerve_api`, which
+calls the API as the system actor, do not belong among them.
+
+A task and a session that another agent created show
+`From <display_name> (agent)` in the web panel.
 
 ### Other callers
 

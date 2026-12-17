@@ -63,7 +63,9 @@ export function SessionCreator({ actorId }: { actorId: string | null | undefined
   const visibleActorId = actorId === viewerActorId ? null : actorId;
   const attribution = useAttribution(visibleActorId);
   if (!visibleActorId) return null;
-  const label = tooltip('Started by', visibleActorId, attribution);
+  const label = attribution.agent
+    ? agentCreatorLabel(attribution)
+    : tooltip('Started by', visibleActorId, attribution);
   return (
     <Badge
       data-attribution="session-header"
@@ -72,14 +74,38 @@ export function SessionCreator({ actorId }: { actorId: string | null | undefined
       title={label}
       className="shrink-0 max-w-[12rem] overflow-hidden"
     >
-      {attribution.system
+      {attribution.system || attribution.agent
         ? <Bot size={11} className="shrink-0" aria-hidden="true" />
         : <User size={11} className="shrink-0" aria-hidden="true" />}
       <span className="truncate max-w-[5rem] md:max-w-none">
-        <span className="sr-only md:not-sr-only">Started by </span>
+        <span className="sr-only md:not-sr-only">{attribution.agent ? 'From ' : 'Started by '}</span>
         {attribution.name}
       </span>
     </Badge>
+  );
+}
+
+/** `From <name> (agent)`: the mark of a session or a task that another
+ *  agent created over the MCP endpoint. */
+export function agentCreatorLabel(attribution: Attribution): string {
+  // The name of another agent ends in " (agent)" already.
+  return `From ${attribution.name}`;
+}
+
+/** The mark of a task that another agent created. Nothing for a person or
+ *  for Nerve, whose tasks need no mark. */
+export function AgentCreatorMark({ actorId }: { actorId: string | null | undefined }) {
+  const attribution = useAttribution(actorId);
+  if (!actorId || !attribution.agent) return null;
+  const label = agentCreatorLabel(attribution);
+  return (
+    <span
+      data-attribution="agent-creator"
+      title={label}
+      className="min-w-0 truncate text-text-faint"
+    >
+      {label}
+    </span>
   );
 }
 
@@ -87,6 +113,18 @@ export function SessionCreatorMarker({ actorId }: { actorId: string | null | und
   const attribution = useAttribution(actorId);
   if (!actorId) return null;
   const label = tooltip('Started by', actorId, attribution);
+  if (attribution.agent) {
+    const mark = agentCreatorLabel(attribution);
+    return (
+      <span
+        data-attribution="session-row"
+        title={mark}
+        className="shrink-0 truncate max-w-[9rem] text-2xs text-text-dim"
+      >
+        {mark}
+      </span>
+    );
+  }
   if (attribution.system) {
     return (
       <span

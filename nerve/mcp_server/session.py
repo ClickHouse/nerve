@@ -18,7 +18,9 @@ causes. A person's request has no MCP session, so each request finds the
 session again, from the person and the client name. Each request of that
 client uses the same session, until the person archives or deletes it; then
 the next call starts a new one. Its ID contains the person's actor ID (see
-:meth:`SatelliteSessionResolver.resolve_person`).
+:meth:`SatelliteSessionResolver.resolve_person`). Another agent that the
+gateway admits gets its sessions in the same way, with the title
+``<name> (agent)``.
 """
 
 from __future__ import annotations
@@ -62,6 +64,14 @@ _PERSON_CLIENT_NAME_MAX = 64
 def _person_client(name: str | None) -> str:
     """The client name of a person's satellite session: made safe, and cut."""
     return _sanitize_client_name(name)[:_PERSON_CLIENT_NAME_MAX]
+
+
+def _person_title(actor: "Actor", client: str) -> str:
+    """The title of a person's satellite session: ``<client> (<name>)``. For
+    another agent, ``<name> (agent)``, so that the session list tells it from
+    a person's client."""
+    name = actor.display_name or actor.actor_id[:8]
+    return f"{name} (agent)" if actor.is_agent else f"{client} ({name})"
 
 
 # The generation at the end of a person's satellite session ID.
@@ -348,7 +358,7 @@ class SatelliteSessionResolver:
             try:
                 await self.db.create_session(
                     session_id=sid,
-                    title=f"{client} ({actor.display_name or actor.actor_id[:8]})",
+                    title=_person_title(actor, client),
                     source="external",
                     metadata={"client_name": client, "runtime": f"{client}-external"},
                     status="active",
