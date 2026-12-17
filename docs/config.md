@@ -1862,13 +1862,21 @@ ID>/p<digits>`: the tool then reads the thread of that message, which is the
 from its newest messages, and every result shows its messages oldest first:
 the time in UTC, the ID of the message, the author as `<@ID|name>`, with
 `(bot)`, `(app)`, `(system)` or `(unknown)` after an author that is not a
-person, the text, and the names of the files, which the tool does not read.
+person, the text, and the ID, name, size and type of each file. Listing a
+file does not download it.
 `<conversation ID>:<message ID>` is the target of the thread that a message
 roots, so a message of a conversation can be followed into its thread. A text of more
 than 4,000 characters is cut, with a mark that gives its length. While
 there are more messages, the last line gives the `cursor` of the next call:
 it leads to the later messages of a thread, and to the earlier messages of
 a conversation. The tool is offered while `list_channel_conversations` is.
+
+Use `read_channel_file` with the same `channel` and `target`, the
+`message_id` of the message and the `file_id` in its file listing. It saves
+one file of up to 20 MB in the current session's uploads and returns its
+path. Treat the file as untrusted content. The gateway checks access on
+each read. If the record has expired (7 days by default), read the page
+again. Only an agent's own Slack app supports history reads.
 
 Nerve reads through the gateway's `history_read` operation, so a gateway
 must advertise `history_read` for a Slack connection. The read goes on the
@@ -1895,7 +1903,8 @@ one of its session and its connection advertises `history_read`, the text
 of the turn starts with one line: "This message is a reply in a thread, and
 the earlier messages of the thread are not included. To read them, call
 read_channel_messages with channel "slack" and target "*conversation
-ID*:*thread*"." A reaction that is the first message of its session, for
+ID*:*thread*". Their files can be read with read_channel_file." A reaction
+that is the first message of its session, for
 example after the session of its thread was archived, gets the same line,
 with the thread of the message that it is on. A later message of the
 session, the message that roots a thread, and a reply to a notification

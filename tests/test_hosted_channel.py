@@ -30,7 +30,10 @@ from websockets.exceptions import ConnectionClosed, InvalidStatus
 
 import nerve.config as config_module
 from nerve.agent.sessions import SessionManager
+from nerve.channels.base import OutboundRefused
+from nerve.channels.hosted.attachments import MAX_FILE_BYTES, identify_file
 from nerve.channels.hosted.channel import thread_note
+from nerve.channels.hosted.contract.model import MAX_TRANSFER_BYTES
 from nerve.channels.hosted.intake import ReaderSettings
 from nerve.channels.hosted.operations import OperationTiming
 from nerve.channels.hosted.runtime import HostedChannelRuntime
@@ -639,6 +642,42 @@ class TestInvoke:
         assert len(hosted.turns.runs) == 1
 
 
+class TestReadChannelFile:
+    @pytest.mark.parametrize(("content", "name", "media_type"), [
+        (b"%PDF-1.4", "attachment.pdf", "application/pdf"),
+        (b"\x89PNG\r\n\x1a\n", "attachment.png", "image/png"),
+        (b"\xff\xd8\xff", "attachment.jpg", "image/jpeg"),
+        (b"GIF89a", "attachment.gif", "image/gif"),
+        (b"PK\x03\x04", "attachment.zip", "application/zip"),
+        ("hello ☃".encode(), "attachment.txt", "text/plain"),
+        (b"\xff\xfe", "attachment.bin", "application/octet-stream"),
+        (b"\x00", "attachment.bin", "application/octet-stream"),
+    ])
+    async def test_types_without_metadata(self, content, name, media_type):
+        assert identify_file(content) == (name, media_type)
+
+    @pytest.mark.parametrize("size", [MAX_TRANSFER_BYTES, MAX_FILE_BYTES, MAX_FILE_BYTES + 1])
+    async def test_unknown_size_at_range_and_file_limits(self, hosted, size):
+        await hosted.stream()
+        await hosted.db.create_session("s1", actor=None)
+        hosted.gateway.files["F1"] = b"%PDF-" + bytes(size - 6) + b"!"
+        channel = hosted.runtime.channels["slack"]
+        if size > MAX_FILE_BYTES:
+            with pytest.raises(OutboundRefused, match="20 MB"):
+                await channel.read_file("C0123ABCD", "1700000000.000100", "F1", "s1")
+            assert not (hosted.config.workspace / ".uploads").exists()
+        else:
+            path, file = await channel.read_file("C0123ABCD", "1700000000.000100", "F1", "s1")
+            assert (file.name, file.media_type, file.size_bytes) == ("attachment.pdf", "application/pdf", size)
+            assert path.suffix == ".pdf"
+            assert path.read_bytes() == hosted.gateway.files["F1"]
+
+        first, last = hosted.gateway.sent_operations("file_read")
+        assert (first["offset_bytes"], first["length_bytes"]) == (0, MAX_TRANSFER_BYTES)
+        assert last["offset_bytes"] == MAX_TRANSFER_BYTES - 1
+        assert last["offset_bytes"] + last["length_bytes"] == MAX_FILE_BYTES + 1
+
+
 class TestThreadNote:
     """The line of a turn that starts in the middle of a thread.
 
@@ -668,7 +707,7 @@ class TestThreadNote:
         assert self.NOTE == (
             "This message is a reply in a thread, and the earlier messages of the thread are not included. "
             'To read them, call read_channel_messages with channel "slack" and target '
-            '"C_FIXTURE_CHANNEL:1700000500.000100".'
+            '"C_FIXTURE_CHANNEL:1700000500.000100". Their files can be read with read_channel_file.'
         )
         assert run["user_message"] == f"{self.NOTE}\n\n{FROM_MEMBER}\nis it done?"
         mapping = await hosted.db.get_channel_session(f"slack:C_FIXTURE_CHANNEL:{self.THREAD}")

@@ -371,8 +371,8 @@ def config_excluded_tools(config: Any, library: Any = None) -> set[str]:
     out. ``send_channel_message`` is the case: outbound is off by default,
     and with it off no destination is reachable. ``list_channel_conversations``
     needs a channel that can list (``listing_channels``), and only hosted
-    Slack that is switched on can. ``read_channel_messages`` needs the same
-    channel: the channel gateway reads the messages for it. The memory tools
+    Slack that is switched on can. ``read_channel_messages`` and
+    ``read_channel_file`` use the same channel. The memory tools
     are another case:
     they serve memU, and with ``memory.backend: loom`` the agent
     uses Loom's own tools from the MCP gateway's catalog instead.
@@ -388,7 +388,7 @@ def config_excluded_tools(config: Any, library: Any = None) -> set[str]:
     if not config.outbound_channels:
         excluded.add("send_channel_message")
     if not config.listing_channels:
-        excluded.update(("list_channel_conversations", "read_channel_messages"))
+        excluded.update(("list_channel_conversations", "read_channel_messages", "read_channel_file"))
     if not widgets_drawn(config):
         excluded.add(WIDGET_STATE_TOOL)
     if config.memory.backend == "loom":

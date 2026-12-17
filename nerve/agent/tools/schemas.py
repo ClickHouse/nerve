@@ -1291,6 +1291,17 @@ READ_CHANNEL_MESSAGES_SCHEMA = {
     "required": ["channel", "target"],
 }
 
+READ_CHANNEL_FILE_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "channel": {"type": "string", "description": "Transport used by read_channel_messages, e.g. 'slack'."},
+        "target": {"type": "string", "description": "The conversation or thread target from read_channel_messages."},
+        "message_id": {"type": "string", "description": "ID of the message that lists the file."},
+        "file_id": {"type": "string", "description": "ID after 'File' in that message's file listing."},
+    },
+    "required": ["channel", "target", "message_id", "file_id"],
+}
+
 # ----- MCP admin tools -----
 
 NERVE_API_SCHEMA = {
