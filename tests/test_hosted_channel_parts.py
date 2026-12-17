@@ -122,14 +122,21 @@ class TestRenderContent:
 
         assert rendered == "<@U1|ab @U2><@U3>"
 
-    def test_broadcast_and_group_mentions_stay_names(self):
+    def test_a_group_mention_keeps_its_id(self):
         rendered = render_content(content([
             reference(kind="mention", mention_kind="group", id="S0123", label="@oncall"),
-            text(" "),
+            text(" and "),
+            reference(kind="mention", mention_kind="group", id="S0456"),
+        ]))
+
+        assert rendered == "<!subteam^S0123|oncall> and <!subteam^S0456>"
+
+    def test_a_broadcast_mention_stays_a_name(self):
+        rendered = render_content(content([
             reference(kind="mention", mention_kind="broadcast", id="channel"),
         ]))
 
-        assert rendered == "@oncall @channel"
+        assert rendered == "@channel"
 
 
 class TestAuthorNote:

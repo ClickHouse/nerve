@@ -34,7 +34,10 @@ def test_the_line_tells_the_form_and_that_a_plain_name_notifies_nobody():
     assert SLACK_MENTION_NOTE.startswith(MENTIONS)
     assert "`<@ID>`" in SLACK_MENTION_NOTE
     assert "`<@ID|name>`" in SLACK_MENTION_NOTE
+    assert "`<!subteam^ID>`" in SLACK_MENTION_NOTE
+    assert "`<!subteam^ID|name>`" in SLACK_MENTION_NOTE
     assert "notifies nobody" in SLACK_MENTION_NOTE
+    assert "`@here`" in SLACK_MENTION_NOTE
 
 
 def test_only_a_slack_session_on_hosted_slack_gets_the_line():

@@ -277,17 +277,17 @@ def _markdown(text: str) -> tuple[ContentPart, ...]:
 
 
 # The sign of each mention kind that keeps its ID in the prompt.
-_MENTION_SIGNS = {"user": "@", "conversation": "#"}
+_MENTION_SIGNS = {"user": "@", "conversation": "#", "group": "!subteam^"}
 
 
 def _mention_text(reference: ContentReference) -> str:
     """One mention as prompt text.
 
-    A user or conversation mention keeps its ID in Slack's form, ``<@ID|name>``
-    or ``<#ID|name>``, and ``<@ID>`` without a name. The agent can write that
-    form in an answer, and the gateway posts it as a mention. Angle brackets
-    leave the name, so that it cannot end the form. A broadcast or group
-    mention becomes ``@name``.
+    A user, conversation or user group mention keeps its ID in Slack's form,
+    ``<@ID|name>``, ``<#ID|name>`` or ``<!subteam^ID|name>``, and ``<@ID>``
+    without a name. The agent can write that form in an answer, and the
+    gateway posts it as a mention. Angle brackets leave the name, so that it
+    cannot end the form. A broadcast mention becomes ``@here`` and similar.
     """
     sign = _MENTION_SIGNS.get(reference.mention_kind)
     if sign is None:

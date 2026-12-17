@@ -871,8 +871,9 @@ SEND_CHANNEL_MESSAGE_SPEC = ToolSpec(
         "Doe> in slack target \"C0123ABCD:1700000000.000100\":'. Give that "
         "target to a task or a cron run that has to post in the same thread "
         "later. Where messages name a person as <@U0123ABCD|Jane Doe>, write "
-        "<@U0123ABCD> in the text to mention that person. A plain @Jane Doe "
-        "is only text and notifies nobody."
+        "<@U0123ABCD> in the text to mention that person, and for a user "
+        "group named as <!subteam^S0123ABCD|oncall>, write <!subteam^S0123ABCD>. "
+        "A plain @Jane Doe is only text and notifies nobody."
     ),
     input_schema=SEND_CHANNEL_MESSAGE_SCHEMA,
     handler=send_channel_message_handler,
