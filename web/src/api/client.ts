@@ -23,8 +23,12 @@ import { RECENT_BLOCKS, RECENT_MESSAGES } from '../utils/recentMessageWindow';
 
 const API_BASE = '/api';
 
-/** The bytes of stored content in one page of chat messages (getMessages). */
-const MESSAGE_PAGE_BYTES = 1_500_000;
+/**
+ * The bytes of stored content in one page of chat messages (getMessages). A
+ * Read of an image keeps the image as base64 in its message, so one turn with
+ * a few screenshots can have several MB.
+ */
+const MESSAGE_PAGE_BYTES = 6_000_000;
 
 /**
  * What the login form has to collect. `setup` is an install whose setup is not

@@ -1206,7 +1206,7 @@ messages before the page, among the last 100 messages of the session, oldest
 first. The web panel rebuilds its todo and task panels from them.
 
 ```json
-GET /api/sessions/{id}/messages?limit=30&max_blocks=400&max_bytes=1500000
+GET /api/sessions/{id}/messages?limit=30&max_blocks=400&max_bytes=6000000
 Response: { "messages": [...], "last_usage": {...}, "has_more": true, "history_calls": [{ "type": "tool_call", "tool": "TodoWrite", ... }] }
 ```
 
