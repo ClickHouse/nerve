@@ -503,6 +503,7 @@ class AgentRegistry:
         """The session's live count may have changed: tell the emitter and
         the live listeners."""
         self.emitter.counts(sid)
+        self.emitter.foreground(sid)
         for listener in self._live_listeners:
             try:
                 listener()
@@ -1022,6 +1023,9 @@ class AgentRegistry:
         try:
             subtype = event.subtype
             data = event.data if isinstance(event.data, dict) else {}
+            if subtype == "background_tasks_changed" or subtype in TASK_SUBTYPES:
+                # Built at send time, after this frame applied.
+                self.emitter.foreground(sid)
             if subtype == "background_tasks_changed":
                 st = await self._state(sid)
                 for rec in self._live_set(st, data):
@@ -1675,6 +1679,7 @@ class AgentRegistry:
                 rec.missing_since = None
             st.pending.clear()  # the runtime's tasks went with it
             st.client_gen = None
+            self.emitter.foreground(sid)
         except Exception:  # noqa: BLE001
             logger.exception("agents[%s] client teardown reconcile failed", sid[:8])
 
@@ -1794,6 +1799,40 @@ class AgentRegistry:
             return 0
         return sum(1 for r in st.records.values() if r.live and not r.ambient)
 
+    def foreground(self, sid: str) -> list[str]:
+        """The tool-use ids of the session's running foreground work that the
+        runtime can move to the background (Claude's ``background_tasks``),
+        in start order: the orchestrator's foreground sub-agents and every
+        foreground Bash call that the CLI registered as a task. A Bash call
+        that ends within a few seconds is never registered, so it is never
+        in the list."""
+        st = self._sessions.get(sid)
+        if st is None or st.backend != "claude":
+            return []
+        ids: list[str] = []
+        for pend in st.pending.values():
+            tool_use_id = _str(pend.data.get("tool_use_id"))
+            if pend.foreground and pend.started and tool_use_id:
+                ids.append(tool_use_id)
+        for rec in st.records.values():
+            if (
+                rec.kind == "agent" and rec.status == "running" and not rec.background
+                and rec.task_id and rec.spawn_tool_use_id and rec.parent_agent_id is None
+            ):
+                ids.append(rec.spawn_tool_use_id)
+        return list(dict.fromkeys(ids))
+
+    def foreground_message(self, sid: str) -> dict[str, Any]:
+        """The ``agent_foreground`` event: the list now, stamped as the
+        snapshot's ``generated_at`` is, so that a client keeps the newer of
+        the two."""
+        return {
+            "type": "agent_foreground",
+            "session_id": sid,
+            "tool_use_ids": self.foreground(sid),
+            "generated_at": self._now_iso(),
+        }
+
     def any_live(self) -> bool:
         """Whether any session has a live, non-ambient agent.
 
@@ -1911,6 +1950,7 @@ class AgentRegistry:
             "output": bool(caps.get("output")),
             "interrupt_spares_background": bool(caps.get("interrupt_spares_background")),
             "steer": bool(caps.get("steer")),
+            "background_task": bool(caps.get("background_task")),
             "quiet_after_minutes": quiet,
         }
 
@@ -1994,6 +2034,7 @@ class AgentRegistry:
             "agents": [self.to_view(r, ctx) for r in keep],
             "summary": self.summary(sid),
             "capabilities": self.capabilities(sid),
+            "foreground": self.foreground(sid),
             "generated_at": self._now_iso(),
         }
 
@@ -2110,8 +2151,10 @@ def empty_snapshot(session_id: str, *, quiet_after_minutes: int = 10) -> dict[st
             "stop_task": False, "transcript": False, "output": False,
             "interrupt_spares_background": False,
             "steer": False,
+            "background_task": False,
             "quiet_after_minutes": int(quiet_after_minutes),
         },
+        "foreground": [],
         "queue": [],
         "steering": [],
         "generated_at": m.iso_z(time.time()),

@@ -1503,7 +1503,7 @@ stops mean. Errors are `{"detail": {"code": "<code>", "message": "<text>"}}`
 
 **AgentSummary**: `{"total", "live", "starting", "running", "stopping", "completed", "failed", "stopped", "interrupted", "lost", "attention", "shells_live", "tokens", "cost_usd", "oldest_live_started_at"}` (housekeeping tasks excluded).
 
-**AgentCapabilities**: `{"stop_task", "transcript", "output", "interrupt_spares_background", "steer", "quiet_after_minutes"}`. `interrupt_spares_background` is false when Stop would end background agents (the UI then asks first). `steer` is true when a message can go into the running turn (Codex; see the WebSocket `message` with `mode: "steer"`).
+**AgentCapabilities**: `{"stop_task", "transcript", "output", "interrupt_spares_background", "steer", "background_task", "quiet_after_minutes"}`. `interrupt_spares_background` is false when Stop would end background agents (the UI then asks first). `steer` is true when a message can go into the running turn (Codex; see the WebSocket `message` with `mode: "steer"`). `background_task` is true when a running Bash call or sub-agent can be moved to the background (Claude; see `POST /api/sessions/{id}/background`).
 
 **QueueEntryView**: `{"queue_id": "q_9c1d2e3f", "client_msg_id": "4b6f…", "preview": "also run the e2e suite", "source": "web", "internal": false, "actor_id": "…", "created_at": "…"}`. Internal entries (scheduled wakeups and runs) show a fixed label as `preview`.
 
@@ -1514,12 +1514,14 @@ stops mean. Errors are `{"detail": {"code": "<code>", "message": "<text>"}}`
 #### `GET /api/sessions/{id}/agents?limit=200`
 The session's **AgentSnapshot**: every live agent plus the most recent ended
 ones up to `limit` (at most 500), oldest first; the summary, the
-capabilities and the turn queue. `404 session_not_found`.
+capabilities, the running calls that can be moved to the background
+(`foreground`, tool-use ids in start order) and the turn queue.
+`404 session_not_found`.
 
 ```json
 Response: { "session_id": "s-1234", "agents": [AgentView], "summary": AgentSummary,
-            "capabilities": AgentCapabilities, "queue": [QueueEntryView],
-            "steering": [SteeringEntryView],
+            "capabilities": AgentCapabilities, "foreground": ["toolu_01…"],
+            "queue": [QueueEntryView], "steering": [SteeringEntryView],
             "generated_at": "2026-02-27T02:06:01.000Z" }
 ```
 
@@ -1589,6 +1591,24 @@ had ended already. Errors: `404 agent_not_found` (or
 `agent_in_other_session`); `409 no_runtime` (the session's runtime is gone;
 the record is settled as `interrupted`); `501 unsupported` (the runtime
 cannot stop one agent: Codex).
+
+#### `POST /api/sessions/{id}/background`
+Move running foreground work to the background, as Ctrl+B does in Claude
+Code. Records who asked (session event `task_background_requested`).
+
+```json
+Request:  { "tool_use_id": "toolu_01…" }
+Response: { "backgrounded": true }
+```
+
+`tool_use_id` names one running Bash call or sub-agent of the turn (one of
+the snapshot's `foreground` ids). Without it, all foreground work moves. The
+call returns at once with a "moved to the background" result and the turn
+goes on; the work keeps running and gets an agent record (kind `shell` for a
+Bash call). `backgrounded` is false when no running call has that id.
+Errors: `404 session_not_found`; `409 no_runtime`; `422 bad_tool_use_id`;
+`501 unsupported` (Codex and Antigravity, or the CLI refused: for example
+with `CLAUDE_CODE_DISABLE_BACKGROUND_TASKS` set).
 
 #### `POST /api/sessions/{id}/stop`
 Stop by scope. Records who asked.
@@ -3215,6 +3235,10 @@ those for another session. Events marked *global* go to every socket.
 { type: "agent_event", session_id: "s-1234", agent_id: "ag_3f9a1c2b7d4e", item: AgentEventItem }
 // Live-agent counts changed between turns (global, debounced 1 s)
 { type: "session_agents", session_id: "s-1234", background_count: 5, has_background_tasks: true }
+// The running calls that can be moved to the background changed (the full
+// list, as the snapshot's foreground; 50 ms after the change, never buffered).
+// Keep the list with the newer generated_at (this event's or the snapshot's).
+{ type: "agent_foreground", session_id: "s-1234", tool_use_ids: ["toolu_01…"], generated_at: "2026-02-27T02:06:01.000Z" }
 // The turn queue: the full queue, the steered messages that the model has
 // not read yet, plus what just left the queue (never buffered)
 { type: "queue_update", session_id: "s-1234", queue: [QueueEntryView], steering: [SteeringEntryView], removed?: [{ queue_id: "q_9c1d2e3f" | null, client_msg_id: "4b6f…" | null, reason: "started" | "cancelled" | "duplicate" | "refused" }] }

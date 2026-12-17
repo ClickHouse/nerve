@@ -17,6 +17,7 @@ import {
   statusVisual, typeLabel,
 } from './agentVisuals';
 import { useAgentLookup } from './agentLookup';
+import { BackgroundHint } from './BackgroundHint';
 import { TwoStepStopButton } from './TwoStepStopButton';
 import { useTwoStepConfirm } from './useTwoStepConfirm';
 
@@ -38,7 +39,14 @@ export function AgentLine({ block }: { block: ToolCallBlockData }) {
   const agent = useAgentStore(s => agentForBlock(s, block));
   const lookup = useAgentLookup(block, agent !== null);
 
-  if (agent) return <RecordLine agent={agent} block={block} />;
+  if (agent) {
+    return (
+      <>
+        <RecordLine agent={agent} block={block} />
+        <BackgroundHint toolUseId={block.toolUseId} running={isLive(agent) && !agent.background} what="agent" />
+      </>
+    );
+  }
   if (block.status === 'running') return <StartingLine block={block} />;
   return (
     <div data-agent-spawn={block.toolUseId}>

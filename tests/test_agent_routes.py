@@ -22,7 +22,8 @@ from nerve.config import NerveConfig
 SID = "s-1234"
 
 SNAPSHOT_KEYS = {
-    "session_id", "agents", "summary", "capabilities", "queue", "steering", "generated_at",
+    "session_id", "agents", "summary", "capabilities", "foreground", "queue", "steering",
+    "generated_at",
 }
 AGENT_VIEW_KEYS = {
     "id", "session_id", "backend", "kind", "task_id", "task_type",
@@ -41,7 +42,7 @@ SUMMARY_KEYS = {
 }
 CAPABILITY_KEYS = {
     "stop_task", "transcript", "output", "interrupt_spares_background",
-    "steer", "quiet_after_minutes",
+    "steer", "background_task", "quiet_after_minutes",
 }
 CONTROL_KEYS = {"stop", "transcript", "output", "message"}
 QUEUE_KEYS = {"queue_id", "client_msg_id", "preview", "source", "internal", "actor_id", "created_at"}

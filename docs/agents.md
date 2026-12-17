@@ -122,6 +122,26 @@ relaunch it instead. Stops are recorded as session events with who asked:
 `stop_requested` (details `scope`, `outcome`, `live_agents`),
 `agent_stop_requested`, `agents_stop_all_requested`, `force_stop_requested`.
 
+## Moving a call to the background
+
+In a Claude session, a Bash call or a sub-agent that the turn waits for can
+be moved to the background, as Ctrl+B does in Claude Code. A faint line
+`(ctrl+b to run in background)` shows under the call when the CLI reports it
+as a task: about 3 s after a Bash call starts, at once for a sub-agent. A
+call that ends sooner never shows the line.
+
+- Click the words to move that call. Press Ctrl+B in the session to move
+  every call that shows the line.
+- The call returns at once, and the turn goes on. The work keeps running: a
+  Bash call becomes a shell record, and its card shows "In background", then
+  "Background · exit N" when it ends. When it ends, the CLI wakes the
+  orchestrator as for any background task.
+- The request is `POST /api/sessions/{id}/background`, recorded as the
+  session event `task_background_requested` with who asked.
+
+Codex and Antigravity have no such request: both move a long command to the
+background on their own after 10 to 30 s.
+
 ## The turn queue
 
 A message that arrives while the session's turn runs waits for it. While it
@@ -174,6 +194,7 @@ the model never sees it during an earlier turn.
 | `Enter` | Open the agent's tab |
 | `x` `x` | Stop the focused agent (press twice) |
 | `Esc` (in the panel) | Back to the message box (never stops the turn) |
+| `Ctrl B` (while a call shows "ctrl+b to run in background") | Move every such call to the background |
 
 ## Effort
 

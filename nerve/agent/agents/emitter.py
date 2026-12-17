@@ -15,6 +15,9 @@ the sends:
   subscribed to it.
 * :meth:`AgentEmitter.counts` — the live set may have changed; debounced 1 s,
   the global ``session_agents`` event goes out when the count changed.
+* :meth:`AgentEmitter.foreground`: the running foreground work that can move
+  to the background may have changed; 50 ms later ``agent_foreground`` goes
+  out on the session channel when the list changed.
 
 Nothing here is buffered for turn replay (``buffer=False``): a reconnecting
 client gets the roster from ``session_status`` instead. When more than 10,000
@@ -80,6 +83,8 @@ class AgentEmitter:
         self._due: dict[str, float] = {}
         self._counts_due: dict[str, float] = {}
         self._last_counts: dict[str, tuple[int, bool]] = {}
+        self._fg_due: dict[str, float] = {}
+        self._last_fg: dict[str, tuple[str, ...]] = {}
         self._wake = asyncio.Event()
         self._lock = asyncio.Lock()
         self._task: asyncio.Task | None = None
@@ -144,12 +149,19 @@ class AgentEmitter:
             self._counts_due[session_id] = self._clock() + COUNTS_DELAY
             self._wake.set()
 
+    def foreground(self, session_id: str) -> None:
+        if session_id not in self._fg_due:
+            self._fg_due[session_id] = self._clock() + IMMEDIATE_DELAY
+            self._wake.set()
+
     def forget(self, session_id: str) -> None:
         """Drop everything pending for a deleted session."""
         self._pending.pop(session_id, None)
         self._due.pop(session_id, None)
         self._counts_due.pop(session_id, None)
         self._last_counts.pop(session_id, None)
+        self._fg_due.pop(session_id, None)
+        self._last_fg.pop(session_id, None)
         if self._queue:
             self._queue = deque(e for e in self._queue if e[0] != session_id)
 
@@ -197,7 +209,10 @@ class AgentEmitter:
                 pass
 
     def _next_delay(self) -> float | None:
-        dues = list(self._due.values()) + list(self._counts_due.values())
+        dues = (
+            list(self._due.values()) + list(self._counts_due.values())
+            + list(self._fg_due.values())
+        )
         if not dues:
             return None
         return max(0.0, min(dues) - self._clock())
@@ -231,6 +246,16 @@ class AgentEmitter:
                     "background_count": live,
                     "has_background_tasks": live > 0,
                 })
+            for sid in [s for s, d in self._fg_due.items() if force or d <= now]:
+                self._fg_due.pop(sid, None)
+                if self._registry is None:
+                    continue
+                message = self._registry.foreground_message(sid)
+                ids = tuple(message["tool_use_ids"])
+                if self._last_fg.get(sid, ()) == ids:
+                    continue
+                self._last_fg[sid] = ids
+                await self._send(sid, message)
 
     async def _send(self, channel: str, message: dict) -> None:
         try:

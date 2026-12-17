@@ -51,10 +51,12 @@ export interface AgentCapabilities {
   interrupt_spares_background: boolean; quiet_after_minutes: number;
   /** A message can go into the running turn (absent from older servers). */
   steer?: boolean;
+  /** A running Bash call or sub-agent can be moved to the background (absent from older servers). */
+  background_task?: boolean;
 }
 export const DEFAULT_AGENT_CAPABILITIES: AgentCapabilities = {
   stop_task: false, transcript: false, output: false, interrupt_spares_background: false, quiet_after_minutes: 10,
-  steer: false,
+  steer: false, background_task: false,
 };
 
 export interface QueueEntryView {
@@ -72,6 +74,8 @@ export interface AgentSnapshot {
   capabilities: AgentCapabilities; queue: QueueEntryView[];
   /** Absent from older servers. */
   steering?: SteeringEntryView[];
+  /** The tool-use ids of the running calls that can be moved to the background. Absent from older servers. */
+  foreground?: string[];
   generated_at: string;
 }
 
@@ -104,4 +108,5 @@ export type AgentWSMessage =
   | { type: 'agent_update'; session_id: string; agents: AgentView[]; summary: AgentSummary }
   | { type: 'agent_event'; session_id: string; agent_id: string; item: AgentEventItem }
   | { type: 'queue_update'; session_id: string; queue: QueueEntryView[]; steering?: SteeringEntryView[]; removed?: QueueRemoval[] }
-  | { type: 'session_agents'; session_id: string; background_count: number; has_background_tasks: boolean };
+  | { type: 'session_agents'; session_id: string; background_count: number; has_background_tasks: boolean }
+  | { type: 'agent_foreground'; session_id: string; tool_use_ids: string[]; generated_at?: string };

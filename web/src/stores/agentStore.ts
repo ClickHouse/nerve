@@ -61,6 +61,10 @@ export interface AgentStoreState {
   queue: QueueEntryView[];
   /** Messages in the running turn that the model has not read yet, in send order. */
   steering: SteeringEntryView[];
+  /** The tool-use ids of the running calls that can be moved to the background (`agent_foreground`). */
+  foreground: string[];
+  /** The server time of `foreground` (the event's or the snapshot's `generated_at`): an older list never replaces it. */
+  foregroundAt: string | null;
   pendingSends: Record<string, PendingSend>;  // by client_msg_id
   transcripts: Record<string, TranscriptState>;
   seen: Record<string, true>;                 // persisted per session (agentSeen.ts)
@@ -84,6 +88,12 @@ export interface AgentStoreState {
   applyAgentUpdate(msg: Extract<AgentWSMessage, { type: 'agent_update' }>): void;
   applyAgentEvent(msg: Extract<AgentWSMessage, { type: 'agent_event' }>): void;
   applyQueueUpdate(msg: Extract<AgentWSMessage, { type: 'queue_update' }>): { started: PendingSend[]; cancelled: PendingSend[] };
+  applyForeground(msg: Extract<AgentWSMessage, { type: 'agent_foreground' }>): void;
+  /**
+   * Move the running call `toolUseId` (a Bash call or a sub-agent) to the
+   * background. Resolves true when the server moved it.
+   */
+  backgroundTask(toolUseId: string): Promise<boolean>;
   /** Merge records fetched on their own (the detail route) under the rev rule; the summary stays. */
   upsertAgents(views: AgentView[]): void;
   addPendingSend(p: PendingSend): void;
@@ -133,7 +143,7 @@ export const GAP_FETCH_LIMIT = 500;
 const MAX_CATCH_UP_ROUNDS = 3;
 
 type AgentData = Pick<AgentStoreState,
-  'sessionId' | 'agents' | 'bySpawn' | 'summary' | 'capabilities' | 'queue' | 'steering' | 'pendingSends' | 'transcripts'
+  'sessionId' | 'agents' | 'bySpawn' | 'summary' | 'capabilities' | 'queue' | 'steering' | 'foreground' | 'foregroundAt' | 'pendingSends' | 'transcripts'
   | 'seen' | 'escalation' | 'stopDialog' | 'stopInFlight' | 'stopError' | 'composerInsert'>;
 
 function emptyData(sessionId: string | null): AgentData {
@@ -145,6 +155,8 @@ function emptyData(sessionId: string | null): AgentData {
     capabilities: DEFAULT_AGENT_CAPABILITIES,
     queue: [],
     steering: [],
+    foreground: [],
+    foregroundAt: null,
     pendingSends: {},
     transcripts: {},
     seen: sessionId ? loadSeen(sessionId) : {},
@@ -467,6 +479,10 @@ export const useAgentStore = create<AgentStoreState>((set, get) => {
       // records keep their highest rev, and an older snapshot neither rolls
       // the summary back nor revives a queue entry that already left.
       const behind = snapshotIsBehind(s.agents, snapshot);
+      // A foreground Bash call has no record, so the revs cannot tell an
+      // old list: the server times can.
+      const foregroundBehind = !adopt && !!s.foregroundAt && !!snapshot.generated_at
+        && snapshot.generated_at < s.foregroundAt;
       const agents = mergeViews(s.agents, snapshot.agents, sessionId);
       set({
         ...(adopt ? { sessionId, seen: loadSeen(sessionId) } : {}),
@@ -476,6 +492,10 @@ export const useAgentStore = create<AgentStoreState>((set, get) => {
         capabilities: snapshot.capabilities ?? DEFAULT_AGENT_CAPABILITIES,
         queue: (snapshot.queue ?? []).filter(q => !removedQueueIds.has(q.queue_id)),
         steering: (snapshot.steering ?? []).filter(e => !deliveredSteers.has(e.client_msg_id)),
+        ...(foregroundBehind ? {} : {
+          foreground: snapshot.foreground ?? [],
+          foregroundAt: snapshot.generated_at ?? null,
+        }),
       });
     },
 
@@ -732,6 +752,47 @@ export const useAgentStore = create<AgentStoreState>((set, get) => {
           void catchUp(agentId, token);
         }
         // 'loading': the tail fetch in flight applies what it finds.
+      }
+    },
+
+    applyForeground: (msg) => {
+      const s = get();
+      if (!s.sessionId || msg.session_id !== s.sessionId) return;
+      if (s.foregroundAt && msg.generated_at && msg.generated_at < s.foregroundAt) return;
+      set({ foreground: msg.tool_use_ids ?? [], foregroundAt: msg.generated_at ?? s.foregroundAt });
+    },
+
+    backgroundTask: async (toolUseId) => {
+      const sessionId = get().sessionId;
+      if (!sessionId) return false;
+      const gen = generation;
+      // The line goes away at once, so a second press sends nothing; the
+      // server's agent_foreground has the final list.
+      const listAt = get().foregroundAt;
+      set(s => ({ foreground: s.foreground.filter(id => id !== toolUseId) }));
+      // The call did not move: its line comes back, unless the server sent
+      // a newer list in the meantime. Other lines pressed at the same time
+      // stay as they are.
+      const fail = (reason: string) => {
+        if (gen !== generation) return;
+        set(s => ({
+          stopError: `Couldn't move it to the background: ${reason}.`,
+          ...(s.foregroundAt === listAt && !s.foreground.includes(toolUseId)
+            ? { foreground: [...s.foreground, toolUseId] } : {}),
+        }));
+      };
+      try {
+        const res = await api.backgroundTasks(sessionId, toolUseId);
+        if (res?.backgrounded) return true;
+        fail('it no longer runs in the foreground');
+        return false;
+      } catch (e) {
+        // No runtime: the server settled the session, nothing comes back.
+        if (apiErrorCode(e) !== 'no_runtime') {
+          console.error('Failed to move the call to the background:', e);
+          fail(failureReason(e));
+        }
+        return false;
       }
     },
 

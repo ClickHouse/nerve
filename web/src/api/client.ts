@@ -1795,6 +1795,15 @@ export const api = {
       `/sessions/${encodeURIComponent(sessionId)}/agents/${encodeURIComponent(agentId)}/stop`,
       { method: 'POST', body: JSON.stringify({ cascade }) },
     ),
+  /**
+   * Move a running Bash call or sub-agent (`toolUseId`), or all of them, to
+   * the background. `backgrounded` is false when no running call has that id.
+   */
+  backgroundTasks: (sessionId: string, toolUseId?: string) =>
+    request<{ backgrounded: boolean }>(
+      `/sessions/${encodeURIComponent(sessionId)}/background`,
+      { method: 'POST', body: JSON.stringify(toolUseId ? { tool_use_id: toolUseId } : {}) },
+    ),
   /** Stop the turn, every agent, or (force) the session's runtime. */
   stopSession: (sessionId: string, body: StopSessionBody) =>
     request<StopTurnResult | StopAllResult | ForceStopResult>(
