@@ -17,6 +17,12 @@ pytestmark = pytest.mark.asyncio
 
 OK = TurnResult("done", TurnOutcome())
 FAILED = TurnResult("partial", TurnOutcome("failed", "max turns (50) exhausted"))
+# A run that somebody stopped: with a Stop, or with SIGTERM to the runtime's process.
+STOPPED = TurnResult("partial", TurnOutcome("interrupted", "stopped by user"))
+TERMINATED = TurnResult("partial", TurnOutcome(
+    "failed", "Agent error: the runtime's process was terminated by SIGTERM (exit code 143)",
+    terminated=True,
+))
 
 
 @pytest_asyncio.fixture
@@ -133,6 +139,68 @@ async def test_a_missed_run_between_two_failures_does_not_repeat_the_notice(svc,
     await _run(svc, FAILED)
 
     assert _notices(svc) == [("Cron job digest failed", "high")]
+
+
+@pytest.mark.parametrize("stopped", [STOPPED, TERMINATED], ids=["a stop", "SIGTERM"])
+async def test_a_stopped_run_sends_no_notice_and_none_follows_it(svc, db, stopped):
+    await _run(svc, OK)
+    await _run(svc, stopped)
+    await _run(svc, OK)
+
+    assert _notices(svc) == []
+    logs = await _logs(db, "digest")
+    assert [row["status"] for row in logs] == ["success", "stopped", "success"]
+    assert logs[1]["error"] == stopped.outcome.describe()
+    assert logs[1]["output"] == "partial"
+
+
+async def test_a_stopped_run_as_the_first_run_of_a_job_sends_no_notice(svc):
+    await _run(svc, STOPPED)
+    await _run(svc, OK)
+
+    assert _notices(svc) == []
+
+
+async def test_a_failure_after_a_stopped_run_sends_the_notice(svc):
+    await _run(svc, OK)
+    await _run(svc, STOPPED)
+    await _run(svc, FAILED)
+
+    assert _notices(svc) == [("Cron job digest failed", "high")]
+
+
+async def test_a_stopped_run_between_two_failures_does_not_repeat_the_notice(svc):
+    await _run(svc, FAILED)
+    await _run(svc, STOPPED)
+    await _run(svc, FAILED)
+
+    assert _notices(svc) == [("Cron job digest failed", "high")]
+
+
+async def test_a_job_that_failed_works_again_after_a_stopped_run_and_a_success(svc):
+    await _run(svc, FAILED)
+    await _run(svc, STOPPED)
+    await _run(svc, OK)
+
+    assert _notices(svc) == [
+        ("Cron job digest failed", "high"),
+        ("Cron job digest works again", "low"),
+    ]
+
+
+async def test_a_stopped_run_is_no_failure_of_the_job_and_not_its_latest_result(svc, db):
+    await _run(svc, OK)
+    await _run(svc, STOPPED)
+
+    assert await db.get_failing_cron_streaks() == {}
+    assert (await db.get_last_finished_cron_runs())["digest"]["status"] == "success"
+    assert (await db.get_last_cron_runs())["digest"]["status"] == "stopped"
+
+    await _run(svc, FAILED)
+    await _run(svc, STOPPED)
+
+    assert (await db.get_failing_cron_streaks())["digest"]["failures"] == 1
+    assert (await db.get_last_finished_cron_runs())["digest"]["status"] == "error"
 
 
 async def test_the_notice_has_the_first_lines_of_the_error(svc):

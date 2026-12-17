@@ -3,7 +3,7 @@ import { Link, useNavigate } from 'react-router-dom';
 import { useShallow } from 'zustand/react/shallow';
 import {
   Check, ChevronDown, ChevronRight, CircleDashed, ExternalLink, Loader2, MessageSquare,
-  MoreHorizontal, Pause, Play, RotateCw, X,
+  MoreHorizontal, Pause, Play, RotateCw, Square, X,
 } from '../ui/icons';
 import { useCronBoardStore } from '../../stores/cronBoardStore';
 import { useCronStore, type CronChat, type CronJob } from '../../stores/cronStore';
@@ -210,13 +210,16 @@ function ChatRow({ chat, active, deep, now, workflow, onSelect }: {
   const state = cronRunState(chat);
   const going = state === 'going';
   const failed = state === 'error';
+  // Somebody stopped the run: it did not fail.
+  const stopped = state === 'stopped';
   // A run without a result that does not go on here: Nerve stopped during
   // it, or another process has it.
   const unended = state === 'interrupted' || state === 'open' ? NO_RESULT_TEXT[state] : null;
   const many = chat.runs > 1;
   const text = going ? 'running'
     : failed ? plainError(chat.error)
-      : unended ? unended.text
+      : stopped ? 'stopped'
+        : unended ? unended.text
         : many ? `${chat.runs} runs${chat.summary ? ` · last: ${chat.summary}` : ''}`
           : workflow ? 'workflow run started'
             : chat.summary || '';
@@ -225,11 +228,13 @@ function ChatRow({ chat, active, deep, now, workflow, onSelect }: {
   const right = many && chat.cost_usd != null ? shortCost(chat.cost_usd) : took;
   const mark = going ? <RunningDot small />
     : failed ? <X size={11} strokeWidth={2.6} className="text-hue-red" />
-      : unended ? <CircleDashed size={10} className="text-text-faint" />
+      : stopped ? <Square size={8} className="text-text-faint" />
+        : unended ? <CircleDashed size={10} className="text-text-faint" />
         : many ? <MessageSquare size={11} className="text-text-faint" />
           : workflow ? <Play size={9} className="text-text-faint" />
             : <Check size={11} strokeWidth={2.4} className="text-hue-emerald/70" />;
-  const said = unended ? unended.why : text;
+  const said = unended ? unended.why
+    : stopped && chat.error ? `stopped · ${plainError(chat.error)}` : text;
   return (
     <Link
       to={`/chat/${encodeURIComponent(chat.session_id)}`}

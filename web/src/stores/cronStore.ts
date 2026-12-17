@@ -3,8 +3,9 @@ import { api, type CronSchedule } from '../api/client';
 
 export const LOGS_PAGE_SIZE = 50;
 
-/** A run's result: null while the run goes on. */
-export type CronRunStatus = 'success' | 'error' | 'missed' | null;
+/** A run's result: null while the run goes on. `stopped`: somebody stopped
+ *  the run, so it did not fail and did not succeed. */
+export type CronRunStatus = 'success' | 'error' | 'stopped' | 'missed' | null;
 
 /** The latest run of a job (`GET /api/cron/jobs`). */
 export interface CronLastRun {

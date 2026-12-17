@@ -1215,7 +1215,7 @@ a platform keeps the machine up, or wakes it, for them.
 Every cron and source run is logged in the `cron_logs` SQLite table:
 - `job_id` — Which job ran (e.g., `morning-briefing` or `source:gmail`)
 - `started_at` / `finished_at` — Timestamps
-- `status` — `success`, `error`, or `missed` (see [Late runs](#late-runs)); a run whose agent turn failed or was interrupted is logged as `error`, with the reason in `error` (for example `turn failed: max turns (50) exhausted`).
+- `status` — `success`, `error`, `stopped`, or `missed` (see [Late runs](#late-runs)); a run whose agent turn failed is logged as `error`, with the reason in `error` (for example `turn failed: max turns (50) exhausted`). A run that was stopped is logged as `stopped`, with the reason in `error` too (see [Stopped runs](#stopped-runs)).
 - `output` — The text of an agent run, its last 2,000 characters when it is
   longer; the summary of a source run
 - `summary` — The result of an agent run that succeeded, in one line: the
@@ -1362,8 +1362,8 @@ first run that succeeds after that sends **Cron job `<id>` works again**,
 priority `low`. The job's previous run decides: the latest run of the job
 that started before this one and has a result. A run that fails after a
 success, or as the job's first recorded run, sends the first notice; a
-success after a failed run sends the second. Missed runs, and earlier runs
-that are still going, do not count. Two runs that overlap and both fail can
+success after a failed run sends the second. Missed runs, stopped runs, and
+earlier runs that are still going, do not count. Two runs that overlap and both fail can
 each send the first notice. The daily cleanup deletes runs older than 14
 days, but it keeps the latest finished run of each job, so a job that runs
 less often than that and keeps failing does not send the notice again.
@@ -1373,3 +1373,23 @@ and the notification channels apply to them. Their
 metadata has `cron_job_id` and `cron_log_id`. A failing job is not switched
 off. Workflow-run jobs and source runners are left out: a workflow run sends
 its own notices, and a source sends its health notices.
+
+### Stopped runs
+
+A run that somebody stopped did not fail. It is logged as `stopped`, and it
+is not a run with a result: it sends no failure notice, the notices of the
+runs after it look past it, it does not start or end a streak of failures,
+and the job keeps the state of its latest run that has a result. Two things
+stop a run:
+
+- **A Stop.** The Stop button of the run's chat, `POST /api/sessions/{id}/stop`,
+  or a shutdown of Nerve during the run. The reason reads `turn interrupted:`
+  and what interrupted it, for example `stopped by user`.
+- **SIGTERM to the runtime's process.** A program on the machine, such as a
+  supervisor of your own that ends a run that is stuck or no longer wanted,
+  told the process of the run's session to end. The reason reads `turn
+  failed: Agent error: the runtime's process was terminated by SIGTERM (exit
+  code 143)`. Nerve cannot tell who sent the signal, so every SIGTERM of that
+  process counts as a stop. A process that ended in another way (SIGKILL, as
+  the kernel sends when memory runs out, or a crash) is a failed run. The turn
+  is not tried again; the next run of the job starts a new process.

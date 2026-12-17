@@ -95,6 +95,16 @@ describe('the bar above the chat of a cron run', () => {
     expect(facts).not.toHaveTextContent('$');
   });
 
+  it('says of a run that somebody stopped that it was stopped and why, not that it failed', async () => {
+    await renderBar(sid(1), [
+      run(1, { status: 'stopped', error: 'turn interrupted: stopped by user', summary: null }),
+    ]);
+
+    const facts = bar().getByText(/Stopped/).parentElement!;
+    expect(facts).toHaveTextContent(/· 2m 0s · \$0\.40 · Stopped · stopped by user$/);
+    expect(bar().queryByText(/Failed|No result yet|Interrupted/)).toBeNull();
+  });
+
   it('says of a run that Nerve stopped during that it was interrupted, not that it runs', async () => {
     // No result, from before the server started.
     await renderBar(sid(2), [

@@ -55,8 +55,9 @@ describe('the run history', () => {
         log({ id: 2, status: 'error', error: 'timeout\nmore', output: null, session_id: 'cron:mail:1' }),
         log({ id: 1 }),
         log({ id: 0, status: 'missed', output: null, error: 'run dropped' }),
+        log({ id: -1, status: 'stopped', output: null, error: 'turn interrupted: stopped by user' }),
       ],
-      logsTotal: 4,
+      logsTotal: 5,
     });
     renderHistory();
 
@@ -69,6 +70,22 @@ describe('the run history', () => {
     expect(within(rows[2]).getByRole('img', { name: 'Succeeded' })).toBeInTheDocument();
     expect(within(rows[2]).getByText('2.0s')).toBeInTheDocument();
     expect(within(rows[3]).getByRole('img', { name: 'Missed' })).toBeInTheDocument();
+    // A run that somebody stopped is neither failed nor missed, and it took its time.
+    expect(within(rows[4]).getByRole('img', { name: 'Stopped' })).toBeInTheDocument();
+    expect(within(rows[4]).getByText('turn interrupted: stopped by user')).not.toHaveClass('text-error/80');
+    expect(within(rows[4]).getByText('2.0s')).toBeInTheDocument();
+  });
+
+  it('opens a stopped run to show why it was stopped, not an error', async () => {
+    useCronStore.setState({
+      logs: [log({ status: 'stopped', error: 'turn interrupted: stopped by user', output: 'half an answer' })],
+    });
+    renderHistory();
+
+    await userEvent.click(screen.getByRole('button', { expanded: false }));
+
+    expect(screen.getByText('Stopped: turn interrupted: stopped by user')).toBeInTheDocument();
+    expect(screen.queryByText(/Error:/)).toBeNull();
   });
 
   it('opens a run to show all of its error', async () => {

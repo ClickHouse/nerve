@@ -20,6 +20,7 @@ import logging
 import os
 import re
 import secrets
+import signal
 import time
 import weakref
 from collections import OrderedDict
@@ -531,6 +532,9 @@ class _TurnState:
     got_content: bool = False
     status: TurnStatus = "completed"
     error: str | None = None
+    # The turn failed because the runtime's process ended on SIGTERM
+    # (see TurnOutcome.terminated).
+    terminated: bool = False
     # The run's ``drop_leading_thinking``: thinking before the turn's first
     # text or tool call is neither broadcast nor stored.
     drop_leading_thinking: bool = False
@@ -565,6 +569,19 @@ def _user_db_text(user_message: str, images: list[dict[str, Any]] | None) -> str
     return (user_message + suffix) if user_message else suffix.strip()
 
 
+def _ended_by_sigterm(error: BaseException) -> bool:
+    """Whether a runtime error says that the runtime's process ended on
+    SIGTERM: somebody on the machine told it to stop, it did not crash.
+
+    The error carries the exit code of the process (``exit_code``). A process
+    whose own handler ends it on the signal exits with 128 + the signal's
+    number, as a shell reports it; a process that the signal killed has the
+    negative number.
+    """
+    code = getattr(error, "exit_code", None)
+    return isinstance(code, int) and code in (128 + signal.SIGTERM, -signal.SIGTERM)
+
+
 def _last_block_of_part(st: _TurnState, kind: str) -> bool:
     """Whether the last block is of ``kind`` and of the current part (a
     delta after a steered message starts a new block)."""
@@ -580,10 +597,19 @@ class TurnOutcome:
 
     status: TurnStatus = "completed"
     error: str | None = None
+    # The turn failed because the runtime's process ended on SIGTERM: somebody
+    # on the machine told the process to stop.
+    terminated: bool = False
 
     @property
     def ok(self) -> bool:
         return self.status == "completed"
+
+    @property
+    def stopped(self) -> bool:
+        """Whether the turn was stopped: somebody interrupted it, or told the
+        runtime's process to end. A turn that failed by itself was not."""
+        return self.status == "interrupted" or self.terminated
 
     def describe(self) -> str:
         return f"turn {self.status}" + (f": {self.error}" if self.error else "")
@@ -5339,7 +5365,9 @@ class AgentEngine:
         except Exception as e:
             self._end_turn(session_id, TurnOutcome("failed", f"turn not persisted: {e}"))
             raise
-        outcome = self._end_turn(session_id, TurnOutcome(st.status, st.error))
+        outcome = self._end_turn(
+            session_id, TurnOutcome(st.status, st.error, terminated=st.terminated),
+        )
         if outcome.ok and session_id in self._titles_due:
             self._schedule_outcome_title(session_id)
         return outcome
@@ -6425,7 +6453,9 @@ class AgentEngine:
                         # Runtime crashed during response reading.
                         # Retry only if we haven't received any content yet
                         # (otherwise we'd produce duplicate/garbled output).
-                        if st.got_content or _attempt > 0:
+                        # A process that was told to end (SIGTERM) did not
+                        # crash: a retry would undo the stop.
+                        if st.got_content or _attempt > 0 or _ended_by_sigterm(_recv_err):
                             raise
                         logger.warning(
                             "Agent runtime crashed for session %s during response "
@@ -6547,6 +6577,15 @@ class AgentEngine:
             # the SDK's reader and with it the turn.  The CLI transcript is
             # intact, so the session stays resumable; say what happened.
             is_oversized = "exceeded maximum buffer size" in err_str
+            # The runtime's process was told to end. The text says so, and
+            # the outcome carries it: whoever reports the turn can tell a
+            # stop from a failure (the cron service does).
+            if _ended_by_sigterm(e):
+                st.terminated = True
+                error_msg = (
+                    "Agent error: the runtime's process was terminated by "
+                    f"SIGTERM (exit code {getattr(e, 'exit_code', None)})"
+                )
             # Preserve resumability on crashed turns (parity with the old
             # any-message early capture): the terminal event never arrived,
             # so pull the native id off the live client. _finalize_turn's

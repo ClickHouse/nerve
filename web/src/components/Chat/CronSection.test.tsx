@@ -326,6 +326,25 @@ describe('the chats of a job', () => {
     expect(open.title).toMatch(/^This run has no result yet, and this Nerve does not run it/);
   });
 
+  it('say of a run that somebody stopped that it was stopped, and do not show it as failed', async () => {
+    const user = userEvent.setup();
+    mocks.calls.getCronChats.mockResolvedValue({
+      chats: [
+        chat(sid('acme-digest', 'failed'), {
+          id: 2, status: 'stopped', error: 'turn interrupted: stopped by user', summary: null,
+        }),
+      ],
+    });
+    await renderSection();
+
+    await user.click(row('digest'));
+
+    const stopped = await waitFor(() => section().getByRole('link', { name: /stopped/ }));
+    expect(stopped).toHaveAttribute('href', `/chat/${encodeURIComponent(sid('acme-digest', 'failed'))}`);
+    expect(stopped.title).toBe('stopped · stopped by user · took 1m · $0.40');
+    expect(within(stopped).getByText('stopped')).not.toHaveClass('text-hue-red');
+  });
+
   it('are unfolded for the job of the chat on screen, with its family', async () => {
     mocks.calls.getCronChats.mockResolvedValue({ chats: [chat(sid('acme-build-2'), { job_id: 'acme-build-2' })] });
 

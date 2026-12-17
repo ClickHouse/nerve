@@ -2297,6 +2297,16 @@ class CronService:
                 )
                 logger.info("Cron job %s completed (%d chars)", job.id, len(response))
                 await self._send_health_notice(job.id, log_id, "success", session_id=session_id)
+            elif result.outcome.stopped:
+                # Somebody stopped the run (a Stop, or the runtime's process
+                # was told to end): it did not fail, and it has no result to
+                # judge the job by. No notice goes out, and the notices of
+                # the runs after it look past it (see _send_health_notice).
+                reason = result.outcome.describe()
+                await self.db.log_cron_finish(
+                    log_id, "stopped", output=output, error=reason, session_id=session_id,
+                )
+                logger.info("Cron job %s was stopped: %s", job.id, reason)
             else:
                 error = result.outcome.describe()
                 await self.db.log_cron_finish(
@@ -2391,6 +2401,10 @@ class CronService:
         "Cron job <id> works again" (low). The notice goes through the
         notification service, so silences and channels apply, and it names the
         run's session. A notice that fails is logged and does not change the run.
+
+        A run that was stopped (``stopped`` in the run log) is not a run with
+        a result: it sends no notice, and it is not the previous run of a
+        later one.
 
         Agent jobs only: a workflow run and a source runner send their own.
         """
