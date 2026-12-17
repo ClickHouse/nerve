@@ -497,7 +497,7 @@ export function DiagnosticsPage() {
                     <th className="text-left px-4 py-2 font-medium">Job</th>
                     <th className="text-left px-4 py-2 font-medium">Status</th>
                     <th className="text-left px-4 py-2 font-medium">Started</th>
-                    <th className="text-left px-4 py-2 font-medium">Error</th>
+                    <th className="text-left px-4 py-2 font-medium">Reason</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -508,7 +508,10 @@ export function DiagnosticsPage() {
                         <StatusBadge status={log.status} />
                       </td>
                       <td className="px-4 py-2 text-text-dim">{log.started_at}</td>
-                      <td className="px-4 py-2 text-hue-red text-xs truncate max-w-xs">{log.error || ''}</td>
+                      {/* The reason of a run that was stopped or missed is not an error. */}
+                      <td className={`px-4 py-2 text-xs truncate max-w-xs ${log.status === 'error' ? 'text-hue-red' : 'text-text-dim'}`}>
+                        {log.error || ''}
+                      </td>
                     </tr>
                   ))}
                 </tbody>

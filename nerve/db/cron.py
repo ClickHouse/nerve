@@ -16,7 +16,8 @@ EMPTY_RUN = "(records IS 0 AND status IS 'success')"
 
 
 #: The finished runs that tell whether a job works. A missed run did not run,
-#: and a run that is still going has no result.
+#: a run that was stopped (``stopped``) did not fail and did not succeed, and a
+#: run that is still going has no result.
 _COMPLETED = "status IN ('success', 'error')"
 
 
@@ -304,7 +305,7 @@ class CronStore:
         """Per job, the runs that started in the last ``days`` days, by status.
 
         ``{job_id: {"runs", "success", "error", "missed"}}``. ``runs`` counts
-        every run, also one that is still going.
+        every run, also one that is still going or was stopped.
         """
         stats: dict[str, dict[str, int]] = {}
         async with self._read(
@@ -348,7 +349,7 @@ class CronStore:
         ``{job_id: {"status", "started_at", "finished_at", "summary", "error", "session_id"}}``.
 
         While a run of the job is going, this is the run before it. A
-        ``missed`` row is not a run with a result. A job that has no such
+        ``missed`` or ``stopped`` row is not a run with a result. A job that has no such
         run has no entry. ``session_id`` is None when the session of the run
         no longer exists.
         """
@@ -436,8 +437,8 @@ class CronStore:
 
         A streak is the ``error`` runs after the job's latest ``success``, in
         the order that :meth:`get_previous_cron_status` uses (start, then id).
-        ``missed`` rows and runs that are still going are not runs with a
-        result, so they neither count nor end a streak. ``since`` and
+        ``missed`` and ``stopped`` rows and runs that are still going are not
+        runs with a result, so they neither count nor end a streak. ``since`` and
         ``last_run`` are the ``started_at`` of the first and of the latest
         run of the streak, as stored. A job whose latest finished run
         succeeded has no entry. The retention of the logs can delete the

@@ -190,7 +190,9 @@ export function CronRunBar({ jobId, sessionId }: { jobId: string; sessionId: str
         {current.status === 'error'
           ? <span className="text-hue-red">Failed{current.error ? ` · ${plainError(current.error)}` : ''}</span>
           : current.status === 'success' ? <span className="text-hue-emerald">Succeeded</span>
-            : <span title={unended(current)?.why}>{capitalized(unended(current)?.text ?? '')}</span>}
+            : current.status === 'stopped'
+              ? <span>Stopped{current.error ? ` · ${plainError(current.error)}` : ''}</span>
+              : <span title={unended(current)?.why}>{capitalized(unended(current)?.text ?? '')}</span>}
       </>
     );
   }
@@ -204,7 +206,8 @@ export function CronRunBar({ jobId, sessionId }: { jobId: string; sessionId: str
       )}
       <div className={`flex items-end h-7 px-0.5 pb-0.5 ${persistent ? 'gap-0.5' : 'gap-[3px]'}`}>
         {[...shown].reverse().map(run => {
-          const said = run.status === 'error' && run.error ? plainError(run.error) : run.summary;
+          const said = run.status === 'error' && run.error ? plainError(run.error)
+            : run.status === 'stopped' ? 'stopped' : run.summary;
           const took = cronRunState(run) === 'going' ? 'running'
             : run.finished_at ? formatDuration(run.started_at, run.finished_at) : unended(run)?.text ?? '';
           const title = `${startText(run.started_at, now)} · ${took}${said ? ` · ${said}` : ''}`;

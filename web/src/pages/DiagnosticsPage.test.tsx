@@ -85,3 +85,30 @@ describe('DiagnosticsPage memory card', () => {
     expect(screen.queryByText(/MCP gateway/)).not.toBeInTheDocument();
   });
 });
+
+describe('DiagnosticsPage recent cron runs', () => {
+  beforeEach(() => {
+    vi.mocked(api.getDiagnostics).mockResolvedValue({ system: {} });
+    vi.mocked(api.getMemuHealth).mockResolvedValue(loomHealth({}));
+    vi.mocked(api.listExternalAgents).mockResolvedValue({
+      enabled: false, sync_interval_minutes: 60, conflict_policy: 'skip', available: [], configured: [],
+    });
+  });
+
+  it('shows the reason of a failed run as an error, and of a stopped run not', async () => {
+    const run = { job_id: 'digest', started_at: '2030-01-01 08:00:00', finished_at: '2030-01-01T08:01:00+00:00' };
+    vi.mocked(api.getCronLogs).mockResolvedValue({
+      logs: [
+        { ...run, id: 2, status: 'stopped', error: 'turn interrupted: stopped by user' },
+        { ...run, id: 1, status: 'error', error: 'turn failed: no access' },
+      ],
+      total: 2, empty: 0, limit: 30, offset: 0,
+    });
+
+    render(<DiagnosticsPage />);
+
+    expect(await screen.findByText('turn failed: no access')).toHaveClass('text-hue-red');
+    expect(screen.getByText('turn interrupted: stopped by user')).not.toHaveClass('text-hue-red');
+    expect(screen.getByText('stopped')).toBeInTheDocument();
+  });
+});

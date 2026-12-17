@@ -773,7 +773,8 @@ class _ScriptedClient:
     Script items: ``("text", str)``, ``("result", session_id)``,
     ``("result", session_id, overrides)`` -> ``_result_msg(session_id,
     **overrides)``, ``("raise",)`` -> TransportDiedError, as a pre-result
-    EOF produces, ``("hang",)`` -> waits forever (a turn still in flight).
+    EOF produces, ``("raise", error)`` -> that error, ``("hang",)`` -> waits
+    forever (a turn still in flight).
     """
 
     def __init__(self, script: list[tuple], label: str):
@@ -795,6 +796,8 @@ class _ScriptedClient:
     async def receive_turn(self):
         for item in self._script:
             if item[0] == "raise":
+                if len(item) > 1:
+                    raise item[1]
                 raise TransportDiedError("claude runtime ended the turn without a result")
             if item[0] == "hang":
                 await asyncio.Event().wait()

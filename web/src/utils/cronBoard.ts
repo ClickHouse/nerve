@@ -41,10 +41,11 @@ export function cronJobActivity(job: CronJob | undefined): string {
 }
 
 /** How a run of the run log stands. */
-export type CronRunState = 'going' | 'success' | 'error' | 'missed' | 'interrupted' | 'open';
+export type CronRunState = 'going' | 'success' | 'error' | 'stopped' | 'missed' | 'interrupted' | 'open';
 
 /**
- * The state of a run of the run log. A run without a result goes on when
+ * The state of a run of the run log. A run that somebody stopped (`stopped`)
+ * did not fail: nothing shows it as a failure. A run without a result goes on when
  * the server says so (`going`), or was left without one for good when Nerve
  * stopped during it (`interrupted`). Else it is `open`: it has no result
  * yet, and the server does not run it (another process can).
@@ -52,7 +53,10 @@ export type CronRunState = 'going' | 'success' | 'error' | 'missed' | 'interrupt
 export function cronRunState(
   run: { status: string | null; going?: boolean; interrupted?: boolean },
 ): CronRunState {
-  if (run.status === 'success' || run.status === 'error' || run.status === 'missed') return run.status;
+  if (
+    run.status === 'success' || run.status === 'error'
+    || run.status === 'stopped' || run.status === 'missed'
+  ) return run.status;
   if (run.going) return 'going';
   return run.interrupted ? 'interrupted' : 'open';
 }

@@ -75,6 +75,10 @@ describe('how a run of the run log stands', () => {
     expect(cronRunState({ status: 'missed' })).toBe('missed');
   });
 
+  it('was stopped, not failed, when somebody stopped it', () => {
+    expect(cronRunState({ status: 'stopped', going: false, interrupted: false })).toBe('stopped');
+  });
+
   it('goes on only when the server says so', () => {
     expect(cronRunState({ status: null, going: true })).toBe('going');
     expect(cronRunState({ status: null, going: true, interrupted: false })).toBe('going');

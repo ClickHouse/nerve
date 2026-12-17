@@ -86,7 +86,10 @@ function HistoryPagination() {
 
 /** A run with a start but no end and no status is still going. */
 function runStatus(log: CronLog): CronRunStatus {
-  if (log.status === 'success' || log.status === 'error' || log.status === 'missed') return log.status;
+  if (
+    log.status === 'success' || log.status === 'error'
+    || log.status === 'stopped' || log.status === 'missed'
+  ) return log.status;
   return log.finished_at ? 'missed' : null;
 }
 
@@ -145,7 +148,7 @@ function RunRow({ log, showJob }: { log: CronLog; showJob: boolean }) {
       {open && text && (
         <pre id={detailId}
           className="mx-2 mb-2 px-3 py-2 rounded bg-surface text-xs text-text-muted whitespace-pre-wrap break-words max-h-[240px] overflow-y-auto font-mono">
-          {log.error ? `Error: ${log.error}` : log.output}
+          {log.error ? `${status === 'stopped' ? 'Stopped' : 'Error'}: ${log.error}` : log.output}
         </pre>
       )}
     </li>
