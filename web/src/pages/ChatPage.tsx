@@ -313,6 +313,29 @@ function ChatPageView() {
     else navigate('/chat', { replace: true });
   }, [deleteSession, navigate]);
 
+  const handleDiscardNewChat = useCallback(() => {
+    const discarded = useChatStore.getState().virtualSession?.id;
+    useChatStore.getState().discardVirtualSession();
+    // The view fell back to another session, or to none. An address that
+    // named the discarded chat follows it: that id opens nothing any more.
+    if (discarded && sessionId === discarded) {
+      const next = useChatStore.getState().activeSession;
+      navigate(next ? `/chat/${next}` : '/chat', { replace: true });
+    }
+  }, [sessionId, navigate]);
+
+  // A new chat has a temporary id until the server creates it, at its first
+  // message, upload or review loop. The address then still names the
+  // temporary id, which opens nothing: a reload or a copied link would say
+  // that the session does not exist. The store does the creation, so it is
+  // seen from here: the address takes the real id while this chat is on screen.
+  const adoptedSession = useChatStore(s => s.adoptedSession);
+  useEffect(() => {
+    if (adoptedSession && sessionId === adoptedSession.temporary && activeSession === adoptedSession.real) {
+      navigate(`/chat/${adoptedSession.real}`, { replace: true });
+    }
+  }, [adoptedSession, sessionId, activeSession, navigate]);
+
   // Give the active session's title to the browser tab title (titleStore).
   // Same cleaning rules as the sidebar (strip leading '#' and 'Implement:'
   // prefix). No session title when leaving the chat page or when there's no
@@ -392,6 +415,7 @@ function ChatPageView() {
         agentStatus={agentStatus}
         onCreate={handleCreateSession}
         onDelete={handleDeleteSession}
+        onDiscardNewChat={handleDiscardNewChat}
         collapsed={!sessionListOpen}
         layout={isMobile ? 'drawer' : 'column'}
         onRequestClose={() => setMobileSidebarOpen(false)}

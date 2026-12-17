@@ -78,12 +78,14 @@ type RowDnd = {
  */
 export type SessionListLayout = 'column' | 'drawer' | 'page';
 
-export function SessionSidebar({ sessions, activeSession, agentStatus, onCreate, onDelete, collapsed, layout = 'column', onRequestClose }: {
+export function SessionSidebar({ sessions, activeSession, agentStatus, onCreate, onDelete, onDiscardNewChat, collapsed, layout = 'column', onRequestClose }: {
   sessions: Session[];
   activeSession: string;
   agentStatus: AgentStatus;
   onCreate: () => void;
   onDelete: (id: string) => void;
+  /** Discards the unsent new chat. Without it the chat is discarded and the address stays as it is. */
+  onDiscardNewChat?: () => void;
   collapsed?: boolean;
   layout?: SessionListLayout;
   /** Drawer mode only — tapping the scrim asks the parent to close. */
@@ -659,7 +661,7 @@ export function SessionSidebar({ sessions, activeSession, agentStatus, onCreate,
                 <IconButton
                   label="Discard new chat"
                   size="xs"
-                  onClick={(e) => { e.preventDefault(); e.stopPropagation(); discardVirtualSession(); }}
+                  onClick={(e) => { e.preventDefault(); e.stopPropagation(); (onDiscardNewChat ?? discardVirtualSession)(); }}
                   className="opacity-0 group-hover:opacity-100 transition-opacity"
                 >
                   <X size={13} />
