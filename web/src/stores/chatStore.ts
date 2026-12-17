@@ -252,6 +252,10 @@ interface ChatState {
   // Not-yet-persisted "new chat" from the + button. Materializes in the API
   // on the first sent message; rendered pinned at the top of the sidebar.
   virtualSession: Session | null;
+  // The last new chat that the server created: the temporary id it had here
+  // and the id the server gave it. The chat page reads it to put the real id
+  // in the address, where the temporary one opens nothing once the chat exists.
+  adoptedSession: { temporary: string; real: string } | null;
   // The session on screen when the server does not have it: a link that
   // outlived its session, or a session deleted in another tab. The chat page
   // says so in place of the messages and the composer. It counts only while
@@ -609,6 +613,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
   // so losing the id on reload orphaned the draft. Restoring it brings the
   // half-written prompt back with the chat.
   virtualSession: restoreVirtualSession(),
+  adoptedSession: null,
   missingSession: null,
   // Rehydrated from localStorage so unsent composer text survives a reload.
   drafts: loadDrafts(),
@@ -1289,6 +1294,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
         // Don't yank the view if the user navigated away during the POST.
         ...(state.activeSession === vs.id ? { activeSession: real.id } : {}),
         virtualSession: null,
+        adoptedSession: { temporary: vs.id, real: real.id },
         newChatBackend: null,  // bound into the created session; reset for the next chat
         newChatModels: {},     // ditto — the pick now lives on the session row
         newChatDaybreak: false,   // ditto — the switch now lives on the session row
