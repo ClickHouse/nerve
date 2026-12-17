@@ -66,6 +66,7 @@ from nerve.agent.backends.base import (
     runtime_only_catalog_tools,
 )
 from nerve.agent.backends.images import validate_image_data, validate_image_file
+from nerve.agent.backends.pdfs import PdfPageBudget
 from nerve.agent.cache_policy import cache_ttl_env
 from nerve.agent.interactive import (
     FILE_MODIFY_TOOLS,
@@ -1706,7 +1707,9 @@ class ClaudeClient(AgentClient):
         self._last_entry_uuid = None
         try:
             if turn.images or turn.documents:
-                blocks = self._build_content_blocks(turn)
+                # Off the event loop: checking a PDF decodes and scans the
+                # whole file, megabytes for a long one.
+                blocks = await asyncio.to_thread(self._build_content_blocks, turn)
 
                 async def _prompt():
                     yield {
@@ -1756,6 +1759,9 @@ class ClaudeClient(AgentClient):
         text = self._escape_slash(turn.text)
         if text:
             blocks.append({"type": "text", "text": text})
+        # The PDF page limit holds for the whole message, so all PDFs of
+        # the message share it.
+        pdf_pages = PdfPageBudget()
         for img in (turn.images or []) + (turn.documents or []):
             # Text files are inlined as text context blocks
             if img.get("type") == "text_file":
@@ -1788,6 +1794,28 @@ class ClaudeClient(AgentClient):
                     blocks.append({
                         "type": "text",
                         "text": f"[Image skipped: {img_error}]",
+                    })
+                    continue
+
+            # A PDF over the page limit fills the context, and one over the
+            # API's limit would fail the turn: send a note with its path.
+            if block_type == "document":
+                pdf_error = pdf_pages.admit(img.get("data", ""))
+                if pdf_error:
+                    logger.warning(
+                        "Not attaching a PDF for session %s: %s",
+                        self._spec.session_id[:8], pdf_error,
+                    )
+                    path = img.get("path")
+                    where = (
+                        f" The file is at {path}. Read the parts that you need from there."
+                        if path else
+                        " If the message names the file's saved path, read the "
+                        "parts that you need from there."
+                    )
+                    blocks.append({
+                        "type": "text",
+                        "text": f"[PDF not attached: {pdf_error}.{where}]",
                     })
                     continue
 
