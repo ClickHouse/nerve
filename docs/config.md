@@ -1756,6 +1756,13 @@ The answer of the turn goes to the thread without it. The agent needs it to
 hand the thread to another session: a task or a cron run that gets the
 target posts in the same thread later with `send_channel_message`.
 
+A mention of a person in the text of a message also has the form
+`<@U0123ABCD|Jane Doe>`. The gateway posts `<@U0123ABCD>` in an answer or a
+`send_channel_message` text as a mention, and a plain `@Jane Doe` as text,
+which notifies nobody. So the Session Context of a Slack session has a
+`Mentions` line that tells the agent to write `<@ID>`, and the description of
+`send_channel_message` says the same.
+
 The gateway sends an observation only for a channel where the agent's channel
 policy allows observations, so the policy that the control plane keeps is
 already a grant. `slack.source.gateway_grant: true` makes it the local grant

@@ -2489,6 +2489,8 @@ class AgentEngine:
                 previews=bool(self.config.artifacts_preview_active),
                 code_indexes=code_indexes or None,
                 memory_budget_bytes=self.config.memory.hot_budget_bytes,
+                # Hosted Slack posts <@ID> as a mention; self-hosted does not.
+                slack_mentions=bool(self.config.slack_hosted),
             )
 
             # Observer sessions of a review loop get a context block so the
