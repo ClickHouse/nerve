@@ -14,6 +14,7 @@ names and media types are the sender's text: each shows on one line.
 from __future__ import annotations
 
 import base64
+import codecs
 from pathlib import Path
 from typing import Awaitable, Callable
 
@@ -51,6 +52,38 @@ Saver = Callable[[AttachmentReference, bytes], Awaitable[Path | None]]
 
 def _size_text(size: int) -> str:
     return f"{size / 1024:.0f} KB" if size < 1_000_000 else f"{size / 1_000_000:.1f} MB"
+
+
+def file_label(attachment: AttachmentReference) -> str:
+    """Name, size and type on one line for a file in channel history."""
+    name = label_text(attachment.name) or "unnamed"
+    size = _size_text(attachment.size_bytes) if attachment.size_bytes else "unknown size"
+    if 0 < attachment.size_bytes < 1024:
+        size = f"{attachment.size_bytes} B"
+    return f"{name} ({size}, {label_text(attachment.media_type) or 'unknown type'})"
+
+
+def identify_file(data: bytes) -> tuple[str, str]:
+    """A neutral file name and media type for a file without its history reference."""
+    for signature, extension, media_type in (
+        (b"%PDF-", "pdf", "application/pdf"),
+        (b"\x89PNG\r\n\x1a\n", "png", "image/png"),
+        (b"\xff\xd8\xff", "jpg", "image/jpeg"),
+        ((b"GIF87a", b"GIF89a"), "gif", "image/gif"),
+        ((b"PK\x03\x04", b"PK\x05\x06", b"PK\x07\x08"), "zip", "application/zip"),
+    ):
+        if data.startswith(signature):
+            return f"attachment.{extension}", media_type
+
+    sample = data[:8192]
+    if b"\x00" not in sample:
+        try:
+            codecs.getincrementaldecoder("utf-8")().decode(sample, final=len(sample) == len(data))
+        except UnicodeDecodeError:
+            pass
+        else:
+            return "attachment.txt", "text/plain"
+    return "attachment.bin", "application/octet-stream"
 
 
 def _kind(name: str, media_type: str) -> str:
@@ -165,5 +198,5 @@ async def extract_attachments(
 
 __all__ = [
     "MAX_FILE_BYTES", "MAX_INLINE_BYTES", "MAX_MESSAGE_BYTES", "ZIP_LISTING_ROOM", "Reader", "Saver",
-    "extract_attachments",
+    "extract_attachments", "file_label", "identify_file",
 ]

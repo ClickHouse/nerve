@@ -152,7 +152,7 @@ from nerve.channels.base import (
     OutboundMessage,
     OutboundRefused,
 )
-from nerve.channels.hosted.attachments import extract_attachments
+from nerve.channels.hosted.attachments import MAX_FILE_BYTES, extract_attachments, identify_file
 from nerve.channels.hosted.contract import (
     ConnectionBehaviour,
     ContentPart,
@@ -227,6 +227,7 @@ _MESSAGE_CACHE_MAX = 200
 _HANDLED_CACHE_MAX = 500
 _CONNECTION_CACHE_MAX = 1000
 _TARGET_CACHE_MAX = 1000
+_HISTORY_FILES_MAX = 3200  # One full page of 100 messages with 32 files each.
 _SNIPPET_CHARS = 200
 # Used until a connection advertises its own limits.
 DEFAULT_TEXT_CHARACTERS = 3900
@@ -255,6 +256,11 @@ SEVERAL_READERS = (
     "from this conversation"
 )
 READ_FORBIDDEN = "the channel policy does not allow the agent to read there ({reason})"
+FILE_FORBIDDEN = (
+    "the channel gateway refused the file. Only files of messages that read_channel_messages "
+    "showed in the last 7 days can be read."
+)
+FILE_TOO_LARGE = f"the file exceeds the {MAX_FILE_BYTES // 1_000_000} MB limit"
 # Room kept in a settled card for the answer line.
 _STATUS_ROOM = 256
 # The name of a saved attachment whose own name gives no file name.
@@ -409,7 +415,10 @@ def thread_note(provider: str, target: str, *, reaction: bool = False) -> str:
         if reaction else
         "This message is a reply in a thread, and the earlier messages of the thread are not included. "
     )
-    return opening + f'To read them, call read_channel_messages with channel "{provider}" and target "{target}".'
+    return (
+        opening + f'To read them, call read_channel_messages with channel "{provider}" and target "{target}". '
+        "Their files can be read with read_channel_file."
+    )
 
 
 @dataclass(frozen=True)
@@ -569,6 +578,10 @@ class HostedChannel(BaseChannel):
         )
         # Sessions that a reply in a thread already checked for earlier messages.
         self._thread_checked: collections.OrderedDict[str, None] = collections.OrderedDict()
+        # Metadata only. Each range still requires a gateway decision.
+        self._history_files: collections.OrderedDict[
+            tuple[uuid.UUID, str, str, str], AttachmentReference
+        ] = collections.OrderedDict()
 
     # ------------------------------------------------------------------ #
     #  BaseChannel                                                         #
@@ -1315,29 +1328,7 @@ class HostedChannel(BaseChannel):
         (:func:`decode_history_page`). The events come back in time order,
         oldest first, whatever the order of the page.
         """
-        if not self._switched_on():
-            raise OutboundRefused(self._switched_off_reason())
-        if target.startswith(LINK_PREFIXES):
-            target = self._linked_target(target)
-        elif target.startswith(CHANNEL_NAME_PREFIX):
-            target = await self._named_target(target)
-        conversation, thread = parse_target(target)
-        if not conversation:
-            raise OutboundRefused(f"no {self._provider} conversation ID in the target")
-        if self._is_id is not None and not (self._is_id(conversation) or self._is_channel(conversation)):
-            raise OutboundRefused(f"target must be a {self._provider} conversation ID, not a name")
-        deny = list(self._settings().deny_channels)
-        if deny:
-            # A conversation that the local deny list names is not read, as it
-            # is not posted to. The allow list does not apply: it says where
-            # the agent posts, and a thread that addressed the agent can be
-            # read wherever the gateway delivers its messages.
-            gate = PatternGate("conversation", deny=deny)
-            verdict = gate.check(self._identity(conversation, "", gate))
-            if not verdict.allowed:
-                # The detail names the matching pattern, so it goes to the log only.
-                logger.info("Hosted %s refused a read of messages: %s", self._provider, verdict.reason)
-                raise OutboundRefused(f"the conversation is denied by the {self._provider} channel policy")
+        conversation, thread = await self._history_target(target)
         if cursor and not valid_identifier(cursor):
             raise OutboundRefused("the cursor is not the cursor of an earlier page")
         connection = await self._history_connection(conversation)
@@ -1365,6 +1356,10 @@ class HostedChannel(BaseChannel):
         except Rejected as error:
             logger.warning("Hosted %s history page of %s was refused: %s", self._provider, target, error)
             raise OperationFailed(HISTORY_READ, "unavailable", local=True, detail=error.detail) from None
+        for event in page.events:
+            for attachment in event.attachments:
+                key = (connection, conversation, event.message.id, attachment.id)
+                _remember(self._history_files, key, attachment, _HISTORY_FILES_MAX)
         # A conversation page comes newest first, so it is turned before the
         # sort, which keeps the messages of one instant in their order.
         events = page.events if thread else page.events[::-1]
@@ -1373,6 +1368,71 @@ class HostedChannel(BaseChannel):
             events=tuple(sorted(events, key=lambda event: event.occurred_at)),
             next_cursor=page.next_cursor,
         )
+
+    async def read_file(
+        self, target: str, message_id: str, file_id: str, session_id: str,
+    ) -> tuple[Path, AttachmentReference]:
+        """Save one file of a history message in the calling session's uploads."""
+        if not valid_identifier(message_id) or not valid_identifier(file_id):
+            raise OutboundRefused("use the message ID and file ID from read_channel_messages")
+        conversation, thread = await self._history_target(target)
+        connection = await self._history_connection(conversation)
+        key = (connection, conversation, message_id, file_id)
+        attachment = self._history_files.get(key) or AttachmentReference(id=file_id)
+        size = attachment.size_bytes
+        if size > MAX_FILE_BYTES:
+            raise OutboundRefused(FILE_TOO_LARGE)
+        origin = message_target(conversation, thread, message_id)
+        try:
+            data = await self._read_attachment(connection, origin, attachment, size or MAX_FILE_BYTES + 1)
+        except OperationFailed as error:
+            if error.outcome == "forbidden" and error.reason_code == "policy_denied":
+                raise OutboundRefused(FILE_FORBIDDEN) from error
+            if error.outcome == "forbidden":
+                raise OutboundRefused("the channel gateway refused the file") from error
+            if error.outcome == "unavailable" and error.reason_code == "not_found":
+                raise OutboundRefused("the file or its message is gone") from error
+            raise
+        if len(data) > MAX_FILE_BYTES:
+            raise OutboundRefused(FILE_TOO_LARGE)
+        if size and len(data) != size:
+            raise OperationFailed("file_read", "unavailable", local=True, detail="incomplete file")
+
+        name, media_type = attachment.name, label_text(attachment.media_type)
+        if not name or not media_type:
+            fallback_name, fallback_type = identify_file(data)
+            name = name or fallback_name
+            media_type = media_type or fallback_type
+        saved = AttachmentReference(
+            id=file_id, name=safe_file_name(name, _SAVED_FILE_NAME), media_type=media_type, size_bytes=len(data),
+        )
+        path = await self._save_attachment(session_id, saved, data)
+        if path is None:
+            raise OSError("could not save the file in the session's uploads")
+        return path, saved
+
+    async def _history_target(self, target: str) -> tuple[str, str | None]:
+        """Resolve the target of a message or file read and apply the local deny list."""
+        if not self._switched_on():
+            raise OutboundRefused(self._switched_off_reason())
+        if target.startswith(LINK_PREFIXES):
+            target = self._linked_target(target)
+        elif target.startswith(CHANNEL_NAME_PREFIX):
+            target = await self._named_target(target)
+        conversation, thread = parse_target(target)
+        if not conversation:
+            raise OutboundRefused(f"no {self._provider} conversation ID in the target")
+        if self._is_id is not None and not (self._is_id(conversation) or self._is_channel(conversation)):
+            raise OutboundRefused(f"target must be a {self._provider} conversation ID, not a name")
+        deny = list(self._settings().deny_channels)
+        if deny:
+            # The allow list applies only to posts.
+            gate = PatternGate("conversation", deny=deny)
+            verdict = gate.check(self._identity(conversation, "", gate))
+            if not verdict.allowed:
+                logger.info("Hosted %s refused a read: %s", self._provider, verdict.reason)
+                raise OutboundRefused(f"the conversation is denied by the {self._provider} channel policy")
+        return conversation, thread
 
     async def _history_connection(self, conversation_id: str) -> uuid.UUID:
         """The connection that reads the messages of *conversation_id*.
@@ -1614,9 +1674,18 @@ class HostedChannel(BaseChannel):
         Each complete file is saved for *session_id*, the session of the
         turn (see :meth:`_save_attachment`).
         """
+        async def read(attachment: AttachmentReference, length: int) -> bytes | None:
+            try:
+                return await self._read_attachment(event.connection_id, _origin(event), attachment, length)
+            except OperationFailed as error:
+                logger.warning(
+                    "Hosted %s attachment %s was not read: %s", self._provider, attachment.id, _why(error),
+                )
+                return None
+
         context, blocks = await extract_attachments(
             event.attachments,
-            functools.partial(self._read_attachment, event),
+            read,
             functools.partial(self._save_attachment, session_id),
         )
         if context:
@@ -1665,9 +1734,9 @@ class HostedChannel(BaseChannel):
         return await self.router.get_last_session(message.channel_key)
 
     async def _read_attachment(
-        self, event: Event, attachment: AttachmentReference, length: int,
-    ) -> bytes | None:
-        """Read up to *length* bytes of an attachment, or ``None`` on failure.
+        self, connection: uuid.UUID, origin: MessageTarget, attachment: AttachmentReference, length: int,
+    ) -> bytes:
+        """Read up to *length* bytes of an attachment, raising OperationFailed on failure.
 
         One read brings at most one transfer, so the file is read in ranges
         of at most :data:`MAX_TRANSFER_BYTES` from its start. A range that
@@ -1676,27 +1745,25 @@ class HostedChannel(BaseChannel):
         A read names the attachment by its ID only: its name, type, and size
         stay here.
         """
-        if self._operations is None or self._foreign(event.connection_id):
-            return None
-        target = AttachmentTarget(origin=_origin(event), attachment=AttachmentReference(id=attachment.id))
+        if self._operations is None or self._foreign(connection):
+            raise OperationFailed("file_read", "unavailable", local=True)
+        target = AttachmentTarget(origin=origin, attachment=AttachmentReference(id=attachment.id))
         ranges: list[bytes] = []
         offset = 0
-        try:
-            while offset < length:
-                asked = min(MAX_TRANSFER_BYTES, length - offset)
-                data = await self._operations.read(event.connection_id, "file_read", FileReadOperation(
-                    target=target, offset_bytes=offset, length_bytes=asked,
-                ))
-                ranges.append(data)
-                offset += len(data)
-                if len(data) < asked:
-                    break
-        except OperationFailed as error:
-            # The file name is the sender's text, so the log names the ID only.
-            logger.warning(
-                "Hosted %s attachment %s was not read: %s", self._provider, attachment.id, _why(error),
-            )
-            return None
+        while offset < length:
+            # The gateway refuses a range starting at EOF. For an unknown
+            # size, overlap one byte so an exact transfer also has a valid tail.
+            overlap = 1 if offset and not attachment.size_bytes else 0
+            asked = min(MAX_TRANSFER_BYTES, length - offset + overlap)
+            data = await self._operations.read(connection, "file_read", FileReadOperation(
+                target=target, offset_bytes=offset - overlap, length_bytes=asked,
+            ))
+            if overlap and data[:1] != ranges[-1][-1:]:
+                raise OperationFailed("file_read", "unavailable", local=True, detail="file changed during read")
+            ranges.append(data[overlap:])
+            offset += len(data) - overlap
+            if len(data) < asked:
+                break
         return b"".join(ranges)
 
     async def _save_attachment(

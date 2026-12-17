@@ -162,6 +162,7 @@ class TestDefaultRegistry:
             # notifications
             "notify", "ask_user", "react", "send_sticker", "send_file",
             "send_channel_message", "list_channel_conversations", "read_channel_messages",
+            "read_channel_file",
             # forms
             "ask_form",
             # mcp admin
