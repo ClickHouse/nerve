@@ -27,6 +27,7 @@ import os
 import re
 import stat
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 from claude_agent_sdk import ClaudeAgentOptions
@@ -610,6 +611,33 @@ async def test_a_missing_source_fails_once_and_says_so(tmp_path, db, found_by):
     await _run(engine, fork_id, "again")
     last = backend.specs[-1]
     assert (last.fork, last.resume_native_id) == (False, None)
+
+
+@pytest.mark.asyncio
+async def test_a_chat_whose_conversation_is_gone_is_not_forked(tmp_path, db):
+    engine, backend, fork_id = await _setup(tmp_path, db, [])
+    backend.missing.add(PARENT_NATIVE)
+
+    with pytest.raises(ValueError, match="agent history has expired"):
+        await engine.fork_session("parent", None, None, actor=None)
+    assert [s["id"] for s in await db.list_child_sessions("parent")] == [fork_id]
+
+
+@pytest.mark.asyncio
+async def test_the_status_of_a_chat_whose_conversation_is_gone_says_so(tmp_path, db, monkeypatch):
+    from nerve.gateway import server
+
+    engine, backend, _fork_id = await _setup(tmp_path, db, [])
+    monkeypatch.setattr(server, "_engine", engine)
+    sent: list[dict] = []
+    websocket = SimpleNamespace(send_json=AsyncMock(side_effect=sent.append))
+    row = await db.get_session("parent")
+
+    await server._send_session_status(websocket, "parent", False, row, agents={})
+    backend.missing.add(PARENT_NATIVE)
+    await server._send_session_status(websocket, "parent", False, row, agents={})
+
+    assert [message["history_expired"] for message in sent] == [False, True]
 
 
 @pytest.mark.asyncio

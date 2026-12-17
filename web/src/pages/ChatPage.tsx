@@ -22,7 +22,7 @@ import { StopAllDialog } from '../components/Chat/agents/StopAllDialog';
 import { StopEscalationBanner } from '../components/Chat/agents/StopEscalationBanner';
 import { ReviewLoopCard } from '../components/Chat/ReviewLoopCard';
 import { SessionCreator } from '../components/Chat/ActorLabel';
-import { Loader2, Files, GitBranch, ListChecks } from '../components/ui/icons';
+import { AlertTriangle, Loader2, Files, GitBranch, ListChecks } from '../components/ui/icons';
 import { Button, PaneToggle } from '../components/ui';
 import { api } from '../api/client';
 import { useKeyboardShortcuts } from '../hooks/useKeyboardShortcuts';
@@ -162,7 +162,9 @@ function ChatPageView() {
   // Forkable = a real session with a native conversation to branch from, on
   // a backend that can branch it.
   const backendOptions = useChatStore(s => s.backendOptions);
+  const historyExpired = useChatStore(s => s.historyExpired);
   const canForkSession = !!activeSessionRow?.sdk_session_id
+    && !historyExpired
     && backendCanFork(backendOptions, activeSessionRow.backend);
 
   // Below `md` the session list becomes an off-canvas drawer. Its open state is
@@ -693,6 +695,19 @@ function ChatPageView() {
 
           <InteractiveQuestionCard />
           <ApprovalCard />
+
+          {historyExpired && !sessionMissing && (
+            <div
+              role="status"
+              className="mx-4 mt-2 flex items-center gap-2 px-3 py-2 rounded-lg border border-warning-border bg-warning-bg text-warning text-xs shrink-0"
+            >
+              <AlertTriangle size={14} className="shrink-0" aria-hidden="true" />
+              <span>
+                The agent's history of this chat has expired: it does not see the messages above,
+                and the next message starts a new conversation.
+              </span>
+            </div>
+          )}
 
           {/* What a Stop could not do alone (force, or confirm stopping agents). */}
           <StopEscalationBanner />

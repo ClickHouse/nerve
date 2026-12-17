@@ -29,7 +29,7 @@ export type WSMessage =
   | { type: 'session_langfuse'; session_id: string; langfuse_trace: boolean }
   // `agents` is the roster snapshot, sent on every bind and switch (also when
   // the session is idle); `buffered_events` only while a turn runs.
-  | { type: 'session_status'; session_id: string; is_running: boolean; status?: string; serving_model?: string | null; buffered_events?: WSMessage[]; agents?: AgentSnapshot }
+  | { type: 'session_status'; session_id: string; is_running: boolean; status?: string; serving_model?: string | null; history_expired?: boolean; buffered_events?: WSMessage[]; agents?: AgentSnapshot }
   | { type: 'session_forked'; source_id: string; fork_id: string; title: string }
   | { type: 'session_resumed'; session_id: string }
   | { type: 'session_archived'; session_id: string }

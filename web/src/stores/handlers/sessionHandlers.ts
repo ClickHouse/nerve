@@ -22,6 +22,7 @@ export function emptyChatView(): Partial<ChatState> {
     messages: [], messagesHasMore: false, loadingEarlier: false,
     streamingBlocks: [], isStreaming: false,
     agentStatus: { state: 'idle' }, contextUsage: null, backendStatus: null, servingModel: null,
+    historyExpired: false,
     currentTodos: [], currentCCTasks: [], pendingInteraction: null,
     planSummaries: {}, planEditRequest: null,
     panels: [], activePanelId: null, panelVisible: false,
@@ -129,6 +130,7 @@ export function handleSessionStatus(
   // badge. Its change events reach a session only while it is on screen, so
   // every bind says where the session is now.
   if (msg.serving_model !== undefined) set({ servingModel: msg.serving_model });
+  if (msg.history_expired !== undefined) set({ historyExpired: msg.history_expired });
   // The roster snapshot rides on every bind and switch, idle sessions included.
   if (msg.agents) {
     useAgentStore.getState().hydrate(msg.agents);

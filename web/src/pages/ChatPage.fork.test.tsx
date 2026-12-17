@@ -1,4 +1,4 @@
-import { fireEvent, render as renderAlone, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render as renderAlone, screen, waitFor } from '@testing-library/react';
 import type { ReactElement } from 'react';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -89,6 +89,20 @@ describe('Fork in the chat header', () => {
     await waitFor(() => expect(forkButton()).not.toBeNull());
     pressForkShortcut();
     await waitFor(() => expect(mocks.calls.forkSession).toHaveBeenCalledWith(SESSION, undefined));
+  });
+
+  it('is not offered once the agent history of the chat expired, and the chat says so', async () => {
+    await open('claude', 'claude-opus-5');
+    await waitFor(() => expect(forkButton()).not.toBeNull());
+
+    act(() => useChatStore.getState().handleWSMessage({
+      type: 'session_status', session_id: SESSION, is_running: false, history_expired: true,
+    }));
+
+    expect(forkButton()).toBeNull();
+    expect(screen.getByText(/history of this chat has expired/)).toBeInTheDocument();
+    pressForkShortcut();
+    expect(mocks.calls.forkSession).not.toHaveBeenCalled();
   });
 
   it('is not offered for an Antigravity chat, on the button or the shortcut', async () => {

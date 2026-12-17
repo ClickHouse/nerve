@@ -2215,11 +2215,7 @@ class AgentEngine:
                 )
             except (TypeError, ValueError):
                 session_meta = {}
-            session_cwd = str(
-                (session or {}).get("cwd")
-                or session_meta.get("codex_cwd")
-                or self.config.workspace
-            )
+            session_cwd = self._session_cwd(session)
 
             # The session's own effort pick (None = Default). Read from the
             # row each time, like the model, so a change made between turns
@@ -4340,6 +4336,22 @@ class AgentEngine:
             return {}
         return meta if isinstance(meta, dict) else {}
 
+    def _session_cwd(self, session: dict | None) -> str:
+        return str(
+            (session or {}).get("cwd")
+            or self._row_metadata(session).get("codex_cwd")
+            or self.config.workspace
+        )
+
+    def native_history_missing(self, session: dict) -> bool:
+        """True when the backend no longer has the native conversation of a
+        chat that had one: Claude Code deletes old transcripts."""
+        native_id = session.get("sdk_session_id")
+        backend = self._backends.get(str(session.get("backend") or "claude"))
+        if not native_id or backend is None:
+            return False
+        return not backend.validate_resume_target(native_id, self._session_cwd(session))
+
     @staticmethod
     async def _turn_refusal(client: AgentClient) -> str | None:
         """Why the client's runtime will not start the next turn, if it says
@@ -4389,6 +4401,11 @@ class AgentEngine:
             raise ValueError(
                 f"A chat on the {backend.name} backend cannot be forked: its "
                 "runtime cannot branch a conversation",
+            )
+        if self.native_history_missing(parent):
+            raise ValueError(
+                "This chat cannot be forked: its agent history has expired, so "
+                "a fork would start without it. Start a new chat instead.",
             )
 
         fork = await self.sessions.fork_session(

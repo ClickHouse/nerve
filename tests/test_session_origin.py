@@ -331,6 +331,7 @@ async def test_web_and_rest_sessions(install):
             "/api/chat", headers=headers, json={"session_id": "rest-new", "message": "hi"},
         )
         await install.db.update_session_fields(web["id"], {"sdk_session_id": "native-1"})
+        install.engine._backends["claude"].validate_resume_target = lambda *_: True
         fork = (await client.post(
             "/api/sessions/fork", headers=headers, json={"source_session_id": web["id"]},
         )).json()

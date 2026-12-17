@@ -1294,9 +1294,10 @@ What the source's widgets saved (see [Widgets](#widgets)) is not copied:
 the widgets of the fork start as the agent wrote them.
 
 Errors: `404` unknown source; `409` not forkable — the source has no native
-conversation yet (no completed turn), or the anchor message has no native
-turn mapping (sessions predating per-turn recording can only be forked
-whole).
+conversation yet (no completed turn), its backend no longer has that
+conversation (Claude Code deletes transcripts older than its
+`cleanupPeriodDays`), or the anchor message has no native turn mapping
+(sessions predating per-turn recording can only be forked whole).
 
 ```json
 Request:  { "source_session_id": "main", "at_message_id": "42", "title": "My Fork" }
@@ -3215,9 +3216,11 @@ those for another session. Events marked *global* go to every socket.
 
 // Sent on every bind (connect and switch_session): running state, lifecycle
 // status, the model that answers in place of the session's own (null while
-// its own does; the web UI names it in the chat header), the agent snapshot,
-// and the turn's buffered events when a turn runs
-{ type: "session_status", session_id: "abc123", is_running: true, status: "active", serving_model: null, buffered_events?: [...], agents: AgentSnapshot }
+// its own does; the web UI names it in the chat header), whether the agent
+// no longer has the chat's earlier messages (history_expired: the backend
+// deleted the conversation; the web UI says so above the composer and offers
+// no fork), the agent snapshot, and the turn's buffered events when a turn runs
+{ type: "session_status", session_id: "abc123", is_running: true, status: "active", serving_model: null, history_expired: false, buffered_events?: [...], agents: AgentSnapshot }
 { type: "session_switched", session_id: "abc123" }
 // The answer to a switch_session that names a session that does not exist: a
 // link that outlived its session, or a session deleted in another tab. The
