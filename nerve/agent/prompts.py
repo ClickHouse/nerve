@@ -1103,6 +1103,18 @@ TEXT_RENDERING_NOTE = (
     "diagrams or charts. Do not emit ```mermaid, ```vega-lite or ```svg "
     "blocks here; give the structure as words or a list."
 )
+# The Session Context's "Mentions" line for a session read on hosted Slack.
+# The prompt names each person of a message as <@ID|name>
+# (nerve/channels/hosted/channel.py, _mention_text). The channel gateway
+# posts <@ID> as a mention and escapes all other angle brackets, so a plain
+# @name notifies nobody. Self-hosted Slack shows @name without the ID and
+# escapes the form, so its sessions do not get the line.
+SLACK_MENTION_SOURCE = "slack"
+SLACK_MENTION_NOTE = (
+    "- **Mentions:** to mention a person, write `<@ID>` with the ID from "
+    "the `<@ID|name>` that names the person in a message. A plain `@name` "
+    "is only text and notifies nobody."
+)
 # The widget sentences of the "Rendering" line: the web chat also draws a
 # fenced ```widget block, a small piece of HTML, live inside the message
 # (web/src/components/Chat/widgets). It draws it in the sandbox frame of MCP
@@ -1204,6 +1216,18 @@ def rendering_note(source: str, widgets: bool = False, previews: bool = False) -
     return note
 
 
+def mention_note(source: str, slack_mentions: bool = False) -> str:
+    """The "Mentions" line for a session read on ``source``, with its line
+    break before it, or empty.
+
+    ``slack_mentions`` says that Slack runs through the channel gateway
+    (:attr:`nerve.config.NerveConfig.slack_hosted`). Only a Slack session
+    then gets the line (:data:`SLACK_MENTION_NOTE`). It depends on the
+    source and the configuration only, so the prompt stays static.
+    """
+    return f"\n{SLACK_MENTION_NOTE}" if slack_mentions and source == SLACK_MENTION_SOURCE else ""
+
+
 # Tells the agent to offer a cron job for work the person will probably want
 # again. Only sessions that a person chats in get it (INTERACTIVE_SOURCES, by
 # the session's own surface as for the "Rendering" line): a cron, hook or
@@ -1252,6 +1276,7 @@ def build_system_prompt(
     previews: bool = False,
     code_indexes: list[str] | None = None,
     memory_budget_bytes: int = 0,
+    slack_mentions: bool = False,
 ) -> str:
     """Build the system prompt for the agent.
 
@@ -1274,6 +1299,8 @@ def build_system_prompt(
     of a web session is still read in the web chat. ``widgets`` adds the
     ```widget sentences to the "Rendering" line for a source that renders
     (:func:`rendering_note`), and ``previews`` the sentences of a sent page.
+    ``slack_mentions`` adds the "Mentions" line after it for a session read
+    on Slack (:func:`mention_note`).
 
     ``static=True`` (default) renders a prompt that is byte-identical for
     every session of the same workspace, source and tool set: the
@@ -1349,6 +1376,7 @@ def build_system_prompt(
     except Exception:
         today = datetime.now().strftime("%Y-%m-%d")
 
+    mentions = mention_note(rendering_source or source, slack_mentions)
     if static:
         # No per-session bytes here (see the docstring): the id and the
         # recall land in the first user message. The pointer below is
@@ -1360,7 +1388,7 @@ def build_system_prompt(
         )
         context = f"""# Session Context
 - **Source:** {source}
-{rendering_note(rendering_source or source, widgets, previews)}
+{rendering_note(rendering_source or source, widgets, previews)}{mentions}
 - **Current date:** {today}
 - **Workspace:** {workspace}
 
@@ -1371,7 +1399,7 @@ this conversation's first user message.{live}"""
         context = f"""# Session Context
 - **Session ID:** {session_id}
 - **Source:** {source}
-{rendering_note(rendering_source or source, widgets, previews)}
+{rendering_note(rendering_source or source, widgets, previews)}{mentions}
 - **Current date:** {today}
 - **Workspace:** {workspace}"""
     parts.append(context)
