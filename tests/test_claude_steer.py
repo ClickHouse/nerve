@@ -18,9 +18,13 @@ from claude_agent_sdk.types import ToolResultBlock, ToolUseBlock
 
 import nerve.agent.backends.claude as claude_module
 from nerve.agent.backends import events as ev
-from nerve.agent.backends.base import SessionSpec, TurnInput
+from nerve.agent.backends.base import SessionSpec, TransportDiedError, TurnInput
 from nerve.agent.backends.claude import ClaudeBackend, ClaudeClient, _sum_usage
 from nerve.config import NerveConfig
+
+
+# Pushed into the stream: the runtime exited (the stream ends with no result).
+EXITED = object()
 
 
 class _SDK:
@@ -59,6 +63,10 @@ class _SDK:
         async def gen():
             while True:
                 message = await self.stream.get()
+                if message is EXITED:
+                    return
+                if isinstance(message, Exception):
+                    raise message
                 yield message
                 if isinstance(message, ResultMessage):
                     return
@@ -273,15 +281,22 @@ async def test_without_its_echo_the_message_is_taken_back(fast_follow):
 
 
 @pytest.mark.asyncio
-async def test_a_message_that_the_cli_kept_counts_as_arrived(fast_follow):
+async def test_a_message_that_the_cli_kept_is_read_on_to_its_answer(fast_follow):
     sdk = _SDK()
     sdk.cancel_answer = {"cancelled": False}
     client = _client(sdk)
-    task, _events = await _turn(client)
+    task, events = await _turn(client)
     assert await client.steer(TurnInput(text="x"), "m1")
     sdk.push(_result())
-    await asyncio.wait_for(task, 2)
+    await _until(lambda: sdk.log == ["cancel_async_message:m1"])
+    await asyncio.sleep(0.1)
+    assert not task.done()
     assert client.arrived_steers() == {"m1"}
+    sdk.push(_echo("x", "m1"), _text("late"), _result(total_cost_usd=0.02))
+    await asyncio.wait_for(task, 2)
+    assert [e.client_msg_id for e in events if isinstance(e, ev.SteerDelivered)] == ["m1"]
+    (done,) = _completed(events)
+    assert (done.status, done.total_cost_usd, done.num_turns) == ("completed", 0.02, 2)
 
 
 @pytest.mark.asyncio
@@ -292,9 +307,47 @@ async def test_a_cli_that_cannot_take_it_back_keeps_it(fast_follow):
     task, _events = await _turn(client)
     assert await client.steer(TurnInput(text="x"), "m1")
     sdk.push(_result())
-    await asyncio.wait_for(task, 2)
+    await _until(lambda: sdk.log == ["cancel_async_message:m1"])
     # The CLI runs it itself: the engine must not queue it too.
     assert client.arrived_steers() == {"m1"}
+    sdk.push(_echo("x", "m1"), _result())
+    await asyncio.wait_for(task, 2)
+
+
+@pytest.mark.asyncio
+async def test_a_runtime_that_ends_before_the_echo_keeps_the_first_answer():
+    sdk = _SDK()
+    client = _client(sdk)
+    task, events = await _turn(client)
+    assert await client.steer(TurnInput(text="x"), "m1")
+    sdk.push(_text("facts"), _result(), EXITED)
+    await asyncio.wait_for(task, 2)
+    (done,) = _completed(events)
+    assert done.status == "completed"
+    # Unread: the engine queues it, and a new runtime runs it.
+    assert client.arrived_steers() == set()
+
+
+@pytest.mark.asyncio
+async def test_a_stream_error_before_the_echo_keeps_the_first_answer():
+    sdk = _SDK()
+    client = _client(sdk)
+    task, events = await _turn(client)
+    assert await client.steer(TurnInput(text="x"), "m1")
+    sdk.push(_result(), RuntimeError("stream broke"))
+    await asyncio.wait_for(task, 2)
+    assert [e.status for e in _completed(events)] == ["completed"]
+
+
+@pytest.mark.asyncio
+async def test_a_runtime_that_ends_after_the_echo_fails_the_turn():
+    sdk = _SDK()
+    client = _client(sdk)
+    task, _events = await _turn(client)
+    assert await client.steer(TurnInput(text="x"), "m1")
+    sdk.push(_result(), _echo("x", "m1"), EXITED)
+    with pytest.raises(TransportDiedError):
+        await asyncio.wait_for(task, 2)
 
 
 @pytest.mark.asyncio
@@ -342,8 +395,29 @@ async def test_stop_while_the_turn_waits_for_the_cli_turn_ends_it(fast_follow, m
     await _until(lambda: sdk.responses == 2)
     await client.interrupt()
     await asyncio.wait_for(task, 1)
-    assert len(_completed(events)) == 1
+    (done,) = _completed(events)
+    assert done.status == "interrupted"
     assert client.arrived_steers() == set()
+
+
+@pytest.mark.asyncio
+async def test_stop_while_the_cli_turn_starts_reads_its_interrupted_result(fast_follow, monkeypatch):
+    monkeypatch.setattr(claude_module, "STEER_FOLLOW_WAIT", 30.0)
+    sdk = _SDK()
+    sdk.cancel_answer = {"cancelled": False}
+    client = _client(sdk)
+    task, events = await _turn(client)
+    assert await client.steer(TurnInput(text="x"), "m1")
+    sdk.push(_result())
+    await _until(lambda: sdk.responses == 2)
+    await client.interrupt()
+    await asyncio.sleep(0.2)
+    assert not task.done()
+    sdk.push(_echo("x", "m1"), _result(terminal_reason="aborted_streaming"))
+    await asyncio.wait_for(task, 2)
+    (done,) = _completed(events)
+    assert done.status == "interrupted"
+    assert [e.client_msg_id for e in events if isinstance(e, ev.SteerDelivered)] == ["m1"]
 
 
 @pytest.mark.asyncio

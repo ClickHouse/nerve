@@ -1647,12 +1647,16 @@ class _Steers:
 
     ``unread``: written to the CLI, not yet echoed back (in send order).
     ``arrived``: the model has them (their echo came, or the CLI kept them
-    when asked to take them back). ``turn_open``: a turn runs that takes
-    steered messages (from ``start_turn`` until its last result)."""
+    when asked to take them back). ``kept``: the ones that the CLI kept, and
+    whose echo did not come yet. ``turn_open``: a turn runs that takes
+    steered messages (from ``start_turn`` until its last result).
+    ``stopped``: :meth:`ClaudeClient.interrupt` ran during the turn."""
 
     unread: dict[str, None] = field(default_factory=dict)
     arrived: set[str] = field(default_factory=set)
+    kept: set[str] = field(default_factory=set)
     turn_open: bool = False
+    stopped: bool = False
 
 
 def _sum_usage(a: dict[str, Any], b: dict[str, Any]) -> dict[str, Any]:
@@ -1782,7 +1786,9 @@ class ClaudeClient(AgentClient):
         steers = self._steer_state()
         steers.unread.clear()
         steers.arrived.clear()
+        steers.kept.clear()
         steers.turn_open = False
+        steers.stopped = False
         try:
             if turn.images or turn.documents:
                 # Off the event loop: checking a PDF decodes and scans the
@@ -1871,6 +1877,9 @@ class ClaudeClient(AgentClient):
             return None
         steers = self._steer_state()
         msg_id = getattr(message, "uuid", None)
+        if msg_id and msg_id in steers.kept:
+            steers.kept.discard(msg_id)
+            return msg_id
         if not msg_id or msg_id not in steers.unread:
             return None
         del steers.unread[msg_id]
@@ -1906,6 +1915,7 @@ class ClaudeClient(AgentClient):
             del steers.unread[msg_id]
             if not (isinstance(answer, dict) and answer.get("cancelled") is True):
                 steers.arrived.add(msg_id)
+                steers.kept.add(msg_id)
 
         await asyncio.gather(*(cancel(msg_id) for msg_id in list(steers.unread)))
 
@@ -2043,8 +2053,13 @@ class ClaudeClient(AgentClient):
         ended before its next step), the CLI answers it in a turn of its own,
         so the turn goes on to that turn's result, and one ``TurnCompleted``
         covers both (:func:`_merge_results`). Without its echo within
-        ``STEER_FOLLOW_WAIT`` seconds, or once :meth:`interrupt` took it
-        back, the turn ends with the results so far.
+        ``STEER_FOLLOW_WAIT`` seconds, or after a Stop, the client takes the
+        message back. Then the turn ends with the results so far (after a
+        Stop as interrupted), and the engine queues the message. When the
+        CLI keeps it, the turn goes on to the result of the CLI's turn. When
+        the runtime ends before the echo, the turn also ends with the
+        results so far. A failure after the echo fails the turn, as any
+        failure during a turn does.
         """
         idle_timeout = self._spec.idle_timeout
         untraced = lf_observability.read_untraced(self._sdk, self._spec.session_id)
@@ -2076,6 +2091,16 @@ class ClaudeClient(AgentClient):
                     else:
                         message = await response_iter.__anext__()
                 except StopAsyncIteration:
+                    if follow_until is not None:
+                        # The runtime ended after the turn's answer, before
+                        # it read the steered messages: they stay unread,
+                        # and the engine queues them.
+                        logger.warning(
+                            "Claude session %s: the runtime ended before it read "
+                            "a steered message", self._spec.session_id[:8],
+                        )
+                        yield self._held_result(held)
+                        return
                     # The stream ended with no result and no error, which
                     # means the runtime already exited (a non-zero exit
                     # raises instead). base.py requires a terminal event,
@@ -2085,11 +2110,16 @@ class ClaudeClient(AgentClient):
                     ) from None
                 except asyncio.TimeoutError:
                     if follow_until is not None:
-                        if steers.unread and loop.time() < follow_until:
+                        if steers.unread and not steers.stopped and loop.time() < follow_until:
                             continue
                         steers.turn_open = False
                         await self._cancel_unread_steers()
-                        yield held
+                        if steers.kept:
+                            # The CLI has the message: read on to the result
+                            # of its turn (after a Stop, an interrupted one).
+                            follow_until = None
+                            continue
+                        yield self._held_result(held)
                         return
                     if defer_idle_timeout(
                         self._spec.interactive, self._spec.session_id,
@@ -2103,6 +2133,15 @@ class ClaudeClient(AgentClient):
                         idle_timeout, self._spec.session_id,
                     )
                     raise
+                except Exception as e:
+                    if follow_until is None:
+                        raise
+                    logger.warning(
+                        "Claude session %s: the stream failed before the runtime "
+                        "read a steered message: %s", self._spec.session_id[:8], e,
+                    )
+                    yield self._held_result(held)
+                    return
                 deferred = False
                 delivered = self._steer_echo(message)
                 if delivered is not None:
@@ -2142,6 +2181,17 @@ class ClaudeClient(AgentClient):
                 await response_iter.aclose()
             if untraced:
                 lf_observability.end_untraced(self._sdk)
+
+    def _held_result(self, held: ev.TurnCompleted) -> ev.TurnCompleted:
+        """The end of a turn whose answer was complete while the CLI was to
+        answer a steered message in a turn of its own, which did not start.
+        After a Stop the turn counts as interrupted, as any turn that a Stop
+        ends."""
+        steers = self._steer_state()
+        steers.turn_open = False
+        if steers.stopped:
+            return replace(held, status="interrupted", error="stopped by user")
+        return held
 
     def _translate_and_capture(self, message: Any) -> list[ev.AgentEvent]:
         # Early-capture the SDK session id from any message that carries
@@ -2228,6 +2278,7 @@ class ClaudeClient(AgentClient):
         them too."""
         steers = self._steer_state()
         steers.turn_open = False
+        steers.stopped = True
         if steers.unread:
             await self._cancel_unread_steers()
         query = getattr(self._sdk, "_query", None)
