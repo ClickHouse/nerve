@@ -44,6 +44,7 @@ from nerve.agent.streaming import broadcaster
 from nerve.agent.tools.handlers.notifications import (
     LISTED_TARGETS,
     READ_MESSAGES_NOTE,
+    delete_channel_message_handler,
     list_channel_conversations_handler,
     read_channel_file_handler,
     read_channel_messages_handler,
@@ -337,7 +338,7 @@ class TestSend:
 
         text, is_error = await send_tool(hosted)
 
-        assert not is_error and text.startswith(f"Message sent to slack target {TOOL_TARGET}.")
+        assert not is_error and text.startswith(f"Message sent to slack target {TOOL_TARGET} as message 1700009000.000001.")
         sends = records(hosted, "send")
         assert len(sends) == 2
         assert gaps(sends)[0] >= 0.25
@@ -430,7 +431,7 @@ class TestSendTool:
 
         text, is_error = await send_tool(hosted, text="Deploy **finished**.")
 
-        assert not is_error and text.startswith(f"Message sent to slack target {TOOL_TARGET}.")
+        assert not is_error and text.startswith(f"Message sent to slack target {TOOL_TARGET} as message 1700009000.000001.")
         [send] = hosted.gateway.sent_operations("send")
         assert send["destination"] == {"conversation": {"id": TOOL_TARGET}}
         assert send["content"] == [
@@ -445,6 +446,7 @@ class TestSendTool:
         replied, _ = await send_tool(hosted, target=thread, text="reply")
 
         hint = f"To reply in its thread, use target {thread}."
+        assert "as message 1700009000.000002." in replied
         assert posted.endswith(hint) and replied.endswith(hint)
         assert hosted.gateway.sent_operations("send")[1]["destination"]["thread"] == {"id": "1700009000.000001"}
 
@@ -693,7 +695,7 @@ class TestSendToolPolicy:
         hosted.config.slack.allow_channels = [TOOL_TARGET]
         text, is_error = await send_tool(hosted)
 
-        assert not is_error and text.startswith(f"Message sent to slack target {TOOL_TARGET}.")
+        assert not is_error and text.startswith(f"Message sent to slack target {TOOL_TARGET} as message 1700009000.000001.")
 
     async def test_a_name_rule_in_the_deny_list_refuses_every_conversation(self, hosted):
         await hosted.stream()
@@ -769,7 +771,7 @@ class TestChannelNames:
 
         assert not is_error
         assert text == (
-            f"Message sent to slack target #deploys ({DEPLOYS}). "
+            f"Message sent to slack target #deploys ({DEPLOYS}) as message 1700009000.000001. "
             f"To reply in its thread, use target {DEPLOYS}:1700009000.000001."
         )
         [lookup] = records(hosted, "conversation_lookup")
@@ -784,7 +786,9 @@ class TestChannelNames:
 
         text, _ = await send_tool(hosted, target="#deploys:1700000000.000100")
 
-        assert text.startswith(f"Message sent to slack target #deploys:1700000000.000100 ({DEPLOYS}:1700000000.000100).")
+        assert text.startswith(
+            f"Message sent to slack target #deploys:1700000000.000100 ({DEPLOYS}:1700000000.000100) as message "
+        )
         assert hosted.gateway.sent_operations("conversation_lookup") == [{"name": "deploys"}]
         assert hosted.gateway.sent_operations("send")[0]["destination"] == {
             "conversation": {"id": DEPLOYS}, "thread": {"id": "1700000000.000100"},
@@ -834,8 +838,8 @@ class TestChannelNames:
         by_id, by_id_error = await send_tool(hosted, target=DEPLOYS)
         by_name, by_name_error = await send_tool(hosted, target="#deploys")
 
-        assert not by_id_error and by_id.startswith(f"Message sent to slack target {DEPLOYS}.")
-        assert not by_name_error and by_name.startswith(f"Message sent to slack target #deploys ({DEPLOYS}).")
+        assert not by_id_error and by_id.startswith(f"Message sent to slack target {DEPLOYS} as message ")
+        assert not by_name_error and by_name.startswith(f"Message sent to slack target #deploys ({DEPLOYS}) as message ")
         assert [record["connection_id"] for record in records(hosted, "conversation_lookup")] == [OWN_APP_ID]
         assert [record["connection_id"] for record in records(hosted, "send")] == [OWN_APP_ID, OWN_APP_ID]
         # A lookup records no route.
@@ -861,7 +865,7 @@ class TestChannelNames:
 
         text, is_error = await send_tool(hosted, target="#deploys")
 
-        assert not is_error and text.startswith(f"Message sent to slack target #deploys ({DEPLOYS}).")
+        assert not is_error and text.startswith(f"Message sent to slack target #deploys ({DEPLOYS}) as message ")
         assert [record["connection_id"] for record in records(hosted, "conversation_lookup")] == [OWN_APP_ID]
         # The route of the inbound event, not the connection that lists.
         assert {record["connection_id"] for record in records(hosted, "send")} == {CONNECTION_ID}
@@ -890,7 +894,7 @@ class TestChannelNames:
 
         text, is_error = await send_tool(hosted, target="#deploys")
 
-        assert not is_error and text.startswith("Message sent to slack target #deploys (C0LAST).")
+        assert not is_error and text.startswith("Message sent to slack target #deploys (C0LAST) as message ")
         assert hosted.gateway.sent_operations("send")[0]["destination"] == {"conversation": {"id": "C0LAST"}}
 
     async def test_a_remembered_route_that_now_serves_another_provider_is_refused(self, hosted):
@@ -922,7 +926,7 @@ class TestChannelNames:
 
         text, is_error = await send_tool(hosted, target="#deploys")
 
-        assert not is_error and text.startswith("Message sent to slack target #deploys (G0PRIVATE1).")
+        assert not is_error and text.startswith("Message sent to slack target #deploys (G0PRIVATE1) as message ")
 
     async def test_a_name_with_a_leading_hash_matches_as_at_the_gateway(self, hosted):
         await listing_stream(hosted)
@@ -930,7 +934,7 @@ class TestChannelNames:
 
         text, is_error = await send_tool(hosted, target="##deploys")
 
-        assert not is_error and text.startswith(f"Message sent to slack target ##deploys ({DEPLOYS}).")
+        assert not is_error and text.startswith(f"Message sent to slack target ##deploys ({DEPLOYS}) as message ")
         assert hosted.gateway.sent_operations("conversation_lookup") == [{"name": "deploys"}]
 
     @pytest.mark.parametrize("gateway", ["older", "without_slack", "disconnected"])
@@ -1142,13 +1146,110 @@ class TestListTool:
         assert hosted.gateway.operations == []
 
 # ---------------------------------------------------------------------- #
-#  Reading messages                                                        #
+#  Reading and deleting messages                                           #
 # ---------------------------------------------------------------------- #
 
 
 THREAD = "1700000000.000100"
 THREAD_TARGET = f"{TOOL_TARGET}:{THREAD}"
 PAGE_BYTES = 1048576
+
+
+async def delete_tool(hosted: Hosted, target: str, message_id: str) -> tuple[str, bool]:
+    result = await delete_channel_message_handler(
+        ToolContext(session_id="s1", engine=hosted.router.engine, config=hosted.config),
+        {"channel": "slack", "target": target, "message_id": message_id},
+    )
+    return result.content[0]["text"], result.is_error
+
+
+class TestDeleteTool:
+    async def test_switching_off_slack_stops_tool_calls_but_allows_placeholder_cleanup(self, hosted, tmp_path):
+        await hosted.stream()
+        channel = hosted.runtime.channels["slack"]
+        placeholder = await channel.send_placeholder(TOOL_TARGET, "s1")
+        assert placeholder
+        session = ToolContext(session_id="s1", engine=hosted.router.engine, config=hosted_config(tmp_path))
+        hosted.config.slack.enabled = False
+
+        result = await delete_channel_message_handler(
+            session, {"channel": "slack", "target": TOOL_TARGET, "message_id": placeholder},
+        )
+        assert not result.is_error and "slack is switched off" in result.content[0]["text"]
+        assert not records(hosted, "delete")
+        await channel.delete_message(TOOL_TARGET, placeholder)
+        assert len(records(hosted, "delete")) == 1
+
+    async def test_each_part_of_a_send_has_its_own_id_and_only_the_requested_one_is_removed(self, hosted):
+        stream = await hosted.stream(advertise=False)
+        await stream.advertise(text_characters=5)
+        sent, failed = await send_tool(hosted, target=THREAD_TARGET, text="alpha beta gamma")
+        assert not failed
+        assert sent == (
+            f"Message sent to slack target {THREAD_TARGET} as messages "
+            "1700009000.000001, 1700009000.000002, 1700009000.000003. "
+            f"To reply in its thread, use target {THREAD_TARGET}."
+        )
+
+        message_id = "1700009000.000002"
+        assert await delete_tool(hosted, TOOL_TARGET, message_id) == (
+            f"Deleted message {message_id} in slack target {TOOL_TARGET}.", False,
+        )
+        assert hosted.gateway.sent_operations("delete") == [{"target": {
+            "conversation": {"id": TOOL_TARGET}, "thread": {"id": THREAD}, "message": {"id": message_id},
+        }}]
+
+    async def test_a_name_resolves_without_permission_to_post_or_a_cached_message(self, hosted):
+        await listing_stream(hosted)
+        hosted.config.slack.allow_outbound = False
+        hosted.gateway.script("conversation_lookup", found((DEPLOYS, "deploys")))
+
+        assert await delete_tool(hosted, f"#deploys:{THREAD}", "1700000001.000200") == (
+            f"Deleted message 1700000001.000200 in slack target #deploys:{THREAD}.", False,
+        )
+        assert hosted.gateway.sent_operations("conversation_lookup") == [{"name": "deploys"}]
+        assert hosted.gateway.sent_operations("delete") == [{"target": {
+            "conversation": {"id": DEPLOYS}, "thread": {"id": THREAD}, "message": {"id": "1700000001.000200"},
+        }}]
+
+    @pytest.mark.parametrize(("reply", "reason"), [
+        ({"outcome": "forbidden", "reason_code": "provider_rejected"},
+         "Slack refused: you can delete only messages that you posted"),
+        ({"outcome": "unavailable", "reason_code": "not_found"}, "no such message; it may be deleted already"),
+        ({"outcome": "unsupported"}, "messages in this conversation cannot be deleted"),
+    ])
+    async def test_an_expected_refusal_gives_the_reason(self, hosted, reply, reason):
+        await hosted.stream()
+        hosted.gateway.script("delete", reply)
+        assert await delete_tool(hosted, TOOL_TARGET, THREAD) == (
+            f"Cannot delete message {THREAD} in slack target {TOOL_TARGET}: {reason}", False,
+        )
+        assert len(records(hosted, "delete")) == 1
+
+    @pytest.mark.parametrize("reply", [
+        {"outcome": "unavailable", "reason_code": "provider_unavailable"},
+        {"outcome": "forbidden", "reason_code": "policy_denied"},
+        {"outcome": "ambiguous"},
+    ])
+    async def test_another_failure_is_an_error_without_a_second_delete(self, hosted, reply):
+        await hosted.stream()
+        hosted.gateway.script("delete", reply)
+        text, is_error = await delete_tool(hosted, TOOL_TARGET, THREAD)
+        assert is_error and f"delete operation {reply['outcome']}" in text
+        assert len(records(hosted, "delete")) == 1
+
+    @pytest.mark.parametrize("known", [True, False])
+    async def test_a_shared_app_refuses_deletion_without_a_gateway_operation(self, hosted, known):
+        stream = await listing_stream(hosted, (CONNECTION_ID, SHARED_APP))
+        if known:
+            await direct_turn(hosted, stream)
+            await hosted.turns.wait_for(1)
+            await stream.advertise(connection_id=OWN_APP_ID, operations=LISTING)
+            await hosted.gateway.wait_for(lambda: hosted.runtime.streams.connections("delete"))
+
+        text, is_error = await delete_tool(hosted, "D0DIRECT", THREAD)
+        assert not is_error and text.endswith("messages in this conversation cannot be deleted")
+        assert not records(hosted, "delete")
 
 
 def page_of(*events: dict[str, Any], next_cursor: str | None = None) -> dict[str, Any]:
@@ -1281,6 +1382,17 @@ class TestReadMessages:
 
 
 class TestReadTool:
+    async def test_a_post_of_the_agent_has_its_id_and_the_you_marker(self, hosted):
+        await hosted.stream()
+        own = posted(1, "All green.", author="U0123ABCD", author_kind="bot")
+        own["author"].update(display_name="Example", self=True)
+        hosted.gateway.script("history_read", page_of(own))
+
+        text, is_error = await read_tool(hosted)
+
+        assert not is_error
+        assert "ID 1700000001.000200] <@U0123ABCD|Example> (you): All green." in text
+
     async def test_the_result_names_the_thread_and_shows_each_message_oldest_first(self, hosted):
         await hosted.stream()
         root = history_event(
@@ -1423,7 +1535,7 @@ class TestSendToMessageLink:
         text, is_error = await send_tool(hosted, target=link, text="The fix is merged.")
 
         assert (text, is_error) == (
-            f"Message sent to slack target {link} ({TOOL_TARGET}:{thread}). "
+            f"Message sent to slack target {link} ({TOOL_TARGET}:{thread}) as message 1700009000.000001. "
             f"To reply in its thread, use target {TOOL_TARGET}:{thread}.",
             False,
         )

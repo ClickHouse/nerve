@@ -350,11 +350,14 @@ def describe_author(author: AuthorReference) -> str:
     The author is written as a mention of a user is (:func:`_mention_text`),
     so the ID stays with the name. The display name is the provider's text
     and untrusted, so it is made fit for one line. An author that is not a
-    person has its kind after it, such as ``(bot)``.
+    person has its kind after it, such as ``(bot)``. A history page marks
+    the connection's own bot user with ``(you)``.
     """
     who = _mention_text(ContentReference(
         kind="mention", mention_kind="user", id=label_text(author.id), label=label_text(author.display_name),
     ))
+    if author.self and author.kind == "bot":
+        return f"{who} (you)"
     return who if author.kind == "human" else f"{who} ({label_text(author.kind) or 'unknown'})"
 
 
@@ -673,27 +676,27 @@ class HostedChannel(BaseChannel):
         part, and :class:`OperationFailed` for other failures. A failed part
         stops the message; parts before it stay posted. A part whose frame
         is too large for the stream is split again, as nothing was sent.
-        Returns the thread target of the first part.
+        Records each post in ``message.sent_ids`` and returns the thread
+        target of the first part.
         """
+        message.sent_ids.clear()
         conversation, thread = parse_target(message.target)
         connection = await self._connection(conversation, "send")
         parts = split_text(message.text, self._limits(connection).text_characters)
-        posted = 0
-        first_id = None
         while parts:
             part = parts.pop(0)
             try:
                 sent = await self._post(
-                    connection, conversation, thread, message.target, part, refusal=posted == 0,
+                    connection, conversation, thread, message.target, part, refusal=not message.sent_ids,
                 )
             except OperationFailed as error:
                 if error.local and error.reason_code == "content_too_large" and len(part) > 1:
                     parts[:0] = split_text(part, len(part) // 2)
                     continue
                 raise
-            first_id = first_id or sent.message.id
-            posted += 1
-        thread = thread or first_id
+            message.sent_ids.append(sent.message.id)
+        if not thread and message.sent_ids:
+            thread = message.sent_ids[0]
         return f"{conversation}:{thread}" if thread else None
 
     # ------------------------------------------------------------------ #
@@ -719,6 +722,11 @@ class HostedChannel(BaseChannel):
         candidates = (
             await self._operations.connections(operation, self._provider) if self._operations else set()
         )
+        if operation == "delete" and not candidates and self._operations is not None:
+            # A shared app can send but never advertises deletion, even before
+            # the first event of the conversation has supplied its route.
+            if self._operations.streams.connections("send", self._provider):
+                raise OperationFailed(operation, "unsupported", local=True)
         if len(candidates) == 1:
             return next(iter(candidates))
         channel_route = self._channel_route(conversation_id, candidates) if connection is None else None
@@ -895,14 +903,35 @@ class HostedChannel(BaseChannel):
             self._editing.discard(key)
         self.remember_message(located.conversation.id, message_id, target, body)
 
-    async def delete_message(self, target: str, message_id: str) -> None:
+    async def remove_message(self, target: str, message_id: str, *, placeholder: bool = False) -> None:
+        """Remove one post. Slack checks ownership with the connection's bot token.
+
+        A turn in progress finishes its reply and cleans up its placeholder
+        even if the provider is switched off during the turn.
+        """
+        if not placeholder:
+            if not self._switched_on():
+                raise OutboundRefused(self._switched_off_reason())
+            target = await self._message_target(target)
         try:
             connection, located = await self._locate(target, message_id, "delete")
             await self._perform(connection, "delete", DeleteOperation(target=located))
         except OperationFailed as error:
-            logger.warning("Hosted %s delete in %s failed: %s", self._provider, target, _why(error))
-            return
+            if error.outcome == "forbidden" and error.reason_code == "provider_rejected":
+                raise OutboundRefused("Slack refused: you can delete only messages that you posted") from error
+            if error.outcome == "unavailable" and error.reason_code == "not_found":
+                raise OutboundRefused("no such message; it may be deleted already") from error
+            if error.outcome == "unsupported":
+                raise OutboundRefused("messages in this conversation cannot be deleted") from error
+            raise
         self._targets.pop((located.conversation.id, message_id), None)
+
+    async def delete_message(self, target: str, message_id: str) -> None:
+        """Remove the streaming placeholder on a best-effort basis."""
+        try:
+            await self.remove_message(target, message_id, placeholder=True)
+        except (OperationFailed, OutboundRefused) as error:
+            logger.warning("Hosted %s delete in %s failed: %s", self._provider, target, _why(error))
 
     async def set_reaction(self, target: str, message_id: Any, emoji: str) -> None:
         """Add a reaction. A short name, such as ``eyes``, is mapped to its emoji."""
@@ -1175,10 +1204,24 @@ class HostedChannel(BaseChannel):
         """
         if not (self._switched_on() and self._settings().allow_outbound):
             return target
+        return await self._resolve_target(target)
+
+    async def _resolve_target(self, target: str) -> str:
+        """Resolve a link or channel name independently of permission to post."""
         if target.startswith(LINK_PREFIXES):
             return self._linked_target(target)
         if target.startswith(CHANNEL_NAME_PREFIX):
             return await self._named_target(target)
+        return target
+
+    async def _message_target(self, target: str) -> str:
+        """Resolve and check the conversation of a read or deletion."""
+        target = await self._resolve_target(target)
+        conversation, _ = parse_target(target)
+        if not conversation:
+            raise OutboundRefused(f"no {self._provider} conversation ID in the target")
+        if self._is_id is not None and not (self._is_id(conversation) or self._is_channel(conversation)):
+            raise OutboundRefused(f"target must be a {self._provider} conversation ID, not a name")
         return target
 
     def _linked_target(self, link: str) -> str:
@@ -1415,15 +1458,8 @@ class HostedChannel(BaseChannel):
         """Resolve the target of a message or file read and apply the local deny list."""
         if not self._switched_on():
             raise OutboundRefused(self._switched_off_reason())
-        if target.startswith(LINK_PREFIXES):
-            target = self._linked_target(target)
-        elif target.startswith(CHANNEL_NAME_PREFIX):
-            target = await self._named_target(target)
+        target = await self._message_target(target)
         conversation, thread = parse_target(target)
-        if not conversation:
-            raise OutboundRefused(f"no {self._provider} conversation ID in the target")
-        if self._is_id is not None and not (self._is_id(conversation) or self._is_channel(conversation)):
-            raise OutboundRefused(f"target must be a {self._provider} conversation ID, not a name")
         deny = list(self._settings().deny_channels)
         if deny:
             # The allow list applies only to posts.

@@ -79,6 +79,7 @@ class Decision:
     reason: str = ""
     thread_target: str | None = None
     resolved_target: str | None = None
+    sent_ids: tuple[str, ...] = ()
 
     def __bool__(self) -> bool:
         return self.allowed

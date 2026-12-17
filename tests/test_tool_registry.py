@@ -162,7 +162,7 @@ class TestDefaultRegistry:
             # notifications
             "notify", "ask_user", "react", "send_sticker", "send_file",
             "send_channel_message", "list_channel_conversations", "read_channel_messages",
-            "read_channel_file",
+            "read_channel_file", "delete_channel_message",
             # forms
             "ask_form",
             # mcp admin
@@ -175,6 +175,27 @@ class TestDefaultRegistry:
         }
         missing = expected - names
         assert not missing, f"Missing tools from default registry: {missing}"
+
+    def test_delete_is_offered_only_with_hosted_slack(self, tmp_path):
+        from nerve.agent.backends.base import config_excluded_tools
+        from nerve.config import HostedChannelsConfig, NerveConfig
+
+        config = NerveConfig()
+        config.slack.enabled = True
+        config.slack.mode = "hosted"
+        assert "delete_channel_message" in config_excluded_tools(config)
+        config.channels.hosted = HostedChannelsConfig(
+            gateway_jwks_file=tmp_path / "gateway-jwks.json",
+            tenant_id="6f1d3a2c-0b4e-4f7a-9c1d-2e5b8a3f7c04",
+            agent_id="b28c5e91-7d4a-4c3b-8f61-0a9e2d4b6c17",
+        )
+        assert "delete_channel_message" not in config_excluded_tools(config)
+        assert "send_channel_message" in config_excluded_tools(config)
+        config.slack.enabled = False
+        assert "delete_channel_message" in config_excluded_tools(config)
+        config.slack.enabled = True
+        config.slack.mode = "socket"
+        assert "delete_channel_message" in config_excluded_tools(config)
 
     def test_all_specs_have_explicit_schemas(self):
         """Every shipped spec must use the explicit JSON Schema form.

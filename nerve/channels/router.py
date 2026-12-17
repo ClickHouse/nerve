@@ -818,19 +818,21 @@ class ChannelRouter:
             )
             return replace(verdict, resolved_target=resolved)
 
-        formatted = channel.format_response(message)
+        outbound = OutboundMessage(
+            target=resolved,
+            text=channel.format_response(message),
+            session_id=session_id or "",
+        )
         try:
-            thread_target = await channel.send(OutboundMessage(
-                target=resolved,
-                text=formatted,
-                session_id=session_id or "",
-            ))
+            thread_target = await channel.send(outbound)
         except OutboundRefused as refusal:
             logger.info(
                 "Refused addressed delivery to %s at delivery: %s", channel_name, refusal.reason,
             )
             return Decision(False, refusal.reason, resolved_target=resolved)
-        return replace(verdict, thread_target=thread_target, resolved_target=resolved)
+        return replace(
+            verdict, thread_target=thread_target, resolved_target=resolved, sent_ids=tuple(outbound.sent_ids),
+        )
 
     # ------------------------------------------------------------------ #
     #  Streaming adapter lifecycle                                         #

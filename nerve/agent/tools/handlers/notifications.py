@@ -1,6 +1,6 @@
 """Notification tool handlers — notify, ask_user, propose_action, react,
 send_sticker, send_file, send_channel_message, list_channel_conversations,
-read_channel_messages, read_channel_file.
+read_channel_messages, read_channel_file, delete_channel_message.
 
 Most of these need ``ctx.session_id`` so the channel router can deliver to
 the correct chat (web, Telegram). The session_id arrives via
@@ -13,7 +13,8 @@ the channel's own write policy first. ``list_channel_conversations`` names
 the channels that such a target can name. ``read_channel_messages`` reads
 the messages of a conversation or a thread with the same addressing: the
 channel gateway decides what may be read, and the result marks the messages
-as the words of others.
+as the words of others. ``delete_channel_message`` addresses one post by
+conversation and message ID. Slack checks who posted it.
 
 ``propose_action`` files an ``approval``-kind notification whose answer
 routes through a server-side dispatcher (``ctx.notification_service``)
@@ -37,6 +38,7 @@ from nerve.agent.spawn_policy import is_spawned_session
 from nerve.agent.tools.registry import ToolContext, ToolResult, ToolSpec
 from nerve.agent.tools.schemas import (
     ASK_USER_SCHEMA,
+    DELETE_CHANNEL_MESSAGE_SCHEMA,
     LIST_CHANNEL_CONVERSATIONS_SCHEMA,
     NOTIFICATION_SILENCE_SCHEMA,
     NOTIFY_SCHEMA,
@@ -577,8 +579,12 @@ async def send_channel_message_handler(ctx: ToolContext, args: dict) -> ToolResu
     resolved = decision.resolved_target
     named = f"{target} ({resolved})" if resolved and resolved != target else target
     if decision.allowed:
+        posts = ""
+        if decision.sent_ids:
+            noun = "message" if len(decision.sent_ids) == 1 else "messages"
+            posts = f" as {noun} {', '.join(decision.sent_ids)}"
         thread = f" To reply in its thread, use target {decision.thread_target}." if decision.thread_target else ""
-        return ToolResult.text(f"Message sent to {channel} target {named}.{thread}")
+        return ToolResult.text(f"Message sent to {channel} target {named}{posts}.{thread}")
     return ToolResult.text(
         f"Refused: cannot send to {channel} target {named} — {decision.reason}"
     )
@@ -803,6 +809,38 @@ async def read_channel_file_handler(ctx: ToolContext, args: dict) -> ToolResult:
     )
 
 
+async def delete_channel_message_handler(ctx: ToolContext, args: dict) -> ToolResult:
+    """Delete one post on a hosted channel that supports removal."""
+    from nerve.channels.base import OutboundRefused
+    from nerve.config import get_config
+
+    if not ctx.engine:
+        return ToolResult.text("Engine not available.", is_error=True)
+    for field in ("channel", "target", "message_id"):
+        if not isinstance(args.get(field), str) or not args[field].strip():
+            return ToolResult.text(f"Error: {field} is required.", is_error=True)
+    name = args["channel"].strip()
+    target = args["target"].strip()
+    message_id = args["message_id"].strip()
+    channel = ctx.engine.router.get_channel(name)
+    if channel is None:
+        return ToolResult.text(f"Unknown channel {name!r}.")
+    config = ctx.config if ctx.config is not None else get_config()
+    remove = getattr(channel, "remove_message", None)
+    if name not in config.listing_channels or not callable(remove):
+        return ToolResult.text(f"The {name} channel cannot delete messages.")
+    try:
+        await remove(target, message_id)
+    except OutboundRefused as refusal:
+        return ToolResult.text(f"Cannot delete message {message_id} in {name} target {target}: {refusal.reason}")
+    except Exception as error:
+        logger.error("delete_channel_message failed: %s", error)
+        return ToolResult.text(
+            f"Failed to delete message {message_id} in {name} target {target}: {error}", is_error=True,
+        )
+    return ToolResult.text(f"Deleted message {message_id} in {name} target {target}.")
+
+
 NOTIFY_SPEC = ToolSpec(
     name="notify",
     description=(
@@ -946,6 +984,7 @@ READ_CHANNEL_MESSAGES_SPEC = ToolSpec(
         "include. Returns one page, oldest first: for each message its "
         "time, its ID, its author, its text and each file's ID, name, size "
         "and type. The files are not read. Read one with read_channel_file. "
+        "'(you)' marks your own posts where available. "
         "'<conversation>:<ID>' is the target of the "
         "thread that a message roots. A thread is read from its first message, a "
         "conversation from its newest messages; when there are more, the "
@@ -956,6 +995,18 @@ READ_CHANNEL_MESSAGES_SPEC = ToolSpec(
     ),
     input_schema=READ_CHANNEL_MESSAGES_SCHEMA,
     handler=read_channel_messages_handler,
+)
+
+DELETE_CHANNEL_MESSAGE_SPEC = ToolSpec(
+    name="delete_channel_message",
+    description=(
+        "Delete one Slack message that you posted. Use the ID from read_channel_messages "
+        "(marked '(you)') or send_channel_message. Slack refuses other people's messages. "
+        "A deleted message cannot be restored. Delete a message when a person in the "
+        "conversation asks you to, or to remove a wrong or duplicate post of your own."
+    ),
+    input_schema=DELETE_CHANNEL_MESSAGE_SCHEMA,
+    handler=delete_channel_message_handler,
 )
 
 
@@ -983,4 +1034,5 @@ NOTIFICATION_SPECS = [
     LIST_CHANNEL_CONVERSATIONS_SPEC,
     READ_CHANNEL_MESSAGES_SPEC,
     READ_CHANNEL_FILE_SPEC,
+    DELETE_CHANNEL_MESSAGE_SPEC,
 ]

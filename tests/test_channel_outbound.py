@@ -31,6 +31,7 @@ import pytest
 
 from nerve.agent.backends.base import config_excluded_tools
 from nerve.agent.tools.handlers.notifications import (
+    delete_channel_message_handler,
     list_channel_conversations_handler,
     read_channel_messages_handler,
     send_channel_message_handler,
@@ -513,6 +514,17 @@ def _ctx(decision) -> ToolContext:
 
 
 class TestSendChannelMessageHandler:
+    @pytest.mark.parametrize(("ids", "expected"), [
+        (("1.2",), "message 1.2"),
+        (("1.2", "1.3"), "messages 1.2, 1.3"),
+    ])
+    async def test_the_answer_names_each_post_separately_from_the_thread(self, ids, expected):
+        ctx = _ctx(Decision(True, thread_target="C1:1.1", sent_ids=ids))
+        result = await send_channel_message_handler(ctx, {"channel": "slack", "target": "C1:1.1", "text": "hi"})
+        assert result.content[0]["text"] == (
+            f"Message sent to slack target C1:1.1 as {expected}. To reply in its thread, use target C1:1.1."
+        )
+
     async def test_a_refusal_reports_the_reason(self):
         ctx = _ctx(Decision(False, "channel general (C1) is not on the allow list"))
 
@@ -594,6 +606,26 @@ class TestSendChannelMessageHandler:
         assert texts[0] == "Message sent to slack target #deploys (C_FIXTURE_DEPLOYS)."
         assert texts[1].startswith("Refused: cannot send to slack target #deploys (C_FIXTURE_DEPLOYS)")
         assert texts[2] == "Message sent to slack target C0123ABCD."
+
+
+class TestDeleteChannelMessageHandler:
+    async def test_other_transports_cannot_use_placeholder_cleanup(self):
+        engine = MagicMock()
+        ctx = ToolContext(session_id="s1", engine=engine, config=_listing_config())
+        for name, channel in [("slack", _slack()), ("telegram", MagicMock()), ("email", MagicMock())]:
+            engine.router.get_channel.return_value = channel
+            channel.delete_message = AsyncMock()
+            result = await delete_channel_message_handler(ctx, {"channel": name, "target": "C1", "message_id": "1.2"})
+            assert not result.is_error and "cannot delete messages" in result.content[0]["text"]
+            channel.delete_message.assert_not_awaited()
+
+    @pytest.mark.parametrize("field", ["channel", "target", "message_id"])
+    async def test_a_blank_field_cannot_trigger_deletion(self, field):
+        ctx = ToolContext(session_id="s1", engine=MagicMock(), config=_listing_config())
+        args = {"channel": "slack", "target": "C1", "message_id": "1.2", field: " "}
+        result = await delete_channel_message_handler(ctx, args)
+        assert result.is_error and f"{field} is required" in result.content[0]["text"]
+        ctx.engine.router.get_channel.assert_not_called()
 
 
 class TestListChannelConversationsHandler:
