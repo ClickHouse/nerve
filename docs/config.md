@@ -1801,8 +1801,11 @@ connection of the conversation's latest accepted event; a conversation
 without one uses the only connection that can send. Nerve splits a message at
 the connection's advisory character limit and paces streaming edits by its
 edit interval. The typing indicator is an `eyes` reaction on the message that
-started the turn. `slack.allow_outbound` still decides whether the agent may
-use `send_channel_message`. When `allow_channels` or `deny_channels` is set,
+started the turn, and a turn that completes adds a `white_check_mark` reaction
+to it. With `slack.stream_mode: full` no placeholder message is posted, so the
+reactions are the only sign of a turn in progress. `slack.allow_outbound` still
+decides whether the agent may use `send_channel_message`. When
+`allow_channels` or `deny_channels` is set,
 the conversation ID must also pass them. Hosted events carry no trusted
 conversation names, so rules match conversation IDs only: a name rule in
 `allow_channels` allows nothing, and a name or glob rule in `deny_channels`

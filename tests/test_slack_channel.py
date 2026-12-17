@@ -1198,6 +1198,7 @@ class TestOutbound:
         await channel.edit_message("C1", "1.1", "text")
         await channel.delete_message("C1", "1.1")
         await channel.send_typing("C1")
+        await channel.send_done("C1", "1.1")
         await channel.set_reaction("C1", "1.1", "🎉")
         assert not await channel.send_file("C1", __file__)
         channel._web.chat_update.assert_not_called()
@@ -1235,6 +1236,13 @@ class TestOutbound:
         })
         await channel.send_typing("D1")
         assert channel._web.reactions_add.await_args.kwargs["timestamp"] == "1.1"
+
+    @pytest.mark.asyncio
+    async def test_the_done_mark_reacts_to_the_message_that_was_answered(self):
+        channel = _channel()
+        await channel.send_done("C1:1.0", "1.1")
+        kwargs = channel._web.reactions_add.await_args.kwargs
+        assert kwargs == {"channel": "C1", "timestamp": "1.1", "name": "white_check_mark"}
 
     @pytest.mark.asyncio
     async def test_send_file_refuses_a_missing_path(self):

@@ -86,6 +86,12 @@ def _turns_by_conversation(
     return [list(run) for _, run in runs]
 
 
+def _message_id(msg: InboundMessage) -> str | None:
+    """The provider message ID of *msg*, or ``None`` (a reaction event has none)."""
+    message_id = msg.metadata.get("message_id") if msg.metadata else None
+    return None if message_id is None else str(message_id)
+
+
 class ChannelRouter:
     """Central message router between channels and the agent engine.
 
@@ -350,7 +356,9 @@ class ChannelRouter:
         listener: TurnListener | None = None
         if msg.post_answer:
             await self._show_typing(channel, msg.sender_id, msg.channel_name)
-            listener = await self._setup_streaming(channel, msg.sender_id, session_id)
+            listener = await self._setup_streaming(
+                channel, msg.sender_id, session_id, _message_id(msg),
+            )
         images = msg.metadata.get("images") if msg.metadata else None
 
         task = asyncio.create_task(
@@ -410,7 +418,11 @@ class ChannelRouter:
         listener: TurnListener | None = None
         if post_answer:
             await self._show_typing(channel, sender_id, last_msg.channel_name)
-            listener = await self._setup_streaming(channel, sender_id, session_id)
+            message_id = next(
+                (i for i in (_message_id(m) for m, _ in reversed(pending)) if i is not None),
+                None,
+            )
+            listener = await self._setup_streaming(channel, sender_id, session_id, message_id)
 
         task = asyncio.create_task(
             self.engine.run(
@@ -829,11 +841,13 @@ class ChannelRouter:
         channel: BaseChannel,
         target: str,
         session_id: str,
+        message_id: str | None = None,
     ) -> TurnListener:
         """Create the streaming adapter of a channel response, as the
         listener of the turn's run. The engine puts it on the session's
         channel only while that run holds the session's run lock: a run that
-        waits in the turn queue gets nothing of the turn before it."""
-        adapter = StreamAdapter(channel, target, session_id)
+        waits in the turn queue gets nothing of the turn before it.
+        *message_id* is the message that the turn answers, for its done mark."""
+        adapter = StreamAdapter(channel, target, session_id, message_id)
         await adapter.initialize()
         return TurnListener(f"{channel.name}:{target}", adapter.on_event)

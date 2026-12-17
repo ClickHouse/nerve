@@ -5,6 +5,10 @@ Each inbound message gets a StreamAdapter that handles the response lifecycle:
   accumulates tokens, edits periodically, sends final edit on "done".
 - For all other channels, and when no placeholder was created: accumulates
   everything, sends once on "done".
+
+A channel with a typing indicator also gets ``send_done`` for the message
+that the turn answered, after the answer of a turn that completed, also when
+that answer could not be sent.
 """
 
 from __future__ import annotations
@@ -38,10 +42,12 @@ class StreamAdapter:
         channel: BaseChannel,
         target: str,
         session_id: str,
+        message_id: str | None = None,
     ):
         self.channel = channel
         self.target = target
         self.session_id = session_id
+        self.message_id = message_id
 
         # Streaming state
         self._buffer: str = ""
@@ -61,6 +67,9 @@ class StreamAdapter:
         self._max_len = channel.constraints.max_message_length
         self._supports_interactive = (
             ChannelCapability.INTERACTIVE in channel.capabilities
+        )
+        self._supports_typing = (
+            ChannelCapability.TYPING_INDICATOR in channel.capabilities
         )
 
     async def initialize(self) -> None:
@@ -93,7 +102,13 @@ class StreamAdapter:
             self._tool_since_text = True
 
         elif msg_type == "done":
-            await self._handle_done()
+            try:
+                await self._handle_done()
+            except Exception:
+                # The turn completed even though its answer was not sent.
+                await self._mark_done()
+                raise
+            await self._mark_done()
 
         elif msg_type == "error":
             await self._handle_error(message.get("error", "unknown"))
@@ -184,6 +199,14 @@ class StreamAdapter:
                     text=formatted,
                     session_id=self.session_id,
                 ))
+
+    async def _mark_done(self) -> None:
+        if not self._supports_typing or self.message_id is None:
+            return
+        try:
+            await self.channel.send_done(self.target, self.message_id)
+        except Exception as e:
+            logger.debug("Done mark failed for %s: %s", self.target, e)
 
     async def _handle_error(self, error: str) -> None:
         error_text = f"Error: {error}"

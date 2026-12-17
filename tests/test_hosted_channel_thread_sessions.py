@@ -32,7 +32,9 @@ from nerve.channels.hosted.channel import thread_note
 from tests.fake_channel_gateway import FROM_MEMBER, message_event
 from tests.test_hosted_channel import Hosted, Turns, start_hosted, stop_hosted
 from tests.test_hosted_channel_behaviour import LONG_AGO, StreamingTurns, turn_of
-from tests.test_hosted_channel_notification_replies import answers, deliver, in_thread, reaction_to, session_of
+from tests.test_hosted_channel_notification_replies import (
+    answers, deliver, in_thread, reaction_to, session_of, turn_marks,
+)
 from tests.test_hosted_channel_outbound import FIRST_MESSAGE_ID
 
 pytestmark = pytest.mark.asyncio
@@ -162,9 +164,8 @@ class TestDirectConversationInThreads:
         assert await session_of(hosted, f"slack:{DIRECT}") is None
         thread = in_thread(DIRECT, THREAD)
         assert await answers(hosted) == [("⏳", thread), ("The report is fine.", thread)]
-        # The typing mark is on the message itself.
-        [typing] = hosted.gateway.sent_operations("reaction")
-        assert typing["target"] == {"conversation": {"id": DIRECT}, "message": {"id": THREAD}}
+        # The typing and done marks are on the message itself.
+        assert await turn_marks(hosted) == {"conversation": {"id": DIRECT}, "message": {"id": THREAD}}
 
     async def test_each_top_level_message_starts_a_session_and_a_reply_continues_that_of_its_thread(self, hosted):
         stream = await hosted.stream()

@@ -3,10 +3,15 @@
 A channel reply shows no tool calls. The session channel no longer carries
 sub-agent frames, but a channel reply must not pick up a sub-agent's text,
 nor agent and queue state, even from a mixed deploy.
+
+A channel with a typing indicator gets the done mark of the message that a
+completed turn answered, after the answer, also when the answer could not be
+sent, and none for a failed or stopped turn.
 """
 
 from __future__ import annotations
 
+import asyncio
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -15,11 +20,15 @@ from nerve.channels.base import ChannelCapability, ChannelConstraints
 from nerve.channels.stream_adapter import StreamAdapter
 
 
-def _adapter(*, streaming: bool = False) -> tuple[StreamAdapter, MagicMock]:
+def _adapter(
+    *, streaming: bool = False, typing: bool = False, message_id: str | None = None,
+) -> tuple[StreamAdapter, MagicMock]:
     channel = MagicMock()
     channel.capabilities = ChannelCapability.SEND_TEXT
     if streaming:
         channel.capabilities |= ChannelCapability.STREAMING
+    if typing:
+        channel.capabilities |= ChannelCapability.TYPING_INDICATOR
     channel.constraints = ChannelConstraints(
         max_message_length=4000, supports_message_edit=streaming,
     )
@@ -28,7 +37,8 @@ def _adapter(*, streaming: bool = False) -> tuple[StreamAdapter, MagicMock]:
     channel.send_placeholder = AsyncMock(return_value=None)
     channel.edit_message = AsyncMock()
     channel.delete_message = AsyncMock()
-    return StreamAdapter(channel, "C1", "s1"), channel
+    channel.send_done = AsyncMock()
+    return StreamAdapter(channel, "C1", "s1", message_id), channel
 
 
 @pytest.mark.asyncio
@@ -86,3 +96,70 @@ async def test_tool_calls_do_not_show_in_a_reply(streaming):
     for edit in channel.edit_message.await_args_list:
         assert "Bash" not in edit.args[2]
         assert "Read" not in edit.args[2]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("streaming", [False, True])
+async def test_a_completed_turn_marks_its_message_after_the_answer(streaming):
+    adapter, channel = _adapter(streaming=streaming, typing=True, message_id="1.5")
+    if streaming:
+        adapter._placeholder_id = "1.6"
+    order = MagicMock()
+    order.attach_mock(channel.send, "send")
+    order.attach_mock(channel.send_done, "send_done")
+    await adapter.on_event("s1", {"type": "token", "content": "All green."})
+    await adapter.on_event("s1", {"type": "done"})
+    assert [name for name, _, _ in order.mock_calls] == ["send", "send_done"]
+    channel.send_done.assert_awaited_once_with("C1", "1.5")
+
+
+@pytest.mark.asyncio
+async def test_a_completed_turn_without_an_answer_is_marked_too():
+    adapter, channel = _adapter(typing=True, message_id="1.5")
+    await adapter.on_event("s1", {"type": "done"})
+    channel.send.assert_not_awaited()
+    channel.send_done.assert_awaited_once_with("C1", "1.5")
+
+
+@pytest.mark.asyncio
+async def test_a_completed_turn_whose_answer_fails_is_marked_too():
+    adapter, channel = _adapter(typing=True, message_id="1.5")
+    channel.send.side_effect = RuntimeError("rate limited")
+    await adapter.on_event("s1", {"type": "token", "content": "All green."})
+    with pytest.raises(RuntimeError):
+        await adapter.on_event("s1", {"type": "done"})
+    channel.send_done.assert_awaited_once_with("C1", "1.5")
+
+
+@pytest.mark.asyncio
+async def test_a_turn_stopped_while_its_answer_is_sent_is_not_marked():
+    adapter, channel = _adapter(typing=True, message_id="1.5")
+    channel.send.side_effect = asyncio.CancelledError
+    await adapter.on_event("s1", {"type": "token", "content": "All green."})
+    with pytest.raises(asyncio.CancelledError):
+        await adapter.on_event("s1", {"type": "done"})
+    channel.send_done.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("typing", "message_id", "event"), [
+    (True, "1.5", {"type": "error", "error": "boom"}),
+    (True, "1.5", {"type": "stopped"}),
+    (True, None, {"type": "done"}),
+    (False, "1.5", {"type": "done"}),
+])
+async def test_no_done_mark(typing, message_id, event):
+    adapter, channel = _adapter(typing=typing, message_id=message_id)
+    await adapter.on_event("s1", {"type": "token", "content": "Partial."})
+    await adapter.on_event("s1", event)
+    channel.send_done.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_a_failed_done_mark_does_not_fail_the_turn():
+    adapter, channel = _adapter(typing=True, message_id="1.5")
+    channel.send_done.side_effect = RuntimeError("gateway down")
+    await adapter.on_event("s1", {"type": "token", "content": "All green."})
+    await adapter.on_event("s1", {"type": "done"})
+    [call] = channel.send.await_args_list
+    assert call.args[0].text == "All green."
