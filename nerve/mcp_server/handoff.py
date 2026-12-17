@@ -49,8 +49,11 @@ them, with two differences. Its ``session_id`` must name a session that this
 agent created (see :func:`person_session`): any other ID is answered as an ID
 that does not exist. And the text of a message that runs as a turn starts with
 the line ``From agent <name>:`` and an empty line (see :func:`_from_agent`), so
-that the model tells another agent from its own people. An answer to an open
-question is the agent's text as it is, as for a person.
+that the model tells another agent from its own people. Another agent never
+answers or closes what the session waits on for the agent's people (an
+``ask_user`` question, a form, a plan, an approval): its message goes in as an
+ordinary message, and the result notes the open question
+(:data:`QUESTION_LEFT_OPEN`).
 """
 
 from __future__ import annotations
@@ -125,6 +128,12 @@ NOT_STARTED = (
 IDEMPOTENCY_KEY = re.compile(r"[A-Za-z0-9_.:-]{1,128}")
 BAD_KEY = "The idempotency_key must be 1 to 128 characters of A-Z, a-z, 0-9 and _.:-"
 ONLY_FOR_A_PERSON = "This tool is only for a person's MCP client"
+# The note of agent_send for another agent whose message goes to a session
+# that waits on a question to the agent's people.
+QUESTION_LEFT_OPEN = (
+    "A question to this agent's people is open in the session; your message "
+    "did not answer it"
+)
 
 # Attempts to find a free ID for a new session.
 _NEW_ID_ATTEMPTS = 5
@@ -442,9 +451,9 @@ async def agent_send_handler(ctx: ToolContext, args: dict) -> ToolResult:
     if person is None or ctx.engine is None or ctx.db is None:
         return ToolResult.text(ONLY_FOR_A_PERSON, is_error=True)
     engine = ctx.engine
-    # The text of an answer is the caller's own text, as for a person; the
-    # line that names another agent goes only into a message that runs as a
-    # turn.
+    # The text of a person's answer is the person's own text. The line that
+    # names another agent goes into its message, which never answers a
+    # question (see below).
     answer = args["message"]
     if not answer.strip():
         return ToolResult.text("The message is empty", is_error=True)
@@ -468,6 +477,18 @@ async def agent_send_handler(ctx: ToolContext, args: dict) -> ToolResult:
             # The person's own message into an archived session opens it
             # again, as in the web chat.
             await engine.reopen_archived(session_id, attribution=attribution_for(person))
+            if person.is_agent:
+                # A question that the session waits on is addressed to the
+                # agent's people: another agent never answers or closes it.
+                # Its message is an ordinary message, and waits behind a turn
+                # that is paused on the question, as behind any running turn.
+                question_open = await _open_question(ctx.db, session_id) is not None
+                delivery = await _delivered(engine, session_id, person)
+                _start(engine, session_id, message, person, msg_id, delivery)
+                result = {"session_id": session_id, "status": "running"}
+                if question_open:
+                    result["note"] = QUESTION_LEFT_OPEN
+                return _json(result)
             delivery = await _delivered(engine, session_id, person)
             try:
                 answered = await _answer_open_question(ctx, person, session_id, answer)

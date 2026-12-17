@@ -10,6 +10,7 @@ sessions that it created only, and ``session_search`` refuses it.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import time
 
@@ -17,7 +18,14 @@ import pytest
 
 from nerve.gateway import actor_context
 from nerve.gateway.auth import ACTOR_CONTEXT_HEADER
-from nerve.mcp_server.handoff import AGENT_SEND, AGENT_SESSION, NOT_FOUND, ONLY_FOR_A_PERSON
+from nerve.agent import interactive
+from nerve.mcp_server.handoff import (
+    AGENT_SEND,
+    AGENT_SESSION,
+    NOT_FOUND,
+    ONLY_FOR_A_PERSON,
+    QUESTION_LEFT_OPEN,
+)
 from nerve.mcp_server.person import AGENT_CREDENTIAL_DETAIL, PERSON_CREDENTIAL_DETAIL
 from nerve.mcp_server.session_tools import SESSION_SEARCH
 from nerve.notifications.service import NotificationService
@@ -326,7 +334,7 @@ class TestHandoff:
         ))
         assert state["session_id"] == "alice-01"
 
-    async def test_an_agent_answers_a_question_with_options_as_a_person_does(
+    async def test_an_agent_leaves_a_question_with_options_to_the_people(
         self, instance, runtime,
     ):
         engine = instance.engine
@@ -344,12 +352,64 @@ class TestHandoff:
         await _read(instance, helper, None, session_id)
         await _settle(instance, session_id)
 
-        assert answered == {"session_id": session_id, "status": "running"}
+        assert answered == {
+            "session_id": session_id, "status": "running", "note": QUESTION_LEFT_OPEN,
+        }
+        # The question is still open for the people.
+        notification = await instance.db.get_notification("n-1")
+        assert notification["status"] == "pending"
+        assert notification["answer"] is None
+        # The message went in as an ordinary message of the agent.
+        assert "From agent Helper:\n\neu" in runtime.turns[-1]
+        assert "[Answer to:" not in runtime.turns[-1]
+        stored = [m for m in await instance.db.get_messages(session_id) if m["role"] == "user"][-1]
+        assert stored["content"] == "From agent Helper:\n\neu"
+        assert stored["actor_id"] == HELPER
+        state = await _read(instance, helper, None, session_id, wait=0)
+        assert state["status"] == "waiting_for_answer"
+
+        # A person still answers it, exactly as before.
+        alice = instance.person()
+        by_alice = await _send(instance, alice, None, "eu", session_id)
+        await _read(instance, alice, None, session_id)
+        await _settle(instance, session_id)
+
+        assert by_alice == {"session_id": session_id, "status": "running"}
         notification = await instance.db.get_notification("n-1")
         assert (notification["status"], notification["answer"]) == ("answered", "eu")
-        assert notification["answered_by_actor_id"] == HELPER
-        assert "[Answer to: Which region?]\n\neu" in runtime.turns[-1]
-        assert "From agent" not in runtime.turns[-1]
+        assert notification["answered_by_actor_id"] == ALICE
+        relayed = [m for m in await instance.db.get_messages(session_id) if m["role"] == "user"][-1]
+        assert relayed["content"] == "[Answer to: Which region?]\n\neu"
+        assert relayed["actor_id"] == ALICE
+
+    async def test_an_agent_does_not_close_a_form_that_waits(self, instance, runtime):
+        helper = _helper(instance, tools=HANDOFF)
+        sent = await _send(instance, helper, None, "set it up")
+        session_id = sent["session_id"]
+        await _read(instance, helper, None, session_id)
+        await _settle(instance, session_id)
+        hub = interactive.get_handler(session_id)
+        assert hub is not None and hub.interactive_capable
+        form = asyncio.create_task(hub.request_interaction(
+            "ask_form", {"questions": [{"id": "name", "kind": "text", "label": "Name"}]},
+        ))
+        for _ in range(200):
+            if hub.has_pending:
+                break
+            await asyncio.sleep(0.01)
+
+        try:
+            result = await _send(instance, helper, None, "Call it demo", session_id)
+            await asyncio.sleep(0.2)
+
+            assert result["note"] == QUESTION_LEFT_OPEN
+            assert not form.done()
+            assert hub.has_pending
+        finally:
+            for pending in hub.pending():
+                hub.deny(pending.interaction_id, "test over")
+            await asyncio.wait_for(form, 5)
+            await _settle(instance, session_id)
 
     async def test_session_search_refuses_an_agent(self, instance):
         helper = _helper(instance, tools=[SESSION_SEARCH, *HANDOFF])
