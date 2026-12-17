@@ -95,6 +95,20 @@ describe('a call that did not move', () => {
       .toBe("Couldn't move it to the background: it no longer runs in the foreground.");
   });
 
+  it('gets every line back when one Ctrl+B moved none of them', async () => {
+    backgroundTasks.mockResolvedValue({ backgrounded: false });
+    act(() => useAgentStore.setState({ foreground: ['toolu_fg', 'toolu_two'] }));
+    render(<>
+      <BackgroundHint toolUseId="toolu_fg" running what="command" />
+      <BackgroundHint toolUseId="toolu_two" running what="agent" />
+    </>);
+    fireEvent.keyDown(window, { key: 'b', code: 'KeyB', ctrlKey: true });
+    expect(backgroundTasks).toHaveBeenCalledTimes(2);
+    await act(async () => {});
+    expect(screen.getAllByRole('button', { name: 'run in background' })).toHaveLength(2);
+    expect([...useAgentStore.getState().foreground].sort()).toEqual(['toolu_fg', 'toolu_two']);
+  });
+
   it('keeps a list that the server sent in the meantime', async () => {
     backgroundTasks.mockImplementation(async () => {
       useAgentStore.getState().applyForeground({

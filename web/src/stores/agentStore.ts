@@ -768,17 +768,18 @@ export const useAgentStore = create<AgentStoreState>((set, get) => {
       const gen = generation;
       // The line goes away at once, so a second press sends nothing; the
       // server's agent_foreground has the final list.
-      const before = get().foreground;
-      const pressed = before.filter(id => id !== toolUseId);
-      set({ foreground: pressed });
+      const listAt = get().foregroundAt;
+      set(s => ({ foreground: s.foreground.filter(id => id !== toolUseId) }));
       // The call did not move: its line comes back, unless the server sent
-      // a newer list in the meantime.
+      // a newer list in the meantime. Other lines pressed at the same time
+      // stay as they are.
       const fail = (reason: string) => {
         if (gen !== generation) return;
-        set({
+        set(s => ({
           stopError: `Couldn't move it to the background: ${reason}.`,
-          ...(get().foreground === pressed ? { foreground: before } : {}),
-        });
+          ...(s.foregroundAt === listAt && !s.foreground.includes(toolUseId)
+            ? { foreground: [...s.foreground, toolUseId] } : {}),
+        }));
       };
       try {
         const res = await api.backgroundTasks(sessionId, toolUseId);
