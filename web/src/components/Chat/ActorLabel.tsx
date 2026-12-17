@@ -63,7 +63,9 @@ export function SessionCreator({ actorId }: { actorId: string | null | undefined
   const visibleActorId = actorId === viewerActorId ? null : actorId;
   const attribution = useAttribution(visibleActorId);
   if (!visibleActorId) return null;
-  const label = tooltip('Started by', visibleActorId, attribution);
+  const label = attribution.agent
+    ? agentCreatorLabel(attribution)
+    : tooltip('Started by', visibleActorId, attribution);
   return (
     <Badge
       data-attribution="session-header"
@@ -72,11 +74,11 @@ export function SessionCreator({ actorId }: { actorId: string | null | undefined
       title={label}
       className="shrink-0 max-w-[12rem] overflow-hidden"
     >
-      {attribution.system
+      {attribution.system || attribution.agent
         ? <Bot size={11} className="shrink-0" aria-hidden="true" />
         : <User size={11} className="shrink-0" aria-hidden="true" />}
       <span className="truncate max-w-[5rem] md:max-w-none">
-        <span className="sr-only md:not-sr-only">Started by </span>
+        <span className="sr-only md:not-sr-only">{attribution.agent ? 'From ' : 'Started by '}</span>
         {attribution.name}
       </span>
     </Badge>
@@ -86,7 +88,8 @@ export function SessionCreator({ actorId }: { actorId: string | null | undefined
 /** `From <name> (agent)`: the mark of a session or a task that another
  *  agent created over the MCP endpoint. */
 export function agentCreatorLabel(attribution: Attribution): string {
-  return `From ${attribution.name} (agent)`;
+  // The name of another agent ends in " (agent)" already.
+  return `From ${attribution.name}`;
 }
 
 /** The mark of a task that another agent created. Nothing for a person or

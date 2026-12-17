@@ -235,3 +235,11 @@ class TestOtherWaysIn:
         assert refused.status_code == 403
         assert refused.json()["detail"] == WORKER_TOKEN_HEADER_DETAIL
         assert exchanged.status_code == 200
+
+
+def test_a_shared_chat_names_another_agent_as_an_agent():
+    from nerve.artifacts.chat_share import actor_name
+
+    assert actor_name({"kind": "agent", "display_name": "Helper"}) == "Helper (agent)"
+    assert actor_name({"kind": "agent", "display_name": None}) == "Unknown (agent)"
+    assert actor_name({"kind": "human", "display_name": "Alice"}) == "Alice"

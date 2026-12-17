@@ -229,4 +229,18 @@ describe('TaskDetailBody creator', () => {
 
     expect(screen.getByText('From Helper (agent)')).toBeInTheDocument();
   });
+
+  it('shows the mark when it is the only fact of the task', () => {
+    useActorStore.setState({
+      actors: {
+        'actor-helper': {
+          id: 'actor-helper', kind: 'agent', display_name: 'Helper', username: null,
+        },
+      },
+    });
+
+    render(<TaskDetailBody task={{ ...task('# alone'), source: '', created_by_actor_id: 'actor-helper' }} />);
+
+    expect(screen.getByText('From Helper (agent)')).toBeInTheDocument();
+  });
 });

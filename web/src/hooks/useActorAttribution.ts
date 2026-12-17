@@ -6,7 +6,8 @@ import {
 export interface Attribution {
   name: string;
   system: boolean;
-  /** Another agent, not a person of this agent. */
+  /** Another agent, not a person of this agent. `name` then ends in
+   *  " (agent)". */
   agent?: boolean;
   anonymous: boolean;
   ambiguous: boolean;
@@ -24,10 +25,14 @@ export function useAttribution(actorId: string | null | undefined): Attribution 
   const base = actorName(actor, actorId ?? null);
   const system = isSystemActor(actor);
   const discriminator = actorId ? actorDiscriminators(actors).get(actorId) : undefined;
+  const agent = isAgentActor(actor);
+  const named = discriminator ? `${base} (${discriminator})` : base;
   return {
-    name: discriminator ? `${base} (${discriminator})` : base,
+    // Another agent reads "<name> (agent)" wherever a name is shown, so that
+    // no label takes it for a person.
+    name: agent ? `${named} (agent)` : named,
     system,
-    agent: isAgentActor(actor),
+    agent,
     anonymous: !system && !actor?.display_name?.trim() && !actor?.username?.trim(),
     ambiguous: !!discriminator,
   };

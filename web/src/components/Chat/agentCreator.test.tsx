@@ -10,7 +10,10 @@ vi.mock('../../api/client', () => ({
 }));
 
 const { useActorStore } = await import('../../stores/actorStore');
-const { AgentCreatorMark, SessionCreatorMarker } = await import('./ActorLabel');
+const { useAuthStore } = await import('../../stores/authStore');
+const {
+  ActorAttribution, ActorLabel, AgentCreatorMark, SessionCreator, SessionCreatorMarker,
+} = await import('./ActorLabel');
 
 const HELPER = 'actor-helper';
 const ALICE = 'actor-alice';
@@ -66,3 +69,41 @@ describe('a creator that is another agent', () => {
     expect(container).toBeEmptyDOMElement();
   });
 });
+
+describe('every label of another agent says that it is an agent', () => {
+  it('marks the header of an open session without the person icon', () => {
+    useAuthStore.setState({ viewer: actorRef(ALICE, { display_name: 'Alice' }) });
+    const person = render(<SessionCreator actorId="actor-bob" />);
+    const personIcon = person.container.querySelector('svg')?.innerHTML;
+    person.unmount();
+
+    const { container } = render(<SessionCreator actorId={HELPER} />);
+
+    const badge = container.querySelector('[data-attribution="session-header"]')!;
+    expect(badge).toHaveAttribute('title', 'From Helper (agent)');
+    expect(badge.textContent).toBe('From Helper (agent)');
+    expect(badge.textContent).not.toContain('Started by');
+    expect(badge.querySelector('svg')?.innerHTML).not.toBe(personIcon);
+  });
+
+  it('names the agent as the author of a message', () => {
+    render(<ActorLabel actorId={HELPER} />);
+
+    expect(screen.getByText('Helper (agent)').parentElement)
+      .toHaveAttribute('title', 'Sent by Helper (agent)');
+  });
+
+  it('names the agent in a change of history, a comment or an answer', () => {
+    render(<ActorAttribution actorId={HELPER} causeId={HELPER} verb="Changed by" />);
+
+    const label = screen.getByText('Helper (agent)').parentElement!;
+    expect(label).toHaveAttribute('title', 'Changed by Helper (agent)');
+  });
+
+  it('names the agent as the cause of work that Nerve did', () => {
+    render(<ActorAttribution actorId={SYSTEM} causeId={HELPER} />);
+
+    expect(screen.getByText('Nerve for Helper (agent)')).toBeInTheDocument();
+  });
+});
+
