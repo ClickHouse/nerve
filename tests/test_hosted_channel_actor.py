@@ -294,7 +294,9 @@ def batching_router(recorder: Recorder, *channels: Any) -> ChannelRouter:
     for channel in channels or [SimpleNamespace(name="slack", capabilities=set())]:
         router._channels[channel.name] = channel
 
-    async def stream(channel: Any, target: str, session_id: str) -> None:
+    async def stream(
+        channel: Any, target: str, session_id: str, message_id: str | None = None,
+    ) -> None:
         recorder.streams.append((channel.name, target))
 
     router._setup_streaming = stream
