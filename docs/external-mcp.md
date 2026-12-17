@@ -397,22 +397,25 @@ as a person's client is, with these rules:
    with that pair.
 2. Only the MCP endpoint serves another agent. Every other route answers a
    header that names an agent with `403`, and a WebSocket upgrade with such
-   a header is refused. Nerve writes no actor row for it.
+   a header is refused. Nerve writes no actor row for it. A hosted channel
+   event that names the ID of another agent has no actor.
 3. On the MCP endpoint, the credential must fit the kind: a person's pair
    (`api`, `api_token`) with the kind `agent`, or the agent pair with the
-   kind `human`, gets `403`. The agent gets the tools of `mcp_tools` that
-   Nerve has and that the configuration does not turn off, and no tool
-   without the member. Its calls run as the agent, in one satellite session
+   kind `human`, gets `403`, before Nerve writes the actor. The agent gets
+   the tools of `mcp_tools` that Nerve has and that the configuration does
+   not turn off, and no tool without the member. Its calls run as the agent, in one satellite session
    for each calling agent and client name, with the title
    `<display_name> (agent)`.
 4. `agent_send` and `agent_session` work for another agent when the header
    names them. Its `session_id` must name a session that this agent created
    (one that its `agent_send` started, or its satellite session): any other
    ID gets `No session '<id>'`, as an ID that does not exist. A session that
-   its `agent_send` starts has the agent as its creator and cause. The text
-   that the model receives starts with the line `From agent <display_name>:`
-   and an empty line, then the message, so that the model can tell another
-   agent from its own people.
+   its `agent_send` starts has the agent as its creator and cause. A message
+   that runs as a turn starts with the line `From agent <display_name>:` and
+   an empty line, then the message, so that the model can tell another agent
+   from its own people. An answer to an open `ask_user` question is the
+   agent's text as it is, as for a person; the notification records the
+   agent as the one who answered.
 5. `session_search` refuses another agent, also when the header names it.
 
 A task and a session that another agent created show

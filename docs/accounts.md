@@ -177,7 +177,8 @@ absent. When the event also gives the display name of that person, Nerve
 writes it only to a row that has no name, so it keeps the display name that a
 web request stored. A message or a reaction runs its turn as that person, and
 a button press answers its notification as that person. An event that names no
-person or the system actor has no actor. In local mode, hosted channel events
+person, the system actor or another agent (an actor of kind `agent`) has no
+actor. In local mode, hosted channel events
 have no actor.
 
 A hosted channel observation can name the person that the channel gateway
