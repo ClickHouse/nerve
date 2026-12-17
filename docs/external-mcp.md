@@ -413,10 +413,19 @@ as a person's client is, with these rules:
    its `agent_send` starts has the agent as its creator and cause. A message
    that runs as a turn starts with the line `From agent <display_name>:` and
    an empty line, then the message, so that the model can tell another agent
-   from its own people. An answer to an open `ask_user` question is the
-   agent's text as it is, as for a person; the notification records the
-   agent as the one who answered.
+   from its own people. Another agent never answers or closes what a
+   session waits on for the agent's people (an open `ask_user` question, a
+   form, a plan, an approval): its message goes in as an ordinary message,
+   behind a turn that waits as behind any running turn, the question stays
+   open, and the result has a `note` that says so.
 5. `session_search` refuses another agent, also when the header names it.
+
+Beyond these rules, the tools that the header names in `mcp_tools` are the
+only limit on what a calling agent can call, and it calls them as itself. So
+whoever signs the assertions for agents names only tools that are meant for
+an agent: tools that decide for the agent's people (`plan_approve`,
+`plan_decline`, `plan_revise`, `review_loop_kill`) and `nerve_api`, which
+calls the API as the system actor, do not belong among them.
 
 A task and a session that another agent created show
 `From <display_name> (agent)` in the web panel.
