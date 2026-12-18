@@ -830,9 +830,65 @@ class ChannelRouter:
                 "Refused addressed delivery to %s at delivery: %s", channel_name, refusal.reason,
             )
             return Decision(False, refusal.reason, resolved_target=resolved)
+        except Exception:
+            # A message of several parts can fail after its first parts are
+            # posted. The channel has named the thread by then.
+            await self._count_unseen_posts(channel, outbound.thread_target, session_id, len(outbound.sent_ids))
+            raise
+        await self._count_unseen_posts(channel, thread_target, session_id, len(outbound.sent_ids))
         return replace(
             verdict, thread_target=thread_target, resolved_target=resolved, sent_ids=tuple(outbound.sent_ids),
         )
+
+    async def _count_unseen_posts(
+        self,
+        channel: BaseChannel,
+        thread_target: str | None,
+        session_id: str | None,
+        posts: int,
+    ) -> None:
+        """Count the posts of a session in a thread that is not its own.
+
+        *thread_target* is the target that replies in the posts' thread use,
+        which a channel with threads returns from its send. The session key
+        of that thread is the channel's name and the target. The session of
+        the thread does not see the posts, so they are counted for the
+        thread, and the channel tells the count to the session that takes
+        the thread's next message (:meth:`take_unseen_posts`). *posts* is
+        the number of messages that the send posted; a send that names its
+        thread posted at least one.
+
+        Nothing is counted for a post of the thread's own session, for a
+        channel that returns no thread target, or where no tool reads the
+        thread (:meth:`BaseChannel.how_to_read`): the count would point at
+        messages that the session cannot read.
+
+        The posts are sent by now, so a failure to count them is logged and
+        not raised.
+        """
+        if not thread_target or not channel.how_to_read(thread_target):
+            return
+        key = f"{channel.name}:{thread_target}"
+        try:
+            if session_id and await self.get_last_session(key) == session_id:
+                return
+            await self.engine.db.count_unseen_posts(key, max(posts, 1))
+        except Exception as error:  # noqa: BLE001 - the message is already sent
+            logger.warning("Could not count a post to %s for the session of its thread: %s", channel.name, error)
+
+    async def take_unseen_posts(self, channel_key: str) -> int:
+        """The number of posts that other sessions made in a thread, counted once.
+
+        It is the count that :meth:`_count_unseen_posts` kept for the thread
+        with the session key *channel_key*, and the count starts again at
+        zero. Zero when the lookup fails: the message then goes on without
+        the count.
+        """
+        try:
+            return await self.engine.db.take_unseen_posts(channel_key)
+        except Exception as error:  # noqa: BLE001 - the message must still reach its session
+            logger.warning("Could not read the unseen posts of %s: %s", channel_key.partition(":")[0], error)
+            return 0
 
     # ------------------------------------------------------------------ #
     #  Streaming adapter lifecycle                                         #

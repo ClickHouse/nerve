@@ -424,6 +424,25 @@ def thread_note(provider: str, target: str, *, reaction: bool = False) -> str:
     )
 
 
+def unseen_note(count: int, how_to_read: str = "") -> str:
+    """The line before the text of a turn in a thread that got messages the agent was not given.
+
+    A thread's session gets the messages of the agent's members. It does not
+    get what another session of the agent posts in the thread, nor the
+    messages of bots and of people who cannot address the agent. *count* is
+    how many such messages came since the thread's last turn: the posts of
+    other sessions, which the router counts, and the others, which the
+    channel gateway counts. It is for the agent's attention and not an
+    exact number. The line is the same for every kind of message, and it
+    says nothing about an earlier turn, so it is right for any session that
+    gets it. *how_to_read* is the tool call that reads the thread, or empty
+    when no tool reads it.
+    """
+    what = "1 more message was" if count == 1 else f"{count:,} more messages were"
+    note = f"Before the message below, {what} posted in this thread and not given to you."
+    return f"{note} To read {'it' if count == 1 else 'them'}, {how_to_read}." if how_to_read else note
+
+
 @dataclass(frozen=True)
 class MessagesRead:
     """One page of the messages of a conversation, or of one of its threads.
@@ -677,9 +696,11 @@ class HostedChannel(BaseChannel):
         stops the message; parts before it stay posted. A part whose frame
         is too large for the stream is split again, as nothing was sent.
         Records each post in ``message.sent_ids`` and returns the thread
-        target of the first part.
+        target of the first part, which ``message.thread_target`` holds from
+        the first post on.
         """
         message.sent_ids.clear()
+        message.thread_target = None
         conversation, thread = parse_target(message.target)
         connection = await self._connection(conversation, "send")
         parts = split_text(message.text, self._limits(connection).text_characters)
@@ -695,6 +716,7 @@ class HostedChannel(BaseChannel):
                     continue
                 raise
             message.sent_ids.append(sent.message.id)
+            message.thread_target = f"{conversation}:{thread or message.sent_ids[0]}"
         if not thread and message.sent_ids:
             thread = message.sent_ids[0]
         return f"{conversation}:{thread}" if thread else None
@@ -1510,6 +1532,20 @@ class HostedChannel(BaseChannel):
         _remember(self._thread_checked, message.session_id, None, _TARGET_CACHE_MAX)
         return not await self.router.count_session_messages(message.session_id)
 
+    def how_to_read(self, target: str) -> str:
+        """The call of ``read_channel_messages`` that reads *target*, as words for a turn.
+
+        Empty when the tool does not read the provider's messages, or when
+        no connection of the provider advertises ``history_read`` now.
+        """
+        if (
+            self._operations is None
+            or not self._operations.streams.connections(HISTORY_READ, self._provider)
+            or self._provider not in self._config().listing_channels
+        ):
+            return ""
+        return f'call read_channel_messages with channel "{self._provider}" and target "{label_text(target)}"'
+
     def _thread_to_read(self, event: Event) -> str | None:
         """The target of the thread that the message of *event* replies in, or ``None``.
 
@@ -2049,7 +2085,11 @@ class HostedChannel(BaseChannel):
         A reply or a reaction in a thread that a tool can read (*thread* is
         its target) gets its session in the same way, and when it is the
         first message of that session, :func:`thread_note` comes first of
-        all, before the answer note.
+        all, before the answer note. Any other turn of a thread that got
+        messages which its session was not given gets :func:`unseen_note` in
+        that place: the count of the gateway's delivery
+        (``undelivered_thread_messages``) and the posts that other sessions
+        made in the thread (:meth:`ChannelRouter.take_unseen_posts`).
         A message that has no session by then goes to the session that it
         continues however long it was idle (:meth:`_kept_session`), if it
         has one.
@@ -2078,8 +2118,18 @@ class HostedChannel(BaseChannel):
             if not behaviour.posts_answer:
                 note = answer_note(self._provider, behaviour.reply_tool)
                 message.text = f"{note}\n\n{message.text}" if message.text else note
+            # What the thread got since its last turn and its session was
+            # not given: the messages that the gateway counted, and the
+            # posts of other sessions, which the router counted.
+            unseen = event.delivery.undelivered_thread_messages if event.delivery is not None else 0
+            unseen += await self.router.take_unseen_posts(message.channel_key)
             if thread is not None and await self._starts_session(message, event, behaviour):
+                # This note says that the turn lacks the earlier messages of
+                # the thread, so it stands alone.
                 note = thread_note(self._provider, thread, reaction=event.kind == "reaction_added")
+                message.text = f"{note}\n\n{message.text}" if message.text else note
+            elif unseen > 0:
+                note = unseen_note(unseen, self.how_to_read(message.sender_id))
                 message.text = f"{note}\n\n{message.text}" if message.text else note
             if message.session_id is None:
                 message.session_id = await self._kept_session(message, behaviour)

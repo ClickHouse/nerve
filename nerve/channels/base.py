@@ -81,6 +81,10 @@ class OutboundMessage:
     session_id: str = ""
     metadata: dict[str, Any] = field(default_factory=dict)
     sent_ids: list[str] = field(default_factory=list)  # IDs of the posts, in send order when available
+    # The target that replies in the message's thread use. A channel with
+    # threads sets it when the first part of the message is posted, so it is
+    # known also when a later part fails.
+    thread_target: str | None = None
 
 
 @dataclass
@@ -177,6 +181,16 @@ class BaseChannel(abc.ABC):
         the channel knows it.
         """
         ...
+
+    def how_to_read(self, target: str) -> str:
+        """The tool call that reads the messages of *target*, as words for a turn.
+
+        It completes a sentence such as "To read them, ...". Empty when no
+        tool reads the messages of this channel, which is the default. The
+        posts that other sessions make in a thread are counted for the
+        thread's session only where a tool reads them.
+        """
+        return ""
 
     def format_response(self, text: str) -> str:
         """Format agent response for this channel. Override for channel-specific formatting."""

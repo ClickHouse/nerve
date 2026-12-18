@@ -1757,6 +1757,26 @@ The answer of the turn goes to the thread without it. The agent needs it to
 hand the thread to another session: a task or a cron run that gets the
 target posts in the same thread later with `send_channel_message`.
 
+The session of a thread does not see such a post, and a person's next
+message in the thread may answer it. The same holds for the messages of bots
+and apps, and of people who cannot address the agent: the agent is given
+only the messages of its members. In hosted mode, a turn in a thread that
+got such messages since its last turn starts with one line, the same for
+every kind of message:
+
+```
+Before the message below, 3 more messages were posted in this thread and not given to you. To read them, call read_channel_messages with channel "slack" and target "C0123ABCD:1700000000.000100".
+```
+
+Nerve counts the posts that other sessions of the agent make in the thread,
+and the channel gateway counts the other messages while the agent takes part
+in the thread. The number is for the agent's attention and is not exact, and
+a gateway that does not count adds nothing to it. The first message of a
+session inside a thread has the line about the earlier messages of the
+thread, described below, and not this one. A count that no turn of its
+thread takes is dropped after 30 days. In Socket Mode no tool reads a
+thread, so nothing is counted there.
+
 A mention of a person in the text of a message also has the form
 `<@U0123ABCD|Jane Doe>`, and a mention of a user group the form
 `<!subteam^S0123ABCD|oncall>`. The gateway posts `<@U0123ABCD>` and
