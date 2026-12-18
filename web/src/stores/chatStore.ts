@@ -16,7 +16,8 @@ import { useAgentStore } from './agentStore';
 import { MAX_COMPLETED_TABS } from './helpers/blockHelpers';
 import { extractTodosFromMessages, extractCCTasksFromMessages } from './helpers/bufferReplay';
 import { mergeCatchUp, rowsBeforePage, sameRows } from './helpers/catchUp';
-import { loadDrafts, persistDraft, removeDraft, pruneDrafts } from './helpers/draftStorage';
+import { loadDrafts, persistDraft, removeDraft, pruneDrafts, loadQuoteDrafts, persistQuoteDraft } from './helpers/draftStorage';
+import type { QuoteAction, QuoteEntry } from './helpers/draftStorage';
 import { loadReads, persistRead, removeRead, loadBaseline } from './helpers/readStorage';
 import { removeSeen } from './helpers/agentSeen';
 import { loadVirtualSession, persistVirtualSession, clearVirtualSession } from './helpers/virtualSessionStorage';
@@ -76,14 +77,7 @@ export const EMPTY_REVIEW_LOOP: NewChatReviewLoop = {
   verifierEngine: '', verifierModel: '', maxIterations: '', cwd: '',
 };
 
-export type QuoteAction = 'add' | 'remove' | 'improve' | 'question' | 'note';
-
-export interface QuoteEntry {
-  id: string;
-  text: string;
-  action: QuoteAction;
-  instruction: string;
-}
+export type { QuoteAction, QuoteEntry };
 
 const QUOTE_DEFAULTS: Record<QuoteAction, string> = {
   add: '',
@@ -93,7 +87,27 @@ const QUOTE_DEFAULTS: Record<QuoteAction, string> = {
   note: '',
 };
 
-let _quoteId = 0;
+/**
+ * `all` with the quote cards of one session replaced, written to storage
+ * too. A session with no cards has no entry.
+ */
+function putQuotes(
+  all: Record<string, QuoteEntry[]>, sessionId: string, quotes: QuoteEntry[],
+): Record<string, QuoteEntry[]> {
+  persistQuoteDraft(sessionId, quotes);
+  const next = { ...all };
+  if (quotes.length) next[sessionId] = quotes;
+  else delete next[sessionId];
+  return next;
+}
+
+/** Whether a chat has an unsent draft: text, quote cards or both. */
+export function hasUnsentDraft(
+  state: { drafts: Record<string, string>; quoteDrafts: Record<string, QuoteEntry[]> },
+  sessionId: string,
+): boolean {
+  return !!(state.drafts[sessionId] || '').trim() || !!state.quoteDrafts[sessionId]?.length;
+}
 
 /** The catch-up read that runs (see `catchUp`); `again` asks it to read again. */
 let catchUpRun: { session: string; again: boolean } | null = null;
@@ -302,8 +316,10 @@ interface ChatState {
   currentTodos: TodoItem[];
   // Claude Code 2.1+ task panel state (TaskCreate / TaskUpdate / TaskList)
   currentCCTasks: CCTask[];
-  // Text selection quotes
-  quotes: QuoteEntry[];
+  // Per-session quote cards of the composer (selected text and what to do
+  // with it), keyed by session id like `drafts`: they are part of a chat's
+  // draft and stay with the chat they were made in.
+  quoteDrafts: Record<string, QuoteEntry[]>;
 
   // Side panel — generic tabbed panel for sub-agents, plans, etc.
   panels: PanelTab[];
@@ -529,10 +545,14 @@ interface ChatState {
   /** Stop the turn (agents keep running where the runtime allows it). */
   stopSession: () => Promise<void>;
   handleWSMessage: (msg: WSMessage) => void;
+  /** Add a quote card to the draft of the chat on screen. */
   addQuote: (text: string, action: QuoteAction) => void;
+  /** Remove a quote card from the draft of the chat on screen. */
   removeQuote: (id: string) => void;
+  /** Change the instruction of a quote card of the chat on screen. */
   updateQuoteInstruction: (id: string, instruction: string) => void;
-  clearQuotes: () => void;
+  /** Drop the quote cards of one chat (they were sent). */
+  clearQuotes: (sessionId: string) => void;
   // Side panel actions
   openPanelTab: (tab: PanelTab) => void;
   closePanelTab: (tabId: string) => void;
@@ -577,14 +597,14 @@ interface ChatState {
 
 /**
  * Rebuild the unsent chat from its persisted id, if there is one. Dropped
- * unless it still has draft text — a restored empty "New chat" is just noise
- * in the sidebar, and the whole point of restoring is the unsent text.
+ * unless it still has a draft (text or quote cards) — a restored empty
+ * "New chat" is just noise in the sidebar, and the whole point of restoring
+ * is the unsent draft.
  */
 function restoreVirtualSession(): Session | null {
   const stored = loadVirtualSession();
   if (!stored) return null;
-  const drafts = loadDrafts();
-  if (!(drafts[stored.id] || '').trim()) {
+  if (!hasUnsentDraft({ drafts: loadDrafts(), quoteDrafts: loadQuoteDrafts() }, stored.id)) {
     clearVirtualSession();
     return null;
   }
@@ -633,7 +653,8 @@ export const useChatStore = create<ChatState>((set, get) => ({
   servingModel: null,
   currentTodos: [],
   currentCCTasks: [],
-  quotes: [],
+  // Rehydrated from localStorage with the drafts they belong to.
+  quoteDrafts: loadQuoteDrafts(),
   panels: [],
   activePanelId: null,
   panelVisible: false,
@@ -666,15 +687,20 @@ export const useChatStore = create<ChatState>((set, get) => ({
   newChatEffort: null,
 
   addQuote: (text: string, action: QuoteAction) => {
-    const id = `q${++_quoteId}`;
-    const instruction = QUOTE_DEFAULTS[action];
-    set(s => ({ quotes: [...s.quotes, { id, text, action, instruction }] }));
+    const sessionId = get().activeSession;
+    if (!sessionId) return;
+    // A random id: the cards of a reload must not share one with a new card.
+    const quote = { id: randomUUID(), text, action, instruction: QUOTE_DEFAULTS[action] };
+    set(s => ({ quoteDrafts: putQuotes(s.quoteDrafts, sessionId, [...(s.quoteDrafts[sessionId] ?? []), quote]) }));
   },
-  removeQuote: (id: string) => set(s => ({ quotes: s.quotes.filter(q => q.id !== id) })),
-  updateQuoteInstruction: (id: string, instruction: string) => set(s => ({
-    quotes: s.quotes.map(q => q.id === id ? { ...q, instruction } : q),
+  removeQuote: (id: string) => set(s => ({
+    quoteDrafts: putQuotes(s.quoteDrafts, s.activeSession, (s.quoteDrafts[s.activeSession] ?? []).filter(q => q.id !== id)),
   })),
-  clearQuotes: () => set({ quotes: [] }),
+  updateQuoteInstruction: (id: string, instruction: string) => set(s => ({
+    quoteDrafts: putQuotes(s.quoteDrafts, s.activeSession,
+      (s.quoteDrafts[s.activeSession] ?? []).map(q => q.id === id ? { ...q, instruction } : q)),
+  })),
+  clearQuotes: (sessionId: string) => set(s => ({ quoteDrafts: putQuotes(s.quoteDrafts, sessionId, []) })),
 
   // ------------------------------------------------------------------ //
   //  Side panel actions                                                  //
@@ -995,7 +1021,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
     const rl = get().newChatReviewLoop;
     const rlDirty = !!(rl && (rl.goal.trim() || rl.verifier.trim()));
     if (vs && get().activeSession === vs.id && id !== vs.id
-        && !(get().drafts[vs.id] || '').trim() && !rlDirty) {
+        && !hasUnsentDraft(get(), vs.id) && !rlDirty) {
       clearVirtualSession();
       set((s) => {
         const drafts = { ...s.drafts };
@@ -1198,15 +1224,27 @@ export const useChatStore = create<ChatState>((set, get) => ({
     // server id (uuid4()[:8]) and is never sent to the backend.
     //
     // What was typed for a session that does not exist has no chat to wait
-    // in: it moves into the new chat. The composer reads a chat's draft when
-    // the chat opens, so the text goes into the draft before the switch.
+    // in: it moves into the new chat, and so do the quote cards. The composer
+    // reads a chat's draft when the chat opens, so the text goes into the
+    // draft before the switch.
     const from = get().activeSession;
-    const typed = from && get().missingSession === from ? (get().drafts[from] ?? '') : '';
+    const missing = !!from && get().missingSession === from;
+    const typed = missing ? (get().drafts[from] ?? '') : '';
+    const quoted = missing ? (get().quoteDrafts[from] ?? []) : [];
     const moveTyped = (to: string) => {
-      if (!typed.trim() || to === from) return;
-      const own = get().drafts[to] ?? '';
-      get().setDraft(to, own.trim() ? `${own}\n\n${typed}` : typed);
-      get().setDraft(from, '');
+      if (to === from) return;
+      if (typed.trim()) {
+        const own = get().drafts[to] ?? '';
+        get().setDraft(to, own.trim() ? `${own}\n\n${typed}` : typed);
+        get().setDraft(from, '');
+      }
+      if (quoted.length) {
+        set(s => ({
+          quoteDrafts: putQuotes(
+            putQuotes(s.quoteDrafts, to, [...(s.quoteDrafts[to] ?? []), ...quoted]), from, [],
+          ),
+        }));
+      }
     };
     const existing = get().virtualSession;
     if (existing) {
@@ -1288,6 +1326,14 @@ export const useChatStore = create<ChatState>((set, get) => ({
       // now owns the draft.
       removeDraft(vs.id);
       if (carried) persistDraft(real.id, carried);
+      // The quote cards of the draft go to the real id with its text.
+      const quoteDrafts = { ...state.quoteDrafts };
+      const carriedQuotes = quoteDrafts[vs.id];
+      delete quoteDrafts[vs.id];
+      if (carriedQuotes) {
+        quoteDrafts[real.id] = carriedQuotes;
+        persistQuoteDraft(real.id, carriedQuotes);
+      }
       // The chat is real now — nothing left to restore on reload.
       clearVirtualSession();
       return {
@@ -1301,6 +1347,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
         newChatEffort: null,   // ditto
         newChatReviewLoop: null,  // ditto — the loop (if any) is now running server-side
         drafts,
+        quoteDrafts,
         // POST /api/sessions returns a partial row (no updated_at); fill the
         // fields the sidebar needs so date-grouping doesn't choke.
         sessions: [
@@ -1323,7 +1370,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
     set((s) => {
       const drafts = { ...s.drafts };
       delete drafts[vs.id];
-      return { virtualSession: null, drafts };
+      return { virtualSession: null, drafts, quoteDrafts: putQuotes(s.quoteDrafts, vs.id, []) };
     });
     // If it was the active chat, fall back to the most recent real session.
     if (get().activeSession === vs.id) {
@@ -1376,7 +1423,11 @@ export const useChatStore = create<ChatState>((set, get) => ({
       removeDraft(id);
       removeRead(id);
       removeSeen(id);
-      set(s => { const drafts = { ...s.drafts }; delete drafts[id]; return { drafts }; });
+      set(s => {
+        const drafts = { ...s.drafts };
+        delete drafts[id];
+        return { drafts, quoteDrafts: putQuotes(s.quoteDrafts, id, []) };
+      });
       await get().loadSessions();
       if (get().activeSession === id) {
         // Switch to most recent remaining session
@@ -1407,7 +1458,11 @@ export const useChatStore = create<ChatState>((set, get) => ({
       const archived = !Array.isArray(res?.archived_ids) || res.archived_ids.includes(id);
       if (archived) {
         removeDraft(id);
-        set(s => { const drafts = { ...s.drafts }; delete drafts[id]; return { drafts }; });
+        set(s => {
+          const drafts = { ...s.drafts };
+          delete drafts[id];
+          return { drafts, quoteDrafts: putQuotes(s.quoteDrafts, id, []) };
+        });
       }
       // Archiving cascades to the whole descendant subtree server-side, so
       // loadSessions() drops the parent AND its children from the active feed.
@@ -1928,6 +1983,8 @@ export const useChatStore = create<ChatState>((set, get) => ({
         newChatEffort: null,
         newChatReviewLoop: null,
         drafts,
+        // The unsent chat goes with its whole draft, the quote cards too.
+        quoteDrafts: vs ? putQuotes(state.quoteDrafts, vs.id, []) : state.quoteDrafts,
         streamingBlocks: [],
         isStreaming: false,
         agentStatus: { state: 'idle' as const },
@@ -2190,6 +2247,7 @@ onViewerStorageChange(() => {
   useChatStore.setState({
     ...useChatStore.getInitialState(),
     drafts: loadDrafts(),
+    quoteDrafts: loadQuoteDrafts(),
     reads: loadReads(),
     readsBaseline: loadBaseline(),
     virtualSession: restoreVirtualSession(),

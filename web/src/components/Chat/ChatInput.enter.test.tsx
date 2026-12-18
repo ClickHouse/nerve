@@ -51,7 +51,7 @@ const textbox = () => screen.getByRole('textbox') as HTMLTextAreaElement;
 beforeEach(() => {
   onSend.mockClear();
   useChatStore.setState({
-    activeSession: 's1', drafts: {}, messages: [], sessions: [], virtualSession: null, quotes: [],
+    activeSession: 's1', drafts: {}, messages: [], sessions: [], virtualSession: null, quoteDrafts: {},
     loadModels: vi.fn(async () => {}),
   });
 });

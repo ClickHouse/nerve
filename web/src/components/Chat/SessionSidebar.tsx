@@ -5,7 +5,7 @@ import { Button, IconButton, TextField } from '../ui';
 import type { Session, AgentStatus } from '../../types/chat';
 import { groupByDate, parseTimestamp, loadCollapsedGroups, saveCollapsedGroups, loadExpandedParents, saveExpandedParents } from '../../utils/dateGroups';
 import { useShallow } from 'zustand/react/shallow';
-import { backendCanFork, useChatStore } from '../../stores/chatStore';
+import { backendCanFork, hasUnsentDraft, useChatStore } from '../../stores/chatStore';
 import { useVisibleActorIds } from '../../stores/actorStore';
 import { useAuthStore } from '../../stores/authStore';
 import { SessionCreatorMarker } from './ActorLabel';
@@ -1234,8 +1234,8 @@ function SessionItem({ session, isActive, isRunning, onDelete, onRename, onToggl
   const menuRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const navigate = useNavigate();
-  // Unsent draft for this chat (hidden on the active one — its text is in the box).
-  const hasDraft = useChatStore(s => !!(s.drafts[session.id] || '').trim());
+  // Unsent draft for this chat, text or quote cards (hidden on the active one — it is in the box).
+  const hasDraft = useChatStore(s => hasUnsentDraft(s, session.id));
   const regenerateSessionTitle = useChatStore(s => s.regenerateSessionTitle);
   const canFork = useChatStore(s => backendCanFork(s.backendOptions, session.backend));
   // Unread = updated since you last opened it (client-only, see readStorage).

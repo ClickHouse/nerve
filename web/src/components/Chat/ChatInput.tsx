@@ -29,6 +29,9 @@ const ACTION_CONFIG: Record<QuoteAction, { icon: typeof Plus; label: string; col
 // Actions that auto-focus the instruction input (need user input)
 const FOCUS_ACTIONS = new Set<QuoteAction>(['add', 'question', 'note']);
 
+/** The cards of a chat that has none: one array, so that the store selector returns the same value. */
+const NO_QUOTES: QuoteEntry[] = [];
+
 const FOCUS_HINT = `${formatCombo(FOCUS_COMPOSER_COMBO)} to focus`;
 
 // The composer's controls sit on its own surface (`bg-surface-raised`), where
@@ -121,7 +124,8 @@ export function ChatInput({ onSend, onStop, isStreaming, disabled, seed = null }
   const historyIndexRef = useRef(-1);
   const historyStashRef = useRef('');
 
-  const quotes = useChatStore(s => s.quotes);
+  // The quote cards of the chat on screen: each chat keeps its own.
+  const quotes = useChatStore(s => s.quoteDrafts[s.activeSession] ?? NO_QUOTES);
   const removeQuote = useChatStore(s => s.removeQuote);
   const updateQuoteInstruction = useChatStore(s => s.updateQuoteInstruction);
   const clearQuotes = useChatStore(s => s.clearQuotes);
@@ -256,8 +260,6 @@ export function ChatInput({ onSend, onStop, isStreaming, disabled, seed = null }
     ? capEffort(effortDefault, allowedEfforts)
     : null;
 
-  const [prevQuoteCount, setPrevQuoteCount] = useState(0);
-
   // ── Prompt rewrite ──
   // Server-side availability (config master switch) + per-user toggle.
   const [rewriteAvailable, setRewriteAvailable] = useState(false);
@@ -386,16 +388,17 @@ export function ChatInput({ onSend, onStop, isStreaming, disabled, seed = null }
     return () => document.removeEventListener('keydown', onKey);
   }, [rewriteActive, cancelRewrite]);
 
-  // Auto-focus instruction input when a new quote is added
+  // Auto-focus instruction input when a new quote is added. A chat that
+  // opens with cards of its own is not that: the focus stays in the message.
+  const quotesSeenRef = useRef({ session: activeSession, count: quotes.length });
   useEffect(() => {
-    if (quotes.length > prevQuoteCount && quotes.length > 0) {
-      const last = quotes[quotes.length - 1];
-      if (FOCUS_ACTIONS.has(last.action)) {
-        setTimeout(() => lastInstructionRef.current?.focus(), 0);
-      }
+    const seen = quotesSeenRef.current;
+    quotesSeenRef.current = { session: activeSession, count: quotes.length };
+    if (seen.session !== activeSession || quotes.length <= seen.count) return;
+    if (FOCUS_ACTIONS.has(quotes[quotes.length - 1].action)) {
+      setTimeout(() => lastInstructionRef.current?.focus(), 0);
     }
-    setPrevQuoteCount(quotes.length);
-  }, [quotes.length, prevQuoteCount, quotes]);
+  }, [activeSession, quotes]);
 
   // Auto-focus textarea when active session changes (new chat or session switch)
   useEffect(() => {
@@ -517,7 +520,7 @@ export function ChatInput({ onSend, onStop, isStreaming, disabled, seed = null }
     historyIndexRef.current = -1;
     historyStashRef.current = '';
     setDraft(activeSession, '');
-    clearQuotes();
+    clearQuotes(activeSession);
     // Clean up previews
     attachments.forEach(a => { if (a.preview) URL.revokeObjectURL(a.preview); });
     setAttachments([]);
@@ -621,7 +624,7 @@ export function ChatInput({ onSend, onStop, isStreaming, disabled, seed = null }
     historyIndexRef.current = -1;
     historyStashRef.current = '';
     setDraft(activeSession, '');
-    clearQuotes();
+    clearQuotes(activeSession);
     attachments.forEach(a => { if (a.preview) URL.revokeObjectURL(a.preview); });
     setAttachments([]);
   };

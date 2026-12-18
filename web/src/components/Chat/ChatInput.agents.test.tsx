@@ -46,7 +46,7 @@ beforeEach(() => {
   useChatStore.setState({
     activeSession: FX_SESSION_ID, drafts: {}, messages: [{ role: 'user', blocks: [{ type: 'text', content: 'go' }] }],
     sessions: [{ id: FX_SESSION_ID, title: 'Wave', source: 'web', updated_at: '2026-02-27T02:00:00Z', backend: 'claude', model: 'model-a' }],
-    virtualSession: null, quotes: [],
+    virtualSession: null, quoteDrafts: {},
     availableModels: [
       { id: 'model-a', provider: 'anthropic', backend: 'claude' },
       { id: 'model-b', provider: 'anthropic', backend: 'claude' },

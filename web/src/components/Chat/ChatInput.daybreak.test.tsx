@@ -82,7 +82,7 @@ beforeEach(() => {
   updateSession.mockReset();
   createSession.mockReset();
   useChatStore.setState({
-    drafts: {}, messages: [], quotes: [], archivedSessions: null, systemSessions: null,
+    drafts: {}, messages: [], quoteDrafts: {}, archivedSessions: null, systemSessions: null,
     availableModels: [
       { id: 'claude-opus-5', provider: 'anthropic', backend: 'claude' },
       { id: SOL, provider: 'openai', backend: 'codex' },

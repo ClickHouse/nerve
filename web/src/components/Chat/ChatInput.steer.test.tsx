@@ -59,7 +59,7 @@ beforeEach(() => {
   useChatStore.setState({
     activeSession: FX_SESSION_ID, drafts: {}, messages: [{ role: 'user', blocks: [{ type: 'text', content: 'go' }] }],
     sessions: [{ id: FX_SESSION_ID, title: 'Wave', source: 'web', updated_at: '2026-02-27T02:00:00Z', backend: 'codex', model: 'model-a' }],
-    virtualSession: null, quotes: [],
+    virtualSession: null, quoteDrafts: {},
     availableModels: [{ id: 'model-a', provider: 'openai', backend: 'codex' }],
     modelDefaults: { codex: 'model-a' },
     loadModels: vi.fn(async () => {}),
@@ -126,12 +126,12 @@ describe('a turn that takes steering', () => {
 
 describe('the instruction field of a quote', () => {
   it('sends into the turn on Enter, and queues on Ctrl+Enter', async () => {
-    useChatStore.setState({ quotes: [{ id: 'q1', text: 'a quoted line', action: 'add', instruction: '' }] });
+    useChatStore.setState({ quoteDrafts: { [FX_SESSION_ID]: [{ id: 'q1', text: 'a quoted line', action: 'add', instruction: '' }] } });
     const user = userEvent.setup();
     await renderComposer(true);
     const field = screen.getByPlaceholderText('Instructions...');
     await user.type(field, 'use this{Enter}');
-    act(() => useChatStore.setState({ quotes: [{ id: 'q2', text: 'another line', action: 'add', instruction: '' }] }));
+    act(() => useChatStore.setState({ quoteDrafts: { [FX_SESSION_ID]: [{ id: 'q2', text: 'another line', action: 'add', instruction: '' }] } }));
     await user.type(await screen.findByPlaceholderText('Instructions...'), 'and this{Control>}{Enter}{/Control}');
     expect(onSend.mock.calls.map(([, , , opts]) => opts)).toEqual([{ queue: false }, { queue: true }]);
   });
