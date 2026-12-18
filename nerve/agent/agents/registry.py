@@ -33,6 +33,7 @@ from dataclasses import dataclass, field
 from types import SimpleNamespace
 from typing import Any, Awaitable, Callable, Iterable
 
+from nerve.agent import workspaces
 from nerve.agent.agents import model as m
 from nerve.agent.agents.emitter import AgentEmitter, RecordingEmitter
 from nerve.agent.agents.model import AgentRecord
@@ -111,13 +112,13 @@ _SUBAGENT_DEFAULTS = SimpleNamespace(
     transcript_item_max_bytes=m.DEFAULT_MAX_TOOL_PAYLOAD,
 )
 # Input keys the shared tool-result side effects read.
-_SIDE_EFFECT_INPUT_KEYS = ("file_path", "notebook_path", "command", "pattern")
+_SIDE_EFFECT_INPUT_KEYS = ("file_path", "notebook_path", "command", "cwd", "pattern")
 _SIDE_EFFECT_VALUE_CAP = 512
 
 
 def trim_tool_input(tool_input: Any) -> dict[str, Any]:
     """The part of a tool input the shared side effects read: ``file_path``,
-    ``notebook_path``, ``command`` and ``pattern``, strings cut to 512."""
+    ``notebook_path``, ``command``, ``cwd`` and ``pattern``, strings cut to 512."""
     if not isinstance(tool_input, dict):
         return {}
     out: dict[str, Any] = {}
@@ -127,6 +128,10 @@ def trim_tool_input(tool_input: Any) -> dict[str, Any]:
             if isinstance(value, str):
                 value = value[:_SIDE_EFFECT_VALUE_CAP]
             out[key] = value
+    command = tool_input.get("command")
+    if isinstance(command, str) and len(command) > _SIDE_EFFECT_VALUE_CAP:
+        # The cut command can lose its git calls: keep what workspace tracking reads from the whole one.
+        out["git_targets"] = workspaces.git_targets(command, tool_input.get("cwd"))
     return out
 
 

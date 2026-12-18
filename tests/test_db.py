@@ -256,6 +256,26 @@ class TestSessionEvents:
 
 
 @pytest.mark.asyncio
+class TestSessionWorkspaces:
+    async def test_touch_reports_new_rows_and_branch_changes(self, db: Database):
+        await db.create_session("ws-1", actor=None)
+        assert await db.touch_session_workspace("ws-1", "/r/a", "main") is True
+        assert await db.touch_session_workspace("ws-1", "/r/a", "main") is False
+        assert await db.touch_session_workspace("ws-1", "/r/a", None) is True
+        assert await db.touch_session_workspace("ws-1", "/r/b", "feat") is True
+        assert await db.touch_session_workspace("ws-1", "/r/a", None) is True
+
+        rows = (await db.list_session_workspaces(["ws-1", "none"]))["ws-1"]
+        assert [(r["toplevel"], r["branch"]) for r in rows] == [("/r/a", None), ("/r/b", "feat")]
+
+    async def test_delete_session_removes_its_workspaces(self, db: Database):
+        await db.create_session("ws-2", actor=None)
+        await db.touch_session_workspace("ws-2", "/r/a", "main")
+        await db.delete_session("ws-2")
+        assert await db.list_session_workspaces(["ws-2"]) == {}
+
+
+@pytest.mark.asyncio
 class TestChannelSessions:
     """Test persistent channel-to-session mapping."""
 

@@ -12,6 +12,7 @@ from pathlib import Path
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
 
+from nerve.agent import workspaces
 from nerve.agent.backends.base import BackendError
 from nerve.agent.backends.codex import daybreak
 from nerve.agent.effort import normalize_effort, session_effort
@@ -422,7 +423,22 @@ async def _decorate(deps, sessions: list[dict], *, add_needs_you: bool = False) 
         _stamp_daybreak(s)
         _stamp_langfuse(s)
     await _attach_origins(deps, sessions)
+    await _attach_workspaces(deps, sessions)
     return sessions
+
+
+async def _attach_workspaces(deps, sessions: list[dict]) -> None:
+    try:
+        rows = await deps.db.list_session_workspaces([s["id"] for s in sessions])
+        workspace = get_config().workspace
+        # A checkout on a hung mount must stall this thread, not the event loop.
+        described = await asyncio.to_thread(
+            lambda: {sid: workspaces.describe_rows(r, workspace) for sid, r in rows.items()},
+        )
+        for s in sessions:
+            s["workspaces"] = described.get(s["id"], [])
+    except Exception:  # noqa: BLE001 — enrichment must never break listing
+        logger.debug("workspace listing failed", exc_info=True)
 
 
 def _background_count(deps, session_id: str, has_background: bool | None = None) -> int:
@@ -586,6 +602,7 @@ async def get_session(session_id: str, actor: Actor = Depends(require_auth)):
     if not session:
         raise HTTPException(status_code=404, detail="Session not found")
     await _attach_origins(deps, [session])
+    await _attach_workspaces(deps, [session])
     return _stamp_langfuse(_with_effort(_stamp_daybreak(dict(session))))
 
 
