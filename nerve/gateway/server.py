@@ -312,6 +312,14 @@ def _serving_model(session_record: dict | None) -> str | None:
     return value if isinstance(value, str) else None
 
 
+def _history_expired(session_record: dict | None) -> bool:
+    """True when the agent no longer has the earlier history of the session."""
+    missing = getattr(_engine, "native_history_missing", None)
+    if session_record is None or missing is None:
+        return False
+    return missing(session_record) is True
+
+
 async def _send_session_status(
     websocket: WebSocket,
     session_id: str,
@@ -330,6 +338,8 @@ async def _send_session_status(
     and interaction state without waiting for new events. ``serving_model``
     is the model that answers in place of the session's own: a client that
     was not bound when it changed has missed the ``model_changed`` event.
+    ``history_expired`` says that the agent no longer has the chat's earlier
+    messages, so the chat can say so before the person writes.
     """
     status_msg: dict = {
         "type": "session_status",
@@ -337,6 +347,7 @@ async def _send_session_status(
         "is_running": is_running,
         "status": session_record.get("status") if session_record else "unknown",
         "serving_model": _serving_model(session_record),
+        "history_expired": _history_expired(session_record),
     }
     if is_running:
         status_msg["buffered_events"] = broadcaster.get_buffer(session_id)

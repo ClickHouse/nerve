@@ -992,7 +992,8 @@ async def fork_session(req: ForkRequest, actor: Actor = Depends(require_auth)):
     The fork branches the source's native conversation on its first turn
     and starts pre-populated with the source's messages up to the fork
     point. 404 = unknown source; 409 = source not forkable (no native
-    conversation yet, or the anchor message has no native turn mapping).
+    conversation yet, its backend no longer has it, or the anchor message
+    has no native turn mapping).
     """
     deps = get_deps()
     try:

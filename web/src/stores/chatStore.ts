@@ -312,6 +312,9 @@ interface ChatState {
   // own model answers. The header's model badge names it. From the session's
   // status on every bind, then kept by `model_changed`.
   servingModel: string | null;
+  // The agent no longer has the open chat's earlier messages. From the
+  // session's status on every bind.
+  historyExpired: boolean;
   // TodoWrite panel state (legacy Claude Code todos)
   currentTodos: TodoItem[];
   // Claude Code 2.1+ task panel state (TaskCreate / TaskUpdate / TaskList)
@@ -651,6 +654,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
   contextUsage: null,
   backendStatus: null,
   servingModel: null,
+  historyExpired: false,
   currentTodos: [],
   currentCCTasks: [],
   // Rehydrated from localStorage with the drafts they belong to.
@@ -1990,6 +1994,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
         agentStatus: { state: 'idle' as const },
         // The new chat has no reply: what answered the chat before is not its.
         servingModel: null,
+        historyExpired: false,
         messages: [
           // Attribute the deferred prompt to the requester; the Nerve-generated
           // acknowledgement has no actor_id.

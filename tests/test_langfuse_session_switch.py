@@ -247,6 +247,7 @@ class TestSessionApi:
         session = await api.create()
         await api.patch(session["id"], langfuse_trace=True)
         await api.db.update_session_fields(session["id"], {"sdk_session_id": "native-1"})
+        api.engine._backends["claude"].validate_resume_target = lambda *_: True
 
         fork = await api.routes.fork_session(
             api.routes.ForkRequest(source_session_id=session["id"]), actor=TEST_ACTOR,

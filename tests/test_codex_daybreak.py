@@ -1338,6 +1338,7 @@ class TestSessionApi:
         key to the payload of a session of another backend."""
         session = await api.create(backend="claude")
         await api.db.update_session_fields(session["id"], {"sdk_session_id": "native-1"})
+        api.engine._backends["claude"].validate_resume_target = lambda *_: True
         fetched = await api.routes.get_session(session["id"], actor=TEST_ACTOR)
         renamed = await api.patch(session["id"], title="Renamed")
         moved = await api.patch(session["id"], model="claude-opus-5")
