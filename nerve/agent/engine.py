@@ -17,6 +17,7 @@ import contextvars
 import inspect
 import json
 import logging
+import math
 import os
 import re
 import secrets
@@ -4275,6 +4276,19 @@ class AgentEngine:
             return {str(i) for i in ids}
         except TypeError:
             return None
+
+    def get_live_turn_cost(self, session_id: str) -> float:
+        """USD cost of the token usage so far of the session's open turn, as
+        its live client reports it (Antigravity), else 0.0. Telemetry for
+        budget metering: never raises."""
+        live = getattr(self.sessions.get_client(session_id), "live_turn_cost", None)
+        if live is None:
+            return 0.0
+        try:
+            cost = float(live())
+        except Exception:  # noqa: BLE001
+            return 0.0
+        return cost if math.isfinite(cost) and cost > 0 else 0.0
 
     async def set_session_daybreak(self, session_id: str, enabled: bool) -> None:
         """Store a chat's Daybreak switch and give it to its live client.

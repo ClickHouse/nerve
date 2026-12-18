@@ -39,8 +39,11 @@ from nerve.db.usage import estimate_turn_cost
 from nerve.identity import Actor, attribution_for
 from nerve.workflows.service import (
     _SANDBOX_MODES,
+    ENGINE_ANTIGRAVITY,
+    ENGINE_BACKENDS,
     ENGINE_CLAUDE,
     ENGINE_CODEX,
+    PRICED_ENGINES,
     WorkflowRunError,
     WorkflowRunService,
 )
@@ -107,6 +110,7 @@ def _make_engine(db) -> MagicMock:
     engine.get_live_workflow_tokens = MagicMock(return_value=0)
     engine.has_live_background_tasks = MagicMock(return_value=False)
     engine.get_codex_ultracode_run_ids = MagicMock(return_value=None)
+    engine.get_live_turn_cost = MagicMock(return_value=0.0)
     engine.add_stop_listener = MagicMock()
     engine.watch_turns = lambda sid: contextlib.nullcontext(TurnWatch(TurnOutcome()))
     engine.notification_service = MagicMock()
@@ -374,6 +378,17 @@ class TestWorkflowRunStore:
         ) is True
         run = await db.get_workflow_run("wfr-upd00001")
         assert run["spent_usd"] == 1.25
+
+    async def test_update_with_expect_status(self, db):
+        await db.create_workflow_run("wfr-upd00002", ENGINE_CLAUDE, {"prompt": "p"}, 1.0)
+        assert await db.update_workflow_run(
+            "wfr-upd00002", {"spent_usd": 1.5}, expect_status="running",
+        ) is False
+        assert (await db.get_workflow_run("wfr-upd00002"))["spent_usd"] == 0.0
+        assert await db.update_workflow_run(
+            "wfr-upd00002", {"spent_usd": 1.5}, expect_status="pending",
+        ) is True
+        assert (await db.get_workflow_run("wfr-upd00002"))["spent_usd"] == 1.5
 
 
 # --------------------------------------------------------------------------- #
@@ -1316,3 +1331,226 @@ class TestReviewRegressions:
         }
         cost = service._journal_cost(journal, run)
         assert cost > 0  # aggregate priced with the default codex model
+
+
+# --------------------------------------------------------------------------- #
+#  antigravity-agent runs                                                      #
+# --------------------------------------------------------------------------- #
+
+
+@pytest.mark.asyncio
+class TestAntigravityEngine:
+    async def test_antigravity_engine_uses_antigravity_backend(self, service, db, engine):
+        run = await service.start_run(
+            ENGINE_ANTIGRAVITY, {"prompt": "audit the samples"}, 5.0,
+        )
+        await _drain(service)
+
+        call = engine.sessions.get_or_create.call_args
+        assert call.kwargs["backend"] == "antigravity"
+        assert call.kwargs["model"] == service.config.antigravity.model
+        assert call.kwargs["metadata"] is None
+        assert (await db.get_workflow_run(run["id"]))["status"] == "done"
+        message = engine.run.call_args.kwargs["user_message"]
+        assert "Do the work in this session" in message
+        assert "Ultracode" not in message
+        assert "Workflow tool" not in message
+        assert engine.run.call_args.kwargs["model"] == service.config.antigravity.model
+
+    async def test_antigravity_unpriced_model_fails_closed(self, service, db):
+        with pytest.raises(WorkflowRunError, match=r"antigravity\.pricing"):
+            await service.start_run(
+                ENGINE_ANTIGRAVITY,
+                {"prompt": "p", "model": "gemini-unknown-x"},
+                budget_usd=5.0,
+            )
+        assert await db.list_workflow_runs() == []
+        # An unbudgeted run has nothing to meter, as for Codex.
+        service.config.workflows.allow_unbudgeted = True
+        run = await service.start_run(
+            ENGINE_ANTIGRAVITY, {"prompt": "p", "model": "gemini-unknown-x"}, None,
+        )
+        assert run["budget_usd"] is None
+        await _drain(service)
+
+    async def test_antigravity_default_model_is_priced(self, service):
+        run = await service.start_run(ENGINE_ANTIGRAVITY, {"prompt": "p"}, 5.0)
+        assert run["id"].startswith("wfr-")
+        await _drain(service)
+
+    async def test_antigravity_run_refuses_a_sandbox(self, service, db):
+        with pytest.raises(
+            WorkflowRunError, match="only supported for codex-ultracode runs",
+        ):
+            await service.start_run(
+                ENGINE_ANTIGRAVITY, {"prompt": "p", "sandbox": "read-only"}, 5.0,
+            )
+        assert await db.list_workflow_runs() == []
+
+    async def test_refresh_spend_uses_live_antigravity_cost(
+        self, service, db, engine, tmp_path,
+    ):
+        # An Ultracode runs directory exists, so a run sent down the Codex
+        # path would ask for its run ids.
+        service.config.codex.home_dir = str(tmp_path / "codex-home")
+        (tmp_path / "codex-home" / "ultracode" / "runs").mkdir(parents=True)
+        session_id = await _seed_running(db, "wfr-aglive01", 50.0, ENGINE_ANTIGRAVITY)
+        await db.record_turn_usage(
+            session_id, 100, 50, 0, 0, 200000,
+            cost_usd=1.0, cost_basis="api_billed",
+        )
+        engine.get_live_turn_cost = MagicMock(return_value=0.75)
+        engine.is_session_running = MagicMock(return_value=True)
+
+        assert await service._refresh_spend("wfr-aglive01") == pytest.approx(1.75)
+        engine.get_live_turn_cost.assert_called_with(session_id)
+        engine.get_codex_ultracode_run_ids.assert_not_called()
+        run = await db.get_workflow_run("wfr-aglive01")
+        assert run["spent_usd"] == pytest.approx(1.75)
+
+        # final=True and a finished turn: the recorded cost only.
+        assert await service._refresh_spend("wfr-aglive01", final=True) == pytest.approx(1.0)
+        engine.is_session_running = MagicMock(return_value=False)
+        assert await service._refresh_spend("wfr-aglive01") == pytest.approx(1.0)
+
+    @pytest.mark.parametrize("ending", ["raises", "turn_failed", "cost_recorded"])
+    async def test_failed_run_keeps_its_metered_spend(self, service, db, engine, ending):
+        async def run_then_die(**kwargs):
+            session_id = kwargs["session_id"]
+            run_id = session_id.removeprefix("workflow:")
+            # A monitor tick while the turn runs meters the live cost.
+            engine.is_session_running = MagicMock(return_value=True)
+            engine.get_live_turn_cost = MagicMock(return_value=0.6)
+            assert await service._refresh_spend(run_id) == pytest.approx(0.6)
+            # The engine dropped the dead client; the turn has not ended yet.
+            engine.get_live_turn_cost = MagicMock(return_value=0.0)
+            assert await service._refresh_spend(run_id) == pytest.approx(0.0)
+            engine.is_session_running = MagicMock(return_value=False)
+            if ending == "cost_recorded":
+                # A failed turn that did record its cost: the recorded figure wins.
+                await db.record_turn_usage(
+                    session_id, 100, 50, 0, 0, 200000, cost_usd=1.0, cost_basis="api_billed",
+                )
+            if ending == "raises":
+                raise RuntimeError("antigravity harness died mid-turn")
+            return ""
+
+        engine.run = AsyncMock(side_effect=run_then_die)
+        if ending != "raises":
+            engine.watch_turns = lambda sid: contextlib.nullcontext(
+                TurnWatch(TurnOutcome("failed", "antigravity harness died mid-turn"))
+            )
+        run = await service.start_run(ENGINE_ANTIGRAVITY, {"prompt": "p"}, 5.0)
+        await _drain(service)
+        fresh = await db.get_workflow_run(run["id"])
+        assert fresh["status"] == "failed"
+        assert fresh["spent_usd"] == pytest.approx(1.0 if ending == "cost_recorded" else 0.6)
+
+    @pytest.mark.parametrize("ending", ["raises", "turn_failed"])
+    async def test_failed_settlement_survives_a_tick_before_the_transition(
+        self, service, db, engine, monkeypatch, ending,
+    ):
+        async def run_then_die(**kwargs):
+            run_id = kwargs["session_id"].removeprefix("workflow:")
+            engine.is_session_running = MagicMock(return_value=True)
+            engine.get_live_turn_cost = MagicMock(return_value=0.6)
+            assert await service._refresh_spend(run_id) == pytest.approx(0.6)
+            engine.is_session_running = MagicMock(return_value=False)
+            engine.get_live_turn_cost = MagicMock(return_value=0.0)
+            if ending == "raises":
+                raise RuntimeError("antigravity harness died mid-turn")
+            return ""
+
+        real_transition = db.transition_workflow_run
+        in_gap = []
+
+        async def tick_then_transition(run_id, to_status, *args, **kwargs):
+            if to_status == "failed":
+                # A monitor tick lands between the settlement and the transition.
+                await service._refresh_spend(run_id)
+                in_gap.append((await db.get_workflow_run(run_id))["spent_usd"])
+            return await real_transition(run_id, to_status, *args, **kwargs)
+
+        monkeypatch.setattr(db, "transition_workflow_run", tick_then_transition)
+        engine.run = AsyncMock(side_effect=run_then_die)
+        if ending != "raises":
+            engine.watch_turns = lambda sid: contextlib.nullcontext(
+                TurnWatch(TurnOutcome("failed", "antigravity harness died mid-turn"))
+            )
+        run = await service.start_run(ENGINE_ANTIGRAVITY, {"prompt": "p"}, 5.0)
+        await _drain(service)
+        # The tick did write 0 in the gap (else this test proves nothing).
+        assert in_gap == [pytest.approx(0.0)]
+        fresh = await db.get_workflow_run(run["id"])
+        assert fresh["status"] == "failed"
+        assert fresh["spent_usd"] == pytest.approx(0.6)
+
+    async def test_refresh_spend_never_writes_a_finished_run(
+        self, service, db, engine, monkeypatch,
+    ):
+        await _seed_running(db, "wfr-agstr01", 5.0, ENGINE_ANTIGRAVITY)
+        # An earlier tick metered 0.6; this tick computes 0 and must not land.
+        await db.update_workflow_run("wfr-agstr01", {"spent_usd": 0.6})
+        engine.is_session_running = MagicMock(return_value=True)
+        engine.get_live_turn_cost = MagicMock(return_value=0.0)
+        real_cost = db.get_session_effective_cost
+        calls = 0
+
+        async def settle_then_cost(session_id):
+            # The failure path settles the run while the tick awaits the cost.
+            nonlocal calls
+            calls += 1
+            if calls == 1:
+                await db.transition_workflow_run(
+                    "wfr-agstr01", "failed", expect=("running",), spent_usd=0.6,
+                )
+            return await real_cost(session_id)
+
+        monkeypatch.setattr(db, "get_session_effective_cost", settle_then_cost)
+        await service._refresh_spend("wfr-agstr01")
+        run = await db.get_workflow_run("wfr-agstr01")
+        assert run["status"] == "failed"
+        assert run["spent_usd"] == pytest.approx(0.6)
+
+    async def test_tick_kills_antigravity_run_mid_turn(self, service, db, engine):
+        session_id = await _seed_running(db, "wfr-agkill01", 2.0, ENGINE_ANTIGRAVITY)
+        engine.is_session_running = MagicMock(return_value=True)
+
+        def warn_calls():
+            return [c for c in _notif_calls(engine) if "% of budget" in c.kwargs["title"]]
+
+        # No turn has ended yet, so nothing is recorded: the live cost alone
+        # warns at 80% and stops the run at 100%.
+        engine.get_live_turn_cost = MagicMock(return_value=1.7)
+        await service._tick()
+        run = await db.get_workflow_run("wfr-agkill01")
+        assert run["status"] == "running"
+        assert run["warned_at"]
+        assert len(warn_calls()) == 1
+
+        engine.get_live_turn_cost = MagicMock(return_value=2.5)
+        await service._tick()
+        run = await db.get_workflow_run("wfr-agkill01")
+        assert run["status"] == "budget_exhausted"
+        assert run["spent_usd"] == pytest.approx(2.5)
+        assert len(warn_calls()) == 1
+        await asyncio.gather(*list(service._kill_tasks))
+        engine.stop_session.assert_awaited_once_with(
+            session_id,
+            attribution=attribution_for(db.system_actor, _RUN_STARTER.actor_id),
+        )
+
+
+def test_engine_enums_match_engine_backends():
+    from nerve.agent.tools.handlers.review_loops import REVIEW_LOOP_START_SCHEMA
+    from nerve.agent.tools.handlers.workflow_runs import WORKFLOW_RUN_START_SCHEMA
+    from nerve.cli import workflow_start
+
+    kinds = sorted(ENGINE_BACKENDS)
+    assert sorted(WORKFLOW_RUN_START_SCHEMA["properties"]["engine"]["enum"]) == kinds
+    props = REVIEW_LOOP_START_SCHEMA["properties"]
+    assert sorted(props["implementer_engine"]["enum"]) == kinds
+    assert sorted(props["verifier_engine"]["enum"]) == kinds
+    option = next(p for p in workflow_start.params if p.name == "engine_kind")
+    assert sorted(option.type.choices) == kinds
+    assert set(PRICED_ENGINES) == set(ENGINE_BACKENDS) - {ENGINE_CLAUDE}

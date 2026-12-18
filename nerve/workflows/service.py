@@ -7,6 +7,8 @@ source ``"workflow"``) on the engine backend the run kind selects:
   to orchestrate via the harness's built-in ``Workflow`` tool.
 - ``codex-ultracode`` → Codex backend; the prompt instructs Ultracode
   multi-agent orchestration.
+- ``antigravity-agent`` → Antigravity backend (Gemini models); one agent
+  does the work in the run's session, with no multi-agent orchestration.
 
 Budget enforcement is *metered dollars*, not advisory tokens: a single
 monitor loop re-computes each running run's spend every poll interval as
@@ -17,7 +19,8 @@ monitor loop re-computes each running run's spend every poll interval as
     live      = in-flight estimate for the current turn (Claude: live
                 Workflow snapshot tokens priced as output tokens; Codex:
                 Ultracode run journals attributed to this run, minus the
-                already-folded base). Live estimates apply only while the
+                already-folded base; Antigravity: the current turn's token
+                usage so far, priced). Live estimates apply only while the
                 session's turn is actually running — once a turn ends its
                 real cost is recorded and live must drop to zero.
 
@@ -71,8 +74,16 @@ logger = logging.getLogger(__name__)
 
 ENGINE_CLAUDE = "claude-workflow"
 ENGINE_CODEX = "codex-ultracode"
+ENGINE_ANTIGRAVITY = "antigravity-agent"
 # run engine kind -> session backend
-ENGINE_BACKENDS = {ENGINE_CLAUDE: "claude", ENGINE_CODEX: "codex"}
+ENGINE_BACKENDS = {
+    ENGINE_CLAUDE: "claude",
+    ENGINE_CODEX: "codex",
+    ENGINE_ANTIGRAVITY: "antigravity",
+}
+# run engine kind -> the config section whose ``pricing`` table prices its
+# models. A budgeted run of such a kind needs a priced model.
+PRICED_ENGINES = {ENGINE_CODEX: "codex", ENGINE_ANTIGRAVITY: "antigravity"}
 
 # Spec keys accepted by start_run; everything else is dropped.
 _SPEC_KEYS = {"prompt", "model", "effort", "cwd", "sandbox"}
@@ -145,6 +156,8 @@ class WorkflowRunService:
         self._exec_tasks: dict[str, asyncio.Task] = {}
         # run_id -> codex journal dollars already folded into recorded cost
         self._codex_live_base: dict[str, float] = {}
+        # run_id -> the highest spend metered while it ran, for a failed run's settlement
+        self._spend_peak: dict[str, float] = {}
         # Detached kill/teardown/dispatch tasks (referenced until done).
         self._kill_tasks: set[asyncio.Task] = set()
         self._dispatch_lock = asyncio.Lock()
@@ -332,18 +345,20 @@ class WorkflowRunService:
                 "permit them."
             )
 
-        if engine_kind == ENGINE_CODEX and budget is not None:
-            # Fail closed: a codex model absent from codex.pricing meters $0
+        section_name = PRICED_ENGINES.get(engine_kind)
+        if section_name and budget is not None:
+            # Fail closed: a model absent from its price table meters $0
             # everywhere (journals price to zero, recorded cost is NULL), so
             # a "budgeted" run would silently never be enforced.
             from nerve.agent.backends.codex.pricing import match_pricing
 
-            model = str(spec.get("model") or "") or self.config.codex.model
-            if match_pricing(model, self.config.codex.pricing) is None:
+            section = getattr(self.config, section_name)
+            model = str(spec.get("model") or "") or section.model
+            if match_pricing(model, section.pricing) is None:
                 raise WorkflowRunError(
-                    f"model {model!r} has no codex.pricing entry — the budget "
-                    "cannot be metered. Add a codex.pricing entry for it or "
-                    "pick a priced model."
+                    f"model {model!r} has no {section_name}.pricing entry — "
+                    f"the budget cannot be metered. Add a {section_name}.pricing "
+                    "entry for it or pick a priced model."
                 )
 
         run_id = str(run_id or "").strip() or f"wfr-{uuid.uuid4().hex[:8]}"
@@ -507,6 +522,8 @@ class WorkflowRunService:
     def _default_model(self, backend: str) -> str:
         if backend == "codex":
             return self.config.codex.model
+        if backend == "antigravity":
+            return self.config.antigravity.model
         return self.config.agent.model
 
     def _effective_cwd(self, run: dict) -> str:
@@ -537,6 +554,11 @@ class WorkflowRunService:
             orchestrate = (
                 "- Orchestrate with Ultracode multi-agent runs when the task "
                 "benefits from parallel workers."
+            )
+        elif run["engine"] == ENGINE_ANTIGRAVITY:
+            orchestrate = (
+                "- Do the work in this session: this engine has no multi-agent "
+                "orchestration."
             )
         else:
             orchestrate = (
@@ -684,9 +706,10 @@ class WorkflowRunService:
                 else None if outcome.ok else outcome.describe()
             )
             if error is not None:
-                await self._refresh_spend(run_id, final=True)
+                settled = await self._refresh_spend(run_id, final=True, keep_metered=True)
                 flipped = await self.db.transition_workflow_run(
                     run_id, "failed", expect=("running",), error=error[:_ERROR_MAX],
+                    spent_usd=settled,
                 )
                 if flipped:
                     await self._finalize_terminal(run_id, "failed", {"error": error[:500]})
@@ -741,13 +764,15 @@ class WorkflowRunService:
                 )
         except Exception as e:  # noqa: BLE001 — terminal state must land
             logger.exception("Workflow run %s failed", run_id)
+            settled = None
             try:
-                await self._refresh_spend(run_id, final=True)
+                settled = await self._refresh_spend(run_id, final=True, keep_metered=True)
             except Exception:  # noqa: BLE001
                 pass
             flipped = await self.db.transition_workflow_run(
                 run_id, "failed", expect=("running",),
                 error=str(e)[:_ERROR_MAX],
+                **({} if settled is None else {"spent_usd": settled}),
             )
             if flipped:
                 await self._finalize_terminal(run_id, "failed", {"error": str(e)[:500]})
@@ -761,6 +786,7 @@ class WorkflowRunService:
             watches.close()
             self._exec_tasks.pop(run_id, None)
             self._codex_live_base.pop(run_id, None)
+            self._spend_peak.pop(run_id, None)
             fresh = await self.db.get_workflow_run(run_id)
             if fresh:
                 self._write_run_json(fresh)
@@ -870,12 +896,20 @@ class WorkflowRunService:
                     )
         await self._maybe_dispatch()
 
-    async def _refresh_spend(self, run_id: str, final: bool = False) -> float:
+    async def _refresh_spend(
+        self, run_id: str, final: bool = False, keep_metered: bool = False,
+    ) -> float:
         """Re-meter a run; persists + broadcasts when the number moved.
 
-        Terminal rows are never touched: their spend was settled by
-        whichever path finished them, and a straggling monitor tick must
-        not clobber it (or resurrect codex live-base state).
+        Terminal rows are never touched (the write applies only while the
+        row is running): their spend was settled by whichever path finished
+        them, and a straggling monitor tick must not clobber it (or
+        resurrect codex live-base state).
+        ``keep_metered`` (a run that failed): never below the highest spend
+        metered while the run ran, because a runtime that dies mid-turn
+        records no cost for that turn. The caller writes the returned figure
+        in its terminal transition, so a monitor write between the two cannot
+        lower it.
         """
         run = await self.db.get_workflow_run(run_id)
         if run is None:
@@ -888,11 +922,20 @@ class WorkflowRunService:
         recorded = await self.db.get_session_effective_cost(session_id)
         live = 0.0 if final else self._live_estimate(run)
         spent = round(recorded + live, 6)
+        if not final and run_id in self._exec_tasks:
+            self._spend_peak[run_id] = max(self._spend_peak.get(run_id, 0.0), spent)
+        if keep_metered:
+            spent = max(
+                spent, float(run.get("spent_usd") or 0.0), self._spend_peak.get(run_id, 0.0),
+            )
         if abs(spent - float(run.get("spent_usd") or 0.0)) > 1e-9:
-            await self.db.update_workflow_run(run_id, {"spent_usd": spent})
-            fresh = await self.db.get_workflow_run(run_id)
-            if fresh:
-                await self._broadcast(fresh)
+            landed = await self.db.update_workflow_run(
+                run_id, {"spent_usd": spent}, expect_status="running",
+            )
+            if landed:
+                fresh = await self.db.get_workflow_run(run_id)
+                if fresh:
+                    await self._broadcast(fresh)
         return spent
 
     def _live_estimate(self, run: dict) -> float:
@@ -900,10 +943,13 @@ class WorkflowRunService:
         try:
             if run["engine"] == ENGINE_CLAUDE:
                 return self._live_estimate_claude(run)
-            return self._live_estimate_codex(run)
+            if run["engine"] == ENGINE_CODEX:
+                return self._live_estimate_codex(run)
+            if run["engine"] == ENGINE_ANTIGRAVITY:
+                return self._live_estimate_antigravity(run)
         except Exception:  # noqa: BLE001
             logger.debug("live estimate failed for %s", run["id"], exc_info=True)
-            return 0.0
+        return 0.0
 
     def _live_estimate_claude(self, run: dict) -> float:
         session_id = run.get("session_id") or ""
@@ -916,6 +962,12 @@ class WorkflowRunService:
             return 0.0
         spec_model = str(run["spec"].get("model") or "") or self._default_model("claude")
         return estimate_turn_cost({"output_tokens": tokens}, spec_model)
+
+    def _live_estimate_antigravity(self, run: dict) -> float:
+        session_id = run.get("session_id") or ""
+        if not self.engine.is_session_running(session_id):
+            return 0.0
+        return self.engine.get_live_turn_cost(session_id)
 
     def _live_estimate_codex(self, run: dict) -> float:
         """Price Ultracode journals attributed to this run.

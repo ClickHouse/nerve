@@ -428,11 +428,13 @@ class AntigravityBackend:
     def thinking_level(self, effort: str | None) -> str | None:
         return (self.ag.effort_map or {}).get(effort or "")
 
-    def builtin_tools(self) -> list[str]:
+    def builtin_tools(self, spec: SessionSpec | None = None) -> list[str]:
         """The built-in tools of a session. ``search_web`` sends Google's
-        ``googleSearch`` tool, which an inference gateway refuses."""
+        ``googleSearch`` tool, which an inference gateway refuses. A workflow
+        run has no ``search_web``: grounding is billed per request, outside
+        the token cost that its budget meters."""
         names = list(tools.ENABLED_BUILTINS)
-        if not self.ag.base_url:
+        if not self.ag.base_url and (spec is None or spec.source != "workflow"):
             names.append(tools.SEARCH_BUILTIN)
         return names
 
@@ -570,7 +572,7 @@ class AntigravityBackend:
         ]
         capabilities = sdk_types.CapabilitiesConfig(
             enable_subagents=False,
-            enabled_tools=[sdk_types.BuiltinTools(name) for name in self.builtin_tools()],
+            enabled_tools=[sdk_types.BuiltinTools(name) for name in self.builtin_tools(spec)],
         )
         save_dir = _private_dir(self.save_dir())
         app_data = _private_dir(self.app_data_dir(spec.session_id))
@@ -619,6 +621,10 @@ class AntigravityClient(AgentClient):
         self._turn_started = 0.0
         self._usage_before: dict[str, int] = {}
         self._usage_seen: dict[str, int] = {}
+        # Cost of the open turn's usage so far (0.0 between turns). Written
+        # on the client's loop, read on the main loop: a float assignment is
+        # atomic, so no lock.
+        self._live_cost = 0.0
         self._model_calls = 0
         self._context_tokens: int | None = None
         self._last_error: str | None = None
@@ -755,6 +761,7 @@ class AntigravityClient(AgentClient):
             self._open_calls.clear()
         self._usage_before = pricing.usage_counts(conv.total_usage)
         self._usage_seen = dict(self._usage_before)
+        self._live_cost = 0.0
         self._turn_started = time.monotonic()
         await conv.send(content)
         self._turn_task = asyncio.ensure_future(self._read_turn(conv))
@@ -851,8 +858,18 @@ class AntigravityClient(AgentClient):
             if delta.get("prompt_token_count"):
                 self._context_tokens = delta["prompt_token_count"]
             self._usage_seen = now
+            usage = pricing.normalize(pricing.usage_delta(self._usage_before, now))
+            self._live_cost = pricing.turn_cost(self.model, usage, self._backend.ag.pricing) or 0.0
+
+    def live_turn_cost(self) -> float:
+        """USD cost of the open turn's usage so far; 0.0 between turns and
+        for a model without a price."""
+        return self._live_cost
 
     def _turn_completed(self, status: ev.TurnStatus, error: str | None) -> ev.TurnCompleted:
+        # Before the event is posted, so a finished turn is never counted
+        # both here and in its recorded cost.
+        self._live_cost = 0.0
         delta = pricing.usage_delta(self._usage_before, self._usage_seen)
         usage = pricing.normalize(delta)
         cost = pricing.turn_cost(self.model, usage, self._backend.ag.pricing)

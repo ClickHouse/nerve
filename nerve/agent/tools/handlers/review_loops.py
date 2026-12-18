@@ -74,14 +74,14 @@ REVIEW_LOOP_START_SCHEMA = {
         },
         "implementer_engine": {
             "type": "string",
-            "enum": ["claude-workflow", "codex-ultracode"],
+            "enum": ["claude-workflow", "codex-ultracode", "antigravity-agent"],
             "description": "Implementer leg engine (default from config).",
         },
         "implementer_model": {"type": "string", "description": "Implementer model override.", "default": ""},
         "implementer_effort": {"type": "string", "description": "Implementer effort override.", "default": ""},
         "verifier_engine": {
             "type": "string",
-            "enum": ["claude-workflow", "codex-ultracode"],
+            "enum": ["claude-workflow", "codex-ultracode", "antigravity-agent"],
             "description": "Verifier leg engine (default from config — cross-vendor codex).",
         },
         "verifier_model": {"type": "string", "description": "Verifier model override.", "default": ""},

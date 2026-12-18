@@ -826,7 +826,7 @@ export type WorkflowRunStatus =
 
 export interface WorkflowRun {
   id: string;
-  engine: 'claude-workflow' | 'codex-ultracode';
+  engine: 'claude-workflow' | 'codex-ultracode' | 'antigravity-agent';
   title: string;
   spec: WorkflowRunSpec;
   status: WorkflowRunStatus;

@@ -4443,7 +4443,7 @@ def workflow_status(ctx: click.Context, run_id: str) -> None:
 @workflow_group.command("start")
 @click.option(
     "--engine", "engine_kind", required=True,
-    type=click.Choice(["claude-workflow", "codex-ultracode"]),
+    type=click.Choice(["claude-workflow", "codex-ultracode", "antigravity-agent"]),
     help="Execution engine for the run.",
 )
 @click.option("--prompt", required=True, help="Task prompt for the orchestrating agent.")

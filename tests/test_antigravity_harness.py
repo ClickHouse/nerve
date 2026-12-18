@@ -186,6 +186,27 @@ async def test_command_tool_use_and_result(tmp_path, fake):
 
 
 @pytest.mark.asyncio
+async def test_live_turn_cost_is_visible_mid_turn(tmp_path, fake):
+    client = await _backend(tmp_path, fake).create_client(_spec(tmp_path, source="workflow"))
+    try:
+        await client.start_turn(TurnInput(text="RUN_CMD echo hi\nSLOW_AFTER_TOOL"))
+        mid = None
+        events = []
+        async for event in client.receive_turn():
+            events.append(event)
+            if mid is None and isinstance(event, ev.TextDelta) and event.text.startswith("after"):
+                # The second model call is still streaming; the first one is priced.
+                mid = client.live_turn_cost()
+        done = events[-1]
+        assert isinstance(done, ev.TurnCompleted) and done.status == "completed"
+        assert mid is not None
+        assert 0 < mid < done.total_cost_usd
+        assert client.live_turn_cost() == 0.0
+    finally:
+        await client.disconnect()
+
+
+@pytest.mark.asyncio
 async def test_nerve_tools_over_mcp_with_session_token(tmp_path, fake):
     mcp = FakeMcp().start()
     try:

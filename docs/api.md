@@ -1884,7 +1884,7 @@ person (for example a `/stop` from a chat channel). See
 [accounts.md](accounts.md#attribution).
 
 #### `POST /api/workflow-runs`
-Start a run. `engine` is `claude-workflow` or `codex-ultracode`; `budget_usd` is required unless `workflows.allow_unbudgeted` is set. Optional: `title`, `model`, `effort`, `cwd` (must be an existing directory), `sandbox` (`codex-ultracode` only: `read-only`, `workspace-write` or `danger-full-access`, equal to or stricter than `codex.sandbox`; see [workflow-runs.md](workflow-runs.md)). Returns the created run immediately (`pending`, or `running` once dispatched); execution happens in the background. The signed-in person is recorded as the run's actor and cause.
+Start a run. `engine` is `claude-workflow`, `codex-ultracode` or `antigravity-agent`; `budget_usd` is required unless `workflows.allow_unbudgeted` is set. Optional: `title`, `model`, `effort`, `cwd` (must be an existing directory), `sandbox` (`codex-ultracode` only: `read-only`, `workspace-write` or `danger-full-access`, equal to or stricter than `codex.sandbox`; see [workflow-runs.md](workflow-runs.md)). Returns the created run immediately (`pending`, or `running` once dispatched); execution happens in the background. The signed-in person is recorded as the run's actor and cause.
 
 ```json
 Request:  { "engine": "claude-workflow", "prompt": "Audit samples/batch-07/ for ...", "budget_usd": 12, "title": "Sample batch audit" }

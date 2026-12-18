@@ -1,10 +1,11 @@
 """Workflow runs — budget-capped, tracked, killable multi-agent jobs.
 
 A *workflow run* wraps a dedicated agent session (Claude harness
-Workflow tool, or Codex Ultracode) in a dollar budget enforced from
-Nerve's own usage metering, with run-scoped lifecycle (kill affects
-only this run's session/subprocess — never a pattern-matched pkill)
-and a durable journal directory under ``workflows.runs_dir``.
+Workflow tool, Codex Ultracode, or one Antigravity agent) in a dollar
+budget enforced from Nerve's own usage metering, with run-scoped
+lifecycle (kill affects only this run's session/subprocess — never a
+pattern-matched pkill) and a durable journal directory under
+``workflows.runs_dir``.
 
 The singleton service is constructed in the gateway lifespan and
 reached from tool handlers / REST routes via :func:`get_workflow_run_service`.
