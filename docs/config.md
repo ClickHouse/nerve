@@ -1757,24 +1757,24 @@ hand the thread to another session: a task or a cron run that gets the
 target posts in the same thread later with `send_channel_message`.
 
 The session of a thread does not see such a post, and a person's next
-message in the thread may answer it. So Nerve keeps a post that a session
-makes in a thread which is not its own, and the next message of that thread
-starts with it, for whichever session takes that message: the time of the
-post, its ID, the session that posted, and the text. A post of more than
-2,000 characters is cut, and the lines say so, with the length of the whole
-post and, in hosted mode, the `read_channel_messages` call that reads all of
-it. A post whose send failed after its first part is kept too, and the lines
-say that only its start is in the thread. At most the last five posts are
-shown. This works for both Slack modes. A post of a thread that gets no
-further message is dropped after 30 days.
+message in the thread may answer it. The same holds for the messages of bots
+and apps, and of people who cannot address the agent: the agent is given
+only the messages of its members. In hosted mode, a turn in a thread that
+got such messages since its last turn starts with one line, the same for
+every kind of message:
 
-In hosted mode the channel gateway also counts the messages of a thread
-that it does not give to the agent while the agent takes part in the
-thread: the messages of bots and apps, and of people who cannot address the
-agent. The next message that the agent gets from the thread starts with a
-line that names the count and the `read_channel_messages` call that reads
-the thread. The count is not exact, and a gateway that does not count sends
-none.
+```
+Before the message below, 3 more messages were posted in this thread and not given to you. To read them, call read_channel_messages with channel "slack" and target "C0123ABCD:1700000000.000100".
+```
+
+Nerve counts the posts that other sessions of the agent make in the thread,
+and the channel gateway counts the other messages while the agent takes part
+in the thread. The number is for the agent's attention and is not exact, and
+a gateway that does not count adds nothing to it. The first message of a
+session inside a thread has the line about the earlier messages of the
+thread, described below, and not this one. A count that no turn of its
+thread takes is dropped after 30 days. In Socket Mode no tool reads a
+thread, so nothing is counted there.
 
 A mention of a person in the text of a message also has the form
 `<@U0123ABCD|Jane Doe>`, and a mention of a user group the form

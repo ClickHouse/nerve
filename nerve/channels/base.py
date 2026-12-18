@@ -186,7 +186,9 @@ class BaseChannel(abc.ABC):
         """The tool call that reads the messages of *target*, as words for a turn.
 
         It completes a sentence such as "To read them, ...". Empty when no
-        tool reads the messages of this channel, which is the default.
+        tool reads the messages of this channel, which is the default. The
+        posts that other sessions make in a thread are counted for the
+        thread's session only where a tool reads them.
         """
         return ""
 

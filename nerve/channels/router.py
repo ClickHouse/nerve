@@ -16,7 +16,6 @@ import logging
 import sqlite3
 import uuid
 from dataclasses import asdict, replace
-from datetime import datetime, timezone
 from typing import Any, TYPE_CHECKING
 
 from nerve.agent.engine import SessionClosedError
@@ -32,7 +31,6 @@ from nerve.channels.base import (
     OutboundRefused,
 )
 from nerve.channels.stream_adapter import StreamAdapter
-from nerve.channels.uploads import label_text
 from nerve.db.accounts import ActorKindConflict
 from nerve.db.observations import DEFAULT_MAX_ROWS
 from nerve.gateway.auth import is_external_mode
@@ -86,76 +84,6 @@ def _turns_by_conversation(
         ),
     )
     return [list(run) for _, run in runs]
-
-
-#: The posts of another session that one turn shows. Older ones are counted.
-UNSEEN_POSTS_SHOWN = 5
-
-
-def _unseen_post(post: dict[str, Any], how_to_read: str) -> str:
-    """One post of another session, as a turn shows it.
-
-    The first line names the time of the post, its provider ID, and the
-    session that posted it. The text follows, each further line indented, so
-    a line of the text cannot pass for a line of the turn. A post that is
-    longer than the kept text ends with a line that says so, with the length
-    of the whole post and, when a tool reads the conversation
-    (*how_to_read*), how to read all of it. A post whose send failed after
-    its first part ends with a line that says so.
-    """
-    try:
-        when = datetime.fromisoformat(post["created_at"]).astimezone(timezone.utc).strftime(
-            "%Y-%m-%d %H:%M:%S UTC",
-        )
-    except (TypeError, ValueError):
-        when = "time unknown"
-    head = [when]
-    if post["message_id"]:
-        head.append(f"ID {label_text(post['message_id'])}")
-    poster = label_text(post["poster_session_id"])
-    head.append(f"session {poster}" if poster else "session unknown")
-    text = post["text"]
-    lines = text.splitlines() or [""]
-    if post["text_length"] > len(text):
-        cut = (
-            f"[Truncated: the post has {post['text_length']:,} characters, "
-            f"and the first {len(text):,} are shown."
-        )
-        lines.append(f"{cut} To read all of it, {how_to_read}.]" if how_to_read else f"{cut}]")
-    if post["partial"]:
-        failed = "[The send of this post failed after its first part, so only the start of it is in the conversation."
-        lines.append(f"{failed} To see what is there, {how_to_read}.]" if how_to_read else f"{failed}]")
-    return f"[{', '.join(head)}] " + "\n  ".join(lines)
-
-
-def unseen_posts_note(posts: list[dict[str, Any]], how_to_read: str = "") -> str:
-    """The lines before a turn whose conversation got posts of another session.
-
-    The session of a conversation does not see what another session of the
-    agent posts there, for example a cron run that reports to the thread
-    where its task began. A person's next message may answer such a post.
-    The note says nothing about an earlier turn, so it is right also for a
-    session that starts with it.
-    The note shows the last :data:`UNSEEN_POSTS_SHOWN` posts, oldest first
-    (:func:`_unseen_post`), and counts the ones before them. *how_to_read*
-    is the tool call that reads the conversation, or empty when no tool
-    reads it.
-    """
-    shown = posts[-UNSEEN_POSTS_SHOWN:]
-    one = len(posts) == 1
-    lines = [
-        "You posted in this conversation from another session. "
-        f"This session has not seen {'that post' if one else 'those posts'}:",
-    ]
-    earlier = len(posts) - len(shown)
-    if earlier:
-        left_out = f"{earlier} earlier post{'s are' if earlier > 1 else ' is'} not shown."
-        lines += ["", f"[{left_out} To read {'them' if earlier > 1 else 'it'}, {how_to_read}.]" if how_to_read
-                  else f"[{left_out}]"]
-    for post in shown:
-        lines += ["", _unseen_post(post, how_to_read)]
-    lines += ["", f"The message below may be an answer to {'it' if one else 'them'}."]
-    return "\n".join(lines)
 
 
 def _message_id(msg: InboundMessage) -> str | None:
@@ -338,10 +266,6 @@ class ChannelRouter:
                 )
             else:
                 session_id = await self._active_session(msg)
-
-            note = await self._unseen_posts_note(msg, session_id)
-            if note:
-                msg.text = f"{note}\n\n{msg.text}" if msg.text else note
 
             # Queue the message; a Future carries the result back to the caller.
             self._pending_batches.setdefault(session_id, []).append(
@@ -909,73 +833,62 @@ class ChannelRouter:
         except Exception:
             # A message of several parts can fail after its first parts are
             # posted. The channel has named the thread by then.
-            await self._record_unseen_post(
-                channel_name, outbound.thread_target, message, session_id, outbound.sent_ids, partial=True,
-            )
+            await self._count_unseen_posts(channel, outbound.thread_target, session_id, len(outbound.sent_ids))
             raise
-        await self._record_unseen_post(channel_name, thread_target, message, session_id, outbound.sent_ids)
+        await self._count_unseen_posts(channel, thread_target, session_id, len(outbound.sent_ids))
         return replace(
             verdict, thread_target=thread_target, resolved_target=resolved, sent_ids=tuple(outbound.sent_ids),
         )
 
-    async def _record_unseen_post(
+    async def _count_unseen_posts(
         self,
-        channel_name: str,
+        channel: BaseChannel,
         thread_target: str | None,
-        text: str,
         session_id: str | None,
-        sent_ids: list[str],
-        *,
-        partial: bool = False,
+        posts: int,
     ) -> None:
-        """Keep a post for the session of its thread, unless that session made it.
+        """Count the posts of a session in a thread that is not its own.
 
-        *thread_target* is the target that replies in the post's thread use,
+        *thread_target* is the target that replies in the posts' thread use,
         which a channel with threads returns from its send. The session key
         of that thread is the channel's name and the target. The session of
-        the thread does not see the post, so the next message of the thread
-        starts with it (:meth:`_unseen_posts_note`). That holds for a thread
-        that has no session yet, and for one whose session changes before
-        the next message: the post is kept for the thread, not for a
-        session. A post of the thread's own session is not kept, nor is a
-        post of a channel that returns no thread target. *partial* says that
-        the send failed after its first parts.
+        the thread does not see the posts, so they are counted for the
+        thread, and the channel tells the count to the session that takes
+        the thread's next message (:meth:`take_unseen_posts`). *posts* is
+        the number of messages that the send posted; a send that names its
+        thread posted at least one.
 
-        The post is sent by now, so a failure to keep it is logged and not
-        raised.
+        Nothing is counted for a post of the thread's own session, for a
+        channel that returns no thread target, or where no tool reads the
+        thread (:meth:`BaseChannel.how_to_read`): the count would point at
+        messages that the session cannot read.
+
+        The posts are sent by now, so a failure to count them is logged and
+        not raised.
         """
-        if not thread_target:
+        if not thread_target or not channel.how_to_read(thread_target):
             return
-        key = f"{channel_name}:{thread_target}"
+        key = f"{channel.name}:{thread_target}"
         try:
             if session_id and await self.get_last_session(key) == session_id:
                 return
-            await self.engine.db.record_unseen_post(
-                key, session_id or "", sent_ids[0] if sent_ids else "", text, partial=partial,
-            )
+            await self.engine.db.count_unseen_posts(key, max(posts, 1))
         except Exception as error:  # noqa: BLE001 - the message is already sent
-            logger.warning("Could not keep a post to %s for the session of its thread: %s", channel_name, error)
+            logger.warning("Could not count a post to %s for the session of its thread: %s", channel.name, error)
 
-    async def _unseen_posts_note(self, msg: InboundMessage, session_id: str) -> str:
-        """The note about the posts that other sessions made in the conversation of *msg*.
+    async def take_unseen_posts(self, channel_key: str) -> int:
+        """The number of posts that other sessions made in a thread, counted once.
 
-        It takes the posts that were kept for the conversation
-        (:meth:`_record_unseen_post`), so each post is shown once, to the
-        session that takes the next message, and leaves out the posts of
-        *session_id* itself. Empty when there is none, and when the lookup
-        fails: the message then goes on without the note.
+        It is the count that :meth:`_count_unseen_posts` kept for the thread
+        with the session key *channel_key*, and the count starts again at
+        zero. Zero when the lookup fails: the message then goes on without
+        the count.
         """
         try:
-            posts = await self.engine.db.take_unseen_posts(msg.channel_key)
+            return await self.engine.db.take_unseen_posts(channel_key)
         except Exception as error:  # noqa: BLE001 - the message must still reach its session
-            logger.warning("Could not read the unseen posts of %s: %s", msg.channel_name, error)
-            return ""
-        posts = [post for post in posts if post["poster_session_id"] != session_id]
-        if not posts:
-            return ""
-        channel = self._channels.get(msg.channel_name)
-        target = msg.channel_key.removeprefix(f"{msg.channel_name}:")
-        return unseen_posts_note(posts, channel.how_to_read(target) if channel else "")
+            logger.warning("Could not read the unseen posts of %s: %s", channel_key.partition(":")[0], error)
+            return 0
 
     # ------------------------------------------------------------------ #
     #  Streaming adapter lifecycle                                         #

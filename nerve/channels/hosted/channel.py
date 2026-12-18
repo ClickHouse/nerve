@@ -424,23 +424,22 @@ def thread_note(provider: str, target: str, *, reaction: bool = False) -> str:
     )
 
 
-def undelivered_note(count: int, how_to_read: str = "") -> str:
+def unseen_note(count: int, how_to_read: str = "") -> str:
     """The line before the text of a turn in a thread that got messages the agent was not given.
 
-    The gateway gives the agent the messages of its members. It counts the
-    other messages of a thread in which the agent takes part, those of bots
-    and of people who cannot address the agent, and the next message that
-    the agent gets from the thread carries the count. The count is for the
-    agent's attention and not an exact number. The line says nothing about
-    an earlier turn, so it is right for any session that gets it.
-    *how_to_read* is the tool call that reads the thread, or empty when no
-    tool reads it.
+    A thread's session gets the messages of the agent's members. It does not
+    get what another session of the agent posts in the thread, nor the
+    messages of bots and of people who cannot address the agent. *count* is
+    how many such messages came since the thread's last turn: the posts of
+    other sessions, which the router counts, and the others, which the
+    channel gateway counts. It is for the agent's attention and not an
+    exact number. The line is the same for every kind of message, and it
+    says nothing about an earlier turn, so it is right for any session that
+    gets it. *how_to_read* is the tool call that reads the thread, or empty
+    when no tool reads it.
     """
     what = "1 more message was" if count == 1 else f"{count:,} more messages were"
-    note = (
-        f"Before the message below, {what} posted in this thread and not given to you: "
-        "messages of bots, or of people who cannot address you."
-    )
+    note = f"Before the message below, {what} posted in this thread and not given to you."
     return f"{note} To read {'it' if count == 1 else 'them'}, {how_to_read}." if how_to_read else note
 
 
@@ -2086,10 +2085,11 @@ class HostedChannel(BaseChannel):
         A reply or a reaction in a thread that a tool can read (*thread* is
         its target) gets its session in the same way, and when it is the
         first message of that session, :func:`thread_note` comes first of
-        all, before the answer note. Any other message of a thread whose
-        delivery counts messages that the agent was not given
-        (``undelivered_thread_messages``) gets :func:`undelivered_note` in
-        that place.
+        all, before the answer note. Any other turn of a thread that got
+        messages which its session was not given gets :func:`unseen_note` in
+        that place: the count of the gateway's delivery
+        (``undelivered_thread_messages``) and the posts that other sessions
+        made in the thread (:meth:`ChannelRouter.take_unseen_posts`).
         A message that has no session by then goes to the session that it
         continues however long it was idle (:meth:`_kept_session`), if it
         has one.
@@ -2118,14 +2118,18 @@ class HostedChannel(BaseChannel):
             if not behaviour.posts_answer:
                 note = answer_note(self._provider, behaviour.reply_tool)
                 message.text = f"{note}\n\n{message.text}" if message.text else note
-            undelivered = event.delivery.undelivered_thread_messages if event.delivery is not None else 0
+            # What the thread got since its last turn and its session was
+            # not given: the messages that the gateway counted, and the
+            # posts of other sessions, which the router counted.
+            unseen = event.delivery.undelivered_thread_messages if event.delivery is not None else 0
+            unseen += await self.router.take_unseen_posts(message.channel_key)
             if thread is not None and await self._starts_session(message, event, behaviour):
+                # This note says that the turn lacks the earlier messages of
+                # the thread, so it stands alone.
                 note = thread_note(self._provider, thread, reaction=event.kind == "reaction_added")
                 message.text = f"{note}\n\n{message.text}" if message.text else note
-            elif undelivered > 0:
-                # The thread note already says that the turn lacks the
-                # earlier messages of the thread, so it stands alone.
-                note = undelivered_note(undelivered, self.how_to_read(thread) if thread is not None else "")
+            elif unseen > 0:
+                note = unseen_note(unseen, self.how_to_read(message.sender_id))
                 message.text = f"{note}\n\n{message.text}" if message.text else note
             if message.session_id is None:
                 message.session_id = await self._kept_session(message, behaviour)

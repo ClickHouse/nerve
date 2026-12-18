@@ -2595,7 +2595,7 @@ class CronService:
             route_count = await self.db.cleanup_old_reply_routes()
             post_count = await self.db.cleanup_old_unseen_posts()
             if post_count:
-                logger.info("Cleanup: %d posts that their thread's session never got", post_count)
+                logger.info("Cleanup: %d counts of posts that no turn of their thread took", post_count)
             if msg_count or cursor_count or cron_log_count or obs_count or route_count:
                 logger.info(
                     "Cleanup: %d expired messages, %d expired consumer cursors, "
