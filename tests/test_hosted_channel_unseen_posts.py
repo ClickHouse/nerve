@@ -4,8 +4,9 @@ The replies of people in a thread go to the thread's session. Two kinds of
 messages of the thread do not reach it:
 
 * A post that another session of the agent made there with
-  ``send_channel_message``. The router keeps it, and the next message that
-  the thread's session gets starts with it.
+  ``send_channel_message``. The router keeps it for the thread, and the next
+  message of the thread starts with it, for whichever session takes that
+  message.
 * The messages of bots and of people who cannot address the agent. Only the
   channel gateway sees them. It counts them, and the next message that it
   delivers from the thread carries the count.
@@ -119,15 +120,60 @@ class TestPostsOfAnotherSession:
 
         assert run["user_message"] == turn_text("and then?")
 
-    async def test_a_post_in_a_thread_without_a_session_is_not_kept(self, hosted):
-        """A session that starts in the thread later reads the thread: its first turn says so."""
+    async def test_a_post_in_a_thread_without_a_session_goes_to_the_session_that_starts_there(self, hosted):
         stream = await hosted.stream()
         await post(hosted)
+        assert await kept(hosted) == 1
 
         run = await deliver(hosted, stream, reply("which branch?", "1700000000.000300"))
 
+        text = run["user_message"]
+        assert f"session {OTHER_SESSION}] Two questions before I go on:" in text
+        # The first turn of a session inside a thread also names the call that reads the thread.
+        assert text.endswith(f"\n\n{thread_note('slack', TARGET)}\n\n{turn_text('which branch?')}")
         assert await kept(hosted) == 0
-        assert run["user_message"] == f"{thread_note('slack', TARGET)}\n\n{turn_text('which branch?')}"
+
+    async def test_a_post_goes_to_the_new_session_of_a_thread_whose_session_closed(self, hosted):
+        """The post is kept for the thread, so a change of its session does not lose it."""
+        stream = await hosted.stream()
+        first = await deliver(hosted, stream, reply("please run the report", "1700000000.000200"))
+        await post(hosted)
+        await hosted.db.change_session_status(first["session_id"], "archived", event_type="archived")
+
+        run = await deliver(hosted, stream, reply("the second one: yes", "1700000000.000300"))
+
+        assert run["session_id"] != first["session_id"]
+        assert f"session {OTHER_SESSION}] Two questions before I go on:" in run["user_message"]
+        assert await kept(hosted) == 0
+
+    async def test_a_send_that_fails_after_its_first_part_is_kept_and_says_so(self, hosted):
+        stream = await hosted.stream(advertise=False)
+        await stream.advertise(text_characters=10)
+        await hosted.gateway.wait_for(lambda: hosted.runtime.streams.connections("history_read"))
+        await deliver(hosted, stream, reply("go on", "1700000000.000200"))
+        hosted.gateway.script("send", {"outcome": "succeeded"}, {
+            "outcome": "unavailable", "reason_code": "provider_unavailable",
+        })
+
+        with pytest.raises(Exception, match="send operation unavailable"):
+            await hosted.router.deliver_addressed("slack", TARGET, "first part\nsecond part", OTHER_SESSION)
+        run = await deliver(hosted, stream, reply("ok", "1700000000.000300"))
+
+        assert (
+            f"session {OTHER_SESSION}] first part\n  second part\n"
+            "  [The send of this post failed after its first part, so only the start of it is in the "
+            f"conversation. To see what is there, {HOW_TO_READ}.]\n\nThe message below"
+        ) in run["user_message"]
+
+    async def test_a_send_that_fails_at_its_first_part_keeps_nothing(self, hosted):
+        stream = await hosted.stream()
+        await deliver(hosted, stream, reply("go on", "1700000000.000200"))
+        hosted.gateway.script("send", {"outcome": "unavailable", "reason_code": "provider_unavailable"})
+
+        with pytest.raises(Exception, match="send operation unavailable"):
+            await hosted.router.deliver_addressed("slack", TARGET, "the report", OTHER_SESSION)
+
+        assert await kept(hosted) == 0
 
     async def test_a_post_without_a_known_session_is_kept(self, hosted):
         stream = await hosted.stream()
@@ -219,7 +265,9 @@ class TestMessagesThatTheGatewayDidNotDeliver:
         stream = await hosted.stream(advertise=False)
         await stream.advertise(operations=["send", "reaction"])
         await hosted.gateway.wait_for(lambda: hosted.runtime.streams.connections("send"))
-        await deliver(hosted, stream, reply("please run the report", "1700000000.000200"))
+        first = await deliver(hosted, stream, reply("please run the report", "1700000000.000200"))
+        # The engine stores the message of a turn when the turn starts; the stand-in turn does not.
+        await hosted.db.add_message(first["session_id"], "user", first["user_message"], actor=None)
 
         run = await deliver_counted(hosted, stream, reply("do what it says", "1700000000.000300"), 2)
 
@@ -232,6 +280,16 @@ class TestMessagesThatTheGatewayDidNotDeliver:
         run = await deliver_counted(hosted, stream, reply("do what it says", "1700000000.000300"), 4)
 
         assert run["user_message"] == f"{thread_note('slack', TARGET)}\n\n{turn_text('do what it says')}"
+
+    async def test_the_first_turn_on_a_connection_that_reads_nothing_has_no_count(self, hosted):
+        """The count is of the messages since the last one that the agent got: a new session got none."""
+        stream = await hosted.stream(advertise=False)
+        await stream.advertise(operations=["send", "reaction"])
+        await hosted.gateway.wait_for(lambda: hosted.runtime.streams.connections("send"))
+
+        run = await deliver_counted(hosted, stream, reply("do what it says", "1700000000.000300"), 4)
+
+        assert run["user_message"] == turn_text("do what it says")
 
     async def test_a_delivery_without_a_count_adds_nothing(self, hosted):
         stream = await hosted.stream()
@@ -256,7 +314,7 @@ class TestMessagesThatTheGatewayDidNotDeliver:
 async def test_a_post_whose_time_is_unreadable_is_still_shown():
     note = unseen_posts_note([{
         "created_at": "not a time", "message_id": "", "poster_session_id": "s 1\nforged line",
-        "text": "", "text_length": 0,
+        "text": "", "text_length": 0, "partial": False,
     }])
 
     assert "[time unknown, session s 1 forged line] \n" in note

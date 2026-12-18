@@ -1721,16 +1721,19 @@ class SlackChannel(BaseChannel):
         streaming placeholder; swallowing it loses the whole turn. An
         unavailable channel is one of those failures.
 
-        Returns the thread target of the first chunk.
+        Returns the thread target of the first chunk, which
+        ``message.thread_target`` holds from the first post on.
         """
         self._available_web()
+        message.thread_target = None
+        channel_id, thread_ts = parse_target(message.target)
         first_ts = None
         for chunk in split_message(_md_to_slack(message.text), MAX_MSG_LEN):
             ts = await self._post(message.target, chunk)
             if ts:
                 self._cache_message(ts, message.target, slack_to_plain(chunk))
                 first_ts = first_ts or ts
-        channel_id, thread_ts = parse_target(message.target)
+                message.thread_target = f"{channel_id}:{thread_ts or first_ts}"
         thread = thread_ts or first_ts
         return f"{channel_id}:{thread}" if thread else None
 

@@ -81,6 +81,10 @@ class OutboundMessage:
     session_id: str = ""
     metadata: dict[str, Any] = field(default_factory=dict)
     sent_ids: list[str] = field(default_factory=list)  # IDs of the posts, in send order when available
+    # The target that replies in the message's thread use. A channel with
+    # threads sets it when the first part of the message is posted, so it is
+    # known also when a later part fails.
+    thread_target: str | None = None
 
 
 @dataclass

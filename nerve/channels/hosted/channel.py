@@ -695,9 +695,11 @@ class HostedChannel(BaseChannel):
         stops the message; parts before it stay posted. A part whose frame
         is too large for the stream is split again, as nothing was sent.
         Records each post in ``message.sent_ids`` and returns the thread
-        target of the first part.
+        target of the first part, which ``message.thread_target`` holds from
+        the first post on.
         """
         message.sent_ids.clear()
+        message.thread_target = None
         conversation, thread = parse_target(message.target)
         connection = await self._connection(conversation, "send")
         parts = split_text(message.text, self._limits(connection).text_characters)
@@ -713,6 +715,7 @@ class HostedChannel(BaseChannel):
                     continue
                 raise
             message.sent_ids.append(sent.message.id)
+            message.thread_target = f"{conversation}:{thread or message.sent_ids[0]}"
         if not thread and message.sent_ids:
             thread = message.sent_ids[0]
         return f"{conversation}:{thread}" if thread else None
@@ -2114,12 +2117,17 @@ class HostedChannel(BaseChannel):
                 note = answer_note(self._provider, behaviour.reply_tool)
                 message.text = f"{note}\n\n{message.text}" if message.text else note
             undelivered = event.delivery.undelivered_thread_messages if event.delivery is not None else 0
-            if thread is not None and await self._starts_session(message, event, behaviour):
+            # The count is of the messages since the last one that the agent
+            # got, so it is for a session that had a turn in the thread. The
+            # first message of a session has the thread note, where a tool
+            # reads the thread, and no count.
+            starts = (thread is not None or undelivered > 0) and await self._starts_session(
+                message, event, behaviour,
+            )
+            if starts and thread is not None:
                 note = thread_note(self._provider, thread, reaction=event.kind == "reaction_added")
                 message.text = f"{note}\n\n{message.text}" if message.text else note
-            elif undelivered > 0:
-                # The thread note already says that the turn lacks the
-                # earlier messages, so the count is for a later message.
+            elif undelivered > 0 and not starts:
                 note = undelivered_note(undelivered, self.how_to_read(thread) if thread is not None else "")
                 message.text = f"{note}\n\n{message.text}" if message.text else note
             if message.session_id is None:

@@ -1757,14 +1757,16 @@ hand the thread to another session: a task or a cron run that gets the
 target posts in the same thread later with `send_channel_message`.
 
 The session of a thread does not see such a post, and a person's next
-message in the thread may answer it. So Nerve keeps a post that another
-session makes in a thread that has a session, and the next message that the
-thread's session gets starts with it: the time of the post, its ID, the
-session that posted, and the text. A post of more than 2,000 characters is
-cut, and the lines say so, with the length of the whole post and, in hosted
-mode, the `read_channel_messages` call that reads all of it. At most the
-last five posts are shown. This works for both Slack modes. A post that the
-thread's session never gets is dropped after 30 days.
+message in the thread may answer it. So Nerve keeps a post that a session
+makes in a thread which is not its own, and the next message of that thread
+starts with it, for whichever session takes that message: the time of the
+post, its ID, the session that posted, and the text. A post of more than
+2,000 characters is cut, and the lines say so, with the length of the whole
+post and, in hosted mode, the `read_channel_messages` call that reads all of
+it. A post whose send failed after its first part is kept too, and the lines
+say that only its start is in the thread. At most the last five posts are
+shown. This works for both Slack modes. A post of a thread that gets no
+further message is dropped after 30 days.
 
 In hosted mode the channel gateway also counts the messages of a thread
 that it does not give to the agent while the agent takes part in the

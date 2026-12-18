@@ -1,16 +1,17 @@
-"""Unseen posts: what a session posted in the conversation of another session.
+"""Unseen posts: what a session posted in a thread that it does not hold.
 
-A conversation of a chat channel that has a thread target has one session,
-and the replies of people there go to it. When another session posts in that
-conversation (``send_channel_message`` from a cron run, for example), the
-conversation's session does not see the post. The router records the post
-here, for the session that holds the conversation, and puts it before the
-next message that this session gets from the conversation (see
-``ChannelRouter._record_unseen_post`` and ``ChannelRouter._unseen_posts_note``).
+A thread of a chat channel has one session, and the replies of people there
+go to it. When another session posts in that thread (``send_channel_message``
+from a cron run, for example), the thread's session does not see the post.
+The router records the post here, under the session key of the thread, and
+puts it before the next message of the thread, for whichever session takes
+that message (see ``ChannelRouter._record_unseen_post`` and
+``ChannelRouter._unseen_posts_note``).
 
 A row holds the start of the post, at most :data:`UNSEEN_POST_TEXT_MAX`
-characters, and the length of the whole post. Rows are deleted when their
-session gets them, and by the retention sweep when it never does.
+characters, and the length of the whole post. Rows are deleted when a
+message of their thread takes them, and by the retention sweep when none
+does.
 """
 
 from __future__ import annotations
@@ -21,8 +22,8 @@ from typing import Any
 #: The characters of a post that a row keeps and that a turn shows.
 UNSEEN_POST_TEXT_MAX = 2000
 
-#: Rows older than this are swept by the maintenance tick: their session got
-#: no further message from the conversation.
+#: Rows older than this are swept by the maintenance tick: their thread got
+#: no further message.
 UNSEEN_POST_RETENTION_DAYS = 30
 
 
@@ -32,43 +33,44 @@ class UnseenPostStore:
     async def record_unseen_post(
         self,
         channel_key: str,
-        holder_session_id: str,
         poster_session_id: str,
         message_id: str,
         text: str,
+        *,
+        partial: bool = False,
     ) -> None:
-        """Keep one post for the session that holds its conversation."""
+        """Keep one post under the session key of its thread.
+
+        *partial* says that the send failed after its first parts: only the
+        start of *text* reached the thread.
+        """
         await self._write(
             "INSERT INTO channel_unseen_posts "
-            "(channel_key, holder_session_id, poster_session_id, message_id, text, "
-            "text_length, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+            "(channel_key, poster_session_id, message_id, text, text_length, partial, "
+            "created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
             (
-                channel_key, holder_session_id, poster_session_id, message_id,
-                text[:UNSEEN_POST_TEXT_MAX], len(text),
+                channel_key, poster_session_id, message_id,
+                text[:UNSEEN_POST_TEXT_MAX], len(text), int(partial),
                 datetime.now(timezone.utc).isoformat(),
             ),
         )
 
-    async def take_unseen_posts(
-        self, channel_key: str, holder_session_id: str,
-    ) -> list[dict[str, Any]]:
-        """The posts kept for a session in one conversation, oldest first, and delete them.
+    async def take_unseen_posts(self, channel_key: str) -> list[dict[str, Any]]:
+        """The posts kept for one thread, oldest first, and delete them.
 
         A post that is recorded while this runs stays for the next call.
         """
         async with self.db.execute(
-            "SELECT id, poster_session_id, message_id, text, text_length, created_at "
-            "FROM channel_unseen_posts "
-            "WHERE holder_session_id = ? AND channel_key = ? ORDER BY id",
-            (holder_session_id, channel_key),
+            "SELECT id, poster_session_id, message_id, text, text_length, partial, created_at "
+            "FROM channel_unseen_posts WHERE channel_key = ? ORDER BY id",
+            (channel_key,),
         ) as cursor:
             rows = await cursor.fetchall()
         if not rows:
             return []
         await self._write(
-            "DELETE FROM channel_unseen_posts "
-            "WHERE holder_session_id = ? AND channel_key = ? AND id <= ?",
-            (holder_session_id, channel_key, rows[-1][0]),
+            "DELETE FROM channel_unseen_posts WHERE channel_key = ? AND id <= ?",
+            (channel_key, rows[-1][0]),
         )
         return [
             {
@@ -76,7 +78,8 @@ class UnseenPostStore:
                 "message_id": row[2],
                 "text": row[3],
                 "text_length": row[4],
-                "created_at": row[5],
+                "partial": bool(row[5]),
+                "created_at": row[6],
             }
             for row in rows
         ]

@@ -100,7 +100,8 @@ def _unseen_post(post: dict[str, Any], how_to_read: str) -> str:
     a line of the text cannot pass for a line of the turn. A post that is
     longer than the kept text ends with a line that says so, with the length
     of the whole post and, when a tool reads the conversation
-    (*how_to_read*), how to read all of it.
+    (*how_to_read*), how to read all of it. A post whose send failed after
+    its first part ends with a line that says so.
     """
     try:
         when = datetime.fromisoformat(post["created_at"]).astimezone(timezone.utc).strftime(
@@ -121,6 +122,9 @@ def _unseen_post(post: dict[str, Any], how_to_read: str) -> str:
             f"and the first {len(text):,} are shown."
         )
         lines.append(f"{cut} To read all of it, {how_to_read}.]" if how_to_read else f"{cut}]")
+    if post["partial"]:
+        failed = "[The send of this post failed after its first part, so only the start of it is in the conversation."
+        lines.append(f"{failed} To see what is there, {how_to_read}.]" if how_to_read else f"{failed}]")
     return f"[{', '.join(head)}] " + "\n  ".join(lines)
 
 
@@ -900,6 +904,13 @@ class ChannelRouter:
                 "Refused addressed delivery to %s at delivery: %s", channel_name, refusal.reason,
             )
             return Decision(False, refusal.reason, resolved_target=resolved)
+        except Exception:
+            # A message of several parts can fail after its first parts are
+            # posted. The channel has named the thread by then.
+            await self._record_unseen_post(
+                channel_name, outbound.thread_target, message, session_id, outbound.sent_ids, partial=True,
+            )
+            raise
         await self._record_unseen_post(channel_name, thread_target, message, session_id, outbound.sent_ids)
         return replace(
             verdict, thread_target=thread_target, resolved_target=resolved, sent_ids=tuple(outbound.sent_ids),
@@ -912,18 +923,21 @@ class ChannelRouter:
         text: str,
         session_id: str | None,
         sent_ids: list[str],
+        *,
+        partial: bool = False,
     ) -> None:
-        """Keep a post for the session of its thread, when another session made it.
+        """Keep a post for the session of its thread, unless that session made it.
 
         *thread_target* is the target that replies in the post's thread use,
         which a channel with threads returns from its send. The session key
-        of that thread is the channel's name and the target. When the thread
-        has a session and it is not *session_id*, the one that posted, that
-        session will not see the post: its next message from the thread
-        starts with it (:meth:`_unseen_posts_note`). A post in a thread
-        without a session is not kept: a session that starts there later
-        reads the thread. Nor is a post of a channel that returns no thread
-        target.
+        of that thread is the channel's name and the target. The session of
+        the thread does not see the post, so the next message of the thread
+        starts with it (:meth:`_unseen_posts_note`). That holds for a thread
+        that has no session yet, and for one whose session changes before
+        the next message: the post is kept for the thread, not for a
+        session. A post of the thread's own session is not kept, nor is a
+        post of a channel that returns no thread target. *partial* says that
+        the send failed after its first parts.
 
         The post is sent by now, so a failure to keep it is logged and not
         raised.
@@ -932,11 +946,10 @@ class ChannelRouter:
             return
         key = f"{channel_name}:{thread_target}"
         try:
-            holder = await self.get_last_session(key)
-            if holder is None or holder == session_id:
+            if session_id and await self.get_last_session(key) == session_id:
                 return
             await self.engine.db.record_unseen_post(
-                key, holder, session_id or "", sent_ids[0] if sent_ids else "", text,
+                key, session_id or "", sent_ids[0] if sent_ids else "", text, partial=partial,
             )
         except Exception as error:  # noqa: BLE001 - the message is already sent
             logger.warning("Could not keep a post to %s for the session of its thread: %s", channel_name, error)
@@ -944,16 +957,18 @@ class ChannelRouter:
     async def _unseen_posts_note(self, msg: InboundMessage, session_id: str) -> str:
         """The note about the posts that other sessions made in the conversation of *msg*.
 
-        It takes the posts that were kept for *session_id* in the
-        conversation (:meth:`_record_unseen_post`), so each post is shown
-        once. Empty when there is none, and when the lookup fails: the
-        message then goes on without the note.
+        It takes the posts that were kept for the conversation
+        (:meth:`_record_unseen_post`), so each post is shown once, to the
+        session that takes the next message, and leaves out the posts of
+        *session_id* itself. Empty when there is none, and when the lookup
+        fails: the message then goes on without the note.
         """
         try:
-            posts = await self.engine.db.take_unseen_posts(msg.channel_key, session_id)
+            posts = await self.engine.db.take_unseen_posts(msg.channel_key)
         except Exception as error:  # noqa: BLE001 - the message must still reach its session
             logger.warning("Could not read the unseen posts of %s: %s", msg.channel_name, error)
             return ""
+        posts = [post for post in posts if post["poster_session_id"] != session_id]
         if not posts:
             return ""
         channel = self._channels.get(msg.channel_name)
