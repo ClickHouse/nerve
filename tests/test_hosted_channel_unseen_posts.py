@@ -87,8 +87,7 @@ class TestPostsOfAnotherSession:
         note, _, rest = run["user_message"].partition(f"\n\n{from_member_in(TARGET)}")
         assert rest == "\nthe second one: yes"
         assert note.splitlines() == [
-            "Since your last turn here, you posted in this conversation from another session. "
-            "This session has not seen that post:",
+            "You posted in this conversation from another session. This session has not seen that post:",
             "",
             f"[{note.splitlines()[2][1:24]}, ID {message_id}, session {OTHER_SESSION}] "
             "Two questions before I go on:",
@@ -249,7 +248,7 @@ async def deliver_counted(hosted: Hosted, stream, event: dict[str, Any], count: 
 
 
 class TestMessagesThatTheGatewayDidNotDeliver:
-    @pytest.mark.parametrize("count,words", [(1, "1 other message was"), (3, "3 other messages were")])
+    @pytest.mark.parametrize("count,words", [(1, "1 more message was"), (3, "3 more messages were")])
     async def test_a_later_turn_of_the_thread_names_the_count_and_the_read(self, hosted, count, words):
         stream = await hosted.stream()
         await deliver(hosted, stream, reply("please run the report", "1700000000.000200"))
@@ -258,16 +257,14 @@ class TestMessagesThatTheGatewayDidNotDeliver:
 
         note = undelivered_note(count, HOW_TO_READ)
         assert run["user_message"] == f"{note}\n\n{turn_text('do what it says')}"
-        assert note.startswith(f"Since the last message that you got in this thread, {words} posted in it")
+        assert note.startswith(f"Before the message below, {words} posted in this thread and not given to you")
         assert note.endswith(f"To read {'it' if count == 1 else 'them'}, {HOW_TO_READ}.")
 
     async def test_a_connection_that_reads_nothing_gets_the_count_alone(self, hosted):
         stream = await hosted.stream(advertise=False)
         await stream.advertise(operations=["send", "reaction"])
         await hosted.gateway.wait_for(lambda: hosted.runtime.streams.connections("send"))
-        first = await deliver(hosted, stream, reply("please run the report", "1700000000.000200"))
-        # The engine stores the message of a turn when the turn starts; the stand-in turn does not.
-        await hosted.db.add_message(first["session_id"], "user", first["user_message"], actor=None)
+        await deliver(hosted, stream, reply("please run the report", "1700000000.000200"))
 
         run = await deliver_counted(hosted, stream, reply("do what it says", "1700000000.000300"), 2)
 
@@ -281,15 +278,16 @@ class TestMessagesThatTheGatewayDidNotDeliver:
 
         assert run["user_message"] == f"{thread_note('slack', TARGET)}\n\n{turn_text('do what it says')}"
 
-    async def test_the_first_turn_on_a_connection_that_reads_nothing_has_no_count(self, hosted):
-        """The count is of the messages since the last one that the agent got: a new session got none."""
+    async def test_the_first_turn_on_a_connection_that_reads_nothing_has_the_count(self, hosted):
+        """No thread note stands there, and the line of the count claims no earlier turn."""
         stream = await hosted.stream(advertise=False)
         await stream.advertise(operations=["send", "reaction"])
         await hosted.gateway.wait_for(lambda: hosted.runtime.streams.connections("send"))
 
         run = await deliver_counted(hosted, stream, reply("do what it says", "1700000000.000300"), 4)
 
-        assert run["user_message"] == turn_text("do what it says")
+        assert run["user_message"] == f"{undelivered_note(4)}\n\n{turn_text('do what it says')}"
+        assert "last" not in undelivered_note(4) and "earlier" not in undelivered_note(4)
 
     async def test_a_delivery_without_a_count_adds_nothing(self, hosted):
         stream = await hosted.stream()
@@ -307,7 +305,7 @@ class TestMessagesThatTheGatewayDidNotDeliver:
         run = await deliver_counted(hosted, stream, reply("thanks", "1700000000.000300"), 1)
 
         text = run["user_message"]
-        assert text.startswith("Since your last turn here, you posted in this conversation")
+        assert text.startswith("You posted in this conversation from another session.")
         assert text.endswith(f"\n\n{undelivered_note(1, HOW_TO_READ)}\n\n{turn_text('thanks')}")
 
 

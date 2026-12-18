@@ -431,13 +431,15 @@ def undelivered_note(count: int, how_to_read: str = "") -> str:
     other messages of a thread in which the agent takes part, those of bots
     and of people who cannot address the agent, and the next message that
     the agent gets from the thread carries the count. The count is for the
-    agent's attention and not an exact number. *how_to_read* is the tool
-    call that reads the thread, or empty when no tool reads it.
+    agent's attention and not an exact number. The line says nothing about
+    an earlier turn, so it is right for any session that gets it.
+    *how_to_read* is the tool call that reads the thread, or empty when no
+    tool reads it.
     """
-    what = "1 other message was" if count == 1 else f"{count:,} other messages were"
+    what = "1 more message was" if count == 1 else f"{count:,} more messages were"
     note = (
-        f"Since the last message that you got in this thread, {what} posted in it and not given "
-        "to you: messages of bots, or of people who cannot address you."
+        f"Before the message below, {what} posted in this thread and not given to you: "
+        "messages of bots, or of people who cannot address you."
     )
     return f"{note} To read {'it' if count == 1 else 'them'}, {how_to_read}." if how_to_read else note
 
@@ -2084,7 +2086,7 @@ class HostedChannel(BaseChannel):
         A reply or a reaction in a thread that a tool can read (*thread* is
         its target) gets its session in the same way, and when it is the
         first message of that session, :func:`thread_note` comes first of
-        all, before the answer note. A later message of a thread whose
+        all, before the answer note. Any other message of a thread whose
         delivery counts messages that the agent was not given
         (``undelivered_thread_messages``) gets :func:`undelivered_note` in
         that place.
@@ -2117,17 +2119,12 @@ class HostedChannel(BaseChannel):
                 note = answer_note(self._provider, behaviour.reply_tool)
                 message.text = f"{note}\n\n{message.text}" if message.text else note
             undelivered = event.delivery.undelivered_thread_messages if event.delivery is not None else 0
-            # The count is of the messages since the last one that the agent
-            # got, so it is for a session that had a turn in the thread. The
-            # first message of a session has the thread note, where a tool
-            # reads the thread, and no count.
-            starts = (thread is not None or undelivered > 0) and await self._starts_session(
-                message, event, behaviour,
-            )
-            if starts and thread is not None:
+            if thread is not None and await self._starts_session(message, event, behaviour):
                 note = thread_note(self._provider, thread, reaction=event.kind == "reaction_added")
                 message.text = f"{note}\n\n{message.text}" if message.text else note
-            elif undelivered > 0 and not starts:
+            elif undelivered > 0:
+                # The thread note already says that the turn lacks the
+                # earlier messages of the thread, so it stands alone.
                 note = undelivered_note(undelivered, self.how_to_read(thread) if thread is not None else "")
                 message.text = f"{note}\n\n{message.text}" if message.text else note
             if message.session_id is None:

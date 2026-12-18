@@ -134,6 +134,8 @@ def unseen_posts_note(posts: list[dict[str, Any]], how_to_read: str = "") -> str
     The session of a conversation does not see what another session of the
     agent posts there, for example a cron run that reports to the thread
     where its task began. A person's next message may answer such a post.
+    The note says nothing about an earlier turn, so it is right also for a
+    session that starts with it.
     The note shows the last :data:`UNSEEN_POSTS_SHOWN` posts, oldest first
     (:func:`_unseen_post`), and counts the ones before them. *how_to_read*
     is the tool call that reads the conversation, or empty when no tool
@@ -142,7 +144,7 @@ def unseen_posts_note(posts: list[dict[str, Any]], how_to_read: str = "") -> str
     shown = posts[-UNSEEN_POSTS_SHOWN:]
     one = len(posts) == 1
     lines = [
-        "Since your last turn here, you posted in this conversation from another session. "
+        "You posted in this conversation from another session. "
         f"This session has not seen {'that post' if one else 'those posts'}:",
     ]
     earlier = len(posts) - len(shown)
