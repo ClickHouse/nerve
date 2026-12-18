@@ -78,7 +78,7 @@ class MessageResponse(BaseModel):
 
 
 class ReviewLoopLegRequest(BaseModel):
-    engine: str | None = None   # "claude-workflow" | "codex-ultracode"
+    engine: str | None = None   # "claude-workflow" | "codex-ultracode" | "antigravity-agent"
     model: str | None = None
     effort: str | None = None
 

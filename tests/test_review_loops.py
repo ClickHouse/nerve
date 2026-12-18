@@ -142,6 +142,7 @@ def _make_engine(db) -> MagicMock:
     engine.get_live_workflow_tokens = MagicMock(return_value=0)
     engine.has_live_background_tasks = MagicMock(return_value=False)
     engine.get_codex_ultracode_run_ids = MagicMock(return_value=None)
+    engine.get_live_turn_cost = MagicMock(return_value=0.0)
     engine.add_stop_listener = MagicMock()
     engine.watch_turns = lambda sid: contextlib.nullcontext(TurnWatch(TurnOutcome()))
     engine.notification_service = MagicMock()
@@ -223,6 +224,13 @@ async def services(db, engine, tmp_path):
 async def _mk_observer(db, session_id: str = "obs00001") -> str:
     await db.create_session(session_id, source="web", actor=None)
     return session_id
+
+
+def _backend_stub(available: bool = True, reason: str = "") -> MagicMock:
+    """A session backend whose preflight answers *available*."""
+    backend = MagicMock()
+    backend.preflight = AsyncMock(return_value={"available": available, "reason": reason})
+    return backend
 
 
 # --------------------------------------------------------------------------- #
@@ -680,6 +688,53 @@ class TestReviewLoopService:
                 verifier_leg={"engine": "codex-ultracode"},
             )
 
+    async def test_antigravity_leg_requires_backend(self, db, engine, services):
+        runs, rls = services
+        obs = await _mk_observer(db)
+        engine._backends = {}
+        with pytest.raises(ReviewLoopError, match="antigravity backend is not configured"):
+            await rls.create_loop(
+                goal="g", verifier="- a", session_id=obs,
+                verifier_leg={"engine": "antigravity-agent"},
+            )
+
+    async def test_antigravity_leg_unavailable(self, db, engine, services):
+        runs, rls = services
+        engine._backends = {"antigravity": _backend_stub(available=False, reason="no key")}
+        with pytest.raises(ReviewLoopError, match="antigravity is unavailable: no key"):
+            await rls.create_loop(
+                goal="g", verifier="- a", session_id=None,
+                implementer={"engine": "antigravity-agent"},
+            )
+
+    async def test_antigravity_leg_unpriced_model(self, db, engine, services):
+        runs, rls = services
+        engine._backends = {"antigravity": _backend_stub()}
+        with pytest.raises(ReviewLoopError, match=r"has no antigravity\.pricing entry"):
+            await rls.create_loop(
+                goal="g", verifier="- a", session_id=None,
+                verifier_leg={"engine": "antigravity-agent", "model": "gemini-unknown-x"},
+            )
+
+    async def test_antigravity_leg_runs_on_antigravity(self, db, engine, services):
+        runs, rls = services
+        obs = await _mk_observer(db)
+        engine._backends = {"antigravity": _backend_stub()}
+        loop = await rls.create_loop(
+            goal="g", verifier="- a", session_id=obs,
+            verifier_leg={"engine": "antigravity-agent"},
+        )
+        assert loop["verifier"]["engine"] == "antigravity-agent"
+        await _wait_status(db, loop["id"], ("passed",))
+        legs = await db.list_workflow_runs()
+        verifier_runs = [r for r in legs if r["engine"] == "antigravity-agent"]
+        assert len(verifier_runs) == 1
+        assert "sandbox" not in verifier_runs[0]["spec"]
+        backends = {
+            c.kwargs["backend"] for c in engine.sessions.get_or_create.call_args_list
+        }
+        assert backends == {"claude", "antigravity"}
+
     async def test_create_validation(self, db, engine, services):
         runs, rls = services
         with pytest.raises(ReviewLoopError, match="goal"):
@@ -692,6 +747,17 @@ class TestReviewLoopService:
             await rls.create_loop(
                 goal="g", verifier="- a", session_id=None, criteria_adoption="always",
             )
+
+
+def test_leg_config_accepts_antigravity():
+    from nerve.config import ReviewLoopConfig
+
+    rl = ReviewLoopConfig.from_dict({"verifier": {"engine": "antigravity-agent"}})
+    assert rl.verifier.engine == "antigravity-agent"
+    with pytest.raises(ValueError) as e:
+        ReviewLoopConfig.from_dict({"verifier": {"engine": "gemini"}})
+    for kind in ("claude-workflow", "codex-ultracode", "antigravity-agent"):
+        assert kind in str(e.value)
 
 
 # --------------------------------------------------------------------------- #

@@ -245,6 +245,44 @@ class TestBackend:
         assert "search_web" not in endpoint
         assert {"run_command", "view_file", "create_file", "edit_file"} <= set(endpoint)
 
+    def test_builtin_tools_leave_search_out_of_workflow_runs(self, tmp_path):
+        backend = _backend(tmp_path, api_key="k")
+        run_tools = backend.builtin_tools(_spec(tmp_path, source="workflow"))
+        assert "search_web" not in run_tools
+        assert {"run_command", "view_file", "create_file", "edit_file", "read_url_content"} <= set(run_tools)
+        assert "search_web" in backend.builtin_tools(_spec(tmp_path, source="web"))
+        assert "search_web" in backend.builtin_tools()
+
+    def test_agent_config_of_a_workflow_run_has_no_search(self, tmp_path):
+        pytest.importorskip("google.antigravity")
+        backend = _backend(tmp_path, api_key="k")
+
+        def enabled(source: str) -> set[str]:
+            config = backend.agent_config(
+                _spec(tmp_path, source=source), "gemini-4-neon", [], "c" * 32, resume=False,
+            )
+            return {str(getattr(t, "value", t)) for t in config.capabilities.enabled_tools}
+
+        assert "search_web" not in enabled("workflow")
+        assert "search_web" in enabled("web")
+
+    def test_engine_get_live_turn_cost(self):
+        from nerve.agent.engine import AgentEngine
+
+        def live(client) -> float:
+            engine = SimpleNamespace(sessions=SimpleNamespace(get_client=lambda sid: client))
+            return AgentEngine.get_live_turn_cost(engine, "sess-1")
+
+        def raises():
+            raise RuntimeError("gone")
+
+        assert live(SimpleNamespace(live_turn_cost=lambda: 0.42)) == pytest.approx(0.42)
+        assert live(None) == 0.0
+        assert live(SimpleNamespace()) == 0.0  # a Claude or Codex client
+        assert live(SimpleNamespace(live_turn_cost=raises)) == 0.0
+        for bad in (float("nan"), float("inf"), -1.0):
+            assert live(SimpleNamespace(live_turn_cost=lambda bad=bad: bad)) == 0.0
+
     def test_validate_resume_target(self, tmp_path):
         backend = _backend(tmp_path)
         assert not backend.validate_resume_target("abc123", "")
@@ -605,6 +643,38 @@ class TestTranslation:
         client.model = "gemini-unknown"
         unpriced = client._turn_completed("completed", None)
         assert unpriced.total_cost_usd is None and unpriced.cost_basis == "unknown"
+
+    async def test_live_turn_cost(self, tmp_path, fake_sdk):
+        client = await _client(tmp_path)
+        usage = {"prompt_token_count": 1000, "total_token_count": 1000}
+        client._agent = SimpleNamespace(conversation=SimpleNamespace(total_usage=usage))
+        client._usage_before = pricing.usage_counts(usage)
+        client._usage_seen = dict(client._usage_before)
+        assert client.live_turn_cost() == 0.0
+
+        def grow(**counts) -> float:
+            client._agent.conversation.total_usage = counts
+            client._sample_usage()
+            delta = pricing.usage_delta(client._usage_before, pricing.usage_counts(counts))
+            return pricing.turn_cost(client.model, pricing.normalize(delta), client._backend.ag.pricing)
+
+        first = grow(prompt_token_count=3000, cached_content_token_count=1000,
+                     candidates_token_count=100, total_token_count=3100)
+        assert first == pytest.approx((1000 * 3.0 + 1000 * 0.15 + 100 * 15.0) / 1e6)
+        assert client.live_turn_cost() == pytest.approx(first)
+        # The figure covers the whole open turn, not the last model call.
+        second = grow(prompt_token_count=6000, cached_content_token_count=2000,
+                      candidates_token_count=300, thoughts_token_count=50, total_token_count=6350)
+        assert second > first
+        assert client.live_turn_cost() == pytest.approx(second)
+
+        done = client._turn_completed("completed", None)
+        assert done.total_cost_usd == pytest.approx(second)
+        assert client.live_turn_cost() == 0.0
+
+        client.model = "gemini-unknown"
+        grow(prompt_token_count=9000, total_token_count=9000)
+        assert client.live_turn_cost() == 0.0
 
     async def test_content_with_attachments(self, tmp_path, monkeypatch):
         made = []

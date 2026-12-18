@@ -9,6 +9,8 @@ text of the last user message:
 - ``WRITE <path>``: a ``write_to_file`` call that writes ``hello`` there.
 - ``CALL_MCP <function>``: a call of that function with ``{"text": "hi"}``.
 - ``SLOW``: 40 text chunks, 0.25 s apart.
+- ``SLOW_AFTER_TOOL`` on a line of a ``RUN_CMD`` prompt: the answer after the
+  tool result streams 10 chunks 0.3 s apart.
 - anything else: a thought, then "Hello from fake gemini".
 """
 
@@ -97,6 +99,14 @@ class FakeGemini:
 
         async def stream():
             if any("functionResponse" in p for p in last_parts):
+                if any(
+                    "SLOW_AFTER_TOOL" in str(p.get("text", ""))
+                    for c in contents if c.get("role") == "user"
+                    for p in c.get("parts", []) if isinstance(p, dict)
+                ):
+                    for i in range(10):
+                        yield _chunk([{"text": f"after{i} "}])
+                        await asyncio.sleep(0.3)
                 yield _chunk([{"text": "tool done"}], "STOP", _usage(200, 3, 0, 50))
                 return
             if text.strip().startswith("RUN_CMD") or "\nRUN_CMD" in text or "RUN_CMD " in text:

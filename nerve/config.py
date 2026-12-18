@@ -3523,17 +3523,17 @@ class ReviewLoopLegConfig:
     """Engine/model/effort defaults for one review-loop role."""
 
     engine: str = "claude-workflow"
-    model: str = ""    # "" = backend default (agent.model / codex.model)
+    model: str = ""    # "" = backend default (agent.model / codex.model / antigravity.model)
     effort: str = ""   # "" = source default
 
     @classmethod
     @_coerced
     def from_dict(cls, d: dict, default_engine: str) -> ReviewLoopLegConfig:
         engine = str(d.get("engine", default_engine))
-        if engine not in ("claude-workflow", "codex-ultracode"):
+        if engine not in ("claude-workflow", "codex-ultracode", "antigravity-agent"):
             raise ValueError(
-                "review_loop leg engine must be 'claude-workflow' or "
-                f"'codex-ultracode', got {engine!r}"
+                "review_loop leg engine must be 'claude-workflow', "
+                f"'codex-ultracode' or 'antigravity-agent', got {engine!r}"
             )
         return cls(
             engine=engine,
@@ -3618,9 +3618,9 @@ class WorkflowRunsConfig:
     """Budget-capped multi-agent workflow runs.
 
     A workflow run wraps a dedicated agent session (Claude harness
-    Workflow tool or Codex Ultracode) in a dollar budget enforced from
-    Nerve's own usage metering, with run-scoped kill and a durable
-    journal directory under ``runs_dir``.
+    Workflow tool, Codex Ultracode, or one Antigravity agent) in a
+    dollar budget enforced from Nerve's own usage metering, with
+    run-scoped kill and a durable journal directory under ``runs_dir``.
     """
 
     enabled: bool = True

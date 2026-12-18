@@ -80,6 +80,9 @@ class FakeEngine:
     def get_codex_ultracode_run_ids(self, session_id: str):
         return None
 
+    def get_live_turn_cost(self, session_id: str) -> float:
+        return 0.0
+
     def add_stop_listener(self, callback) -> None:
         pass
 

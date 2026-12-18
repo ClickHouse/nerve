@@ -1361,8 +1361,9 @@ commands that the agent runs get `GEMINI_API_KEY`, `GOOGLE_API_KEY`,
 **Tools.** A session has the harness's `run_command`, `view_file`,
 `create_file`, `edit_file` and `read_url_content`, and `search_web` only
 without `base_url` (an inference gateway refuses Google Search grounding,
-which `search_web` uses). Antigravity's own subagents, workflows, schedules
-and skills are off. Nerve's tools come from the gateway's MCP endpoint with a
+which `search_web` uses) and outside workflow runs (a run's budget does not
+meter grounding). Antigravity's own subagents, workflows, schedules and
+skills are off. Nerve's tools come from the gateway's MCP endpoint with a
 session token, as for Codex, and every MCP tool is a normal function of the
 model (not a lazily loaded tool). The web UI shows the built-in tools as
 `Bash`, `Read`, `Write`, `Edit`, `WebFetch` and `WebSearch`. All tool calls are
@@ -1387,8 +1388,8 @@ per request and are not in the cost.
 go into the message text.
 
 **Not supported:** forks of a chat (the SDK cannot branch a conversation; the
-web UI does not offer Fork, and the fork request answers 409), workflow runs and review loops, approvals in the
-web UI, prompt-cache TTLs and Claude Code plugins.
+web UI does not offer Fork, and the fork request answers 409), approvals in
+the web UI, prompt-cache TTLs and Claude Code plugins.
 
 ## Gateway
 
@@ -4346,10 +4347,11 @@ A transaction stayed open for 8.0 s on the main database connection; its first w
 
 ## Workflow Runs
 
-Budget-capped multi-agent jobs (Claude harness `Workflow` tool or Codex
-Ultracode) in dedicated tracked sessions. Nerve meters real dollar spend from
-its own usage accounting, warns at `warn_fraction`, and terminates the run at
-100% of budget — the kill is scoped to the run's own session/subprocess. Each
+Budget-capped multi-agent jobs (Claude harness `Workflow` tool, Codex
+Ultracode, or one Antigravity agent) in dedicated tracked sessions. Nerve
+meters real dollar spend from its own usage accounting, warns at
+`warn_fraction`, and terminates the run at 100% of budget — the kill is
+scoped to the run's own session/subprocess. Each
 run keeps a journal under `runs_dir` (`<run-id>/{run.json,events.ndjson,result.md}`).
 Runs do not survive a daemon restart: a startup recovery pass marks orphaned
 active runs `failed` and notifies. See [workflow-runs.md](workflow-runs.md).
