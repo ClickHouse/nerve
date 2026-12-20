@@ -1654,6 +1654,8 @@ transcribed.
 | `slack.allow_channels` | list[str] | `[]` | Allowed shared conversations |
 | `slack.deny_channels` | list[str] | `[]` | Blocked shared conversations |
 | `slack.stream_mode` | string | `partial` | `partial` (edit one message) or `full` |
+| `slack.typing_reaction` | string | `eyes` | Reaction on the message a turn answers, while it runs. A Slack short name or a workspace custom emoji; empty turns it off |
+| `slack.done_reaction` | string | `white_check_mark` | Reaction added when the turn completes. Same form; empty turns it off |
 | `slack.commands` | list[str] | see below | Enabled `/nerve` subcommands |
 | `slack.mode` | string | `socket` | `socket` (this process holds the tokens) or `hosted` (a shared channel gateway holds them; see [Hosted mode](#hosted-mode)) |
 

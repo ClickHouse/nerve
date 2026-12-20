@@ -44,9 +44,14 @@ class HostedChannelSettings:
     agent post to a conversation that it names, which must also pass
     ``allow_channels`` and ``deny_channels`` when they are set. ``source`` is
     the grant of observed messages; without it, observations are rejected.
+    ``typing_reaction`` marks the message that started a turn and
+    ``done_reaction`` that the turn completed, each as an emoji or a short
+    name; an empty one is not sent.
     """
 
     stream_mode: str = STREAM_MODE_PARTIAL
+    typing_reaction: str = "\U0001f440"
+    done_reaction: str = "\u2705"
     allow_outbound: bool = False
     allow_channels: tuple[str, ...] = ()
     deny_channels: tuple[str, ...] = ()
@@ -123,6 +128,8 @@ def _slack_settings(config: NerveConfig) -> HostedChannelSettings:
     slack = config.slack
     return HostedChannelSettings(
         stream_mode=slack.stream_mode,
+        typing_reaction=slack.typing_reaction,
+        done_reaction=slack.done_reaction,
         allow_outbound=slack.allow_outbound,
         allow_channels=tuple(slack.allow_channels or ()),
         deny_channels=tuple(slack.deny_channels or ()),

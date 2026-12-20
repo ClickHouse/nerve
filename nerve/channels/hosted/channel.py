@@ -233,8 +233,6 @@ _SNIPPET_CHARS = 200
 DEFAULT_TEXT_CHARACTERS = 3900
 DEFAULT_EDIT_INTERVAL_MILLIS = 1200
 PLACEHOLDER_TEXT = "⏳"
-TYPING_REACTION = "\U0001f440"
-DONE_REACTION = "\u2705"
 # What the agent learns when the gateway refuses a message. The gateway's
 # reason is telemetry, so it is not passed on.
 REFUSAL_REASON = "the channel gateway does not allow a message to this destination"
@@ -963,24 +961,42 @@ class HostedChannel(BaseChannel):
             return
         await self._react(target, str(message_id), name)
 
-    async def send_typing(self, target: str) -> None:
-        """Mark the message that started the turn with an ``eyes`` reaction, once.
+    def _status_reaction(self, configured: str) -> str | None:
+        """The reaction name of a configured status reaction, or ``None`` when it is off."""
+        if not configured.strip():
+            return None
+        name = reaction_name(configured, self._reaction_names)
+        if name is None:
+            logger.info("Status reaction %r is not an emoji or a short name; skipped", configured)
+        return name
 
-        The reaction is sent in the background, so the turn does not wait
-        for the gateway.
+    async def send_typing(self, target: str) -> None:
+        """Mark the message that started the turn with the typing reaction, once.
+
+        The reaction (``typing_reaction`` of the settings, ``eyes`` by
+        default) is sent in the background, so the turn does not wait for the
+        gateway. With the reaction off, the message is still remembered, so
+        that :meth:`send_done` marks it.
         """
         latest = self._last_inbound.get(target)
         if latest is None or latest in self._typing_marked:
             return
-        typing = self._react_in_background(self._react(
-            target, latest[1], TYPING_REACTION, rate_limit_retries=0, stream_wait=0,
-        ))
+        name = self._status_reaction(self._settings().typing_reaction)
+        if name is None:
+            typing = asyncio.get_running_loop().create_future()
+            typing.set_result(None)
+        else:
+            typing = self._react_in_background(self._react(
+                target, latest[1], name, rate_limit_retries=0, stream_wait=0,
+            ))
         _remember(self._typing_marked, latest, typing, _TARGET_CACHE_MAX)
 
     async def send_done(self, target: str, message_id: str) -> None:
-        """Mark a message that carries the typing reaction with a ``white_check_mark`` reaction, once.
+        """Mark a message that started a turn with the done reaction, once.
 
-        Sent in the background after the typing reaction, so it comes second.
+        The reaction is ``done_reaction`` of the settings, ``white_check_mark``
+        by default, and nothing when it is off. It is sent in the background
+        after the typing reaction, so it comes second.
         """
         conversation, _ = parse_target(target)
         key = (conversation, message_id)
@@ -988,10 +1004,13 @@ class HostedChannel(BaseChannel):
         if typing is None or key in self._done_marked:
             return
         _remember(self._done_marked, key, None, _TARGET_CACHE_MAX)
+        name = self._status_reaction(self._settings().done_reaction)
+        if name is None:
+            return
 
         async def react() -> None:
             await asyncio.wait([typing])
-            await self._react(target, message_id, DONE_REACTION, rate_limit_retries=0, stream_wait=0)
+            await self._react(target, message_id, name, rate_limit_retries=0, stream_wait=0)
 
         self._react_in_background(react())
 

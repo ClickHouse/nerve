@@ -549,6 +549,52 @@ class TestReactions:
         assert done["target"] == typing["target"]
         assert done["reaction"] == {"action": "add", "name": "✅"}
 
+    async def test_configured_status_reactions_send_custom_emoji(self, hosted):
+        hosted.config.slack.typing_reaction = "team-seen"
+        hosted.config.slack.done_reaction = "team-done"
+        stream = await hosted.stream()
+        message_id = await direct_turn(hosted, stream)
+        await hosted.turns.wait_for(1)
+        await hosted.gateway.wait_for(lambda: len(records(hosted, "reaction")) == 1)
+
+        await hosted.runtime.channels["slack"].send_done(f"D0DIRECT:{message_id}", message_id)
+        await hosted.gateway.wait_for(lambda: len(records(hosted, "reaction")) == 2)
+
+        names = [op["reaction"]["name"] for op in hosted.gateway.sent_operations("reaction")]
+        assert names == ["custom:team-seen", "custom:team-done"]
+
+    async def test_empty_status_reactions_send_nothing(self, hosted):
+        hosted.config.slack.typing_reaction = ""
+        hosted.config.slack.done_reaction = ""
+        stream = await hosted.stream()
+        message_id = await direct_turn(hosted, stream)
+        await hosted.turns.wait_for(1)
+        channel = hosted.runtime.channels["slack"]
+        target = f"D0DIRECT:{message_id}"
+
+        await channel.send_typing(target)
+        await channel.send_done(target, message_id)
+        await asyncio.sleep(0.2)
+
+        assert hosted.gateway.sent_operations("reaction") == []
+
+    async def test_done_reaction_works_with_the_typing_reaction_off(self, hosted):
+        hosted.config.slack.typing_reaction = ""
+        stream = await hosted.stream()
+        message_id = await direct_turn(hosted, stream)
+        await hosted.turns.wait_for(1)
+        channel = hosted.runtime.channels["slack"]
+        target = f"D0DIRECT:{message_id}"
+
+        await channel.send_typing(target)
+        await channel.send_done(target, message_id)
+        await hosted.gateway.wait_for(lambda: len(records(hosted, "reaction")) == 1)
+        await asyncio.sleep(0.1)
+
+        [done] = hosted.gateway.sent_operations("reaction")
+        assert done["target"]["message"]["id"] == message_id
+        assert done["reaction"] == {"action": "add", "name": "✅"}
+
     async def test_reactions_use_emoji_and_map_short_names(self, hosted):
         stream = await hosted.stream()
         message_id = await direct_turn(hosted, stream)
