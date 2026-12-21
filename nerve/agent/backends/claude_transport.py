@@ -15,7 +15,9 @@ Private SDK seams, pinned by ``tests/test_claude_transport.py``:
   ``transport.write(json.dumps(control_request) + "\\n")`` call
   (``Query._send_control_request``), so the frame is one JSON line that
   contains the ``"control_request"`` and ``"initialize"`` substrings.
-* ``_configure_can_use_tool`` builds the options copy the transport needs
+* ``configure_can_use_tool`` (``claude_agent_sdk._internal.permissions``;
+  ``claude_agent_sdk.types._configure_can_use_tool`` before SDK 0.2.201)
+  builds the options copy the transport needs
   (``permission_prompt_tool_name="stdio"`` stays on the command line).
 
 When a seam moves, nothing is patched: :attr:`NerveCLITransport.init_patched`

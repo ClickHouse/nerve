@@ -99,8 +99,11 @@ def test_sdk_argv_carries_the_path_not_the_prompt(tmp_path):
 
     argv = SubprocessCLITransport(prompt="hi", options=options)._build_command()
 
-    assert "--system-prompt-file" in argv
-    assert "--system-prompt" not in argv
+    # A flag and its value are one argument (``--flag=value``) since SDK
+    # 0.2.201 and two before it: compare the flag names.
+    flags = {arg.split("=", 1)[0] for arg in argv}
+    assert "--system-prompt-file" in flags
+    assert "--system-prompt" not in flags
     # The prompt — or any fragment of it — must appear in no argument.
     joined = "\x00".join(argv)
     assert MARKER not in joined

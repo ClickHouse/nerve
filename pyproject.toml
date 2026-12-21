@@ -41,7 +41,16 @@ dependencies = [
     # prices the turn at Opus 5.5 rates, which is what Nerve records as the
     # turn's cost. 0.2.177..0.2.180 change no Python API (one optional hook
     # option added).
-    "claude-agent-sdk>=0.2.180",
+    # Floor raised to 0.2.201 (bundles 2.1.354) for Claude Opus 5.6 and
+    # Sonnet 5.6: 2.1.354 is the first CLI that lists them. 0.2.189's 2.1.332
+    # runs both ids with the right window and prices, but as an
+    # "unrecognized_model" (logged once per session). 2.1.354 also resolves
+    # an unset `opus` or `sonnet` alias to the 5.6 model, where 2.1.332
+    # resolved it to 5.5. The floor is also a requirement of the code:
+    # 0.2.201 moved the private helper that the Claude transport imports to
+    # `claude_agent_sdk._internal.permissions.configure_can_use_tool`, so an
+    # older SDK loses the transport (see nerve/agent/backends/claude_transport.py).
+    "claude-agent-sdk>=0.2.201",
     # Declared explicitly because nerve/mcp_server/ imports `mcp` directly
     # rather than only through claude-agent-sdk. Both bounds are load-bearing:
     # nerve/mcp_server/ is written against the 2.x lowlevel API (constructor
