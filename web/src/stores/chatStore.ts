@@ -3,7 +3,7 @@ import { api, type SessionTask } from '../api/client';
 import { setBeforeReenter } from '../api/hosted';
 import { ws } from '../api/websocket';
 import type { SendMode, WSMessage } from '../api/websocket';
-import type { ChatMessage, MessageBlock, Session, AgentStatus, PanelTab, ModifiedFileSummary, PlanSummary } from '../types/chat';
+import type { ChatMessage, MessageBlock, Session, SessionWorkspace, AgentStatus, PanelTab, ModifiedFileSummary, PlanSummary } from '../types/chat';
 import type { InteractionAgentRef } from '../types/agents';
 import { hydrateMessage } from '../utils/hydrateMessage';
 import { isMobileViewport } from '../hooks/useMediaQuery';
@@ -275,6 +275,8 @@ interface ChatState {
   // says so in place of the messages and the composer. It counts only while
   // it equals activeSession, and a session_status for it clears it.
   missingSession: string | null;
+  // The latest session_workspaces event per session; newer than any row, listed or fetched.
+  liveWorkspaces: Record<string, SessionWorkspace[]>;
   // Per-session unsent input text, keyed by session id (incl. the virtual one).
   drafts: Record<string, string>;
   // Per-session "last seen" moment (ms) + a one-time baseline. A session is
@@ -638,6 +640,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
   virtualSession: restoreVirtualSession(),
   adoptedSession: null,
   missingSession: null,
+  liveWorkspaces: {},
   // Rehydrated from localStorage so unsent composer text survives a reload.
   drafts: loadDrafts(),
   // Read/unread tracking (client-only): per-session last-seen stamps + the
@@ -2072,6 +2075,8 @@ export const useChatStore = create<ChatState>((set, get) => ({
       case 'session_updated':  return handleSessionUpdated(msg, get, set);
       case 'session_langfuse':
         return set((state) => patchSessionRow(state, msg.session_id, { langfuse_trace: msg.langfuse_trace }));
+      case 'session_workspaces':
+        return set((state) => ({ liveWorkspaces: { ...state.liveWorkspaces, [msg.session_id]: msg.workspaces } }));
       case 'session_status':   return handleSessionStatus(msg, get, set);
       case 'session_switched': return handleSessionSwitched(msg, get, set);
       case 'session_not_found':
@@ -2236,6 +2241,19 @@ if (typeof ws.onOpen === 'function') {
     // notifications (the badge count, the questions that put "!" in the tab
     // title) come back from the server.
     if (socketOpenedBefore) {
+      useChatStore.setState({ liveWorkspaces: {} });
+      const open = s.activeSession && s.activeSession !== s.virtualSession?.id ? s.activeSession : null;
+      // The open chat may be in no loaded list, where its row was fetched once; an event since the reconnect is newer.
+      if (open) {
+        void api.getSession(open).then(
+          (row: Session) => useChatStore.setState(st => (
+            open in st.liveWorkspaces || !Array.isArray(row.workspaces)
+              ? {}
+              : { liveWorkspaces: { ...st.liveWorkspaces, [open]: row.workspaces } }
+          )),
+          () => { /* the chip keeps the row's checkouts */ },
+        );
+      }
       void s.loadSessions();
       void s.catchUp();
       void import('./notificationStore').then(({ useNotificationStore }) => useNotificationStore.getState().loadNotifications());

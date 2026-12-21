@@ -344,6 +344,24 @@ async def test_task_notification_fills_and_settles(reg):
 #  Sidechain traffic                                                           #
 # --------------------------------------------------------------------------- #
 
+def test_trim_tool_input_keeps_what_the_side_effects_read():
+    from nerve.agent.agents.registry import trim_tool_input
+
+    assert trim_tool_input({"command": "git commit -m x", "cwd": "/r/a", "description": "Commit"}) == {
+        "command": "git commit -m x", "cwd": "/r/a",
+    }
+
+
+def test_trim_tool_input_scans_a_long_command_whole_but_keeps_512_characters():
+    from nerve.agent.agents.registry import trim_tool_input
+
+    command = "cat <<'EOF' > notes.md\n" + "x" * 600 + "\nEOF\ngit -C /r/late commit -m notes"
+    trimmed = trim_tool_input({"command": command, "cwd": "/r/a"})
+
+    assert len(trimmed["command"]) == 512
+    assert trimmed["git_targets"] == ["/r/late"]
+
+
 @pytest.mark.asyncio
 async def test_sidechain_items_activity_and_contiguous_seq(reg):
     calls = []
