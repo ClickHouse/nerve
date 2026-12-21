@@ -18,6 +18,7 @@ import yaml
 from nerve import config as config_module
 from nerve.config import (
     DEFAULT_BEDROCK_MODEL,
+    DEFAULT_BEDROCK_SONNET_MODEL,
     DEFAULT_CLAUDE_MODELS,
     DEFAULT_CRON_MODEL,
     DEFAULT_EFFORT,
@@ -61,12 +62,15 @@ def test_no_default_model_literal_outside_the_constants_block():
 
 def test_the_constants_agree_with_each_other():
     assert DEFAULT_MODEL == "claude-opus-5-6"
-    # Bedrock has no eu, jp or au inference profile for Opus 5.6 yet, so the
-    # installer keeps a Bedrock install on the model every geography has.
+    # Bedrock has no eu, jp or au inference profile for Opus 5.6 and Sonnet 5.6
+    # yet, so the installer keeps a Bedrock install on the models every
+    # geography has.
     assert DEFAULT_BEDROCK_MODEL == "claude-opus-5-5"
+    assert DEFAULT_BEDROCK_SONNET_MODEL == "claude-sonnet-5-5"
     assert DEFAULT_TITLE_MODEL == DEFAULT_FAST_MODEL == "claude-haiku-5-5"
     assert DEFAULT_FALLBACK_MODEL == "claude-fable-5-2"
-    assert DEFAULT_SONNET_MODEL == "claude-sonnet-5-5"
+    assert DEFAULT_SONNET_MODEL == "claude-sonnet-5-6"
+    assert DEFAULT_CRON_MODEL == DEFAULT_RECALL_MODEL == DEFAULT_MEMORIZE_MODEL == DEFAULT_SONNET_MODEL
     # The built-in model menu: the newest model of each tier, largest first.
     assert [m.split("-")[1] for m in DEFAULT_CLAUDE_MODELS] == ["fable", "opus", "sonnet", "haiku"]
     assert DEFAULT_MODEL in DEFAULT_CLAUDE_MODELS
@@ -96,7 +100,8 @@ def test_the_constants_block_sits_at_the_top_of_config_py():
     text = (ROOT / "nerve" / "config.py").read_text(encoding="utf-8")
     first_def = text.index("\ndef ")
     for name in (
-        "DEFAULT_MODEL", "DEFAULT_BEDROCK_MODEL", "DEFAULT_CRON_MODEL", "DEFAULT_TITLE_MODEL", "DEFAULT_RECALL_MODEL",
+        "DEFAULT_MODEL", "DEFAULT_BEDROCK_MODEL", "DEFAULT_BEDROCK_SONNET_MODEL", "DEFAULT_CRON_MODEL",
+        "DEFAULT_TITLE_MODEL", "DEFAULT_RECALL_MODEL",
         "DEFAULT_MEMORIZE_MODEL", "DEFAULT_FAST_MODEL", "DEFAULT_FALLBACK_MODEL", "DEFAULT_SONNET_MODEL",
         "DEFAULT_EFFORT", "DEFAULT_CLAUDE_MODELS",
     ):
@@ -122,11 +127,12 @@ def test_the_writer_and_the_cli_alias_use_the_constants():
     geo = bedrock_geo_prefix("eu-west-1")
     assert bedrock["agent"]["model"] == f"{geo}.anthropic.{DEFAULT_BEDROCK_MODEL}"
     assert bedrock["agent"]["model"] == "eu.anthropic.claude-opus-5-5"
-    assert bedrock["agent"]["cron_model"] == f"{geo}.anthropic.{DEFAULT_CRON_MODEL}"
+    assert bedrock["agent"]["cron_model"] == f"{geo}.anthropic.{DEFAULT_BEDROCK_SONNET_MODEL}"
+    assert bedrock["agent"]["cron_model"] == "eu.anthropic.claude-sonnet-5-5"
     # Undated ids take no Bedrock version suffix, Haiku included.
     assert bedrock["agent"]["title_model"] == f"{geo}.anthropic.{DEFAULT_TITLE_MODEL}"
-    assert bedrock["memory"]["recall_model"] == f"{geo}.anthropic.{DEFAULT_RECALL_MODEL}"
-    assert bedrock["memory"]["memorize_model"] == f"{geo}.anthropic.{DEFAULT_MEMORIZE_MODEL}"
+    assert bedrock["memory"]["recall_model"] == f"{geo}.anthropic.{DEFAULT_BEDROCK_SONNET_MODEL}"
+    assert bedrock["memory"]["memorize_model"] == f"{geo}.anthropic.{DEFAULT_BEDROCK_SONNET_MODEL}"
     assert bedrock["memory"]["fast_model"] == f"{geo}.anthropic.{DEFAULT_FAST_MODEL}"
     assert bedrock["memory"]["fast_model"] == "eu.anthropic.claude-haiku-5-5"
 

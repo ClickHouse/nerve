@@ -62,6 +62,7 @@ from nerve.config import (
     DEFAULT_FAST_MODEL,
     DEFAULT_MEMORIZE_MODEL,
     DEFAULT_BEDROCK_MODEL,
+    DEFAULT_BEDROCK_SONNET_MODEL,
     DEFAULT_MODEL,
     DEFAULT_RECALL_MODEL,
     DEFAULT_TITLE_MODEL,
@@ -773,10 +774,10 @@ def build_config_layers(
         geo = bedrock_geo_prefix(choices.aws_region)
         for section, key, value in (
             ("agent", "model", f"{geo}.anthropic.{DEFAULT_BEDROCK_MODEL}"),
-            ("agent", "cron_model", f"{geo}.anthropic.{DEFAULT_CRON_MODEL}"),
+            ("agent", "cron_model", f"{geo}.anthropic.{DEFAULT_BEDROCK_SONNET_MODEL}"),
             ("agent", "title_model", f"{geo}.anthropic.{DEFAULT_TITLE_MODEL}"),
-            ("memory", "recall_model", f"{geo}.anthropic.{DEFAULT_RECALL_MODEL}"),
-            ("memory", "memorize_model", f"{geo}.anthropic.{DEFAULT_MEMORIZE_MODEL}"),
+            ("memory", "recall_model", f"{geo}.anthropic.{DEFAULT_BEDROCK_SONNET_MODEL}"),
+            ("memory", "memorize_model", f"{geo}.anthropic.{DEFAULT_BEDROCK_SONNET_MODEL}"),
             ("memory", "fast_model", f"{geo}.anthropic.{DEFAULT_FAST_MODEL}"),
         ):
             portable[section][key] = value

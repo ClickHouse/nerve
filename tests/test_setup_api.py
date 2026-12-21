@@ -30,6 +30,7 @@ from fastapi import FastAPI
 from nerve import boot, config_reload, daemon, onboarding, setup_checks, setup_state, setup_telegram_login, setup_token
 from nerve.config import (
     DEFAULT_BEDROCK_MODEL,
+    DEFAULT_BEDROCK_SONNET_MODEL,
     DEFAULT_CRON_MODEL,
     DEFAULT_EFFORT,
     DEFAULT_MODEL,
@@ -891,7 +892,7 @@ class TestProviderKinds:
             assert r.status_code == 200
             agent = claimed.settings_yaml()["agent"]
             assert agent["model"] == f"eu.anthropic.{DEFAULT_BEDROCK_MODEL}"
-            assert agent["cron_model"] == f"eu.anthropic.{DEFAULT_CRON_MODEL}"
+            assert agent["cron_model"] == f"eu.anthropic.{DEFAULT_BEDROCK_SONNET_MODEL}"
 
             # A geo-prefixed pick lands as-is, for both.
             picked = f"eu.anthropic.{DEFAULT_BEDROCK_MODEL}"
@@ -2711,7 +2712,7 @@ def test_model_labels_are_formatted_consistently():
     from nerve.config import DEFAULT_CLAUDE_MODELS
 
     assert [setup_routes._label(m) for m in DEFAULT_CLAUDE_MODELS] == [
-        "Claude Fable 5.2", "Claude Opus 5.6", "Claude Sonnet 5.5", "Claude Haiku 5.5",
+        "Claude Fable 5.2", "Claude Opus 5.6", "Claude Sonnet 5.6", "Claude Haiku 5.5",
     ]
 
 

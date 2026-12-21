@@ -41,18 +41,20 @@ logger = logging.getLogger(__name__)
 # fails on a model-id literal anywhere else under ``nerve/`` — so the next
 # update is one edit here plus the regenerated goldens, examples and docs.
 DEFAULT_MODEL = "claude-opus-5-6"               # agent.model (conversations)
-# A Bedrock install keeps Opus 5.5: on 2026-12-21 Bedrock offers Opus 5.6 only
-# under the ``global`` and ``us`` prefixes (no ``eu``, ``jp`` or ``au`` inference
-# profile), and the installer writes the prefix of the instance's own
-# geography. Move it with DEFAULT_MODEL once those profiles exist.
-DEFAULT_BEDROCK_MODEL = "claude-opus-5-5"       # agent.model that the installer writes for Bedrock
-DEFAULT_CRON_MODEL = "claude-sonnet-5-5"        # agent.cron_model
+# A Bedrock install keeps the 5.5 models: on 2026-12-21 Bedrock offers Opus 5.6
+# and Sonnet 5.6 only under the ``global`` and ``us`` prefixes (no ``eu``, ``jp``
+# or ``au`` inference profile), and the installer writes the prefix of the
+# instance's own geography. Move the two with DEFAULT_MODEL and
+# DEFAULT_SONNET_MODEL once those profiles exist.
+DEFAULT_BEDROCK_MODEL = "claude-opus-5-5"           # agent.model that the installer writes for Bedrock
+DEFAULT_BEDROCK_SONNET_MODEL = "claude-sonnet-5-5"  # the cron, recall and memorize models it writes for Bedrock
+DEFAULT_CRON_MODEL = "claude-sonnet-5-6"        # agent.cron_model
 DEFAULT_TITLE_MODEL = "claude-haiku-5-5"        # agent.title_model
-DEFAULT_RECALL_MODEL = "claude-sonnet-5-5"      # memory.recall_model
-DEFAULT_MEMORIZE_MODEL = "claude-sonnet-5-5"    # memory.memorize_model
+DEFAULT_RECALL_MODEL = "claude-sonnet-5-6"      # memory.recall_model
+DEFAULT_MEMORIZE_MODEL = "claude-sonnet-5-6"    # memory.memorize_model
 DEFAULT_FAST_MODEL = "claude-haiku-5-5"         # memory.fast_model; also the CLI's ``haiku`` alias
 DEFAULT_FALLBACK_MODEL = "claude-fable-5-2"     # Fable entry of the built-in model menu; also the CLI's ``fable`` alias
-DEFAULT_SONNET_MODEL = "claude-sonnet-5-5"      # Sonnet entry of the built-in model menu; also the CLI's ``sonnet`` alias
+DEFAULT_SONNET_MODEL = "claude-sonnet-5-6"      # Sonnet entry of the built-in model menu; also the CLI's ``sonnet`` alias
 DEFAULT_EFFORT = "xhigh"                        # agent.effort (conversations); max is slower for no real gain on the 5.5 models
 
 # The Claude models of the composer's model menu when ``agent.models`` is

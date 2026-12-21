@@ -88,7 +88,7 @@ Reinforced items rank higher in search results via salience-aware ranking: `simi
 ### Configuration
 
 memU uses two or three LLM profiles depending on configuration:
-- **Chat** — Anthropic API for recall routing (claude-sonnet-5-5)
+- **Chat** — Anthropic API for recall routing (claude-sonnet-5-6)
 - **Fast** — Anthropic API for fact extraction and categorization (claude-haiku-5-5)
 
 The Chat and Fast profiles use the endpoint's OpenAI-compatible chat completions API by default, or the Anthropic Messages API with `memory.chat_api: messages` (always on Bedrock).
@@ -101,8 +101,8 @@ Memories are embedded when they are stored, and nothing embeds them later. Memor
 Config in `<workspace>/config/settings.yaml`:
 ```yaml
 memory:
-  recall_model: claude-sonnet-5-5         # recall routing
-  memorize_model: claude-sonnet-5-5       # writing memories back
+  recall_model: claude-sonnet-5-6         # recall routing
+  memorize_model: claude-sonnet-5-6       # writing memories back
   fast_model: claude-haiku-5-5            # extraction & categorization
   # embed_model: text-embedding-3-small   # needed with an embeddings key
   # embed_base_url: https://llm-gateway.example.com/v1   # optional, default OpenAI

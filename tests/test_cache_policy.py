@@ -289,16 +289,16 @@ def test_build_env_default_sonnet_alias_maps_to_the_sonnet_model():
     # The "sonnet" alias resolves to nerve.config.DEFAULT_SONNET_MODEL (the
     # built-in menu's Sonnet entry). Left unset, the CLI's own mapping would
     # apply, and it moves with the CLI's version: 2.1.332 resolves "sonnet" to
-    # Sonnet 5.5, 2.1.354 to Sonnet 5.6, which an endpoint that does not serve
-    # that model yet answers with an error.
+    # Sonnet 5.5, 2.1.354 to Sonnet 5.6. With the alias set, "sonnet" names
+    # the model of Nerve's menu on every CLI version.
     from nerve.config import DEFAULT_CLAUDE_MODELS, DEFAULT_SONNET_MODEL
 
     env = _make_env_backend()._build_env()
-    assert env["ANTHROPIC_DEFAULT_SONNET_MODEL"] == DEFAULT_SONNET_MODEL == "claude-sonnet-5-5"
+    assert env["ANTHROPIC_DEFAULT_SONNET_MODEL"] == DEFAULT_SONNET_MODEL == "claude-sonnet-5-6"
     assert DEFAULT_SONNET_MODEL in DEFAULT_CLAUDE_MODELS
     # Config overrides it and "" unsets it like the other defaults; Bedrock gets none.
-    env = _make_env_backend(aliases={"sonnet": "claude-sonnet-5-6"})._build_env()
-    assert env["ANTHROPIC_DEFAULT_SONNET_MODEL"] == "claude-sonnet-5-6"
+    env = _make_env_backend(aliases={"sonnet": "claude-sonnet-5-5"})._build_env()
+    assert env["ANTHROPIC_DEFAULT_SONNET_MODEL"] == "claude-sonnet-5-5"
     assert "ANTHROPIC_DEFAULT_SONNET_MODEL" not in _make_env_backend(aliases={"sonnet": ""})._build_env()
     assert "ANTHROPIC_DEFAULT_SONNET_MODEL" not in _make_env_backend(is_bedrock=True)._build_env()
 

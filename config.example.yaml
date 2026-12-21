@@ -57,23 +57,21 @@ timezone: America/New_York
 # Agent
 agent:
   model: claude-opus-5-6         # Primary model for conversations (Nerve's default)
-  # claude-sonnet-5-6 works too: set it here, or list it under `models` below
-  # to offer it in the model menu.
   # Use claude-fable-5-2 for Anthropic's newest generation (Mythos-class).
   # Note: 2x the cost of Opus 5.6 ($8/$40 per MTok in/out).
-  cron_model: claude-sonnet-5-5  # Cheaper model for cron jobs
+  cron_model: claude-sonnet-5-6  # Cheaper model for cron jobs
   title_model: claude-haiku-5-5  # Session title generation
   # outcome_titles: false        # Keep the first-message title instead of renaming once the first answer ends
   # Model-alias remapping for the CLI: short aliases ("opus") used in
   # Agent/Workflow tool model options and skill frontmatter resolve to the
   # mapped ID. Supported: opus, sonnet, haiku, fable. opus → claude-opus-5-6,
-  # sonnet → claude-sonnet-5-5, haiku → claude-haiku-5-5 and
+  # sonnet → claude-sonnet-5-6, haiku → claude-haiku-5-5 and
   # fable → claude-fable-5-2 are the built-in defaults (not applied on
   # Bedrock); "" unsets an alias, and the CLI's own mapping then applies.
   # The CLI also uses the haiku model for its background calls.
   # model_aliases:
   #   opus: claude-opus-5-6
-  #   sonnet: claude-sonnet-5-5
+  #   sonnet: claude-sonnet-5-6
   #   haiku: claude-haiku-5-5
   #   fable: claude-fable-5-2
   # Claude models selectable in the web composer's model picker. The
@@ -85,7 +83,7 @@ agent:
   # neither discovery nor the bare built-ins would resolve).
   # models:
   #   - claude-opus-5-6
-  #   - claude-sonnet-5-5
+  #   - claude-sonnet-5-6
   # Ask the Anthropic Models API (GET /v1/models) at startup which models the
   # configured credentials' catalog endpoint advertises, so a newly released
   # model shows up in the picker without a config edit. Catalog membership is
@@ -135,8 +133,8 @@ agent:
   #   stop_confirm_seconds: 10          # A stop with no final frame after this long shows "stop not confirmed"
   #   transcript_item_max_bytes: 16384  # Cap per stored/streamed tool payload of an agent transcript
   # For Bedrock, use model IDs like the ones below. Bedrock offers Opus 5.6
-  # only under the `global.` and `us.` prefixes so far, so the installer
-  # writes Opus 5.5 there.
+  # and Sonnet 5.6 only under the `global.` and `us.` prefixes so far, so the
+  # installer writes the 5.5 models there.
   #   model: us.anthropic.claude-opus-5-5
   #   cron_model: us.anthropic.claude-sonnet-5-5
   #   title_model: us.anthropic.claude-haiku-5-5
@@ -449,7 +447,7 @@ sync:
 
 # Memory (memU)
 memory:
-  recall_model: claude-sonnet-5-5
+  recall_model: claude-sonnet-5-6
   # embed_model: text-embedding-3-small  # Only needed with openai_api_key
   # backend: loom   # Keep memory in Loom, reached through mcp_gateway_url
   #                 # (docs/config.md "Loom memory backend"); default: memu
