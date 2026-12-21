@@ -46,10 +46,12 @@ class FakeSessionManager:
 
     async def get_or_create(
         self, session_id, title=None, source="web", metadata=None,
+        backend=None, model=None,
         *, actor: Actor | None, cause=None, origin=None,
     ) -> dict:
         self.calls.append({
             "session_id": session_id, "title": title, "source": source,
+            "backend": backend, "model": model,
             "actor": actor, "cause": cause,
         })
         return {"id": session_id, "title": title or session_id, "source": source}
@@ -144,6 +146,8 @@ class TestApprovePlan:
 
         # Impl session created, registered with the engine, run dispatched.
         assert engine.sessions.calls[0]["session_id"] == impl
+        assert engine.sessions.calls[0]["backend"] is None
+        assert engine.sessions.calls[0]["model"] is None
         assert engine.registered == [impl]
         assert len(engine.runs) == 1
         prompt = engine.runs[0]["user_message"]

@@ -272,8 +272,10 @@ of the same plan can both proceed.
 - A decision bar at the bottom of the page for pending plans. It stays in view
   at every scroll position, above the bottom nav on a phone. It uses the
   decision controls of the chat's plan card (`PlanDecisionControls`):
-  - **Approve & implement** starts the implementation session and opens it
-    in Chat
+  - **Approve & implement** starts a session with the default model and
+    opens it in Chat. The arrow beside the button opens the model picker.
+    Selecting a model approves the plan and uses that model and backend
+    for the implementation session only. Press Escape to cancel the choice.
   - **Request revision…** opens a required "What should change?" field in the
     bar; **Send** sends it to the session that proposed the plan
   - **Decline…** opens an optional reason field in the bar; **Decline plan**
@@ -308,9 +310,13 @@ task updates and sessions have no actor or cause.
 | GET | `/api/plans` | List plans (query: `status`, `task_id`) |
 | GET | `/api/plans/:id` | Get plan detail, with `impl_session` (see below) |
 | PATCH | `/api/plans/:id` | Update status/feedback |
-| POST | `/api/plans/:id/approve` | Approve + spawn implementation |
+| POST | `/api/plans/:id/approve` | Approve and start implementation. Optionally send `backend` and `model` together in the JSON body. |
 | POST | `/api/plans/:id/revise` | Send revision feedback to planner |
 | GET | `/api/tasks/:id/plans` | Plans for a specific task |
+
+The approval route checks an explicit choice as it would for a new session.
+An invalid choice (400) or an unavailable backend (503) leaves the plan
+pending. A request without a body uses the session defaults.
 
 `GET /api/plans/:id` adds `impl_session`: `null` without an implementation
 session (or when its row is gone), else `{id, title, updated_at,

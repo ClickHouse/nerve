@@ -18,6 +18,7 @@ import json
 import logging
 import textwrap
 from typing import Any
+from unittest.mock import AsyncMock
 
 import httpx
 import pytest
@@ -768,6 +769,52 @@ async def test_rest_approval_records_the_approver_on_the_plan_and_the_task(insta
         ("pending", "system", None, None),
         ("in_progress", "web", bob, bob),
     ]
+
+
+@pytest.mark.asyncio
+async def test_rest_approval_uses_the_chosen_model_for_the_implementation(install, monkeypatch):
+    _, plan_id = await install.pending_plan("model")
+    backend = install.engine._backends["codex"]
+    monkeypatch.setattr(backend, "preflight", AsyncMock(return_value={
+        "available": True, "models": ["test-model"],
+    }))
+    async with _client(install.app()) as client:
+        response = await client.post(
+            f"/api/plans/{plan_id}/approve", headers=install.headers("bob"),
+            json={"backend": "codex", "model": "test-model"},
+        )
+    assert response.status_code == 200
+    session_id = response.json()["impl_session_id"]
+    await install.turn_done(session_id)
+    session = await install.db.get_session(session_id)
+    assert (session["backend"], session["model"]) == ("codex", "test-model")
+    assert json.loads(session["metadata"])["backend_override"] == "codex"
+    assert session_id in install.runtimes
+    assert await install.created_event(session_id) == (install.actor_id("bob"),) * 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("choice", "available", "status"), [
+    ({"model": "test-model"}, True, 400),
+    ({"backend": "codex", "model": "missing"}, True, 400),
+    ({"backend": "codex", "model": "test-model"}, False, 503),
+])
+async def test_invalid_choice_leaves_plan_unreviewed(install, monkeypatch, choice, available, status):
+    task_id, plan_id = await install.pending_plan("invalid-model")
+    monkeypatch.setattr(install.engine._backends["codex"], "preflight", AsyncMock(return_value={
+        "available": available, "models": ["test-model"],
+    }))
+    async with _client(install.app()) as client:
+        response = await client.post(
+            f"/api/plans/{plan_id}/approve", headers=install.headers("bob"), json=choice,
+        )
+    assert response.status_code == status
+    plan = await install.plan_row(plan_id)
+    assert plan["status"] == "pending"
+    assert plan["impl_session_id"] is None
+    assert await install.plan_reviewer(plan_id) == (None, None)
+    assert (await install.db.get_task(task_id))["status"] == "pending"
+    assert not install.runs
 
 
 @pytest.mark.asyncio

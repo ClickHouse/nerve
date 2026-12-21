@@ -1,3 +1,4 @@
+import type { PlanModelChoice } from '../../api/client';
 import { ExternalLink } from '../ui/icons';
 import { Badge, Button } from '../ui';
 import { PlanStatusBadge } from './PlanStatusBadge';
@@ -7,6 +8,7 @@ import { MarkdownContent } from '../Chat/MarkdownContent';
 import { ActorAttribution } from '../Chat/ActorLabel';
 import { planSummaryFallback } from '../Chat/planDecision';
 import { PlanDecisionControls } from '../Chat/PlanDecisionControls';
+import { PlanModelSelector } from '../Chat/ModelSelector';
 
 /**
  * The parts of one plan's detail view. The plan page and the plan dialog in
@@ -152,8 +154,8 @@ export function PlanDecisionBar({
 
   if (plan.status !== 'pending') return null;
 
-  const handleApprove = async () => {
-    const result = await approvePlan(plan.id);
+  const handleApprove = async (choice?: PlanModelChoice) => {
+    const result = await approvePlan(plan.id, choice);
     if (result?.impl_session_id) onApproved(result.impl_session_id);
   };
 
@@ -165,7 +167,13 @@ export function PlanDecisionBar({
           layout="bar"
           labels={DECISION_LABELS}
           disabled={actionLoading}
-          onApprove={handleApprove}
+          onApprove={() => handleApprove()}
+          approveOptions={
+            <PlanModelSelector
+              disabled={actionLoading}
+              onPick={(backend, model) => handleApprove({ backend, model })}
+            />
+          }
           onRequestChanges={(feedback) => revisePlan(plan.id, feedback)}
           onDecline={(reason) => updatePlan(plan.id, 'declined', reason || undefined)}
         />

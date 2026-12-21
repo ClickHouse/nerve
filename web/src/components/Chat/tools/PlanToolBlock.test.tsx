@@ -8,6 +8,7 @@ import type { ToolCallBlockData } from '../../../types/chat';
 vi.mock('../../../api/client', () => ({
   api: {
     getPlan: vi.fn(),
+    getModels: vi.fn(),
     listActors: vi.fn(),
     listPlans: vi.fn(),
     updatePlan: vi.fn(),
@@ -110,6 +111,25 @@ describe('PlanToolBlock review dialog', () => {
     expect(getPlan).toHaveBeenCalledWith('plan-1');
     expect(screen.getByTestId('location')).toHaveTextContent('/chat/abc');
     expect(screen.getByRole('button', { name: 'Approve & implement' })).toBeInTheDocument();
+  });
+
+  it('lets Escape dismiss the model picker without closing the review dialog', async () => {
+    getPlan.mockResolvedValue(plan());
+    vi.mocked(api.getModels).mockReturnValueOnce(new Promise(() => {}));
+    const user = userEvent.setup();
+    renderBlock(propose());
+    await user.click(screen.getByRole('button', { name: /propose plan/i }));
+    await user.click(screen.getByRole('button', { name: /review plan/i }));
+    const caret = await screen.findByRole('button', { name: 'Choose a model' });
+    await user.click(caret);
+    expect(screen.getByText('Loading models…')).toBeVisible();
+    await user.keyboard('{Escape}');
+    expect(caret).toHaveFocus();
+    expect(caret).toHaveAttribute('aria-expanded', 'false');
+    expect(screen.getByRole('dialog')).toBeVisible();
+    expect(api.approvePlan).not.toHaveBeenCalled();
+    await user.keyboard('{Escape}');
+    expect(screen.queryByRole('dialog')).toBeNull();
   });
 
   it('closes the dialog and clears the selected plan', async () => {
