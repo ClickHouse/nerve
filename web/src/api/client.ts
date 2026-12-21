@@ -23,6 +23,11 @@ import { RECENT_BLOCKS, RECENT_MESSAGES } from '../utils/recentMessageWindow';
 
 const API_BASE = '/api';
 
+export interface PlanModelChoice {
+  backend: string;
+  model: string;
+}
+
 /**
  * The bytes of stored content in one page of chat messages (getMessages). A
  * Read of an image keeps the image as base64 in its message, so one turn with
@@ -2261,9 +2266,9 @@ export const api = {
   getPlan: (id: string) => request<any>(`/plans/${id}`),
   updatePlan: (id: string, data: { status?: string; feedback?: string }) =>
     request<any>(`/plans/${id}`, { method: 'PATCH', body: JSON.stringify(data) }),
-  approvePlan: (id: string) =>
+  approvePlan: (id: string, choice?: PlanModelChoice) =>
     request<{ plan_id: string; impl_session_id: string }>(`/plans/${id}/approve`, {
-      method: 'POST',
+      method: 'POST', body: JSON.stringify(choice),
     }),
   revisePlan: (id: string, feedback: string) =>
     request<any>(`/plans/${id}/revise`, { method: 'POST', body: JSON.stringify({ feedback }) }),

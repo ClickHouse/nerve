@@ -1,5 +1,5 @@
 import { create } from 'zustand';
-import { api } from '../api/client';
+import { api, type PlanModelChoice } from '../api/client';
 import { reloadSessionsSoon } from './helpers/sessionsReload';
 
 /** The implementation session of an approved plan: GET /api/plans/{id} only. */
@@ -56,7 +56,7 @@ interface PlanState {
   /** Load the open plan again, without the loading state. */
   refreshPlan: (id: string) => Promise<void>;
   updatePlan: (id: string, status: string, feedback?: string) => Promise<void>;
-  approvePlan: (id: string) => Promise<{ impl_session_id: string } | null>;
+  approvePlan: (id: string, choice?: PlanModelChoice) => Promise<{ impl_session_id: string } | null>;
   revisePlan: (id: string, feedback: string) => Promise<boolean>;
   clearSelectedPlan: () => void;
 }
@@ -157,10 +157,10 @@ export const usePlanStore = create<PlanState>((set, get) => {
       }
     },
 
-    approvePlan: async (id: string) => {
+    approvePlan: async (id, choice) => {
       set({ actionLoading: true, actionError: null });
       try {
-        const result = await api.approvePlan(id);
+        const result = await api.approvePlan(id, choice);
         // The plan leaves the "Needs you" group of the session list.
         reloadSessionsSoon();
         const sel = get().selectedPlan;

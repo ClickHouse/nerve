@@ -27,6 +27,7 @@ import uuid
 from datetime import datetime, timezone
 from typing import TYPE_CHECKING, NoReturn
 
+from nerve.agent.session_options import SessionOptionsError, resolve_session_options
 from nerve.identity import attribution_for
 from nerve.session_origin import plan_origin
 
@@ -375,6 +376,8 @@ async def approve_plan(
     actor: "ActorOrId | None",
     cause: "ActorOrId | None",
     caller_session_id: str = "system",
+    backend: str | None = None,
+    model: str | None = None,
 ) -> dict:
     """Approve a pending plan and spawn its implementation session.
 
@@ -382,6 +385,8 @@ async def approve_plan(
         db: Database instance (plan/task lookups + updates).
         engine: AgentEngine (session creation + run dispatch).
         plan_id: The pending plan to approve.
+        backend: Optional backend for the implementation session.
+        model: Model to run on that backend. Supply both or neither.
         actor: Who approves: the person for the HTTP route, the system
             actor for the tool, ``None`` for chat input with no local
             identity. Recorded with ``cause`` as the plan's reviewer, as the
@@ -403,6 +408,7 @@ async def approve_plan(
         PlanNotPending: The plan is not ``pending``, including when a
             concurrent approve or decline got to it first.
         TaskNotFound: The plan's task no longer exists.
+        SessionOptionsError: The selected backend or model cannot be used.
         NotAcceptingTurnsError: The engine is draining, so the
             implementation turn would be refused. The plan stays pending.
 
@@ -438,6 +444,16 @@ async def approve_plan(
 
     _require_accepting_turns(engine)
 
+    metadata = None
+    if backend is not None or model is not None:
+        if not (backend and backend.strip() and model and model.strip()):
+            raise SessionOptionsError("Select both a backend and a model.")
+        options = await resolve_session_options(
+            engine, backend=backend, model=model, effort=None, cwd=None,
+            source="web", make_cwd=False,
+        )
+        backend, model, metadata = options.backend, options.model, options.metadata
+
     now = datetime.now(timezone.utc).isoformat()
     plan_type = plan.get("plan_type", "generic")
     impl_session_id = f"impl-{str(uuid.uuid4())[:8]}"
@@ -460,6 +476,7 @@ async def approve_plan(
     try:
         await engine.sessions.get_or_create(
             impl_session_id, title=f"Implement: {task['title']}", source="web",
+            backend=backend, model=model, metadata=metadata,
             actor=actor, cause=cause,
             origin=plan_origin(plan_id, plan["task_id"]),
         )
