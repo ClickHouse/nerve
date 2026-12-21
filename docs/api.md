@@ -300,13 +300,13 @@ Response: {
                   "work": { "items": [], "custom": "", "rules": "" } } },
     { "id": "provider", "title": "Model", "status": "done", "required": true, "can_skip": false,
       "blocked_reason": null, "read_only": false, "read_only_reason": null, "etag": "…",
-      "summary": "Anthropic API key (…ab12) · claude-opus-5-5 · effort xhigh",
+      "summary": "Anthropic API key (…ab12) · claude-opus-5-6 · effort xhigh",
       "files": ["config.local.yaml", "workspace/config/settings.yaml", "config.yaml"],
       "detail": { "type": "anthropic", "credential": "api_key", "credential_source": "file",
                   "anthropic_api_key": { "configured": true, "last4": "ab12", "source": "file" },
                   "claude_oauth_token": { "configured": false, "last4": null, "source": null },
                   "proxy_enabled": false, "aws_region": "", "aws_profile": "",
-                  "model": "claude-opus-5-5", "effort": "xhigh", "cron_model": "claude-opus-5-5",
+                  "model": "claude-opus-5-6", "effort": "xhigh", "cron_model": "claude-opus-5-6",
                   "warning": null, "last_test": { "ok": true, "code": "ok", "detail": "claude-haiku-5-5 answered", "checked_at": "2026-10-10T09:12:03Z" } } },
     { "id": "profile", "title": "About you", "status": "pending", "required": false, "can_skip": true,
       "blocked_reason": null, "read_only": false, "read_only_reason": null, "etag": "…",
@@ -468,7 +468,7 @@ mutation runs at a time.
 PUT /api/setup/mode        { "mode": "worker", "work": { "items": ["review-prs", "triage-issues"], "custom": "Also watch the release branch.",
                                                      "rules": "Never merge anything." } }
 PUT /api/setup/mode        { "mode": "worker", "task_description": "Watch the nightly build for example/repo and propose fixes before changing anything." }
-PUT /api/setup/provider    { "type": "anthropic", "anthropic_api_key": "sk-ant-REPLACE", "model": "claude-opus-5-5", "effort": "high" }
+PUT /api/setup/provider    { "type": "anthropic", "anthropic_api_key": "sk-ant-REPLACE", "model": "claude-opus-5-6", "effort": "high" }
 PUT /api/setup/provider    { "type": "oauth", "claude_oauth_token": "sk-ant-oat01-REPLACE" }
 PUT /api/setup/provider    { "type": "host_login" }
 PUT /api/setup/provider    { "type": "bedrock", "aws_region": "eu-central-1", "aws_profile": "nerve" }
@@ -566,13 +566,13 @@ the `reason` names the variable.
 ```json
 Response: {
   "models": [{ "id": "claude-fable-5-2", "label": "Claude Fable 5.2", "family": "fable", "recommended": false },
-             { "id": "claude-opus-5-5", "label": "Claude Opus 5.5", "family": "opus", "recommended": true },
+             { "id": "claude-opus-5-6", "label": "Claude Opus 5.6", "family": "opus", "recommended": true },
              { "id": "claude-sonnet-5-5", "label": "Claude Sonnet 5.5", "family": "sonnet", "recommended": false },
              { "id": "claude-haiku-5-5", "label": "Claude Haiku 5.5", "family": "haiku", "recommended": false }],
-  "current": { "model": "claude-opus-5-5", "effort": "xhigh" },
+  "current": { "model": "claude-opus-5-6", "effort": "xhigh" },
   "efforts": ["max", "xhigh", "high", "medium", "low"],
   "discovered": false,
-  "default_model": "claude-opus-5-5"
+  "default_model": "claude-opus-5-6"
 }
 ```
 
@@ -1082,7 +1082,7 @@ Response: { "unarchived": true }
 Create a new session.
 
 ```json
-Request:  { "title": "My Session", "model": "claude-opus-5-5", "effort": "medium" }
+Request:  { "title": "My Session", "model": "claude-opus-5-6", "effort": "medium" }
 Response: { "id": "a1b2c3d4", "title": "My Session", "source": "web", "effort": "medium", "created_by_actor_id": "…", "caused_by_actor_id": "…" }
 ```
 

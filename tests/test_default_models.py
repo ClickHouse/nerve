@@ -2,10 +2,10 @@
 
 ``nerve/config.py`` carries a constants block (``DEFAULT_MODEL`` and friends,
 ``DEFAULT_CLAUDE_MODELS``); every other site — the setup writer, the Bedrock
-geo-prefixed ids, the Claude CLI's ``opus`` and ``haiku`` aliases, the terminal
-wizard's example line, the picker's fallback — references those names. This file is
-what makes the next model update a one-line edit: a model-id literal anywhere
-else under ``nerve/`` fails with its ``file:line``.
+geo-prefixed ids, the Claude CLI's ``opus``, ``sonnet``, ``haiku`` and ``fable``
+aliases, the terminal wizard's example line, the picker's fallback — references
+those names. This file is what makes the next model update a one-line edit: a
+model-id literal anywhere else under ``nerve/`` fails with its ``file:line``.
 """
 
 from __future__ import annotations
@@ -17,6 +17,7 @@ import yaml
 
 from nerve import config as config_module
 from nerve.config import (
+    DEFAULT_BEDROCK_MODEL,
     DEFAULT_CLAUDE_MODELS,
     DEFAULT_CRON_MODEL,
     DEFAULT_EFFORT,
@@ -25,6 +26,7 @@ from nerve.config import (
     DEFAULT_MEMORIZE_MODEL,
     DEFAULT_MODEL,
     DEFAULT_RECALL_MODEL,
+    DEFAULT_SONNET_MODEL,
     DEFAULT_TITLE_MODEL,
     AgentConfig,
     MemoryConfig,
@@ -58,13 +60,18 @@ def test_no_default_model_literal_outside_the_constants_block():
 
 
 def test_the_constants_agree_with_each_other():
-    assert DEFAULT_MODEL == "claude-opus-5-5"
+    assert DEFAULT_MODEL == "claude-opus-5-6"
+    # Bedrock has no eu, jp or au inference profile for Opus 5.6 yet, so the
+    # installer keeps a Bedrock install on the model every geography has.
+    assert DEFAULT_BEDROCK_MODEL == "claude-opus-5-5"
     assert DEFAULT_TITLE_MODEL == DEFAULT_FAST_MODEL == "claude-haiku-5-5"
     assert DEFAULT_FALLBACK_MODEL == "claude-fable-5-2"
+    assert DEFAULT_SONNET_MODEL == "claude-sonnet-5-5"
     # The built-in model menu: the newest model of each tier, largest first.
     assert [m.split("-")[1] for m in DEFAULT_CLAUDE_MODELS] == ["fable", "opus", "sonnet", "haiku"]
     assert DEFAULT_MODEL in DEFAULT_CLAUDE_MODELS
     assert DEFAULT_FALLBACK_MODEL in DEFAULT_CLAUDE_MODELS
+    assert DEFAULT_SONNET_MODEL in DEFAULT_CLAUDE_MODELS
     assert len(set(DEFAULT_CLAUDE_MODELS)) == len(DEFAULT_CLAUDE_MODELS)
     for model_id in DEFAULT_CLAUDE_MODELS:
         assert _MODEL_LITERAL.match(model_id), model_id
@@ -89,9 +96,9 @@ def test_the_constants_block_sits_at_the_top_of_config_py():
     text = (ROOT / "nerve" / "config.py").read_text(encoding="utf-8")
     first_def = text.index("\ndef ")
     for name in (
-        "DEFAULT_MODEL", "DEFAULT_CRON_MODEL", "DEFAULT_TITLE_MODEL", "DEFAULT_RECALL_MODEL",
-        "DEFAULT_MEMORIZE_MODEL", "DEFAULT_FAST_MODEL", "DEFAULT_FALLBACK_MODEL", "DEFAULT_EFFORT",
-        "DEFAULT_CLAUDE_MODELS",
+        "DEFAULT_MODEL", "DEFAULT_BEDROCK_MODEL", "DEFAULT_CRON_MODEL", "DEFAULT_TITLE_MODEL", "DEFAULT_RECALL_MODEL",
+        "DEFAULT_MEMORIZE_MODEL", "DEFAULT_FAST_MODEL", "DEFAULT_FALLBACK_MODEL", "DEFAULT_SONNET_MODEL",
+        "DEFAULT_EFFORT", "DEFAULT_CLAUDE_MODELS",
     ):
         assignments = re.findall(rf"^{name}\b[^=\n]*=", text, flags=re.MULTILINE)
         assert len(assignments) == 1, (name, assignments)
@@ -113,7 +120,8 @@ def test_the_writer_and_the_cli_alias_use_the_constants():
         SetupChoices(provider_type="bedrock", aws_region="eu-west-1"),
     )
     geo = bedrock_geo_prefix("eu-west-1")
-    assert bedrock["agent"]["model"] == f"{geo}.anthropic.{DEFAULT_MODEL}"
+    assert bedrock["agent"]["model"] == f"{geo}.anthropic.{DEFAULT_BEDROCK_MODEL}"
+    assert bedrock["agent"]["model"] == "eu.anthropic.claude-opus-5-5"
     assert bedrock["agent"]["cron_model"] == f"{geo}.anthropic.{DEFAULT_CRON_MODEL}"
     # Undated ids take no Bedrock version suffix, Haiku included.
     assert bedrock["agent"]["title_model"] == f"{geo}.anthropic.{DEFAULT_TITLE_MODEL}"
@@ -122,7 +130,7 @@ def test_the_writer_and_the_cli_alias_use_the_constants():
     assert bedrock["memory"]["fast_model"] == f"{geo}.anthropic.{DEFAULT_FAST_MODEL}"
     assert bedrock["memory"]["fast_model"] == "eu.anthropic.claude-haiku-5-5"
 
-    # The Claude CLI's built-in `opus`, `haiku` and `fable` aliases are the defaults.
+    # The Claude CLI's built-in `opus`, `sonnet`, `haiku` and `fable` aliases are the defaults.
     from types import SimpleNamespace
 
     from nerve.agent.backends.claude import ClaudeBackend
@@ -139,6 +147,7 @@ def test_the_writer_and_the_cli_alias_use_the_constants():
     )
     env = ClaudeBackend(SimpleNamespace(config=lambda: config))._build_env()
     assert env["ANTHROPIC_DEFAULT_OPUS_MODEL"] == DEFAULT_MODEL
+    assert env["ANTHROPIC_DEFAULT_SONNET_MODEL"] == DEFAULT_SONNET_MODEL
     assert env["ANTHROPIC_DEFAULT_HAIKU_MODEL"] == DEFAULT_FAST_MODEL
     assert env["ANTHROPIC_DEFAULT_FABLE_MODEL"] == DEFAULT_FALLBACK_MODEL
 
@@ -160,7 +169,7 @@ def test_the_examples_and_templates_carry_the_default():
     worker = yaml.safe_load(
         (ROOT / "tests" / "fixtures" / "setup_writer" / "worker" / "settings.yaml.golden").read_text(encoding="utf-8"),
     )
-    assert worker["agent"]["model"] == f"eu.anthropic.{DEFAULT_MODEL}"
+    assert worker["agent"]["model"] == f"eu.anthropic.{DEFAULT_BEDROCK_MODEL}"
     assert worker["agent"]["title_model"] == f"eu.anthropic.{DEFAULT_TITLE_MODEL}"
     assert worker["memory"]["fast_model"] == f"eu.anthropic.{DEFAULT_FAST_MODEL}"
     config_doc = (ROOT / "docs" / "config.md").read_text(encoding="utf-8")

@@ -28,7 +28,16 @@ import yaml
 from fastapi import FastAPI
 
 from nerve import boot, config_reload, daemon, onboarding, setup_checks, setup_state, setup_telegram_login, setup_token
-from nerve.config import DEFAULT_CRON_MODEL, DEFAULT_EFFORT, DEFAULT_MODEL, NerveConfig, get_config, load_config, set_config
+from nerve.config import (
+    DEFAULT_BEDROCK_MODEL,
+    DEFAULT_CRON_MODEL,
+    DEFAULT_EFFORT,
+    DEFAULT_MODEL,
+    NerveConfig,
+    get_config,
+    load_config,
+    set_config,
+)
 from nerve.db import Database
 from nerve.gateway import server
 from nerve.gateway.auth import (
@@ -767,7 +776,7 @@ class TestProviderKinds:
             assert detail["aws_profile"] == "nerve"
             settings = claimed.settings_yaml()
             assert settings["provider"] == {"type": "bedrock", "aws_region": "eu-central-1"}
-            assert settings["agent"]["model"] == f"eu.anthropic.{DEFAULT_MODEL}"
+            assert settings["agent"]["model"] == f"eu.anthropic.{DEFAULT_BEDROCK_MODEL}"
             assert settings["memory"]["recall_model"].startswith("eu.anthropic.")
             assert claimed.machine_yaml()["provider"] == {"aws_profile": "nerve"}
             bad = await http.put("/api/setup/provider", json={"type": "bedrock", "aws_region": "mars"})
@@ -881,11 +890,11 @@ class TestProviderKinds:
             r = await http.put("/api/setup/provider", json={"type": "bedrock", "aws_region": "eu-central-1"})
             assert r.status_code == 200
             agent = claimed.settings_yaml()["agent"]
-            assert agent["model"] == f"eu.anthropic.{DEFAULT_MODEL}"
+            assert agent["model"] == f"eu.anthropic.{DEFAULT_BEDROCK_MODEL}"
             assert agent["cron_model"] == f"eu.anthropic.{DEFAULT_CRON_MODEL}"
 
             # A geo-prefixed pick lands as-is, for both.
-            picked = f"eu.anthropic.{DEFAULT_MODEL}"
+            picked = f"eu.anthropic.{DEFAULT_BEDROCK_MODEL}"
             assert (await http.put("/api/setup/provider", json={"model": picked})).status_code == 200
             agent = claimed.settings_yaml()["agent"]
             assert agent["model"] == agent["cron_model"] == picked
@@ -918,7 +927,7 @@ class TestProviderKinds:
         changed to another model."""
         from nerve import models_catalog
 
-        catalog = ["claude-haiku-5-5", "claude-sonnet-5-5", "claude-opus-5-5", "claude-fable-5-1", "claude-opus-5"]
+        catalog = ["claude-haiku-5-5", "claude-sonnet-5-5", "claude-opus-5-6", "claude-fable-5-1", "claude-opus-5"]
 
         async def _models(_config):
             return list(catalog)
@@ -930,15 +939,15 @@ class TestProviderKinds:
             body = (await http.get("/api/setup/models")).json()
             assert [m["id"] for m in body["models"]] == catalog
             by_id = {m["id"]: m for m in body["models"]}
-            assert by_id["claude-opus-5-5"] == {
-                "id": "claude-opus-5-5", "label": "Claude Opus 5.5", "family": "opus", "recommended": True,
+            assert by_id["claude-opus-5-6"] == {
+                "id": "claude-opus-5-6", "label": "Claude Opus 5.6", "family": "opus", "recommended": True,
             }
             assert by_id["claude-fable-5-1"] == {
                 "id": "claude-fable-5-1", "label": "Claude Fable 5.1", "family": "fable", "recommended": False,
             }
             assert [m["family"] for m in body["models"]] == ["haiku", "sonnet", "opus", "fable", "opus"]
             assert body["current"] == {"model": DEFAULT_MODEL, "effort": DEFAULT_EFFORT}
-            assert body["default_model"] == DEFAULT_MODEL == "claude-opus-5-5"
+            assert body["default_model"] == DEFAULT_MODEL == "claude-opus-5-6"
             assert body["efforts"] == ["max", "xhigh", "high", "medium", "low"]
             assert body["discovered"] is True
             # The instance moves to another model: it is recommended now, and
@@ -948,7 +957,7 @@ class TestProviderKinds:
         assert [m["id"] for m in body["models"]] == catalog
         assert [m["id"] for m in body["models"] if m["recommended"]] == ["claude-fable-5-1"]
         assert body["current"]["model"] == "claude-fable-5-1"
-        assert body["default_model"] == "claude-opus-5-5"
+        assert body["default_model"] == "claude-opus-5-6"
 
     async def test_provider_test_warms_the_catalog_for_the_candidate_key(self, claimed, monkeypatch):
         """A successful test fetches the catalog for the tested key, keyed by
@@ -961,7 +970,7 @@ class TestProviderKinds:
         def _fetch(config, timeout=0.0):
             key = config.resolve_anthropic_api_key()
             fetched.append(key[-4:])
-            return ["claude-opus-5-5", "claude-fable-5-1"] if key else []
+            return ["claude-opus-5-6", "claude-fable-5-1"] if key else []
 
         async def _probe(candidate):
             return {"ok": True, "checked": "api", "code": "ok", "detail": "answered", "hint": None, "latency_ms": 5}
@@ -987,7 +996,7 @@ class TestProviderKinds:
             await http.put("/api/setup/provider", json={"type": "anthropic", "anthropic_api_key": _API_KEY})
             after = (await http.get("/api/setup/models")).json()
         assert after["discovered"] is True
-        assert [m["id"] for m in after["models"]] == ["claude-opus-5-5", "claude-fable-5-1"]
+        assert [m["id"] for m in after["models"]] == ["claude-opus-5-6", "claude-fable-5-1"]
         assert fetched == ["", _API_KEY[-4:]], "served from the warmed entry; the stale no-key entry was never used"
 
     async def test_models_after_a_new_key_never_serve_the_stale_no_key_entry(self, claimed, monkeypatch):
@@ -1001,7 +1010,7 @@ class TestProviderKinds:
         def _fetch(config, timeout=0.0):
             key = config.resolve_anthropic_api_key()
             fetched.append(key[-4:])
-            return ["claude-opus-5-5", "claude-sonnet-5-5"] if key else []
+            return ["claude-opus-5-6", "claude-sonnet-5-5"] if key else []
 
         monkeypatch.setattr(models_catalog, "fetch_models", _fetch)
         merge_settings_paths(claimed.workspace, {"agent.model_discovery": True})
@@ -1013,7 +1022,7 @@ class TestProviderKinds:
             await http.put("/api/setup/provider", json={"type": "anthropic", "anthropic_api_key": _API_KEY})
             body = (await http.get("/api/setup/models")).json()
         assert body["discovered"] is True
-        assert [m["id"] for m in body["models"]] == ["claude-opus-5-5", "claude-sonnet-5-5"]
+        assert [m["id"] for m in body["models"]] == ["claude-opus-5-6", "claude-sonnet-5-5"]
         assert fetched == ["", _API_KEY[-4:]]
 
 
@@ -2702,7 +2711,7 @@ def test_model_labels_are_formatted_consistently():
     from nerve.config import DEFAULT_CLAUDE_MODELS
 
     assert [setup_routes._label(m) for m in DEFAULT_CLAUDE_MODELS] == [
-        "Claude Fable 5.2", "Claude Opus 5.5", "Claude Sonnet 5.5", "Claude Haiku 5.5",
+        "Claude Fable 5.2", "Claude Opus 5.6", "Claude Sonnet 5.5", "Claude Haiku 5.5",
     ]
 
 

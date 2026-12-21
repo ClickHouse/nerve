@@ -400,7 +400,7 @@ class TestModelDefaultsAndAliases:
         from nerve.config import DEFAULT_MODEL, AgentConfig
 
         cfg = AgentConfig.from_dict({})
-        assert cfg.model == DEFAULT_MODEL == "claude-opus-5-5"
+        assert cfg.model == DEFAULT_MODEL == "claude-opus-5-6"
         assert cfg.model_aliases == {}
 
     def test_model_aliases_parsed_and_normalized(self):

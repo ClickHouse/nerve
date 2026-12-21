@@ -42,6 +42,14 @@ from tests.rate_limited_upstream import RateLimitedUpstream
         # Opus 5.5 supports the full ladder
         ("max",    "claude-opus-5-5",           "max"),
         ("low",    "claude-opus-5-5",           "low"),
+        # Opus 5.6 and Sonnet 5.6 support the full ladder (verified via Models API 2026-12-21)
+        ("max",    "claude-opus-5-6",           "max"),
+        ("xhigh",  "claude-opus-5-6",           "xhigh"),
+        ("low",    "claude-opus-5-6",           "low"),
+        ("max",    "global.anthropic.claude-opus-5-6", "max"),
+        ("max",    "claude-sonnet-5-6",         "max"),
+        ("xhigh",  "claude-sonnet-5-6",         "xhigh"),
+        ("low",    "claude-sonnet-5-6",         "low"),
         # Sonnet 5 supports the full ladder (unlike Sonnet 4.6's high cap)
         ("max",    "claude-sonnet-5",           "max"),
         ("xhigh",  "claude-sonnet-5",           "xhigh"),
@@ -101,6 +109,10 @@ def test_effective_effort_model_default_none():
         ("claude-opus-5-5",              {"type": "adaptive"}),
         ("us.anthropic.claude-opus-5-5", {"type": "adaptive"}),
         ("claude-sonnet-5-5",            {"type": "adaptive"}),
+        # So do Opus 5.6 and Sonnet 5.6 (HTTP 400 from the API, 2026-12-21).
+        ("claude-opus-5-6",                  {"type": "adaptive"}),
+        ("global.anthropic.claude-opus-5-6", {"type": "adaptive"}),
+        ("claude-sonnet-5-6",                {"type": "adaptive"}),
         ("claude-opus-5",                {"type": "disabled"}),
         ("claude-sonnet-5",              {"type": "disabled"}),
         ("claude-opus-4-8",              {"type": "disabled"}),

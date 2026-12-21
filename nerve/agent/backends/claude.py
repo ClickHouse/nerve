@@ -1171,19 +1171,30 @@ class ClaudeBackend:
         # in Agent/Workflow tool model options, skill frontmatter, and cron
         # overrides resolve INSIDE the CLI via ANTHROPIC_DEFAULT_<ALIAS>_MODEL
         # env vars. Nerve defaults "opus" → nerve.config.DEFAULT_MODEL,
-        # "haiku" → nerve.config.DEFAULT_FAST_MODEL and "fable" →
+        # "sonnet" → nerve.config.DEFAULT_SONNET_MODEL, "haiku" →
+        # nerve.config.DEFAULT_FAST_MODEL and "fable" →
         # nerve.config.DEFAULT_FALLBACK_MODEL (skipped on Bedrock, where
         # model IDs need a geo prefix — set agent.model_aliases with explicit
-        # prefixed IDs there). The haiku value is also the CLI's small fast
-        # model for background calls: the CLI reads ANTHROPIC_SMALL_FAST_MODEL
-        # first and falls back to ANTHROPIC_DEFAULT_HAIKU_MODEL.
+        # prefixed IDs there). Every alias is set because the CLI's own
+        # mapping moves with its version: a newer CLI resolves an unset
+        # alias to a newer model, and an endpoint that does not serve that
+        # model yet answers with an error. The haiku value is also the CLI's
+        # small fast model for background calls: the CLI reads
+        # ANTHROPIC_SMALL_FAST_MODEL first and falls back to
+        # ANTHROPIC_DEFAULT_HAIKU_MODEL.
         # User-configured aliases merge over the defaults; an empty value
         # unsets one (CLI built-in mapping wins).
-        from nerve.config import DEFAULT_FALLBACK_MODEL, DEFAULT_FAST_MODEL, DEFAULT_MODEL
+        from nerve.config import (
+            DEFAULT_FALLBACK_MODEL,
+            DEFAULT_FAST_MODEL,
+            DEFAULT_MODEL,
+            DEFAULT_SONNET_MODEL,
+        )
 
         aliases: dict[str, str] = {}
         if not config.provider.is_bedrock:
             aliases["opus"] = DEFAULT_MODEL
+            aliases["sonnet"] = DEFAULT_SONNET_MODEL
             aliases["haiku"] = DEFAULT_FAST_MODEL
             aliases["fable"] = DEFAULT_FALLBACK_MODEL
         aliases.update(config.agent.model_aliases)
@@ -1493,14 +1504,15 @@ class ClaudeBackend:
     def _model_rejects_disabled_thinking(
         model: str | None, effort: str | None = None,
     ) -> bool:
-        # Opus 5.5 and Sonnet 5.5 return 400 for thinking.type="disabled" at
-        # every effort level, so send adaptive and let effort set the depth.
-        # Haiku 5.5 returns 400 for it at xhigh and max. An unset effort can
-        # resolve to either, so only low, medium and high keep it disabled.
+        # Opus 5.5, Opus 5.6, Sonnet 5.5 and Sonnet 5.6 return 400 for
+        # thinking.type="disabled" at every effort level, so send adaptive and
+        # let effort set the depth. Haiku 5.5 returns 400 for it at xhigh and
+        # max. An unset effort can resolve to either, so only low, medium and
+        # high keep it disabled.
         if not model:
             return False
         m = model.lower()
-        if "opus-5-5" in m or "sonnet-5-5" in m:
+        if any(key in m for key in ("opus-5-5", "opus-5-6", "sonnet-5-5", "sonnet-5-6")):
             return True
         return "haiku-5-5" in m and effort not in ("low", "medium", "high")
 
@@ -1539,8 +1551,10 @@ class ClaudeBackend:
     # pattern used by MODEL_PRICING in nerve/db/usage.py.
     _MODEL_EFFORT_LEVELS: dict[str, tuple[str, ...]] = {
         "fable-5":    ("low", "medium", "high", "xhigh", "max"),  # Fable 5 / 5.1 / 5.2
+        "opus-5-6":   ("low", "medium", "high", "xhigh", "max"),
         "opus-5-5":   ("low", "medium", "high", "xhigh", "max"),
         "opus-5":     ("low", "medium", "high", "xhigh", "max"),
+        "sonnet-5-6": ("low", "medium", "high", "xhigh", "max"),
         "sonnet-5-5": ("low", "medium", "high", "xhigh", "max"),
         "sonnet-5":   ("low", "medium", "high", "xhigh", "max"),
         "haiku-5-5":  ("low", "medium", "high", "xhigh", "max"),

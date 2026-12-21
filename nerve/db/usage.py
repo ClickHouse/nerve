@@ -21,8 +21,14 @@ MODEL_PRICING: dict[str, tuple[float, float, float, float, float, float]] = {
     "fable-5-2":  (8,   40, 0.20, 10.00, 16.00, 0.01),  # Fable 5.2 (2x Opus 5.5)
     "fable-5-1":  (10,  50, 0.25, 12.50, 20.00, 0.01),  # Fable 5.1
     "fable-5":    (10,  50, 1.00, 12.50, 20.00, 0.01),  # Fable 5 (Mythos-class, ~2x Opus)
+    # Opus 5.6 and Sonnet 5.6 keep the 5.5 prices, cache reads at 0.05x
+    # included. They need their own rows all the same: without them the bare
+    # "opus-5" and "sonnet-5" rows match, a generation back ($5/$25 for Opus,
+    # $0.20 cache reads for Sonnet).
+    "opus-5-6":   (4,   20, 0.20,  5.00,  8.00, 0.01),  # Opus 5.6 standard (verified 2026-12-21)
     "opus-5-5":   (4,   20, 0.20,  5.00,  8.00, 0.01),  # Opus 5.5 standard (verified 2026-09-22)
     "opus-5":     (5,   25, 0.50,  6.25, 10.00, 0.01),  # Opus 5 standard (verified 2026-07-28)
+    "sonnet-5-6": (2,   10, 0.10,  2.50,  4.00, 0.01),  # Sonnet 5.6 standard (verified 2026-12-21)
     "sonnet-5-5": (2,   10, 0.10,  2.50,  4.00, 0.01),  # Sonnet 5.5 standard (verified 2026-10-13)
     "sonnet-5":   (2,   10, 0.20,  2.50,  4.00, 0.01),  # Sonnet 5 standard (verified 2026-09-28)
     "opus-4-8":   (5,   25, 0.50,  6.25, 10.00, 0.01),  # Opus 4.8 standard
