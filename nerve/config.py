@@ -1343,6 +1343,16 @@ class AgentConfig:
     # message teammates that no longer exist. Set False to restore the CLI
     # default (no SendMessage, no teams).
     agent_teams: bool = True
+    # What the Claude CLI does when the model's safeguards stop a response.
+    # It first continues once on the same model, with a note. When the
+    # response is stopped again, True (the CLI's default) lets another model
+    # answer for the rest of the session, where the CLI has one for the
+    # session's model; the chat then shows a model change. False sets
+    # CLAUDE_CODE_DISABLE_REFUSAL_FALLBACK for the CLI: no other model
+    # answers, and the turn fails with the reason (a cron run ends as an
+    # error). Like agent_teams, the flag reaches the CLI only through the
+    # env dict built in the claude backend.
+    refusal_fallback: bool = True
     prompt_rewrite: PromptRewriteConfig = field(default_factory=PromptRewriteConfig)
     # Sub-agents and background tasks inside a session (docs/agents.md).
     subagents: SubagentsConfig = field(default_factory=SubagentsConfig)
@@ -1392,6 +1402,7 @@ class AgentConfig:
             ),
             background_agent_permissions=d.get("background_agent_permissions", True),
             agent_teams=d.get("agent_teams", True),
+            refusal_fallback=d.get("refusal_fallback", True),
             prompt_rewrite=PromptRewriteConfig.from_dict(d.get("prompt_rewrite") or {}),
             subagents=SubagentsConfig.from_dict(d.get("subagents") or {}),
         )

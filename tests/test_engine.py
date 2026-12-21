@@ -523,6 +523,15 @@ async def test_receive_turn_completes_on_result_without_raising():
             "interrupted",
             "aborted streaming",
         ),
+        # A response that the model's safeguards stopped, with no other
+        # model to answer: the CLI calls it an API error without a status.
+        (
+            _result_msg(
+                is_error=True, stop_reason="refusal", terminal_reason="api_error",
+            ),
+            "failed",
+            "model refusal: safeguards stopped the response",
+        ),
     ],
 )
 def test_result_message_preserves_abnormal_terminal_state(message, status, error):

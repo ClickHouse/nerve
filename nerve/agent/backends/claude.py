@@ -477,6 +477,13 @@ def _result_outcome(message: ResultMessage) -> tuple[ev.TurnStatus, str | None]:
         detail = f"max turns ({turns}) exhausted" if turns is not None else "max turns exhausted"
     elif status := getattr(message, "api_error_status", None):
         detail = f"API error (HTTP {status})"
+    elif getattr(message, "stop_reason", None) == "refusal":
+        # The model's safeguards stopped the response, and no other model
+        # answered in its place: agent.refusal_fallback is off, or the CLI
+        # has no model to switch to. The CLI reports it as an API error
+        # without a status; its own words, with the category, are the turn's
+        # last text.
+        detail = "model refusal: safeguards stopped the response"
     else:
         detail = (reason or subtype or "Claude turn failed").replace("_", " ")
     return "failed", detail
@@ -1124,6 +1131,12 @@ class ClaudeBackend:
         # is the flag's only route into the CLI. See agent.agent_teams.
         if config.agent.agent_teams:
             env["CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS"] = "1"
+        # A response that the model's safeguards stop twice: by default the
+        # CLI lets another model answer for the rest of the session. Off, no
+        # other model answers and the turn fails (``_result_outcome`` names
+        # the reason). See agent.refusal_fallback.
+        if not getattr(config.agent, "refusal_fallback", True):
+            env["CLAUDE_CODE_DISABLE_REFUSAL_FALLBACK"] = "1"
         # MCP Apps host: the CLI tells MCP servers that this client shows
         # their ui:// views, and keeps tools that are for a view only out of
         # the model's tool list. See mcp_apps (docs/mcp-apps.md). Local mode

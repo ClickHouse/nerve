@@ -169,6 +169,7 @@ def _make_env_backend(
     is_bedrock: bool = False,
     aliases: dict[str, str] | None = None,
     agent_teams: bool = True,
+    refusal_fallback: bool = True,
 ) -> ClaudeBackend:
     config = SimpleNamespace(
         provider=SimpleNamespace(
@@ -180,6 +181,7 @@ def _make_env_backend(
         effective_api_key="",
         agent=SimpleNamespace(
             model_aliases=aliases or {}, agent_teams=agent_teams,
+            refusal_fallback=refusal_fallback,
         ),
     )
     return ClaudeBackend(SimpleNamespace(config=lambda: config))
@@ -224,6 +226,23 @@ def test_build_env_agent_teams_disabled_omits_flag():
 def test_build_env_agent_teams_independent_of_provider():
     env = _make_env_backend(is_bedrock=True)._build_env()
     assert env["CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS"] == "1"
+
+
+# ---------------------------------------------------------------------------
+# Refusal fallback — another model answers after a safeguard stop
+# (agent.refusal_fallback)
+# ---------------------------------------------------------------------------
+
+def test_build_env_leaves_the_refusal_fallback_to_the_cli_by_default():
+    env = _make_env_backend()._build_env()
+    assert "CLAUDE_CODE_DISABLE_REFUSAL_FALLBACK" not in env
+
+
+def test_build_env_turns_the_refusal_fallback_off():
+    env = _make_env_backend(refusal_fallback=False)._build_env()
+    assert env["CLAUDE_CODE_DISABLE_REFUSAL_FALLBACK"] == "1"
+    # The CLI's one continuation on the same model stays.
+    assert "CLAUDE_CODE_DISABLE_REFUSAL_RETRY" not in env
 
 
 # ---------------------------------------------------------------------------

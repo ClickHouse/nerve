@@ -435,6 +435,23 @@ class TestAgentTeams:
         assert validate_config_keys({"agent": {"agent_teams": False}}) == []
 
 
+class TestRefusalFallback:
+    """agent.refusal_fallback — another model answers after a safeguard stop."""
+
+    def test_enabled_by_default(self):
+        from nerve.config import AgentConfig
+
+        assert AgentConfig.from_dict({}).refusal_fallback is True
+
+    def test_can_be_disabled(self):
+        from nerve.config import AgentConfig
+
+        assert AgentConfig.from_dict({"refusal_fallback": False}).refusal_fallback is False
+
+    def test_key_recognized_by_validator(self):
+        assert validate_config_keys({"agent": {"refusal_fallback": False}}) == []
+
+
 class TestClaudeModels:
     """config.claude_models — the composer's selectable Claude model list."""
 
