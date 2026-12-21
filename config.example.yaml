@@ -108,6 +108,12 @@ agent:
   # a full context window each; the CLI cannot restore in-process teammates
   # when a session's client is recycled (idle timeout, restart, crash retry).
   agent_teams: true
+  # When the model's safeguards stop a response, the CLI continues once on
+  # the same model. If the response is stopped again: true lets another model
+  # answer for the rest of the session (the chat shows the model change);
+  # false keeps the session on its model and fails the turn with the reason
+  # (a cron run ends as an error).
+  refusal_fallback: true
   # First-prompt rewrite — the web UI can refine the opening message of a
   # new chat with a fast model, preview it, and send only after approval.
   prompt_rewrite:
