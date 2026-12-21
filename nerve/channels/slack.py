@@ -31,12 +31,14 @@ from nerve.channels.archives import (
     extract_zip,
 )
 from nerve.channels.base import (
+    ALSO_TO_CHANNEL_NEEDS_THREAD,
     BaseChannel,
     ChannelCapability,
     ChannelConstraints,
     InboundMessage,
     ObservedMessage,
     OutboundMessage,
+    OutboundRefused,
 )
 from nerve.channels.observation import ObservationPolicy
 from nerve.channels.slack_access import SlackAccessPolicy
@@ -337,6 +339,7 @@ class SlackChannel(BaseChannel):
             | ChannelCapability.TYPING_INDICATOR
             | ChannelCapability.REACTIONS
             | ChannelCapability.SEND_FILES
+            | ChannelCapability.ALSO_TO_CHANNEL
         )
         if self.config.slack.stream_mode == "partial":
             caps |= ChannelCapability.STREAMING
@@ -1508,6 +1511,7 @@ class SlackChannel(BaseChannel):
 
     async def _post(
         self, target: str, text: str, blocks: list[dict] | None = None,
+        *, also_to_channel: bool = False,
     ) -> str | None:
         """Post one message to a target. Returns its ts.
 
@@ -1517,9 +1521,13 @@ class SlackChannel(BaseChannel):
         will either drop the agent's reply or record an undelivered
         notification as delivered. Callers that genuinely want best-effort
         catch it themselves.
+
+        With *also_to_channel*, a reply in a thread is one that Slack shows
+        in the channel as well ("Also send to #channel").
         """
         web = self._available_web()
         channel_id, thread_ts = parse_target(target)
+        broadcast = {"reply_broadcast": True} if also_to_channel and thread_ts else {}
         resp = await web.chat_postMessage(
             channel=channel_id,
             text=text,
@@ -1527,6 +1535,7 @@ class SlackChannel(BaseChannel):
             thread_ts=thread_ts,
             unfurl_links=False,
             unfurl_media=False,
+            **broadcast,
         )
         return resp.get("ts")
 
@@ -1723,13 +1732,20 @@ class SlackChannel(BaseChannel):
 
         Returns the thread target of the first chunk, which
         ``message.thread_target`` holds from the first post on.
+
+        With ``message.also_to_channel``, the first chunk is a reply that the
+        channel shows as well. A target without a thread is refused.
         """
         self._available_web()
         message.thread_target = None
         channel_id, thread_ts = parse_target(message.target)
+        if message.also_to_channel and not thread_ts:
+            raise OutboundRefused(ALSO_TO_CHANNEL_NEEDS_THREAD)
         first_ts = None
-        for chunk in split_message(_md_to_slack(message.text), MAX_MSG_LEN):
-            ts = await self._post(message.target, chunk)
+        for index, chunk in enumerate(split_message(_md_to_slack(message.text), MAX_MSG_LEN)):
+            ts = await self._post(
+                message.target, chunk, also_to_channel=message.also_to_channel and index == 0,
+            )
             if ts:
                 self._cache_message(ts, message.target, slack_to_plain(chunk))
                 first_ts = first_ts or ts

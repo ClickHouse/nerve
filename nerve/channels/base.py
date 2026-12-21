@@ -32,6 +32,7 @@ class ChannelCapability(Flag):
     TYPING_INDICATOR = auto()   # Can show "typing…" status
     REACTIONS = auto()          # Can set emoji reactions on messages
     SEND_FILES = auto()         # Can deliver files / documents as attachments
+    ALSO_TO_CHANNEL = auto()    # Can show a reply in a thread in the thread's channel as well
 
 
 @dataclass(frozen=True)
@@ -85,6 +86,11 @@ class OutboundMessage:
     # threads sets it when the first part of the message is posted, so it is
     # known also when a later part fails.
     thread_target: str | None = None
+    # Show the message, a reply in a thread, in the thread's channel as well.
+    # Only a channel that declares ChannelCapability.ALSO_TO_CHANNEL gets a
+    # message with it, and it refuses a target that names no thread. Of a
+    # message that is posted in several parts, the first part is shown.
+    also_to_channel: bool = False
 
 
 @dataclass
@@ -118,6 +124,13 @@ class ObservedMessage:
     principal_id: str = ""                          # "" when no person is linked
     principal_name: str = ""                        # "" when no person or name
     metadata: dict[str, Any] = field(default_factory=dict)
+
+
+# Why a message that is also for the channel is refused when its target
+# names no thread. It is fit for the agent.
+ALSO_TO_CHANNEL_NEEDS_THREAD = (
+    "also_to_channel needs a target that names a thread: it shows a thread reply in the channel as well"
+)
 
 
 class OutboundRefused(Exception):

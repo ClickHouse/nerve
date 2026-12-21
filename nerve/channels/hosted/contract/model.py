@@ -81,6 +81,21 @@ HISTORY_PAGE_VERSION = "1"
 AUTHOR_KINDS = ("human", "bot", "app", "system", "unknown")
 # The operations whose successful result declares a transfer.
 READ_OPERATIONS = ("file_read", HISTORY_READ)
+# The operation option of a connection that accepts ``also_in_conversation``
+# on a send (:class:`SendOperation`).
+SEND_ALSO_IN_CONVERSATION = "send_also_in_conversation"
+
+
+def operation_options(kind: str, payload: Any) -> tuple[str, ...]:
+    """The operation options that the *payload* of an operation of *kind* uses.
+
+    They are its optional members that a gateway accepts only on a
+    connection that lists the option. An operation goes only over a stream
+    that lists each of them for its connection.
+    """
+    if kind == "send" and getattr(payload, "also_in_conversation", False):
+        return (SEND_ALSO_IN_CONVERSATION,)
+    return ()
 # Operations that the gateway may run again without a second provider effect.
 RETRY_SAFE_OPERATIONS = frozenset({
     "file_read", HISTORY_READ, "typing", CONVERSATION_LIST, CONVERSATION_LOOKUP,
@@ -885,9 +900,16 @@ class Capabilities:
     chat channel. ``behaviour`` has its defaults when it is absent. A
     connection without operations, such as one that only delivers events,
     still sends usable limits.
+
+    ``operation_options`` are the optional members of operations that the
+    connection accepts, such as :data:`SEND_ALSO_IN_CONVERSATION`. The
+    gateway closes the stream on a member that it does not know, so Nerve
+    sends such a member only on a connection that lists its option. An older
+    gateway lists none.
     """
 
     operations: tuple[str, ...] = omit_empty(())
+    operation_options: tuple[str, ...] = omit_empty(())
     limits: ConnectionLimits = struct(ConnectionLimits)
     provider: str = omit_empty()
     behaviour: ConnectionBehaviour = struct(ConnectionBehaviour)
@@ -970,8 +992,17 @@ class TransferChunk:
 
 @_record
 class SendOperation:
+    """Content for a conversation, or for a thread in it.
+
+    With ``also_in_conversation``, a message for a thread is shown in the
+    conversation as well, outside the thread. It needs a thread in the
+    destination and a connection whose capabilities list
+    :data:`SEND_ALSO_IN_CONVERSATION`.
+    """
+
     destination: MessageContainer = struct(MessageContainer)
     content: tuple[ContentPart, ...] = ()
+    also_in_conversation: bool = omit_empty(False)
 
 
 @_record

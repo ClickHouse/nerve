@@ -59,11 +59,14 @@ from nerve.channels.hosted.contract.model import (
     MAX_TRANSFER_BYTES,
     AttachmentReference,
     AttachmentTarget,
+    ContentPart,
     DeleteOperation,
     FileReadOperation,
     FileSendOperation,
     FileUpload,
     ReactionOperation,
+    SendOperation,
+    TextContent,
     TypingOperation,
 )
 from nerve.channels.hosted.operations import OperationFailed
@@ -510,6 +513,114 @@ class TestSendTool:
 
         assert "several slack connections" in text
         assert channel.connection_for(TOOL_TARGET) is None
+
+
+# ---------------------------------------------------------------------- #
+#  A reply that the channel shows as well                                  #
+# ---------------------------------------------------------------------- #
+
+
+ALSO_IN_CONVERSATION = ["send_also_in_conversation"]
+REPLY_TARGET = f"{TOOL_TARGET}:1700000000.000100"
+
+
+async def also_tool(hosted: Hosted, target: str = REPLY_TARGET, text: str = "Deploy finished."):
+    result = await send_channel_message_handler(
+        ToolContext(session_id="s1", engine=hosted.router.engine),
+        {"channel": "slack", "target": target, "text": text, "also_to_channel": True},
+    )
+    return result.content[0]["text"], result.is_error
+
+
+class TestAlsoToChannel:
+    async def test_the_send_asks_the_gateway_to_show_the_reply_in_the_conversation(self, hosted):
+        stream = await hosted.stream(advertise=False)
+        await stream.advertise(operation_options=ALSO_IN_CONVERSATION)
+
+        text, is_error = await also_tool(hosted)
+
+        assert not is_error and "The channel shows it as well." in text
+        [send] = hosted.gateway.sent_operations("send")
+        assert send["also_in_conversation"] is True
+        assert send["destination"] == {
+            "conversation": {"id": TOOL_TARGET}, "thread": {"id": "1700000000.000100"},
+        }
+
+    async def test_a_reply_without_the_option_has_no_such_member(self, hosted):
+        stream = await hosted.stream(advertise=False)
+        await stream.advertise(operation_options=ALSO_IN_CONVERSATION)
+
+        await send_tool(hosted, target=REPLY_TARGET)
+
+        [send] = hosted.gateway.sent_operations("send")
+        assert "also_in_conversation" not in send
+
+    async def test_a_gateway_that_does_not_accept_it_gets_no_operation(self, hosted):
+        # A gateway that does not know the member closes the stream on it.
+        await hosted.stream()
+
+        text, is_error = await also_tool(hosted)
+
+        assert not is_error and text.startswith("Refused: cannot send to slack target")
+        assert "this slack connection cannot show a reply in the channel as well" in text
+        assert hosted.gateway.operations == []
+
+    async def test_the_send_goes_over_the_stream_whose_gateway_accepts_it(self, hosted):
+        # During an update of the gateway, one stream lists the option and
+        # another does not. The gateway of the other would close its stream.
+        await hosted.stream()
+        accepting = await hosted.stream(advertise=False)
+        await accepting.advertise(operation_options=ALSO_IN_CONVERSATION)
+        streams = hosted.runtime.streams
+        await hosted.gateway.wait_for(
+            lambda: sum(stream.ready for stream in streams.streams) == 2
+            and streams.accepts(CONNECTION, tuple(ALSO_IN_CONVERSATION)),
+        )
+
+        text, is_error = await also_tool(hosted)
+        await send_tool(hosted, target=REPLY_TARGET)
+
+        assert not is_error, text
+        first, second = records(hosted, "send")
+        assert first["stream"] is accepting and first["operation"]["send"]["also_in_conversation"] is True
+        # A send without the option still takes the first stream.
+        assert second["stream"] is not accepting
+
+    async def test_the_runner_sends_no_operation_that_no_stream_accepts(self, hosted):
+        # The channel refuses first. The runner holds the same rule for a
+        # stream that goes away between the check and the send.
+        await hosted.stream()
+
+        with pytest.raises(OperationFailed) as failed:
+            await hosted.runtime.operations.perform(CONNECTION, "send", SendOperation(
+                destination=container_for(TOOL_TARGET, "1700000000.000100"),
+                content=(ContentPart(kind="text", text=TextContent(format="markdown", body="hi")),),
+                also_in_conversation=True,
+            ))
+
+        assert failed.value.outcome == "unsupported" and failed.value.local
+        assert hosted.gateway.operations == []
+
+    async def test_a_target_without_a_thread_is_refused_without_an_operation(self, hosted):
+        stream = await hosted.stream(advertise=False)
+        await stream.advertise(operation_options=ALSO_IN_CONVERSATION)
+
+        text, is_error = await also_tool(hosted, target=TOOL_TARGET)
+
+        assert not is_error and text.startswith("Refused: cannot send to slack target")
+        assert "names a thread" in text
+        assert hosted.gateway.operations == []
+
+    async def test_only_the_first_part_of_a_long_reply_is_shown_in_the_conversation(self, hosted):
+        stream = await hosted.stream(advertise=False)
+        await stream.advertise(text_characters=10, operation_options=ALSO_IN_CONVERSATION)
+
+        text, is_error = await also_tool(hosted, text="first part\nsecond part\nthird")
+
+        assert not is_error, text
+        sends = hosted.gateway.sent_operations("send")
+        assert [body(send) for send in sends] == ["first part", "second", "part\nthird"]
+        assert [send.get("also_in_conversation", False) for send in sends] == [True, False, False]
 
 
 # ---------------------------------------------------------------------- #

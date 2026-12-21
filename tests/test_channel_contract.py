@@ -80,6 +80,7 @@ from nerve.channels.hosted.contract.model import (
     MAX_LOOKUP_RESULTS,
     MAX_TEXT_BYTES,
     RETRY_SAFE_OPERATIONS,
+    SEND_ALSO_IN_CONVERSATION,
 )
 from nerve.channels.hosted.contract.wire import decode_record, dumps, encode_record
 from nerve.channels.hosted.runtime import RECEIVE_LIMITS
@@ -568,6 +569,53 @@ def listed(operation: Operation, *conversations: dict[str, Any]) -> OperationRes
     del value["request_id"]
     value["correlation_id"] = "n-29"
     return decode(value).body
+
+
+# Copies of the contract's samples of a connection that accepts a send into
+# a thread that the conversation shows as well, and of such a send:
+# ``testdata/frames/gateway/capabilities_operation_options.json`` and
+# ``testdata/frames/nerve/operation_send_also_in_conversation.json``. Each
+# copy must match the SHA-256 of its sample.
+OPERATION_OPTION_SAMPLES = {
+    "capabilities_operation_options.json": "110505e17e667839a5225906efcd159ba27989806331f2393c38e731fd986c4e",
+    "operation_send_also_in_conversation.json": "87926514db31d851482b6ecab184fd34695bff9ab3ae785bbe321fdcd5eea518",
+}
+ALSO_IN_CONVERSATION = Operation(kind="send", deadline_millis=30000, send=SendOperation(
+    destination=MessageContainer(
+        conversation=ConversationReference(id="C_FIXTURE_CHANNEL"),
+        thread=ThreadReference(id="1700000000.000100"),
+    ),
+    content=(ContentPart(kind="text", text=TextContent(format="markdown", body="The deployment is done.")),),
+    also_in_conversation=True,
+))
+
+
+class TestOperationOptions:
+    @pytest.mark.parametrize("name", sorted(OPERATION_OPTION_SAMPLES))
+    def test_the_copy_of_the_contract_sample_has_its_exact_bytes(self, name):
+        assert hashlib.sha256((FIXTURES / name).read_bytes()).hexdigest() == OPERATION_OPTION_SAMPLES[name]
+
+    def test_the_capabilities_sample_decodes_into_its_operation_option(self):
+        body = decode(json.dumps(sample("capabilities_operation_options.json"))).body
+
+        assert body.operation_options == (SEND_ALSO_IN_CONVERSATION,)
+        assert "send" in body.operations and body.serves("slack")
+
+    def test_capabilities_without_the_member_have_no_option(self):
+        body = decode(frame("capabilities", capabilities(), connection_id=CONNECTION_ID)).body
+
+        assert body.operation_options == ()
+
+    def test_nerve_sends_the_operation_of_the_sample(self):
+        value = sample("operation_send_also_in_conversation.json")["payload"]["operation"]
+
+        assert encode_record(ALSO_IN_CONVERSATION) == value
+        assert decode_record(Operation, value) == ALSO_IN_CONVERSATION
+
+    def test_a_send_without_the_option_has_no_such_member(self):
+        plain = dataclasses.replace(ALSO_IN_CONVERSATION.send, also_in_conversation=False)
+
+        assert "also_in_conversation" not in encode_record(plain)
 
 
 class TestChannelLists:

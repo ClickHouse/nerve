@@ -282,6 +282,17 @@ class ChannelStream:
         capabilities = self.capabilities.get(connection_id)
         return capabilities is not None and operation in capabilities.operations
 
+    def accepts(self, connection_id: uuid.UUID, options: tuple[str, ...]) -> bool:
+        """Whether this stream lists each of the operation *options* for *connection_id*.
+
+        Each stream has its own capabilities: during an update of the
+        gateway, one stream can list an option that another does not.
+        """
+        capabilities = self.capabilities.get(connection_id)
+        return capabilities is not None and all(
+            option in capabilities.operation_options for option in options
+        )
+
     def operations_in_flight(self, connection_id: uuid.UUID) -> int:
         return sum(
             1 for pending in self._pending.values()

@@ -539,6 +539,10 @@ async def send_channel_message_handler(ctx: ToolContext, args: dict) -> ToolResu
 
     When the channel resolved the target, for example ``#deploys`` to its
     conversation ID, the answer names both.
+
+    ``also_to_channel`` makes the message a reply that the thread's channel
+    shows as well. It must be a JSON boolean: a string such as ``"false"``
+    is refused, because reading it as true would post to a whole channel.
     """
     if not ctx.engine:
         return ToolResult.text("Engine not available.", is_error=True)
@@ -546,6 +550,7 @@ async def send_channel_message_handler(ctx: ToolContext, args: dict) -> ToolResu
     channel = args.get("channel", "").strip()
     target = args.get("target", "").strip()
     text = unescape_newlines(args.get("text", ""))
+    also_to_channel = args.get("also_to_channel", False)
 
     if not channel:
         return ToolResult.text("Error: channel is required.", is_error=True)
@@ -553,10 +558,14 @@ async def send_channel_message_handler(ctx: ToolContext, args: dict) -> ToolResu
         return ToolResult.text("Error: target is required.", is_error=True)
     if not text.strip():
         return ToolResult.text("Error: text is required.", is_error=True)
+    if also_to_channel is None:
+        also_to_channel = False
+    if not isinstance(also_to_channel, bool):
+        return ToolResult.text("Error: also_to_channel must be true or false.", is_error=True)
 
     try:
         decision = await ctx.engine.router.deliver_addressed(
-            channel, target, text, session_id=ctx.session_id,
+            channel, target, text, session_id=ctx.session_id, also_to_channel=also_to_channel,
         )
     except Exception as e:
         logger.error("send_channel_message dispatch failed: %s", e)
@@ -584,7 +593,8 @@ async def send_channel_message_handler(ctx: ToolContext, args: dict) -> ToolResu
             noun = "message" if len(decision.sent_ids) == 1 else "messages"
             posts = f" as {noun} {', '.join(decision.sent_ids)}"
         thread = f" To reply in its thread, use target {decision.thread_target}." if decision.thread_target else ""
-        return ToolResult.text(f"Message sent to {channel} target {named}{posts}.{thread}")
+        shown = " The channel shows it as well." if also_to_channel else ""
+        return ToolResult.text(f"Message sent to {channel} target {named}{posts}.{shown}{thread}")
     return ToolResult.text(
         f"Refused: cannot send to {channel} target {named} — {decision.reason}"
     )
@@ -952,7 +962,8 @@ SEND_CHANNEL_MESSAGE_SPEC = ToolSpec(
         "the line that names the author of its message: 'From <@U0123ABCD|Jane "
         "Doe> in slack target \"C0123ABCD:1700000000.000100\":'. Give that "
         "target to a task or a cron run that has to post in the same thread "
-        "later. Where messages name a person as <@U0123ABCD|Jane Doe>, write "
+        "later. On Slack, also_to_channel shows a reply in a thread in the "
+        "channel as well. Where messages name a person as <@U0123ABCD|Jane Doe>, write "
         "<@U0123ABCD> in the text to mention that person, and for a user "
         "group named as <!subteam^S0123ABCD|oncall>, write <!subteam^S0123ABCD>. "
         "A plain @Jane Doe is only text and notifies nobody."
