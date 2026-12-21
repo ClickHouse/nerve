@@ -310,7 +310,7 @@ def _slack_probe(bot_token: str, app_token: str) -> dict[str, Any]:
     except Exception as e:  # noqa: BLE001
         return {"ok": False, "field": "bot_token", "detail": f"Slack could not be reached: {clean(e)[:120]}", "team": None, "bot_user": None}
     try:
-        WebClient(token=app_token, timeout=int(HTTP_TEST_TIMEOUT - 1)).apps_connections_open()
+        WebClient(token=app_token, timeout=int(HTTP_TEST_TIMEOUT - 1)).apps_connections_open(app_token=app_token)
     except SlackApiError as e:
         return {"ok": False, "field": "app_token", "detail": f"Slack rejected the app token ({clean(e.response.get('error', 'error'))}).", "team": auth.get("team"), "bot_user": auth.get("user")}
     except Exception as e:  # noqa: BLE001

@@ -1664,6 +1664,22 @@ class TestChannels:
         assert setup_state.load_state().telegram_bot_username is None
         assert enable.status_code == 409
 
+    async def test_slack_test_calls_the_sdk_methods_as_declared(self, monkeypatch):
+        """The check runs the real ``WebClient`` methods with only the transport
+        replaced, so a call that the SDK's signature refuses fails here."""
+        from slack_sdk import WebClient
+
+        called = []
+
+        def _api_call(self, api_method, **_kwargs):
+            called.append(api_method)
+            return {"ok": True, "team": "Example Team", "user": "nerve"}
+
+        monkeypatch.setattr(WebClient, "api_call", _api_call)
+        result = await setup_checks.slack_test("xoxb-REPLACE", "xapp-REPLACE")
+        assert result == {"ok": True, "field": None, "detail": None, "team": "Example Team", "bot_user": "nerve"}
+        assert called == ["auth.test", "apps.connections.open"]
+
     async def test_put_slack_with_failing_auth_test_writes_nothing(self, claimed, monkeypatch):
         async def _slack(bot, app):
             return {"ok": False, "field": "app_token", "detail": "Slack rejected the app token (invalid_auth)."}
@@ -2781,7 +2797,7 @@ class TestSecretsAndLogs:
                     raise RuntimeError(f"boom {self.token}")
                 return {"team": "T", "user": "u"}
 
-            def apps_connections_open(self):
+            def apps_connections_open(self, *, app_token):
                 if mode["fail"]:
                     raise RuntimeError(f"boom {self.token}")
                 return {}
