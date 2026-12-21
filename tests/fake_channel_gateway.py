@@ -130,6 +130,7 @@ def gateway_negotiation(**limits: int) -> dict[str, Any]:
 def capabilities(
     *,
     operations: list[str] | None = None,
+    operation_options: list[str] | None = None,
     provider: str | None = None,
     behaviour: dict[str, str] | None = None,
     **limits: int,
@@ -137,11 +138,14 @@ def capabilities(
     """The sample capabilities, with other operations, limits, provider, or behaviour if given.
 
     Without a provider and a behaviour, the capabilities are those of a
-    gateway that announces neither.
+    gateway that announces neither. Without operation options, they are
+    those of a gateway that accepts no optional member of an operation.
     """
     body = copy.deepcopy(CAPABILITIES)
     if operations is not None:
         body["operations"] = operations
+    if operation_options is not None:
+        body["operation_options"] = operation_options
     body["limits"].update(limits)
     if provider is not None:
         body["provider"] = provider
@@ -758,13 +762,17 @@ class FakeStream:
         *,
         connection_id: str = CONNECTION_ID,
         operations: list[str] | None = None,
+        operation_options: list[str] | None = None,
         provider: str | None = None,
         behaviour: dict[str, str] | None = None,
         **limits: int,
     ) -> None:
         await self.send(
             "capabilities",
-            capabilities(operations=operations, provider=provider, behaviour=behaviour, **limits),
+            capabilities(
+                operations=operations, operation_options=operation_options,
+                provider=provider, behaviour=behaviour, **limits,
+            ),
             connection_id=connection_id,
         )
 

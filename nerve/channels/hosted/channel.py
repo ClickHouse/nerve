@@ -144,6 +144,7 @@ from nerve.agent.engine import NotAcceptingTurnsError, SessionClosedError
 from nerve.channels.access import Decision, Identity, PatternGate, needs_name_resolution
 from nerve.channels.archives import IMAGE_EXT_TO_MIME
 from nerve.channels.base import (
+    ALSO_TO_CHANNEL_NEEDS_THREAD,
     BaseChannel,
     ChannelCapability,
     ChannelConstraints,
@@ -167,6 +168,7 @@ from nerve.channels.hosted.contract.model import (
     MAX_DISPLAY_NAME_BYTES,
     MAX_HISTORY_EVENTS,
     MAX_TRANSFER_BYTES,
+    SEND_ALSO_IN_CONVERSATION,
     AttachmentReference,
     AttachmentTarget,
     AuthorReference,
@@ -619,6 +621,7 @@ class HostedChannel(BaseChannel):
             | ChannelCapability.REACTIONS
             | ChannelCapability.TYPING_INDICATOR
             | ChannelCapability.SEND_FILES
+            | ChannelCapability.ALSO_TO_CHANNEL
         )
         if self._settings().stream_mode == STREAM_MODE_PARTIAL:
             capabilities |= ChannelCapability.STREAMING
@@ -696,17 +699,25 @@ class HostedChannel(BaseChannel):
         Records each post in ``message.sent_ids`` and returns the thread
         target of the first part, which ``message.thread_target`` holds from
         the first post on.
+
+        With ``message.also_to_channel``, the first part is a reply that the
+        conversation shows as well. Raises :class:`OutboundRefused`, before
+        anything is sent, for a target without a thread and for a connection
+        that does not accept such a send.
         """
         message.sent_ids.clear()
         message.thread_target = None
         conversation, thread = parse_target(message.target)
         connection = await self._connection(conversation, "send")
+        if message.also_to_channel:
+            self._check_also_to_channel(connection, thread)
         parts = split_text(message.text, self._limits(connection).text_characters)
         while parts:
             part = parts.pop(0)
             try:
                 sent = await self._post(
                     connection, conversation, thread, message.target, part, refusal=not message.sent_ids,
+                    also_in_conversation=message.also_to_channel and not message.sent_ids,
                 )
             except OperationFailed as error:
                 if error.local and error.reason_code == "content_too_large" and len(part) > 1:
@@ -718,6 +729,24 @@ class HostedChannel(BaseChannel):
         if not thread and message.sent_ids:
             thread = message.sent_ids[0]
         return f"{conversation}:{thread}" if thread else None
+
+    def _check_also_to_channel(self, connection_id: uuid.UUID, thread_id: str | None) -> None:
+        """Raise :class:`OutboundRefused` when a reply cannot be shown in the conversation too.
+
+        The reply needs a thread, and a stream that lists the option of the
+        send member for the connection: a gateway that does not know the
+        member closes its stream on it. The send then goes only over such a
+        stream (:meth:`StreamManager.operation_stream`).
+        """
+        if not thread_id:
+            raise OutboundRefused(ALSO_TO_CHANNEL_NEEDS_THREAD)
+        if self._operations is None or not self._operations.streams.accepts(
+            connection_id, (SEND_ALSO_IN_CONVERSATION,),
+        ):
+            raise OutboundRefused(
+                f"this {self._provider} connection cannot show a reply in the channel as well; "
+                "send it without also_to_channel"
+            )
 
     # ------------------------------------------------------------------ #
     #  Outbound                                                            #
@@ -828,15 +857,20 @@ class HostedChannel(BaseChannel):
         text: str,
         *,
         refusal: bool = True,
+        also_in_conversation: bool = False,
         **options: Any,
     ) -> MessageTarget:
         """Send one message and remember it.
 
         With *refusal*, a ``forbidden`` result raises :class:`OutboundRefused`.
+        With *also_in_conversation*, the message, a reply in a thread, is
+        shown in the conversation as well; the caller has checked that the
+        connection accepts it (:meth:`_check_also_to_channel`).
         """
         try:
             result = await self._perform(connection_id, "send", SendOperation(
                 destination=container_for(conversation_id, thread_id), content=_markdown(text),
+                also_in_conversation=also_in_conversation,
             ), **options)
         except OperationFailed as error:
             if error.outcome == "forbidden" and refusal:

@@ -2344,6 +2344,14 @@ The `send_channel_message` tool posts to a given conversation. That makes it usa
 from a cron run with no conversation attached. Its result names the target of
 the posted message's thread, so the agent can reply there.
 
+With `also_to_channel: true` and a target that names a thread, the reply is
+shown in the channel as well, as "Also send to #channel" does for a person in
+Slack. It needs no other permission than a post in that thread. Of a message
+that is posted in several parts, only the first part is shown in the channel.
+A target without a thread is refused, and nothing is sent. In hosted mode the
+channel gateway must accept such a reply on the connection; where it does
+not, the send is refused, and the agent can send the reply without the option.
+
 It is **off by default**: `slack.allow_outbound: true` enables the capability,
 and `slack.allow_channels` then bounds where it may go. With Socket Mode the
 target must be a literal conversation id.

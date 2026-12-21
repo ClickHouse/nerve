@@ -420,6 +420,66 @@ class TestRouterDeliver:
             await router.deliver_addressed("slack", "C0123ABCD", "hello")
 
 
+class TestAlsoToChannel:
+    """A reply in a thread that the thread's channel shows as well."""
+
+    async def test_the_reply_asks_slack_to_show_it_in_the_channel(self):
+        router = ChannelRouter(MagicMock())
+        channel = _slack(allow_channels=["C0123ABCD"])
+        router.register(channel)
+
+        verdict = await router.deliver_addressed("slack", "C0123ABCD:1.0", "hello", also_to_channel=True)
+
+        posted = channel._web.chat_postMessage.await_args.kwargs
+        assert verdict.allowed and verdict.thread_target == "C0123ABCD:1.0"
+        assert (posted["thread_ts"], posted["reply_broadcast"]) == ("1.0", True)
+
+    async def test_a_reply_without_the_option_asks_for_nothing(self):
+        router = ChannelRouter(MagicMock())
+        channel = _slack(allow_channels=["C0123ABCD"])
+        router.register(channel)
+
+        await router.deliver_addressed("slack", "C0123ABCD:1.0", "hello")
+
+        assert "reply_broadcast" not in channel._web.chat_postMessage.await_args.kwargs
+
+    async def test_a_target_without_a_thread_is_refused_and_nothing_is_sent(self):
+        router = ChannelRouter(MagicMock())
+        channel = _slack(allow_channels=["C0123ABCD"])
+        router.register(channel)
+
+        verdict = await router.deliver_addressed("slack", "C0123ABCD", "hello", also_to_channel=True)
+
+        assert not verdict.allowed and "names a thread" in verdict.reason
+        assert verdict.resolved_target == "C0123ABCD"
+        channel._web.chat_postMessage.assert_not_awaited()
+
+    async def test_only_the_first_part_of_a_long_reply_is_shown_in_the_channel(self):
+        router = ChannelRouter(MagicMock())
+        channel = _slack(allow_channels=["C0123ABCD"])
+        router.register(channel)
+
+        await router.deliver_addressed(
+            "slack", "C0123ABCD:1.0", "\n".join(["line " * 100] * 20), also_to_channel=True,
+        )
+
+        calls = [call.kwargs for call in channel._web.chat_postMessage.await_args_list]
+        assert len(calls) > 1
+        assert [call.get("reply_broadcast", False) for call in calls] == [True] + [False] * (len(calls) - 1)
+        assert {call["thread_ts"] for call in calls} == {"1.0"}
+
+    async def test_a_channel_that_cannot_do_it_refuses_before_it_resolves_the_target(self):
+        router = ChannelRouter(MagicMock())
+        channel = _ResolvingChannel()
+        router.register(channel)
+
+        verdict = await router.deliver_addressed("resolving", "#deploys:1.1", "hello", also_to_channel=True)
+
+        assert not verdict.allowed
+        assert verdict.reason == "resolving cannot show a reply in the channel as well"
+        assert channel.authorized == channel.sent == []
+
+
 class _ResolvingChannel(_PlainChannel):
     """A channel that resolves ``#deploys`` and allows every resolved target but one."""
 
@@ -524,6 +584,42 @@ class TestSendChannelMessageHandler:
         assert result.content[0]["text"] == (
             f"Message sent to slack target C1:1.1 as {expected}. To reply in its thread, use target C1:1.1."
         )
+
+    async def test_also_to_channel_reaches_the_router_and_the_answer_says_so(self):
+        ctx = _ctx(Decision(True, thread_target="C1:1.1", sent_ids=("1.2",)))
+
+        result = await send_channel_message_handler(
+            ctx, {"channel": "slack", "target": "C1:1.1", "text": "hi", "also_to_channel": True},
+        )
+
+        assert ctx.engine.router.deliver_addressed.await_args.kwargs["also_to_channel"] is True
+        assert result.content[0]["text"] == (
+            "Message sent to slack target C1:1.1 as message 1.2. The channel shows it as well. "
+            "To reply in its thread, use target C1:1.1."
+        )
+
+    @pytest.mark.parametrize("arguments", [{}, {"also_to_channel": False}, {"also_to_channel": None}])
+    async def test_the_option_is_off_unless_it_is_true(self, arguments):
+        ctx = _ctx(Decision(True, thread_target="C1:1.1", sent_ids=("1.2",)))
+
+        result = await send_channel_message_handler(
+            ctx, {"channel": "slack", "target": "C1:1.1", "text": "hi", **arguments},
+        )
+
+        assert ctx.engine.router.deliver_addressed.await_args.kwargs["also_to_channel"] is False
+        assert "The channel shows it" not in result.content[0]["text"]
+
+    @pytest.mark.parametrize("value", ["false", "true", 1, 0])
+    async def test_an_option_that_is_not_a_boolean_sends_nothing(self, value):
+        # Read as a truth value, the text "false" would post to a whole channel.
+        ctx = _ctx(Decision(True, "ok"))
+
+        result = await send_channel_message_handler(
+            ctx, {"channel": "slack", "target": "C1:1.1", "text": "hi", "also_to_channel": value},
+        )
+
+        assert result.is_error and "also_to_channel must be true or false" in result.content[0]["text"]
+        ctx.engine.router.deliver_addressed.assert_not_awaited()
 
     async def test_a_refusal_reports_the_reason(self):
         ctx = _ctx(Decision(False, "channel general (C1) is not on the allow list"))

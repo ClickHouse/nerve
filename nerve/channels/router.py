@@ -776,6 +776,8 @@ class ChannelRouter:
         target: str,
         message: str,
         session_id: str | None = None,
+        *,
+        also_to_channel: bool = False,
     ) -> Decision:
         """Deliver to a target the caller names, reporting why if refused.
 
@@ -795,11 +797,19 @@ class ChannelRouter:
         policy said no" and "Slack was down" are different answers. A channel
         whose policy is checked at delivery raises
         :class:`~nerve.channels.base.OutboundRefused`, which becomes a refusal.
+
+        With *also_to_channel*, the message is a reply in a thread that the
+        thread's channel shows as well. A channel that does not declare
+        :attr:`ChannelCapability.ALSO_TO_CHANNEL` is refused before anything
+        is sent, and a channel that declares it refuses a target without a
+        thread.
         """
         channel = self._channels.get(channel_name)
         if not channel:
             logger.warning("Cannot deliver to unknown channel: %s", channel_name)
             return Decision(False, f"unknown channel {channel_name!r}")
+        if also_to_channel and ChannelCapability.ALSO_TO_CHANNEL not in channel.capabilities:
+            return Decision(False, f"{channel_name} cannot show a reply in the channel as well")
 
         try:
             resolved = await channel.resolve_target(target)
@@ -822,6 +832,7 @@ class ChannelRouter:
             target=resolved,
             text=channel.format_response(message),
             session_id=session_id or "",
+            also_to_channel=also_to_channel,
         )
         try:
             thread_target = await channel.send(outbound)

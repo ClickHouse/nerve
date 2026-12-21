@@ -1230,6 +1230,18 @@ SEND_CHANNEL_MESSAGE_SCHEMA = {
             "type": "string",
             "description": "Message body, in Markdown.",
         },
+        "also_to_channel": {
+            "type": "boolean",
+            "default": False,
+            "description": (
+                "Slack only, and only with a target that names a thread: also show "
+                "the reply in the channel, as 'Also send to #channel' does for a "
+                "person. Everyone in the channel then sees it, so use it for a "
+                "result that the channel should see, not for every reply. Of a "
+                "message that is posted in several parts, only the first part is "
+                "shown in the channel."
+            ),
+        },
     },
     "required": ["channel", "target", "text"],
 }

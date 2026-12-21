@@ -32,7 +32,7 @@ from nerve.channels.hosted.contract import (
     Rejected,
     RejectionReason,
 )
-from nerve.channels.hosted.contract.model import RETRY_SAFE_OPERATIONS
+from nerve.channels.hosted.contract.model import RETRY_SAFE_OPERATIONS, operation_options
 from nerve.channels.hosted.manager import StreamManager
 from nerve.channels.hosted.stream import (
     ChannelStream,
@@ -169,6 +169,7 @@ class OperationRunner:
     ) -> Response:
         loop = asyncio.get_running_loop()
         reserve = read_bytes(kind, payload)
+        options = operation_options(kind, payload)
         wait = self._timing.stream_wait if stream_wait is None else stream_wait
         lost = 0
         limited = 0
@@ -178,6 +179,7 @@ class OperationRunner:
         while True:
             stream = await self._stream_for(
                 connection_id, kind, choose_by, reserve, len(upload) if upload is not None else 0,
+                options,
             )
             limits = stream.capabilities[connection_id].limits
             if upload is not None:
@@ -268,16 +270,21 @@ class OperationRunner:
         deadline: float,
         read_bytes: int = 0,
         upload_bytes: int = 0,
+        options: tuple[str, ...] = (),
     ) -> ChannelStream:
         """Wait until *deadline* for a stream that can take the operation now.
 
         A connection whose streams all leave the operation out gets
-        ``unsupported`` at once. No stream for the connection, or no room on
-        the streams that have it, is ``unavailable`` at the deadline.
+        ``unsupported`` at once, and so does an operation that uses an
+        operation option (*options*) that no stream lists for the
+        connection. No stream for the connection, or no room on the streams
+        that have it, is ``unavailable`` at the deadline.
         """
         loop = asyncio.get_running_loop()
         while True:
-            stream = self._streams.operation_stream(connection_id, kind, read_bytes, upload_bytes)
+            stream = self._streams.operation_stream(
+                connection_id, kind, read_bytes, upload_bytes, options,
+            )
             if stream is not None:
                 return stream
             supported = connection_id in self._streams.connections(kind)
@@ -285,6 +292,11 @@ class OperationRunner:
                 raise OperationFailed(
                     kind, "unsupported", local=True,
                     detail=f"connection {connection_id} does not advertise it",
+                )
+            if supported and options and not self._streams.accepts(connection_id, options):
+                raise OperationFailed(
+                    kind, "unsupported", local=True,
+                    detail=f"no stream lists {', '.join(options)} for connection {connection_id}",
                 )
             remaining = deadline - loop.time()
             if remaining <= 0:

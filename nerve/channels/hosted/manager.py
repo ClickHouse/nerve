@@ -212,16 +212,20 @@ class StreamManager:
 
     def operation_stream(
         self, connection_id: uuid.UUID, operation: str, read_bytes: int = 0, upload_bytes: int = 0,
+        options: tuple[str, ...] = (),
     ) -> ChannelStream | None:
         """The stream for the next *operation* on *connection_id*, or ``None``.
 
         ``None`` also when streams advertise the operation but none has room
         for it now, including room for a read of up to *read_bytes* or an
-        upload of *upload_bytes*.
+        upload of *upload_bytes*. With *options*, only a stream that lists
+        each of these operation options for the connection is chosen: the
+        gateway of another stream would close it on the operation.
         """
         able = [
             stream for stream in self.streams
             if stream.ready and stream.supports(connection_id, operation)
+            and stream.accepts(connection_id, options)
         ]
         steady = [stream for stream in able if not stream.draining]
         for stream in steady or able:
@@ -243,6 +247,12 @@ class StreamManager:
             if stream.supports(connection_id, operation)
             and (provider is None or capabilities.serves(provider))
         }
+
+    def accepts(self, connection_id: uuid.UUID, options: tuple[str, ...]) -> bool:
+        """Whether some ready stream lists each of the operation *options* for *connection_id*."""
+        return any(
+            stream.ready and stream.accepts(connection_id, options) for stream in self.streams
+        )
 
     async def wait_for_change(self, timeout: float) -> None:
         """Wait up to *timeout* seconds for a stream, request, or capability change."""

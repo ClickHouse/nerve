@@ -593,6 +593,32 @@ class TestAddressedDelivery:
         texts = [m["text"] for m in replies["messages"]]
         assert marker in texts, texts
 
+    async def test_a_reply_that_is_also_for_the_channel_is_in_its_history(self, bot, posted):
+        # Slack keeps a reply out of the channel's history, unless the reply
+        # was also sent to the channel. The unit tests show that the post
+        # asks for it; only Slack shows that the channel then has the reply.
+        root = await bot.chat_postMessage(
+            channel=TEST_CHANNEL, text="nvz-outbound-also-root",
+        )
+        posted.note_bot(TEST_CHANNEL, root["ts"])
+        channel = build_outbound_channel(allow_channels=[TEST_CHANNEL])
+        plain = f"nvz-outbound-plain-reply-{uuid.uuid4().hex[:8]}"
+        marker = f"nvz-outbound-also-reply-{uuid.uuid4().hex[:8]}"
+        target = format_target(TEST_CHANNEL, root["ts"])
+
+        await channel.send(OutboundMessage(target=target, text=plain))
+        await channel.send(OutboundMessage(target=target, text=marker, also_to_channel=True))
+
+        shown = await _find_posted(bot, marker)
+        posted.note_bot(TEST_CHANNEL, shown)
+        assert shown, "the reply is not in the channel's history"
+        assert await _find_posted(bot, plain) is None
+        replies = await bot.conversations_replies(
+            channel=TEST_CHANNEL, ts=root["ts"],
+        )
+        texts = [m["text"] for m in replies["messages"]]
+        assert plain in texts and marker in texts, texts
+
     async def test_the_tool_posts_through_the_router(self, bot, posted):
         # The whole path the agent actually takes: handler → router →
         # authorize_outbound → Slack.
