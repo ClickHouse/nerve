@@ -796,3 +796,20 @@ class TestBlankStringPathSettingsMeanUnset:
     def test_surrounding_whitespace_is_trimmed_not_baked_in(self):
         cfg = CodexOriginConfig.from_dict({"path": "  /srv/codex/sessions  "})
         assert cfg.path == "/srv/codex/sessions"
+
+
+def test_slack_status_reactions_parse():
+    from nerve.config import SlackConfig
+
+    default = SlackConfig.from_dict({})
+    assert (default.typing_reaction, default.done_reaction) == ("eyes", "white_check_mark")
+
+    custom = SlackConfig.from_dict({"typing_reaction": ":team-seen:", "done_reaction": "team-done"})
+    assert (custom.typing_reaction, custom.done_reaction) == ("team-seen", "team-done")
+
+    for off in ("", None, False):
+        cfg = SlackConfig.from_dict({"typing_reaction": off, "done_reaction": off})
+        assert (cfg.typing_reaction, cfg.done_reaction) == ("", "")
+
+    bad = SlackConfig.from_dict({"typing_reaction": 3})
+    assert bad.typing_reaction == "eyes"

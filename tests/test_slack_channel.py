@@ -1245,6 +1245,35 @@ class TestOutbound:
         assert kwargs == {"channel": "C1", "timestamp": "1.1", "name": "white_check_mark"}
 
     @pytest.mark.asyncio
+    async def test_status_reactions_follow_the_settings(self):
+        channel = _channel(
+            allow_users=["U1"], allow_direct_messages=True,
+            typing_reaction="team-seen", done_reaction="team-done",
+        )
+        await channel._handle_message_event({
+            "type": "message", "channel": "D1", "channel_type": "im",
+            "user": "U1", "ts": "1.1", "text": "hello",
+        })
+        await channel.send_typing("D1")
+        assert channel._web.reactions_add.await_args.kwargs["name"] == "team-seen"
+        await channel.send_done("D1", "1.1")
+        assert channel._web.reactions_add.await_args.kwargs["name"] == "team-done"
+
+    @pytest.mark.asyncio
+    async def test_empty_status_reactions_are_not_sent(self):
+        channel = _channel(
+            allow_users=["U1"], allow_direct_messages=True,
+            typing_reaction="", done_reaction="",
+        )
+        await channel._handle_message_event({
+            "type": "message", "channel": "D1", "channel_type": "im",
+            "user": "U1", "ts": "1.1", "text": "hello",
+        })
+        await channel.send_typing("D1")
+        await channel.send_done("D1", "1.1")
+        channel._web.reactions_add.assert_not_called()
+
+    @pytest.mark.asyncio
     async def test_send_file_refuses_a_missing_path(self):
         assert not await _channel().send_file("C1", "/nope/missing.txt")
 

@@ -1840,6 +1840,11 @@ class SlackConfig:
     # never widens where writes may go — allow_channels still bounds that.
     allow_outbound: bool = False
     stream_mode: str = "partial"
+    # The reactions that mark a message being answered and a completed turn,
+    # as Slack short names (a workspace's custom emoji works too). An empty
+    # string turns that reaction off.
+    typing_reaction: str = "eyes"
+    done_reaction: str = "white_check_mark"
     # None keeps safe defaults; [] disables commands. Host-wide and
     # cross-channel commands are opt-in. See SLACK_*_COMMANDS.
     commands: list[str] | None = None
@@ -1900,9 +1905,31 @@ class SlackConfig:
                 label="SlackConfig.allow_outbound",
             ),
             stream_mode=stream_mode,
+            typing_reaction=_status_reaction(d, "typing_reaction", "eyes"),
+            done_reaction=_status_reaction(d, "done_reaction", "white_check_mark"),
             commands=_slack_commands(d.get("commands")),
             source=source,
         )
+
+
+def _status_reaction(d: dict, key: str, default: str) -> str:
+    """A Slack status reaction setting as a short name; ``""`` turns it off.
+
+    A missing key keeps *default*. ``null``, ``false`` and an empty string
+    turn the reaction off. Colons around the name are dropped, so
+    ``:name:`` and ``name`` are the same setting.
+    """
+    if key not in d:
+        return default
+    value = d[key]
+    if value is None or value is False:
+        return ""
+    if not isinstance(value, str):
+        logger.warning(
+            "slack.%s %r is not a string — falling back to %r", key, value, default,
+        )
+        return default
+    return value.strip().strip(":").strip()
 
 
 @dataclass

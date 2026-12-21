@@ -1817,8 +1817,12 @@ class SlackChannel(BaseChannel):
         message would be one more post to clean up. A reaction on the message
         being answered says the same thing and disappears with it.
         :meth:`send_done` adds ✅ to it when the turn completes.
+        ``slack.typing_reaction`` names the reaction; empty turns it off.
         """
         if not self.is_available:
+            return
+        name = slack_emoji_name(self.config.slack.typing_reaction)
+        if not name:
             return
         ts = self._last_inbound_ts.get(target)
         if not ts:
@@ -1826,20 +1830,27 @@ class SlackChannel(BaseChannel):
         channel_id, _ = parse_target(target)
         try:
             await self._web.reactions_add(
-                channel=channel_id, timestamp=ts, name="eyes",
+                channel=channel_id, timestamp=ts, name=name,
             )
         except Exception as e:
             # already_reacted is the normal case on a follow-up message.
             logger.debug("Slack reactions.add (ack) failed: %s", e)
 
     async def send_done(self, target: str, message_id: str) -> None:
-        """Mark the message that a completed turn answered with a ``white_check_mark`` reaction."""
+        """Mark the message that a completed turn answered with the done reaction.
+
+        ``slack.done_reaction`` names it (``white_check_mark`` by default);
+        empty turns it off.
+        """
         if not self.is_available:
+            return
+        name = slack_emoji_name(self.config.slack.done_reaction)
+        if not name:
             return
         channel_id, _ = parse_target(target)
         try:
             await self._web.reactions_add(
-                channel=channel_id, timestamp=message_id, name="white_check_mark",
+                channel=channel_id, timestamp=message_id, name=name,
             )
         except Exception as e:
             logger.debug("Slack reactions.add (done) failed: %s", e)

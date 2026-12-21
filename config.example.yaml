@@ -231,6 +231,11 @@ slack:
   # and posts once. Prefer "full" in a busy channel, where the placeholder is
   # visible to everyone, or where the edits crowd Slack's rate limit.
   stream_mode: partial           # "partial" (edit messages) or "full" (wait for complete)
+  # Reactions on the message being answered: one while the turn runs, one when
+  # it completes. Slack short names; a workspace custom emoji works too. ""
+  # turns a reaction off.
+  # typing_reaction: eyes
+  # done_reaction: white_check_mark
   # `/nerve` defaults to new, stop, star, unstar, and reply.
   #   omitted  — new, stop, star, unstar, reply
   #   []       — no slash commands at all
