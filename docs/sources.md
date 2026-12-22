@@ -284,9 +284,13 @@ running. Nerve reads them over the hosted channel streams.
   [Runs on delivery](cron.md#runs-on-delivery). Gate a pull request
   monitor on `messages` with `sources: [github]` rather than on
   `github_pr_activity`, which always passes in hosted mode.
-- **Records that no job waits for wake nobody.** While no enabled job on the
-  schedule has a `messages` gate that names `github` or names no source,
-  nothing here starts when a record arrives. Nerve then adds a
+- **Records that no job waits for wake nobody.** A job waits for the records
+  of `github` when one of its gates reads them: a `messages` gate that names
+  `github` or names no source, or a
+  [gate plugin](cron.md#custom-gate-plugins-drop-in), which counts as reading
+  every source unless it says otherwise. While no enabled job on the schedule
+  has such a gate, nothing here acts on a record when it arrives. Nerve then
+  adds a
   `{"provider": "github_no_wake", "filters": {}}` entry to its subscriptions,
   and a gateway that knows the entry keeps the records without asking the
   platform to wake a parked machine for them. They are delivered the next
@@ -858,8 +862,8 @@ sync:
   page shows its content with the record data.
 - **Runs on delivery** work as for the other hosted sources: the runner drains
   the buffer as records are delivered, and a job gated on the provider's
-  messages runs then. While no enabled job has such a gate, the source's
-  records need not wake a parked machine, as for
+  messages runs then. While no enabled job waits for the source's records,
+  they need not wake a parked machine, as for
   [hosted GitHub](#hosted-github-source):
 
   ```yaml

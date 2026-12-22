@@ -163,11 +163,11 @@ class HostedChannelRuntime:
             on_subscriptions_result=self._subscriptions_result,
             no_wake=lambda: self._no_wake,
         )
-        # Whether a delivery of a source's records gives a job a run (see
-        # follow_delivery_jobs), and the sources for which it last said no:
+        # Whether a job waits for a source's records (see
+        # follow_waiting_jobs), and the sources for which it last said no:
         # the frames say that their records need not wake the agent. Until
         # it is asked, every source's records wake it.
-        self._delivery_starts_job: Callable[[str], bool] | None = None
+        self._waits_for_source: Callable[[str], bool] | None = None
         self._no_wake: frozenset[str] = frozenset()
         # The newest answer of the gateway to a subscriptions frame, from any
         # stream, and when it arrived (see subscription_report).
@@ -320,22 +320,22 @@ class HostedChannelRuntime:
         for source in self.sources.values():
             source.set_delivery_listener(listener)
 
-    def follow_delivery_jobs(self, starts_job: Callable[[str], bool] | None) -> None:
-        """Ask *starts_job* whether a delivery of a source's records gives a
-        job a run, each time :meth:`delivery_jobs_changed` is called.
+    def follow_waiting_jobs(self, waits_for: Callable[[str], bool] | None) -> None:
+        """Ask *waits_for* whether a job waits for a source's records, each
+        time :meth:`waiting_jobs_changed` is called.
 
-        While it says that none runs for the records of a hosted source that
+        While it says that none waits for the records of a hosted source that
         the settings subscribe to, every subscriptions frame carries that
         source's no-wake entry
-        (``<source>_no_wake``): nothing here starts for such a record, so the
+        (``<source>_no_wake``): nothing here acts on such a record, so the
         gateway keeps it and wakes the agent for none, and Nerve reads it the
         next time it runs for another reason. Before this is called, and
         with ``None``, the records of every source wake the agent.
         """
-        self._delivery_starts_job = starts_job
+        self._waits_for_source = waits_for
 
-    async def delivery_jobs_changed(self) -> None:
-        """Take the answers of :meth:`follow_delivery_jobs` again, and send
+    async def waiting_jobs_changed(self) -> None:
+        """Take the answers of :meth:`follow_waiting_jobs` again, and send
         the subscriptions again when one changed.
 
         Called after the jobs may have changed: when the scheduler starts,
@@ -343,24 +343,24 @@ class HostedChannelRuntime:
         between two calls carry what the last call found, so a frame built in
         the middle of a reload never says something that no call confirmed.
         """
-        starts_job = self._delivery_starts_job
+        waits_for = self._waits_for_source
         no_wake = frozenset(
             source for source in subscribed_sources(self._config())
-            if source in self.sources and not starts_job(source)
-        ) if self._publishes and starts_job is not None else frozenset()
+            if source in self.sources and not waits_for(source)
+        ) if self._publishes and waits_for is not None else frozenset()
         if no_wake == self._no_wake:
             return
         quiet, woken = sorted(no_wake - self._no_wake), sorted(self._no_wake - no_wake)
         self._no_wake = no_wake
         if quiet:
             logger.info(
-                "Hosted sources: no enabled job runs for the records of %s, so the gateway is "
+                "Hosted sources: no enabled job waits for the records of %s, so the gateway is "
                 "told that they need not wake this agent; they arrive when it next runs",
                 ", ".join(quiet),
             )
         if woken:
             logger.info(
-                "Hosted sources: a job runs for the records of %s, so the gateway is told that "
+                "Hosted sources: a job waits for the records of %s, so the gateway is told that "
                 "they wake this agent", ", ".join(woken),
             )
         try:

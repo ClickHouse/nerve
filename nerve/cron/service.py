@@ -2852,13 +2852,18 @@ class CronService:
             and runs_on_delivery(job.gates, source)
         ]
 
-    def delivery_starts_job(self, source: str) -> bool:
-        """Whether a delivery of *source* records would give a job a run now.
+    def waits_for_source(self, source: str) -> bool:
+        """Whether a job waits for the records of *source*: it is enabled, on
+        the schedule, and one of its gates reads them
+        (:func:`~nerve.cron.gates.waits_for_source`).
 
         A hosted source asks this to tell its gateway whether the records
-        need to wake a machine that the platform parked: without such a job
-        nothing here starts for a record, and the record is read by whatever
-        runs next. The answer changes with the jobs, so a caller that keeps
+        need to wake a machine that the platform parked. A job with a
+        ``messages`` gate for the source gets a run when they arrive
+        (:meth:`_delivery_jobs`); a job with a gate plugin, which reads every
+        source unless it says otherwise, finds them at its next check.
+        Without either nothing here acts on a record, and whatever runs next
+        reads it. The answer changes with the jobs, so a caller that keeps
         it listens to the schedule (:meth:`add_schedule_listener`), which is
         told after :meth:`start`, after every reload, and after a job is
         switched on or off.
@@ -2870,7 +2875,13 @@ class CronService:
         """
         if self._stopping or not self.scheduler.running:
             return True
-        return bool(self._delivery_jobs(source))
+        from nerve.cron.gates import waits_for_source
+
+        return any(
+            job.enabled and self.scheduler.get_job(job.id) is not None
+            and waits_for_source(job.gates, source)
+            for job in self._jobs
+        )
 
     def _schedule_delivery_runs(self, source: str) -> None:
         """Give each job gated on *source* one pending delivery run."""

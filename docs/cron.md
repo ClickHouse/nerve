@@ -734,6 +734,15 @@ run_if:
 A gate must implement the same three methods as a built-in (`is_satisfied`,
 `describe`, `from_config`).
 
+A gate that reads the records of sync sources can say which, with
+`reads_source(source)`. A hosted source asks it: while no gate of an enabled
+job reads a source, the records of that source need not wake a parked machine
+(see [Hosted GitHub source](sources.md#hosted-github-source)). A gate that
+does not define it counts as reading every source, and so does one whose
+`reads_source` raises, so its job is never left without a record; define it
+to return `False`, or `True` only for the sources the gate reads, and the
+machine is no longer woken for the others on the gate's account.
+
 > **A gate that does not define `forecast` has its check run on every schedule
 > read.** The inherited `forecast` calls `is_satisfied` there and then, and
 > Nerve asks for forecasts on every Cron page load, every `nerve cron next` and
@@ -1161,11 +1170,14 @@ lease `nerve-delivery` (see
 the run is not a scheduled task, so a platform that parks an idle machine could
 otherwise park it there, and the run would start only after the next wake.
 
-While no job would run for the records of a hosted source, Nerve tells the
+While no job waits for the records of a hosted source, Nerve tells the
 gateway that they need not wake a parked machine (see
-[Hosted GitHub source](sources.md#hosted-github-source)). A job that reads
-the source without such a gate then gets them at its scheduled run, not as
-they arrive.
+[Hosted GitHub source](sources.md#hosted-github-source)). A job waits for
+them when one of its gates reads them: a `messages` gate that names the
+source or names no source, or a [gate plugin](#custom-gate-plugins-drop-in),
+which counts as reading every source unless it says otherwise. A job that
+reads the source in its prompt alone gets the records at its scheduled run,
+not as they arrive.
 
 A delivery starts no run of a job that ran a short while ago and that its
 schedule is about to run again. Both have to hold: the job's last run started
