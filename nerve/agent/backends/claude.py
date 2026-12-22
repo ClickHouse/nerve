@@ -1611,7 +1611,7 @@ def _build_transport(options: ClaudeAgentOptions, extras: dict[str, Any]) -> Any
     try:
         import importlib
 
-        from claude_agent_sdk.types import _configure_can_use_tool
+        from claude_agent_sdk._internal.permissions import configure_can_use_tool
 
         claude_transport = importlib.import_module("nerve.agent.backends.claude_transport")
     except ImportError as e:
@@ -1626,7 +1626,7 @@ def _build_transport(options: ClaudeAgentOptions, extras: dict[str, Any]) -> Any
         # --permission-prompt-tool stdio; the SDK client gets the original.
         return claude_transport.NerveCLITransport(
             prompt=claude_transport._never_yields(),
-            options=_configure_can_use_tool(options),
+            options=configure_can_use_tool(options),
             init_extras=extras,
         )
     except Exception as e:  # noqa: BLE001 — a moved seam must not break the session
@@ -1766,7 +1766,7 @@ class ClaudeClient(AgentClient):
         if getattr(sub, "progress_summaries", False):
             extras["agentProgressSummaries"] = True
         self._transport = _build_transport(options, extras) if extras else None
-        # The ORIGINAL options: the SDK applies _configure_can_use_tool itself
+        # The ORIGINAL options: the SDK applies configure_can_use_tool itself
         # at connect, and a pre-configured copy would set both can_use_tool and
         # permission_prompt_tool_name (a ValueError there).
         self._sdk = ClaudeSDKClient(options=options, transport=self._transport)

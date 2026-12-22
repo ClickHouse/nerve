@@ -266,7 +266,7 @@ session's runtime starts, so they apply to runtimes started after the change.
 ## For operators
 
 - The `perTaskStopAffordance` patch relies on private SDK code
-  (`SubprocessCLITransport`, `_configure_can_use_tool`, the shape of the
+  (`SubprocessCLITransport`, `configure_can_use_tool`, the shape of the
   `initialize` frame), pinned by `tests/test_claude_transport.py`. After an
   SDK upgrade, check that a background agent survives Stop. When the patch
   does not apply, Nerve logs `claude transport seam unavailable` or never
