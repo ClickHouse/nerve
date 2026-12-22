@@ -36,17 +36,25 @@ logger = logging.getLogger(__name__)
 #
 # This block is the only place a default model id is spelled. Every other
 # site (the setup writer, the Bedrock geo-prefixed ids, the Claude CLI's
-# ``opus``, ``haiku`` and ``fable`` aliases, the terminal wizard's example line)
-# references these names, and ``tests/test_default_models.py`` fails on a
-# model-id literal anywhere else under ``nerve/`` — so the next update is one
-# edit here plus the regenerated goldens, examples and docs.
-DEFAULT_MODEL = "claude-opus-5-5"               # agent.model (conversations)
-DEFAULT_CRON_MODEL = "claude-sonnet-5-5"        # agent.cron_model
+# ``opus``, ``sonnet``, ``haiku`` and ``fable`` aliases, the terminal wizard's
+# example line) references these names, and ``tests/test_default_models.py``
+# fails on a model-id literal anywhere else under ``nerve/`` — so the next
+# update is one edit here plus the regenerated goldens, examples and docs.
+DEFAULT_MODEL = "claude-opus-5-6"               # agent.model (conversations)
+# A Bedrock install keeps the 5.5 models: on 2026-12-21 Bedrock offers Opus 5.6
+# and Sonnet 5.6 only under the ``global`` and ``us`` prefixes (no ``eu``, ``jp``
+# or ``au`` inference profile), and the installer writes the prefix of the
+# instance's own geography. Move the two with DEFAULT_MODEL and
+# DEFAULT_SONNET_MODEL once those profiles exist.
+DEFAULT_BEDROCK_MODEL = "claude-opus-5-5"           # agent.model that the installer writes for Bedrock
+DEFAULT_BEDROCK_SONNET_MODEL = "claude-sonnet-5-5"  # the cron, recall and memorize models it writes for Bedrock
+DEFAULT_CRON_MODEL = "claude-sonnet-5-6"        # agent.cron_model
 DEFAULT_TITLE_MODEL = "claude-haiku-5-5"        # agent.title_model
-DEFAULT_RECALL_MODEL = "claude-sonnet-5-5"      # memory.recall_model
-DEFAULT_MEMORIZE_MODEL = "claude-sonnet-5-5"    # memory.memorize_model
+DEFAULT_RECALL_MODEL = "claude-sonnet-5-6"      # memory.recall_model
+DEFAULT_MEMORIZE_MODEL = "claude-sonnet-5-6"    # memory.memorize_model
 DEFAULT_FAST_MODEL = "claude-haiku-5-5"         # memory.fast_model; also the CLI's ``haiku`` alias
 DEFAULT_FALLBACK_MODEL = "claude-fable-5-2"     # Fable entry of the built-in model menu; also the CLI's ``fable`` alias
+DEFAULT_SONNET_MODEL = "claude-sonnet-5-6"      # Sonnet entry of the built-in model menu; also the CLI's ``sonnet`` alias
 DEFAULT_EFFORT = "xhigh"                        # agent.effort (conversations); max is slower for no real gain on the 5.5 models
 
 # The Claude models of the composer's model menu when ``agent.models`` is
@@ -56,7 +64,7 @@ DEFAULT_EFFORT = "xhigh"                        # agent.effort (conversations); 
 DEFAULT_CLAUDE_MODELS: tuple[str, ...] = (
     DEFAULT_FALLBACK_MODEL,
     DEFAULT_MODEL,
-    "claude-sonnet-5-5",
+    DEFAULT_SONNET_MODEL,
     "claude-haiku-5-5",
 )
 
@@ -1220,11 +1228,12 @@ class AgentConfig:
     # ("opus" in Agent/Workflow tool calls, skill frontmatter, cron model
     # overrides) resolve to the mapped model. Supported aliases: opus,
     # sonnet, haiku, fable. Nerve defaults opus → DEFAULT_MODEL,
-    # haiku → DEFAULT_FAST_MODEL and fable → DEFAULT_FALLBACK_MODEL on
-    # non-Bedrock providers; the CLI also uses the haiku model for its
-    # background calls. Entries here merge over those
-    # defaults, and an empty value ("") unsets one (falls back to the CLI's
-    # built-in mapping).
+    # sonnet → DEFAULT_SONNET_MODEL, haiku → DEFAULT_FAST_MODEL and
+    # fable → DEFAULT_FALLBACK_MODEL on non-Bedrock providers, so an alias
+    # names the model Nerve lists whatever the CLI's own mapping is; the
+    # CLI also uses the haiku model for its background calls. Entries here
+    # merge over those defaults, and an empty value ("") unsets one (falls
+    # back to the CLI's built-in mapping).
     model_aliases: dict[str, str] = field(default_factory=dict)
     # Claude models in the web composer's model menu (GET /api/models), in
     # this order (deduped). The configured `model` above is put first when

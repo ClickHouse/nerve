@@ -256,7 +256,7 @@ def test_build_env_default_opus_alias_maps_to_the_default_model():
     from nerve.config import DEFAULT_MODEL
 
     env = _make_env_backend()._build_env()
-    assert env["ANTHROPIC_DEFAULT_OPUS_MODEL"] == DEFAULT_MODEL == "claude-opus-5-5"
+    assert env["ANTHROPIC_DEFAULT_OPUS_MODEL"] == DEFAULT_MODEL == "claude-opus-5-6"
 
 
 def test_build_env_default_haiku_alias_maps_to_the_fast_model():
@@ -283,6 +283,24 @@ def test_build_env_default_fable_alias_maps_to_the_fallback_model():
     assert env["ANTHROPIC_DEFAULT_FABLE_MODEL"] == "claude-fable-5-1"
     assert "ANTHROPIC_DEFAULT_FABLE_MODEL" not in _make_env_backend(aliases={"fable": ""})._build_env()
     assert "ANTHROPIC_DEFAULT_FABLE_MODEL" not in _make_env_backend(is_bedrock=True)._build_env()
+
+
+def test_build_env_default_sonnet_alias_maps_to_the_sonnet_model():
+    # The "sonnet" alias resolves to nerve.config.DEFAULT_SONNET_MODEL (the
+    # built-in menu's Sonnet entry). Left unset, the CLI's own mapping would
+    # apply, and it moves with the CLI's version: 2.1.332 resolves "sonnet" to
+    # Sonnet 5.5, 2.1.354 to Sonnet 5.6. With the alias set, "sonnet" names
+    # the model of Nerve's menu on every CLI version.
+    from nerve.config import DEFAULT_CLAUDE_MODELS, DEFAULT_SONNET_MODEL
+
+    env = _make_env_backend()._build_env()
+    assert env["ANTHROPIC_DEFAULT_SONNET_MODEL"] == DEFAULT_SONNET_MODEL == "claude-sonnet-5-6"
+    assert DEFAULT_SONNET_MODEL in DEFAULT_CLAUDE_MODELS
+    # Config overrides it and "" unsets it like the other defaults; Bedrock gets none.
+    env = _make_env_backend(aliases={"sonnet": "claude-sonnet-5-5"})._build_env()
+    assert env["ANTHROPIC_DEFAULT_SONNET_MODEL"] == "claude-sonnet-5-5"
+    assert "ANTHROPIC_DEFAULT_SONNET_MODEL" not in _make_env_backend(aliases={"sonnet": ""})._build_env()
+    assert "ANTHROPIC_DEFAULT_SONNET_MODEL" not in _make_env_backend(is_bedrock=True)._build_env()
 
 
 def test_build_env_haiku_alias_config_overrides_and_unsets_default():
@@ -321,6 +339,7 @@ def test_build_env_bedrock_skips_default_alias():
     # default there.
     env = _make_env_backend(is_bedrock=True)._build_env()
     assert "ANTHROPIC_DEFAULT_OPUS_MODEL" not in env
+    assert "ANTHROPIC_DEFAULT_SONNET_MODEL" not in env
     assert "ANTHROPIC_DEFAULT_HAIKU_MODEL" not in env
 
 
