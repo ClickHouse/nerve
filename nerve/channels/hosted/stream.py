@@ -48,6 +48,7 @@ import asyncio
 import logging
 import time
 import uuid
+from collections.abc import Collection
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Any, Callable, Protocol
@@ -205,9 +206,9 @@ class ChannelStream:
     the same limits on every stream, so a row that one stream cannot carry
     cannot be carried by another either. ``subscriptions`` returns the
     agent's current subscriptions, or ``None`` when the runtime sends no
-    ``subscriptions`` frame. ``github_no_wake`` says, for each frame, whether
-    the records of ``github`` need not wake the agent (see
-    :meth:`_with_entries`); without it they always do.
+    ``subscriptions`` frame. ``no_wake`` returns, for each frame, the sources
+    whose records need not wake the agent (see :meth:`_with_entries`);
+    without it every source's records do.
     """
 
     def __init__(
@@ -220,7 +221,7 @@ class ChannelStream:
         timing: StreamTiming = StreamTiming(),
         clock: Callable[[], float] = time.monotonic,
         subscriptions: Callable[[], Subscriptions | None] | None = None,
-        github_no_wake: Callable[[], bool] | None = None,
+        no_wake: Callable[[], Collection[str]] | None = None,
     ) -> None:
         self.id = stream_id
         self._websocket = websocket
@@ -229,7 +230,7 @@ class ChannelStream:
         self._timing = timing
         self._clock = clock
         self._subscriptions = subscriptions
-        self._github_no_wake = github_no_wake
+        self._no_wake = no_wake
         self._publish_task: asyncio.Task | None = None
         # The request IDs of the subscriptions frames sent on this stream,
         # the newest of them, whose answer is the only one that counts, and
@@ -735,9 +736,8 @@ class ChannelStream:
         The frame that goes out this way then gets the ``subscriptions_result``
         entry, which asks the gateway for its answer, when it holds a generic
         subscription and still fits with the entry (see :meth:`_asking`), and
-        after it the ``github_no_wake`` entry, when the records of ``github``
-        need not wake the agent and the frame still fits (see
-        :meth:`_with_entries`).
+        after it the no-wake entry of each source whose records need not wake
+        the agent, while the frame still fits (see :meth:`_with_entries`).
 
         ``None`` when there is nothing to send: no hosted sources, settings
         that cannot be read, or subscriptions that the gateway would refuse
@@ -787,30 +787,35 @@ class ChannelStream:
         frame without subscribing to a source, or *text*, the frame of *body*
         as it is.
 
-        First the ``subscriptions_result`` entry (see :meth:`_asking`). Then,
-        while ``github_no_wake`` says so, the ``github_no_wake`` entry: the
-        gateway then keeps the records of ``github`` for the next time the
-        agent runs and wakes it for none. Each is added to the subscriptions
-        that go out anyway, and only when the frame still fits with it. So
-        neither takes the place of a subscription, of a filter pattern or of
-        the other: without room the records wake the agent, as they do with
-        a gateway that does not know the entry.
+        First the ``subscriptions_result`` entry (see :meth:`_asking`). Then
+        the no-wake entry of each source of the frame that ``no_wake`` names,
+        in the order of the frame: the gateway then keeps that source's
+        records for the next time the agent runs and wakes it for none. Each
+        entry is added to the subscriptions that go out anyway, and only when
+        the frame still fits with it. So none takes the place of a
+        subscription, of a filter pattern or of an earlier entry: a source
+        whose entry has no room wakes the agent, as every source does with a
+        gateway that does not know the entry.
         """
         body, text = self._asking(body, text, request_id)
-        if self._github_no_wake is None:
+        if self._no_wake is None:
             return text
         try:
-            no_wake = self._github_no_wake()
+            unread = set(self._no_wake())
         except Exception:  # the records then wake the agent, as before
-            logger.exception("Channel stream %d: could not tell whether github records need a wake", self.id)
+            logger.exception("Channel stream %d: could not tell which sources need no wake", self.id)
             return text
-        if not no_wake:
-            return text
-        quiet = body.without_github_wake()
-        if quiet is body:
-            return text
-        with_entry, _ = self._encoded_subscriptions(quiet, request_id)
-        return text if with_entry is None else with_entry
+        for source in body.sources:
+            if source.provider not in unread:
+                continue
+            quiet = body.without_wake(source.provider)
+            if quiet is body:
+                continue
+            with_entry, _ = self._encoded_subscriptions(quiet, request_id)
+            if with_entry is None:
+                break
+            body, text = quiet, with_entry
+        return text
 
     def _asking(self, body: Subscriptions, text: str, request_id: str) -> tuple[Subscriptions, str]:
         """*body* with the entry that asks the gateway for its answer, and its

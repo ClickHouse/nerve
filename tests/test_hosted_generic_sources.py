@@ -125,6 +125,7 @@ class TestSettings:
         ("github_events", "one of Nerve's own sources"),
         ("Example", "is not a provider name"),
         ("slack:observed", "is not a provider name"),
+        ("example_no_wake", "ends in _no_wake"),
     ])
     def test_a_name_that_cannot_be_a_generic_source_refuses_to_load(self, name, reason):
         for enabled in (True, False):

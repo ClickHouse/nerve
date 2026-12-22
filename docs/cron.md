@@ -1161,11 +1161,11 @@ lease `nerve-delivery` (see
 the run is not a scheduled task, so a platform that parks an idle machine could
 otherwise park it there, and the run would start only after the next wake.
 
-While no job would run for the records of the hosted GitHub source, Nerve
-tells the gateway that they need not wake a parked machine (see
+While no job would run for the records of a hosted source, Nerve tells the
+gateway that they need not wake a parked machine (see
 [Hosted GitHub source](sources.md#hosted-github-source)). A job that reads
-`github` without such a gate then gets them at its scheduled run, not as they
-arrive.
+the source without such a gate then gets them at its scheduled run, not as
+they arrive.
 
 A delivery starts no run of a job that ran a short while ago and that its
 schedule is about to run again. Both have to hold: the job's last run started

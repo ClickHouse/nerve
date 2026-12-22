@@ -138,12 +138,13 @@ THREAD_ITEMS_PROVIDER = "github_thread_items"
 # provider, with empty filters, as for github_thread_items, and a gateway that
 # does not know it ignores the entry.
 SUBSCRIPTIONS_RESULT_PROVIDER = "subscriptions_result"
-# The provider that says the records of ``github`` need not wake the agent:
+# What ends the provider of a no-wake entry. The entry of ``<source>_no_wake``
+# says that the records of the source ``<source>`` need not wake the agent:
 # nothing here starts for one, so the gateway keeps them until the agent runs.
-# Its subscription names only the provider, with empty filters, as for
-# github_thread_items, and a gateway that does not know it ignores the entry
-# and wakes the agent for the records as before.
-GITHUB_NO_WAKE_PROVIDER = "github_no_wake"
+# It names only its provider, with empty filters, as for github_thread_items,
+# and a gateway that does not know it ignores the entry and wakes the agent
+# for the records as before. Such a provider is closed and has no records.
+NO_WAKE_SUFFIX = "_no_wake"
 # The bounds of that answer: an open status or reason token, and a detail.
 MAX_SUBSCRIPTION_DETAIL_BYTES = 512
 _RESULT_TOKEN = re.compile(r"[a-z][a-z0-9_]{0,31}")
@@ -194,19 +195,16 @@ GITHUB_PROVIDER = "github"
 # record schemas, and rules (see SourceSubscription).
 CLOSED_PROVIDERS = frozenset({
     GITHUB_PROVIDER, REPO_WATCH_PROVIDER, EMAIL_PROVIDER, THREAD_ITEMS_PROVIDER, PLATFORM_PROVIDER,
-    SUBSCRIPTIONS_RESULT_PROVIDER, GITHUB_NO_WAKE_PROVIDER,
+    SUBSCRIPTIONS_RESULT_PROVIDER,
 })
-# The closed providers that produce no record: github_thread_items,
-# subscriptions_result and github_no_wake name no source of their own (thread
-# items arrive from github), and platform is the platform's connection, which
-# has no events.
-RECORDLESS_PROVIDERS = frozenset({
-    THREAD_ITEMS_PROVIDER, PLATFORM_PROVIDER, SUBSCRIPTIONS_RESULT_PROVIDER, GITHUB_NO_WAKE_PROVIDER,
-})
-# The providers whose subscription carries nothing but its provider.
-_BARE_PROVIDERS = (
-    EMAIL_PROVIDER, THREAD_ITEMS_PROVIDER, SUBSCRIPTIONS_RESULT_PROVIDER, GITHUB_NO_WAKE_PROVIDER,
-)
+# The closed providers that produce no record: github_thread_items and
+# subscriptions_result name no source of their own (thread items arrive from
+# github), and platform is the platform's connection, which has no events.
+# The provider of a no-wake entry (:func:`no_wake_of`) produces none either.
+RECORDLESS_PROVIDERS = frozenset({THREAD_ITEMS_PROVIDER, PLATFORM_PROVIDER, SUBSCRIPTIONS_RESULT_PROVIDER})
+# The providers whose subscription carries nothing but its provider, with the
+# provider of every no-wake entry.
+_BARE_PROVIDERS = (EMAIL_PROVIDER, THREAD_ITEMS_PROVIDER, SUBSCRIPTIONS_RESULT_PROVIDER)
 # The conversation kind of a tracked item, such as an issue.
 CONVERSATION_KIND_ITEM = "item"
 # Bounds of generic sources. The data of a record and the settings of a
@@ -323,9 +321,23 @@ def valid_provider(provider: str) -> bool:
     )
 
 
+def no_wake_entry(provider: str) -> str:
+    """The provider of the subscriptions entry that says that the records of
+    the source *provider* need not wake the agent (:data:`NO_WAKE_SUFFIX`)."""
+    return provider + NO_WAKE_SUFFIX
+
+
+def no_wake_of(provider: str) -> str | None:
+    """The source whose records the no-wake entry of *provider* speaks of, or
+    ``None`` when *provider* is not the provider of such an entry."""
+    source = provider.removesuffix(NO_WAKE_SUFFIX)
+    return source if source and source != provider else None
+
+
 def generic_provider(provider: str) -> bool:
-    """Whether *provider* is a generic source (not in :data:`CLOSED_PROVIDERS`)."""
-    return provider not in CLOSED_PROVIDERS
+    """Whether *provider* is a generic source: not in :data:`CLOSED_PROVIDERS`,
+    and not the provider of a no-wake entry, which is closed too."""
+    return provider not in CLOSED_PROVIDERS and no_wake_of(provider) is None
 
 
 def valid_record_type(provider: str, record_type: str) -> bool:
@@ -618,7 +630,7 @@ class SourceRecordPayload:
         if generic_provider(provider):
             self._validate_generic(provider)
             return
-        if provider in RECORDLESS_PROVIDERS:
+        if provider in RECORDLESS_PROVIDERS or no_wake_of(provider) is not None:
             reject(RejectionReason.KIND_UNSUPPORTED, f"provider {provider!r} produces no source record")
         if not self.id or not self.record_type or not self.summary:
             malformed("source record has no ID, record type, or summary")
@@ -1503,10 +1515,10 @@ class Subscriptions:
         provider appears twice, each inbox, the bounds of every filter list,
         the watched repositories (see :func:`_validate_repo_entries`), which
         ``github``, ``email``, ``github_thread_items``,
-        ``subscriptions_result`` and ``github_no_wake`` do not name and
+        ``subscriptions_result`` and a no-wake entry do not name and
         ``github_repos`` must name, that an ``email``, a
-        ``github_thread_items``, a ``subscriptions_result`` or a
-        ``github_no_wake`` subscription carries nothing but its
+        ``github_thread_items`` or a ``subscriptions_result`` subscription
+        and a no-wake entry (:func:`no_wake_of`) carry nothing but their
         provider, and the members of a generic source (see
         :func:`_validate_generic_members`).
         """
@@ -1528,11 +1540,12 @@ class Subscriptions:
                 _validate_patterns(patterns, "source filter")
             _validate_repo_entries(source.repos)
             if not _validate_generic_members(source):
+                bare = source.provider in _BARE_PROVIDERS or no_wake_of(source.provider) is not None
                 if source.provider == REPO_WATCH_PROVIDER:
                     _validate_repo_watch(source)
-                elif source.repos and source.provider in (GITHUB_PROVIDER, *_BARE_PROVIDERS):
+                elif source.repos and (bare or source.provider == GITHUB_PROVIDER):
                     malformed(f"a {source.provider} subscription names repositories")
-                if source.provider in _BARE_PROVIDERS and (
+                if bare and (
                     any(source.filters.pattern_lists().values()) or source.pr_watch or source.inbox
                 ):
                     malformed(f"the {source.provider} subscription carries filters, pr_watch or an inbox")
@@ -1578,24 +1591,26 @@ class Subscriptions:
             self, sources=self.sources + (SourceSubscription(provider=SUBSCRIPTIONS_RESULT_PROVIDER),),
         )
 
-    def without_github_wake(self) -> Subscriptions:
-        """The same subscriptions, followed by the ``github_no_wake`` entry.
+    def without_wake(self, provider: str) -> Subscriptions:
+        """The same subscriptions, followed by the no-wake entry of *provider*.
 
-        The entry tells the gateway that the records of ``github`` need not
-        wake the agent. The subscriptions come back as they are when they
-        hold no ``github`` subscription, when they hold the entry already,
-        and when they have no place for one more source.
+        The entry tells the gateway that the records of the source
+        *provider* need not wake the agent. The subscriptions come back as
+        they are when they do not subscribe to *provider*, when they hold the
+        entry already, when they have no place for one more source, and when
+        the entry's name would be longer than a provider's.
         """
+        entry = no_wake_entry(provider)
         providers = {source.provider for source in self.sources}
         if (
-            GITHUB_PROVIDER not in providers
-            or GITHUB_NO_WAKE_PROVIDER in providers
+            provider not in providers
+            or no_wake_of(provider) is not None
+            or entry in providers
             or len(self.sources) >= MAX_SUBSCRIPTION_SOURCES
+            or byte_length(entry) > MAX_PROVIDER_BYTES
         ):
             return self
-        return dataclasses.replace(
-            self, sources=self.sources + (SourceSubscription(provider=GITHUB_NO_WAKE_PROVIDER),),
-        )
+        return dataclasses.replace(self, sources=self.sources + (SourceSubscription(provider=entry),))
 
     def ruled_providers(self) -> tuple[str, ...]:
         """The providers whose subscriptions carry rules, in frame order.

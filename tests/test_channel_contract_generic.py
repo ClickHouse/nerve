@@ -253,7 +253,6 @@ class TestGenericRecords:
     def test_the_closed_providers_are_the_contracts(self):
         assert CLOSED_PROVIDERS == {
             "github", "github_repos", "email", "github_thread_items", "platform", "subscriptions_result",
-            "github_no_wake",
         }
         assert not any(generic_provider(provider) for provider in CLOSED_PROVIDERS)
         assert all(generic_provider(provider) for provider in ("linear", "example", "slack", "gitlab"))

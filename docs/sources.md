@@ -296,9 +296,11 @@ running. Nerve reads them over the hosted channel streams.
   which it checks after the scheduler starts, after a reload, and after a job
   is switched on or off. Until the scheduler has started, and with a gateway
   that does not know the entry, the records wake the machine. The entry is
-  added only while the subscriptions have room for it, and it says nothing
-  about the repository watch or the generic hosted sources, whose records
-  always wake the machine. `nerve doctor` names the case.
+  added only while the subscriptions have room for it. Every hosted source
+  has such an entry of its own, `<source>_no_wake`, by the same rule: the
+  repository watch (`github_repos_no_wake`), Linear (`linear_no_wake`) and
+  each generic hosted source. `nerve doctor` names the sources that it is
+  sent for.
 - **The events source stays off.** `github_events` reads your own activity
   with `gh` on this machine, which hosted GitHub does not set up. While the
   mode is `hosted`, the GitHub switch of the setup page's Sources step and
@@ -333,8 +335,8 @@ sync:
 ```
 
 `nerve doctor` checks the hosted settings, names the jobs that still rely
-on the `github_pr_activity` gate, and says when no job waits for `github`
-records, so that they do not wake the machine.
+on the `github_pr_activity` gate, and names the hosted sources that no job
+waits for, so that their records need not wake the machine.
 
 ### GitHub Events
 - **Adapter:** `nerve/sources/github_events.py` — uses `gh api /users/{username}/events` CLI
@@ -856,7 +858,9 @@ sync:
   page shows its content with the record data.
 - **Runs on delivery** work as for the other hosted sources: the runner drains
   the buffer as records are delivered, and a job gated on the provider's
-  messages runs then:
+  messages runs then. While no enabled job has such a gate, the source's
+  records need not wake a parked machine, as for
+  [hosted GitHub](#hosted-github-source):
 
   ```yaml
   jobs:
@@ -876,8 +880,10 @@ sync:
   sources, its `schedule` included.
 - **The order of the frame:** the GitHub subscriptions, then Linear, then the
   entries by name, then the hosted chat providers, then the
-  `subscriptions_result` entry (see below). Without an entry that is on, and
-  without Linear, the frame is the same as without the block.
+  `subscriptions_result` entry (see below), then the no-wake entry of each
+  source that no job waits for, in the order of the sources. Without an entry
+  that is on, and without Linear, the frame is the same as without the block
+  but for those.
 
 `nerve doctor` reports each entry: on with its schemas, settings and rules,
 off, or missing hosted settings.

@@ -2651,7 +2651,7 @@ They need the `channels.hosted` settings. A name refuses to load, also for an
 entry that is off, when it is not a provider name of the contract (lowercase
 letters, digits, `_`, `-`, `.`), a closed provider of the contract (`github`,
 `github_repos`, `email`, `github_thread_items`, `platform`,
-`subscriptions_result`, `github_no_wake`), `linear` (use
+`subscriptions_result`), a name that ends in `_no_wake`, `linear` (use
 `sync.linear`), a hosted chat provider (`slack`, `email`), or the name of one
 of Nerve's own sources (`telegram`, `gmail`, `imap`, `github`, `github_events`,
 `github_repos`). While an entry is on, a value the gateway

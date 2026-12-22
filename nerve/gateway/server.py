@@ -792,9 +792,9 @@ async def lifespan(app: FastAPI):
                 # A hosted source's records reach the inbox as they arrive, and
                 # the jobs gated on that source run soon after.
                 _hosted_channels.set_delivery_listener(cron.on_source_delivered)
-                # While no job runs for the records of the hosted GitHub
-                # source, the gateway is told that they need not wake the
-                # machine; the schedule says when the jobs changed.
+                # While no job runs for the records of a hosted source, the
+                # gateway is told that they need not wake the machine; the
+                # schedule says when the jobs changed.
                 _hosted_channels.follow_delivery_jobs(cron.delivery_starts_job)
                 cron.add_schedule_listener(_hosted_channels.delivery_jobs_changed)
                 await _hosted_channels.delivery_jobs_changed()
