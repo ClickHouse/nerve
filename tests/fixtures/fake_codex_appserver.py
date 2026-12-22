@@ -426,11 +426,13 @@ def run_turn(thread_id: str, turn_id: str) -> None:
         started_ms = int(time.time() * 1000)
         sleep = {"id": "call_2", "type": "sleep", "durationMs": 400,
                  "startedAtMs": started_ms, "completedAtMs": None}
-        notify("item/started", {**base, "item": sleep})
+        notify("item/started", {**base, "item": sleep, "startedAtMs": started_ms})
         time.sleep(0.4)
-        notify("item/completed", {**base, "item": {
-            **sleep, "completedAtMs": int(time.time() * 1000),
-        }})
+        ended_ms = int(time.time() * 1000)
+        notify("item/completed", {
+            **base, "item": {**sleep, "completedAtMs": ended_ms},
+            "completedAtMs": ended_ms,
+        })
         notify("item/started", message("m2", "", phase="final_answer"))
         notify("item/agentMessage/delta", {**base, "itemId": "m2", "delta": "All done."})
         notify("item/completed", message("m2", "All done.", phase="final_answer"))

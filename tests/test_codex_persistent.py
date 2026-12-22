@@ -2,7 +2,7 @@
 
 A session picks it as its effort (``persistent``). It is a mode of the
 runtime, not a level: one turn stays open for hours, and the model waits and
-writes to the person inside it. So only a chat with a person takes it, on a
+writes to the person inside it. So only a chat in the web UI takes it, on a
 model whose catalog entry lists it. The Codex client then sends it as the
 turn's effort, shows the messages that the model sends while the turn stays
 open, and does not take the silence of a sleep for a hung app-server.
@@ -132,14 +132,19 @@ class TestWhoMayPickIt:
             _stub_engine([LONG]), backend="codex", model=LONG, source="web",
         )
 
-    @pytest.mark.parametrize("source", ["cron", "hook", "agent"])
-    async def test_not_a_session_without_a_person(self, source):
+    @pytest.mark.parametrize(
+        "source", ["cron", "hook", "agent", "telegram", "slack", "api"],
+    )
+    async def test_not_a_session_outside_the_web_chat(self, source):
+        """No person writes in a cron, hook or spawned session, and a message
+        of a channel or of the API does not reach a running turn: it would
+        wait for hours."""
         with pytest.raises(SessionOptionsError) as refusal:
             await check_persistent(
                 _stub_engine([LONG]), backend="codex", model=LONG, source=source,
             )
         assert refusal.value.status == 400
-        assert "chat with a person" in str(refusal.value)
+        assert "chat in the web UI" in str(refusal.value)
 
     async def test_not_a_backend_without_the_mode(self):
         with pytest.raises(SessionOptionsError) as refusal:
@@ -365,6 +370,21 @@ class TestSleep:
             "z1", 3_600_000, startedAtMs=1_000, completedAtMs=601_000,
         ))
         assert result.content == "Woke after 10m of 1h"
+
+    async def test_the_times_of_the_notifications_count(self, tmp_path):
+        """Codex names the start and the end of an item on its notifications.
+        codex-cli 0.177.4 repeats both on the sleep item; a version that does
+        not must give the same card."""
+        client = _client(tmp_path, persistent=True)
+        (use,) = await client._map_notification("item/started", {
+            **_sleep("z1", 3_600_000), "startedAtMs": 1_700_000_000_000,
+        })
+        assert use.input["until"] == "2023-11-14T23:13:20+00:00"
+        (result,) = await client._map_notification("item/completed", {
+            **_sleep("z1", 3_600_000), "completedAtMs": 1_700_000_600_000,
+        })
+        assert result.content == "Woke after 10m of 1h"
+        assert client._sleep_starts == {}
 
     async def test_no_sleep_holds_the_hang_verdict_past_codexs_own_bound(self, tmp_path):
         client = _client(tmp_path, persistent=True)

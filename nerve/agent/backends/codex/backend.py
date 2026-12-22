@@ -398,14 +398,24 @@ def _sleep_seconds(item: dict) -> float:
     return max(0.0, float(duration) / 1000.0)
 
 
-def _sleep_end(item: dict, seconds: float) -> str:
-    """When a ``sleep`` item of ``seconds`` ends, as an ISO time in UTC: from
-    the start that the item names, or from now."""
-    started = item.get("startedAtMs")
-    if isinstance(started, (int, float)) and not isinstance(started, bool) and started > 0:
-        start = datetime.fromtimestamp(started / 1000.0, timezone.utc)
-    else:
-        start = datetime.now(timezone.utc)
+def _stamp(params: dict, item: dict, key: str) -> float | None:
+    """A time of an item in milliseconds (``startedAtMs``, ``completedAtMs``).
+    The notification of the item names it; codex-cli 0.177.4 also repeats
+    both times on a ``sleep`` item."""
+    for source in (params, item):
+        value = source.get(key)
+        if isinstance(value, (int, float)) and not isinstance(value, bool) and value > 0:
+            return float(value)
+    return None
+
+
+def _sleep_end(started_ms: float | None, seconds: float) -> str:
+    """When a sleep of ``seconds`` ends, as an ISO time in UTC: from its
+    start, or from now."""
+    start = (
+        datetime.fromtimestamp(started_ms / 1000.0, timezone.utc)
+        if started_ms else datetime.now(timezone.utc)
+    )
     return (start + timedelta(seconds=seconds)).isoformat(timespec="seconds")
 
 
@@ -422,17 +432,13 @@ def _span(seconds: float) -> str:
     return f"{hours}h {minutes}m" if minutes else f"{hours}h"
 
 
-def _sleep_result(item: dict) -> str:
-    """What a completed ``sleep`` item did: its whole length, or the part of
-    it before new input woke the model."""
-    asked = _sleep_seconds(item)
-    started, ended = item.get("startedAtMs"), item.get("completedAtMs")
-    if (
-        isinstance(started, (int, float)) and isinstance(ended, (int, float))
-        and not isinstance(started, bool) and not isinstance(ended, bool)
-        and ended >= started
-    ):
-        slept = (ended - started) / 1000.0
+def _sleep_result(
+    asked: float, started_ms: float | None, ended_ms: float | None,
+) -> str:
+    """What a completed sleep of ``asked`` seconds did: its whole length, or
+    the part of it before new input woke the model."""
+    if started_ms and ended_ms and ended_ms >= started_ms:
+        slept = (ended_ms - started_ms) / 1000.0
         if slept < asked - 1.0:
             return f"Woke after {_span(slept)} of {_span(asked)}"
     return f"Rested {_span(asked)}"
@@ -1287,6 +1293,9 @@ class CodexClient(AgentClient):
         # The open ``sleep`` items (the main thread's and sub-agents'):
         # item id -> when it ends, on the monotonic clock.
         self._sleeps: dict[str, float] = {}
+        # sleep item id -> when it started (ms), for what the rest says when
+        # it ends.
+        self._sleep_starts: dict[str, float] = {}
         # The agentMessage item whose text went out last, while nothing but
         # text followed it: the next answer starts a new paragraph.
         self._last_message: str | None = None
@@ -1676,6 +1685,7 @@ class CodexClient(AgentClient):
         self._steer_ids.clear()
         self._arrived_steers.clear()
         self._sleeps.clear()
+        self._sleep_starts.clear()
         self._last_message = None
         self._ultracode_usage = None
         self._ultracode_estimated_cost = 0.0
@@ -1924,9 +1934,13 @@ class CodexClient(AgentClient):
                     data["result"] = text
             return [ev.SystemEvent(subtype="task_notification", data=data)]
         if method == "item/started":
-            return await self._map_item_started(params.get("item") or {}, owner=agent)
+            return await self._map_item_started(
+                params.get("item") or {}, owner=agent, params=params,
+            )
         if method == "item/completed":
-            return await self._map_item_completed(params.get("item") or {}, owner=agent)
+            return await self._map_item_completed(
+                params.get("item") or {}, owner=agent, params=params,
+            )
         if method == "thread/tokenUsage/updated":
             return self._subagent_token_usage(agent, params.get("tokenUsage"))
         return []
@@ -2047,10 +2061,14 @@ class CodexClient(AgentClient):
                 out.append(ev.ThinkingDelta(text=str(delta)))
 
         elif method == "item/started":
-            out.extend(await self._map_item_started(params.get("item") or {}))
+            out.extend(await self._map_item_started(
+                params.get("item") or {}, params=params,
+            ))
 
         elif method == "item/completed":
-            out.extend(await self._map_item_completed(params.get("item") or {}))
+            out.extend(await self._map_item_completed(
+                params.get("item") or {}, params=params,
+            ))
 
         elif method == "thread/tokenUsage/updated":
             usage = params.get("tokenUsage") or {}
@@ -2186,10 +2204,11 @@ class CodexClient(AgentClient):
 
     async def _map_item_started(
         self, item: dict, owner: _SubAgent | None = None,
+        params: dict | None = None,
     ) -> list[ev.AgentEvent]:
         """The events of an ``item/started``. ``owner``: the sub-agent whose
         thread the item is on (its events become sidechain events), ``None``
-        for this client's thread."""
+        for this client's thread. ``params``: the notification's own fields."""
         item_id = str(item.get("id") or "")
         item_type = str(item.get("type") or "")
         if item_id:
@@ -2297,14 +2316,17 @@ class CodexClient(AgentClient):
             # its length is no silence of a hung app-server
             # (_sleep_allowance).
             seconds = min(_sleep_seconds(item), _MAX_SLEEP_SECONDS)
+            started_ms = _stamp(params or {}, item, "startedAtMs")
             if item_id:
                 self._sleeps[item_id] = time.monotonic() + seconds
+                if started_ms:
+                    self._sleep_starts[item_id] = started_ms
             out.append(ev.ToolUse(
                 tool_use_id=item_id or None,
                 name="Sleep",
                 input={
                     "duration_ms": int(seconds * 1000),
-                    "until": _sleep_end(item, seconds),
+                    "until": _sleep_end(started_ms, seconds),
                 },
             ))
         elif owner is None and (
@@ -2333,10 +2355,11 @@ class CodexClient(AgentClient):
 
     async def _map_item_completed(
         self, item: dict, owner: _SubAgent | None = None,
+        params: dict | None = None,
     ) -> list[ev.AgentEvent]:
-        """The events of an ``item/completed`` (``owner`` as for
-        :meth:`_map_item_started`). A sub-agent's answer and reasoning are
-        mapped here, whole, not from their deltas."""
+        """The events of an ``item/completed`` (``owner`` and ``params`` as
+        for :meth:`_map_item_started`). A sub-agent's answer and reasoning
+        are mapped here, whole, not from their deltas."""
         item_id = str(item.get("id") or "")
         item_type = str(item.get("type") or "")
         started = self._items.pop(item_id, None)
@@ -2360,9 +2383,17 @@ class CodexClient(AgentClient):
                 out.append(ev.TextDelta(text=self._paragraph(item_id) + text))
         elif item_type == "sleep":
             self._sleeps.pop(item_id, None)
+            note = params or {}
+            started_ms = (
+                self._sleep_starts.pop(item_id, None)
+                or _stamp(note, item, "startedAtMs")
+            )
             out.append(ev.ToolResult(
                 tool_use_id=item_id or None,
-                content=_sleep_result(item),
+                content=_sleep_result(
+                    _sleep_seconds(item), started_ms,
+                    _stamp(note, item, "completedAtMs"),
+                ),
                 is_error=False,
             ))
         elif item_type == "reasoning" and owner is not None:

@@ -166,13 +166,11 @@ export function offersDaybreak(options: ChatState['backendOptions'], model: stri
  */
 export const PERSISTENT_EFFORT = 'persistent';
 
-/** The sources of the sessions that no person talks in. */
-const UNATTENDED_SOURCES = ['cron', 'hook', 'agent'];
-
 /**
- * Whether a chat can pick Persistent mode: a Codex chat with a person, on a
+ * Whether a chat can pick Persistent mode: a Codex chat of the web UI, on a
  * model that the signed-in Codex account may run in it (`persistent_models`
- * of the Codex option in GET /api/models). The server refuses the others.
+ * of the Codex option in GET /api/models). The server refuses the others:
+ * only a message of the web chat reaches a turn that is open for hours.
  */
 export function offersPersistent(
   options: ChatState['backendOptions'],
@@ -180,7 +178,7 @@ export function offersPersistent(
   model: string | null | undefined,
   source: string = 'web',
 ): boolean {
-  return backend === 'codex' && !!model && !UNATTENDED_SOURCES.includes(source)
+  return backend === 'codex' && !!model && source === 'web'
     && (options.find(o => o.id === 'codex')?.persistent_models ?? []).includes(model);
 }
 

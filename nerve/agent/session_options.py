@@ -22,7 +22,6 @@ from typing import TYPE_CHECKING
 
 from nerve.agent.backends.base import BackendError
 from nerve.agent.effort import PERSISTENT, normalize_effort
-from nerve.db.sessions import SPAWNED_SOURCE, SYSTEM_SOURCES
 
 if TYPE_CHECKING:
     from nerve.agent.engine import AgentEngine
@@ -30,9 +29,12 @@ if TYPE_CHECKING:
 # The names of the agent backends in error messages.
 BACKEND_LABELS = {"claude": "Claude", "codex": "Codex", "antigravity": "Antigravity"}
 
-# The sources of the sessions that no person talks in: cron and hook runs, and
-# the sessions that another session starts. Persistent mode is not for them.
-_UNATTENDED_SOURCES = frozenset({*SYSTEM_SOURCES, SPAWNED_SOURCE})
+# The source of the sessions that can pick Persistent mode: a chat in the web
+# UI. One turn of the mode stays open for hours, and only a message of the
+# web chat goes into a running turn (and ends a rest). A message of a channel
+# or of the API waits until the turn ends, and a cron, hook or spawned
+# session has no person to write at all.
+_PERSISTENT_SOURCES = frozenset({"web"})
 
 
 class SessionOptionsError(ValueError):
@@ -65,15 +67,15 @@ async def check_persistent(
     """Refuse Persistent mode for a session that cannot run it.
 
     One turn of it can stay open for hours, so it is a person's pick for a
-    chat: a session that runs without a person does not get it (400). Nor
-    does a session of a backend that has no such mode, or on a model that
-    does not list it for the signed-in account (400). While nothing can tell
-    which models list it, the answer is 503. Raises
-    :class:`SessionOptionsError`.
+    chat in the web UI, where a new message reaches the open turn: a session
+    of any other source does not get it (400). Nor does a session of a
+    backend that has no such mode, or on a model that does not list it for
+    the signed-in account (400). While nothing can tell which models list
+    it, the answer is 503. Raises :class:`SessionOptionsError`.
     """
-    if source in _UNATTENDED_SOURCES:
+    if source not in _PERSISTENT_SOURCES:
         raise SessionOptionsError(
-            "Persistent mode is for a chat with a person: a session of "
+            "Persistent mode is for a chat in the web UI: a session of "
             f"source {source!r} cannot use it",
         )
     list_models = getattr(engine._backends.get(backend), "persistent_models", None)

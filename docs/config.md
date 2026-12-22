@@ -1307,11 +1307,14 @@ run's `effort` take the levels only.
 - **Where it shows.** The effort picker of a Codex chat lists `persistent`
   when the Codex model catalog lists that effort for the chat's model and the
   signed-in account. Other chats do not show it.
-- **Who can pick it.** A chat with a person. `POST /api/sessions` and
-  `PATCH /api/sessions/{id}` answer `400` for a cron or hook session, for a
-  session that another session started, for a session of another backend and
-  for a model that does not list the mode, and `503` while Codex cannot say
-  which models list it.
+- **Who can pick it.** A chat in the web UI. A turn of the mode stays open
+  for hours, and only a message of the web chat goes into a running turn
+  (and ends a rest): a message of a channel or of the API would wait until
+  the turn ends. `POST /api/sessions` and `PATCH /api/sessions/{id}` answer
+  `400` for a session of any other source (a channel, the API, cron, a hook,
+  a session that another session started), for a session of another backend
+  and for a model that does not list the mode, and `503` while Codex cannot
+  say which models list it.
 - **On.** Each turn of the chat asks for the mode (`effort: "persistent"` on
   `turn/start`) in place of a level of `codex.effort_map`. A per-run effort
   wins over it, as over any pick. The backend notes of the chat get one more
@@ -1347,8 +1350,8 @@ paragraphs. Before, their texts ran together.
 Known limits:
 
 - A restart of Nerve ends an open turn.
-- The mode is checked in the web chat. A chat on a channel gets the text of
-  an open turn as that channel delivers a running turn.
+- Outside the mode, a chat on a channel gets the text of an open turn as
+  that channel delivers a running turn. Only the web chat was checked.
 
 ### Antigravity backend (Gemini)
 

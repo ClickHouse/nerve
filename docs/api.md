@@ -1090,7 +1090,7 @@ Response: { "id": "a1b2c3d4", "title": "My Session", "source": "web", "effort": 
 or `max`. Omitted or `null` means Default: `agent.effort`, or
 `agent.cron_effort` for cron and hook turns. An unknown level answers `400`.
 `persistent` asks for Codex's Persistent mode, in which one turn stays open
-for hours. Only a chat with a person on a Codex model that lists the mode
+for hours. Only a chat of the web UI on a Codex model that lists the mode
 takes it: `400` otherwise, `503` while Codex cannot say which models list it
 (see [Persistent mode](config.md#persistent-mode-per-chat-effort)).
 Every session payload carries `effort` (`null` for Default). The runtime gets

@@ -220,6 +220,7 @@ describe('ChatInput effort picker: Persistent mode', () => {
     ['a Claude chat', () => realChat('model-a')],
     ['a Codex model that does not list it', () => codexChat(PLAIN)],
     ['a cron chat', () => codexChat(LONG, null, 'cron')],
+    ['a chat of a channel', () => codexChat(LONG, null, 'telegram')],
   ])('is not offered in %s', async (_, arrange) => {
     arrange();
     await renderComposer();
