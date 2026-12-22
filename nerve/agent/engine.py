@@ -2124,11 +2124,10 @@ class AgentEngine:
     _WAKEUP_MAX_DELAY = 3600
 
     @classmethod
-    def _wakeup_fire_at(cls, delay_seconds: Any) -> str:
-        """Compute a UTC ISO fire time from a wakeup's ``delaySeconds``.
+    def _wakeup_delay(cls, delay_seconds: Any) -> int:
+        """The delay of a wakeup in whole seconds, from its ``delaySeconds``.
 
-        Non-finite or out-of-range values are coerced into ``[60, 3600]``
-        seconds from now.
+        Non-finite or out-of-range values are coerced into ``[60, 3600]``.
         """
         try:
             delay = float(delay_seconds)
@@ -2140,8 +2139,15 @@ class AgentEngine:
             delay = float(cls._WAKEUP_MAX_DELAY)
         elif delay == float("-inf"):
             delay = float(cls._WAKEUP_MIN_DELAY)
-        delay = max(cls._WAKEUP_MIN_DELAY, min(cls._WAKEUP_MAX_DELAY, round(delay)))
-        fire_at = datetime.now(timezone.utc) + timedelta(seconds=delay)
+        return int(max(cls._WAKEUP_MIN_DELAY, min(cls._WAKEUP_MAX_DELAY, round(delay))))
+
+    @classmethod
+    def _wakeup_fire_at(cls, delay_seconds: Any) -> str:
+        """Compute a UTC ISO fire time from a wakeup's ``delaySeconds``
+        (:meth:`_wakeup_delay` from now)."""
+        fire_at = datetime.now(timezone.utc) + timedelta(
+            seconds=cls._wakeup_delay(delay_seconds),
+        )
         return fire_at.isoformat()
 
     @classmethod

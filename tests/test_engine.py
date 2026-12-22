@@ -1287,6 +1287,40 @@ class TestBuildHooksBackgroundPermissions:
         assert "Read" in matchers
 
 
+class TestBuildHooksWakeupOfTheMainLoop:
+    """A wakeup runs the session. A sub-agent that schedules one would
+    replace the session's pending wakeup with a prompt of its own."""
+
+    @staticmethod
+    def _hook():
+        hooks = _make_hook_backend(True)._build_hooks(_hook_spec("sess-w"))
+        (matcher,) = [
+            m for m in hooks["PreToolUse"]
+            if m.matcher == "mcp__nerve__schedule_wakeup"
+        ]
+        return matcher.hooks[0]
+
+    @pytest.mark.asyncio
+    async def test_the_main_loop_is_not_decided_here(self):
+        out = await self._hook()(
+            {"tool_name": "mcp__nerve__schedule_wakeup"}, "tid", None,
+        )
+        assert out == {"hookSpecificOutput": {"hookEventName": "PreToolUse"}}
+
+    @pytest.mark.asyncio
+    async def test_a_sub_agent_is_refused(self):
+        out = await self._hook()(
+            {
+                "tool_name": "mcp__nerve__schedule_wakeup",
+                "agent_id": "a1b2", "agent_type": "general-purpose",
+            },
+            "tid", None,
+        )
+        spec = out["hookSpecificOutput"]
+        assert spec["permissionDecision"] == "deny"
+        assert "main conversation" in spec["permissionDecisionReason"]
+
+
 # ---------------------------------------------------------------------------
 # _model_family — serving-model identifier normalization
 # ---------------------------------------------------------------------------

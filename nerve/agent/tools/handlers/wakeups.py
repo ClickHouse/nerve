@@ -102,11 +102,14 @@ async def schedule_wakeup_handler(ctx: ToolContext, args: dict) -> ToolResult:
             "No wakeup scheduled: a non-empty `prompt` is required.",
             is_error=True,
         )
+    # The delay that applies, which is not the one asked for when that is
+    # outside the limits. The web chat's wakeup card reads this sentence.
+    delay = ctx.engine._wakeup_delay(args.get("delaySeconds"))
     fire_at = ctx.engine._wakeup_fire_at(args.get("delaySeconds"))
     return ToolResult.text(
-        f"Wakeup #{wakeup_id} scheduled (~{fire_at} UTC). This session will "
-        "be re-invoked with your prompt then. Omit further scheduling to "
-        "stop the loop."
+        f"Wakeup #{wakeup_id} scheduled in {delay}s (~{fire_at} UTC). This "
+        "session will be re-invoked with your prompt then. Omit further "
+        "scheduling to stop the loop."
     )
 
 
@@ -117,7 +120,8 @@ WAKEUP_SPECS = [
             "Schedule this session to wake up again after a delay (60–3600s) "
             "with a prompt for your future self. Use for monitoring loops and "
             "deferred follow-ups. The wakeup re-invokes THIS session. A "
-            "session has one pending wakeup: a new call replaces it."
+            "session has one pending wakeup: a new call replaces it. "
+            "Instructions that name `ScheduleWakeup` mean this tool."
         ),
         input_schema=SCHEDULE_WAKEUP_SCHEMA,
         handler=schedule_wakeup_handler,

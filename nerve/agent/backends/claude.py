@@ -129,6 +129,10 @@ _MODEL_ALIAS_ENV_VARS: dict[str, str] = {
     "fable": "ANTHROPIC_DEFAULT_FABLE_MODEL",
 }
 
+# ``schedule_wakeup`` as the CLI names it: a tool of the session's own
+# server, the "nerve" entry of ``_build_mcp_servers``.
+_WAKEUP_TOOL = "mcp__nerve__schedule_wakeup"
+
 # The CLI keeps a session's history in ~/.claude/projects/<name>/, where
 # <name> is the cwd with every character outside [a-zA-Z0-9] replaced by
 # '-'. When that name is longer than _PROJECT_DIR_MAX_LEN, the CLI cuts it
@@ -1269,8 +1273,9 @@ class ClaudeBackend:
     def _build_hooks(self, spec: SessionSpec) -> dict:
         """Build SDK hooks for this session.
 
-        PreToolUse: file snapshots (Edit/Write/NotebookEdit) and image
-        validation (Read), and on every tool the effort the main loop or a
+        PreToolUse: file snapshots (Edit/Write/NotebookEdit), image
+        validation (Read), the refusal of a sub-agent's ``schedule_wakeup``,
+        and on every tool the effort the main loop or a
         sub-agent runs at, reported once per agent via
         ``spec.observe_effort``. PostToolUse: on every tool, when
         ``spec.elapsed_note`` gives one, a note with the time and how long
@@ -1329,6 +1334,30 @@ class ClaudeBackend:
                     },
                 }
 
+            return {"hookSpecificOutput": {"hookEventName": "PreToolUse"}}
+
+        async def _main_loop_wakeup_hook(hook_input, tool_use_id, context):
+            """PreToolUse on ``schedule_wakeup``: refuse a sub-agent's call.
+
+            A wakeup runs the session, not the sub-agent that asked for it:
+            the session would get a prompt written for the sub-agent, in
+            place of the wakeup that the session itself has pending. The
+            hook input names the sub-agent (``agent_id``); the tool's
+            handler does not see who calls.
+            """
+            if hook_input.get("agent_id"):
+                return {
+                    "hookSpecificOutput": {
+                        "hookEventName": "PreToolUse",
+                        "permissionDecision": "deny",
+                        "permissionDecisionReason": (
+                            "Only the session's main conversation can schedule "
+                            "a wakeup: it runs the whole session, not this "
+                            "sub-agent. Wait in this turn, or report what "
+                            "should be checked later."
+                        ),
+                    }
+                }
             return {"hookSpecificOutput": {"hookEventName": "PreToolUse"}}
 
         async def _elapsed_note_hook(hook_input, tool_use_id, context):
@@ -1448,6 +1477,7 @@ class ClaudeBackend:
         pre_tool_use = [
             HookMatcher(matcher="Edit|Write|NotebookEdit", hooks=[_snapshot_hook]),
             HookMatcher(matcher="Read", hooks=[_validate_image_hook]),
+            HookMatcher(matcher=_WAKEUP_TOOL, hooks=[_main_loop_wakeup_hook]),
         ]
         # Catch-all permission grant so background sub-agents inherit the
         # foreground's tool permissions. Registered last so the snapshot/

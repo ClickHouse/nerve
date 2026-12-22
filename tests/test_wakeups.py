@@ -1,4 +1,4 @@
-"""Tests for the ScheduleWakeup harness.
+"""Tests for session wakeups (the ``schedule_wakeup`` tool).
 
 Covers three layers:
   * ``AgentEngine._wakeup_fire_at`` — delaySeconds clamping.

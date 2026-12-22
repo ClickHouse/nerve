@@ -40,15 +40,18 @@ export function ScheduleWakeupBlock({ block }: { block: ToolCallBlockData }) {
   const reason = typeof input.reason === 'string' ? input.reason : '';
   const prompt = typeof input.prompt === 'string' ? input.prompt : '';
 
-  // Parse the result to surface the wall-clock time of the wakeup and, for
-  // the CLI's tool, the actual (clamped) delay. Nerve's tool returns
-  // "Wakeup #N scheduled (~<ISO time> UTC). ..."; the CLI returned plain text
-  // of the form "Next wakeup scheduled for HH:MM:SS (in Ns). ...", and some
-  // older / experimental builds a JSON object with `scheduledFor`,
-  // `clampedDelaySeconds`, `wasClamped` — accept each shape.
+  // Parse the result to surface the wall-clock time of the wakeup and the
+  // actual (clamped) delay. Nerve's tool returns
+  // "Wakeup #N scheduled in Ns (~<ISO time> UTC). ..." (without "in Ns" in
+  // older conversations); the CLI returned plain text of the form
+  // "Next wakeup scheduled for HH:MM:SS (in Ns). ...", and some older /
+  // experimental builds a JSON object with `scheduledFor`,
+  // `clampedDelaySeconds`, `wasClamped` — accept each shape. A result of no
+  // such shape scheduled nothing (a refusal).
   let scheduledTimeLabel = '';
   let clampedDelaySeconds = 0;
   let wasClamped = false;
+  let scheduled = false;
   if (block.result !== undefined && !block.isError) {
     const text = extractResultText(block.result);
     let parsedJson = false;
@@ -61,6 +64,7 @@ export function ScheduleWakeupBlock({ block }: { block: ToolCallBlockData }) {
         if (typeof parsed.clampedDelaySeconds === 'number') clampedDelaySeconds = parsed.clampedDelaySeconds;
         if (typeof parsed.wasClamped === 'boolean') wasClamped = parsed.wasClamped;
         parsedJson = true;
+        scheduled = true;
       }
     } catch { /* fall through to text parser */ }
     if (!parsedJson) {
@@ -70,12 +74,23 @@ export function ScheduleWakeupBlock({ block }: { block: ToolCallBlockData }) {
         scheduledTimeLabel = m[1].split(':').slice(0, 2).join(':');
         clampedDelaySeconds = parseInt(m[2], 10);
         wasClamped = clampedDelaySeconds !== delaySeconds && delaySeconds > 0;
+        scheduled = true;
       }
-      // "Wakeup #N scheduled (~2030-01-02T03:04:05+00:00 UTC)."
-      const iso = /scheduled \(~(\S+) UTC\)/.exec(text);
-      if (iso) scheduledTimeLabel = formatScheduledFor(Date.parse(iso[1]));
+      // "Wakeup #N scheduled in 3600s (~2030-01-02T03:04:05+00:00 UTC)."
+      const nerve = /scheduled(?: in (\d+)s)? \(~(\S+) UTC\)/.exec(text);
+      if (nerve) {
+        scheduledTimeLabel = formatScheduledFor(Date.parse(nerve[2]));
+        if (nerve[1]) {
+          clampedDelaySeconds = parseInt(nerve[1], 10);
+          // The tool rounds the delay it is asked for: under a second is no clamp.
+          wasClamped = delaySeconds > 0 && Math.abs(clampedDelaySeconds - delaySeconds) >= 1;
+        }
+        scheduled = true;
+      }
     }
   }
+  // The call ended and no wakeup is pending: an error, or a refusal in words.
+  const notScheduled = block.result !== undefined && !scheduled;
 
   const effectiveDelay = clampedDelaySeconds || delaySeconds;
   const delayLabel = effectiveDelay ? formatDelay(effectiveDelay) : '';
@@ -89,12 +104,15 @@ export function ScheduleWakeupBlock({ block }: { block: ToolCallBlockData }) {
       >
         {isRunning
           ? <Loader2 size={14} className="text-accent animate-spin shrink-0" />
-          : <Clock size={14} className={`shrink-0 ${block.isError ? 'text-error' : 'text-hue-cyan'}`} />
+          : <Clock size={14} className={`shrink-0 ${notScheduled ? 'text-error' : 'text-hue-cyan'}`} />
         }
         <span className="text-sm leading-tight font-medium text-text-secondary shrink-0 whitespace-nowrap">
           Schedule wakeup
         </span>
-        {delayLabel && (
+        {notScheduled && (
+          <span className="text-xs text-error shrink-0">not scheduled</span>
+        )}
+        {!notScheduled && delayLabel && (
           <span className="text-xs text-text-muted shrink-0">
             in {delayLabel}
             {timeLabel ? ` · ${timeLabel}` : ''}
@@ -111,10 +129,12 @@ export function ScheduleWakeupBlock({ block }: { block: ToolCallBlockData }) {
 
       {expanded && (
         <div className="border-t border-border">
-          <div className="px-3 py-2 text-xs text-text-faint italic">
-            Nerve runs this session again at that time, with the prompt
-            below. A new wakeup replaces one that is still pending.
-          </div>
+          {scheduled && (
+            <div className="px-3 py-2 text-xs text-text-faint italic">
+              Nerve runs this session again at that time, with the prompt
+              below. A new wakeup replaces one that is still pending.
+            </div>
+          )}
 
           {prompt && (
             <div className="px-3 py-2 border-t border-border-subtle">
@@ -125,7 +145,7 @@ export function ScheduleWakeupBlock({ block }: { block: ToolCallBlockData }) {
             </div>
           )}
 
-          {block.isError && block.result !== undefined && (
+          {notScheduled && block.result !== undefined && (
             <div className="px-3 py-2 border-t border-border-subtle">
               <pre className="text-xs text-error whitespace-pre-wrap">
                 {extractResultText(block.result)}

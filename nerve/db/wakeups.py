@@ -1,9 +1,10 @@
 """Session wakeup data access methods (wakeup harness).
 
 A *wakeup* is a one-shot, self-scheduled prompt the model requested via
-the ``schedule_wakeup`` tool. Rows are written by the tool's handler and
-consumed by the cron-service sweep, which fires the prompt through
-``engine.run(..., source="wakeup")`` at ``fire_at``.
+the ``schedule_wakeup`` tool. Rows are written by the tool's handler (and
+by "Run later" in the web chat, for a message that a person defers) and
+consumed by the cron-service sweep, which fires the prompt in its session
+at ``fire_at``.
 
 Each row records who scheduled it (``created_by_actor_id``) and on whose
 behalf (``caused_by_actor_id``). The turn that the wakeup fires runs in its
