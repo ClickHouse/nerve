@@ -235,6 +235,24 @@ class TestTheTurnsEffort:
         assert not client.runs_persistent()
         assert client.turn_effort() == "high"
 
+    @pytest.mark.asyncio
+    async def test_a_reroute_of_one_answer_does_not_end_the_mode(self, tmp_path):
+        """A reroute changes the model that served one answer. The next turn
+        still asks for the thread's model, so for the mode."""
+        client = _client(tmp_path, persistent=True)
+        await client._map_notification("model/rerouted", {"toModel": PLAIN})
+        assert client.model == PLAIN
+        assert client.runs_persistent()
+        assert client.turn_effort() == PERSISTENT
+
+    @pytest.mark.asyncio
+    async def test_a_level_follows_the_model_of_the_thread_after_a_reroute(self, tmp_path):
+        client = _client(tmp_path)
+        client._model_efforts["m-small"] = ["low"]
+        await client._map_notification("model/rerouted", {"toModel": "m-small"})
+        assert client.model == "m-small"
+        assert client.turn_effort() == "high"
+
     def test_the_notes_say_how_to_wait_only_in_the_mode(self, tmp_path):
         client = _client(tmp_path, persistent=True)
         backend = client._backend

@@ -1458,11 +1458,15 @@ class CodexClient(AgentClient):
 
     def runs_persistent(self) -> bool:
         """Whether the turns run in Codex's Persistent mode: the chat asks
-        for it, and the catalog entry of the model lists it. A model that
-        does not list it refuses a turn that asks for it."""
-        return self._persistent and PERSISTENT in (
-            self._model_efforts.get(self.model) or []
-        )
+        for it, and the catalog entry of the thread's model lists it. A model
+        that does not list it refuses a turn that asks for it."""
+        return self._persistent and PERSISTENT in self._thread_efforts()
+
+    def _thread_efforts(self) -> list[str]:
+        """The efforts that the thread's model takes. A turn asks for that
+        model, also after a reroute: the model that served the last answer
+        (``model``) does not decide the effort of the next turn."""
+        return self._model_efforts.get(self._thread_model) or []
 
     def turn_effort(self) -> str | None:
         """The reasoning effort for the next turn.
@@ -1482,14 +1486,14 @@ class CodexClient(AgentClient):
             logger.info(
                 "Codex model %s does not list Persistent mode; session %s "
                 "runs at its default effort",
-                self.model, self._spec.session_id[:8],
+                self._thread_model, self._spec.session_id[:8],
             )
         effort = self._backend.map_effort(self._spec.effort)
-        clamped = clamp_effort(effort, self._model_efforts.get(self.model) or [])
+        clamped = clamp_effort(effort, self._thread_efforts())
         if clamped != effort:
             logger.info(
                 "Codex model %s does not advertise effort %r; sending %r",
-                self.model, effort, clamped,
+                self._thread_model, effort, clamped,
             )
         return clamped
 
