@@ -228,3 +228,48 @@ class FakeMcp:
             self._server.should_exit = True
         if self._thread is not None:
             self._thread.join(timeout=5)
+
+
+class ClosingPort:
+    """A TCP port in front of ``target`` that closes the first ``refuse``
+    connections without an answer (every one when ``refuse`` is ``None``), as
+    an MCP gateway over its connection limit does, and forwards the others."""
+
+    def __init__(self, target: int, refuse: int | None = None) -> None:
+        self.target = target
+        self.refuse = refuse
+        self.refused = 0
+        self._listener = socket.create_server(("127.0.0.1", 0), backlog=64)
+        self.port = self._listener.getsockname()[1]
+        threading.Thread(target=self._serve, daemon=True).start()
+
+    def _serve(self) -> None:
+        while True:
+            try:
+                conn, _ = self._listener.accept()
+            except OSError:
+                return  # stopped
+            if self.refuse is None or self.refused < self.refuse:
+                self.refused += 1
+                conn.recv(65536)
+                conn.close()
+                continue
+            upstream = socket.create_connection(("127.0.0.1", self.target))
+            for source, sink in ((conn, upstream), (upstream, conn)):
+                threading.Thread(target=self._pump, args=(source, sink), daemon=True).start()
+
+    @staticmethod
+    def _pump(source: socket.socket, sink: socket.socket) -> None:
+        try:
+            while data := source.recv(65536):
+                sink.sendall(data)
+        except OSError:
+            pass
+        for sock in (source, sink):
+            try:
+                sock.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+
+    def stop(self) -> None:
+        self._listener.close()

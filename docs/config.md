@@ -1371,6 +1371,17 @@ model (not a lazily loaded tool). The web UI shows the built-in tools as
 allowed; on a locked instance, a built-in tool that writes a file refuses the
 reviewed config paths, as `Write` and `Edit` do on Claude.
 
+**An MCP server that does not load.** The harness connects the MCP servers at
+its first turn, and that turn fails when one server does not load. Nerve then
+waits one second, sends each HTTP server an `initialize` request, and
+continues the turn in a new harness with the servers that answer. A server
+that answers and still does not load is left out at the next start. The model
+gets a note with the names of the missing servers, and the session's event log
+gets an `antigravity_status` event with the reasons. The session has no tools
+of a missing server until its harness starts again, for example after the idle
+timeout (`sessions.client_idle_timeout_minutes`). Nerve's own server is
+required: without it, the turn fails.
+
 **System prompt.** Nerve's prompt replaces Antigravity's default prompt, with
 a short block of backend notes.
 
