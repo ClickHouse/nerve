@@ -10,7 +10,9 @@ operator chose at setup (the Mode step's selection, read back from
 (:mod:`nerve.onboarding_environment`), because the agent's first turn calls no
 tool before it speaks. When the agent has the skills library of its
 organization, the message also has the step that searches it and offers the
-skills that fit on a card (:func:`_library_on`). The agent calls the ``onboarding_done`` tool
+skills that fit on a card (:func:`_library_on`). When the agent has the hosting
+platform's MCP server, the message also has the step that suggests MCP servers
+that fit the work (:func:`_mcp_servers_on`). The agent calls the ``onboarding_done`` tool
 after the person confirmed the setup and the agent applied it
 (:func:`complete`). A person can skip onboarding on the setup page
 (:func:`skip`).
@@ -218,6 +220,17 @@ def _library_on(engine: "AgentEngine") -> bool:
     return config is not None and library_tools_offered(config, getattr(engine, "library", None))
 
 
+def _mcp_servers_on(engine: "AgentEngine") -> bool:
+    """Whether the agent can read which MCP servers a person can give it:
+    the MCP gateway's catalog, read in external mode only, lists the hosting
+    platform's own server."""
+    from nerve.agent.prompts import PLATFORM_MCP_SERVER
+
+    return engine.managed_mcp and any(
+        server.name == PLATFORM_MCP_SERVER for server in engine.current_mcp_servers()
+    )
+
+
 async def _person_name(db: "Database", cause: "ActorOrId | None") -> str:
     """The display name of the person the conversation is for, else ``""``.
 
@@ -323,6 +336,7 @@ async def start(
             memory_backend=engine.config.memory.backend,
             agent_name=agent_name,
             library=_library_on(engine),
+            mcp_servers=_mcp_servers_on(engine),
         )
     else:
         # The description as written: a free-text one from ``nerve init``,

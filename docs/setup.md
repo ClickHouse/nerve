@@ -410,6 +410,16 @@ Then:
    agent installs nothing. The plan then lists the library skills you
    installed, and a new skill only for work that no library skill covers.
    Without the library, the hidden instruction has no text about it.
+   **With the MCP server of the hosting platform** (a hosted agent whose MCP
+   gateway lists the server `nerve-cloud`), the agent also reads which MCP
+   servers are offered to it and off, need a sign-in, or can be added. Just
+   before the plan it suggests at most three that the work needs, in one
+   message: what each does for the work, which data it opens, what you must
+   do, and the link to the page in the console. You turn them on there and
+   write in the chat; the agent then tests each one and plans the jobs around
+   it. It does not suggest again what you leave off. A server that only an
+   administrator can add goes under what it needs from you. When no server
+   fits, it suggests nothing.
 3. **It proposes the setup as a plan** once the findings and your answers
    are in, in Claude Code's plan mode. The plan has fixed headings: what it
    understood, what it found, the `TASK.md` sections (a worker), the cron
