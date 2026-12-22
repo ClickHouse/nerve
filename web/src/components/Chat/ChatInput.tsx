@@ -1,7 +1,7 @@
 import { useState, useRef, useEffect, useLayoutEffect, useCallback, type KeyboardEvent, type ClipboardEvent, type DragEvent, type MouseEvent as ReactMouseEvent } from 'react';
 import { ArrowUp, X, Plus, Trash2, Sparkles, HelpCircle, StickyNote, Paperclip, FileText, Loader2, Repeat, MoreHorizontal, Clock, ChevronRight } from '../ui/icons';
 import { Button, IconButton, Select, TextField } from '../ui';
-import { useChatStore, EMPTY_REVIEW_LOOP, registerComposerFlush, daybreakPrograms, offersDaybreak } from '../../stores/chatStore';
+import { useChatStore, EMPTY_REVIEW_LOOP, registerComposerFlush, daybreakPrograms, offersDaybreak, offersPersistent, PERSISTENT_EFFORT } from '../../stores/chatStore';
 import type { QuoteAction, QuoteEntry } from '../../stores/chatStore';
 import { useAgentStore } from '../../stores/agentStore';
 import { useIsTouch } from '../../hooks/useMediaQuery';
@@ -246,8 +246,14 @@ export function ChatInput({ onSend, onStop, isStreaming, disabled, seed = null }
   const newChatEffort = useChatStore(s => s.newChatEffort);
   const setNewChatEffort = useChatStore(s => s.setNewChatEffort);
   const setSessionEffort = useChatStore(s => s.setSessionEffort);
+  // Persistent mode (the effort `persistent`) is offered where the chat can
+  // run it. A new chat shows the pick only while its model offers it; a
+  // session keeps its pick over a model change and then runs at the default.
+  const persistentOffered = offersPersistent(
+    backendOptions, activeBackend, currentModel, isVirtualChat ? 'web' : activeSessionRow?.source,
+  );
   const currentEffort = isVirtualChat
-    ? newChatEffort
+    ? (newChatEffort === PERSISTENT_EFFORT && !persistentOffered ? null : newChatEffort)
     : (activeSessionRow?.effort ?? null);
   // Levels the current model takes: absent from the map = all of them,
   // [] = effort doesn't apply to it (e.g. a local Ollama model).
@@ -967,7 +973,9 @@ export function ChatInput({ onSend, onStop, isStreaming, disabled, seed = null }
                 ? "Effort doesn't apply to this model"
                 : liveAgents > 0
                   ? `Switching effort restarts the runtime and would stop ${liveAgents} running agent${liveAgents === 1 ? '' : 's'}`
-                  : 'Reasoning effort for this chat; subagents inherit it (other chats keep theirs)'}
+                  : currentEffort === PERSISTENT_EFFORT && persistentOffered
+                    ? 'Persistent mode: a turn can stay open for hours while the model waits and reports'
+                    : 'Reasoning effort for this chat; subagents inherit it (other chats keep theirs)'}
               // Looks like the model menu's trigger beside it: no box, h-8.
               className="h-8 py-0 px-2 shrink-0 truncate max-w-[140px] rounded-lg border-0 bg-transparent text-sm text-text-secondary hover:bg-surface-hover"
             >
@@ -984,10 +992,20 @@ export function ChatInput({ onSend, onStop, isStreaming, disabled, seed = null }
                   </option>
                 );
               })}
+              {/* Persistent mode, where the chat can run it. A chat that
+                  holds it on a model without it keeps the pick and says
+                  what it runs at. */}
+              {(persistentOffered || currentEffort === PERSISTENT_EFFORT) && (
+                <option value={PERSISTENT_EFFORT}>
+                  {persistentOffered
+                    ? PERSISTENT_EFFORT
+                    : `${PERSISTENT_EFFORT} → ${effectiveDefault ?? 'default'}`}
+                </option>
+              )}
               {/* An effort outside the five levels (set through the API by
                   an older or newer server) stays visible instead of the
                   control silently snapping to Default. */}
-              {currentEffort && !EFFORT_LEVELS.includes(currentEffort) && (
+              {currentEffort && currentEffort !== PERSISTENT_EFFORT && !EFFORT_LEVELS.includes(currentEffort) && (
                 <option value={currentEffort}>{currentEffort}</option>
               )}
             </Select>

@@ -14,9 +14,13 @@ from pydantic import BaseModel, Field
 
 from nerve.agent.backends.base import BackendError
 from nerve.agent.backends.codex import daybreak
-from nerve.agent.effort import normalize_effort, session_effort
+from nerve.agent.effort import PERSISTENT, normalize_effort, session_effort
 from nerve.agent.interactive import get_awaiting_ids
-from nerve.agent.session_options import SessionOptionsError, resolve_session_options
+from nerve.agent.session_options import (
+    SessionOptionsError,
+    check_persistent,
+    resolve_session_options,
+)
 from nerve.config import get_config
 from nerve.gateway.auth import require_auth
 from nerve.gateway.routes._deps import get_deps
@@ -354,6 +358,24 @@ async def _daybreak_change(
         if programs is not None and new_model not in programs:
             return False, f"Daybreak was turned off: {daybreak.no_program(new_model)}."
     return None, None
+
+
+async def _validate_persistent(deps, session: dict, new_model: str | None) -> None:
+    """Refuse Persistent mode for a session that cannot run it (see
+    :func:`nerve.agent.session_options.check_persistent`), with the model
+    that the session has after the update."""
+    backend = session.get("backend") or deps.engine.config.agent.backend
+    source = session.get("source") or "web"
+    model = new_model or session.get("model")
+    if not model and backend in deps.engine._backends:
+        # No model on the row yet: the engine takes the backend's default.
+        model = deps.engine._backends[backend].default_model(source)
+    try:
+        await check_persistent(
+            deps.engine, backend=backend, model=model or "", source=source,
+        )
+    except SessionOptionsError as e:
+        raise HTTPException(status_code=e.status, detail=str(e)) from e
 
 
 def _page_size() -> int | None:
@@ -699,7 +721,12 @@ async def update_session(session_id: str, req: dict, actor: Actor = Depends(requ
     then carries ``codex_daybreak_notice``.
 
     ``effort`` works the same way: a level sets this session's reasoning
-    effort, ``null`` or ``""`` goes back to Default. The next turn rebuilds
+    effort, ``null`` or ``""`` goes back to Default. ``persistent`` asks for
+    Persistent mode, in which one turn stays open for hours: only a chat
+    with a person takes it, on a backend and a model that offer it (400
+    otherwise; 503 while Codex cannot say which models do). A later model
+    change keeps the pick: on a model without the mode the chat runs at its
+    default effort. The next turn rebuilds
     the runtime with it (the CLI takes ``--effort`` at start), and the
     sub-agents it starts inherit it. Like a model switch it is refused with
     409 ``live_background_agents`` while agents run, and a change records an
@@ -765,6 +792,8 @@ async def update_session(session_id: str, req: dict, actor: Actor = Depends(requ
         except ValueError as e:
             raise HTTPException(status_code=400, detail=str(e)) from e
         if new_effort != session_effort(session):
+            if new_effort == PERSISTENT:
+                await _validate_persistent(deps, session, fields.get("model"))
             # An effort switch recreates the runtime like a model switch,
             # so the same guard applies.
             agents = getattr(deps.engine, "agents", None)

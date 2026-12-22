@@ -8,7 +8,8 @@ check them the same way, before a session row exists:
 * ``model``: empty gives the backend's default for the source. A backend
   that can check a model (Codex) refuses one it cannot serve.
 * ``effort``: a level of :func:`~nerve.agent.effort.normalize_effort`, or
-  empty for the default.
+  empty for the default. Persistent mode only for a session that can run it
+  (:func:`check_persistent`).
 * ``cwd``: empty gives the workspace. With ``make_cwd``, a missing folder is
   created; else it must exist.
 """
@@ -20,13 +21,20 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from nerve.agent.backends.base import BackendError
-from nerve.agent.effort import normalize_effort
+from nerve.agent.effort import PERSISTENT, normalize_effort
 
 if TYPE_CHECKING:
     from nerve.agent.engine import AgentEngine
 
 # The names of the agent backends in error messages.
 BACKEND_LABELS = {"claude": "Claude", "codex": "Codex", "antigravity": "Antigravity"}
+
+# The source of the sessions that can pick Persistent mode: a chat in the web
+# UI. One turn of the mode stays open for hours, and only a message of the
+# web chat goes into a running turn (and ends a rest). A message of a channel
+# or of the API waits until the turn ends, and a cron, hook or spawned
+# session has no person to write at all.
+_PERSISTENT_SOURCES = frozenset({"web"})
 
 
 class SessionOptionsError(ValueError):
@@ -51,6 +59,43 @@ class SessionOptions:
     effort: str | None
     cwd: str
     metadata: dict | None
+
+
+async def check_persistent(
+    engine: "AgentEngine", *, backend: str, model: str, source: str,
+) -> None:
+    """Refuse Persistent mode for a session that cannot run it.
+
+    One turn of it can stay open for hours, so it is a person's pick for a
+    chat in the web UI, where a new message reaches the open turn: a session
+    of any other source does not get it (400). Nor does a session of a
+    backend that has no such mode, or on a model that does not list it for
+    the signed-in account (400). While nothing can tell which models list
+    it, the answer is 503. Raises :class:`SessionOptionsError`.
+    """
+    if source not in _PERSISTENT_SOURCES:
+        raise SessionOptionsError(
+            "Persistent mode is for a chat in the web UI: a session of "
+            f"source {source!r} cannot use it",
+        )
+    list_models = getattr(engine._backends.get(backend), "persistent_models", None)
+    if list_models is None:
+        raise SessionOptionsError(
+            "Persistent mode is not available for "
+            f"{BACKEND_LABELS.get(backend, backend)} sessions",
+        )
+    models = await list_models()
+    if models is None:
+        raise SessionOptionsError(
+            "Persistent mode cannot be turned on: "
+            f"{BACKEND_LABELS.get(backend, backend)} is unavailable",
+            status=503,
+        )
+    if model not in models:
+        raise SessionOptionsError(
+            f"Persistent mode cannot be turned on: the model {model} does "
+            "not offer it for this account",
+        )
 
 
 async def resolve_session_options(
@@ -110,11 +155,16 @@ async def resolve_session_options(
                 await validate_model(requested_model)
             except BackendError as e:
                 raise SessionOptionsError(str(e)) from e
+    resolved_model = requested_model or selected.default_model(source)
+    if effort_level == PERSISTENT:
+        await check_persistent(
+            engine, backend=name, model=resolved_model, source=source,
+        )
     if effort_level is not None:
         metadata = {**(metadata or {}), "effort": effort_level}
     return SessionOptions(
         backend=name,
-        model=requested_model or selected.default_model(source),
+        model=resolved_model,
         effort=effort_level,
         cwd=folder,
         metadata=metadata,

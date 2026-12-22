@@ -160,6 +160,41 @@ export function offersDaybreak(options: ChatState['backendOptions'], model: stri
 }
 
 /**
+ * The effort that asks for Persistent mode: one turn stays open for hours,
+ * and the model waits and reports inside it. Not one of the levels: only a
+ * chat that `offersPersistent` can pick it.
+ */
+export const PERSISTENT_EFFORT = 'persistent';
+
+/**
+ * Whether a chat can pick Persistent mode: a Codex chat of the web UI, on a
+ * model that the signed-in Codex account may run in it (`persistent_models`
+ * of the Codex option in GET /api/models). The server refuses the others:
+ * only a message of the web chat reaches a turn that is open for hours.
+ */
+export function offersPersistent(
+  options: ChatState['backendOptions'],
+  backend: string | null | undefined,
+  model: string | null | undefined,
+  source: string = 'web',
+): boolean {
+  return backend === 'codex' && !!model && source === 'web'
+    && (options.find(o => o.id === 'codex')?.persistent_models ?? []).includes(model);
+}
+
+/**
+ * The effort that a new chat on this backend and model is created with: the
+ * person's pick, without a Persistent pick that this chat cannot run.
+ */
+function newChatEffortFor(state: ChatState, backend: string | null, model: string | null | undefined): string | null {
+  if (state.newChatEffort !== PERSISTENT_EFFORT) return state.newChatEffort;
+  const effBackend = backend ?? state.backendDefault ?? 'claude';
+  return offersPersistent(state.backendOptions, effBackend, model ?? state.modelDefaults[effBackend])
+    ? PERSISTENT_EFFORT
+    : null;
+}
+
+/**
  * Whether a chat on this backend can be forked (`fork` of its option in
  * GET /api/models). True until the options load.
  */
@@ -404,9 +439,10 @@ interface ChatState {
   availableModels: { id: string; provider: string; backend: string }[];
   modelDefaults: Record<string, string>;
   // Agent backends for the new-chat selector (claude / codex / antigravity). Codex also
-  // lists the Daybreak program of each model that has one (daybreakPrograms).
+  // lists the Daybreak program of each model that has one (daybreakPrograms)
+  // and the models that take Persistent mode (offersPersistent).
   // `fork` is false for a backend whose chats cannot fork (backendCanFork).
-  backendOptions: { id: string; label: string; model: string; models?: string[]; available?: boolean; reason?: string; fork?: boolean; daybreak_programs?: Record<string, string> }[];
+  backendOptions: { id: string; label: string; model: string; models?: string[]; available?: boolean; reason?: string; fork?: boolean; daybreak_programs?: Record<string, string>; persistent_models?: string[] }[];
   backendDefault: string | null;
   // Backend picked for the CURRENT virtual (unsent) chat; null = default.
   // Bound at session materialization (ensureRealSession) and reset after.
@@ -1315,7 +1351,8 @@ export const useChatStore = create<ChatState>((set, get) => ({
     // The composer's Daybreak switch, dropped when the model has no program.
     const daybreak = newChatHasDaybreak(get(), get().newChatBackend, pickedModel);
     // Same for the effort pick: the session row carries it from creation.
-    const pickedEffort = get().newChatEffort ?? undefined;
+    // A Persistent pick goes only with a backend and a model that offer it.
+    const pickedEffort = newChatEffortFor(get(), get().newChatBackend, pickedModel) ?? undefined;
     const real: Session = await api.createSession(
       undefined, get().newChatBackend, rlCwd, rlPayload, pickedModel, daybreak, pickedEffort,
     );
@@ -1959,7 +1996,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
     // The effort pick belongs to the new chat being composed: carry it only
     // when that chat is the one on screen.
     const pickedEffort = vs && get().activeSession === vs.id
-      ? get().newChatEffort
+      ? newChatEffortFor(get(), effBackend, pickedModel)
       : null;
     const real: Session = await api.createSession(
       undefined, effBackend, undefined, null, pickedModel, daybreak, pickedEffort,

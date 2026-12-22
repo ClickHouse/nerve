@@ -1294,6 +1294,65 @@ Known limits:
   composer. The switch goes with the prompt only when that default model has
   a program.
 
+### Persistent mode (per-chat effort)
+
+Persistent mode is Codex's mode for long work. One turn stays open for hours:
+the model waits inside it with its sleep tool, looks again, and writes to the
+person with its asynchronous message tool while the turn stays open. Codex
+offers it per model, as a reasoning effort named `persistent`. In Nerve it is
+a pick of the chat's effort. There is no config key, and no default can name
+it: `agent.effort`, `agent.cron_effort`, a cron job's `effort` and a workflow
+run's `effort` take the levels only.
+
+- **Where it shows.** The effort picker of a Codex chat lists `persistent`
+  when the Codex model catalog lists that effort for the chat's model and the
+  signed-in account. Other chats do not show it.
+- **Who can pick it.** A chat in the web UI. A turn of the mode stays open
+  for hours, and only a message of the web chat goes into a running turn
+  (and ends a rest): a message of a channel or of the API would wait until
+  the turn ends. `POST /api/sessions` and `PATCH /api/sessions/{id}` answer
+  `400` for a session of any other source (a channel, the API, cron, a hook,
+  a session that another session started), for a session of another backend
+  and for a model that does not list the mode, and `503` while Codex cannot
+  say which models list it.
+- **On.** Each turn of the chat asks for the mode (`effort: "persistent"` on
+  `turn/start`) in place of a level of `codex.effort_map`. A per-run effort
+  wins over it, as over any pick. The backend notes of the chat get one more
+  line: wait inside the turn with the sleep tool, and use `schedule_wakeup`
+  for a wait that must survive a restart of Nerve.
+- **Messages of an open turn.** A message of the asynchronous message tool
+  shows in the chat when Codex sends it, as part of the reply of the turn.
+- **Rests.** A sleep shows as a card: "Resting until 14:30" while it runs,
+  then how long it was. Codex sends nothing while a sleep is open, so Nerve
+  adds the rest of the sleep to the idle timeout
+  (`codex.turn_idle_timeout_seconds`, else `agent.cli_idle_timeout_seconds`):
+  the silence of a sleep is no hung app-server, and a sleep that does not end
+  on time still is one.
+- **Model change.** The chat keeps the pick. On a model that does not list
+  the mode its turns run at the default effort: the picker says so
+  (`persistent → xhigh`), and the header badge names the model alone.
+- **Leaving the mode.** Pick a level or Default. As any effort change, it
+  restarts the chat's runtime, and the turns that follow run outside the
+  mode.
+- **Storage and API.** The pick is the session metadata key `effort` with the
+  value `persistent`. `GET /api/models` lists the models that take it in
+  `persistent_models` of the Codex backend option.
+
+The sleep tool and the asynchronous message tool belong to the model, not to
+the mode: a Codex model that has them can call them in any chat. So a message
+of an open turn and a rest show the same way in a chat outside the mode, and
+a sleep there does not count as silence either.
+
+In every Codex chat, two answers of one turn that follow each other with
+nothing between them (a progress note and the final answer) are now two
+paragraphs. Before, their texts ran together.
+
+Known limits:
+
+- A restart of Nerve ends an open turn.
+- Outside the mode, a chat on a channel gets the text of an open turn as
+  that channel delivers a running turn. Only the web chat was checked.
+
 ### Antigravity backend (Gemini)
 
 The `antigravity` backend runs Google's Antigravity agent with Gemini models,

@@ -32,6 +32,7 @@ import time
 import uuid
 from collections.abc import Mapping
 from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, AsyncIterator
 
@@ -64,6 +65,7 @@ from nerve.agent.backends.codex.ultracode import (
     read_verified_run_journal,
 )
 from nerve.agent.backends.images import validate_image_data
+from nerve.agent.effort import PERSISTENT
 from nerve.agent.interactive import defer_idle_timeout
 from nerve.inference_principal import (
     INFERENCE_ORIGIN_HEADER,
@@ -155,17 +157,39 @@ You are running on Nerve's Codex backend.
 """
 
 
-def _backend_notes(memory_backend: str, memory_tools: bool = True) -> str:
+# Added to the backend notes of a chat that runs in Codex's Persistent mode
+# (see :data:`nerve.agent.effort.PERSISTENT`): which of the two ways to wait
+# fits, and where the messages of an open turn go.
+_PERSISTENT_NOTE = """\
+- This chat runs in Persistent mode: a turn can stay open while you wait.
+  Nerve puts the messages of your asynchronous message tool into the chat
+  with the rest of the turn's reply. To wait inside the turn, use your sleep
+  tool. A restart of Nerve ends an open turn: for a wait that must survive
+  one, end the turn and use the `schedule_wakeup` nerve tool (at most one
+  hour per call).
+"""
+
+_NOTES_END = "</backend-notes>\n"
+
+
+def _backend_notes(
+    memory_backend: str, memory_tools: bool = True, *, persistent: bool = False,
+) -> str:
     """The backend notes; under Loom, the tool line names Loom's memory tools
     instead of Nerve's, which are not served then, and none at all when the
-    session gets no ``loom`` server (``memory_tools`` false)."""
+    session gets no ``loom`` server (``memory_tools`` false). ``persistent``:
+    the chat runs in Persistent mode, and the notes say how to wait in it."""
+    notes = _BACKEND_NOTES
+    if persistent:
+        head, end, tail = notes.rpartition(_NOTES_END)
+        notes = head + _PERSISTENT_NOTE + end + tail
     if memory_backend != "loom":
-        return _BACKEND_NOTES
+        return notes
     from nerve.memory import loom_prompts
 
     old, loom_line = loom_prompts.CODEX_NOTE_EDIT
     line = loom_line if memory_tools else loom_prompts.CODEX_NOTE_NO_TOOLS
-    return loom_prompts.apply_edits(_BACKEND_NOTES, ((old, line),), name="Codex backend notes")
+    return loom_prompts.apply_edits(notes, ((old, line),), name="Codex backend notes")
 
 
 class CodexTurnError(BackendError):
@@ -245,6 +269,11 @@ def _session_headers(spec: SessionSpec) -> dict[str, str]:
 # app-server catalog, weakest first. Used only to clamp a requested effort
 # down to what the serving model advertises.
 _EFFORT_ORDER = ("none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra")
+
+# The longest sleep that Codex gives its model in one call (its ``sleep``
+# tool). The time of an open ``sleep`` item is no silence of a hung
+# app-server, up to this bound (see CodexClient._sleep_allowance).
+_MAX_SLEEP_SECONDS = 12 * 3600.0
 
 # Token counters in the `total` and `last` of a codex tokenUsage payload.
 _USAGE_KEYS = ("inputTokens", "cachedInputTokens", "outputTokens")
@@ -361,6 +390,60 @@ def _supported_efforts(item: dict) -> list[str]:
     return out
 
 
+def _sleep_seconds(item: dict) -> float:
+    """The length of a ``sleep`` item in seconds (0 when it names none)."""
+    duration = item.get("durationMs")
+    if isinstance(duration, bool) or not isinstance(duration, (int, float)):
+        return 0.0
+    return max(0.0, float(duration) / 1000.0)
+
+
+def _stamp(params: dict, item: dict, key: str) -> float | None:
+    """A time of an item in milliseconds (``startedAtMs``, ``completedAtMs``).
+    The notification of the item names it; codex-cli 0.177.4 also repeats
+    both times on a ``sleep`` item."""
+    for source in (params, item):
+        value = source.get(key)
+        if isinstance(value, (int, float)) and not isinstance(value, bool) and value > 0:
+            return float(value)
+    return None
+
+
+def _sleep_end(started_ms: float | None, seconds: float) -> str:
+    """When a sleep of ``seconds`` ends, as an ISO time in UTC: from its
+    start, or from now."""
+    start = (
+        datetime.fromtimestamp(started_ms / 1000.0, timezone.utc)
+        if started_ms else datetime.now(timezone.utc)
+    )
+    return (start + timedelta(seconds=seconds)).isoformat(timespec="seconds")
+
+
+def _span(seconds: float) -> str:
+    """A length of time in words: ``45s``, ``12m``, ``1h 30m``."""
+    total = int(round(seconds))
+    if total < 60:
+        return f"{total}s"
+    if total < 3600:
+        minutes, rest = divmod(total, 60)
+        return f"{minutes}m {rest}s" if rest and minutes < 10 else f"{minutes}m"
+    hours, rest = divmod(total, 3600)
+    minutes = rest // 60
+    return f"{hours}h {minutes}m" if minutes else f"{hours}h"
+
+
+def _sleep_result(
+    asked: float, started_ms: float | None, ended_ms: float | None,
+) -> str:
+    """What a completed sleep of ``asked`` seconds did: its whole length, or
+    the part of it before new input woke the model."""
+    if started_ms and ended_ms and ended_ms >= started_ms:
+        slept = (ended_ms - started_ms) / 1000.0
+        if slept < asked - 1.0:
+            return f"Woke after {_span(slept)} of {_span(asked)}"
+    return f"Rested {_span(asked)}"
+
+
 def clamp_effort(effort: str | None, supported: list[str]) -> str | None:
     """Clamp *effort* to the strongest advertised level at or below it.
 
@@ -428,7 +511,8 @@ class CodexBackend:
         configured name opts in to them. ``allowed`` is what a session may run
         on: the whole catalog, hidden included, plus the configured models
         unconditionally. ``efforts`` maps model id → advertised reasoning
-        efforts, for clamping turn requests. ``daybreak`` maps model id → the
+        efforts, for clamping turn requests. ``persistent`` lists the models
+        whose efforts include Persistent mode. ``daybreak`` maps model id → the
         Daybreak program that the signed-in account may request on it (a
         model without one is absent), and ``access_metadata`` says whether
         any entry carries access-program metadata.
@@ -461,6 +545,9 @@ class CodexBackend:
             "allowed": sorted({*all_ids, *configured}),
             "hidden": sorted(set(all_ids) - set(visible)),
             "efforts": efforts,
+            "persistent": sorted(
+                model for model, levels in efforts.items() if PERSISTENT in levels
+            ),
             "daybreak": daybreak_programs,
             "access_metadata": access_metadata,
         }
@@ -749,6 +836,9 @@ class CodexBackend:
                     # Model id → Daybreak program, for the models that the
                     # signed-in account may run with it.
                     "daybreak_programs": catalog["daybreak"],
+                    # The models that the signed-in account may run in
+                    # Persistent mode.
+                    "persistent_models": catalog["persistent"],
                     "default_model": self.codex.model,
                     "rate_limits": self._rate_limits,
                     "ultracode": plugin,
@@ -758,6 +848,16 @@ class CodexBackend:
             result["base_url"] = self.codex.base_url
             self._preflight_cache = (time.monotonic(), result)
             return dict(result)
+
+    async def persistent_models(self) -> list[str] | None:
+        """The models that a session may run in Persistent mode: the ones
+        whose entry in the live catalog lists it for the signed-in account,
+        from the (cached) preflight. ``None`` when the catalog cannot be
+        read now."""
+        preflight = await self.preflight()
+        if not preflight.get("available"):
+            return None
+        return list(preflight.get("persistent_models") or [])
 
     @staticmethod
     def _normalize_auth_mode(value: Any) -> str:
@@ -1007,7 +1107,11 @@ class CodexBackend:
             raise ValueError("no command or url")
         return out
 
-    def thread_params(self, spec: SessionSpec) -> dict[str, Any]:
+    def thread_params(
+        self, spec: SessionSpec, *, persistent: bool = False,
+    ) -> dict[str, Any]:
+        """The parameters of the session's thread. ``persistent``: its turns
+        run in Persistent mode (see :meth:`CodexClient.runs_persistent`)."""
         params: dict[str, Any] = {
             "cwd": spec.cwd,
             "model": spec.model or self.codex.model,
@@ -1021,21 +1125,21 @@ class CodexBackend:
             # workspace-write and on-request approvals sends them to Codex's
             # own reviewer agent when this is unset.
             "approvalsReviewer": "user",
-            "developerInstructions": spec.system_prompt + self._notes(),
+            "developerInstructions": spec.system_prompt + self._notes(persistent),
         }
         return params
 
-    def _notes(self) -> str:
+    def _notes(self, persistent: bool = False) -> str:
         """The backend notes for this client: under Loom, whether it gets
         Loom's tools is whether the MCP gateway's catalog (external mode
         only) lists the ``loom`` server."""
         memory_backend = self.config.memory.backend
         if memory_backend != "loom":
-            return _backend_notes(memory_backend)
+            return _backend_notes(memory_backend, persistent=persistent)
         offered = bool(self._deps.managed_mcp) and any(
             getattr(server, "name", "") == "loom" for server in self._deps.external_mcp_servers()
         )
-        return _backend_notes(memory_backend, offered)
+        return _backend_notes(memory_backend, offered, persistent=persistent)
 
     def map_effort(self, effort: str) -> str | None:
         return (self.codex.effort_map or {}).get(effort)
@@ -1183,6 +1287,18 @@ class CodexClient(AgentClient):
         # The chat's Daybreak switch (session metadata ``codex_daybreak``);
         # set_daybreak changes it for the turns that follow.
         self._daybreak: bool = spec.extra.get("daybreak") is True
+        # The chat asks for Persistent mode (the session's effort pick). The
+        # turns run in it when the model lists it (runs_persistent).
+        self._persistent: bool = spec.extra.get("persistent") is True
+        # The open ``sleep`` items (the main thread's and sub-agents'):
+        # item id -> when it ends, on the monotonic clock.
+        self._sleeps: dict[str, float] = {}
+        # sleep item id -> when it started (ms), for what the rest says when
+        # it ends.
+        self._sleep_starts: dict[str, float] = {}
+        # The agentMessage item whose text went out last, while nothing but
+        # text followed it: the next answer starts a new paragraph.
+        self._last_message: str | None = None
         # Codex's cyber policy refused the current turn.
         self._cyber_refusal = False
         # item id -> item payload from item/started (approval correlation
@@ -1254,7 +1370,7 @@ class CodexClient(AgentClient):
 
         spec = self._spec
         backend = self._backend
-        params = backend.thread_params(spec)
+        params = backend.thread_params(spec, persistent=self.runs_persistent())
         start_params = self._thread_start_params(params)
 
         response: dict | None = None
@@ -1349,14 +1465,44 @@ class CodexClient(AgentClient):
                 f"account (available: {catalog['offered'] or allowed})"
             )
 
+    def runs_persistent(self) -> bool:
+        """Whether the turns run in Codex's Persistent mode: the chat asks
+        for it, and the catalog entry of the thread's model lists it. A model
+        that does not list it refuses a turn that asks for it."""
+        return self._persistent and PERSISTENT in self._thread_efforts()
+
+    def _thread_efforts(self) -> list[str]:
+        """The efforts that the thread's model takes. A turn asks for that
+        model, also after a reroute: the model that served the last answer
+        (``model``) does not decide the effort of the next turn."""
+        return self._model_efforts.get(self._thread_model) or []
+
     def turn_effort(self) -> str | None:
-        """The reasoning effort for the next turn, clamped to the model."""
+        """The reasoning effort for the next turn.
+
+        Persistent mode when the turns run in it (:meth:`runs_persistent`).
+        Else the session's effort, clamped to the model: also for a chat that
+        asks for Persistent mode on a model without it.
+
+        The mode ends with the client that ran it. A change of the session's
+        pick builds a new client, which resumes the thread by naming its
+        model, and Codex then starts the thread at its configured effort, not
+        at the effort of its last turn (measured with codex-cli 0.177.4).
+        """
+        if self.runs_persistent():
+            return PERSISTENT
+        if self._persistent:
+            logger.info(
+                "Codex model %s does not list Persistent mode; session %s "
+                "runs at its default effort",
+                self._thread_model, self._spec.session_id[:8],
+            )
         effort = self._backend.map_effort(self._spec.effort)
-        clamped = clamp_effort(effort, self._model_efforts.get(self.model) or [])
+        clamped = clamp_effort(effort, self._thread_efforts())
         if clamped != effort:
             logger.info(
                 "Codex model %s does not advertise effort %r; sending %r",
-                self.model, effort, clamped,
+                self._thread_model, effort, clamped,
             )
         return clamped
 
@@ -1538,6 +1684,9 @@ class CodexClient(AgentClient):
         self._dropped_messages.clear()
         self._steer_ids.clear()
         self._arrived_steers.clear()
+        self._sleeps.clear()
+        self._sleep_starts.clear()
+        self._last_message = None
         self._ultracode_usage = None
         self._ultracode_estimated_cost = 0.0
         self._ultracode_worker_count = 0
@@ -1643,7 +1792,8 @@ class CodexClient(AgentClient):
         app-server raises ``asyncio.TimeoutError`` into the engine's
         hung-client retry path — unless it waits for the person (an
         approval or a question pending on the session's hub), when the
-        wait goes on. Terminates on ``turn/completed``
+        wait goes on. The time of an open ``sleep`` item is no silence
+        either (:meth:`_sleep_allowance`). Terminates on ``turn/completed``
         regardless of status (completed / interrupted / failed) so the
         /stop flow's graceful wait works.
         """
@@ -1668,7 +1818,7 @@ class CodexClient(AgentClient):
                 if idle_timeout and idle_timeout > 0:
                     note = await asyncio.wait_for(
                         self._transport.notifications.get(),
-                        timeout=idle_timeout,
+                        timeout=idle_timeout + self._sleep_allowance(),
                     )
                 else:
                     note = await self._transport.notifications.get()
@@ -1697,6 +1847,20 @@ class CodexClient(AgentClient):
                 yield event
                 if isinstance(event, ev.TurnCompleted):
                     return
+
+    def _sleep_allowance(self) -> float:
+        """The seconds until the last open ``sleep`` item ends, 0 with none.
+
+        Codex's model can wait inside a turn with its sleep tool (it does in
+        Persistent mode), and the app-server sends nothing until the sleep
+        ends. That time is added to the idle timeout, so the silence of a
+        sleep is no hang, and a sleep that does not end on time still is one.
+        Codex bounds one sleep (:data:`_MAX_SLEEP_SECONDS`), so the wait
+        stays bounded.
+        """
+        if not self._sleeps:
+            return 0.0
+        return max(0.0, max(self._sleeps.values()) - time.monotonic())
 
     async def _route_note(
         self, note: dict, *, in_turn: bool,
@@ -1770,9 +1934,13 @@ class CodexClient(AgentClient):
                     data["result"] = text
             return [ev.SystemEvent(subtype="task_notification", data=data)]
         if method == "item/started":
-            return await self._map_item_started(params.get("item") or {}, owner=agent)
+            return await self._map_item_started(
+                params.get("item") or {}, owner=agent, params=params,
+            )
         if method == "item/completed":
-            return await self._map_item_completed(params.get("item") or {}, owner=agent)
+            return await self._map_item_completed(
+                params.get("item") or {}, owner=agent, params=params,
+            )
         if method == "thread/tokenUsage/updated":
             return self._subagent_token_usage(agent, params.get("tokenUsage"))
         return []
@@ -1877,11 +2045,12 @@ class CodexClient(AgentClient):
             delta = params.get("delta") or params.get("text") or ""
             item_id = str(params.get("itemId") or "")
             if delta and item_id not in self._dropped_messages:
+                text = self._paragraph(item_id) + str(delta)
                 if item_id:
                     self._open_messages[item_id] = (
-                        self._open_messages.get(item_id, "") + str(delta)
+                        self._open_messages.get(item_id, "") + text
                     )
-                out.append(ev.TextDelta(text=str(delta)))
+                out.append(ev.TextDelta(text=text))
 
         elif method in (
             "item/reasoning/textDelta",
@@ -1892,10 +2061,14 @@ class CodexClient(AgentClient):
                 out.append(ev.ThinkingDelta(text=str(delta)))
 
         elif method == "item/started":
-            out.extend(await self._map_item_started(params.get("item") or {}))
+            out.extend(await self._map_item_started(
+                params.get("item") or {}, params=params,
+            ))
 
         elif method == "item/completed":
-            out.extend(await self._map_item_completed(params.get("item") or {}))
+            out.extend(await self._map_item_completed(
+                params.get("item") or {}, params=params,
+            ))
 
         elif method == "thread/tokenUsage/updated":
             usage = params.get("tokenUsage") or {}
@@ -1980,7 +2153,25 @@ class CodexClient(AgentClient):
         else:
             logger.debug("codex: unhandled notification %s", method)
 
+        if any(isinstance(event, (ev.ToolUse, ev.ThinkingDelta)) for event in out):
+            # A tool call or reasoning ends the text in the chat: the next
+            # answer starts a text of its own.
+            self._last_message = None
         return out
+
+    def _paragraph(self, item_id: str) -> str:
+        """A blank line when the text of answer ``item_id`` directly follows
+        the text of another answer of the turn, else nothing.
+
+        Codex sends each answer of a turn as an item of its own: a progress
+        note, a message sent while the turn stays open, the final answer.
+        The chat shows them as one text, so without the blank line two of
+        them run together.
+        """
+        if not item_id:
+            return ""
+        previous, self._last_message = self._last_message, item_id
+        return "\n\n" if previous and previous != item_id else ""
 
     _last_error: str | None = None
 
@@ -2013,10 +2204,11 @@ class CodexClient(AgentClient):
 
     async def _map_item_started(
         self, item: dict, owner: _SubAgent | None = None,
+        params: dict | None = None,
     ) -> list[ev.AgentEvent]:
         """The events of an ``item/started``. ``owner``: the sub-agent whose
         thread the item is on (its events become sidechain events), ``None``
-        for this client's thread."""
+        for this client's thread. ``params``: the notification's own fields."""
         item_id = str(item.get("id") or "")
         item_type = str(item.get("type") or "")
         if item_id:
@@ -2117,6 +2309,26 @@ class CodexClient(AgentClient):
                 name=str(item.get("tool") or "DynamicTool"),
                 input=item.get("arguments") if isinstance(item.get("arguments"), dict) else {},
             ))
+        elif item_type == "sleep":
+            # The model waits inside the turn (Codex's sleep tool: a model
+            # that has it can call it in any turn, and does in Persistent
+            # mode). The call shows as a rest that ends at a given time, and
+            # its length is no silence of a hung app-server
+            # (_sleep_allowance).
+            seconds = min(_sleep_seconds(item), _MAX_SLEEP_SECONDS)
+            started_ms = _stamp(params or {}, item, "startedAtMs")
+            if item_id:
+                self._sleeps[item_id] = time.monotonic() + seconds
+                if started_ms:
+                    self._sleep_starts[item_id] = started_ms
+            out.append(ev.ToolUse(
+                tool_use_id=item_id or None,
+                name="Sleep",
+                input={
+                    "duration_ms": int(seconds * 1000),
+                    "until": _sleep_end(started_ms, seconds),
+                },
+            ))
         elif owner is None and (
             "plan" in item_type.lower() or "todo" in item_type.lower()
         ):
@@ -2143,10 +2355,11 @@ class CodexClient(AgentClient):
 
     async def _map_item_completed(
         self, item: dict, owner: _SubAgent | None = None,
+        params: dict | None = None,
     ) -> list[ev.AgentEvent]:
-        """The events of an ``item/completed`` (``owner`` as for
-        :meth:`_map_item_started`). A sub-agent's answer and reasoning are
-        mapped here, whole, not from their deltas."""
+        """The events of an ``item/completed`` (``owner`` and ``params`` as
+        for :meth:`_map_item_started`). A sub-agent's answer and reasoning
+        are mapped here, whole, not from their deltas."""
         item_id = str(item.get("id") or "")
         item_type = str(item.get("type") or "")
         started = self._items.pop(item_id, None)
@@ -2158,7 +2371,31 @@ class CodexClient(AgentClient):
                 owner.last_text = text
                 out.append(ev.TextDelta(text=text))
         elif item_type == "agentMessage":
-            self._open_messages.pop(item_id, None)
+            streamed = self._open_messages.pop(item_id, None)
+            text = str(item.get("text") or "")
+            if (
+                item.get("delivery") == "async" and text and streamed is None
+                and item_id not in self._dropped_messages
+            ):
+                # A message of Codex's asynchronous message tool: the model
+                # writes to the person while the turn stays open. It comes
+                # whole, with no deltas.
+                out.append(ev.TextDelta(text=self._paragraph(item_id) + text))
+        elif item_type == "sleep":
+            self._sleeps.pop(item_id, None)
+            note = params or {}
+            started_ms = (
+                self._sleep_starts.pop(item_id, None)
+                or _stamp(note, item, "startedAtMs")
+            )
+            out.append(ev.ToolResult(
+                tool_use_id=item_id or None,
+                content=_sleep_result(
+                    _sleep_seconds(item), started_ms,
+                    _stamp(note, item, "completedAtMs"),
+                ),
+                is_error=False,
+            ))
         elif item_type == "reasoning" and owner is not None:
             parts = item.get("summary") or item.get("content") or []
             text = "\n\n".join(p for p in parts if isinstance(p, str) and p)
@@ -2280,6 +2517,9 @@ class CodexClient(AgentClient):
         retracted = "".join(self._open_messages.values())
         self._dropped_messages.update(self._open_messages)
         self._open_messages.clear()
+        # The reply so far becomes a part of its own: the next answer starts
+        # a new text.
+        self._last_message = None
         return [ev.SteerDelivered(client_msg_id=client_id, retracted_text=retracted)]
 
     async def _snapshot_pre_image(self, path: str, change: dict) -> None:

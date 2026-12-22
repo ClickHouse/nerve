@@ -83,7 +83,7 @@ export function groupToolBursts(
   return result;
 }
 
-type Work = 'read' | 'edit' | 'command' | 'search' | 'fetch' | 'webSearch' | 'agent';
+type Work = 'read' | 'edit' | 'command' | 'search' | 'fetch' | 'webSearch' | 'agent' | 'rest';
 
 const WORK_OF_TOOL: Record<string, Work> = {
   Read: 'read',
@@ -98,6 +98,7 @@ const WORK_OF_TOOL: Record<string, Work> = {
   WebSearch: 'webSearch',
   Agent: 'agent',
   Task: 'agent',
+  Sleep: 'rest',
 };
 
 /** Work counted in distinct files, not in calls. */
@@ -117,6 +118,7 @@ const PHRASES: Record<Work, (n: number) => string> = {
   fetch: n => `fetched ${count(n, 'page')}`,
   webSearch: n => `searched the web ${times(n)}`,
   agent: n => `started ${count(n, 'sub-agent')}`,
+  rest: n => `rested ${times(n)}`,
 };
 
 /** The kind of work a call does: a `Work`, `mcp:<server>`, or `other`. */

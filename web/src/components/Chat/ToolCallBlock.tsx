@@ -13,6 +13,7 @@ import { MemoryToolBlock } from './tools/MemoryToolBlock';
 import { TaskToolBlock } from './tools/TaskToolBlock';
 import { CCTaskToolBlock } from './tools/CCTaskToolBlock';
 import { ScheduleWakeupBlock } from './tools/ScheduleWakeupBlock';
+import { SleepBlock } from './tools/SleepBlock';
 import { SourceToolBlock } from './tools/SourceToolBlock';
 import { AgentLine } from './agents/AgentLine';
 import { WorkflowToolBlock } from './tools/WorkflowToolBlock';
@@ -93,6 +94,9 @@ export function ToolCallBlock({
     // now schedule with Nerve's schedule_wakeup, below): the same card.
     case 'ScheduleWakeup':
       return <ScheduleWakeupBlock block={block} />;
+    // The model of a Codex chat waits inside its turn (its sleep tool).
+    case 'Sleep':
+      return <SleepBlock block={block} />;
     case 'AskUserQuestion':
       return <QuestionBlock block={block} />;
     case 'ExitPlanMode':

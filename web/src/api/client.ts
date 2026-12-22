@@ -1639,7 +1639,9 @@ export const api = {
         default: string;
         // `daybreak_programs` (Codex only): model id → Daybreak program, for
         // the models that the signed-in Codex account may run with Daybreak.
-        options: { id: string; label: string; model: string; models?: string[]; available?: boolean; reason?: string; daybreak_programs?: Record<string, string> }[];
+        // `persistent_models` (Codex only): the models that it may run in
+        // Persistent mode (the effort `persistent`).
+        options: { id: string; label: string; model: string; models?: string[]; available?: boolean; reason?: string; daybreak_programs?: Record<string, string>; persistent_models?: string[] }[];
         diagnostics?: Record<string, { available: boolean; reason?: string }>;
       };
       models: { id: string; provider: string; backend: string }[];
