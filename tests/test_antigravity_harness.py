@@ -8,7 +8,9 @@ installs it: ``uv sync --extra test --extra antigravity``.
 
 from __future__ import annotations
 
+import asyncio
 import os
+import threading
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -18,6 +20,7 @@ pytest.importorskip("google.antigravity")
 
 from nerve.agent.backends import events as ev  # noqa: E402
 from nerve.agent.backends.antigravity import AntigravityBackend  # noqa: E402
+from nerve.agent.backends.antigravity import backend as backend_mod  # noqa: E402
 from nerve.agent.backends.antigravity.backend import (  # noqa: E402
     HARNESS_MARKER_ENV,
     _harness_process,
@@ -25,7 +28,7 @@ from nerve.agent.backends.antigravity.backend import (  # noqa: E402
 )
 from nerve.agent.backends.base import SessionSpec, TurnInput  # noqa: E402
 from nerve.config import NerveConfig  # noqa: E402
-from tests.antigravity_fake_gemini import FakeGemini, FakeMcp  # noqa: E402
+from tests.antigravity_fake_gemini import ClosingPort, FakeGemini, FakeMcp  # noqa: E402
 
 MARKER = "SENTINEL-antigravity-system-prompt"
 
@@ -343,3 +346,237 @@ async def test_conversation_dirs_are_private(tmp_path, fake):
         await client.disconnect()
     for path in (backend.save_dir(), backend.app_data_dir("sess-ag01")):
         assert os.stat(path).st_mode & 0o777 == 0o700
+
+
+# ------------------------------------------------------------------ #
+#  An MCP server that does not load                                    #
+# ------------------------------------------------------------------ #
+
+
+@pytest.fixture
+def mcp():
+    server = FakeMcp().start()
+    yield server
+    server.stop()
+
+
+@pytest.fixture
+def closing_port(mcp):
+    """Makes ports in front of *mcp* that close connections with no answer."""
+    ports: list[ClosingPort] = []
+
+    def make(refuse: int | None = None) -> ClosingPort:
+        ports.append(ClosingPort(mcp.port, refuse))
+        return ports[-1]
+
+    yield make
+    for port in ports:
+        port.stop()
+
+
+@pytest.fixture
+def quick_restart(monkeypatch):
+    monkeypatch.setattr(backend_mod, "_MCP_RESTART_DELAY_SECONDS", 0.01)
+
+
+def _with_servers(backend: AntigravityBackend, **ports: int) -> AntigravityBackend:
+    servers = [
+        SimpleNamespace(name=name, url=f"http://127.0.0.1:{port}/mcp/v1/", headers={}, enabled=True)
+        for name, port in ports.items()
+    ]
+    backend._deps.external_mcp_servers = lambda: servers
+    return backend
+
+
+def _skipped(events) -> list[set[str]]:
+    return [
+        set(e.data["servers"]) for e in events
+        if isinstance(e, ev.SystemEvent) and e.data.get("method") == "mcp_servers_skipped"
+    ]
+
+
+def _mcp_tools(request) -> set[str]:
+    return {
+        fd["name"] for tool in request["body"]["tools"]
+        for fd in tool.get("functionDeclarations", []) if fd["name"].startswith("mcp_")
+    }
+
+
+def _user_messages(request) -> list[str]:
+    return [
+        " ".join(p.get("text", "") for p in c["parts"])
+        for c in request["body"]["contents"] if c["role"] == "user"
+    ]
+
+
+@pytest.mark.asyncio
+async def test_a_turn_goes_on_without_the_mcp_servers_that_do_not_load(
+    tmp_path, fake, mcp, closing_port, quick_restart,
+):
+    backend = _with_servers(
+        _backend(tmp_path, fake), down_a=closing_port().port, down_b=closing_port().port, up=mcp.port,
+    )
+    client = await backend.create_client(_spec(tmp_path))
+    try:
+        native = client.native_session_id
+        before = len(fake.model_requests())
+        events = await _turn(client, "hello BLUE-7")
+        assert events[-1].status == "completed" and events[-1].error is None
+        assert _text(events) == "Hello from fake gemini"
+        assert events[-1].usage.input_tokens == 60
+        # The harness names one server; both are left out in one step.
+        assert _skipped(events) == [{"down_a", "down_b"}]
+        assert len(fake.model_requests()) == before + 1
+        request = fake.model_requests()[-1]
+        assert _mcp_tools(request) == {"mcp_up_notify"}
+        messages = _user_messages(request)
+        assert sum("BLUE-7" in m for m in messages) == 1
+        assert "not available: down_a, down_b." in messages[-1]
+        assert client.native_session_id == native
+        # The time limit of the restart is off: it would kill this harness.
+        assert not any(isinstance(t, threading.Timer) for t in threading.enumerate())
+        # The next turn uses the same harness.
+        after = await _turn(client, "CALL_MCP mcp_up_notify")
+        assert after[-1].status == "completed" and mcp.calls == ["hi"]
+        assert not _skipped(after)
+    finally:
+        await client.disconnect()
+
+
+@pytest.mark.asyncio
+async def test_a_short_mcp_outage_costs_no_tools(tmp_path, fake, mcp, closing_port, quick_restart):
+    port = closing_port()
+    backend = _with_servers(_backend(tmp_path, fake), flaky=port.port)
+    client = await backend.create_client(_spec(tmp_path))
+    try:
+        close_agent = client._close_agent
+
+        async def outage_ends():
+            await close_agent()
+            port.refuse = 0
+
+        client._close_agent = outage_ends
+        events = await _turn(client, "hello")
+        assert port.refused and events[-1].status == "completed"
+        assert not _skipped(events)
+        request = fake.model_requests()[-1]
+        assert _mcp_tools(request) == {"mcp_flaky_notify"}
+        assert "did not load" not in _user_messages(request)[-1]
+    finally:
+        await client.disconnect()
+
+
+@pytest.mark.asyncio
+async def test_a_server_that_answers_but_does_not_load_is_left_out(
+    tmp_path, fake, mcp, quick_restart, monkeypatch,
+):
+    """For example a server whose tool list fails, or a stdio server."""
+    async def all_answer(servers):
+        return {}
+
+    monkeypatch.setattr(backend_mod, "unanswered", all_answer)
+    backend = _with_servers(_backend(tmp_path, fake), up=mcp.port)
+    backend._deps.external_mcp_servers().append(
+        SimpleNamespace(name="broken", command="/nonexistent/mcp", args=[], env={}, enabled=True),
+    )
+    client = await backend.create_client(_spec(tmp_path))
+    try:
+        events = await _turn(client, "hello")
+        assert events[-1].status == "completed"
+        assert _skipped(events) == [{"broken"}]
+        assert client._mcp_restarts == 2
+        assert _mcp_tools(fake.model_requests()[-1]) == {"mcp_up_notify"}
+    finally:
+        await client.disconnect()
+
+
+@pytest.mark.asyncio
+async def test_a_resumed_conversation_keeps_its_history_without_a_server(
+    tmp_path, fake, mcp, closing_port, quick_restart,
+):
+    port = closing_port(refuse=0)
+    backend = _with_servers(_backend(tmp_path, fake), flaky=port.port)
+    first = await backend.create_client(_spec(tmp_path))
+    try:
+        await _turn(first, "remember RED-3")
+        native = first.native_session_id
+    finally:
+        await first.disconnect()
+    port.refuse = None
+    client = await backend.create_client(_spec(tmp_path, resume_native_id=native))
+    try:
+        events = await _turn(client, "hello again")
+        assert events[-1].status == "completed" and events[-1].native_session_id == native
+        assert events[-1].usage.input_tokens == 60
+        messages = _user_messages(fake.model_requests()[-1])
+        assert "RED-3" in messages[0] and "hello again" in messages[1]
+    finally:
+        await client.disconnect()
+
+
+@pytest.mark.asyncio
+async def test_a_turn_fails_without_nerves_own_server(tmp_path, fake, closing_port, quick_restart):
+    client = await _backend(tmp_path, fake, mcp_port=closing_port().port).create_client(_spec(tmp_path))
+    try:
+        events = await _turn(client, "hello")
+        assert events[-1].status == "failed"
+        assert events[-1].error.startswith("MCP load failed for nerve:")
+        assert not _skipped(events) and client._mcp_restarts == 2
+        # The next message gets a new client: this harness takes no more turns.
+        assert not client.is_alive()
+    finally:
+        await client.disconnect()
+    assert _kill_marked_processes(client._marker) == 0
+
+
+@pytest.mark.asyncio
+async def test_a_restart_that_hangs_fails_the_turn(
+    tmp_path, fake, closing_port, quick_restart, monkeypatch,
+):
+    """The SDK blocks the client's loop until the new harness answers."""
+    backend = _with_servers(_backend(tmp_path, fake), down=closing_port().port)
+    client = await backend.create_client(_spec(tmp_path, idle_timeout=10.0))
+    try:
+        silent = tmp_path / "localharness"
+        silent.write_text("#!/bin/sh\nexec sleep 60\n")
+        silent.chmod(0o755)
+        monkeypatch.setenv("ANTIGRAVITY_HARNESS_PATH", str(silent))
+        monkeypatch.setattr(backend_mod, "_CONNECT_TIMEOUT_SECONDS", 0.5)
+        events = await _turn(client, "hello")
+        assert events[-1].status == "failed"
+        assert events[-1].error.startswith("MCP load failed for down:")
+        assert not client.is_alive()
+    finally:
+        await client.disconnect()
+    assert _kill_marked_processes(client._marker) == 0
+
+
+@pytest.mark.asyncio
+async def test_interrupt_and_disconnect_while_the_harness_restarts(
+    tmp_path, fake, closing_port, monkeypatch,
+):
+    monkeypatch.setattr(backend_mod, "_MCP_RESTART_DELAY_SECONDS", 0.5)
+    backend = _with_servers(_backend(tmp_path, fake), down=closing_port().port)
+
+    async def restarting(client):
+        await client.start_turn(TurnInput(text="hello"))
+        for _ in range(500):
+            if client._restarting and client._agent is None:
+                return
+            await asyncio.sleep(0.01)
+        raise AssertionError("the harness did not restart")
+
+    before = len(fake.model_requests())
+    client = await backend.create_client(_spec(tmp_path))
+    try:
+        await restarting(client)
+        await client.interrupt()
+        events = [event async for event in client.receive_turn()]
+        assert events[-1].status == "interrupted"
+    finally:
+        await client.disconnect()
+    client = await backend.create_client(_spec(tmp_path))
+    await restarting(client)
+    await client.disconnect()
+    assert _kill_marked_processes(client._marker) == 0
+    assert len(fake.model_requests()) == before

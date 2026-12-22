@@ -17,6 +17,9 @@ How the harness reports a turn:
   model's call id, are the source of ``ToolUse`` and ``ToolResult``.
 * Usage is cumulative for the conversation and has no cost: see
   :mod:`.pricing`.
+* The harness connects the MCP servers at its first turn. When one does not
+  load, that turn fails and the harness takes no other turn, so the client
+  starts a new harness without the server (``_recover_mcp_load``).
 
 The SDK starts and stops the harness with blocking calls, so each client
 runs its agent on a loop of its own (:mod:`.runtime`). Hooks run on that
@@ -43,10 +46,11 @@ import threading
 import time
 import uuid
 from pathlib import Path
-from typing import Any, AsyncIterator
+from typing import Any, AsyncIterator, Collection
 
 from nerve.agent.backends import events as ev
 from nerve.agent.backends.antigravity import pricing, tools
+from nerve.agent.backends.antigravity.mcp_probe import unanswered
 from nerve.agent.backends.antigravity.runtime import LoopThread, call_in_loop
 from nerve.agent.backends.base import (
     AgentClient,
@@ -104,6 +108,10 @@ _HARNESS_GONE_RE = re.compile(
 )
 # MCP server names the harness accepts.
 _MCP_NAME_RE = re.compile(r"^[A-Za-z0-9_-]+$")
+# The harness's error for an MCP server that it could not connect or list.
+_MCP_LOAD_FAILED_RE = re.compile(r"^MCP load failed for ([A-Za-z0-9_-]+):")
+# The wait before the client starts a new harness after that error.
+_MCP_RESTART_DELAY_SECONDS = 1.0
 # Timeout of the preflight's model list request.
 _MODEL_LIST_TIMEOUT_SECONDS = 10.0
 
@@ -139,6 +147,18 @@ def _backend_notes(memory_backend: str, memory_tools: bool = True) -> str:
             "  come from the `loom` MCP server.\n</backend-notes>",
         )
     return notes
+
+
+def _continue_note(skipped: set[str]) -> str:
+    """The text that continues a turn in a new harness. The conversation has
+    the person's message already, from the turn that failed."""
+    note = "The message above got no answer, because of a connection problem. Answer it now."
+    if skipped:
+        note += (
+            " These MCP servers did not load, so their tools are not available: "
+            + ", ".join(sorted(skipped)) + "."
+        )
+    return f"<backend-notes>\n{note}\n</backend-notes>"
 
 
 def _sdk() -> Any:
@@ -438,10 +458,11 @@ class AntigravityBackend:
             names.append(tools.SEARCH_BUILTIN)
         return names
 
-    def mcp_servers(self, spec: SessionSpec) -> list[Any]:
+    def mcp_servers(self, spec: SessionSpec, skip: Collection[str] = ()) -> list[Any]:
         """The SDK MCP server configs of a session: Nerve's endpoint first,
-        then the external servers. Eager: with lazy loading the model gets
-        only a generic ``call_mcp_tool`` and must read schema files."""
+        then the external servers without those named in *skip*. Eager: with
+        lazy loading the model gets only a generic ``call_mcp_tool`` and must
+        read schema files."""
         sdk_types = _sdk().types
         servers: list[Any] = []
         timeout = float(max(1, int(self.ag.tool_timeout_sec)))
@@ -470,7 +491,7 @@ class AntigravityBackend:
                 "or token minter unavailable", spec.session_id,
             )
         for srv in self._deps.external_mcp_servers():
-            if not getattr(srv, "enabled", True) or srv.name == "nerve":
+            if not getattr(srv, "enabled", True) or srv.name == "nerve" or srv.name in skip:
                 continue
             name = str(srv.name)
             if not _MCP_NAME_RE.match(name):
@@ -553,10 +574,11 @@ class AntigravityBackend:
 
     def agent_config(
         self, spec: SessionSpec, model: str, hooks: list[Any], conversation_id: str,
-        *, resume: bool, marker: str | None = None,
+        *, resume: bool, marker: str | None = None, skip_mcp: Collection[str] = (),
     ) -> Any:
         """The SDK ``LocalAgentConfig`` of a session: it resumes the
-        conversation *conversation_id*, or creates it with that id."""
+        conversation *conversation_id*, or creates it with that id. It has no
+        MCP server named in *skip_mcp*."""
         sdk = _sdk()
         from google.antigravity.hooks import policy  # noqa: PLC0415 - optional extra
 
@@ -580,7 +602,7 @@ class AntigravityBackend:
             sdk_types.SessionContinuationMode.RESUME if resume
             else sdk_types.SessionContinuationMode.CREATE_ONLY
         )
-        servers = self.mcp_servers(spec)
+        servers = self.mcp_servers(spec, skip_mcp)
         return sdk.LocalAgentConfig(
             models=models,
             system_instructions=sdk_types.CustomSystemInstructions(
@@ -638,6 +660,10 @@ class AntigravityClient(AgentClient):
         self._calls_lock = threading.Lock()
         # Marks this client's harness and its commands (HARNESS_MARKER_ENV).
         self._marker = uuid.uuid4().hex
+        # The MCP servers that did not load. A new client tries them again.
+        self._skipped_mcp: set[str] = set()
+        self._mcp_restarts = 0  # of the open turn
+        self._restarting = False
 
     # -- protocol --------------------------------------------------------- #
 
@@ -703,7 +729,7 @@ class AntigravityClient(AgentClient):
         sdk = _sdk()
         config = self._backend.agent_config(
             self._spec, self.model, self._hooks(), conversation_id, resume=resume,
-            marker=self._marker,
+            marker=self._marker, skip_mcp=self._skipped_mcp,
         )
         agent = sdk.Agent(config)
         await agent.__aenter__()
@@ -759,6 +785,7 @@ class AntigravityClient(AgentClient):
         self._exit_codes.clear()
         with self._calls_lock:
             self._open_calls.clear()
+        self._mcp_restarts = 0
         self._usage_before = pricing.usage_counts(conv.total_usage)
         self._usage_seen = dict(self._usage_before)
         self._live_cost = 0.0
@@ -767,6 +794,28 @@ class AntigravityClient(AgentClient):
         self._turn_task = asyncio.ensure_future(self._read_turn(conv))
 
     async def _read_turn(self, conv: Any) -> None:
+        while True:
+            status, error, died = await self._read_steps(conv)
+            failed_load = _MCP_LOAD_FAILED_RE.match(error or "") if status == "failed" else None
+            if failed_load is None or self._model_calls:
+                break
+            conv = await self._recover_mcp_load(failed_load[1], str(error))
+            if conv is None:
+                break
+        if self._interrupted and status == "failed":
+            status, error = "interrupted", None
+        self._close_open_calls(status)
+        if died is not None:
+            self._dead = True
+            self._post(died)
+            return
+        self._post(self._turn_completed(status, error))
+
+    async def _read_steps(
+        self, conv: Any,
+    ) -> tuple[ev.TurnStatus, str | None, BaseException | None]:
+        """Read the harness's steps to the end of its run: the status, the
+        error, and the exception when the harness died."""
         sdk_types = _sdk().types
         status: ev.TurnStatus = "completed"
         error: str | None = None
@@ -787,15 +836,74 @@ class AntigravityClient(AgentClient):
             if _HARNESS_GONE_RE.search(str(e)):
                 died = TransportDiedError(f"antigravity harness died mid-turn: {e}")
             status, error = "failed", str(e)
-        if self._interrupted and status == "failed":
-            status, error = "interrupted", None
         self._sample_usage()
-        self._close_open_calls(status)
-        if died is not None:
-            self._dead = True
-            self._post(died)
-            return
-        self._post(self._turn_completed(status, error))
+        return status, error, died
+
+    async def _recover_mcp_load(self, server: str, error: str) -> Any:
+        """Continue the turn in a new harness after the MCP server *server*
+        did not load, and return its conversation.
+
+        The first start of a turn keeps every server that answers now, so a
+        short outage costs no tools. A later one also leaves *server* out.
+        Returns ``None`` when the turn cannot continue; then the client has no
+        harness, and the next message gets a new client.
+        """
+        self._mcp_restarts += 1
+        self._restarting = True
+        try:
+            await self._close_agent()
+            first = self._mcp_restarts == 1
+            if server in self._skipped_mcp or (server == "nerve" and not first):
+                return None  # no session goes on without Nerve's tools
+            await asyncio.sleep(_MCP_RESTART_DELAY_SECONDS)
+            failed = await unanswered(
+                srv for srv in self._backend.mcp_servers(self._spec, self._skipped_mcp)
+                if srv.name != "nerve" and getattr(srv, "url", None)
+            )
+            if not first:
+                failed.setdefault(server, error)
+            if failed:
+                self._skipped_mcp.update(failed)
+                logger.warning(
+                    "Antigravity session %s goes on without MCP servers that did not load: %s",
+                    self._spec.session_id, failed,
+                )
+                self._post(ev.SystemEvent(
+                    subtype="antigravity_status",
+                    data={"method": "mcp_servers_skipped", "servers": failed},
+                ))
+            if self._interrupted:
+                return None
+            await self._restart()
+            conv = self._agent.conversation
+            if self._interrupted:
+                return None
+            await conv.send(_continue_note(self._skipped_mcp))
+            return conv
+        except Exception as e:  # noqa: BLE001 - the turn ends with the load error
+            logger.warning(
+                "Antigravity harness of session %s did not start again: %s",
+                self._spec.session_id, e,
+            )
+            await self._close_agent()
+            await self._reap()
+            return None
+        finally:
+            self._restarting = False
+
+    async def _restart(self) -> None:
+        """Start a harness for the open turn, with the time limit of a first
+        start. The SDK can block this loop until the harness answers, so a
+        thread keeps the limit: it kills the harness, and the start fails."""
+        limit = threading.Timer(
+            _CONNECT_TIMEOUT_SECONDS, _kill_marked_processes, (self._marker,),
+        )
+        limit.daemon = True
+        limit.start()
+        try:
+            await self._start(str(self._native_id), resume=True)
+        finally:
+            limit.cancel()
 
     def _on_step(self, step: Any) -> None:
         """Translate one step update (on the client's own loop)."""
@@ -1085,7 +1193,9 @@ class AntigravityClient(AgentClient):
 
     async def interrupt(self, *, cancel_queued: bool = False) -> None:
         # ``cancel_queued`` is ignored: the harness queues nothing between turns.
-        if self._thread is None or self._agent is None or not self._thread.is_alive():
+        if self._thread is None or not self._thread.is_alive():
+            return
+        if self._agent is None and not self._restarting:
             return
         try:
             await self._thread.run(self._cancel(), timeout=_REQUEST_TIMEOUT_SECONDS)
@@ -1095,7 +1205,7 @@ class AntigravityClient(AgentClient):
     async def _cancel(self) -> None:
         self._interrupted = True
         task = self._turn_task
-        if task is None or task.done():
+        if task is None or task.done() or self._agent is None:
             return
         await self._agent.conversation.cancel()
 
@@ -1142,6 +1252,17 @@ class AntigravityClient(AgentClient):
         agent, self._agent = self._agent, None
         if agent is not None:
             await agent.__aexit__(None, None, None)
+
+    async def _close_agent(self) -> None:
+        """Stop the harness in the middle of a turn (on the client's own loop)."""
+        agent, self._agent = self._agent, None
+        if agent is None:
+            return
+        try:
+            await agent.__aexit__(None, None, None)
+        except Exception as e:  # noqa: BLE001
+            logger.warning("antigravity teardown of session %s: %s", self._spec.session_id, e)
+            await self._reap()
 
     def is_alive(self) -> bool:
         if self._dead or self._agent is None or self._thread is None:
