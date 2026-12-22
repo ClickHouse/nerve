@@ -158,3 +158,105 @@ describe('ChatInput effort picker', () => {
     for (const level of ['low', 'medium', 'high', 'xhigh', 'max']) expect(option(level)).toBeEnabled();
   });
 });
+
+/**
+ * Persistent mode is the effort `persistent`: one turn stays open for hours.
+ * The picker offers it only where the chat can run it: a Codex chat with a
+ * person, on a model that lists the mode for the signed-in account.
+ */
+describe('ChatInput effort picker: Persistent mode', () => {
+  const LONG = 'm-long';
+  const PLAIN = 'm-plain';
+  const persistent = () => within(picker()).queryByRole('option', { name: /^persistent/ }) as HTMLOptionElement | null;
+
+  /** Point the active real chat at a Codex ``model``. */
+  function codexChat(model: string, effort: string | null = null, source = 'web') {
+    useChatStore.setState({
+      activeSession: FX_SESSION_ID,
+      virtualSession: null,
+      sessions: [{ id: FX_SESSION_ID, title: 'Wave', source, updated_at: NOW, backend: 'codex', model, effort }],
+    });
+  }
+
+  function newCodexChat(model: string) {
+    useChatStore.setState({
+      virtualSession: { id: VIRTUAL_ID, title: '', source: 'web', status: 'created', updated_at: NOW, is_running: false },
+      activeSession: VIRTUAL_ID, messages: [], newChatBackend: 'codex', newChatModels: { codex: model },
+    });
+  }
+
+  beforeEach(() => {
+    vi.mocked(api.createSession).mockReset();
+    useChatStore.setState({
+      availableModels: [
+        { id: 'model-a', provider: 'anthropic', backend: 'claude' },
+        { id: LONG, provider: 'openai', backend: 'codex' },
+        { id: PLAIN, provider: 'openai', backend: 'codex' },
+      ],
+      modelDefaults: { claude: 'model-a', codex: PLAIN },
+      backendDefault: 'claude', newChatBackend: null,
+      backendOptions: [
+        { id: 'claude', label: 'Claude', model: 'model-a', available: true },
+        { id: 'codex', label: 'Codex', model: PLAIN, available: true, persistent_models: [LONG] },
+      ],
+    });
+  });
+
+  it('is offered on a model that lists it, and picking it PATCHes the row', async () => {
+    const user = userEvent.setup();
+    codexChat(LONG);
+    await renderComposer();
+    expect(persistent()).toBeEnabled();
+
+    await user.selectOptions(picker(), 'persistent');
+    expect(api.updateSession).toHaveBeenLastCalledWith(FX_SESSION_ID, { effort: 'persistent' });
+    expect(picker()).toHaveValue('persistent');
+    expect(picker()).toHaveAttribute(
+      'title', 'Persistent mode: a turn can stay open for hours while the model waits and reports',
+    );
+  });
+
+  it.each([
+    ['a Claude chat', () => realChat('model-a')],
+    ['a Codex model that does not list it', () => codexChat(PLAIN)],
+    ['a cron chat', () => codexChat(LONG, null, 'cron')],
+  ])('is not offered in %s', async (_, arrange) => {
+    arrange();
+    await renderComposer();
+    expect(persistent()).toBeNull();
+  });
+
+  it('keeps the pick of a chat whose model no longer lists it, and says what it runs at', async () => {
+    codexChat(PLAIN, 'persistent');
+    await renderComposer();
+    expect(picker()).toHaveValue('persistent');
+    expect(option('persistent → max').selected).toBe(true);
+  });
+
+  it('creates a new chat with it only on a model that lists it', async () => {
+    const user = userEvent.setup();
+    newCodexChat(LONG);
+    await renderComposer();
+    await user.selectOptions(picker(), 'persistent');
+    expect(useChatStore.getState().newChatEffort).toBe('persistent');
+
+    // The person moves the new chat to a model without the mode: the picker
+    // shows Default, and the chat is created without the pick.
+    act(() => useChatStore.setState({ newChatModels: { codex: PLAIN } }));
+    expect(picker()).toHaveValue('');
+    expect(persistent()).toBeNull();
+    vi.mocked(api.createSession).mockResolvedValueOnce({ id: 'session-9', source: 'web', backend: 'codex', model: PLAIN });
+    await act(async () => { await useChatStore.getState().ensureRealSession(); });
+    expect(api.createSession).toHaveBeenCalledWith(undefined, 'codex', undefined, null, PLAIN, false, undefined);
+  });
+
+  it('creates a new chat with it on a model that lists it', async () => {
+    newCodexChat(LONG);
+    useChatStore.setState({ newChatEffort: 'persistent' });
+    await renderComposer();
+    expect(picker()).toHaveValue('persistent');
+    vi.mocked(api.createSession).mockResolvedValueOnce({ id: 'session-9', source: 'web', backend: 'codex', model: LONG, effort: 'persistent' });
+    await act(async () => { await useChatStore.getState().ensureRealSession(); });
+    expect(api.createSession).toHaveBeenCalledWith(undefined, 'codex', undefined, null, LONG, false, 'persistent');
+  });
+});

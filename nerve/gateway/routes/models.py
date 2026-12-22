@@ -62,7 +62,9 @@ async def list_models():
     ``effort_levels`` feeds the composer's effort picker: the levels each
     Claude model accepts, weakest first, and ``[]`` for an Ollama model
     (effort doesn't apply to it). A model it doesn't list (Codex) takes every
-    level. ``effort_default`` is what a chat left on Default runs at.
+    level. ``effort_default`` is what a chat left on Default runs at. The
+    Codex option of ``backends`` lists in ``persistent_models`` the models
+    that also take the effort ``persistent`` (Persistent mode).
 
     ``provider`` is ``"anthropic"``, ``"openai"``, ``"google"`` or ``"ollama"``; the
     frontend formats display labels. Discovery is best-effort — if the
@@ -113,6 +115,9 @@ async def list_models():
             for model, program in (codex_preflight.get("daybreak_programs") or {}).items()
             if model in codex_models
         },
+        # The models that the signed-in Codex account may run in Persistent
+        # mode. The composer's effort picker offers the mode on these.
+        "persistent_models": list(codex_preflight.get("persistent_models") or []),
     })
     antigravity_backend = deps.engine._backends.get("antigravity")
     antigravity_preflight = (

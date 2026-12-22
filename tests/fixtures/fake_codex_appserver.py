@@ -39,6 +39,11 @@ FAKE_CODEX_MODE env var:
   resume_usage — after the thread/resume response, sends the restored
                  usage of the thread for an earlier turn; the turn then
                  sends those counts again (a retry) before its one response
+  persistent   — model/list adds ``fake-long``, which lists the effort
+                 ``persistent`` (0.177). The turn is one of Persistent
+                 mode: a progress note, a message of the asynchronous
+                 message tool (whole, no deltas), a ``sleep`` item of 0.4 s
+                 with nothing sent while it is open, then the final answer
 
 The process also mirrors received config overrides (argv --config k=v)
 back in the initialize response under _fake.configOverrides so tests can
@@ -402,6 +407,37 @@ def run_turn(thread_id: str, turn_id: str) -> None:
         _completed(turn_id, thread_id)
         return
 
+    if MODE == "persistent":
+        base = {"threadId": thread_id, "turnId": turn_id}
+
+        def message(item_id: str, text: str, **fields) -> dict:
+            return {**base, "item": {
+                "id": item_id, "type": "agentMessage", "text": text, **fields,
+            }}
+
+        notify("turn/started", {"threadId": thread_id,
+                                "turn": {"id": turn_id, "status": "inProgress", "items": []}})
+        notify("item/started", message("m1", "", phase="commentary"))
+        notify("item/agentMessage/delta", {**base, "itemId": "m1", "delta": "On it."})
+        notify("item/completed", message("m1", "On it.", phase="commentary"))
+        sent = message("call_1", "Half done.", phase="final_answer", delivery="async")
+        notify("item/started", sent)
+        notify("item/completed", sent)
+        started_ms = int(time.time() * 1000)
+        sleep = {"id": "call_2", "type": "sleep", "durationMs": 400,
+                 "startedAtMs": started_ms, "completedAtMs": None}
+        notify("item/started", {**base, "item": sleep})
+        time.sleep(0.4)
+        notify("item/completed", {**base, "item": {
+            **sleep, "completedAtMs": int(time.time() * 1000),
+        }})
+        notify("item/started", message("m2", "", phase="final_answer"))
+        notify("item/agentMessage/delta", {**base, "itemId": "m2", "delta": "All done."})
+        notify("item/completed", message("m2", "All done.", phase="final_answer"))
+        _usage(turn_id, thread_id)
+        _completed(turn_id, thread_id)
+        return
+
     if MODE in ("failed_turn", "cyber_refusal"):
         error = {"message": "model exploded"}
         if MODE == "cyber_refusal":
@@ -482,6 +518,11 @@ def main() -> None:
                  "hidden": True,
                  "supportedReasoningEfforts": _efforts("low", "medium", "high")},
             ]
+            if MODE == "persistent":
+                catalog.append({
+                    "id": "fake-long", "model": "fake-long", "hidden": False,
+                    "supportedReasoningEfforts": full + _efforts("persistent"),
+                })
             listed = {entry["id"] for entry in catalog}
             for entry in _catalog_file_entries():
                 if entry["id"] not in listed:

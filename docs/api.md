@@ -1089,6 +1089,10 @@ Response: { "id": "a1b2c3d4", "title": "My Session", "source": "web", "effort": 
 `effort` is the session's reasoning effort: `low`, `medium`, `high`, `xhigh`
 or `max`. Omitted or `null` means Default: `agent.effort`, or
 `agent.cron_effort` for cron and hook turns. An unknown level answers `400`.
+`persistent` asks for Codex's Persistent mode, in which one turn stays open
+for hours. Only a chat with a person on a Codex model that lists the mode
+takes it: `400` otherwise, `503` while Codex cannot say which models list it
+(see [Persistent mode](config.md#persistent-mode-per-chat-effort)).
 Every session payload carries `effort` (`null` for Default). The runtime gets
 it when the session's client is built (Claude: `--effort`), and the
 sub-agents and workflow agents it starts inherit it unless a call or an agent
@@ -1226,7 +1230,9 @@ a deleted session again: a run in it is refused.
 #### `PATCH /api/sessions/{id}`
 Update `title`, `starred`, `model`, `effort`, `parent_session_id` or
 `codex_daybreak`. `effort` takes a level, or `null` (or `""`) to go back to
-Default; an unknown level answers `400`. A `model` or `effort` change
+Default; an unknown level answers `400`. It also takes `persistent`, as on
+create, checked against the model that the session has after the update. A
+`model` or `effort` change
 recreates the session's runtime on its next turn (the conversation resumes),
 which would end its live
 background agents: while any run it answers `409` with

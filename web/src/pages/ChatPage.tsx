@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useLocation, useNavigate, useParams } from 'react-router-dom';
 import { useShallow } from 'zustand/react/shallow';
-import { TASKS_PANEL_ID, backendCanFork, useChatStore } from '../stores/chatStore';
+import { PERSISTENT_EFFORT, TASKS_PANEL_ID, backendCanFork, offersPersistent, useChatStore } from '../stores/chatStore';
 import { setSessionTitle } from '../stores/titleStore';
 import { SessionSidebar } from '../components/Chat/SessionSidebar';
 import { MessageList } from '../components/Chat/MessageList';
@@ -398,7 +398,8 @@ function ChatPageView() {
 
 
   const statusLabel = agentStatus.state === 'tool'
-    ? `Using ${agentStatus.toolName}...`
+    // The model of a Codex chat waits inside its turn (its sleep tool).
+    ? (agentStatus.toolName === 'Sleep' ? 'Resting...' : `Using ${agentStatus.toolName}...`)
     : STATUS_LABELS[agentStatus.state] || null;
 
   const fileCount = modifiedFiles.length || modifiedFilesCount;
@@ -474,7 +475,12 @@ function ChatPageView() {
               {(() => {
                 const model = activeSessionRow?.model;
                 // The chat's own effort, when it has one (Default adds nothing).
-                const effort = activeSessionRow?.effort;
+                // Persistent mode on a model without it runs at the default
+                // effort, so it adds nothing either.
+                const picked = activeSessionRow?.effort;
+                const effort = picked === PERSISTENT_EFFORT && !offersPersistent(
+                  backendOptions, activeSessionRow?.backend, model, activeSessionRow?.source,
+                ) ? null : picked;
                 // The provider can answer with another model than the chat's
                 // own (a fallback under load). The badge then names the model
                 // that answers, in the tone of the chat's "Model downgraded"

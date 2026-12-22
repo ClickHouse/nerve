@@ -68,7 +68,7 @@ from nerve.agent.backends import (
 from nerve.agent.backends.base import ContextLostError
 from nerve.agent.backends.events import TurnStatus
 from nerve.agent.cache_policy import resolve_cache_ttl
-from nerve.agent.effort import session_effort
+from nerve.agent.effort import PERSISTENT, session_effort
 from nerve.agent.interactive import (
     InteractiveToolHandler,
     defer_idle_timeout,
@@ -2639,6 +2639,13 @@ class AgentEngine:
                 # unattributed.
                 await self.db.log_session_event(sid, "effort_observed", details)
 
+            # Persistent mode is the session's own pick and a mode of the
+            # runtime, not a level: it goes to the backend beside the effort
+            # (extra["persistent"]), and the effort is then the default, the
+            # level of a runtime or a model that has no such mode. A per-run
+            # override wins over it, as over any pick.
+            persistent = requested_effort == PERSISTENT and not effort_override
+            picked_level = None if requested_effort == PERSISTENT else requested_effort
             spec = SessionSpec(
                 session_id=session_id,
                 source=source,
@@ -2646,7 +2653,7 @@ class AgentEngine:
                 # A per-run override (workflow runs, a cron job's own effort)
                 # first, then the session's pick, then the source default.
                 effort=(
-                    effort_override or requested_effort
+                    effort_override or picked_level
                     or self._base_effort_for_source(
                         source, self.config.agent.effort,
                         self.config.agent.cron_effort,
@@ -2695,6 +2702,9 @@ class AgentEngine:
                         {"daybreak": True}
                         if session_meta.get("codex_daybreak") is True else {}
                     ),
+                    # The chat's Persistent mode (see above). An effort change
+                    # builds a new client, so a live client never misses one.
+                    **({"persistent": True} if persistent else {}),
                 },
             )
 
