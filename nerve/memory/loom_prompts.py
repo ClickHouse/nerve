@@ -227,8 +227,8 @@ TEMPLATE_EDITS: dict[str, tuple[tuple[str, str], ...]] = {
             "with the team and org namespaces shared with you. " + _SHARED_READ_ONLY,
         ),
         (
-            "Turn-ending calls (`memorize`, `ScheduleWakeup`, `notify`)",
-            "Turn-ending calls (`loom_memory_set`, `ScheduleWakeup`, `notify`)",
+            "Turn-ending calls (`memorize`, `schedule_wakeup`, `notify`)",
+            "Turn-ending calls (`loom_memory_set`, `schedule_wakeup`, `notify`)",
         ),
     ),
     "worker/AGENTS.md": (

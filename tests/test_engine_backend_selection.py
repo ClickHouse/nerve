@@ -201,10 +201,27 @@ class TestCronJobBackend:
 
 
 class TestExcludedTools:
-    def test_claude_excludes_schedule_wakeup(self, tmp_path, db):
+    def test_every_backend_serves_schedule_wakeup(self, tmp_path, db):
         engine = _engine(tmp_path, db)
-        assert "schedule_wakeup" in engine._backends["claude"].excluded_tools()
-        assert "schedule_wakeup" not in engine._backends["codex"].excluded_tools()
+        assert {"claude", "codex"} <= set(engine._backends)
+        for name, backend in engine._backends.items():
+            assert "schedule_wakeup" not in backend.excluded_tools(), name
+
+    @pytest.mark.asyncio
+    async def test_a_claude_session_gets_schedule_wakeup_unless_it_is_not_offered(
+        self, tmp_path, db,
+    ):
+        from tests.test_mcp_server import _invoke_list_tools
+
+        backend = _engine(tmp_path, db)._backends["claude"]
+
+        async def served(excluded: frozenset[str] = frozenset()) -> set[str]:
+            server = backend._build_mcp_servers("s", excluded)["nerve"]["instance"]
+            return {tool.name for tool in (await _invoke_list_tools(server)).tools}
+
+        assert "schedule_wakeup" in await served()
+        # A session that another session started (SessionSpec.excluded_tools).
+        assert "schedule_wakeup" not in await served(frozenset({"schedule_wakeup"}))
 
     def test_both_backends_drop_a_tool_the_config_cannot_serve(self, tmp_path, db):
         # Outbound is off by default, so send_channel_message could only
@@ -238,8 +255,6 @@ class TestExcludedTools:
         for name in ("claude", "codex"):
             excluded = engine._backends[name].excluded_tools()
             assert "send_channel_message" not in excluded, name
-        # Read per session off the live config, so a reload is enough.
-        assert "schedule_wakeup" in engine._backends["claude"].excluded_tools()
 
     def test_claude_session_server_drops_excluded(self):
         from nerve.agent.tools import ToolContext, build_default_registry
@@ -323,6 +338,43 @@ class TestScheduleWakeupTool:
         })
         assert result.is_error
         assert "external" in result.content[0]["text"]
+
+    @pytest.mark.asyncio
+    async def test_rejected_for_workflow_run_sessions(self, tmp_path, db):
+        from nerve.agent.tools.handlers.wakeups import schedule_wakeup_handler
+        from nerve.agent.tools.registry import ToolContext
+
+        engine = _engine(tmp_path, db)
+        await db.create_session("wf-1", source="workflow", actor=None)
+        ctx = ToolContext(session_id="wf-1", db=db, engine=engine)
+        result = await schedule_wakeup_handler(ctx, {
+            "delaySeconds": 120, "prompt": "check things",
+        })
+        assert result.is_error
+        assert "workflow" in result.content[0]["text"]
+        assert await db.list_pending_wakeups("wf-1") == []
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("asked, applies", [(120, 120), (7200, 3600), (5, 60)])
+    async def test_the_answer_names_the_delay_that_applies(
+        self, tmp_path, db, asked, applies,
+    ):
+        """The wakeup card of the web chat reads this sentence
+        (web/src/components/Chat/tools/ScheduleWakeupBlock.tsx)."""
+        import re
+
+        from nerve.agent.tools.handlers.wakeups import schedule_wakeup_handler
+        from nerve.agent.tools.registry import ToolContext
+
+        engine = _engine(tmp_path, db)
+        await db.create_session("web-2", source="web", actor=None)
+        ctx = ToolContext(session_id="web-2", db=db, engine=engine)
+        result = await schedule_wakeup_handler(ctx, {
+            "delaySeconds": asked, "prompt": "check things",
+        })
+        assert not result.is_error
+        text = result.content[0]["text"]
+        assert re.match(rf"Wakeup #\d+ scheduled in {applies}s \(~\S+ UTC\)\. ", text), text
 
     @pytest.mark.asyncio
     async def test_records_wakeup_for_engine_sessions(self, tmp_path, db):

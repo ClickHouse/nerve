@@ -25,8 +25,6 @@ from nerve.widget_state import WIDGET_STATE_TOOL, widgets_drawn
 
 # async (session_id, file_path, content_or_none) -> None
 SnapshotFn = Callable[[str, str, "str | None"], Awaitable[None]]
-# async (session_id, tool_input) -> None
-WakeupFn = Callable[[str, dict], Awaitable[Any]]
 # async (session_id, {"agent_id", "agent_type", "effort"}) -> None
 ObserveEffortFn = Callable[[str, dict], Awaitable[None]]
 # (agent_id) -> the note for the tool result, or None
@@ -114,7 +112,6 @@ class SessionSpec:
     fork_last_turn_id: str | None = None
     interactive: Any = None          # InteractionHub (typed Any to avoid cycles)
     snapshot: SnapshotFn | None = None
-    record_wakeup: WakeupFn | None = None
     # Called with (session_id, details) the first time the runtime reports
     # the effort a turn or a sub-agent runs at (details: agent_id, agent_type,
     # effort). Optional: a backend that can't observe it never calls it.
@@ -143,10 +140,6 @@ class SessionSpec:
     # exclusions: the ones of no use on the surface the session is read on
     # (nerve.agent.prompts.surface_excluded_tools).
     excluded_tools: frozenset[str] = frozenset()
-    # Built-in tools of the runtime that this session is not offered (a
-    # session that another session started cannot schedule a wakeup with
-    # Claude's ScheduleWakeup). A runtime without such a tool ignores it.
-    disallowed_builtins: frozenset[str] = frozenset()
     extra: dict[str, Any] = field(default_factory=dict)
 
 

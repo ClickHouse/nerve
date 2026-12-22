@@ -305,7 +305,6 @@ class TestCreate:
         assert "# Offer to automate" not in spec.system_prompt
         assert {"schedule_wakeup", "workflow_run_start", "review_loop_start", "plan_approve"} <= spec.excluded_tools
         assert SESSION_TOOLS <= spec.excluded_tools
-        assert spec.disallowed_builtins == frozenset({"ScheduleWakeup"})
         [(_, text)] = inst.runtime.turns
         assert "[Nerve: this session spent $0.00 of its $2.50 budget" in text
         # Not stored with the message.

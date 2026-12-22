@@ -2,7 +2,7 @@
 
 A wakeup row records who scheduled it and its cause: a person who defers a
 message with "Run later", or the system actor and the session's cause when
-the agent calls ``ScheduleWakeup`` / ``schedule_wakeup``. A wakeup fires in
+the agent calls ``schedule_wakeup``. A wakeup fires in
 its session, so its turn runs for the session's cause. A cron run log records
 who started the run: the system actor for a scheduled run, the person who
 used "Run now". A run that a person started creates its session with that
@@ -11,7 +11,7 @@ person as the cause.
 The tests drive the real routes, cron service, engine, tool registry and
 database. The model runtime is the tool-calling stand-in of
 ``tests/test_cause_attribution.py``, or a stand-in for the Claude CLI process
-where the CLI's own ScheduleWakeup hook is under test.
+where the tools of a Claude session's own server are under test.
 """
 
 from __future__ import annotations
@@ -42,6 +42,7 @@ from tests.test_cause_attribution import (  # noqa: F401 (fixtures)
     external_install,
     install,
 )
+from tests.test_mcp_server import _invoke_call_tool
 
 _SCHEDULE_COLUMNS = (
     ("session_wakeups", "created_by_actor_id"),
@@ -285,10 +286,10 @@ async def test_a_wakeup_set_in_a_turn_with_no_cause_fires_with_no_cause(
 class _FakeCli:
     """Stands in for one Claude CLI process (``ClaudeClient``).
 
-    A turn calls the ScheduleWakeup PostToolUse hook from the options that
-    the backend built, when ``schedule`` holds a prompt, as the CLI does after
-    its built-in tool runs. Then it makes a tool call through the session's
-    tool context and completes.
+    A turn calls ``schedule_wakeup`` on Nerve's server in the options that
+    the backend built, when ``schedule`` holds a prompt, as the CLI does for
+    the model. Then it makes a tool call through the session's tool context
+    and completes.
     """
 
     started: list[_FakeCli] = []
@@ -314,13 +315,11 @@ class _FakeCli:
         if self.schedule:
             tool_input = {"delaySeconds": 300, "prompt": self.schedule}
             self.schedule = None
-            for matcher in self.options.hooks["PostToolUse"]:
-                if matcher.matcher == "ScheduleWakeup":
-                    for hook in matcher.hooks:
-                        await hook(
-                            {"tool_name": "ScheduleWakeup", "tool_input": tool_input},
-                            "toolu-1", {},
-                        )
+            result = await _invoke_call_tool(
+                self.options.mcp_servers["nerve"]["instance"],
+                "schedule_wakeup", tool_input,
+            )
+            assert not result.is_error, result
         await self.install.agent_tool_call(self.spec.session_id)
         for msg in (
             AssistantMessage(content=[TextBlock(text="ok")], model="claude-test"),
@@ -371,10 +370,11 @@ async def _stop_idle_watchers(install: _Install) -> None:
 
 
 @pytest.mark.asyncio
-async def test_a_cli_wakeup_records_the_sessions_cause(
+async def test_a_wakeup_of_a_claude_session_records_the_sessions_cause(
     install, cli, monkeypatch,
 ):
-    """The Claude CLI's built-in ScheduleWakeup, captured by its hook.
+    """A Claude session schedules with Nerve's tool: the CLI's own wakeup
+    tool is removed, and its scheduler is off.
 
     Bob sends the turn in Alice's session; the wakeup and its turn are
     Alice's, the session cause.
@@ -387,6 +387,8 @@ async def test_a_cli_wakeup_records_the_sessions_cause(
             session_id = await _new_session(client, install.headers("alice"))
             await _chat(client, install.headers("alice"), session_id, "hello")
             (process,) = cli
+            assert "ScheduleWakeup" in process.options.disallowed_tools
+            assert process.options.env["CLAUDE_CODE_DISABLE_CRON"] == "1"
             process.schedule = "look at the queue again"
             await _chat(client, install.headers("bob"), session_id, "watch the queue")
 

@@ -1,4 +1,4 @@
-"""Tests for the ScheduleWakeup harness.
+"""Tests for session wakeups (the ``schedule_wakeup`` tool).
 
 Covers three layers:
   * ``AgentEngine._wakeup_fire_at`` — delaySeconds clamping.
@@ -257,7 +257,7 @@ class TestWakeupSweep:
 
 
 class TestRecordWakeup:
-    """The capture path the PostToolUse hook delegates to."""
+    """What the ``schedule_wakeup`` tool records."""
 
     @pytest_asyncio.fixture
     async def seeded_db(self, db):

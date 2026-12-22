@@ -157,9 +157,9 @@ class TestHook:
         result = await matcher.hooks[0]({"tool_name": "Bash"}, "t1", None)
         assert result == {"hookSpecificOutput": {"hookEventName": "PostToolUse"}}
 
-    def test_the_wakeup_capture_stays(self):
+    def test_the_note_is_the_only_hook_after_a_tool(self):
         hooks = _backend()._build_hooks(_spec(lambda agent: None))
-        assert [m.matcher for m in hooks["PostToolUse"]] == ["ScheduleWakeup", None]
+        assert [m.matcher for m in hooks["PostToolUse"]] == [None]
 
 
 # --------------------------------------------------------------------------- #

@@ -1,16 +1,19 @@
-"""``schedule_wakeup`` — registry equivalent of the Claude CLI built-in.
+"""``schedule_wakeup`` — a session asks to be run again after a delay.
 
-The Claude backend gets ScheduleWakeup as a CLI built-in tool (recorded
-via a PostToolUse hook); backends without built-ins (Codex) expose this
-registry tool instead, which persists the same wakeup rows the
-cron-service sweep fires via ``engine.run(..., source="wakeup")``.
+The tool of every backend: it persists a wakeup row, and the
+cron-service sweep fires the row's prompt in the same session via
+``engine.run(..., source="wakeup")``.
 
-The Claude backend EXCLUDES this tool from its per-session MCP server
-(``ClaudeBackend.excluded_tools``) so the two paths never coexist in one
-session. Satellite sessions (external Codex/Claude Code clients over the
-HTTP MCP endpoint) are rejected in the handler: the wakeup sweep runs
-sessions through the engine, which makes no sense for a session the
-engine has never owned.
+The Claude CLI has a built-in ``ScheduleWakeup`` with a scheduler of its
+own. Nerve turns that scheduler off (a wakeup that the CLI fires runs
+inside its process, between Nerve's turns) and removes the built-in
+(``ClaudeBackend``: ``disallowed_tools``), so a Claude session has this
+tool only.
+
+Satellite sessions (external Codex/Claude Code clients over the HTTP MCP
+endpoint) are rejected in the handler: the wakeup sweep runs sessions
+through the engine, which makes no sense for a session the engine has
+never owned.
 """
 
 from __future__ import annotations
@@ -99,11 +102,14 @@ async def schedule_wakeup_handler(ctx: ToolContext, args: dict) -> ToolResult:
             "No wakeup scheduled: a non-empty `prompt` is required.",
             is_error=True,
         )
+    # The delay that applies, which is not the one asked for when that is
+    # outside the limits. The web chat's wakeup card reads this sentence.
+    delay = ctx.engine._wakeup_delay(args.get("delaySeconds"))
     fire_at = ctx.engine._wakeup_fire_at(args.get("delaySeconds"))
     return ToolResult.text(
-        f"Wakeup #{wakeup_id} scheduled (~{fire_at} UTC). This session will "
-        "be re-invoked with your prompt then. Omit further scheduling to "
-        "stop the loop."
+        f"Wakeup #{wakeup_id} scheduled in {delay}s (~{fire_at} UTC). This "
+        "session will be re-invoked with your prompt then. Omit further "
+        "scheduling to stop the loop."
     )
 
 
@@ -113,7 +119,9 @@ WAKEUP_SPECS = [
         description=(
             "Schedule this session to wake up again after a delay (60–3600s) "
             "with a prompt for your future self. Use for monitoring loops and "
-            "deferred follow-ups. The wakeup re-invokes THIS session."
+            "deferred follow-ups. The wakeup re-invokes THIS session. A "
+            "session has one pending wakeup: a new call replaces it. "
+            "Instructions that name `ScheduleWakeup` mean this tool."
         ),
         input_schema=SCHEDULE_WAKEUP_SCHEMA,
         handler=schedule_wakeup_handler,

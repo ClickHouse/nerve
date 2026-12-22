@@ -61,7 +61,7 @@ The turns of a spawned session run without a person:
   so far (not stored, as the time note is). The amounts are in the note, not in
   the prompt, because they change: so the prompt stays the same.
 - It cannot start sessions (`sessions.spawn.max_depth`), schedule wakeups
-  (`schedule_wakeup` and Claude's `ScheduleWakeup`), start workflow runs or
+  (`schedule_wakeup`), start workflow runs or
   review loops, approve or revise plans, or write through `nerve_api` (it can
   read with `GET`). Each of these starts work that runs after the caller stops
   waiting, or outside the caller's limits. It cannot ask a person with

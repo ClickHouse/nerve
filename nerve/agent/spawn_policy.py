@@ -30,8 +30,6 @@ SPAWNED_REFUSED_TOOLS = frozenset({
     "schedule_wakeup", "workflow_run_start", "review_loop_start", "plan_approve",
     "plan_revise", "ask_user",
 })
-# Claude's own wakeup tool, for the same reason.
-SPAWNED_DISALLOWED_BUILTINS = frozenset({"ScheduleWakeup"})
 
 # The key of the session metadata with the limits of a spawned session.
 SPAWN_META = "spawn"
