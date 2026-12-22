@@ -1010,6 +1010,38 @@ class TestState:
         assert again.status == "running" and again.session_id != state.session_id
 
 
+class TestMcpServersStep:
+    HEADING = "### MCP servers that fit the work"
+
+    @pytest.mark.parametrize("mode", ["worker", "personal"])
+    @pytest.mark.parametrize("library", [True, False])
+    def test_it_is_the_last_step_before_the_plan(self, mode, library):
+        """A new server reaches a session only when no background task runs,
+        so the step comes after the explorer's findings and the answers."""
+        off = onboarding_prompt(mode, DESCRIPTION, GUIDE, library=library)
+        on = onboarding_prompt(mode, DESCRIPTION, GUIDE, library=library, mcp_servers=True)
+        assert self.HEADING not in off and "get_agent_info" not in off
+        start, end = on.index(self.HEADING), on.index("### 3. Propose the setup as a plan")
+        assert on.index("### 2. Ask after the explorer reports") < start < end
+        if library:
+            assert on.index("### Skills from the organization's library") < start
+        # The step is the only difference.
+        assert on[:start] + on[end:] == off
+
+    def test_it_suggests_little_and_leaves_the_switch_to_the_person(self):
+        step = _flat(_between(
+            onboarding_prompt("worker", DESCRIPTION, GUIDE, mcp_servers=True), self.HEADING, "### 3.",
+        ))
+        assert "at most three, in one short message" in step
+        assert "which data it opens" in step and "shares the access" in step
+        assert "never before your first message" in step
+        assert "When no server fits, suggest nothing" in step
+        assert "do not suggest it again" in step
+        assert "Never ask for a key or a password" in step
+        assert "End your turn." in step
+        assert "What I need from you" in step
+
+
 @pytest.mark.asyncio
 class TestStart:
     async def test_opens_one_web_session_with_a_hidden_first_turn(self, db, tmp_path, gathered):
@@ -1046,6 +1078,26 @@ class TestStart:
         turn = await _first_turn(engine)
         assert turn["user_message"] == onboarding_prompt("personal", library=document, **WITH_FACTS)
         assert ("library_offer_install" in turn["user_message"]) is document
+
+    @pytest.mark.parametrize(("managed", "names", "offered"), [
+        (True, ["docs", "nerve-cloud"], True),
+        (True, ["docs"], False),
+        (False, ["nerve-cloud"], False),
+    ])
+    async def test_the_first_turn_has_the_mcp_step_only_with_the_platforms_server(
+        self, db, tmp_path, managed, names, offered,
+    ):
+        """The step needs the hosting platform's server from the MCP gateway's
+        catalog; a server of the same name in the configuration of a
+        self-hosted instance is not it."""
+        apply_mode(tmp_path, "personal")
+        engine = _engine(db)
+        engine.managed_mcp = managed
+        engine.current_mcp_servers.return_value = [SimpleNamespace(name=name) for name in names]
+        await onboarding.start(engine, tmp_path, actor=None, cause=None)
+        turn = await _first_turn(engine)
+        assert turn["user_message"] == onboarding_prompt("personal", mcp_servers=offered, **WITH_FACTS)
+        assert ("mcp__nerve-cloud__get_agent_info" in turn["user_message"]) is offered
 
     async def test_a_start_during_another_start_sees_its_session(self, db, tmp_path):
         apply_mode(tmp_path, "personal")
