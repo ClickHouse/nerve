@@ -69,6 +69,7 @@ from nerve.agent.backends.base import (
 from nerve.agent.backends.images import validate_image_data, validate_image_file
 from nerve.agent.backends.pdfs import PdfPageBudget
 from nerve.agent.cache_policy import cache_ttl_env
+from nerve.agent.context_window import CLI_ENV as CONTEXT_WINDOW_ENV
 from nerve.agent.interactive import (
     FILE_MODIFY_TOOLS,
     INTERACTIVE_TOOLS,
@@ -720,6 +721,7 @@ class ClaudeBackend:
         cost_is_cumulative=True,
         supports_idle_stream=True,
         supports_cache_ttl=True,
+        supports_context_window=True,
         interactive_builtins=True,
         reports_context_window=False,
         supports_task_stop=True,
@@ -1003,6 +1005,7 @@ class ClaudeBackend:
             ],
             env=self._build_env(
                 cache_ttl=spec.cache_ttl,
+                context_window=spec.context_window,
                 inference_principal=spec.inference_principal,
                 inference_trigger=spec.inference_trigger,
                 inference_origin=spec.inference_origin,
@@ -1111,13 +1114,15 @@ class ClaudeBackend:
     def _build_env(
         self, cache_ttl: str = "5m", inference_principal: str | None = None,
         inference_trigger: str | None = None, inference_origin: str | None = None,
+        context_window: int | None = None,
     ) -> dict[str, str]:
         """Build environment variables for the SDK subprocess.
 
         ``inference_principal``, ``inference_trigger`` and
         ``inference_origin``: the principal, the trigger and the origin that
         every model request of the process names (external mode; see
-        nerve.inference_principal).
+        nerve.inference_principal). ``context_window``: the size at which
+        the CLI compacts the conversation; ``None`` leaves it to the CLI.
         """
         config = self.config
         env: dict[str, str] = {}
@@ -1125,6 +1130,13 @@ class ClaudeBackend:
         # this env var. Resolved per client build by
         # nerve.agent.cache_policy — see that module for the policy.
         env.update(cache_ttl_env(cache_ttl, config.provider.is_bedrock))
+        # The auto-compact window, as a plain number of tokens (every CLI
+        # version reads that form). Nerve loads no settings files
+        # (``setting_sources=[]``), so this variable is the only route of
+        # the size into the CLI; without it the CLI picks a window for the
+        # model. See nerve.agent.context_window.
+        if context_window:
+            env[CONTEXT_WINDOW_ENV] = str(int(context_window))
         # Disable the CLI's built-in cron/wakeup scheduler: nothing the CLI
         # scheduled may fire inside its process, where no turn of Nerve
         # reads it. Nerve owns wakeup timing (the ``schedule_wakeup`` tool

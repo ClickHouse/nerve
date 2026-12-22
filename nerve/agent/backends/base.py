@@ -122,6 +122,10 @@ class SessionSpec:
     # backend that has no hook after a tool call never calls it.
     elapsed_note: ElapsedNoteFn | None = None
     cache_ttl: str = "5m"
+    # How full the context gets before the runtime compacts the conversation,
+    # in tokens (nerve.agent.context_window). None: the runtime decides. A
+    # backend without such a setting ignores it.
+    context_window: int | None = None
     max_turns: int = 1000            # 0 = no cap
     idle_timeout: float = 900.0
     # Principal ID that each model request of the client names, for a proxy
@@ -150,6 +154,9 @@ class BackendCapabilities:
     cost_is_cumulative: bool = True
     supports_idle_stream: bool = True
     supports_cache_ttl: bool = True
+    # The runtime takes the size at which it compacts a conversation
+    # (SessionSpec.context_window).
+    supports_context_window: bool = False
     interactive_builtins: bool = True
     reports_context_window: bool = False
     # One background task (sub-agent, shell, workflow) can be stopped on its

@@ -28,6 +28,7 @@ from apscheduler.triggers.cron import CronTrigger
 from apscheduler.triggers.interval import IntervalTrigger
 
 from nerve import paths
+from nerve.agent.context_window import lenient_context_window
 from nerve.agent.engine import AgentEngine, NotAcceptingTurnsError, SessionClosedError
 from nerve.agent.sessions import new_cron_run_id
 from nerve.agent.streaming import broadcaster
@@ -2197,6 +2198,11 @@ class CronService:
             # cron model from the engine.
             model = job.model or (None if backend else self.config.agent.cron_model)
             effort = job.effort or None  # per-job effort override; None = source default (cron_effort)
+            # Per-job context window; None = agent.context_window, else the
+            # runtime's own choice.
+            context_window = lenient_context_window(
+                job.context_window, f"Cron job {job.id!r}: context_window", logger,
+            )
             rotated = False
             base_prompt = job.resolve_prompt()
 
@@ -2269,6 +2275,7 @@ class CronService:
                     cause=attribution.caused_by_actor_id,
                     next_run=lambda: self._scheduled_next_run(job.id),
                     backend=backend,
+                    context_window=context_window,
                 )
             else:
                 record_run()
@@ -2282,6 +2289,7 @@ class CronService:
                     cause=attribution.caused_by_actor_id,
                     next_run=lambda: self._scheduled_next_run(job.id),
                     backend=backend,
+                    context_window=context_window,
                 )
 
             response = result.text

@@ -1,14 +1,15 @@
 import { useEffect, useRef, useState } from 'react';
-import { api, apiErrorDetail, type SessionContext } from '../../api/client';
-import { ContextPopover, type CompactState } from './ContextPopover';
+import { api, apiErrorDetail, apiErrorSentence, type SessionContext } from '../../api/client';
+import { ContextPopover, type CompactState, type WindowPickState } from './ContextPopover';
 import { contextTokens, formatTokens, meterColor, type ContextUsage } from './contextUsage';
 
 const POPOVER_ID = 'context-popover';
 
 /**
  * The chat header's context meter. A click opens the context popover, which
- * loads the breakdown of the session's context and offers Compact. Render it
- * with `key={sessionId}`, so a session switch starts it fresh.
+ * loads the breakdown of the session's context and offers the window size
+ * and Compact. Render it with `key={sessionId}`, so a session switch starts
+ * it fresh.
  */
 export function ContextBar({ usage, sessionId, backend, busy, sessionCostUsd }: {
   usage: ContextUsage;
@@ -24,6 +25,7 @@ export function ContextBar({ usage, sessionId, backend, busy, sessionCostUsd }: 
   const [loaded, setLoaded] = useState<{ usage: ContextUsage; context: SessionContext } | null>(null);
   const [loadFailed, setLoadFailed] = useState(false);
   const [compact, setCompact] = useState<CompactState>({ step: 'idle' });
+  const [windowPick, setWindowPick] = useState<WindowPickState>({ step: 'idle' });
   const wrapRef = useRef<HTMLDivElement>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
 
@@ -73,7 +75,24 @@ export function ContextBar({ usage, sessionId, backend, busy, sessionCostUsd }: 
 
   const toggle = () => {
     if (!open && compact.step !== 'running') setCompact({ step: 'idle' });
+    if (!open && windowPick.step !== 'saving') setWindowPick({ step: 'idle' });
     setOpen(!open);
+  };
+
+  const pickWindow = async (tokens: number | null) => {
+    setWindowPick({ step: 'saving' });
+    try {
+      const row = await api.updateSession(sessionId, { context_window: tokens });
+      const picked: number | null = row?.context_window ?? null;
+      setLoaded(prev => prev && {
+        ...prev, context: { ...prev.context, window: { ...prev.context.window, picked } },
+      });
+      setWindowPick({ step: 'saved' });
+    } catch (e) {
+      setWindowPick({
+        step: 'error', message: apiErrorSentence(e) ?? 'Could not change the window size.',
+      });
+    }
   };
 
   const runCompact = async () => {
@@ -124,6 +143,8 @@ export function ContextBar({ usage, sessionId, backend, busy, sessionCostUsd }: 
           backend={backend}
           busy={busy}
           sessionCostUsd={sessionCostUsd}
+          windowPick={windowPick}
+          onPickWindow={tokens => void pickWindow(tokens)}
           compact={compact}
           onCompact={() => setCompact({ step: 'confirm' })}
           onConfirm={() => void runCompact()}

@@ -5,6 +5,8 @@ from __future__ import annotations
 import json
 from datetime import datetime, timezone
 
+from nerve.agent.context_window import METADATA_KEY as CONTEXT_WINDOW_METADATA_KEY
+from nerve.agent.context_window import context_window_from_metadata
 from nerve.agent.effort import METADATA_KEY as EFFORT_METADATA_KEY
 from nerve.agent.effort import effort_from_metadata
 from nerve.identity import (
@@ -648,7 +650,9 @@ class SessionStore:
         method's to change: :meth:`set_session_effort` owns it. The stored
         value is kept whatever ``metadata`` says, so a caller that read the
         metadata before an effort change and writes its copy back afterwards
-        cannot undo the change.
+        cannot undo the change. The same holds for the session's context
+        window pick (``metadata["context_window"]``,
+        :meth:`set_session_context_window`).
         """
         col_sync: dict[str, str | None] = {}
         if "sdk_session_id" in metadata:
@@ -661,12 +665,17 @@ class SessionStore:
                 "SELECT metadata FROM sessions WHERE id = ?", (session_id,),
             ) as cursor:
                 row = await cursor.fetchone()
-            stored_effort = effort_from_metadata(row["metadata"] if row else None)
+            stored = row["metadata"] if row else None
+            stored_effort = effort_from_metadata(stored)
+            stored_window = context_window_from_metadata(stored)
             out = {
-                k: v for k, v in metadata.items() if k != EFFORT_METADATA_KEY
+                k: v for k, v in metadata.items()
+                if k not in (EFFORT_METADATA_KEY, CONTEXT_WINDOW_METADATA_KEY)
             }
             if stored_effort is not None:
                 out[EFFORT_METADATA_KEY] = stored_effort
+            if stored_window is not None:
+                out[CONTEXT_WINDOW_METADATA_KEY] = stored_window
             await self.db.execute(
                 "UPDATE sessions SET metadata = ? WHERE id = ?",
                 (json.dumps(out), session_id),
@@ -872,6 +881,61 @@ class SessionStore:
                 _session_event_params(
                     session_id, "effort_changed",
                     {"effort": effort, "previous": previous}, attribution,
+                ),
+            )
+        return True
+
+    async def set_session_context_window(
+        self,
+        session_id: str,
+        context_window: int | None,
+        *,
+        attribution: Attribution = UNATTRIBUTED,
+    ) -> bool:
+        """Set the session's context window pick, in tokens, or clear it with
+        ``None`` (the default).
+
+        The only writer of ``metadata["context_window"]``
+        (``update_session_metadata`` keeps the stored value).
+        ``context_window`` must already be a valid size or ``None`` (see
+        :func:`nerve.agent.context_window.parse_context_window`). In the same
+        transaction a change records a ``context_window_changed`` session
+        event with ``attribution``; its details hold the new value and the
+        ``previous`` one, ``None`` standing for the default.
+
+        Returns whether the stored value changed. An unknown session returns
+        ``False`` and writes nothing.
+        """
+        async with self._atomic():
+            async with self.db.execute(
+                "SELECT metadata FROM sessions WHERE id = ?", (session_id,),
+            ) as cursor:
+                row = await cursor.fetchone()
+            if row is None:
+                return False
+            try:
+                meta = json.loads(row["metadata"] or "{}")
+            except (TypeError, ValueError):
+                meta = {}
+            if not isinstance(meta, dict):
+                meta = {}
+            previous = context_window_from_metadata(meta)
+            if previous == context_window:
+                return False
+            if context_window is None:
+                meta.pop(CONTEXT_WINDOW_METADATA_KEY, None)
+            else:
+                meta[CONTEXT_WINDOW_METADATA_KEY] = context_window
+            await self.db.execute(
+                "UPDATE sessions SET metadata = ? WHERE id = ?",
+                (json.dumps(meta), session_id),
+            )
+            await self.db.execute(
+                _SESSION_EVENT_SQL,
+                _session_event_params(
+                    session_id, "context_window_changed",
+                    {"context_window": context_window, "previous": previous},
+                    attribution,
                 ),
             )
         return True

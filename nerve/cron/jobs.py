@@ -82,6 +82,10 @@ class CronJob:
     # Per-job prompt-cache TTL override: "5m", "1h" or "auto"; empty = use
     # agent.cache_ttl from config. See nerve/agent/cache_policy.py.
     cache_ttl: str = ""
+    # Per-job context window of a Claude session, as written: `400k`, `1M`
+    # or a number of tokens; empty = agent.context_window from config, else
+    # the CLI's own choice. See nerve/agent/context_window.py.
+    context_window: str = ""
     session_mode: str = "isolated"  # "isolated" (new session per run) or "persistent" (reuse context)
     context_rotate_hours: int = 24  # Hours before persistent context is rotated (0 = never)
     context_rotate_at: str = ""  # Time of day to rotate (e.g. "04:00"); overrides hours-based rotation
@@ -284,6 +288,12 @@ class CronJob:
             effort=d.get("effort", ""),
             backend=d.get("backend"),
             cache_ttl=d.get("cache_ttl", ""),
+            # Kept as written (YAML reads `600000` as a number). The run reads
+            # the size, so a value that is no size never drops the job.
+            context_window=(
+                "" if d.get("context_window") is None
+                else str(d["context_window"]).strip()
+            ),
             session_mode=d.get("session_mode", "isolated"),
             context_rotate_hours=int(d.get("context_rotate_hours", 24)),
             context_rotate_at=d.get("context_rotate_at", ""),
@@ -480,6 +490,7 @@ def save_jobs(jobs: list[CronJob], jobs_file: Path) -> None:
             "effort": job.effort,
             "backend": job.backend,
             "cache_ttl": job.cache_ttl,
+            "context_window": job.context_window,
             "session_mode": job.session_mode,
             "context_rotate_hours": job.context_rotate_hours,
             "context_rotate_at": job.context_rotate_at,

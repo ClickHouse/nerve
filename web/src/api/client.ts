@@ -1326,6 +1326,20 @@ export interface SessionContext {
   max_tokens: number;
   auto_compact_threshold: number | null;
   categories: { name: string; tokens: number }[];
+  window: ContextWindowSetting;
+}
+
+/**
+ * The context window setting of a session, sizes in tokens. `supported`: the
+ * session's backend takes a size. `picked`: the session's own (null = the
+ * default). `job`: the size its cron job names, which comes first. `default`:
+ * the configured default (null = the runtime decides).
+ */
+export interface ContextWindowSetting {
+  supported: boolean;
+  picked: number | null;
+  job: number | null;
+  default: number | null;
 }
 
 /**
@@ -1728,8 +1742,9 @@ export const api = {
     ),
   deleteSession: (id: string) =>
     request<any>(`/sessions/${id}`, { method: 'DELETE' }),
-  /** `effort: null` puts the chat back on the server's default effort. */
-  updateSession: (id: string, data: { title?: string; starred?: boolean; model?: string; parent_session_id?: string | null; codex_daybreak?: boolean; effort?: string | null; langfuse_trace?: boolean }) =>
+  /** `effort: null` puts the chat back on the server's default effort, and
+   *  `context_window: null` on the default context window. */
+  updateSession: (id: string, data: { title?: string; starred?: boolean; model?: string; parent_session_id?: string | null; codex_daybreak?: boolean; effort?: string | null; context_window?: number | null; langfuse_trace?: boolean }) =>
     request<any>(`/sessions/${id}`, { method: 'PATCH', body: JSON.stringify(data) }),
   regenerateSessionTitle: (id: string) =>
     request<{ title: string }>(`/sessions/${id}/regenerate-title`, { method: 'POST' }),

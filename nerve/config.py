@@ -20,6 +20,7 @@ from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from nerve import paths
+from nerve.agent.context_window import lenient_context_window, parse_context_window
 from nerve.coerce import FALSY, TRUTHY
 from nerve.coerce import as_bool as _as_bool
 from nerve.coerce import coerced as _coerced
@@ -1282,6 +1283,15 @@ class AgentConfig:
     # this subscription"). Match is case-insensitive substring on the resolved
     # model name. Empty list = send beta for all models when context_1m=True.
     context_1m_excluded_models: list[str] = field(default_factory=list)
+    # How full the context of a Claude session gets before the CLI compacts
+    # the conversation (the CLI's auto-compact window), as written: `400k`,
+    # `1M` or a number of tokens; at least 100000, and the CLI caps it at the
+    # model's own window. Empty (the key left out, empty or `auto`) leaves it
+    # to the CLI, which picks a window for the model: 400K on a model with a
+    # 1M context in current CLI versions. A cron job's `context_window` and a
+    # session's own pick come first (nerve/agent/context_window.py). Read
+    # through `context_window_tokens` when a session's runtime is built.
+    context_window: str = ""
     # Prompt-cache write TTL policy: "5m" (status quo — every write uses the
     # default 5-minute TTL), "1h" (always request the 1-hour TTL: writes cost
     # 2x base input instead of 1.25x but survive sparse turn cadences), or
@@ -1399,6 +1409,14 @@ class AgentConfig:
             context_1m_excluded_models=_str_list(
                 d.get("context_1m_excluded_models")
             ),
+            # A value that is no size is logged here, once, and dropped.
+            context_window=(
+                str(d["context_window"]).strip()
+                if lenient_context_window(
+                    d.get("context_window"), "agent.context_window", logger,
+                )
+                else ""
+            ),
             cache_ttl=str(d.get("cache_ttl", "5m")),
             cache_ttl_excluded_models=_str_list(
                 d.get("cache_ttl_excluded_models")
@@ -1415,6 +1433,11 @@ class AgentConfig:
             prompt_rewrite=PromptRewriteConfig.from_dict(d.get("prompt_rewrite") or {}),
             subagents=SubagentsConfig.from_dict(d.get("subagents") or {}),
         )
+
+    def context_window_tokens(self) -> int | None:
+        """The configured context window in tokens; ``None`` when no size is
+        configured."""
+        return parse_context_window(self.context_window)
 
     def context_1m_enabled_for(self, model: str | None) -> bool:
         """Whether the context-1m beta applies to *model* (or the default

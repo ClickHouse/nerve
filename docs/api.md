@@ -1228,11 +1228,19 @@ session's pending questions; the notification rows stay. A turn never creates
 a deleted session again: a run in it is refused.
 
 #### `PATCH /api/sessions/{id}`
-Update `title`, `starred`, `model`, `effort`, `parent_session_id` or
-`codex_daybreak`. `effort` takes a level, or `null` (or `""`) to go back to
+Update `title`, `starred`, `model`, `effort`, `context_window`,
+`parent_session_id` or `codex_daybreak`. `effort` takes a level, or `null` (or `""`) to go back to
 Default; an unknown level answers `400`. It also takes `persistent`, as on
-create, checked against the model that the session has after the update. A
-`model` or `effort` change
+create, checked against the model that the session has after the update.
+`context_window` is how full this session's context gets before its runtime
+compacts the conversation: a number of tokens from `100000`, also written
+`"400k"` or `"1M"`, or `null` (or `""`, `"auto"`) to go back to the default
+(the configured size, else the runtime's own choice). Anything else
+answers `400`, and so does a size for a session whose backend takes none
+(only Claude sessions take one). The size that a cron job names for its
+session comes before it. Every session payload carries `context_window`, in
+tokens (`null` for the default). A
+`model`, `effort` or `context_window` change
 recreates the session's runtime on its next turn (the conversation resumes),
 which would end its live
 background agents: while any run it answers `409` with
@@ -1377,11 +1385,18 @@ runtime, or a runtime that did not answer) the totals come from the last
 turn's usage, as the context bar estimates them, and `categories` is empty.
 `can_compact` is `true` when the session has a live Claude runtime, or no
 live runtime and a stored Claude conversation (not for archived or satellite
-sessions). `404` for an unknown session.
+sessions). `window` is the session's context window setting, sizes in tokens:
+`supported` (its backend takes a size), `picked` (the session's own, set with
+`PATCH /api/sessions/{id}`), `job` (the size its cron job names, which comes
+first) and `default` (the configured size, `agent.context_window`); `null`
+where nothing names a size. A changed size shows in `max_tokens` after the
+session's next turn.
+`404` for an unknown session.
 
 ```json
 Response: {
   "session_id": "a1b2c3d4", "live": true, "can_compact": true,
+  "window": { "supported": true, "picked": null, "job": null, "default": null },
   "total_tokens": 20237, "max_tokens": 200000, "auto_compact_threshold": 167000,
   "categories": [
     { "name": "System prompt", "tokens": 170 },

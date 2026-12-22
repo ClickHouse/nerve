@@ -68,6 +68,14 @@ from nerve.agent.backends import (
 from nerve.agent.backends.base import ContextLostError
 from nerve.agent.backends.events import TurnStatus
 from nerve.agent.cache_policy import resolve_cache_ttl
+from nerve.agent.context_window import (
+    JOB_METADATA_KEY as CONTEXT_WINDOW_JOB_KEY,
+)
+from nerve.agent.context_window import (
+    format_context_window,
+    job_context_window,
+    requested_context_window,
+)
 from nerve.agent.effort import PERSISTENT, session_effort
 from nerve.agent.interactive import (
     InteractiveToolHandler,
@@ -769,6 +777,11 @@ class AgentEngine:
         # connect time like the model, so a changed pick recreates the
         # client (see _get_or_create_client).
         self._session_efforts: dict[str, str | None] = {}
+        # The context window each live client was built with, in tokens;
+        # None = the runtime's own choice (nerve.agent.context_window). The
+        # runtime takes the size at start, so a changed size recreates the
+        # client (see _get_or_create_client).
+        self._session_windows: dict[str, int | None] = {}
         # Last model *observed* serving each session (from
         # AssistantMessage.model). The API may silently serve a different
         # model than requested — e.g. a capacity fallback from a frontier
@@ -2253,6 +2266,16 @@ class AgentEngine:
             # row each time, like the model, so a change made between turns
             # (PATCH /api/sessions) reaches the next client build.
             requested_effort = session_effort(session)
+            # The context window of the session's runtime: the size the
+            # session asks for (its cron job's, else its own pick), else the
+            # configured one, else the runtime's own choice (None). Read each
+            # time like the effort. Only a backend that takes a size has one.
+            context_window: int | None = None
+            if backend.capabilities.supports_context_window:
+                context_window = (
+                    requested_context_window(session_meta)
+                    or self.config.agent.context_window_tokens()
+                )
 
             if client is not None:
                 # The row is the truth for the chat's Daybreak switch: a live
@@ -2266,6 +2289,10 @@ class AgentEngine:
                     session_id in self._session_efforts
                     and self._session_efforts[session_id] != requested_effort
                 )
+                window_switch = (
+                    session_id in self._session_windows
+                    and self._session_windows[session_id] != context_window
+                )
                 # Health check: verify the underlying subprocess is alive
                 if not client.is_alive():
                     logger.warning(
@@ -2274,13 +2301,13 @@ class AgentEngine:
                     )
                     reason = "process_exit"
                 elif (
-                    (model_switch or effort_switch)
+                    (model_switch or effort_switch or window_switch)
                     and self.agents.has_live(session_id)
                 ):
-                    # A model or effort switch recreates the runtime, and
-                    # every background agent dies with it: keep the bound
-                    # client (and its model and effort) while agents run.
-                    # The API refuses the switch too (409
+                    # A model, effort or context window switch recreates the
+                    # runtime, and every background agent dies with it: keep
+                    # the bound client (and its model, effort and window)
+                    # while agents run. The API refuses the switch too (409
                     # live_background_agents).
                     logger.warning(
                         "Session %s: %s deferred: %d background agent(s) "
@@ -2291,6 +2318,10 @@ class AgentEngine:
                             if model_switch else
                             f"effort change {self._session_efforts.get(session_id)}"
                             f" → {requested_effort}"
+                            if effort_switch else
+                            "context window change "
+                            f"{format_context_window(self._session_windows.get(session_id))}"
+                            f" → {format_context_window(context_window)}"
                         ),
                         self.agents.live_count(session_id),
                     )
@@ -2320,6 +2351,21 @@ class AgentEngine:
                         requested_effort or "default",
                     )
                     reason = "effort_switch"
+                elif window_switch:
+                    # The session's context window changed between turns (the
+                    # chat's pick, the size its cron job names, or the
+                    # configured one). The runtime takes the size at
+                    # start (Claude: an environment variable of the CLI), so
+                    # tear down and recreate below; resume keeps the
+                    # conversation.
+                    logger.info(
+                        "Session %s context window changed (%s → %s), "
+                        "recreating client",
+                        session_id,
+                        format_context_window(self._session_windows.get(session_id)),
+                        format_context_window(context_window),
+                    )
+                    reason = "context_window_switch"
                 elif self._catalog_rebuild_due(
                     session_id, client, backend, sdk_resume_id, session_cwd,
                 ):
@@ -2331,6 +2377,7 @@ class AgentEngine:
                 self._session_backends.pop(session_id, None)
                 self._session_models.pop(session_id, None)
                 self._session_efforts.pop(session_id, None)
+                self._session_windows.pop(session_id, None)
                 unregister_handler(session_id)
                 await self._safe_disconnect(client)
                 client = None
@@ -2498,6 +2545,16 @@ class AgentEngine:
                 )
                 if session_meta.get("cache_ttl") != cache_ttl:
                     meta_updates["cache_ttl"] = cache_ttl
+
+            if context_window:
+                logger.info(
+                    "Session %s: context window %s (%s)",
+                    session_id, format_context_window(context_window),
+                    "the job's" if job_context_window(session_meta)
+                    else "the session's pick"
+                    if requested_context_window(session_meta)
+                    else "the config",
+                )
 
             # Static-prompt mode (agent.static_system_prompt): the session
             # id and the frozen recall stay OUT of the system prompt so its
@@ -2669,6 +2726,7 @@ class AgentEngine:
                 observe_effort=_observe_effort_cb,
                 elapsed_note=lambda agent: self._elapsed_note(session_id, agent),
                 cache_ttl=cache_ttl,
+                context_window=context_window,
                 max_turns=self.config.agent.max_turns,
                 idle_timeout=float(self.config.agent.cli_idle_timeout_seconds),
                 # The session's cause, fixed for the session, so every client
@@ -2792,6 +2850,7 @@ class AgentEngine:
             resolved_model = getattr(client, "model", "") or requested_model
             self._session_models[session_id] = resolved_model
             self._session_efforts[session_id] = requested_effort
+            self._session_windows[session_id] = context_window
             now = datetime.now(timezone.utc).isoformat()
             connected_at = session.get("connected_at") if session and sdk_resume_id else now
             await self.sessions.mark_active(
@@ -3035,6 +3094,7 @@ class AgentEngine:
         self._session_backends.pop(session_id, None)
         self._session_models.pop(session_id, None)
         self._session_efforts.pop(session_id, None)
+        self._session_windows.pop(session_id, None)
         self._turn_clocks.pop(session_id, None)
         unregister_handler(session_id)
 
@@ -5484,6 +5544,11 @@ class AgentEngine:
                 if self.config.agent.context_1m_enabled_for(st.last_model)
                 else 200_000
             )
+            # A runtime that was given a size compacts at it (it caps the
+            # size at the model's window), so the meter counts up to it.
+            window = self._session_windows.get(session_id)
+            if window:
+                max_context = min(max_context, window)
         num_turns = (st.result_meta or {}).get("num_turns") or 1
         context_tokens = (st.result_meta or {}).get("context_tokens")
         if st.last_usage:
@@ -7279,12 +7344,15 @@ class AgentEngine:
 
     async def _stamp_cron_session_meta(
         self, session_id: str, mode: str, cache_ttl: str = "",
+        context_window: int | None = None,
     ) -> None:
-        """Stamp cron-session hints consumed by the cache-TTL policy.
+        """Stamp what a cron session's client build reads from its job.
 
         ``mode`` ("persistent" | "isolated") is the no-history prior for
         auto TTL resolution; ``cache_ttl`` is the per-job override from
-        jobs.yaml (empty = no override).
+        jobs.yaml (empty = no override). ``context_window`` is the size the
+        job names (``None`` = none): written at each run and removed when
+        the job names none, so a persistent job's session follows an edit.
         """
         session = await self.db.get_session(session_id)
         if not isinstance(session, dict):
@@ -7296,9 +7364,14 @@ class AgentEngine:
         updates: dict[str, Any] = {"cron_session_mode": mode}
         if cache_ttl:
             updates["cache_ttl_override"] = cache_ttl
-        if all(meta.get(k) == v for k, v in updates.items()):
+        if context_window:
+            updates[CONTEXT_WINDOW_JOB_KEY] = context_window
+        stale_window = not context_window and CONTEXT_WINDOW_JOB_KEY in meta
+        if not stale_window and all(meta.get(k) == v for k, v in updates.items()):
             return
         meta.update(updates)
+        if stale_window:
+            del meta[CONTEXT_WINDOW_JOB_KEY]
         await self.db.update_session_metadata(session_id, meta)
 
     def _cron_model(self, model: str | None, backend: str | None) -> str | None:
@@ -7325,6 +7398,7 @@ class AgentEngine:
         cause: CauseArg = CAUSE_FROM_ACTOR,
         next_run: NextRunFn | None = None,
         backend: str | None = None,
+        context_window: int | None = None,
     ) -> TurnResult:
         """Run an agent turn for a cron job in an isolated session.
 
@@ -7339,6 +7413,8 @@ class AgentEngine:
         a person started it. ``next_run``: reads the job's next scheduled run,
         which the turn's time notes name. ``backend``: the backend the job
         names for its sessions; ``None`` is the cron backend of the config.
+        ``context_window``: the context window the job names for its
+        sessions, in tokens; ``None`` is the configured default.
 
         Returns the run's text and how its turn ended.
         """
@@ -7352,7 +7428,9 @@ class AgentEngine:
             job_id, run_id=run_id, actor=actor, cause=cause, backend=backend,
         )
         session_id = session["id"]
-        await self._stamp_cron_session_meta(session_id, "isolated", cache_ttl)
+        await self._stamp_cron_session_meta(
+            session_id, "isolated", cache_ttl, context_window,
+        )
         try:
             return await self._run_turn(
                 session_id=session_id,
@@ -7379,6 +7457,7 @@ class AgentEngine:
         cause: CauseArg = CAUSE_FROM_ACTOR,
         next_run: NextRunFn | None = None,
         backend: str | None = None,
+        context_window: int | None = None,
     ) -> TurnResult:
         """Run a persistent cron job that maintains context across runs.
 
@@ -7397,8 +7476,9 @@ class AgentEngine:
 
         ``cause`` and ``backend`` are as for :meth:`run_cron`. They apply
         only when this call creates the session; a session of earlier runs
-        keeps its cause and its backend. ``next_run`` is as for
-        :meth:`run_cron`.
+        keeps its cause and its backend. ``next_run`` and ``context_window``
+        are as for :meth:`run_cron`; the size applies to every run, also in
+        a session of earlier runs.
 
         Returns the run's text and how its turn ended.
         """
@@ -7408,7 +7488,9 @@ class AgentEngine:
             session_id, title=f"Cron: {job_id}", source="cron", actor=actor,
             cause=cause, origin=cron_origin(job_id), backend=backend,
         )
-        await self._stamp_cron_session_meta(session_id, "persistent", cache_ttl)
+        await self._stamp_cron_session_meta(
+            session_id, "persistent", cache_ttl, context_window,
+        )
         try:
             return await self._run_turn(
                 session_id=session_id,
