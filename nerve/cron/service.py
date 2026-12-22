@@ -2840,22 +2840,56 @@ class CronService:
         runs_at = (await self._forecast_job(sched_job, until)).runs_at
         return runs_at if runs_at is not None and runs_at <= until else None
 
+    def _delivery_jobs(self, source: str) -> list[CronJob]:
+        """The jobs that a delivery of *source* records gives a run: enabled,
+        on the schedule, and gated on *source*
+        (:func:`~nerve.cron.gates.runs_on_delivery`)."""
+        from nerve.cron.gates import runs_on_delivery
+
+        return [
+            job for job in self._jobs
+            if job.enabled and self.scheduler.get_job(job.id) is not None
+            and runs_on_delivery(job.gates, source)
+        ]
+
+    def waits_for_source(self, source: str) -> bool:
+        """Whether a job waits for the records of *source*: it is enabled, on
+        the schedule, and one of its gates reads them
+        (:func:`~nerve.cron.gates.waits_for_source`).
+
+        A hosted source asks this to tell its gateway whether the records
+        need to wake a machine that the platform parked. A job with a
+        ``messages`` gate for the source gets a run when they arrive
+        (:meth:`_delivery_jobs`); a job with a gate plugin, which reads every
+        source unless it says otherwise, finds them at its next check.
+        Without either nothing here acts on a record, and whatever runs next
+        reads it. The answer changes with the jobs, so a caller that keeps
+        it listens to the schedule (:meth:`add_schedule_listener`), which is
+        told after :meth:`start`, after every reload, and after a job is
+        switched on or off.
+
+        ``True`` while the scheduler does not run, before :meth:`start` and
+        once :meth:`stop` has begun: what the jobs are is then not known, and
+        an answer of ``False`` would leave the records of a job that runs
+        again after a restart without a wake.
+        """
+        if self._stopping or not self.scheduler.running:
+            return True
+        from nerve.cron.gates import waits_for_source
+
+        return any(
+            job.enabled and self.scheduler.get_job(job.id) is not None
+            and waits_for_source(job.gates, source)
+            for job in self._jobs
+        )
+
     def _schedule_delivery_runs(self, source: str) -> None:
         """Give each job gated on *source* one pending delivery run."""
-        from nerve.cron.gates import MessagesGate
-
         if self._stopping:
             return
         delay = self._delivery_debounce()
-        for job in self._jobs:
-            if not job.enabled or job.id in self._delivery_tasks:
-                continue
-            if self.scheduler.get_job(job.id) is None:
-                continue
-            if not any(
-                isinstance(gate, MessagesGate) and (not gate.sources or source in gate.sources)
-                for gate in job.gates
-            ):
+        for job in self._delivery_jobs(source):
+            if job.id in self._delivery_tasks:
                 continue
             task = asyncio.get_running_loop().create_task(
                 self._run_after_delivery(job.id, delay), name=f"cron-delivery-{job.id}",

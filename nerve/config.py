@@ -2987,7 +2987,7 @@ def _hosted_source_name_problem(name: object) -> str | None:
     which is never subscribed as a source), or of one of the runtime's own
     sources, whose stored messages, runner and cursors it would share.
     """
-    from nerve.channels.hosted.contract.model import CLOSED_PROVIDERS, valid_provider
+    from nerve.channels.hosted.contract.model import CLOSED_PROVIDERS, no_wake_of, valid_provider
     from nerve.channels.hosted.providers import HOSTED_CHAT_PROVIDERS
     from nerve.channels.hosted.sources import LINEAR
     from nerve.sources.registry import RUNTIME_SOURCE_NAMES
@@ -2999,6 +2999,8 @@ def _hosted_source_name_problem(name: object) -> str | None:
         )
     if name in CLOSED_PROVIDERS:
         return "is a closed provider of the channel contract, which has a block of its own or no records"
+    if no_wake_of(name) is not None:
+        return "ends in _no_wake, which names the entry that says a source's records need no wake, not a source"
     if name == LINEAR:
         return "is the Linear source, which has its own block: use sync.linear"
     if name in {provider.name for provider in HOSTED_CHAT_PROVIDERS}:

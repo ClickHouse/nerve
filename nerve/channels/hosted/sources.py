@@ -151,6 +151,24 @@ def generic_sources(config: NerveConfig, providers: Iterable[str]) -> list[str]:
     return names
 
 
+def subscribed_sources(config: NerveConfig) -> list[str]:
+    """The hosted sources whose subscription the settings ask for: GitHub
+    while it is switched on, the repository watch while it is on and names a
+    repository, Linear while it is on, and each entry of
+    ``sync.hosted_sources`` that is on and names a schema.
+
+    It reads the settings alone, as :func:`generic_sources` does.
+    """
+    providers = hosted_sources(config)
+    names: list[str] = []
+    if GITHUB in providers and config.sync.github.enabled:
+        names.append(GITHUB)
+    watch = config.sync.github_repos
+    if GITHUB_REPOS in providers and watch.enabled and watch.repos and repo_watch_types(watch):
+        names.append(GITHUB_REPOS)
+    return names + generic_sources(config, providers)
+
+
 def rules_setting(provider: str) -> str:
     """The setting that holds the rules of the generic source of *provider*."""
     return "sync.linear.rules" if provider == LINEAR else f"sync.hosted_sources.{provider}.rules"

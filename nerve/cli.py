@@ -2793,6 +2793,23 @@ def doctor_report(config, config_source: str = "", check_api: bool = False) -> s
                     "records (sync.github.pr_watch)"
                 )
 
+        from nerve.channels.hosted.sources import subscribed_sources
+        from nerve.cron.gates import waits_for_source
+
+        unread = [
+            source for source in subscribed_sources(config)
+            if not any(j.enabled and waits_for_source(j.gates, source) for j in all_jobs)
+        ]
+        if unread:
+            lines.append(
+                "[--] Hosted sources whose records need not wake this machine: "
+                f"{', '.join(unread)}. No enabled cron job has a gate that reads them (a "
+                "messages gate that names the source or names no source, or a gate plugin), "
+                "so nothing here acts on a record, and the channel gateway is told so. The "
+                "records arrive when Nerve next runs; a job with such a messages gate runs "
+                "when one arrives"
+            )
+
         if all_jobs:
             detail = f"{enabled}/{len(all_jobs)} enabled"
             if overridden:

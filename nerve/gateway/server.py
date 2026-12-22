@@ -792,6 +792,12 @@ async def lifespan(app: FastAPI):
                 # A hosted source's records reach the inbox as they arrive, and
                 # the jobs gated on that source run soon after.
                 _hosted_channels.set_delivery_listener(cron.on_source_delivered)
+                # While no job waits for the records of a hosted source, the
+                # gateway is told that they need not wake the machine; the
+                # schedule says when the jobs changed.
+                _hosted_channels.follow_waiting_jobs(cron.waits_for_source)
+                cron.add_schedule_listener(_hosted_channels.waiting_jobs_changed)
+                await _hosted_channels.waiting_jobs_changed()
 
             # Register cron jobs that suppress the session label in notifications
             for job in cron._jobs:

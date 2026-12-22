@@ -39,6 +39,7 @@ from nerve.channels.hosted.sources import (
     chat_subscription,
     generic_sources,
     hosted_sources,
+    subscribed_sources,
     subscriptions_for,
 )
 from nerve.channels.hosted.stream import ChannelStream, StreamTiming
@@ -160,7 +161,14 @@ class HostedChannelRuntime:
             on_nudge=self._stream_nudged,
             subscriptions=self.subscriptions if self._publishes else None,
             on_subscriptions_result=self._subscriptions_result,
+            no_wake=lambda: self._no_wake,
         )
+        # Whether a job waits for a source's records (see
+        # follow_waiting_jobs), and the sources for which it last said no:
+        # the frames say that their records need not wake the agent. Until
+        # it is asked, every source's records wake it.
+        self._waits_for_source: Callable[[str], bool] | None = None
+        self._no_wake: frozenset[str] = frozenset()
         # The newest answer of the gateway to a subscriptions frame, from any
         # stream, and when it arrived (see subscription_report).
         self._result: SubscriptionsResult | None = None
@@ -311,6 +319,54 @@ class HostedChannelRuntime:
         """Call *listener* with the provider name whenever a source record is stored."""
         for source in self.sources.values():
             source.set_delivery_listener(listener)
+
+    def follow_waiting_jobs(self, waits_for: Callable[[str], bool] | None) -> None:
+        """Ask *waits_for* whether a job waits for a source's records, each
+        time :meth:`waiting_jobs_changed` is called.
+
+        While it says that none waits for the records of a hosted source that
+        the settings subscribe to, every subscriptions frame carries that
+        source's no-wake entry
+        (``<source>_no_wake``): nothing here acts on such a record, so the
+        gateway keeps it and wakes the agent for none, and Nerve reads it the
+        next time it runs for another reason. Before this is called, and
+        with ``None``, the records of every source wake the agent.
+        """
+        self._waits_for_source = waits_for
+
+    async def waiting_jobs_changed(self) -> None:
+        """Take the answers of :meth:`follow_waiting_jobs` again, and send
+        the subscriptions again when one changed.
+
+        Called after the jobs may have changed: when the scheduler starts,
+        after a reload, and after a job is switched on or off. The frames
+        between two calls carry what the last call found, so a frame built in
+        the middle of a reload never says something that no call confirmed.
+        """
+        waits_for = self._waits_for_source
+        no_wake = frozenset(
+            source for source in subscribed_sources(self._config())
+            if source in self.sources and not waits_for(source)
+        ) if self._publishes and waits_for is not None else frozenset()
+        if no_wake == self._no_wake:
+            return
+        quiet, woken = sorted(no_wake - self._no_wake), sorted(self._no_wake - no_wake)
+        self._no_wake = no_wake
+        if quiet:
+            logger.info(
+                "Hosted sources: no enabled job waits for the records of %s, so the gateway is "
+                "told that they need not wake this agent; they arrive when it next runs",
+                ", ".join(quiet),
+            )
+        if woken:
+            logger.info(
+                "Hosted sources: a job waits for the records of %s, so the gateway is told that "
+                "they wake this agent", ", ".join(woken),
+            )
+        try:
+            await self.republish_subscriptions()
+        except Exception:  # noqa: BLE001 - each stream that connects sends the current ones
+            logger.exception("Hosted sources: sending the subscriptions again failed")
 
     async def serve(self, websocket: WebSocket) -> None:
         """Handle one upgrade at the stream endpoint."""

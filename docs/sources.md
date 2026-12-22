@@ -284,6 +284,27 @@ running. Nerve reads them over the hosted channel streams.
   [Runs on delivery](cron.md#runs-on-delivery). Gate a pull request
   monitor on `messages` with `sources: [github]` rather than on
   `github_pr_activity`, which always passes in hosted mode.
+- **Records that no job waits for wake nobody.** A job waits for the records
+  of `github` when one of its gates reads them: a `messages` gate that names
+  `github` or names no source, or a
+  [gate plugin](cron.md#custom-gate-plugins-drop-in), which counts as reading
+  every source unless it says otherwise. While no enabled job on the schedule
+  has such a gate, nothing here acts on a record when it arrives. Nerve then
+  adds a
+  `{"provider": "github_no_wake", "filters": {}}` entry to its subscriptions,
+  and a gateway that knows the entry keeps the records without asking the
+  platform to wake a parked machine for them. They are delivered the next
+  time the machine runs, for a request, a message or a scheduled task, so a
+  job that reads `github` at its scheduled time finds them. The entry follows
+  the jobs: Nerve sends its subscriptions again when the answer changes,
+  which it checks after the scheduler starts, after a reload, and after a job
+  is switched on or off. Until the scheduler has started, and with a gateway
+  that does not know the entry, the records wake the machine. The entry is
+  added only while the subscriptions have room for it. Every hosted source
+  has such an entry of its own, `<source>_no_wake`, by the same rule: the
+  repository watch (`github_repos_no_wake`), Linear (`linear_no_wake`) and
+  each generic hosted source. `nerve doctor` names the sources that it is
+  sent for.
 - **The events source stays off.** `github_events` reads your own activity
   with `gh` on this machine, which hosted GitHub does not set up. While the
   mode is `hosted`, the GitHub switch of the setup page's Sources step and
@@ -317,8 +338,9 @@ sync:
     deny_reasons: ["subscribed"]   # applied by the gateway and again here
 ```
 
-`nerve doctor` checks the hosted settings and names the jobs that still rely
-on the `github_pr_activity` gate.
+`nerve doctor` checks the hosted settings, names the jobs that still rely
+on the `github_pr_activity` gate, and names the hosted sources that no job
+waits for, so that their records need not wake the machine.
 
 ### GitHub Events
 - **Adapter:** `nerve/sources/github_events.py` — uses `gh api /users/{username}/events` CLI
@@ -840,7 +862,9 @@ sync:
   page shows its content with the record data.
 - **Runs on delivery** work as for the other hosted sources: the runner drains
   the buffer as records are delivered, and a job gated on the provider's
-  messages runs then:
+  messages runs then. While no enabled job waits for the source's records,
+  they need not wake a parked machine, as for
+  [hosted GitHub](#hosted-github-source):
 
   ```yaml
   jobs:
@@ -860,8 +884,10 @@ sync:
   sources, its `schedule` included.
 - **The order of the frame:** the GitHub subscriptions, then Linear, then the
   entries by name, then the hosted chat providers, then the
-  `subscriptions_result` entry (see below). Without an entry that is on, and
-  without Linear, the frame is the same as without the block.
+  `subscriptions_result` entry (see below), then the no-wake entry of each
+  source that no job waits for, in the order of the sources. Without an entry
+  that is on, and without Linear, the frame is the same as without the block
+  but for those.
 
 `nerve doctor` reports each entry: on with its schemas, settings and rules,
 off, or missing hosted settings.
