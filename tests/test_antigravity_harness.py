@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+import threading
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -432,6 +433,8 @@ async def test_a_turn_goes_on_without_the_mcp_servers_that_do_not_load(
         assert sum("BLUE-7" in m for m in messages) == 1
         assert "not available: down_a, down_b." in messages[-1]
         assert client.native_session_id == native
+        # The time limit of the restart is off: it would kill this harness.
+        assert not any(isinstance(t, threading.Timer) for t in threading.enumerate())
         # The next turn uses the same harness.
         after = await _turn(client, "CALL_MCP mcp_up_notify")
         assert after[-1].status == "completed" and mcp.calls == ["hi"]
@@ -520,6 +523,28 @@ async def test_a_turn_fails_without_nerves_own_server(tmp_path, fake, closing_po
         assert events[-1].error.startswith("MCP load failed for nerve:")
         assert not _skipped(events) and client._mcp_restarts == 2
         # The next message gets a new client: this harness takes no more turns.
+        assert not client.is_alive()
+    finally:
+        await client.disconnect()
+    assert _kill_marked_processes(client._marker) == 0
+
+
+@pytest.mark.asyncio
+async def test_a_restart_that_hangs_fails_the_turn(
+    tmp_path, fake, closing_port, quick_restart, monkeypatch,
+):
+    """The SDK blocks the client's loop until the new harness answers."""
+    backend = _with_servers(_backend(tmp_path, fake), down=closing_port().port)
+    client = await backend.create_client(_spec(tmp_path, idle_timeout=10.0))
+    try:
+        silent = tmp_path / "localharness"
+        silent.write_text("#!/bin/sh\nexec sleep 60\n")
+        silent.chmod(0o755)
+        monkeypatch.setenv("ANTIGRAVITY_HARNESS_PATH", str(silent))
+        monkeypatch.setattr(backend_mod, "_CONNECT_TIMEOUT_SECONDS", 0.5)
+        events = await _turn(client, "hello")
+        assert events[-1].status == "failed"
+        assert events[-1].error.startswith("MCP load failed for down:")
         assert not client.is_alive()
     finally:
         await client.disconnect()

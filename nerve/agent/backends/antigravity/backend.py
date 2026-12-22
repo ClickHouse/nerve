@@ -874,7 +874,7 @@ class AntigravityClient(AgentClient):
                 ))
             if self._interrupted:
                 return None
-            await self._start(str(self._native_id), resume=True)
+            await self._restart()
             conv = self._agent.conversation
             if self._interrupted:
                 return None
@@ -890,6 +890,20 @@ class AntigravityClient(AgentClient):
             return None
         finally:
             self._restarting = False
+
+    async def _restart(self) -> None:
+        """Start a harness for the open turn, with the time limit of a first
+        start. The SDK can block this loop until the harness answers, so a
+        thread keeps the limit: it kills the harness, and the start fails."""
+        limit = threading.Timer(
+            _CONNECT_TIMEOUT_SECONDS, _kill_marked_processes, (self._marker,),
+        )
+        limit.daemon = True
+        limit.start()
+        try:
+            await self._start(str(self._native_id), resume=True)
+        finally:
+            limit.cancel()
 
     def _on_step(self, step: Any) -> None:
         """Translate one step update (on the client's own loop)."""
