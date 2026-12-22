@@ -2792,6 +2792,17 @@ def doctor_report(config, config_source: str = "", check_api: bool = False) -> s
                     "messages with sources: [github]; the gateway delivers PR changes as "
                     "records (sync.github.pr_watch)"
                 )
+            from nerve.cron.gates import runs_on_delivery
+
+            if config.sync.github.enabled and not any(
+                j.enabled and runs_on_delivery(j.gates, "github") for j in all_jobs
+            ):
+                lines.append(
+                    "[--] GitHub records need not wake this machine: no enabled cron job has a "
+                    "messages gate that names github or names no source, so nothing here "
+                    "starts for one, and the channel gateway is told so. They arrive when "
+                    "Nerve next runs; a job with such a gate runs when one arrives"
+                )
 
         if all_jobs:
             detail = f"{enabled}/{len(all_jobs)} enabled"

@@ -1,0 +1,25 @@
+{
+  "version": "1",
+  "kind": "subscriptions",
+  "request_id": "n-33",
+  "payload": {
+    "subscriptions": {
+      "version": "1",
+      "sources": [
+        {
+          "provider": "github",
+          "filters": {},
+          "pr_watch": true
+        },
+        {
+          "provider": "github_thread_items",
+          "filters": {}
+        },
+        {
+          "provider": "github_no_wake",
+          "filters": {}
+        }
+      ]
+    }
+  }
+}

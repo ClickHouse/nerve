@@ -284,6 +284,21 @@ running. Nerve reads them over the hosted channel streams.
   [Runs on delivery](cron.md#runs-on-delivery). Gate a pull request
   monitor on `messages` with `sources: [github]` rather than on
   `github_pr_activity`, which always passes in hosted mode.
+- **Records that no job waits for wake nobody.** While no enabled job on the
+  schedule has a `messages` gate that names `github` or names no source,
+  nothing here starts when a record arrives. Nerve then adds a
+  `{"provider": "github_no_wake", "filters": {}}` entry to its subscriptions,
+  and a gateway that knows the entry keeps the records without asking the
+  platform to wake a parked machine for them. They are delivered the next
+  time the machine runs, for a request, a message or a scheduled task, so a
+  job that reads `github` at its scheduled time finds them. The entry follows
+  the jobs: Nerve sends its subscriptions again when the answer changes,
+  which it checks after the scheduler starts, after a reload, and after a job
+  is switched on or off. Until the scheduler has started, and with a gateway
+  that does not know the entry, the records wake the machine. The entry is
+  added only while the subscriptions have room for it, and it says nothing
+  about the repository watch or the generic hosted sources, whose records
+  always wake the machine. `nerve doctor` names the case.
 - **The events source stays off.** `github_events` reads your own activity
   with `gh` on this machine, which hosted GitHub does not set up. While the
   mode is `hosted`, the GitHub switch of the setup page's Sources step and
@@ -317,8 +332,9 @@ sync:
     deny_reasons: ["subscribed"]   # applied by the gateway and again here
 ```
 
-`nerve doctor` checks the hosted settings and names the jobs that still rely
-on the `github_pr_activity` gate.
+`nerve doctor` checks the hosted settings, names the jobs that still rely
+on the `github_pr_activity` gate, and says when no job waits for `github`
+records, so that they do not wake the machine.
 
 ### GitHub Events
 - **Adapter:** `nerve/sources/github_events.py` — uses `gh api /users/{username}/events` CLI

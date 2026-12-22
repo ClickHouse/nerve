@@ -8,6 +8,7 @@ and back.
 from nerve.channels.hosted.contract.model import (
     DELIVERY_MODE_PULL,
     EVENT_KIND_SOURCE_RECORD,
+    GITHUB_NO_WAKE_PROVIDER,
     HISTORY_READ,
     MAX_FRAME_BYTES,
     MAX_TRANSFER_BYTES,
@@ -63,6 +64,7 @@ from nerve.channels.hosted.contract.wire import Rejected, RejectionReason
 __all__ = [
     "DELIVERY_MODE_PULL",
     "EVENT_KIND_SOURCE_RECORD",
+    "GITHUB_NO_WAKE_PROVIDER",
     "HISTORY_READ",
     "MAX_FRAME_BYTES",
     "MAX_TRANSFER_BYTES",

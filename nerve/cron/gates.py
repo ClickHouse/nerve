@@ -42,7 +42,7 @@ import math
 import os
 import time
 from abc import ABC, abstractmethod
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -348,6 +348,20 @@ class MessagesGate(CronGate):
             sources = [sources]
         consumer = spec.get("consumer") or spec.get("idle_consumer") or "inbox"
         return cls(sources=list(sources or []), consumer=consumer)
+
+
+def runs_on_delivery(gates: Iterable[CronGate], source: str) -> bool:
+    """Whether a job with *gates* gets a run when *source* delivers records.
+
+    It does when one of them is a ``messages`` gate that names *source* or
+    names no source. A job without such a gate is left to its schedule, also
+    when its prompt reads the source (see
+    :meth:`CronService.on_source_delivered`).
+    """
+    return any(
+        isinstance(gate, MessagesGate) and (not gate.sources or source in gate.sources)
+        for gate in gates
+    )
 
 
 class TasksGate(CronGate):

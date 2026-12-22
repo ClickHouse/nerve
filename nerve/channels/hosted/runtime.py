@@ -35,6 +35,7 @@ from nerve.channels.hosted.manager import StreamManager
 from nerve.channels.hosted.operations import OperationRunner, OperationTiming
 from nerve.channels.hosted.providers import HostedChatProvider, hosted_chat_providers
 from nerve.channels.hosted.sources import (
+    GITHUB,
     HostedSourceConsumer,
     chat_subscription,
     generic_sources,
@@ -160,7 +161,14 @@ class HostedChannelRuntime:
             on_nudge=self._stream_nudged,
             subscriptions=self.subscriptions if self._publishes else None,
             on_subscriptions_result=self._subscriptions_result,
+            github_no_wake=lambda: self._github_no_wake,
         )
+        # Whether a delivery of a source's records gives a job a run (see
+        # follow_delivery_jobs), and what it last said for github: while no
+        # job runs for them, the frames say that those records need not wake
+        # the agent. Until it is asked, they wake it.
+        self._delivery_starts_job: Callable[[str], bool] | None = None
+        self._github_no_wake = False
         # The newest answer of the gateway to a subscriptions frame, from any
         # stream, and when it arrived (see subscription_report).
         self._result: SubscriptionsResult | None = None
@@ -311,6 +319,52 @@ class HostedChannelRuntime:
         """Call *listener* with the provider name whenever a source record is stored."""
         for source in self.sources.values():
             source.set_delivery_listener(listener)
+
+    def follow_delivery_jobs(self, starts_job: Callable[[str], bool] | None) -> None:
+        """Ask *starts_job* whether a delivery of a provider's records gives a
+        job a run, each time :meth:`delivery_jobs_changed` is called.
+
+        While it says that none runs for ``github`` records, every
+        subscriptions frame carries the ``github_no_wake`` entry: nothing here
+        starts for such a record, so the gateway keeps it and wakes the agent
+        for none, and Nerve reads it the next time it runs for another
+        reason. Before this is called, and with ``None``, the records wake
+        the agent. The other sources are not asked about: their records
+        always do.
+        """
+        self._delivery_starts_job = starts_job
+
+    async def delivery_jobs_changed(self) -> None:
+        """Take the answer of :meth:`follow_delivery_jobs` again, and send the
+        subscriptions again when it changed.
+
+        Called after the jobs may have changed: when the scheduler starts,
+        after a reload, and after a job is switched on or off. The frames
+        between two calls carry what the last call found, so a frame built in
+        the middle of a reload never says something that no call confirmed.
+        """
+        starts_job = self._delivery_starts_job
+        no_wake = (
+            self._publishes and starts_job is not None and GITHUB in self.sources
+            and not starts_job(GITHUB)
+        )
+        if no_wake == self._github_no_wake:
+            return
+        self._github_no_wake = no_wake
+        if no_wake:
+            logger.info(
+                "Hosted source github: no enabled job runs for its records, so the gateway is "
+                "told that they need not wake this agent; they arrive when it next runs",
+            )
+        else:
+            logger.info(
+                "Hosted source github: a job runs for its records, so the gateway is told "
+                "that they wake this agent",
+            )
+        try:
+            await self.republish_subscriptions()
+        except Exception:  # noqa: BLE001 - each stream that connects sends the current ones
+            logger.exception("Hosted source github: sending the subscriptions again failed")
 
     async def serve(self, websocket: WebSocket) -> None:
         """Handle one upgrade at the stream endpoint."""
