@@ -200,7 +200,7 @@ def _spec(cfg: NerveConfig, **kw) -> SessionSpec:
         session_id="s1", source="web", model=None, effort="high",
         system_prompt="You are Nerve.", cwd=str(cfg.workspace),
         resume_native_id=None, fork=False, interactive=hub,
-        snapshot=None, record_wakeup=None, idle_timeout=15.0,
+        snapshot=None, idle_timeout=15.0,
     )
     defaults.update(kw)
     return SessionSpec(**defaults)

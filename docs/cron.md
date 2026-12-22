@@ -1025,7 +1025,7 @@ them start late or be dropped as [late runs](#late-runs):
   skipped, going by their [forecast](#forecasts) for the time it came due, is
   not missed: it is skipped like a scheduled run that its gates skip, with no
   row. The wakeup sweep only moves on too:
-  session wakeups (`ScheduleWakeup`) that came due fire on its next pass, within
+  session wakeups (`schedule_wakeup`) that came due fire on its next pass, within
   20 seconds.
 - The daemon log gets one INFO line per pause, with the size of the jump, the
   window and the number of jobs caught up.
@@ -1089,7 +1089,7 @@ on without them after 10 seconds.
   nothing delivered waits in that buffer: nothing is added to it while the
   machine is parked, so the scheduled run is not counted; a run with delivered
   records waiting counts;
-- the earliest pending session wakeup (`ScheduleWakeup`, or a message deferred
+- the earliest pending session wakeup (`schedule_wakeup`, or a message deferred
   with "Run later").
 
 Cleanup and the wakeup sweep are housekeeping and never count. `at` is in UTC;

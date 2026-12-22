@@ -2608,7 +2608,7 @@ class CronService:
             logger.error("Cleanup failed: %s", e, exc_info=True)
 
     async def _sweep_wakeups(self) -> None:
-        """Fire due session wakeups recorded by the ScheduleWakeup hook.
+        """Fire due session wakeups (``schedule_wakeup`` or "Run later").
 
         Each due wakeup is atomically claimed (pending -> fired) so
         overlapping sweeps can't double-fire it, then re-injected into its

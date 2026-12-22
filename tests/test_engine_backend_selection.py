@@ -201,10 +201,26 @@ class TestCronJobBackend:
 
 
 class TestExcludedTools:
-    def test_claude_excludes_schedule_wakeup(self, tmp_path, db):
+    def test_every_backend_serves_schedule_wakeup(self, tmp_path, db):
         engine = _engine(tmp_path, db)
-        assert "schedule_wakeup" in engine._backends["claude"].excluded_tools()
-        assert "schedule_wakeup" not in engine._backends["codex"].excluded_tools()
+        for name in ("claude", "codex"):
+            assert "schedule_wakeup" not in engine._backends[name].excluded_tools(), name
+
+    @pytest.mark.asyncio
+    async def test_a_claude_session_gets_schedule_wakeup_unless_it_is_not_offered(
+        self, tmp_path, db,
+    ):
+        from tests.test_mcp_server import _invoke_list_tools
+
+        backend = _engine(tmp_path, db)._backends["claude"]
+
+        async def served(excluded: frozenset[str] = frozenset()) -> set[str]:
+            server = backend._build_mcp_servers("s", excluded)["nerve"]["instance"]
+            return {tool.name for tool in (await _invoke_list_tools(server)).tools}
+
+        assert "schedule_wakeup" in await served()
+        # A session that another session started (SessionSpec.excluded_tools).
+        assert "schedule_wakeup" not in await served(frozenset({"schedule_wakeup"}))
 
     def test_both_backends_drop_a_tool_the_config_cannot_serve(self, tmp_path, db):
         # Outbound is off by default, so send_channel_message could only
@@ -238,8 +254,6 @@ class TestExcludedTools:
         for name in ("claude", "codex"):
             excluded = engine._backends[name].excluded_tools()
             assert "send_channel_message" not in excluded, name
-        # Read per session off the live config, so a reload is enough.
-        assert "schedule_wakeup" in engine._backends["claude"].excluded_tools()
 
     def test_claude_session_server_drops_excluded(self):
         from nerve.agent.tools import ToolContext, build_default_registry

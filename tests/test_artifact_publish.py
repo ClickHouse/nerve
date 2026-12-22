@@ -258,7 +258,7 @@ class TestTheUploadToolsAreNeverModelTools:
         # The other tools of the server, also one the runtime does not know, stay.
         for tool in ("list_artifacts", "unpublish_artifact", "a_tool_of_a_later_platform"):
             assert f"mcp__{SERVER}__{tool}" not in options.disallowed_tools
-        assert {"CronCreate", "CronList", "CronDelete"} <= set(options.disallowed_tools)
+        assert {"CronCreate", "CronList", "CronDelete", "ScheduleWakeup"} <= set(options.disallowed_tools)
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("names", [("docs",), ("docs", "nerve-cloud")])
@@ -270,7 +270,7 @@ class TestTheUploadToolsAreNeverModelTools:
         await engine._refresh_mcp_catalog()
         options = _claude_options(engine)
         await engine.shutdown()
-        assert options.disallowed_tools == ["CronCreate", "CronList", "CronDelete"]
+        assert options.disallowed_tools == ["CronCreate", "CronList", "CronDelete", "ScheduleWakeup"]
 
     @pytest.mark.asyncio
     async def test_codex_and_its_workers_do_not_offer_them(self, tmp_path, db, external):

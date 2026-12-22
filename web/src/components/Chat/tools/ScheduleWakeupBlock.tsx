@@ -27,10 +27,9 @@ function formatScheduledFor(epochMs: number): string {
 }
 
 /**
- * Render a `ScheduleWakeup` tool call. Claude Code uses this to self-pace
- * `/loop` iterations — Nerve doesn't run a timer for it, but the call is
- * still rendered so the user can see what the model planned. If a wakeup is
- * ever past-due at next session resume, the CLI fires it on its own.
+ * Render a wakeup that the session scheduled for itself: Nerve's
+ * `schedule_wakeup` tool, and the Claude CLI's `ScheduleWakeup` of older
+ * conversations. Nerve runs the session again at that time, with the prompt.
  */
 export function ScheduleWakeupBlock({ block }: { block: ToolCallBlockData }) {
   const [expanded, setExpanded] = useState(false);
@@ -41,11 +40,12 @@ export function ScheduleWakeupBlock({ block }: { block: ToolCallBlockData }) {
   const reason = typeof input.reason === 'string' ? input.reason : '';
   const prompt = typeof input.prompt === 'string' ? input.prompt : '';
 
-  // Parse the result to surface the actual (clamped) delay and the wall-clock
-  // time the CLI scheduled the wakeup for. The CLI returns plain text of the
-  // form "Next wakeup scheduled for HH:MM:SS (in Ns). ..."; some older /
-  // experimental builds also returned a JSON object with `scheduledFor`,
-  // `clampedDelaySeconds`, `wasClamped` — accept either shape.
+  // Parse the result to surface the wall-clock time of the wakeup and, for
+  // the CLI's tool, the actual (clamped) delay. Nerve's tool returns
+  // "Wakeup #N scheduled (~<ISO time> UTC). ..."; the CLI returned plain text
+  // of the form "Next wakeup scheduled for HH:MM:SS (in Ns). ...", and some
+  // older / experimental builds a JSON object with `scheduledFor`,
+  // `clampedDelaySeconds`, `wasClamped` — accept each shape.
   let scheduledTimeLabel = '';
   let clampedDelaySeconds = 0;
   let wasClamped = false;
@@ -71,6 +71,9 @@ export function ScheduleWakeupBlock({ block }: { block: ToolCallBlockData }) {
         clampedDelaySeconds = parseInt(m[2], 10);
         wasClamped = clampedDelaySeconds !== delaySeconds && delaySeconds > 0;
       }
+      // "Wakeup #N scheduled (~2030-01-02T03:04:05+00:00 UTC)."
+      const iso = /scheduled \(~(\S+) UTC\)/.exec(text);
+      if (iso) scheduledTimeLabel = formatScheduledFor(Date.parse(iso[1]));
     }
   }
 
@@ -108,19 +111,9 @@ export function ScheduleWakeupBlock({ block }: { block: ToolCallBlockData }) {
 
       {expanded && (
         <div className="border-t border-border">
-          {/* The CLI scheduler "fires" the wakeup on time and queues the
-              prompt inside the SDK subprocess. Nerve has no background
-              reader, so the queued wakeup waits there until the next user
-              message arrives — at which point Nerve flushes it BEFORE the
-              user's input. If no message ever arrives before the idle
-              client is reaped, the wakeup is lost (unless `durable: true`,
-              which the model rarely sets). Net: it's a deferred prompt
-              that piggybacks on the next user turn. */}
           <div className="px-3 py-2 text-xs text-text-faint italic">
-            Queued by the Claude Code CLI. Nerve has no <code>/loop</code>
-            timer, so the wakeup will only surface on the next user
-            message — and will arrive before that message in the
-            conversation.
+            Nerve runs this session again at that time, with the prompt
+            below. A new wakeup replaces one that is still pending.
           </div>
 
           {prompt && (

@@ -6,7 +6,7 @@ Everything Claude-specific that used to live inline in
 * ``ClaudeAgentOptions`` assembly (system-prompt file spill, thinking /
   effort / betas / extra_args / env / plugins / per-session MCP servers)
 * PreToolUse / PostToolUse hooks (file snapshots, image validation,
-  ScheduleWakeup capture, background-agent permission parity)
+  background-agent permission parity, the elapsed-time note)
 * the ``can_use_tool`` permission adapter (interactive built-ins →
   :class:`~nerve.agent.interactive.InteractiveToolHandler`)
 * resume-target validation (the ``~/.claude/projects`` .jsonl check)
@@ -748,10 +748,10 @@ class ClaudeBackend:
         return self.config.agent.model
 
     def excluded_tools(self) -> set[str]:
-        # ScheduleWakeup is a Claude CLI built-in (captured via the
-        # PostToolUse hook) — the registry equivalent exists for backends
-        # without built-ins and would be a confusing duplicate here.
-        return {"schedule_wakeup"} | config_excluded_tools(self.config, self._deps.library())
+        # No exclusion of the runtime's own: the CLI's wakeup tool is
+        # removed (see ``disallowed_tools``), so ``schedule_wakeup`` is
+        # served here as on every other backend.
+        return config_excluded_tools(self.config, self._deps.library())
 
     def validate_resume_target(self, native_id: str, cwd: str) -> bool:
         """Check whether Claude Code still has the conversation .jsonl
@@ -983,17 +983,19 @@ class ClaudeBackend:
             # External MCP server tools are discovered at connection time,
             # so we can't enumerate them upfront.
             #
-            # Remove the CLI's cron tools — Nerve has its own cron system.
-            # ``ScheduleWakeup`` stays available and is handled by Nerve's
-            # wakeup harness (capture hook + cron-service sweep); the
-            # CLI's own autonomous firing is suppressed via the
-            # CLAUDE_CODE_DISABLE_CRON env var set in ``_build_env``.
+            # Remove the CLI's scheduling tools — Nerve has its own cron
+            # system, and a session schedules a wakeup with Nerve's
+            # ``schedule_wakeup`` tool, which the cron-service sweep fires.
+            # The CLI's ``ScheduleWakeup`` cannot serve: with its scheduler
+            # off (CLAUDE_CODE_DISABLE_CRON in ``_build_env``) newer CLIs
+            # list the tool and refuse every call, and with the scheduler
+            # on the CLI fires the wakeup itself, between Nerve's turns.
             #
             # Also remove the tools of the MCP gateway's catalog that only the
             # runtime calls (``_runtime_only_tools``).
             disallowed_tools=[
-                "CronCreate", "CronList", "CronDelete", *self._runtime_only_tools(),
-                *sorted(spec.disallowed_builtins),
+                "CronCreate", "CronList", "CronDelete", "ScheduleWakeup",
+                *self._runtime_only_tools(),
             ],
             env=self._build_env(
                 cache_ttl=spec.cache_ttl,
@@ -1119,9 +1121,11 @@ class ClaudeBackend:
         # this env var. Resolved per client build by
         # nerve.agent.cache_policy — see that module for the policy.
         env.update(cache_ttl_env(cache_ttl, config.provider.is_bedrock))
-        # Disable the CLI's built-in cron/wakeup scheduler — Nerve owns
-        # wakeup timing (PostToolUse capture + cron-service sweep). The
-        # tool itself stays available (this flag only gates the firing).
+        # Disable the CLI's built-in cron/wakeup scheduler: nothing the CLI
+        # scheduled may fire inside its process, where no turn of Nerve
+        # reads it. Nerve owns wakeup timing (the ``schedule_wakeup`` tool
+        # + the cron-service sweep); the CLI's own scheduling tools are
+        # removed in ``disallowed_tools``.
         env["CLAUDE_CODE_DISABLE_CRON"] = "1"
         # Agent teams: gates the CLI's ``SendMessage`` tool. Without it the
         # Agent tool still tells the model to resume sub-agents via
@@ -1268,11 +1272,9 @@ class ClaudeBackend:
         PreToolUse: file snapshots (Edit/Write/NotebookEdit) and image
         validation (Read), and on every tool the effort the main loop or a
         sub-agent runs at, reported once per agent via
-        ``spec.observe_effort``. PostToolUse: ScheduleWakeup capture,
-        recorded via ``spec.record_wakeup`` so the cron-service sweep can
-        fire it through ``engine.run(..., source="wakeup")``; and on every
-        tool, when ``spec.elapsed_note`` gives one, a note with the time and
-        how long the turn has run, added to the tool result.
+        ``spec.observe_effort``. PostToolUse: on every tool, when
+        ``spec.elapsed_note`` gives one, a note with the time and how long
+        the turn has run, added to the tool result.
         """
         session_id = spec.session_id
         captured_files: set[str] = set()
@@ -1328,20 +1330,6 @@ class ClaudeBackend:
                 }
 
             return {"hookSpecificOutput": {"hookEventName": "PreToolUse"}}
-
-        async def _capture_wakeup_hook(hook_input, tool_use_id, context):
-            """PostToolUse: record a ScheduleWakeup so Nerve can fire it."""
-            if spec.record_wakeup:
-                try:
-                    await spec.record_wakeup(
-                        session_id, hook_input.get("tool_input", {}) or {},
-                    )
-                except Exception as e:
-                    logger.warning(
-                        "Failed to record wakeup for session %s: %s",
-                        session_id, e,
-                    )
-            return {"hookSpecificOutput": {"hookEventName": "PostToolUse"}}
 
         async def _elapsed_note_hook(hook_input, tool_use_id, context):
             """PostToolUse: the time and how long the turn has run, when a
@@ -1476,9 +1464,7 @@ class ClaudeBackend:
                 HookMatcher(matcher=None, hooks=[_observe_effort_hook])
             )
 
-        post_tool_use = [
-            HookMatcher(matcher="ScheduleWakeup", hooks=[_capture_wakeup_hook]),
-        ]
+        post_tool_use = []
         if spec.elapsed_note is not None:
             post_tool_use.append(
                 HookMatcher(matcher=None, hooks=[_elapsed_note_hook])

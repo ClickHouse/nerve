@@ -2,7 +2,7 @@
 
 How to run one long-lived assistant for one human well. These are conventions on top of the shipped templates (`nerve init`, then personal mode on the setup page, or `NERVE_MODE=personal nerve init --non-interactive`); none of them needs code or config changes unless a sentence says so. Each section gives the practice, why it works and an example. Thresholds, tags and schedules in the examples are choices for you and your human to adopt or change. The companion for autonomous workers is [worker-best-practices.md](worker-best-practices.md).
 
-Tool names below are the short MCP names; call them as `mcp__nerve__<name>` (`mcp__nerve__memorize`). `Read`, `Bash` and `ScheduleWakeup` are harness built-ins, not Nerve tools.
+Tool names below are the short MCP names; call them as `mcp__nerve__<name>` (`mcp__nerve__memorize`). `Read` and `Bash` are harness built-ins, not Nerve tools.
 
 ## Why These Files Exist
 
@@ -125,7 +125,7 @@ A date, threshold or name you cannot attribute to a source is invented. Do not t
 
 ### Long-running work
 
-The session that starts a long job is often gone when it finishes. Give the job a pidfile and a bounded wait, and for anything over an hour arm a `ScheduleWakeup` (`schedule_wakeup` on Codex) every 20–30 minutes with a prompt that names the job and the artifact to check. Judge progress by the artifact (a growing file, a rising row count) rather than by a runner's exit code; re-arm while it is healthy, and `notify` when it is not.
+The session that starts a long job is often gone when it finishes. Give the job a pidfile and a bounded wait, and for anything over an hour arm a `schedule_wakeup` every 20–30 minutes with a prompt that names the job and the artifact to check. Judge progress by the artifact (a growing file, a rising row count) rather than by a runner's exit code; re-arm while it is healthy, and `notify` when it is not.
 
 ## Approval Classes and the Turn Shape
 
@@ -151,7 +151,7 @@ Habits that keep the classes meaningful:
 
 ### Turn shape
 
-Tool calls first, the message last. Make turn-ending calls (`memorize`, `ScheduleWakeup`, `notify`) before the final text and put nothing after it: some harnesses do not deliver text that precedes a trailing tool call. Anything the human must act on (URLs, codes, decision asks) goes verbatim into that final text, never "the URL above". Answer a direct question from data in hand, or say in one line what is missing, fetch it, and answer first thing next turn. A decision ask is a concrete yes/no with your recommendation.
+Tool calls first, the message last. Make turn-ending calls (`memorize`, `schedule_wakeup`, `notify`) before the final text and put nothing after it: some harnesses do not deliver text that precedes a trailing tool call. Anything the human must act on (URLs, codes, decision asks) goes verbatim into that final text, never "the URL above". Answer a direct question from data in hand, or say in one line what is missing, fetch it, and answer first thing next turn. A decision ask is a concrete yes/no with your recommendation.
 
 ## Notifications
 

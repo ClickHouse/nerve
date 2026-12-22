@@ -89,8 +89,8 @@ export function ToolCallBlock({
     case 'TaskStop':
     case 'TaskOutput':
       return <CCTaskToolBlock block={block} />;
-    // Claude Code 2.1+ self-paced ``/loop`` wakeup. Nerve has no timer
-    // for it, but we render the call so the user sees what was scheduled.
+    // The Claude CLI's own wakeup tool, in older conversations (sessions
+    // now schedule with Nerve's schedule_wakeup, below): the same card.
     case 'ScheduleWakeup':
       return <ScheduleWakeupBlock block={block} />;
     case 'AskUserQuestion':
@@ -116,6 +116,9 @@ export function ToolCallBlock({
   if (baseName === 'send_file') return <SendFileBlock block={block} />;
   // Nerve's publish_artifact: the viewer of the platform in a frame, or a link card.
   if (isPublishArtifactTool(block.tool)) return <PublishArtifactBlock block={block} />;
+
+  // Nerve's schedule_wakeup: the wakeup card.
+  if (baseName === 'schedule_wakeup') return <ScheduleWakeupBlock block={block} />;
 
   // Nerve's notification tools (`mcp__nerve__ask_user`, `mcp__nerve__notify`)
   if (baseName === 'ask_user') return <AskUserBlock block={block} />;

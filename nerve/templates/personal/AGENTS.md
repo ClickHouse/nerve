@@ -36,7 +36,7 @@ Record the human's rules in their words, with the scope (per-action, per-session
 - Multi-step autonomous work: `plan_propose` and wait.
 
 ## Turn shape
-- Tool calls first, the message last. Turn-ending calls (`memorize`, `ScheduleWakeup`, `notify`) go before the final text; nothing after it.
+- Tool calls first, the message last. Turn-ending calls (`memorize`, `schedule_wakeup`, `notify`) go before the final text; nothing after it.
 - URLs, codes and decision asks go verbatim in that final text.
 - Answer from data in hand, or say in one line what is missing and fetch it.
 - A decision ask is a yes/no with your recommendation.
@@ -56,7 +56,7 @@ Record the human's rules in their words, with the scope (per-action, per-session
 ## Safety
 - Kill by PID, never by pattern: no `pkill -f`, no `killall`. Prove the PID is yours first: `ps -p <pid> -o pid=,ppid=,lstart=,command=`.
 - Record the PID of what you start; bound every wait loop; kill your orphans at session end.
-- Jobs over an hour: `ScheduleWakeup` every 20–30 min that checks the artifact, not an exit code.
+- Jobs over an hour: `schedule_wakeup` every 20–30 min that checks the artifact, not an exit code.
 - Gate on the producer's exit code (`cmd > log 2>&1; rc=$?`); chain dependent steps with `&&`; read a write back before relying on it.
 - Prefer reversible: `trash` over `rm`, pause over delete, a dated backup before editing live config.
 - Redact before output; test the filter on a dummy line. Secrets travel via stdin, 0600 files or headers, never argv, never into tracked or injected files.

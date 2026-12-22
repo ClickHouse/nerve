@@ -88,7 +88,6 @@ from nerve.agent.prompts import (
 )
 from nerve.agent.session_titles import REPLACEABLE_SOURCES, STYLE_EXAMPLES, outcome_title
 from nerve.agent.spawn_policy import (
-    SPAWNED_DISALLOWED_BUILTINS,
     SPAWNED_SOURCE,
     spawned_excluded_tools,
     spawned_prompt_section,
@@ -2120,16 +2119,16 @@ class AgentEngine:
                 logger.info("Memorization sweep: %s", stats)
             return stats
 
-    # Min/max delay the CLI's ScheduleWakeup enforces (clamped to [60, 3600]).
+    # Min/max delay of a wakeup (clamped to [60, 3600]).
     _WAKEUP_MIN_DELAY = 60
     _WAKEUP_MAX_DELAY = 3600
 
     @classmethod
     def _wakeup_fire_at(cls, delay_seconds: Any) -> str:
-        """Compute a UTC ISO fire time from a ScheduleWakeup ``delaySeconds``.
+        """Compute a UTC ISO fire time from a wakeup's ``delaySeconds``.
 
-        Mirrors the CLI's clamping: non-finite or out-of-range values are
-        coerced into ``[60, 3600]`` seconds from now.
+        Non-finite or out-of-range values are coerced into ``[60, 3600]``
+        seconds from now.
         """
         try:
             delay = float(delay_seconds)
@@ -2150,7 +2149,7 @@ class AgentEngine:
         cls, db: Any, session_id: str, tool_input: dict,
         *, attribution: Attribution = UNATTRIBUTED,
     ) -> int | None:
-        """Persist a ScheduleWakeup request from its tool input.
+        """Persist a ``schedule_wakeup`` request from its tool input.
 
         ``attribution`` is that of the tool call: the system actor and the
         session's cause.
@@ -2619,21 +2618,6 @@ class AgentEngine:
             if spawned:
                 system_prompt += spawned_prompt_section(session_meta)
 
-            async def _record_wakeup_cb(sid: str, tool_input: dict) -> Any:
-                if spawned:
-                    # A wakeup would run after the caller stopped waiting,
-                    # outside its limits (the built-in is disallowed too).
-                    logger.warning("Session %s: no wakeup in a spawned session", sid)
-                    return None
-                # An agent action in a session: the system actor, for the
-                # session's cause.
-                return await self._record_wakeup(
-                    self.db, sid, tool_input,
-                    attribution=attribution_for(
-                        self.db.system_actor, self.session_cause(sid),
-                    ),
-                )
-
             # External mode: read the catalog again, so that the new client
             # gets the current servers. A failure keeps the last catalog.
             await self._refresh_mcp_catalog()
@@ -2669,7 +2653,6 @@ class AgentEngine:
                 fork_last_turn_id=fork_last_turn_id,
                 interactive=handler,
                 snapshot=self._save_file_snapshot,
-                record_wakeup=_record_wakeup_cb,
                 observe_effort=_observe_effort_cb,
                 elapsed_note=lambda agent: self._elapsed_note(session_id, agent),
                 cache_ttl=cache_ttl,
@@ -2693,9 +2676,6 @@ class AgentEngine:
                 excluded_tools=frozenset(surface_excluded_tools(
                     (session or {}).get("source") or source,
                 ) | (spawned_excluded_tools(session_meta, self.config) if spawned else set())),
-                disallowed_builtins=(
-                    SPAWNED_DISALLOWED_BUILTINS if spawned else frozenset()
-                ),
                 extra={
                     # Per-session codex sandbox override (review-loop verifier
                     # legs run workspace-write instead of the global default).
