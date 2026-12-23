@@ -186,10 +186,23 @@ export function orphanedDrafts(keep: Set<string>): Array<{ id: string; text: str
   return out;
 }
 
+// How many times every draft was wiped.
+let wipes = 0;
+
+/**
+ * The number of wipes so far. The composer writes its text to the draft a
+ * moment after the last keystroke: a write that was waiting at a wipe is the
+ * text of the person who signed out, and the composer drops it.
+ */
+export function draftWipes(): number {
+  return wipes;
+}
+
 /** Wipe every persisted draft — the shared-browser safety control, run on logout. */
 export function clearAllDrafts(): void {
   for (const k of [...draftKeys(), ...draftKeys(QUOTES_PREFIX)]) {
     try { localStorage.removeItem(k); } catch { /* ignore */ }
   }
   writeOrphans({});
+  wipes += 1;
 }
