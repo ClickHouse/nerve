@@ -2944,6 +2944,7 @@ also has:
 | Field | Meaning |
 |---|---|
 | `kind` | `agent`, `workflow` (a workflow-run job) or `source` |
+| `prompt_workspace_path` | The job's `prompt_file` as a path from the workspace root, or `null` when the Files page cannot open it (no prompt file, a missing file, a file outside the workspace, or one that `files.exclude` hides). Not on a source |
 | `last_run` | `{status, started_at, finished_at, session_id}` of the latest run, or `null`. `status` is `null` while the run goes on, and `stopped` when somebody stopped the run (see [Stopped runs](cron.md#stopped-runs)). `session_id` is the chat of the run, or `null` when the run has no chat that still exists |
 | `running` | The run that goes on, or `null`: `{runs, started_at, session_id}`. `runs` is how many runs of the job go on (a run that somebody starts can overlap a scheduled one); `started_at` and `session_id` are of the one that started last. It tells what the cron service has in progress. `last_run` does not tell it: of two runs that overlap, the later one can end first, and a run that a process left without a result when it stopped has `status` `null` for good |
 | `last_finished` | The latest run that has a result (`success` or `error`), or `null`: `{status, started_at, finished_at, summary, error, session_id}`. While a run goes on, this is the run before it; a run that was stopped or missed is not one. `summary` is the result of the run in one line (see [Logging](cron.md#logging)). `session_id` is `null` when the chat of the run was deleted |

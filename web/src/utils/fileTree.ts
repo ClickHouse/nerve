@@ -19,6 +19,11 @@ export interface DirListing {
   truncated: boolean;
 }
 
+/** The Files page address that opens the file at a workspace path. */
+export function filesPagePath(path: string): string {
+  return `/files/${path.split('/').map(encodeURIComponent).join('/')}`;
+}
+
 export function toFileNode(e: WorkspaceEntry): FileNode {
   return {
     name: e.name,

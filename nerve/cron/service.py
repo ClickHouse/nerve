@@ -3092,6 +3092,7 @@ class CronService:
                 "schedule": job.schedule,
                 "description": job.description,
                 "prompt_file": job.prompt_file,
+                "prompt_workspace_path": self._prompt_workspace_path(job),
                 "enabled": job.enabled,
                 "session_mode": job.session_mode,
                 "lock": job.lock,
@@ -3125,6 +3126,23 @@ class CronService:
             })
 
         return result
+
+    def _prompt_workspace_path(self, job: CronJob) -> str | None:
+        """The prompt file of ``job`` from the workspace root, or None when
+        the Files page cannot open it: the file is missing, is outside the
+        workspace, or ``files.exclude`` hides it."""
+        from nerve.gateway.routes.files import download_target
+
+        if job.prompt_path is None:
+            return None
+        workspace = self.config.workspace
+        try:
+            path = download_target(
+                workspace, str(job.prompt_path), self.config.files.patterns,
+            )
+        except (OSError, RuntimeError, ValueError):
+            return None
+        return path.relative_to(workspace.resolve()).as_posix() if path else None
 
     def _job_file(self, job: CronJob) -> Path:
         """The YAML file that the job comes from: a job in ``jobs.yaml``

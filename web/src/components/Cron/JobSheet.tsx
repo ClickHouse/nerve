@@ -1,7 +1,9 @@
 import { useId, type ReactNode } from 'react';
+import { Link } from 'react-router-dom';
 import { useCronStore, type CronJob } from '../../stores/cronStore';
 import { Badge, Switch } from '../ui';
 import { Filter, FileText, Play } from '../ui/icons';
+import { filesPagePath } from '../../utils/fileTree';
 import {
   describeSchedule, formatDuration, formatForecast, formatRelativeTime, formatRunTime,
   formatStarts, formatSuccess, isCrontab, jobLabel, parseUTC,
@@ -63,7 +65,15 @@ export function JobSheet({ job }: { job: CronJob }) {
           {job.description && <p className="text-sm text-text-muted mt-1">{job.description}</p>}
           {job.prompt_file && (
             <div className="text-xs text-text-dim mt-1 flex items-center gap-1 font-mono">
-              <FileText size={11} /> {job.prompt_file}
+              <FileText size={11} className="shrink-0" />
+              {job.prompt_workspace_path ? (
+                <Link to={filesPagePath(job.prompt_workspace_path)} title="Open in Files"
+                  className="min-w-0 break-all hover:text-text-secondary hover:underline underline-offset-2">
+                  {job.prompt_file}
+                </Link>
+              ) : (
+                <span className="min-w-0 break-all">{job.prompt_file}</span>
+              )}
             </div>
           )}
         </div>

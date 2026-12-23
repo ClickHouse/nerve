@@ -88,7 +88,8 @@ export const useFilesStore = create<FilesState>((set, get) => ({
       const unreadable = file.binary ? 'binary' as const
         : file.too_large ? 'too_large' as const : undefined;
       set(s => ({
-        openFiles: [...s.openFiles, {
+        // Two calls for one path can both be reading it: the first adds the tab.
+        openFiles: s.openFiles.some(f => f.path === path) ? s.openFiles : [...s.openFiles, {
           path, name, content: file.content, originalContent: file.content, modified: false,
           // A file shown as a notice has no text to save.
           readOnly: !!file.read_only || !!unreadable,

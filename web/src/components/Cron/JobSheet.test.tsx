@@ -75,6 +75,21 @@ describe('the job sheet', () => {
     expect(fact('Schedule').textContent).toBe('Schedulehourly');
   });
 
+  it('links the prompt file to the Files page', () => {
+    renderSheet({
+      prompt_file: 'prompts/weekly digest.md',
+      prompt_workspace_path: 'config/cron/prompts/weekly digest.md',
+    });
+    expect(screen.getByRole('link', { name: 'prompts/weekly digest.md' }))
+      .toHaveAttribute('href', '/files/config/cron/prompts/weekly%20digest.md');
+  });
+
+  it('shows only the name of a prompt file that the Files page cannot open', () => {
+    renderSheet({ prompt_file: '/srv/prompts/digest.md', prompt_workspace_path: null });
+    expect(screen.getByText('/srv/prompts/digest.md')).toBeInTheDocument();
+    expect(screen.queryByRole('link')).not.toBeInTheDocument();
+  });
+
   it('shows the last run with its result', () => {
     renderSheet({
       last_run: { status: 'error', started_at: '2030-01-01 08:00:00', finished_at: '2030-01-01T08:00:12+00:00' },

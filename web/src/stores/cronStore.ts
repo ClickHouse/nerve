@@ -77,6 +77,9 @@ export interface CronJob {
   description: string;
   /** Prompt file path when the job's prompt is file-based. */
   prompt_file?: string;
+  /** The prompt file from the workspace root; null when the Files page
+      cannot open it. Absent from an older server. */
+  prompt_workspace_path?: string | null;
   enabled: boolean;
   session_mode?: string;
   /** Human-readable run-gate conditions; job runs only if all are satisfied. */

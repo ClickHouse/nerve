@@ -206,6 +206,40 @@ async def test_the_job_list_has_kind_latest_run_and_counts(svc, db, tmp_path):
     assert rows["audit"]["stats_7d"] == {"runs": 0, "success": 0, "error": 0, "missed": 0}
 
 
+async def test_the_job_list_places_a_prompt_file_in_the_workspace(svc, tmp_path):
+    workspace = tmp_path / "workspace"
+    cron_dir = workspace / "config" / "cron"
+    (cron_dir / "prompts").mkdir(parents=True)
+    (cron_dir / "private").mkdir()
+    for path in (cron_dir / "prompts" / "digest.md", cron_dir / "private" / "digest.md",
+                 tmp_path / "outside.md"):
+        path.write_text("write the digest")
+    svc.config.workspace = workspace
+    svc.config.files.patterns = ["private/"]
+    prompt_files = {
+        "relative": "prompts/digest.md",
+        "absolute": str(cron_dir / "prompts" / "digest.md"),
+        "missing": "prompts/none.md",
+        "excluded": "private/digest.md",
+        "outside": str(tmp_path / "outside.md"),
+    }
+    svc._jobs = [_job("inline")] + [
+        CronJob.from_dict({"id": job_id, "schedule": "1h", "prompt_file": path}, base_dir=cron_dir)
+        for job_id, path in prompt_files.items()
+    ]
+
+    rows = {row["id"]: row["prompt_workspace_path"] for row in await svc.list_jobs()}
+
+    assert rows == {
+        "inline": None,
+        "relative": "config/cron/prompts/digest.md",
+        "absolute": "config/cron/prompts/digest.md",
+        "missing": None,
+        "excluded": None,
+        "outside": None,
+    }
+
+
 # --------------------------------------------------------------------------- #
 #  Failing jobs: streaks from the logs, the breaker of the sources            #
 # --------------------------------------------------------------------------- #
