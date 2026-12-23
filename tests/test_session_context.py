@@ -423,8 +423,10 @@ async def test_the_end_of_a_turn_does_not_wait_long_for_the_runtime(api):
 
 
 @pytest.mark.asyncio
-async def test_a_stop_while_the_runtime_is_asked_ends_the_turns_end(api):
-    """The wait for the report is not a place where a cancel gets lost."""
+async def test_a_stop_while_the_runtime_is_asked_still_records_the_turn(api):
+    """The reply is stored by then. A stop (or a shutdown) in the wait for the
+    report loses neither the turn's usage and cost nor its ``done``: they are
+    written as with a runtime that did not answer, and then the stop goes on."""
     client = _Client()
     asked = asyncio.Event()
 
@@ -434,13 +436,23 @@ async def test_a_stop_while_the_runtime_is_asked_ends_the_turns_end(api):
 
     client.context_usage = _hangs
     api.engine.sessions.set_client(SID, client)
-    st = _TurnState(last_usage=TURN_USAGE, last_model="claude-test", result_meta={})
+    st = _TurnState(
+        last_usage=TURN_USAGE, last_model="claude-test",
+        # The runtime's cost counter after this turn: 0.10 above the session's.
+        result_meta={"num_turns": 3, "total_cost_usd": 0.3619},
+    )
     turn_end = asyncio.create_task(api.engine._persist_turn(SID, st, None, persist_message=False))
     await asyncio.wait_for(asked.wait(), timeout=5)
     turn_end.cancel()
     with pytest.raises(asyncio.CancelledError):
         await turn_end
-    assert not [m for m in api.sent if m["type"] == "done"]
+    (done,) = [m for m in api.sent if m["type"] == "done"]
+    assert done["max_context_tokens"] == 1_048_576 and "context_tokens" not in done
+    usage = await _last_usage(api.db)
+    assert (usage["input_tokens"], usage["max_context_tokens"]) == (30, 1_048_576)
+    session = await api.db.get_session(SID)
+    assert session["total_cost_usd"] == pytest.approx(0.3619)
+    assert json.loads(session["metadata"])["_sdk_cumulative_cost"] == pytest.approx(0.3619)
 
 
 @pytest.mark.asyncio

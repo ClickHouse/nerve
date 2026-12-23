@@ -5575,9 +5575,17 @@ class AgentEngine:
         # which knows the window that it compacts at.
         reported_window = (st.result_meta or {}).get("context_window")
         context_tokens = (st.result_meta or {}).get("context_tokens")
+        stopped: asyncio.CancelledError | None = None
         if st.last_usage and not reported_window and not st.context_asked:
             st.context_asked = True
-            measured = await self._context_at_turn_end(session_id)
+            try:
+                measured = await self._context_at_turn_end(session_id)
+            except asyncio.CancelledError as stop:
+                # A stop or a shutdown while the runtime was asked. The reply
+                # is stored by now: the turn's usage and cost are recorded
+                # and its ``done`` goes out, as with a runtime that did not
+                # answer, and then the stop goes on (the end of this method).
+                measured, stopped = None, stop
             if measured is not None:
                 reported_window = _positive_int(measured.get("max_tokens"))
                 if context_tokens is None:
@@ -5734,6 +5742,8 @@ class AgentEngine:
             context_tokens=context_tokens,
         )
         self.sessions.touch(session_id)
+        if stopped is not None:
+            raise stopped
 
     # ------------------------------------------------------------------ #
     #  Run agent                                                           #
