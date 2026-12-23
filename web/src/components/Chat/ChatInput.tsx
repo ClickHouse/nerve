@@ -1,11 +1,12 @@
 import { useState, useRef, useEffect, useLayoutEffect, useCallback, type KeyboardEvent, type ClipboardEvent, type DragEvent, type MouseEvent as ReactMouseEvent } from 'react';
 import { ArrowUp, X, Plus, Trash2, Sparkles, HelpCircle, StickyNote, Paperclip, FileText, Loader2, Repeat, MoreHorizontal, Clock, ChevronRight } from '../ui/icons';
 import { Button, IconButton, Select, TextField } from '../ui';
-import { useChatStore, EMPTY_REVIEW_LOOP, registerComposerFlush, daybreakPrograms, offersDaybreak, offersPersistent, takesContextWindow, PERSISTENT_EFFORT } from '../../stores/chatStore';
+import { useChatStore, EMPTY_REVIEW_LOOP, registerComposerFlush, registerDelayedDraftWrite, daybreakPrograms, offersDaybreak, offersPersistent, takesContextWindow, PERSISTENT_EFFORT } from '../../stores/chatStore';
 import type { QuoteAction, QuoteEntry } from '../../stores/chatStore';
 import { useAgentStore } from '../../stores/agentStore';
 import { useIsTouch } from '../../hooks/useMediaQuery';
 import { dockLine } from '../../stores/helpers/agentSelectors';
+import { draftWipes } from '../../stores/helpers/draftStorage';
 import { api } from '../../api/client';
 import { randomUUID } from '../../utils/uuid';
 import { findSessionById } from '../../utils/findSession';
@@ -141,21 +142,37 @@ export function ChatInput({ onSend, onStop, isStreaming, disabled, seed = null }
   // list included), which stalls typing on long chats. Debounce the write and
   // flush it on blur / send so no draft is lost.
   const draftTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  // The write that waits for the timer: the chat it is for, the text, and how
+  // many times the drafts had been wiped when the text was typed.
+  const delayedDraftRef = useRef<{ sessionId: string; text: string; wipes: number } | null>(null);
   const cancelDraftFlush = useCallback(() => {
     if (draftTimerRef.current !== null) {
       clearTimeout(draftTimerRef.current);
       draftTimerRef.current = null;
     }
+    delayedDraftRef.current = null;
   }, []);
+  /** Do the write that waits, now. The timer runs it; so do the store, and the
+   *  composer when its chat changes or it goes out of sight. */
+  const writeDelayedDraft = useCallback(() => {
+    const delayed = delayedDraftRef.current;
+    cancelDraftFlush();
+    // A sign-out wipes the drafts, so that nothing is left for the next
+    // person at this browser. A write that waited through the wipe is dropped.
+    if (delayed && delayed.wipes === draftWipes()) setDraft(delayed.sessionId, delayed.text);
+  }, [cancelDraftFlush, setDraft]);
   const scheduleDraft = useCallback((sessionId: string, text: string) => {
     cancelDraftFlush();
-    draftTimerRef.current = setTimeout(() => {
-      draftTimerRef.current = null;
-      setDraft(sessionId, text);
-    }, 400);
-  }, [cancelDraftFlush, setDraft]);
-  // Clear any pending draft write when the composer unmounts.
-  useEffect(() => cancelDraftFlush, [cancelDraftFlush]);
+    delayedDraftRef.current = { sessionId, text, wipes: draftWipes() };
+    draftTimerRef.current = setTimeout(writeDelayedDraft, 400);
+  }, [cancelDraftFlush, writeDelayedDraft]);
+  // The composer goes out of sight (the person opens another page): the write
+  // that waits is done now. Dropped, the chat would lose the last words.
+  useEffect(() => writeDelayedDraft, [writeDelayedDraft]);
+  // The store does the write that waits before it reads a draft to decide
+  // something: when a new chat takes the server's id and its draft is carried
+  // to that id, and when another chat opens.
+  useEffect(() => registerDelayedDraftWrite(writeDelayedDraft), [writeDelayedDraft]);
   // Re-entry leaves the page at once, so it writes the text without the delay.
   useEffect(() => registerComposerFlush(() => {
     cancelDraftFlush();
@@ -329,6 +346,10 @@ export function ChatInput({ onSend, onStop, isStreaming, disabled, seed = null }
   // getState so a draft mutation (the keystrokes below) doesn't reload mid-edit.
   // Focus the composer on every switch so you can start typing right away.
   useEffect(() => {
+    // A write that still waits is for the chat that the composer leaves. It
+    // is done now, however the chat changed: the first keystroke, send or
+    // blur in the next chat would drop it, and that chat would lose the text.
+    writeDelayedDraft();
     let text = useChatStore.getState().drafts[activeSession] ?? '';
     // The one-time seed takes the first session that has no draft, and is
     // persisted as that session's draft so a reload keeps it.
@@ -341,7 +362,7 @@ export function ChatInput({ onSend, onStop, isStreaming, disabled, seed = null }
     historyIndexRef.current = -1;
     historyStashRef.current = '';
     if (activeSession) setTimeout(() => textareaRef.current?.focus(), 0);
-  }, [activeSession, setDraft]);
+  }, [activeSession, setDraft, writeDelayedDraft]);
 
   // The latest composer text, for the agent-store subscription below.
   const inputRef = useRef(input);

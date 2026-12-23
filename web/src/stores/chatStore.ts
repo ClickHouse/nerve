@@ -1090,6 +1090,11 @@ export const useChatStore = create<ChatState>((set, get) => ({
   },
 
   switchSession: async (id: string) => {
+    // The composer writes its text to the draft a moment after the last
+    // keystroke. A write that still waits is done before the chat changes:
+    // a new chat with text typed a moment ago is not an untouched one, which
+    // the code below would discard.
+    writeDelayedDraft?.();
     // Opening a session marks whatever you're leaving as read — you've now seen
     // its latest content (the incoming session is marked on the real path below).
     const leaving = get().activeSession;
@@ -1399,6 +1404,13 @@ export const useChatStore = create<ChatState>((set, get) => ({
       undefined, get().newChatBackend, rlCwd, rlPayload, pickedModel, daybreak, pickedEffort,
       pickedWindow,
     );
+    // The composer writes its text to the draft a moment after the last
+    // keystroke, so the draft can be older than the composer: text typed
+    // right before a pasted file, or while the server created the chat. The
+    // draft is carried to the real id below and the composer reloads from
+    // it, so a write that still waits is done first. Left to its timer, it
+    // would also land under the temporary id, which nothing shows any more.
+    writeDelayedDraft?.();
     set((state) => {
       const drafts = { ...state.drafts };
       // Carry any unsent draft text across to the real id so the composer,
@@ -2320,6 +2332,24 @@ export function registerComposerFlush(flush: () => void): () => void {
 /** Write the composer text to the drafts now, without the composer's delay. */
 export function flushComposerDraft(): void {
   flushComposer?.();
+}
+
+/** Does the draft write that the composer delays, at once. ChatInput installs it. */
+let writeDelayedDraft: (() => void) | null = null;
+
+/**
+ * Install the function that does the composer's delayed draft write at once,
+ * when one waits: the text goes to the chat it was typed in, as its timer
+ * would write it. Unlike the flush above, it does not read what the composer
+ * shows, so it is right at any moment, also for a chat that is not on screen.
+ * The store calls it before it reads a draft to decide something.
+ * Returns the function that removes it.
+ */
+export function registerDelayedDraftWrite(write: () => void): () => void {
+  writeDelayedDraft = write;
+  return () => {
+    if (writeDelayedDraft === write) writeDelayedDraft = null;
+  };
 }
 
 setBeforeReenter(() => useChatStore.getState().keepUnsentWork());
