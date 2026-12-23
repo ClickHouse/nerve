@@ -483,16 +483,33 @@ class TestRoutes:
         assert not folder.exists()
         assert setup.client.get("/api/sessions").json()["sessions"] == []
 
-    async def test_create_refuses_a_size_where_the_backend_takes_none(self, setup):
-        r = setup.client.post(
-            "/api/sessions", json={"backend": "codex", "context_window": "1M"},
-        )
+    async def test_create_refuses_a_size_where_the_backend_takes_none(
+        self, setup, tmp_path,
+    ):
+        folder = tmp_path / "not-made"
+        r = setup.client.post("/api/sessions", json={
+            "backend": "codex", "context_window": "1M", "cwd": str(folder),
+        })
         assert r.status_code == 400
         assert "no context window setting" in r.json()["detail"]
+        # Refused before anything was made: no session, no working folder.
         assert setup.client.get("/api/sessions").json()["sessions"] == []
-        # Without a size the same backend gets its session.
-        r = setup.client.post("/api/sessions", json={"backend": "codex"})
+        assert not folder.exists()
+        # Without a size the same backend gets its session, and its folder.
+        r = setup.client.post(
+            "/api/sessions", json={"backend": "codex", "cwd": str(folder)},
+        )
         assert r.status_code == 200, r.text
+        assert folder.is_dir()
+
+    async def test_create_leaves_an_unknown_backend_to_the_options(self, setup, tmp_path):
+        folder = tmp_path / "not-made"
+        r = setup.client.post("/api/sessions", json={
+            "backend": "nope", "context_window": "1M", "cwd": str(folder),
+        })
+        assert r.status_code == 400
+        assert "Unknown backend" in r.json()["detail"]
+        assert not folder.exists()
 
     @pytest.mark.parametrize("bad", [400, "huge", True, 99_999])
     async def test_patch_refuses_what_is_no_size(self, setup, bad):

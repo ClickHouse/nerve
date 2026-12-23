@@ -533,11 +533,23 @@ async def list_system_sessions(offset: int = 0, actor: Actor = Depends(require_a
 @router.post("/api/sessions")
 async def create_session(req: SessionCreateRequest, actor: Actor = Depends(require_auth)):
     deps = get_deps()
-    # Before the options: resolving them can create the working folder.
+    # The context window is checked before the options are resolved:
+    # resolving them can create the working folder, and a refused request
+    # must leave nothing behind.
     try:
         window = parse_context_window(req.context_window)
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e)) from e
+    if window is not None:
+        # The backend as resolve_session_options picks it. A name that it
+        # does not know is left to it: it refuses it before the folder too.
+        named = (req.backend or "").strip().lower() or deps.engine.config.agent.backend
+        chosen = deps.engine._backends.get(named)
+        if chosen is not None and not takes_context_window(chosen):
+            raise HTTPException(
+                status_code=400,
+                detail="This session's backend has no context window setting",
+            )
     try:
         options = await resolve_session_options(
             deps.engine, backend=req.backend, model=req.model, effort=req.effort,
@@ -547,11 +559,6 @@ async def create_session(req: SessionCreateRequest, actor: Actor = Depends(requi
         raise HTTPException(status_code=e.status, detail=str(e)) from e
     backend, model, cwd, metadata = options.backend, options.model, options.cwd, options.metadata
     if window is not None:
-        if not takes_context_window(deps.engine._backends.get(backend)):
-            raise HTTPException(
-                status_code=400,
-                detail="This session's backend has no context window setting",
-            )
         metadata = {**(metadata or {}), CONTEXT_WINDOW_METADATA_KEY: window}
     if req.codex_daybreak is not None:
         await _validate_daybreak(deps, backend == "codex", model, req.codex_daybreak)
