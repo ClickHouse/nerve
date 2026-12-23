@@ -208,6 +208,9 @@ export interface Session {
   /** Reasoning effort picked for this chat (`low` … `max`); null/absent =
       the server's default. Subagents the chat spawns inherit it. */
   effort?: string | null;
+  /** The context window picked for this chat, in tokens; null/absent = the
+      default. Only a chat on a backend that takes a size carries one. */
+  context_window?: number | null;
   backend?: string;
   cwd?: string;
   /** The Daybreak switch of a Codex chat (the composer's toggle sets it).

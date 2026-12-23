@@ -1326,6 +1326,20 @@ export interface SessionContext {
   max_tokens: number;
   auto_compact_threshold: number | null;
   categories: { name: string; tokens: number }[];
+  window: ContextWindowSetting;
+}
+
+/**
+ * The context window setting of a session, sizes in tokens. `supported`: the
+ * session's backend takes a size. `picked`: the session's own (null = the
+ * default). `job`: the size its cron job names, which comes first. `default`:
+ * the configured default (null = the runtime decides).
+ */
+export interface ContextWindowSetting {
+  supported: boolean;
+  picked: number | null;
+  job: number | null;
+  default: number | null;
 }
 
 /**
@@ -1641,7 +1655,9 @@ export const api = {
         // the models that the signed-in Codex account may run with Daybreak.
         // `persistent_models` (Codex only): the models that it may run in
         // Persistent mode (the effort `persistent`).
-        options: { id: string; label: string; model: string; models?: string[]; available?: boolean; reason?: string; daybreak_programs?: Record<string, string>; persistent_models?: string[] }[];
+        // `context_window`: a chat on the backend can get its own context
+        // window. Absent from an older backend.
+        options: { id: string; label: string; model: string; models?: string[]; available?: boolean; reason?: string; daybreak_programs?: Record<string, string>; persistent_models?: string[]; context_window?: boolean }[];
         diagnostics?: Record<string, { available: boolean; reason?: string }>;
       };
       models: { id: string; provider: string; backend: string }[];
@@ -1653,6 +1669,10 @@ export const api = {
           doesn't apply (e.g. Ollama); a model absent from the map takes all
           five. Absent from an older backend. */
       effort_levels?: Record<string, string[]>;
+      /** The configured context window (`agent.context_window`), in tokens:
+          what a chat left on Default gets. Null = the runtime decides.
+          Absent from an older backend. */
+      context_window_default?: number | null;
     }>('/models'),
 
   // Sessions
@@ -1666,7 +1686,7 @@ export const api = {
   searchSessions: (q: string) =>
     request<{ sessions: any[] }>(`/sessions/search?q=${encodeURIComponent(q)}`),
   getSession: (id: string) => request<any>(`/sessions/${id}`),
-  createSession: (title?: string, backend?: string | null, cwd?: string | null, reviewLoop?: ReviewLoopCreatePayload | null, model?: string | null, daybreak?: boolean, effort?: string | null) =>
+  createSession: (title?: string, backend?: string | null, cwd?: string | null, reviewLoop?: ReviewLoopCreatePayload | null, model?: string | null, daybreak?: boolean, effort?: string | null, contextWindow?: number | null) =>
     request<any>('/sessions', {
       method: 'POST',
       body: JSON.stringify({
@@ -1679,6 +1699,9 @@ export const api = {
         // Composer's effort pick, kept on the session the same way
         // (omitted → the server's default effort).
         ...(effort ? { effort } : {}),
+        // Composer's context window pick, in tokens, so that the first turn
+        // already runs with it (omitted → the default window).
+        ...(contextWindow ? { context_window: contextWindow } : {}),
         ...(cwd ? { cwd } : {}),
         ...(reviewLoop ? { review_loop: reviewLoop } : {}),
         // The composer's Daybreak switch (Codex), sent only when it is on.
@@ -1728,8 +1751,9 @@ export const api = {
     ),
   deleteSession: (id: string) =>
     request<any>(`/sessions/${id}`, { method: 'DELETE' }),
-  /** `effort: null` puts the chat back on the server's default effort. */
-  updateSession: (id: string, data: { title?: string; starred?: boolean; model?: string; parent_session_id?: string | null; codex_daybreak?: boolean; effort?: string | null; langfuse_trace?: boolean }) =>
+  /** `effort: null` puts the chat back on the server's default effort, and
+   *  `context_window: null` on the default context window. */
+  updateSession: (id: string, data: { title?: string; starred?: boolean; model?: string; parent_session_id?: string | null; codex_daybreak?: boolean; effort?: string | null; context_window?: number | null; langfuse_trace?: boolean }) =>
     request<any>(`/sessions/${id}`, { method: 'PATCH', body: JSON.stringify(data) }),
   regenerateSessionTitle: (id: string) =>
     request<{ title: string }>(`/sessions/${id}/regenerate-title`, { method: 'POST' }),

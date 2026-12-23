@@ -8,12 +8,19 @@ import logging
 import uuid
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
 
 from nerve.agent.backends.base import BackendError
 from nerve.agent.backends.codex import daybreak
+from nerve.agent.context_window import (
+    METADATA_KEY as CONTEXT_WINDOW_METADATA_KEY,
+    parse_context_window,
+    session_context_window,
+    takes_context_window,
+)
 from nerve.agent.effort import PERSISTENT, normalize_effort, session_effort
 from nerve.agent.interactive import get_awaiting_ids
 from nerve.agent.session_options import (
@@ -120,6 +127,11 @@ class SessionCreateRequest(BaseModel):
     # when omitted; refused for another backend, and for a model without a
     # Daybreak program for the signed-in Codex account.
     codex_daybreak: bool | None = None
+    # The context window of a new Claude session (the composer's choice), as
+    # in PATCH: a number of tokens or a size such as "600k"; empty/None =
+    # Default. Kept in metadata["context_window"], so the session's first
+    # turn already runs with it. Refused for a backend without the setting.
+    context_window: Any = None
     # Optional review loop attached at creation: this session becomes the
     # loop's observer (milestones land here; cwd is the shared workspace).
     review_loop: ReviewLoopRequest | None = None
@@ -398,10 +410,12 @@ async def _pending_wakeup_map(deps) -> dict[str, dict]:
     return {r["session_id"]: r for r in rows if r.get("session_id")}
 
 
-def _with_effort(session: dict) -> dict:
-    """Expose the session's effort pick as a top-level ``effort`` field
-    (``None`` = Default), so clients never parse the metadata JSON."""
+def _with_picks(session: dict) -> dict:
+    """Expose the session's own picks as top-level fields, so clients never
+    parse the metadata JSON: ``effort`` (``None`` = Default) and
+    ``context_window``, in tokens (``None`` = the default)."""
     session["effort"] = session_effort(session)
+    session["context_window"] = session_context_window(session)
     return session
 
 
@@ -427,7 +441,7 @@ async def _decorate(deps, sessions: list[dict], *, add_needs_you: bool = False) 
     wakeups = await _pending_wakeup_map(deps)
     for s in sessions:
         s["attention"] = dict(attention.get(s["id"], _NO_ATTENTION))
-        _with_effort(s)
+        _with_picks(s)
         s["is_running"] = s["id"] in running_ids
         s["awaiting_input"] = s["attention"]["awaiting_input"]
         wakeup = wakeups.get(s["id"]) or {}
@@ -519,6 +533,23 @@ async def list_system_sessions(offset: int = 0, actor: Actor = Depends(require_a
 @router.post("/api/sessions")
 async def create_session(req: SessionCreateRequest, actor: Actor = Depends(require_auth)):
     deps = get_deps()
+    # The context window is checked before the options are resolved:
+    # resolving them can create the working folder, and a refused request
+    # must leave nothing behind.
+    try:
+        window = parse_context_window(req.context_window)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e)) from e
+    if window is not None:
+        # The backend as resolve_session_options picks it. A name that it
+        # does not know is left to it: it refuses it before the folder too.
+        named = (req.backend or "").strip().lower() or deps.engine.config.agent.backend
+        chosen = deps.engine._backends.get(named)
+        if chosen is not None and not takes_context_window(chosen):
+            raise HTTPException(
+                status_code=400,
+                detail="This session's backend has no context window setting",
+            )
     try:
         options = await resolve_session_options(
             deps.engine, backend=req.backend, model=req.model, effort=req.effort,
@@ -527,6 +558,8 @@ async def create_session(req: SessionCreateRequest, actor: Actor = Depends(requi
     except SessionOptionsError as e:
         raise HTTPException(status_code=e.status, detail=str(e)) from e
     backend, model, cwd, metadata = options.backend, options.model, options.cwd, options.metadata
+    if window is not None:
+        metadata = {**(metadata or {}), CONTEXT_WINDOW_METADATA_KEY: window}
     if req.codex_daybreak is not None:
         await _validate_daybreak(deps, backend == "codex", model, req.codex_daybreak)
         if req.codex_daybreak:
@@ -542,7 +575,7 @@ async def create_session(req: SessionCreateRequest, actor: Actor = Depends(requi
     if req.review_loop is not None:
         session = await _attach_review_loop(deps, session, session_id, cwd, req, actor)
     await _attach_origins(deps, [session])
-    return _stamp_langfuse(_with_effort(_stamp_daybreak(dict(session))))
+    return _stamp_langfuse(_with_picks(_stamp_daybreak(dict(session))))
 
 
 async def _attach_review_loop(
@@ -608,7 +641,7 @@ async def get_session(session_id: str, actor: Actor = Depends(require_auth)):
     if not session:
         raise HTTPException(status_code=404, detail="Session not found")
     await _attach_origins(deps, [session])
-    return _stamp_langfuse(_with_effort(_stamp_daybreak(dict(session))))
+    return _stamp_langfuse(_with_picks(_stamp_daybreak(dict(session))))
 
 
 # The todo and task panels of the web panel read the tool calls of this
@@ -695,7 +728,7 @@ async def _would_create_cycle(db, child_id: str, new_parent_id: str) -> bool:
 
 @router.patch("/api/sessions/{session_id}")
 async def update_session(session_id: str, req: dict, actor: Actor = Depends(require_auth)):
-    """Update session fields (title, starred, model, effort,
+    """Update session fields (title, starred, model, effort, context_window,
     parent_session_id, codex_daybreak, langfuse_trace).
 
     ``langfuse_trace`` turns Langfuse tracing of this session on or off (with
@@ -731,6 +764,16 @@ async def update_session(session_id: str, req: dict, actor: Actor = Depends(requ
     sub-agents it starts inherit it. Like a model switch it is refused with
     409 ``live_background_agents`` while agents run, and a change records an
     ``effort_changed`` session event.
+
+    ``context_window`` sets how full this session's context gets before the
+    runtime compacts the conversation: a number of tokens of at least
+    100000, also written ``400k`` or ``1M``; ``null``, ``""`` or ``auto``
+    goes back to the default (the configured size, else the runtime's
+    own choice). Only a session of a backend that takes a size gets one (400
+    otherwise). The next turn rebuilds the runtime with it, so it is refused
+    with 409 ``live_background_agents`` while agents run, and a change
+    records a ``context_window_changed`` session event. A size that the
+    session's cron job names comes first.
 
     When ``sessions.star_project_hook`` is enabled (default off), a ``starred``
     0<->1 transition fires a one-shot internal turn in that same session so the
@@ -809,6 +852,38 @@ async def update_session(session_id: str, req: dict, actor: Actor = Depends(requ
                     "live": live,
                 })
             effort_change = True
+    new_window: int | None = None
+    window_change = False
+    if "context_window" in req:
+        try:
+            new_window = parse_context_window(req["context_window"])
+        except ValueError as e:
+            raise HTTPException(status_code=400, detail=str(e)) from e
+        if new_window != session_context_window(session):
+            backend_id = session.get("backend") or deps.engine.config.agent.backend
+            if new_window is not None and not takes_context_window(
+                deps.engine._backends.get(backend_id),
+            ):
+                raise HTTPException(
+                    status_code=400,
+                    detail="This session's backend has no context window setting",
+                )
+            # A change recreates the runtime like a model switch, so the same
+            # guard applies.
+            agents = getattr(deps.engine, "agents", None)
+            if agents is not None and agents.has_live(session_id):
+                live = agents.live_count(session_id)
+                raise HTTPException(status_code=409, detail={
+                    "code": "live_background_agents",
+                    "message": (
+                        f"{live} background agent(s) are still running in this "
+                        "session; changing the context window restarts its "
+                        "runtime and would stop them. Stop them or wait for "
+                        "them to finish."
+                    ),
+                    "live": live,
+                })
+            window_change = True
     if "parent_session_id" in req:
         raw = req["parent_session_id"]
         new_parent = str(raw).strip() if raw not in (None, "") else None
@@ -836,7 +911,7 @@ async def update_session(session_id: str, req: dict, actor: Actor = Depends(requ
         langfuse_trace = req["langfuse_trace"]
     switch, notice = await _daybreak_change(deps, session, req, fields.get("model"))
     if (not fields and "codex_daybreak" not in req and "effort" not in req
-            and langfuse_trace is None):
+            and "context_window" not in req and langfuse_trace is None):
         raise HTTPException(status_code=400, detail="No valid fields to update")
     old_starred = int(session.get("starred") or 0)
     attribution = attribution_for(actor)
@@ -856,6 +931,10 @@ async def update_session(session_id: str, req: dict, actor: Actor = Depends(requ
     if effort_change:
         await deps.db.set_session_effort(
             session_id, new_effort, attribution=attribution,
+        )
+    if window_change:
+        await deps.db.set_session_context_window(
+            session_id, new_window, attribution=attribution,
         )
     if langfuse_trace is not None:
         await deps.engine.set_langfuse_trace(session_id, langfuse_trace)
@@ -890,7 +969,7 @@ async def update_session(session_id: str, req: dict, actor: Actor = Depends(requ
         except Exception as e:  # a hook failure must never break the PATCH
             logger.warning("star-project hook failed for %s: %s", session_id, e)
     if updated:
-        _with_effort(_stamp_daybreak(updated))
+        _with_picks(_stamp_daybreak(updated))
         _stamp_langfuse(updated)
         if notice:
             updated["codex_daybreak_notice"] = notice
@@ -1031,7 +1110,7 @@ async def fork_session(req: ForkRequest, actor: Actor = Depends(require_auth)):
             actor=actor,
         )
         await _attach_origins(deps, [fork])
-        return _stamp_langfuse(_with_effort(_stamp_daybreak(dict(fork))))
+        return _stamp_langfuse(_with_picks(_stamp_daybreak(dict(fork))))
     except ValueError as e:
         status = 404 if "not found" in str(e).lower() else 409
         raise HTTPException(status_code=status, detail=str(e))
@@ -1180,7 +1259,7 @@ async def resume_session(session_id: str, actor: Actor = Depends(require_auth)):
         session = await deps.engine.resume_session(
             session_id, attribution=attribution_for(actor),
         )
-        return _stamp_langfuse(_with_effort(_stamp_daybreak(session))) if session else session
+        return _stamp_langfuse(_with_picks(_stamp_daybreak(session))) if session else session
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
 

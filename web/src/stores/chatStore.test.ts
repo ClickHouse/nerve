@@ -22,7 +22,7 @@ installStorage();
 
 // Mock the API + websocket modules so importing the store has no live side
 // effects. The tests use listSessions and the WebSocket queue.
-vi.mock('../api/client', () => ({
+vi.mock('../api/client', async (orig) => ({
   api: {
     listSessions: vi.fn(),
     listNotifications: vi.fn(async () => ({ notifications: [], pending_count: 0 })),
@@ -41,8 +41,11 @@ vi.mock('../api/client', () => ({
 
     updateSession: vi.fn(),
     getModels: vi.fn(),
+    runLater: vi.fn(),
   },
   apiErrorCode: () => null,
+  // The real one: it reads the reason of a refused change from the error.
+  apiErrorSentence: (await orig<typeof import('../api/client')>()).apiErrorSentence,
   // chatStore reads these authStore dependencies when it stamps optimistic rows.
   getToken: vi.fn(),
   setUnauthorizedHandler: vi.fn(),
@@ -59,8 +62,8 @@ vi.mock('../api/websocket', () => ({
 
 const { api } = await import('../api/client');
 const { ws } = await import('../api/websocket');
-const { useChatStore, registerComposerFlush, hasUnsentDraft, AGENTS_PANEL_ID, MAX_AGENT_TABS, EMPTY_REVIEW_LOOP } = await import('./chatStore');
-const { reenter, setAuthMode, useHostedStore } = await import('../api/hosted');
+const { useChatStore, registerComposerFlush, hasUnsentDraft, takesContextWindow, AGENTS_PANEL_ID, MAX_AGENT_TABS, EMPTY_REVIEW_LOOP } = await import('./chatStore');
+const { ApiError, reenter, setAuthMode, useHostedStore } = await import('../api/hosted');
 const { useAgentStore } = await import('./agentStore');
 const fx = await import('../test/agentFixtures');
 const { needsYou } = await import('../utils/sessionAttention');
@@ -1461,7 +1464,7 @@ describe('per-chat effort', () => {
     const id = await useChatStore.getState().ensureRealSession();
 
     expect(id).toBe('real-1');
-    expect(api.createSession).toHaveBeenCalledWith(undefined, null, undefined, null, undefined, false, 'medium');
+    expect(api.createSession).toHaveBeenCalledWith(undefined, null, undefined, null, undefined, false, 'medium', null);
     expect(useChatStore.getState().newChatEffort).toBeNull();
     expect(useChatStore.getState().sessions[0]).toMatchObject({ id: 'real-1', effort: 'medium' });
   });
@@ -1583,6 +1586,149 @@ describe('per-chat effort', () => {
 
     expect(useChatStore.getState().archivedSessions?.[0].effort).toBe('xhigh');
     expect(useChatStore.getState().systemSessions?.[0].effort).toBeNull();
+  });
+});
+
+describe('per-chat context window', () => {
+  const NOW = '2026-11-05T12:00:00Z';
+  const row = (id: string, context_window: number | null) =>
+    ({ id, title: id, source: 'web', updated_at: NOW, backend: 'claude', context_window }) as never;
+  const models = { default: 'model-a', models: [{ id: 'model-a', provider: 'anthropic', backend: 'claude' }], ollama: { enabled: false, routable: false, available: false } };
+  // Claude takes a size, Codex takes none.
+  const backendOptions = [
+    { id: 'claude', label: 'Claude', model: 'model-a', context_window: true },
+    { id: 'codex', label: 'Codex', model: 'model-x', context_window: false },
+  ];
+  const virtual = (id: string) =>
+    ({ id, title: '', source: 'web', status: 'created', updated_at: NOW, is_running: false });
+  let errorSpy: { mockRestore: () => void } = { mockRestore: () => {} };
+
+  beforeEach(() => {
+    localStorage.clear();
+    errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    vi.mocked(api.createSession).mockReset();
+    vi.mocked(api.updateSession).mockReset();
+    useChatStore.setState({
+      sessions: [], archivedSessions: null, systemSessions: null, drafts: {}, messages: [],
+      virtualSession: null, activeSession: '', newChatBackend: null, backendDefault: 'claude',
+      newChatModels: {}, newChatReviewLoop: null, newChatEffort: null,
+      backendOptions, contextWindowDefault: null, newChatContextWindow: null,
+    });
+  });
+
+  afterEach(() => errorSpy.mockRestore());
+
+  it('reads the configured default and which backends take a size from GET /api/models', async () => {
+    vi.mocked(api.getModels).mockResolvedValueOnce({
+      ...models, context_window_default: 800_000,
+      backends: { default: 'claude', options: backendOptions },
+    });
+
+    await useChatStore.getState().loadModels();
+
+    const state = useChatStore.getState();
+    expect(state.contextWindowDefault).toBe(800_000);
+    expect(takesContextWindow(state.backendOptions, 'claude')).toBe(true);
+    expect(takesContextWindow(state.backendOptions, 'codex')).toBe(false);
+    expect(takesContextWindow(state.backendOptions, null)).toBe(true);
+  });
+
+  it('offers no size with an older backend that names none', async () => {
+    useChatStore.setState({ contextWindowDefault: 800_000 });
+    vi.mocked(api.getModels).mockResolvedValueOnce({
+      ...models, backends: { default: 'claude', options: [{ id: 'claude', label: 'Claude', model: 'model-a' }] },
+    });
+
+    await useChatStore.getState().loadModels();
+
+    expect(useChatStore.getState().contextWindowDefault).toBeNull();
+    expect(takesContextWindow(useChatStore.getState().backendOptions, 'claude')).toBe(false);
+  });
+
+  it("sends the new chat's size at creation, then clears the pick", async () => {
+    useChatStore.setState({ virtualSession: virtual('v-1'), activeSession: 'v-1', newChatContextWindow: 600_000 });
+    vi.mocked(api.createSession).mockResolvedValueOnce({ id: 'real-1', title: 'New chat', source: 'web', context_window: 600_000 });
+
+    const id = await useChatStore.getState().ensureRealSession();
+
+    expect(id).toBe('real-1');
+    expect(api.createSession).toHaveBeenCalledWith(undefined, null, undefined, null, undefined, false, undefined, 600_000);
+    expect(useChatStore.getState().newChatContextWindow).toBeNull();
+    expect(useChatStore.getState().sessions[0]).toMatchObject({ id: 'real-1', context_window: 600_000 });
+  });
+
+  it('leaves the pick behind on a backend that takes no size', async () => {
+    useChatStore.setState({
+      virtualSession: virtual('v-2'), activeSession: 'v-2', newChatBackend: 'codex', newChatContextWindow: 600_000,
+    });
+    vi.mocked(api.createSession).mockResolvedValueOnce({ id: 'real-2', title: 'New chat', source: 'web', backend: 'codex' });
+
+    await useChatStore.getState().ensureRealSession();
+
+    expect(vi.mocked(api.createSession).mock.calls[0][7]).toBeNull();
+  });
+
+  it('sends the size with a prompt that runs later', async () => {
+    useChatStore.setState({ virtualSession: virtual('v-3'), activeSession: 'v-3', newChatContextWindow: 1_000_000 });
+    vi.mocked(api.createSession).mockResolvedValueOnce({ id: 'real-3', title: 'New chat', source: 'web', context_window: 1_000_000 });
+    vi.mocked(api.runLater).mockResolvedValueOnce({} as never);
+
+    await useChatStore.getState().runLater('Tidy the notes', '1h');
+
+    expect(vi.mocked(api.createSession).mock.calls[0][7]).toBe(1_000_000);
+    expect(useChatStore.getState().newChatContextWindow).toBeNull();
+  });
+
+  it('forgets the pick when the new chat is discarded', () => {
+    useChatStore.setState({ virtualSession: virtual('v-4'), activeSession: 'other', newChatContextWindow: 400_000 });
+
+    useChatStore.getState().discardVirtualSession();
+
+    expect(useChatStore.getState().newChatContextWindow).toBeNull();
+  });
+
+  it("gives the session's rows what the server stored", async () => {
+    useChatStore.setState({
+      sessions: [row('s1', null), row('s2', 400_000)],
+      archivedSessions: [row('a1', 600_000)], systemSessions: [row('c1', null)],
+    });
+    vi.mocked(api.updateSession)
+      .mockResolvedValueOnce({ id: 's1', context_window: 1_000_000 })
+      .mockResolvedValueOnce({ id: 'a1', context_window: null })
+      .mockResolvedValueOnce({ id: 'c1', context_window: 200_000 });
+
+    expect(await useChatStore.getState().setSessionContextWindow('s1', 1_000_000)).toBeNull();
+    expect(await useChatStore.getState().setSessionContextWindow('a1', null)).toBeNull();
+    expect(await useChatStore.getState().setSessionContextWindow('c1', 200_000)).toBeNull();
+
+    expect(api.updateSession).toHaveBeenNthCalledWith(1, 's1', { context_window: 1_000_000 });
+    expect(api.updateSession).toHaveBeenNthCalledWith(2, 'a1', { context_window: null });
+    const state = useChatStore.getState();
+    expect(state.sessions.map(s => s.context_window)).toEqual([1_000_000, 400_000]);
+    expect(state.archivedSessions?.[0].context_window).toBeNull();
+    expect(state.systemSessions?.[0].context_window).toBe(200_000);
+  });
+
+  it('keeps the size and says why when the server refuses the change', async () => {
+    useChatStore.setState({ sessions: [row('s1', 400_000)], activeSession: 's1' });
+    const refusal = new ApiError(409, JSON.stringify({
+      detail: { code: 'live_background_agents', message: '2 background agent(s) are still running.', live: 2 },
+    }));
+    vi.mocked(api.updateSession).mockRejectedValue(refusal);
+
+    const problem = await useChatStore.getState().setSessionContextWindow('s1', 1_000_000);
+
+    expect(problem).toBe('2 background agent(s) are still running.');
+    expect(useChatStore.getState().sessions[0].context_window).toBe(400_000);
+    // A line in the chat, for the composer's choice.
+    expect(useChatStore.getState().messages.at(-1)?.blocks[0])
+      .toMatchObject({ type: 'text', content: 'Error: 2 background agent(s) are still running.' });
+
+    // Quiet: the caller shows the reason itself.
+    useChatStore.setState({ messages: [] });
+    expect(await useChatStore.getState().setSessionContextWindow('s1', 1_000_000, true))
+      .toBe('2 background agent(s) are still running.');
+    expect(useChatStore.getState().messages).toEqual([]);
   });
 });
 

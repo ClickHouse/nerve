@@ -76,3 +76,23 @@ export function contextTokens(usage: ContextUsage): { tokens: number; exact: boo
   if (usage.context_tokens != null) return { tokens: usage.context_tokens, exact: true };
   return { tokens: Math.round(turnInputTokens(usage) / turnCalls(usage)), exact: false };
 }
+
+/** The context window sizes a chat offers, in tokens. The API takes any size
+ *  from 100k. */
+export const WINDOW_SIZES = [200_000, 400_000, 600_000, 800_000, 1_000_000];
+
+/** The sizes to offer a chat: the usual ones, and the chat's own pick among
+ *  them when it is another (one set through the API). */
+export function windowSizes(picked: number | null | undefined): number[] {
+  return picked == null || WINDOW_SIZES.includes(picked)
+    ? WINDOW_SIZES
+    : [...WINDOW_SIZES, picked].sort((a, b) => a - b);
+}
+
+/** A window size as the chat names it: `400K`, `1M`, `1.5M`; any other
+ *  number in full. */
+export function sizeLabel(tokens: number): string {
+  if (tokens >= 1_000_000 && tokens % 100_000 === 0) return `${tokens / 1_000_000}M`;
+  if (tokens % 1_000 === 0) return `${tokens / 1_000}K`;
+  return tokens.toLocaleString('en-US');
+}

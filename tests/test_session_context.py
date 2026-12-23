@@ -23,8 +23,10 @@ from nerve.config import NerveConfig
 SID = "s-ctx1"
 CONTEXT_KEYS = {
     "session_id", "live", "can_compact", "total_tokens", "max_tokens",
-    "auto_compact_threshold", "categories",
+    "auto_compact_threshold", "categories", "window",
 }
+# The window setting of a Claude session where nothing names a size.
+WINDOW = {"supported": True, "picked": None, "job": None, "default": None}
 
 # The CLI's report for a short session (shape of get_context_usage).
 REPORT = {
@@ -247,17 +249,55 @@ async def test_context_of_a_live_claude_session_has_its_categories(api):
     api.engine.sessions.set_client(SID, _Client())
     body = (await api.client.get(f"/api/sessions/{SID}/context")).json()
     assert set(body) == CONTEXT_KEYS
-    assert body == {"session_id": SID, "live": True, "can_compact": True, **BREAKDOWN}
+    assert body == {
+        "session_id": SID, "live": True, "can_compact": True, "window": WINDOW, **BREAKDOWN,
+    }
 
 
 @pytest.mark.asyncio
 async def test_context_without_a_live_client_has_the_last_turn_totals(api):
     body = (await api.client.get(f"/api/sessions/{SID}/context")).json()
     assert body == {
-        "session_id": SID, "live": False, "can_compact": False,
+        "session_id": SID, "live": False, "can_compact": False, "window": WINDOW,
         "total_tokens": 33005, "max_tokens": 200000,
         "auto_compact_threshold": None, "categories": [],
     }
+
+
+@pytest.mark.asyncio
+async def test_context_names_the_window_setting(api):
+    await api.db.set_session_context_window(SID, 600_000)
+    api.engine.config.agent.context_window = "1M"
+    body = (await api.client.get(f"/api/sessions/{SID}/context")).json()
+    assert body["window"] == {
+        "supported": True, "picked": 600_000, "job": None, "default": 1_000_000,
+    }
+    # The size that a cron job names for its session, on a backend that
+    # takes none.
+    await api.engine._stamp_cron_session_meta(SID, "persistent", "", 800_000)
+    await api.db.update_session_fields(SID, {"backend": "codex"})
+    body = (await api.client.get(f"/api/sessions/{SID}/context")).json()
+    assert body["window"] == {
+        "supported": False, "picked": 600_000, "job": 800_000, "default": 1_000_000,
+    }
+
+
+@pytest.mark.asyncio
+async def test_the_meter_counts_up_to_the_size_the_runtime_was_given(api):
+    """At the end of a turn that brings no measured window: here a compact
+    whose runtime does not answer the measurement."""
+    client = _Client(_compact_frames())
+
+    async def _fails():
+        raise TransportDiedError("Not connected")
+
+    client.context_usage = _fails
+    api.engine.sessions.set_client(SID, client)
+    api.engine._session_windows[SID] = 150_000
+    assert (await api.client.post(f"/api/sessions/{SID}/compact")).status_code == 200
+    (done,) = [m for m in api.sent if m["type"] == "done"]
+    assert done["max_context_tokens"] == 150_000
+    assert (await _last_usage(api.db))["max_context_tokens"] == 150_000
 
 
 @pytest.mark.asyncio
@@ -328,7 +368,9 @@ async def test_compact_runs_as_a_turn_and_returns_the_new_context(api):
     assert SID in api.engine.sessions.get_idle_client_ids(1800)
     response = await api.client.post(f"/api/sessions/{SID}/compact")
     assert response.status_code == 200
-    assert response.json() == {"session_id": SID, "live": True, "can_compact": True, **COMPACTED}
+    assert response.json() == {
+        "session_id": SID, "live": True, "can_compact": True, "window": WINDOW, **COMPACTED,
+    }
     assert client.calls[0] == "start_compact"
 
     # A turn: the session ran and stopped; done carries the measured use.
@@ -412,7 +454,9 @@ async def test_compact_without_a_live_client_starts_one(api, monkeypatch):
     monkeypatch.setattr(api.engine, "_get_or_create_client", _build)
     response = await api.client.post(f"/api/sessions/{SID}/compact")
     assert response.status_code == 200
-    assert response.json() == {"session_id": SID, "live": True, "can_compact": True, **COMPACTED}
+    assert response.json() == {
+        "session_id": SID, "live": True, "can_compact": True, "window": WINDOW, **COMPACTED,
+    }
     assert builds == [(SID, "web", None)]
     assert client.calls[0] == "start_compact"
     assert api.engine.sessions.get_client(SID) is client

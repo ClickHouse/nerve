@@ -1,13 +1,13 @@
 import { render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import type { SessionContext } from '../../api/client';
+import type { ContextWindowSetting, SessionContext } from '../../api/client';
 import { ApiError } from '../../api/hosted';
 import { COMPACT_CONFIRM_TEXT, type ContextUsage } from './contextUsage';
 
 vi.mock('../../api/client', async (orig) => ({
   ...(await orig<typeof import('../../api/client')>()),
-  api: { getSessionContext: vi.fn(), compactSession: vi.fn() },
+  api: { getSessionContext: vi.fn(), compactSession: vi.fn(), updateSession: vi.fn() },
 }));
 
 const { api } = await import('../../api/client');
@@ -15,6 +15,7 @@ const { ContextBar } = await import('./ContextBar');
 
 const getContext = vi.mocked(api.getSessionContext);
 const compactSession = vi.mocked(api.compactSession);
+const updateSession = vi.mocked(api.updateSession);
 
 // 66,010 input tokens over 2 model calls: about 33k in context.
 const USAGE: ContextUsage = {
@@ -28,8 +29,12 @@ const CODEX_USAGE: ContextUsage = {
   cache_creation_input_tokens: 0, max_context_tokens: 272_000, num_turns: 3,
 };
 
+// A backend that takes no size, and one that takes a size with none set.
+const NO_WINDOW: ContextWindowSetting = { supported: false, picked: null, job: null, default: null };
+const WINDOW: ContextWindowSetting = { ...NO_WINDOW, supported: true };
+
 const LIVE: SessionContext = {
-  session_id: 's-1', live: true, can_compact: true,
+  session_id: 's-1', live: true, can_compact: true, window: NO_WINDOW,
   total_tokens: 20237, max_tokens: 200000, auto_compact_threshold: 167000,
   categories: [
     { name: 'System prompt', tokens: 170 },
@@ -39,7 +44,7 @@ const LIVE: SessionContext = {
   ],
 };
 const TOTALS: SessionContext = {
-  session_id: 's-1', live: false, can_compact: false,
+  session_id: 's-1', live: false, can_compact: false, window: NO_WINDOW,
   total_tokens: 33005, max_tokens: 200000, auto_compact_threshold: null, categories: [],
 };
 
@@ -52,10 +57,14 @@ function renderBar(props: Partial<Parameters<typeof ContextBar>[0]> = {}) {
 
 const trigger = () => screen.getByRole('button', { name: /^Context window:/ });
 const popover = () => screen.getByRole('dialog', { name: 'Context window' });
+const windowSize = () => screen.findByRole('combobox', { name: 'Window size' });
+const sizes = (select: HTMLElement) =>
+  within(select).getAllByRole('option').map(o => o.textContent);
 
 beforeEach(() => {
   getContext.mockReset();
   compactSession.mockReset();
+  updateSession.mockReset();
 });
 
 describe('ContextBar', () => {
@@ -165,6 +174,84 @@ describe('ContextBar', () => {
     await user.click(trigger());
     expect(await screen.findByRole('button', { name: 'Compact…' })).toBeDisabled();
     expect(screen.getByText('Available when the agent is idle.')).toBeInTheDocument();
+  });
+
+  it('offers the window size of a chat and saves the pick', async () => {
+    getContext.mockResolvedValue({ ...LIVE, window: WINDOW });
+    updateSession.mockResolvedValue({ id: 's-1', context_window: 1_000_000 });
+    const user = renderBar();
+    await user.click(trigger());
+    const select = await windowSize();
+    expect(sizes(select)).toEqual(['Default', '200K', '400K', '600K', '800K', '1M']);
+    expect(select).toHaveValue('');
+    expect(within(popover()).queryByRole('status')).toBeNull();
+
+    await user.selectOptions(select, '1M');
+    expect(updateSession).toHaveBeenCalledWith('s-1', { context_window: 1_000_000 });
+    expect(await within(popover()).findByRole('status'))
+      .toHaveTextContent('Applies from the next message.');
+    expect(select).toHaveValue('1000000');
+    // The runtime still runs with the old size.
+    expect(trigger()).toHaveAccessibleName('Context window: 20.2k of 200.0k tokens');
+  });
+
+  it('names the configured default and goes back to it', async () => {
+    getContext.mockResolvedValue({
+      ...LIVE, window: { ...WINDOW, picked: 600_000, default: 1_000_000 },
+    });
+    updateSession.mockResolvedValue({ id: 's-1', context_window: null });
+    const user = renderBar();
+    await user.click(trigger());
+    const select = await windowSize();
+    expect(sizes(select)[0]).toBe('Default (1M)');
+    expect(select).toHaveValue('600000');
+
+    await user.selectOptions(select, 'Default (1M)');
+    expect(updateSession).toHaveBeenCalledWith('s-1', { context_window: null });
+    await within(popover()).findByRole('status');
+    expect(select).toHaveValue('');
+  });
+
+  it('keeps a size that is not one of the offered sizes', async () => {
+    getContext.mockResolvedValue({ ...LIVE, window: { ...WINDOW, picked: 1_500_000 } });
+    const user = renderBar();
+    await user.click(trigger());
+    const select = await windowSize();
+    expect(sizes(select)).toEqual(['Default', '200K', '400K', '600K', '800K', '1M', '1.5M']);
+    expect(select).toHaveValue('1500000');
+  });
+
+  it('shows a refused change and keeps the size', async () => {
+    getContext.mockResolvedValue({ ...LIVE, window: { ...WINDOW, picked: 400_000 } });
+    updateSession.mockRejectedValue(new ApiError(409, JSON.stringify({
+      detail: { code: 'live_background_agents', message: '2 background agent(s) are still running.' },
+    })));
+    const user = renderBar();
+    await user.click(trigger());
+    const select = await windowSize();
+    await user.selectOptions(select, '800K');
+    expect(await within(popover()).findByRole('status'))
+      .toHaveTextContent('2 background agent(s) are still running.');
+    expect(select).toHaveValue('400000');
+    expect(select).toBeEnabled();
+  });
+
+  it('shows the size of the cron job in place of the choice', async () => {
+    getContext.mockResolvedValue({
+      ...LIVE, window: { ...WINDOW, picked: 400_000, job: 1_000_000 },
+    });
+    const user = renderBar();
+    await user.click(trigger());
+    expect(await screen.findByText('1M, from the cron job')).toBeInTheDocument();
+    expect(screen.queryByRole('combobox')).toBeNull();
+  });
+
+  it('offers no window size where the backend takes none', async () => {
+    getContext.mockResolvedValue(TOTALS);
+    const user = renderBar({ backend: 'codex' });
+    await user.click(trigger());
+    await screen.findByText('Codex does not report a breakdown.');
+    expect(screen.queryByText('Window size')).toBeNull();
   });
 
   it('closes on Escape and gives the focus back', async () => {

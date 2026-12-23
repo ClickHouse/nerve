@@ -1,9 +1,10 @@
-import type { ReactNode } from 'react';
-import type { SessionContext } from '../../api/client';
-import { Button } from '../ui';
+import { useId, type ReactNode } from 'react';
+import type { ContextWindowSetting, SessionContext } from '../../api/client';
+import { Button, Select } from '../ui';
 import { Loader2 } from '../ui/icons';
 import {
-  COMPACT_CONFIRM_TEXT, formatTokens, meterColor, turnCalls, turnInputTokens, type ContextUsage,
+  COMPACT_CONFIRM_TEXT, formatTokens, meterColor, sizeLabel, turnCalls, turnInputTokens, windowSizes,
+  type ContextUsage,
 } from './contextUsage';
 
 /**
@@ -32,6 +33,12 @@ const NO_BREAKDOWN_BACKENDS: Record<string, string> = {
   antigravity: 'Antigravity',
 };
 
+export type WindowPickState =
+  | { step: 'idle' }
+  | { step: 'saving' }
+  | { step: 'saved' }
+  | { step: 'error'; message: string };
+
 export type CompactState =
   | { step: 'idle' }
   | { step: 'confirm' }
@@ -41,11 +48,12 @@ export type CompactState =
 
 /**
  * The context popover: the context use by category (live Claude sessions) or
- * the totals, the last turn's tokens and the cost, and Compact.
+ * the totals, the window size of the chat, the last turn's tokens and the
+ * cost, and Compact.
  */
 export function ContextPopover({
   id, used, exact, max, context, loadFailed, usage, backend, busy, sessionCostUsd,
-  compact, onCompact, onConfirm, onCancel,
+  windowPick, onPickWindow, compact, onCompact, onConfirm, onCancel,
 }: {
   id: string;
   used: number;
@@ -58,6 +66,9 @@ export function ContextPopover({
   backend: string;
   busy: boolean;
   sessionCostUsd?: number;
+  windowPick: WindowPickState;
+  /** null = the default size. */
+  onPickWindow: (tokens: number | null) => void;
   compact: CompactState;
   onCompact: () => void;
   onConfirm: () => void;
@@ -120,6 +131,10 @@ export function ContextPopover({
       )}
       {note && <p className="mt-2 flex items-center gap-1.5 text-text-muted">{note}</p>}
 
+      {context?.window.supported && (
+        <WindowSize setting={context.window} state={windowPick} onPick={onPickWindow} />
+      )}
+
       {context?.can_compact && (
         <CompactSection state={compact} busy={busy} onCompact={onCompact} onConfirm={onConfirm} onCancel={onCancel} />
       )}
@@ -169,6 +184,46 @@ function CategoryBar({ categories, used, max, threshold }: {
           style={{ left: share(threshold) }}
         />
       )}
+    </div>
+  );
+}
+
+/** How full this chat's context gets before the runtime compacts it. The
+ *  size a cron job names for its session comes first, so there the chat has
+ *  no choice. */
+function WindowSize({ setting, state, onPick }: {
+  setting: ContextWindowSetting;
+  state: WindowPickState;
+  onPick: (tokens: number | null) => void;
+}) {
+  const selectId = useId();
+  if (setting.job != null) {
+    return (
+      <div className="mt-3 pt-3 border-t border-border flex items-center justify-between gap-2">
+        <span className="text-text-muted">Window size</span>
+        <span className="text-text-secondary">{sizeLabel(setting.job)}, from the cron job</span>
+      </div>
+    );
+  }
+  const sizes = windowSizes(setting.picked);
+  let line: ReactNode = null;
+  if (state.step === 'saved') line = <span className="text-text-muted">Applies from the next message.</span>;
+  else if (state.step === 'error') line = <span className="text-error">{state.message}</span>;
+  return (
+    <div className="mt-3 pt-3 border-t border-border">
+      <div className="flex items-center justify-between gap-2">
+        <label htmlFor={selectId} className="text-text-muted">Window size</label>
+        <Select
+          id={selectId}
+          fieldSize="sm"
+          value={setting.picked == null ? '' : String(setting.picked)}
+          disabled={state.step === 'saving'}
+          emptyLabel={setting.default == null ? 'Default' : `Default (${sizeLabel(setting.default)})`}
+          options={sizes.map(n => ({ value: String(n), label: sizeLabel(n) }))}
+          onChange={e => onPick(e.target.value ? Number(e.target.value) : null)}
+        />
+      </div>
+      {line && <p className="mt-1.5" role="status">{line}</p>}
     </div>
   );
 }
