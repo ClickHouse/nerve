@@ -12,9 +12,9 @@ export interface ContextUsage {
   cache_creation_1h_input_tokens?: number;
   max_context_tokens: number;
   num_turns: number;
-  /** The context use the runtime measured after a compact, or the input
-   *  tokens of the turn's last model call, when the backend reports them
-   *  (Codex). */
+  /** The context use the runtime measured at the end of the turn (Claude,
+   *  also after a compact), or the input tokens of the turn's last model
+   *  call (Codex). Missing when the runtime reported none. */
   context_tokens?: number;
 }
 
@@ -62,9 +62,9 @@ export function turnCalls(usage: ContextUsage): number {
 }
 
 /**
- * The context use: reported by the backend (`exact`: measured after a
- * compact, or the last model call's input on Codex), else estimated from the
- * last turn's usage.
+ * The context use: reported by the backend (`exact`: measured at the end
+ * of the turn, or the last model call's input on Codex), else estimated from
+ * the last turn's usage.
  *
  * The SDK's ResultMessage.usage adds up the tokens of all model calls of a
  * turn (each tool use starts a new call), so cache_read can be N times the

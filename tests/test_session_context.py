@@ -16,7 +16,7 @@ from fastapi import FastAPI
 from nerve.agent.backends import events as ev
 from nerve.agent.backends.base import SessionSpec, TransportDiedError
 from nerve.agent.backends.claude import ClaudeClient, context_breakdown
-from nerve.agent.engine import AgentEngine
+from nerve.agent.engine import AgentEngine, _TurnState
 from nerve.agent.streaming import broadcaster
 from nerve.config import NerveConfig
 
@@ -287,8 +287,10 @@ async def test_the_meter_counts_up_to_the_size_the_runtime_was_given(api):
     """At the end of a turn that brings no measured window: here a compact
     whose runtime does not answer the measurement."""
     client = _Client(_compact_frames())
+    asked: list[str] = []
 
     async def _fails():
+        asked.append("context_usage")
         raise TransportDiedError("Not connected")
 
     client.context_usage = _fails
@@ -298,6 +300,159 @@ async def test_the_meter_counts_up_to_the_size_the_runtime_was_given(api):
     (done,) = [m for m in api.sent if m["type"] == "done"]
     assert done["max_context_tokens"] == 150_000
     assert (await _last_usage(api.db))["max_context_tokens"] == 150_000
+    # The compact asked, and the route once more for its answer: the end of
+    # the compact's turn did not ask again.
+    assert asked == ["context_usage"] * 2
+
+
+# --------------------------------------------------------------------------- #
+#  The end of a turn                                                           #
+# --------------------------------------------------------------------------- #
+
+# The usage of a turn with three model calls.
+TURN_USAGE = {
+    "input_tokens": 30, "cache_read_input_tokens": 54000,
+    "cache_creation_input_tokens": 6000, "output_tokens": 400,
+}
+# The runtime compacts at its own default, below the model's window.
+AT_400K = {**BREAKDOWN, "max_tokens": 400_000, "auto_compact_threshold": 367_000}
+
+
+async def _end_turn(api, result_meta: dict | None = None, usage: dict | None = TURN_USAGE) -> dict:
+    """The ``done`` event of a turn that ends with this result."""
+    st = _TurnState(
+        last_usage=usage, last_model="claude-test",
+        result_meta={"num_turns": 3, **(result_meta or {})},
+    )
+    await api.engine._persist_turn(SID, st, None, persist_message=False)
+    (done,) = [m for m in api.sent if m["type"] == "done"]
+    return done
+
+
+@pytest.mark.asyncio
+async def test_the_end_of_a_turn_shows_what_the_runtime_measures(api):
+    """Nothing names a size: the runtime follows its own default, and the
+    bar counts with the numbers that the context popover shows."""
+    client = _Client()
+    client.report = AT_400K
+    api.engine.sessions.set_client(SID, client)
+    done = await _end_turn(api)
+    assert (done["max_context_tokens"], done["context_tokens"]) == (400_000, 20237)
+    assert done["num_turns"] == 3 and "context_tokens" not in done["usage"]
+    usage = await _last_usage(api.db)
+    assert (usage["max_context_tokens"], usage["context_tokens"]) == (400_000, 20237)
+    assert client.calls == ["context_usage"]
+    # The popover reads the same numbers.
+    body = (await api.client.get(f"/api/sessions/{SID}/context")).json()
+    assert (body["max_tokens"], body["total_tokens"]) == (400_000, 20237)
+
+
+@pytest.mark.asyncio
+async def test_the_runtimes_window_counts_before_the_size_it_was_given(api):
+    """The runtime caps a size at the model's window: its report says so."""
+    client = _Client()
+    client.report = AT_400K
+    api.engine.sessions.set_client(SID, client)
+    api.engine._session_windows[SID] = 2_000_000
+    assert (await _end_turn(api))["max_context_tokens"] == 400_000
+
+
+@pytest.mark.asyncio
+async def test_a_window_that_came_with_the_turn_is_not_asked_for(api):
+    client = _Client()
+    api.engine.sessions.set_client(SID, client)
+    done = await _end_turn(api, {"context_window": 272_000, "context_tokens": 5120})
+    assert (done["max_context_tokens"], done["context_tokens"]) == (272_000, 5120)
+    assert client.calls == []
+
+
+@pytest.mark.asyncio
+async def test_a_turn_without_usage_does_not_ask(api):
+    client = _Client()
+    api.engine.sessions.set_client(SID, client)
+    done = await _end_turn(api, usage=None)
+    assert "usage" not in done and client.calls == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("report", [
+    None,                                               # the runtime does not answer
+    {**BREAKDOWN, "max_tokens": 0, "total_tokens": 0},  # a report with no numbers
+    "not a report",
+])
+async def test_a_runtime_that_says_nothing_leaves_the_derived_window(api, report):
+    client = _Client()
+
+    async def _answer():
+        if report is None:
+            raise TransportDiedError("Not connected")
+        return report
+
+    client.context_usage = _answer
+    api.engine.sessions.set_client(SID, client)
+    api.engine._session_windows[SID] = 150_000
+    done = await _end_turn(api)
+    assert done["max_context_tokens"] == 150_000 and "context_tokens" not in done
+    assert "context_tokens" not in await _last_usage(api.db)
+
+
+@pytest.mark.asyncio
+async def test_a_turn_with_no_live_runtime_has_the_models_window(api):
+    done = await _end_turn(api)
+    assert done["max_context_tokens"] == 1_048_576 and "context_tokens" not in done
+
+
+@pytest.mark.asyncio
+async def test_the_end_of_a_turn_does_not_wait_long_for_the_runtime(api):
+    client = _Client()
+    cancelled = asyncio.Event()
+
+    async def _hangs():
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            cancelled.set()
+            raise
+
+    client.context_usage = _hangs
+    api.engine.sessions.set_client(SID, client)
+    api.engine._TURN_END_CONTEXT_SECONDS = 0.05
+    done = await asyncio.wait_for(_end_turn(api), timeout=5)
+    assert done["max_context_tokens"] == 1_048_576 and "context_tokens" not in done
+    assert cancelled.is_set()
+
+
+@pytest.mark.asyncio
+async def test_a_stop_while_the_runtime_is_asked_still_records_the_turn(api):
+    """The reply is stored by then. A stop (or a shutdown) in the wait for the
+    report loses neither the turn's usage and cost nor its ``done``: they are
+    written as with a runtime that did not answer, and then the stop goes on."""
+    client = _Client()
+    asked = asyncio.Event()
+
+    async def _hangs():
+        asked.set()
+        await asyncio.Event().wait()
+
+    client.context_usage = _hangs
+    api.engine.sessions.set_client(SID, client)
+    st = _TurnState(
+        last_usage=TURN_USAGE, last_model="claude-test",
+        # The runtime's cost counter after this turn: 0.10 above the session's.
+        result_meta={"num_turns": 3, "total_cost_usd": 0.3619},
+    )
+    turn_end = asyncio.create_task(api.engine._persist_turn(SID, st, None, persist_message=False))
+    await asyncio.wait_for(asked.wait(), timeout=5)
+    turn_end.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await turn_end
+    (done,) = [m for m in api.sent if m["type"] == "done"]
+    assert done["max_context_tokens"] == 1_048_576 and "context_tokens" not in done
+    usage = await _last_usage(api.db)
+    assert (usage["input_tokens"], usage["max_context_tokens"]) == (30, 1_048_576)
+    session = await api.db.get_session(SID)
+    assert session["total_cost_usd"] == pytest.approx(0.3619)
+    assert json.loads(session["metadata"])["_sdk_cumulative_cost"] == pytest.approx(0.3619)
 
 
 @pytest.mark.asyncio
