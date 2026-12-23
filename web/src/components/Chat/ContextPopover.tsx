@@ -3,7 +3,8 @@ import type { ContextWindowSetting, SessionContext } from '../../api/client';
 import { Button, Select } from '../ui';
 import { Loader2 } from '../ui/icons';
 import {
-  COMPACT_CONFIRM_TEXT, formatTokens, meterColor, turnCalls, turnInputTokens, type ContextUsage,
+  COMPACT_CONFIRM_TEXT, formatTokens, meterColor, sizeLabel, turnCalls, turnInputTokens, windowSizes,
+  type ContextUsage,
 } from './contextUsage';
 
 /**
@@ -31,9 +32,6 @@ const NO_BREAKDOWN_BACKENDS: Record<string, string> = {
   codex: 'Codex',
   antigravity: 'Antigravity',
 };
-
-/** The sizes the chat offers, in tokens. The API takes any size from 100k. */
-const WINDOW_SIZES = [200_000, 400_000, 600_000, 800_000, 1_000_000];
 
 export type WindowPickState =
   | { step: 'idle' }
@@ -190,13 +188,6 @@ function CategoryBar({ categories, used, max, threshold }: {
   );
 }
 
-/** `400K`, `1M`, `1.5M`; any other number in full. */
-function sizeLabel(tokens: number): string {
-  if (tokens >= 1_000_000 && tokens % 100_000 === 0) return `${tokens / 1_000_000}M`;
-  if (tokens % 1_000 === 0) return `${tokens / 1_000}K`;
-  return tokens.toLocaleString('en-US');
-}
-
 /** How full this chat's context gets before the runtime compacts it. The
  *  size a cron job names for its session comes first, so there the chat has
  *  no choice. */
@@ -214,9 +205,7 @@ function WindowSize({ setting, state, onPick }: {
       </div>
     );
   }
-  const sizes = setting.picked == null || WINDOW_SIZES.includes(setting.picked)
-    ? WINDOW_SIZES
-    : [...WINDOW_SIZES, setting.picked].sort((a, b) => a - b);
+  const sizes = windowSizes(setting.picked);
   let line: ReactNode = null;
   if (state.step === 'saved') line = <span className="text-text-muted">Applies from the next message.</span>;
   else if (state.step === 'error') line = <span className="text-error">{state.message}</span>;

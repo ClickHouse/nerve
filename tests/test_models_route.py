@@ -329,6 +329,31 @@ class TestListModels:
         forks = {o["id"]: o["fork"] for o in data["backends"]["options"]}
         assert forks == {"claude": True, "codex": True, "antigravity": False}
 
+    def test_options_say_whether_a_chat_can_get_its_own_context_window(self, make_client):
+        """The composer offers the size only on a backend that takes one, and
+        names the configured default."""
+        from nerve.agent.backends.base import BackendCapabilities
+        from nerve.config import NerveConfig
+        from nerve.gateway.routes._deps import get_deps
+
+        client = make_client(
+            cfg=NerveConfig.from_dict({"agent": {"context_window": "800k"}}),
+            codex_preflight={"available": True, "models": ["gpt-5.6-sol"]},
+            antigravity_preflight={"available": True, "models": ["gemini-4-neon"]},
+        )
+        get_deps().engine._backends["claude"] = SimpleNamespace(
+            capabilities=BackendCapabilities(supports_context_window=True),
+        )
+        data = client.get("/api/models").json()
+
+        takes = {o["id"]: o["context_window"] for o in data["backends"]["options"]}
+        assert takes == {"claude": True, "codex": False, "antigravity": False}
+        assert data["context_window_default"] == 800_000
+
+    def test_no_configured_context_window_is_null(self, make_client):
+        data = make_client().get("/api/models").json()
+        assert data["context_window_default"] is None
+
     def test_codex_option_carries_the_daybreak_programs(self, make_client):
         """The composer's Daybreak switch reads which Codex models the
         signed-in account may run with Daybreak. Claude gets nothing new."""
@@ -340,7 +365,9 @@ class TestListModels:
 
         options = {o["id"]: o for o in data["backends"]["options"]}
         assert options["codex"]["daybreak_programs"] == {"gpt-6-sol": "daybreakBlue"}
-        assert set(options["claude"]) == {"id", "label", "model", "models", "available", "fork"}
+        assert set(options["claude"]) == {
+            "id", "label", "model", "models", "available", "fork", "context_window",
+        }
         assert all(set(m) == {"id", "provider", "backend"} for m in data["models"])
 
     def test_daybreak_programs_name_only_offered_models(self, make_client):

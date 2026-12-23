@@ -1,7 +1,7 @@
 import { useState, useRef, useEffect, useLayoutEffect, useCallback, type KeyboardEvent, type ClipboardEvent, type DragEvent, type MouseEvent as ReactMouseEvent } from 'react';
 import { ArrowUp, X, Plus, Trash2, Sparkles, HelpCircle, StickyNote, Paperclip, FileText, Loader2, Repeat, MoreHorizontal, Clock, ChevronRight } from '../ui/icons';
 import { Button, IconButton, Select, TextField } from '../ui';
-import { useChatStore, EMPTY_REVIEW_LOOP, registerComposerFlush, daybreakPrograms, offersDaybreak, offersPersistent, PERSISTENT_EFFORT } from '../../stores/chatStore';
+import { useChatStore, EMPTY_REVIEW_LOOP, registerComposerFlush, daybreakPrograms, offersDaybreak, offersPersistent, takesContextWindow, PERSISTENT_EFFORT } from '../../stores/chatStore';
 import type { QuoteAction, QuoteEntry } from '../../stores/chatStore';
 import { useAgentStore } from '../../stores/agentStore';
 import { useIsTouch } from '../../hooks/useMediaQuery';
@@ -13,6 +13,7 @@ import { FOCUS_COMPOSER_COMBO, formatCombo } from '../../utils/keyboard';
 import { PromptRewriteCard } from './PromptRewriteCard';
 import { DaybreakToggle } from './DaybreakToggle';
 import { ModelSelector } from './ModelSelector';
+import { sizeLabel, windowSizes } from './contextUsage';
 import { ReviewLoopPanel } from './ReviewLoopPanel';
 import { QueuedMessages } from './agents/QueuedMessages';
 import { StopSplitButton } from './agents/StopSplitButton';
@@ -265,6 +266,26 @@ export function ChatInput({ onSend, onStop, isStreaming, disabled, seed = null }
   const effectiveDefault = effortDefault && !effortNotApplicable
     ? capEffort(effortDefault, allowedEfforts)
     : null;
+
+  // ── Context window (per-chat, on a backend that takes one) ──
+  // How full the chat's context gets before the conversation is compacted.
+  // Bound like the effort: a virtual chat's pick waits in
+  // newChatContextWindow until the session is created, so that its first
+  // message already runs with it; a real session's pick is its row
+  // (sessions[].context_window). null = the default. Two sessions get no
+  // choice here, and keep the one in the context popover of the header,
+  // which reads the session from the server: the session of a cron job (it
+  // follows its job, and the popover says so), and a session whose row no
+  // loaded list has (its size is not known here).
+  const contextWindowDefault = useChatStore(s => s.contextWindowDefault);
+  const newChatContextWindow = useChatStore(s => s.newChatContextWindow);
+  const setNewChatContextWindow = useChatStore(s => s.setNewChatContextWindow);
+  const setSessionContextWindow = useChatStore(s => s.setSessionContextWindow);
+  const windowOffered = takesContextWindow(backendOptions, activeBackend)
+    && (isVirtualChat || (!!activeSessionRow && activeSessionRow.source !== 'cron'));
+  const currentWindow = isVirtualChat
+    ? newChatContextWindow
+    : (activeSessionRow?.context_window ?? null);
 
   // ── Prompt rewrite ──
   // Server-side availability (config master switch) + per-user toggle.
@@ -1009,6 +1030,43 @@ export function ChatInput({ onSend, onStop, isStreaming, disabled, seed = null }
                 <option value={currentEffort}>{currentEffort}</option>
               )}
             </Select>
+            {/* PER-CHAT context window, on a backend that takes one. Same
+                binding as the effort: a virtual chat binds it at creation,
+                so the first message already runs with it; a real session
+                PATCHes its own row, and the size applies from its next
+                message. Changing it restarts the runtime, so it locks while
+                agents run. The context popover of the header offers the
+                same choice, beside the numbers it changes. On a phone a chat
+                that exists has only that one: with this choice its row of
+                controls would not fit on one line. A new chat has no popover
+                yet, and its row wraps anyway. */}
+            {windowOffered && (
+              <Select
+                aria-label="Context window"
+                value={currentWindow == null ? '' : String(currentWindow)}
+                onChange={(e) => {
+                  const picked = e.target.value ? Number(e.target.value) : null;
+                  if (isVirtualChat) {
+                    setNewChatContextWindow(picked);
+                  } else {
+                    void setSessionContextWindow(activeSession, picked);
+                  }
+                }}
+                disabled={disabled || isStreaming || rewriteActive || liveAgents > 0}
+                title={liveAgents > 0
+                  ? `Changing the context window restarts the runtime and would stop ${liveAgents} running agent${liveAgents === 1 ? '' : 's'}`
+                  : 'Context window for this chat: how full its context gets before the conversation is compacted (other chats keep theirs)'}
+                // Looks like the effort choice beside it: no box, h-8.
+                className={`${isVirtualChat ? '' : 'hidden md:block '}h-8 py-0 px-2 shrink-0 truncate max-w-[190px] rounded-lg border-0 bg-transparent text-sm text-text-secondary hover:bg-surface-hover`}
+              >
+                <option value="">
+                  {contextWindowDefault ? `Default context (${sizeLabel(contextWindowDefault)})` : 'Default context'}
+                </option>
+                {windowSizes(currentWindow).map(size => (
+                  <option key={size} value={size}>{sizeLabel(size)} context</option>
+                ))}
+              </Select>
+            )}
             {/* Prompt rewrite toggle, only on a fresh chat, where it applies */}
             {rewriteAvailable && isNewChat && (
               <button

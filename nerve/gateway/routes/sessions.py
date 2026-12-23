@@ -8,6 +8,7 @@ import logging
 import uuid
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
@@ -15,6 +16,7 @@ from pydantic import BaseModel, Field
 from nerve.agent.backends.base import BackendError
 from nerve.agent.backends.codex import daybreak
 from nerve.agent.context_window import (
+    METADATA_KEY as CONTEXT_WINDOW_METADATA_KEY,
     parse_context_window,
     session_context_window,
     takes_context_window,
@@ -125,6 +127,11 @@ class SessionCreateRequest(BaseModel):
     # when omitted; refused for another backend, and for a model without a
     # Daybreak program for the signed-in Codex account.
     codex_daybreak: bool | None = None
+    # The context window of a new Claude session (the composer's choice), as
+    # in PATCH: a number of tokens or a size such as "600k"; empty/None =
+    # Default. Kept in metadata["context_window"], so the session's first
+    # turn already runs with it. Refused for a backend without the setting.
+    context_window: Any = None
     # Optional review loop attached at creation: this session becomes the
     # loop's observer (milestones land here; cwd is the shared workspace).
     review_loop: ReviewLoopRequest | None = None
@@ -526,6 +533,11 @@ async def list_system_sessions(offset: int = 0, actor: Actor = Depends(require_a
 @router.post("/api/sessions")
 async def create_session(req: SessionCreateRequest, actor: Actor = Depends(require_auth)):
     deps = get_deps()
+    # Before the options: resolving them can create the working folder.
+    try:
+        window = parse_context_window(req.context_window)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e)) from e
     try:
         options = await resolve_session_options(
             deps.engine, backend=req.backend, model=req.model, effort=req.effort,
@@ -534,6 +546,13 @@ async def create_session(req: SessionCreateRequest, actor: Actor = Depends(requi
     except SessionOptionsError as e:
         raise HTTPException(status_code=e.status, detail=str(e)) from e
     backend, model, cwd, metadata = options.backend, options.model, options.cwd, options.metadata
+    if window is not None:
+        if not takes_context_window(deps.engine._backends.get(backend)):
+            raise HTTPException(
+                status_code=400,
+                detail="This session's backend has no context window setting",
+            )
+        metadata = {**(metadata or {}), CONTEXT_WINDOW_METADATA_KEY: window}
     if req.codex_daybreak is not None:
         await _validate_daybreak(deps, backend == "codex", model, req.codex_daybreak)
         if req.codex_daybreak:

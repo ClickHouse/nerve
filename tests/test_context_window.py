@@ -3,8 +3,8 @@ the CLI compacts the conversation.
 
 These places name a size, the first that does wins: the session's cron job
 (``context_window`` in jobs.yaml, stamped into ``metadata["context_window_job"]``
-at each run), the session's own pick (``metadata["context_window"]``, set with
-PATCH), and ``agent.context_window``. With none the CLI decides. The engine
+at each run), the session's own pick (``metadata["context_window"]``, set at
+creation or with PATCH), and ``agent.context_window``. With none the CLI decides. The engine
 gives the size to the backend at each client build and rebuilds the client
 when it changed between turns (deferred while agents run); the Claude backend
 passes it as ``CLAUDE_CODE_AUTO_COMPACT_WINDOW``.
@@ -454,6 +454,45 @@ class TestRoutes:
             {"context_window": 1_000_000, "previous": None},
         ]
         assert all(e["actor_id"] == TEST_ACTOR.actor_id for e in events)
+
+    async def test_a_new_session_is_created_with_its_size(self, setup):
+        r = setup.client.post("/api/sessions", json={"context_window": "600k"})
+        assert r.status_code == 200, r.text
+        assert r.json()["context_window"] == 600_000
+        # In the metadata from the start, so the first turn runs with it.
+        row = await setup.db.get_session(r.json()["id"])
+        assert session_context_window(row) == 600_000
+        assert requested_context_window(row["metadata"]) == 600_000
+        # A pick at creation is no change: no event.
+        assert await _events(setup.db, r.json()["id"]) == []
+        # Naming no size leaves the default.
+        for unset in (None, "", "default"):
+            r = setup.client.post("/api/sessions", json={"context_window": unset})
+            assert r.status_code == 200, r.text
+            assert r.json()["context_window"] is None
+
+    @pytest.mark.parametrize("bad", [400, "huge", True, 99_999])
+    async def test_create_refuses_what_is_no_size(self, setup, bad, tmp_path):
+        folder = tmp_path / "not-made"
+        r = setup.client.post(
+            "/api/sessions", json={"context_window": bad, "cwd": str(folder)},
+        )
+        assert r.status_code == 400
+        assert "100,000" in r.json()["detail"]
+        # Refused before anything was made.
+        assert not folder.exists()
+        assert setup.client.get("/api/sessions").json()["sessions"] == []
+
+    async def test_create_refuses_a_size_where_the_backend_takes_none(self, setup):
+        r = setup.client.post(
+            "/api/sessions", json={"backend": "codex", "context_window": "1M"},
+        )
+        assert r.status_code == 400
+        assert "no context window setting" in r.json()["detail"]
+        assert setup.client.get("/api/sessions").json()["sessions"] == []
+        # Without a size the same backend gets its session.
+        r = setup.client.post("/api/sessions", json={"backend": "codex"})
+        assert r.status_code == 200, r.text
 
     @pytest.mark.parametrize("bad", [400, "huge", True, 99_999])
     async def test_patch_refuses_what_is_no_size(self, setup, bad):

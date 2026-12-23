@@ -1,5 +1,5 @@
 import { create } from 'zustand';
-import { api, type SessionTask } from '../api/client';
+import { api, apiErrorSentence, type SessionTask } from '../api/client';
 import { setBeforeReenter } from '../api/hosted';
 import { ws } from '../api/websocket';
 import type { SendMode, WSMessage } from '../api/websocket';
@@ -200,6 +200,25 @@ function newChatEffortFor(state: ChatState, backend: string | null, model: strin
  */
 export function backendCanFork(options: ChatState['backendOptions'], backend: string | null | undefined): boolean {
   return options.find(o => o.id === (backend || 'claude'))?.fork !== false;
+}
+
+/**
+ * Whether a chat on this backend can get its own context window
+ * (`context_window` of its option in GET /api/models). False until the
+ * options load, and with a server that does not have the setting.
+ */
+export function takesContextWindow(options: ChatState['backendOptions'], backend: string | null | undefined): boolean {
+  return options.find(o => o.id === (backend || 'claude'))?.context_window === true;
+}
+
+/**
+ * The context window that goes with a new chat, in tokens: its pick, on a
+ * backend that takes one. A pick made before the model moved to another
+ * backend stays behind: the server refuses a size there.
+ */
+function newChatContextWindowFor(state: ChatState, backend: string | null): number | null {
+  const effBackend = backend ?? state.backendDefault ?? 'claude';
+  return takesContextWindow(state.backendOptions, effBackend) ? state.newChatContextWindow : null;
 }
 
 /**
@@ -442,7 +461,9 @@ interface ChatState {
   // lists the Daybreak program of each model that has one (daybreakPrograms)
   // and the models that take Persistent mode (offersPersistent).
   // `fork` is false for a backend whose chats cannot fork (backendCanFork).
-  backendOptions: { id: string; label: string; model: string; models?: string[]; available?: boolean; reason?: string; fork?: boolean; daybreak_programs?: Record<string, string>; persistent_models?: string[] }[];
+  // `context_window` is true for a backend whose chats can get their own
+  // context window (takesContextWindow).
+  backendOptions: { id: string; label: string; model: string; models?: string[]; available?: boolean; reason?: string; fork?: boolean; context_window?: boolean; daybreak_programs?: Record<string, string>; persistent_models?: string[] }[];
   backendDefault: string | null;
   // Backend picked for the CURRENT virtual (unsent) chat; null = default.
   // Bound at session materialization (ensureRealSession) and reset after.
@@ -472,6 +493,15 @@ interface ChatState {
   // newChatModels. Real sessions keep theirs on the row (sessions[].effort),
   // changed via setSessionEffort.
   newChatEffort: string | null;
+  // The configured context window (agent.context_window), in tokens, from
+  // GET /api/models: what a chat left on Default gets. null = the runtime
+  // decides.
+  contextWindowDefault: number | null;
+  // Context window picked for the CURRENT virtual (unsent) chat, in tokens;
+  // null = the default. Bound at session materialization and reset after,
+  // like newChatEffort. Real sessions keep theirs on the row
+  // (sessions[].context_window), changed via setSessionContextWindow.
+  newChatContextWindow: number | null;
 
   loadSessions: () => Promise<void>;
   switchSession: (id: string) => Promise<void>;
@@ -577,6 +607,14 @@ interface ChatState {
   setNewChatEffort: (effort: string | null) => void;
   /** Re-point ONE existing session's effort (null → server default). */
   setSessionEffort: (sessionId: string, effort: string | null) => Promise<void>;
+  /** Set the context window of the current virtual chat, in tokens (null →
+   *  the default). */
+  setNewChatContextWindow: (tokens: number | null) => void;
+  /** Set the context window of ONE existing session, in tokens (null → the
+   *  default). The rows take the server's answer. Resolves to null, or to
+   *  the reason of a refusal. The reason also shows as an error line in the
+   *  chat, unless `quiet`: the caller shows it then. */
+  setSessionContextWindow: (sessionId: string, tokens: number | null, quiet?: boolean) => Promise<string | null>;
   /** Turn Langfuse tracing on or off for ONE session. The rows take the
    *  server's answer; a refusal shows as an error line in the chat. Resolves
    *  to whether the server stored the change. */
@@ -725,6 +763,8 @@ export const useChatStore = create<ChatState>((set, get) => ({
   effortDefault: null,
   effortLevels: {},
   newChatEffort: null,
+  contextWindowDefault: null,
+  newChatContextWindow: null,
 
   addQuote: (text: string, action: QuoteAction) => {
     const sessionId = get().activeSession;
@@ -1353,8 +1393,11 @@ export const useChatStore = create<ChatState>((set, get) => ({
     // Same for the effort pick: the session row carries it from creation.
     // A Persistent pick goes only with a backend and a model that offer it.
     const pickedEffort = newChatEffortFor(get(), get().newChatBackend, pickedModel) ?? undefined;
+    // And for the context window: the first turn already runs with it.
+    const pickedWindow = newChatContextWindowFor(get(), get().newChatBackend);
     const real: Session = await api.createSession(
       undefined, get().newChatBackend, rlCwd, rlPayload, pickedModel, daybreak, pickedEffort,
+      pickedWindow,
     );
     set((state) => {
       const drafts = { ...state.drafts };
@@ -1386,6 +1429,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
         newChatModels: {},     // ditto — the pick now lives on the session row
         newChatDaybreak: false,   // ditto — the switch now lives on the session row
         newChatEffort: null,   // ditto
+        newChatContextWindow: null,  // ditto
         newChatReviewLoop: null,  // ditto — the loop (if any) is now running server-side
         drafts,
         quoteDrafts,
@@ -1405,7 +1449,10 @@ export const useChatStore = create<ChatState>((set, get) => ({
   discardVirtualSession: () => {
     const vs = get().virtualSession;
     if (!vs) return;
-    set({ newChatBackend: null, newChatModels: {}, newChatDaybreak: false, newChatEffort: null, newChatReviewLoop: null });
+    set({
+      newChatBackend: null, newChatModels: {}, newChatDaybreak: false, newChatEffort: null,
+      newChatContextWindow: null, newChatReviewLoop: null,
+    });
     removeDraft(vs.id);
     clearVirtualSession();
     set((s) => {
@@ -1734,6 +1781,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
           // An older backend sends neither: no default label, every level open.
           effortDefault: res.effort_default ?? null,
           effortLevels: res.effort_levels ?? {},
+          contextWindowDefault: res.context_window_default ?? null,
         };
       });
     } catch (e) {
@@ -1823,6 +1871,23 @@ export const useChatStore = create<ChatState>((set, get) => ({
     } catch (e) {
       console.error('Failed to update session effort:', e);
       repoint(prev);
+    }
+  },
+
+  setNewChatContextWindow: (tokens: number | null) => set({ newChatContextWindow: tokens }),
+
+  setSessionContextWindow: async (sessionId: string, tokens: number | null, quiet = false) => {
+    // Not optimistic: the composer and the context popover show what the
+    // server stored. It refuses a change while agents run (409).
+    try {
+      const updated = await api.updateSession(sessionId, { context_window: tokens });
+      set((state) => patchSessionRow(state, sessionId, { context_window: updated?.context_window ?? null }));
+      return null;
+    } catch (e) {
+      console.error('Failed to update the context window:', e);
+      const problem = apiErrorSentence(e) ?? 'The context window could not be changed.';
+      if (!quiet) set((state) => chatNote(state, sessionId, `Error: ${problem}`));
+      return problem;
     }
   },
 
@@ -1998,8 +2063,13 @@ export const useChatStore = create<ChatState>((set, get) => ({
     const pickedEffort = vs && get().activeSession === vs.id
       ? newChatEffortFor(get(), effBackend, pickedModel)
       : null;
+    // The same for the context window pick.
+    const pickedWindow = vs && get().activeSession === vs.id
+      ? newChatContextWindowFor(get(), effBackend)
+      : null;
     const real: Session = await api.createSession(
       undefined, effBackend, undefined, null, pickedModel, daybreak, pickedEffort,
+      pickedWindow,
     );
     // If auth changed, keep the server row but do not show it in this tab.
     if (!sender.stillCurrent()) return;
@@ -2022,6 +2092,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
         newChatModels: {},
         newChatDaybreak: false,
         newChatEffort: null,
+        newChatContextWindow: null,
         newChatReviewLoop: null,
         drafts,
         // The unsent chat goes with its whole draft, the quote cards too.

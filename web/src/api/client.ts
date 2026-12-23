@@ -1655,7 +1655,9 @@ export const api = {
         // the models that the signed-in Codex account may run with Daybreak.
         // `persistent_models` (Codex only): the models that it may run in
         // Persistent mode (the effort `persistent`).
-        options: { id: string; label: string; model: string; models?: string[]; available?: boolean; reason?: string; daybreak_programs?: Record<string, string>; persistent_models?: string[] }[];
+        // `context_window`: a chat on the backend can get its own context
+        // window. Absent from an older backend.
+        options: { id: string; label: string; model: string; models?: string[]; available?: boolean; reason?: string; daybreak_programs?: Record<string, string>; persistent_models?: string[]; context_window?: boolean }[];
         diagnostics?: Record<string, { available: boolean; reason?: string }>;
       };
       models: { id: string; provider: string; backend: string }[];
@@ -1667,6 +1669,10 @@ export const api = {
           doesn't apply (e.g. Ollama); a model absent from the map takes all
           five. Absent from an older backend. */
       effort_levels?: Record<string, string[]>;
+      /** The configured context window (`agent.context_window`), in tokens:
+          what a chat left on Default gets. Null = the runtime decides.
+          Absent from an older backend. */
+      context_window_default?: number | null;
     }>('/models'),
 
   // Sessions
@@ -1680,7 +1686,7 @@ export const api = {
   searchSessions: (q: string) =>
     request<{ sessions: any[] }>(`/sessions/search?q=${encodeURIComponent(q)}`),
   getSession: (id: string) => request<any>(`/sessions/${id}`),
-  createSession: (title?: string, backend?: string | null, cwd?: string | null, reviewLoop?: ReviewLoopCreatePayload | null, model?: string | null, daybreak?: boolean, effort?: string | null) =>
+  createSession: (title?: string, backend?: string | null, cwd?: string | null, reviewLoop?: ReviewLoopCreatePayload | null, model?: string | null, daybreak?: boolean, effort?: string | null, contextWindow?: number | null) =>
     request<any>('/sessions', {
       method: 'POST',
       body: JSON.stringify({
@@ -1693,6 +1699,9 @@ export const api = {
         // Composer's effort pick, kept on the session the same way
         // (omitted → the server's default effort).
         ...(effort ? { effort } : {}),
+        // Composer's context window pick, in tokens, so that the first turn
+        // already runs with it (omitted → the default window).
+        ...(contextWindow ? { context_window: contextWindow } : {}),
         ...(cwd ? { cwd } : {}),
         ...(reviewLoop ? { review_loop: reviewLoop } : {}),
         // The composer's Daybreak switch (Codex), sent only when it is on.

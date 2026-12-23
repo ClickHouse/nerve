@@ -1100,6 +1100,14 @@ definition asks for its own level (see
 [Sub-agents](agents.md#effort)). A per-run effort (a workflow run's, a cron
 job's `effort` in jobs.yaml) still wins over the session's.
 
+`context_window` gives a new Claude session its own context window, so that
+its first turn already runs with it: a number of tokens or a size such as
+`"600k"` or `"1M"`, at least 100,000. Omitted or `null` means the default
+(`agent.context_window`, else what the CLI picks). A value that is no size,
+and a size for a backend without the setting, answer `400`. It is the same
+setting as `context_window` of
+[`PATCH /api/sessions/{id}`](#patch-apisessionsid), which changes it later.
+
 `created_by_actor_id` is an actor id for [`GET /api/actors`](#actors), not an
 account id. It is `null` for legacy rows and sessions caused by an unidentified
 external person. Every session payload carries the field.

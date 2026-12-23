@@ -6,8 +6,9 @@ model; on a model with a 1M context it can be well under 1M. Nerve can set it
 in these places, the first that names a size wins:
 
 * a cron job's ``context_window`` (``jobs.yaml``), for the job's sessions;
-* a session's own pick (``PATCH /api/sessions``, the web chat's context
-  popover), kept in the session's metadata under :data:`METADATA_KEY`;
+* a session's own pick (``POST`` and ``PATCH /api/sessions``, the web chat's
+  composer and context popover), kept in the session's metadata under
+  :data:`METADATA_KEY`;
 * ``agent.context_window`` in the config, for every session.
 
 With none of them the CLI decides, as before. A size is a number of tokens,
@@ -16,9 +17,10 @@ reaches the CLI as ``CLAUDE_CODE_AUTO_COMPACT_WINDOW`` when the session's
 runtime is built, so a change applies from the next build. Other backends
 have no such setting.
 
-Only :meth:`nerve.db.sessions.SessionStore.set_session_context_window` writes
-a session's pick, so a metadata write from a stale copy cannot undo a change
-(see ``update_session_metadata``).
+A new session can be created with its pick. After that, only
+:meth:`nerve.db.sessions.SessionStore.set_session_context_window` writes it,
+so a metadata write from a stale copy cannot undo a change (see
+``update_session_metadata``).
 """
 
 from __future__ import annotations

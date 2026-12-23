@@ -895,8 +895,9 @@ class SessionStore:
         """Set the session's context window pick, in tokens, or clear it with
         ``None`` (the default).
 
-        The only writer of ``metadata["context_window"]``
-        (``update_session_metadata`` keeps the stored value).
+        The only writer of ``metadata["context_window"]`` of a session that
+        exists (``update_session_metadata`` keeps the stored value; a new
+        session can be created with one).
         ``context_window`` must already be a valid size or ``None`` (see
         :func:`nerve.agent.context_window.parse_context_window`). In the same
         transaction a change records a ``context_window_changed`` session

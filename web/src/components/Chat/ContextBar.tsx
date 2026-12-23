@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
-import { api, apiErrorDetail, apiErrorSentence, type SessionContext } from '../../api/client';
+import { api, apiErrorDetail, type SessionContext } from '../../api/client';
+import { useChatStore } from '../../stores/chatStore';
 import { ContextPopover, type CompactState, type WindowPickState } from './ContextPopover';
 import { contextTokens, formatTokens, meterColor, type ContextUsage } from './contextUsage';
 
@@ -81,18 +82,17 @@ export function ContextBar({ usage, sessionId, backend, busy, sessionCostUsd }: 
 
   const pickWindow = async (tokens: number | null) => {
     setWindowPick({ step: 'saving' });
-    try {
-      const row = await api.updateSession(sessionId, { context_window: tokens });
-      const picked: number | null = row?.context_window ?? null;
-      setLoaded(prev => prev && {
-        ...prev, context: { ...prev.context, window: { ...prev.context.window, picked } },
-      });
-      setWindowPick({ step: 'saved' });
-    } catch (e) {
-      setWindowPick({
-        step: 'error', message: apiErrorSentence(e) ?? 'Could not change the window size.',
-      });
+    // Through the store: the composer's choice shows the session's size too.
+    // A refusal shows here, where the person picked.
+    const problem = await useChatStore.getState().setSessionContextWindow(sessionId, tokens, true);
+    if (problem) {
+      setWindowPick({ step: 'error', message: problem });
+      return;
     }
+    setLoaded(prev => prev && {
+      ...prev, context: { ...prev.context, window: { ...prev.context.window, picked: tokens } },
+    });
+    setWindowPick({ step: 'saved' });
   };
 
   const runCompact = async () => {

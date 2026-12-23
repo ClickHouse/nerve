@@ -30,6 +30,7 @@ from fastapi import APIRouter, Depends
 
 from nerve import models_catalog
 from nerve.agent.backends.claude import ClaudeBackend
+from nerve.agent.context_window import takes_context_window
 from nerve.config import get_config
 from nerve.gateway.auth import require_auth
 from nerve.gateway.routes._deps import get_deps
@@ -46,6 +47,11 @@ def _can_fork(deps, backend: str) -> bool:
     return bool(getattr(caps, "supports_fork", True))
 
 
+def _takes_window(deps, backend: str) -> bool:
+    """Whether a chat on *backend* can get its own context window."""
+    return takes_context_window(deps.engine._backends.get(backend))
+
+
 @router.get("/api/models")
 async def list_models():
     """List selectable chat models for the composer's model picker.
@@ -56,7 +62,8 @@ async def list_models():
           "models": [{"id", "provider"}...],
           "ollama": {"enabled", "routable", "available"},
           "effort_default": "<agent.effort>",
-          "effort_levels": {"<model id>": ["low", ...]}
+          "effort_levels": {"<model id>": ["low", ...]},
+          "context_window_default": <agent.context_window in tokens> | null
         }
 
     ``effort_levels`` feeds the composer's effort picker: the levels each
@@ -65,6 +72,11 @@ async def list_models():
     level. ``effort_default`` is what a chat left on Default runs at. The
     Codex option of ``backends`` lists in ``persistent_models`` the models
     that also take the effort ``persistent`` (Persistent mode).
+
+    ``context_window`` of a ``backends`` option says whether a chat on that
+    backend can get its own context window: the composer offers the choice
+    only there. ``context_window_default`` is what a chat left on Default
+    gets, in tokens; ``null`` leaves the size to the runtime.
 
     ``provider`` is ``"anthropic"``, ``"openai"``, ``"google"`` or ``"ollama"``; the
     frontend formats display labels. Discovery is best-effort — if the
@@ -96,6 +108,7 @@ async def list_models():
             "id": "claude", "label": "Claude", "model": config.agent.model,
             "models": claude_models, "available": True,
             "fork": _can_fork(deps, "claude"),
+            "context_window": _takes_window(deps, "claude"),
         },
     ]
     codex_models = codex_preflight.get("models") or [config.codex.model]
@@ -107,6 +120,7 @@ async def list_models():
         "available": bool(codex_preflight.get("available")),
         "reason": codex_preflight.get("reason"),
         "fork": _can_fork(deps, "codex"),
+        "context_window": _takes_window(deps, "codex"),
         # Model id → Daybreak program, for the offered models that the
         # signed-in Codex account may run with it. The composer shows its
         # Daybreak switch only when there is one.
@@ -140,6 +154,7 @@ async def list_models():
             "available": bool(antigravity_preflight.get("available")),
             "reason": antigravity_preflight.get("reason"),
             "fork": _can_fork(deps, "antigravity"),
+            "context_window": _takes_window(deps, "antigravity"),
         })
     backends = {
         "default": (
@@ -190,6 +205,7 @@ async def list_models():
         "default": default_model,
         "effort_default": config.agent.effort,
         "effort_levels": effort_levels,
+        "context_window_default": config.agent.context_window_tokens(),
         "defaults": {
             "claude": default_model,
             "codex": config.codex.model,
