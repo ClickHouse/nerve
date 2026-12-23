@@ -9,7 +9,8 @@ import { ChoiceCards } from '../ChoiceCards';
 import {
   COMMON_AWS_REGIONS, EFFORT_GUIDANCE, EFFORT_SERVER_DEFAULT, HOST_LOGIN_FOUND,
   HOST_LOGIN_NONE, HOST_LOGIN_UNREADABLE, HOST_LOGIN_UNREADABLE_HINT, MANAGED_SOURCE_HINT, MANAGED_SOURCE_TEXT,
-  MODEL_CRON_ELSEWHERE, MODEL_CRON_LINE, MODEL_DEFAULT_LINE, MODEL_FAMILY_GUIDANCE, MODEL_SERVER_DEFAULT,
+  EFFORT_MANAGED_LINE, MODEL_CRON_ELSEWHERE, MODEL_CRON_LINE, MODEL_DEFAULT_LINE, MODEL_FAMILY_GUIDANCE,
+  MODEL_MANAGED_LINE, MODEL_SERVER_DEFAULT,
   NO_LOCAL_SECRETS_TEXT,
   OAUTH_BACKGROUND_WARNING, PROVIDER_CARDS, PROVIDER_SAVED_PICK_MODEL, PROVIDER_TEST_FAILED_WARNING,
   STEP_HEADINGS, SUBSCRIPTION_NOTICE,
@@ -92,6 +93,13 @@ interface Form {
  * offered: the sentence stands where the key field would be, AWS Bedrock
  * (an IAM role, no secret) is the one card, a credential from the
  * environment reads as managed exactly as above, and the picker is open.
+ *
+ * A model or an effort that the operator's defaults file names
+ * (`model_managed`, `effort_managed`) is not offered: a pick would be
+ * written into this instance's settings, which outrank that file, and the
+ * instance would stop following it. A line says what runs instead, and a
+ * save never carries the one that is not offered. With both named there is
+ * no picker, so the Continue that saves a credential goes on.
  */
 export function ProviderStep({ step, state }: { step: SetupStep; state: SetupState }) {
   const detail = step.detail as SetupProviderDetail;
@@ -110,6 +118,9 @@ export function ProviderStep({ step, state }: { step: SetupStep; state: SetupSta
   const locked = step.read_only || step.status === 'blocked';
   const done = step.status === 'done';
   const keyless = !keepsLocalSecrets(state);
+  const offersModel = !detail.model_managed;
+  const offersEffort = !detail.effort_managed;
+  const offersPicker = offersModel || offersEffort;
 
   const [initial] = useState<Form>(() => ({
     // Nothing configured on an instance that stores no key: Bedrock is the
@@ -142,7 +153,7 @@ export function ProviderStep({ step, state }: { step: SetupStep; state: SetupSta
   // Host-login detection is lazy and rate-limited on the server; it is
   // asked for only when this step opens, never from the overview.
   useEffect(() => { void loadHostLogin(); }, [loadHostLogin]);
-  useEffect(() => { if (done) void loadModels(); }, [done, loadModels]);
+  useEffect(() => { if (done && offersPicker) void loadModels(); }, [done, offersPicker, loadModels]);
 
   // After the first save the server's `done` answer remounts this form and
   // focus would land on <body>. The picker is what comes next, so its
@@ -245,9 +256,10 @@ export function ProviderStep({ step, state }: { step: SetupStep; state: SetupSta
   // the Anthropic API takes its ids from the server (geo-prefixed on Bedrock),
   // so what is on screen is not a choice that save can carry.
   const providerMoves = (form.type === 'bedrock') !== (detail.type === 'bedrock');
-  const confirmsPick = form.model !== '' && !providerMoves
+  const confirmsPick = offersModel && form.model !== '' && !providerMoves
     && (done ? (savedNotice === 'provider' || justSaved) : testedOk);
-  const sendsModel = form.model !== '' && (form.model !== detail.model || confirmsPick);
+  const sendsModel = offersModel && form.model !== '' && (form.model !== detail.model || confirmsPick);
+  const sendsEffort = offersEffort && form.effort !== '' && form.effort !== detail.effort;
 
   const submit = async () => {
     if (!validate()) return false;
@@ -255,9 +267,11 @@ export function ProviderStep({ step, state }: { step: SetupStep; state: SetupSta
     if (decides(step) && !managedCredential) {
       body = candidate();
       if (sendsModel) body.model = form.model;
-      if (form.effort && form.effort !== detail.effort) body.effort = form.effort;
+      if (sendsEffort) body.effort = form.effort;
       const ok = await save('provider', () => api.setupStep('provider', body));
       if (!ok) return false;
+      // Nothing to pick afterwards: the operator names both. Go on.
+      if (!offersPicker) return true;
       // Stay: show the picker with what the server applied. (The server's
       // answer usually remounts this form as `done`; the store carries the
       // notice across that, and `justSaved` covers the case it does not.)
@@ -281,6 +295,8 @@ export function ProviderStep({ step, state }: { step: SetupStep; state: SetupSta
         ['type', 'aws_region', 'aws_profile', 'model', 'effort'],
       ) as Record<string, unknown>;
       if (confirmsPick && diff.model === undefined) diff.model = form.model;
+      if (!offersModel) delete diff.model;
+      if (!offersEffort) delete diff.effort;
       const key = secretPayload(form.anthropic_api_key);
       const token = secretPayload(form.claude_oauth_token);
       const credentialChanged = !managedCredential
@@ -309,7 +325,7 @@ export function ProviderStep({ step, state }: { step: SetupStep; state: SetupSta
       setTestedOk(true);
       setTestFailed(false);
       setTestFailedWarning(false);
-      void loadModels();
+      if (offersPicker) void loadModels();
     } else {
       setTestFailed(true);
     }
@@ -326,7 +342,7 @@ export function ProviderStep({ step, state }: { step: SetupStep; state: SetupSta
       icon: ICONS[c.value],
     }));
 
-  const showPicker = done || testedOk || justSaved;
+  const showPicker = (done || testedOk || justSaved) && offersPicker;
   // Every model the API returned, the configured one marked. When the
   // instance was changed away from Nerve's own default, the help says which
   // is which, so "recommended" is never mistaken for "Nerve's default".
@@ -381,9 +397,11 @@ export function ProviderStep({ step, state }: { step: SetupStep; state: SetupSta
       {/* Where a key could otherwise be entered or replaced, the reason it
           cannot be; a managed credential has already said who provides it. */}
       {keyless && !managed && <Notice tone="locked">{NO_LOCAL_SECRETS_TEXT}</Notice>}
-      {proxy && <Notice tone="info">Nerve reaches Claude through the local proxy that <code>nerve init --terminal</code> set up. You can change the model and effort here.</Notice>}
+      {proxy && <Notice tone="info">Nerve reaches Claude through the local proxy that <code>nerve init --terminal</code> set up.{offersPicker ? ' You can change the model and effort here.' : ''}</Notice>}
       {detail.warning === 'oauth_background_jobs' && <Notice tone="warning"><CodeText text={OAUTH_BACKGROUND_WARNING} /></Notice>}
-      {savedNotice === 'provider' && <Notice tone="info">{PROVIDER_SAVED_PICK_MODEL}</Notice>}
+      {savedNotice === 'provider' && offersPicker && <Notice tone="info">{PROVIDER_SAVED_PICK_MODEL}</Notice>}
+      {!offersModel && <Notice tone="locked">{MODEL_MANAGED_LINE(detail.model, offersEffort ? null : detail.effort)}</Notice>}
+      {offersModel && !offersEffort && <Notice tone="locked">{EFFORT_MANAGED_LINE(detail.effort)}</Notice>}
 
       {compact && (
         <div className="flex flex-col gap-3">
@@ -497,8 +515,10 @@ export function ProviderStep({ step, state }: { step: SetupStep; state: SetupSta
 
       {showPicker && (
         <div className="flex flex-col gap-3 rounded-lg border border-border bg-surface-raised p-3">
-          <h2 id="setup-model-picker-heading" tabIndex={-1} className="text-sm font-medium text-text outline-none">Default model</h2>
-          <Field
+          <h2 id="setup-model-picker-heading" tabIndex={-1} className="text-sm font-medium text-text outline-none">
+            {offersModel ? 'Default model' : 'Default effort'}
+          </h2>
+          {offersModel && <Field
             label="Model"
             help={modelHelp}
             error={errFor('model')}
@@ -521,8 +541,8 @@ export function ProviderStep({ step, state }: { step: SetupStep; state: SetupSta
                 disabled={locked}
               />
             )}
-          </Field>
-          <div className="flex flex-col gap-1">
+          </Field>}
+          {offersEffort && <div className="flex flex-col gap-1">
             <span className="text-sm font-medium text-text" id="setup-effort-label">Effort</span>
             {/* One tab stop; arrow keys move the choice (the radiogroup pattern). */}
             <div className="flex flex-wrap gap-1.5" role="radiogroup" aria-labelledby="setup-effort-label">
@@ -554,7 +574,7 @@ export function ProviderStep({ step, state }: { step: SetupStep; state: SetupSta
               {form.effort && form.effort === detail.effort ? EFFORT_SERVER_DEFAULT : ''}
             </p>
             {errFor('effort') && <p role="alert" tabIndex={-1} className="text-xs text-error outline-none">{errFor('effort')}</p>}
-          </div>
+          </div>}
         </div>
       )}
     </StepFrame>

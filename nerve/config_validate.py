@@ -193,7 +193,18 @@ def validate_config_bundle(
     if locked:
         merged = dict(ws_settings)
     else:
-        merged = cfg._deep_merge(cfg._deep_merge(ws_settings, base), local)
+        # The defaults file is a file of the machine, like the two layers
+        # above: read with them, below the tracked settings, as the loader
+        # reads it, and left out of the portable view.
+        defaults: dict[str, Any] = {}
+        if not portable_only:
+            try:
+                defaults = cfg._normalise_layer_auth(
+                    cfg.read_defaults_layer(config_dir), cfg.DEFAULTS_FILE_NAME,
+                )
+            except cfg.ConfigError as e:
+                result.errors.append(str(e))
+        merged = cfg._deep_merge(cfg._deep_merge(cfg._deep_merge(defaults, ws_settings), base), local)
     merged["lockdown"] = locked
     # Judge the same view the instance will run, so a locked bundle is checked on
     # its tracked values alone. Before the pin below overwrites the bundle's own

@@ -34,6 +34,7 @@ from nerve.config import (
     DEFAULT_CRON_MODEL,
     DEFAULT_EFFORT,
     DEFAULT_MODEL,
+    DEFAULT_TITLE_MODEL,
     NerveConfig,
     get_config,
     load_config,
@@ -53,6 +54,7 @@ from nerve.gateway.routes import _deps as deps_module
 from nerve.gateway.routes import auth as auth_routes
 from nerve.gateway.routes import setup as setup_routes
 from nerve.onboarding_catalog import work_catalog
+from nerve.setup_checklist import MODEL_PROVIDED_TEXT
 from nerve.setup_writer import (
     SetupChoices, apply_mode, merge_settings_paths, task_description_from, write_slim_install,
 )
@@ -3591,6 +3593,128 @@ class TestTelegramSession:
 # --------------------------------------------------------------------------- #
 #  Pre-configured connections: `source`, 409 on overwrite, the hosted gateway   #
 # --------------------------------------------------------------------------- #
+
+
+@pytest.mark.asyncio
+class TestTheOperatorsDefaults:
+    """``defaults.yaml`` in the configuration directory states what whoever
+    runs the instance decided. Setup writes none of it into the instance's
+    settings (they outrank the file, and would hold the instance at the value
+    of that day) and does not ask for it."""
+
+    DEFAULTS = "agent:\n  model: claude-sonnet-4-6\n  cron_model: claude-sonnet-4-6\n  effort: high\n"
+    _MODEL_KEYS = {"model", "cron_model", "effort"}
+
+    @staticmethod
+    def _state(install: Install, text: str) -> None:
+        (install.config_dir / "defaults.yaml").write_text(text, encoding="utf-8")
+        install.reload()
+
+    async def test_the_mode_step_fills_in_no_model_and_no_effort(self, claimed):
+        self._state(claimed, self.DEFAULTS)
+        async with claimed.client() as http:
+            chosen = await http.put("/api/setup/mode", json={"mode": "personal"})
+            assert chosen.status_code == 200, chosen.text
+        agent = claimed.settings_yaml()["agent"]
+        assert not self._MODEL_KEYS & set(agent)
+        # What the file leaves out is filled in as on any install.
+        assert agent["max_turns"] == 1000
+        config = claimed.config
+        assert (config.agent.model, config.agent.cron_model, config.agent.effort) == (
+            "claude-sonnet-4-6", "claude-sonnet-4-6", "high",
+        )
+        # The file moves, and the instance with it.
+        self._state(claimed, self.DEFAULTS.replace("claude-sonnet-4-6", "claude-fable-5-1"))
+        assert claimed.config.agent.model == "claude-fable-5-1"
+
+    async def test_with_the_operators_credential_the_model_step_is_the_operators(self, claimed, monkeypatch):
+        """Nothing is left to decide in it: the page lists the step as
+        configured and does not stop at it."""
+        monkeypatch.setenv("ANTHROPIC_API_KEY", _API_KEY)
+        self._state(claimed, self.DEFAULTS)
+        async with claimed.client() as http:
+            state = (await http.get("/api/setup")).json()
+        provider = step(state, "provider")
+        assert provider["status"] == "done" and provider["read_only"] is True
+        assert provider["read_only_reason"] == MODEL_PROVIDED_TEXT
+        assert (provider["detail"]["model_managed"], provider["detail"]["effort_managed"]) == (True, True)
+        assert provider["summary"].endswith("claude-sonnet-4-6 · effort high")
+
+    async def test_what_the_file_leaves_out_is_still_asked(self, claimed, monkeypatch):
+        monkeypatch.setenv("ANTHROPIC_API_KEY", _API_KEY)
+        self._state(claimed, "agent:\n  model: claude-sonnet-4-6\n")
+        async with claimed.client() as http:
+            provider = step((await http.get("/api/setup")).json(), "provider")
+        assert provider["status"] == "done" and provider["read_only"] is False
+        assert (provider["detail"]["model_managed"], provider["detail"]["effort_managed"]) == (True, False)
+
+    async def test_a_credential_entered_here_keeps_the_step_the_persons(self, claimed):
+        self._state(claimed, self.DEFAULTS)
+        async with claimed.client() as http:
+            before = step((await http.get("/api/setup")).json(), "provider")
+            assert before["status"] == "pending" and before["read_only"] is False
+            state = (await http.put("/api/setup/provider", json={
+                "type": "anthropic", "anthropic_api_key": _API_KEY,
+            })).json()
+        provider = step(state, "provider")
+        assert provider["status"] == "done" and provider["read_only"] is False
+        assert (provider["detail"]["model_managed"], provider["detail"]["effort_managed"]) == (True, True)
+        # The save stored the credential and no model.
+        assert not self._MODEL_KEYS & set(claimed.settings_yaml().get("agent", {}))
+
+    async def test_without_the_file_the_step_asks_as_before(self, claimed, monkeypatch):
+        monkeypatch.setenv("ANTHROPIC_API_KEY", _API_KEY)
+        async with claimed.client() as http:
+            provider = step((await http.get("/api/setup")).json(), "provider")
+        assert provider["status"] == "done" and provider["read_only"] is False
+        assert (provider["detail"]["model_managed"], provider["detail"]["effort_managed"]) == (False, False)
+
+    async def test_a_model_written_for_the_instance_is_its_own(self, claimed, monkeypatch):
+        """The override: a model in the instance's settings outranks the
+        file, and stays when the file moves."""
+        monkeypatch.setenv("ANTHROPIC_API_KEY", _API_KEY)
+        self._state(claimed, self.DEFAULTS)
+        merge_settings_paths(claimed.workspace, {"agent.model": "claude-fable-5-1"})
+        claimed.reload()
+        async with claimed.client() as http:
+            provider = step((await http.get("/api/setup")).json(), "provider")
+        assert provider["read_only"] is True
+        assert provider["summary"].endswith("claude-fable-5-1 · effort high")
+        self._state(claimed, self.DEFAULTS.replace("claude-sonnet-4-6", "claude-haiku-4-5-20251001"))
+        config = claimed.config
+        assert (config.agent.model, config.agent.cron_model) == ("claude-fable-5-1", "claude-haiku-4-5-20251001")
+
+    async def test_the_mode_step_of_an_instance_on_bedrock_fills_bedrocks_ids(self, claimed):
+        """The file may make the instance one on Bedrock. Then nobody has to
+        save the provider step, which is what writes Bedrock's ids."""
+        self._state(claimed, (
+            "provider:\n  type: bedrock\n  aws_region: eu-central-1\n"
+            "agent:\n  model: claude-sonnet-4-6\n  cron_model: eu.anthropic.claude-sonnet-4-6\n"
+        ))
+        async with claimed.client() as http:
+            chosen = await http.put("/api/setup/mode", json={"mode": "personal"})
+            assert chosen.status_code == 200, chosen.text
+        settings = claimed.settings_yaml()
+        # A catalogue id of the file is not left in force, and what the file
+        # leaves out is filled in with Bedrock's ids.
+        assert settings["agent"]["model"].startswith("eu.anthropic.")
+        assert settings["memory"]["recall_model"].startswith("eu.anthropic.")
+        # The file's Bedrock id and its provider stay the file's.
+        assert "cron_model" not in settings["agent"] and "provider" not in settings
+
+    async def test_leaving_bedrock_writes_a_title_model_over_the_files(self, claimed):
+        """A switch of the provider writes the model ids of the new one, also
+        for a model that the file names: the file of a fleet on Bedrock names
+        Bedrock's ids, which no other provider takes."""
+        self._state(claimed, "agent:\n  title_model: eu.anthropic.claude-haiku-4-5\n")
+        async with claimed.client() as http:
+            entered = await http.put("/api/setup/provider", json={"type": "bedrock", "aws_region": "eu-central-1"})
+            assert entered.status_code == 200, entered.text
+            assert claimed.settings_yaml()["agent"]["title_model"].startswith("eu.anthropic.")
+            left = await http.put("/api/setup/provider", json={"type": "anthropic", "anthropic_api_key": _API_KEY})
+            assert left.status_code == 200, left.text
+        assert claimed.settings_yaml()["agent"]["title_model"] == DEFAULT_TITLE_MODEL
+        assert claimed.config.agent.title_model == DEFAULT_TITLE_MODEL
 
 
 @pytest.mark.asyncio

@@ -1414,6 +1414,54 @@ describe('provider', () => {
     await waitFor(() => expect(api.setupStep).toHaveBeenCalledWith('provider', { effort: 'medium' }));
   });
 
+  it('a model and an effort the operator names are not offered: the credential save carries neither and goes on', async () => {
+    const managed = { model_managed: true, effort_managed: true, model: 'claude-opus-5-5', effort: 'max' };
+    current = withStep(makeState(), step('provider', {}, managed));
+    const saved = withStep(makeState(), step('provider', { status: 'done', etag: 'provider-etag-2' }, {
+      ...managed, credential: 'api_key', anthropic_api_key: on('ab12'),
+    }));
+    m(api.setupStep).mockImplementation(async () => { current = saved; return saved; });
+    renderAt('/setup/provider');
+    await heading('Connect a model');
+    expect(screen.getByText('This instance runs claude-opus-5-5 at effort max. Your operator provides the default, so it is not chosen here.')).toBeInTheDocument();
+    await userEvent.type(screen.getByLabelText('Anthropic API key'), 'sk-ant-REPLACE');
+    // A live test brings no picker either: a pick would be written over the operator's default.
+    await userEvent.click(screen.getByRole('button', { name: 'Test connection' }));
+    expect(await screen.findByText('claude-haiku answered')).toBeInTheDocument();
+    expect(screen.queryByLabelText('Model')).not.toBeInTheDocument();
+    expect(screen.queryByRole('radio', { name: 'max' })).not.toBeInTheDocument();
+    expect(api.setupModels).not.toHaveBeenCalled();
+    await userEvent.click(continueButton());
+    await waitFor(() => expect(api.setupStep).toHaveBeenCalledWith('provider', { type: 'anthropic', anthropic_api_key: 'sk-ant-REPLACE' }));
+    // Nothing to pick afterwards, so the save goes on to the next step.
+    expect(await heading('About you')).toBeInTheDocument();
+    expect(screen.queryByText(/Saved\. Pick the default model/)).not.toBeInTheDocument();
+    expect(api.setupStep).toHaveBeenCalledTimes(1);
+  });
+
+  it('with the model named by the operator, the effort is still this instance\'s to choose', async () => {
+    current = withStep(makeState(), step('provider', { status: 'done' }, { credential: 'environment', model_managed: true }));
+    renderAt('/setup/provider');
+    await heading('Connect a model');
+    expect(screen.getByText('This instance runs claude-opus-5-5. Your operator provides the default, so it is not chosen here.')).toBeInTheDocument();
+    expect(await screen.findByRole('radio', { name: 'high' })).toBeChecked();
+    expect(screen.queryByLabelText('Model')).not.toBeInTheDocument();
+    await userEvent.click(screen.getByRole('radio', { name: 'medium' }));
+    await userEvent.click(continueButton());
+    await waitFor(() => expect(api.setupStep).toHaveBeenCalledWith('provider', { effort: 'medium' }));
+  });
+
+  it('with the effort named by the operator, the model is still this instance\'s to choose', async () => {
+    current = withStep(makeState(), step('provider', { status: 'done' }, { credential: 'environment', effort_managed: true }));
+    renderAt('/setup/provider');
+    await heading('Connect a model');
+    expect(screen.getByText('This instance runs at effort high. Your operator provides the default, so it is not chosen here.')).toBeInTheDocument();
+    expect(screen.queryByRole('radio', { name: 'high' })).not.toBeInTheDocument();
+    await userEvent.selectOptions(await screen.findByLabelText('Model'), 'claude-fable-5-1');
+    await userEvent.click(continueButton());
+    await waitFor(() => expect(api.setupStep).toHaveBeenCalledWith('provider', { model: 'claude-fable-5-1' }));
+  });
+
   it('after a failed live test, Continue warns and relabels before it saves the key unverified', async () => {
     m(api.setupProviderTest).mockResolvedValue({
       ok: false, checked: 'api', code: 'invalid_key',
@@ -2520,6 +2568,51 @@ describe('the steps a person can take, the operator\'s and the hidden ones', () 
       expect(await heading(/^Welcome, /)).toBeInTheDocument();
       view.unmount();
     }
+  });
+
+  it('a Model step the operator answered in full is the operator\'s: listed apart, and Continue passes over it', async () => {
+    const reason = 'The operator of this deployment provides the credential and the defaults for the model and its effort.';
+    current = makeState({
+      steps: [
+        step('claim', { status: 'done' }),
+        step('mode', {}, { mode: null, templates_present: [] }),
+        step('provider', {
+          status: 'done', read_only: true, read_only_reason: reason,
+          summary: 'Credential from the environment · claude-opus-5-5 · effort high',
+        }, { credential: 'environment', credential_source: 'environment', model_managed: true, effort_managed: true }),
+        step('profile'),
+      ],
+    });
+    renderAt('/setup');
+    await heading(/^Welcome, /);
+    const rows = within(screen.getByRole('list', { name: 'Steps' }));
+    expect(rows.getAllByRole('listitem').map((row) => within(row).getAllByRole('link')[0].textContent)).toEqual([
+      'Account', 'Mode', 'About you',
+    ]);
+    const section = within(screen.getByRole('region', { name: 'Your operator has configured' }));
+    expect(section.getByRole('listitem')).toHaveTextContent('ModelCredential from the environment · claude-opus-5-5 · effort high');
+    expect(section.queryByRole('link')).not.toBeInTheDocument();
+  });
+
+  it('Back from the step after an operator\'s Model step goes to Mode', async () => {
+    current = makeState({
+      steps: [
+        step('claim', { status: 'done' }),
+        step('mode', { status: 'done', read_only: true, read_only_reason: MODE_LOCK_REASON }),
+        step('provider', { status: 'done', read_only: true, read_only_reason: 'The operator provides it.' },
+          { credential: 'environment', model_managed: true, effort_managed: true }),
+        step('profile'),
+      ],
+    });
+    renderAt('/setup/profile');
+    await heading('About you');
+    await userEvent.click(screen.getByRole('button', { name: 'Back' }));
+    expect(await heading('Choose a mode')).toBeInTheDocument();
+    // And a link to the step itself lands on the overview.
+    useSetupStore.getState().reset();
+    const view = renderAt('/setup/provider');
+    expect(await heading(/^Welcome, /)).toBeInTheDocument();
+    view.unmount();
   });
 
   it('the Mode step and the Account stay in the list on a locked instance, never under the operator\'s steps', async () => {

@@ -485,6 +485,13 @@ class TestStatusAndDoctor:
         assert _TOKEN not in report
         assert "no mode chosen yet" in report
 
+    def test_doctor_names_a_defaults_file_among_the_config_files(self, tmp_path, no_daemon):
+        config_dir = tmp_path / "config"
+        assert _init(config_dir, "--workspace", str(tmp_path / "ws"), "--port", "8977", *_FLAGS).exit_code == 0
+        assert "defaults.yaml" not in cli.doctor_report(load_config(config_dir))
+        (config_dir / "defaults.yaml").write_text("agent:\n  effort: high\n", encoding="utf-8")
+        assert "workspace/config/settings.yaml + defaults.yaml)" in cli.doctor_report(load_config(config_dir))
+
     def test_doctor_reports_complete_and_a_telegram_boot_error(self, tmp_path, no_daemon, monkeypatch):
         from nerve import setup_state
         from nerve.setup_writer import apply_mode, merge_private_paths, merge_settings_paths

@@ -307,6 +307,7 @@ Response: {
                   "claude_oauth_token": { "configured": false, "last4": null, "source": null },
                   "proxy_enabled": false, "aws_region": "", "aws_profile": "",
                   "model": "claude-opus-5-6", "effort": "xhigh", "cron_model": "claude-opus-5-6",
+                  "model_managed": false, "effort_managed": false,
                   "warning": null, "last_test": { "ok": true, "code": "ok", "detail": "claude-haiku-5-5 answered", "checked_at": "2026-10-10T09:12:03Z" } } },
     { "id": "profile", "title": "About you", "status": "pending", "required": false, "can_skip": true,
       "blocked_reason": null, "read_only": false, "read_only_reason": null, "etag": "…",
@@ -365,6 +366,21 @@ waiting for Mode read `lockdown` too, because Mode itself cannot be answered
 there). Steps: `claim` (local only), `mode`, `provider`, `profile` (titled
 `Operator` for a worker), `memory`, `channels`, `sources` (personal),
 `automation`, `agents` (personal).
+
+`detail.provider.model_managed` and `effort_managed` say that the instance's
+[defaults file](config.md#the-defaults-file) states `agent.model` and
+`agent.effort`: the page offers no picker for a managed one, since a pick
+would be written into the instance's settings, which outrank that file. When
+both are managed and the credential comes from outside the instance's files
+(`credential_source` is set and is not `file`), the `provider` step is
+`read_only` (`read_only_reason` says that the operator provides the
+defaults): nothing in it is left to decide, and the page lists it with the
+operator's steps. A `model` or an `effort` that a client sends to
+`PUT /api/setup/provider` all the same is written as before: it is then the
+instance's own setting. `PUT /api/setup/mode` and `PUT /api/setup/channels`
+fill in none of their settings defaults for a setting that the defaults file
+states (the mode has one exception, for a model id on Bedrock: see the
+defaults file).
 
 `detail.mode.work_catalog` is what a worker can be set up to do, in display
 order (grouped: `code`, `operations`, `communication`, `knowledge`): each

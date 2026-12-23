@@ -48,7 +48,7 @@ from nerve import (
     setup_state,
     setup_telegram_login,
 )
-from nerve.config import DEFAULT_MODEL, NerveConfig, default_timezone, get_config
+from nerve.config import DEFAULT_MODEL, DEFAULT_TITLE_MODEL, NerveConfig, default_timezone, get_config
 from nerve.config_reload import reload_all, reload_failures
 from nerve.db.accounts import AccountError, NotClaimableError, UsernameTakenError
 from nerve.gateway.auth import (
@@ -104,6 +104,7 @@ from nerve.setup_token import (
     token_accepted,
 )
 from nerve.setup_writer import (
+    BEDROCK_MODEL_PATHS,
     CONFIG_YAML_HEADER,
     DEFAULT_QUIET_WINDOW,
     ModeRefused,
@@ -539,6 +540,7 @@ async def _context(actor: Actor) -> _Context:
     facts = Facts(
         credential_sources=setup_provenance.credential_sources(config),
         machine_switches=setup_provenance.machine_switches(config),
+        defaults_paths=setup_provenance.defaults_paths(config),
         hosted_gateway=_hosted_gateway_status(config),
         telegram_session_present=setup_telegram_login.session_present(),
         config=config,
@@ -1143,9 +1145,13 @@ async def set_mode(req: ModeRequest, actor: Actor = Depends(require_person)):
             steps = {s["id"]: s for s in summarize(ctx.facts)["steps"]}
             raise HTTPException(status_code=409, detail=steps[STEP_MODE]["blocked_reason"])
         try:
+            on_bedrock = ctx.config.provider.is_bedrock
             outcome = apply_mode(
                 ws, mode, task, in_container=daemon.in_container(), locked=locked,
                 memory_backend=ctx.config.memory.backend,
+                provided=ctx.facts.defaults_paths,
+                bedrock_region=(ctx.config.provider.aws_region or "") if on_bedrock else None,
+                models=_models_in_force(ctx.config) if on_bedrock else None,
             )
         except ModeRefused as e:
             raise HTTPException(status_code=409, detail=str(e)) from e
@@ -1290,10 +1296,19 @@ def _validate_provider_fields(req: ProviderRequest) -> _ProviderFields:
     return _ProviderFields(
         kind=kind, key=key, token=token, region=region, profile=profile, effort=effort, model=model,
     )
-_BEDROCK_MODEL_PATHS = (
-    "agent.model", "agent.cron_model", "agent.title_model",
-    "memory.recall_model", "memory.memorize_model", "memory.fast_model",
-)
+_BEDROCK_MODEL_PATHS = BEDROCK_MODEL_PATHS
+
+
+def _models_in_force(config: NerveConfig) -> dict[str, str]:
+    """The model ids the instance runs on, by the dotted path of their setting."""
+    return {
+        "agent.model": config.agent.model,
+        "agent.cron_model": config.agent.cron_model,
+        "agent.title_model": config.agent.title_model,
+        "memory.recall_model": config.memory.recall_model,
+        "memory.memorize_model": config.memory.memorize_model,
+        "memory.fast_model": config.memory.fast_model,
+    }
 
 
 def _model_allowed(model: str, config: NerveConfig, discovered: list[str]) -> bool:
@@ -1415,7 +1430,14 @@ async def set_provider(req: ProviderRequest, actor: Actor = Depends(require_pers
                 # Leaving Bedrock: the geo-prefixed ids go back to the bare
                 # catalogue (a model the person picks in the same request wins).
                 portable_paths += [p for p in _BEDROCK_MODEL_PATHS if p != "agent.title_model"]
-                shadowed += ["provider.aws_region", "agent.title_model"]
+                shadowed.append("provider.aws_region")
+                # The builders have a title model only for Bedrock: elsewhere
+                # the built-in one answers once the key is gone, unless the
+                # defaults file names one, which may be Bedrock's.
+                if "agent.title_model" in ctx.facts.defaults_paths:
+                    portable["agent.title_model"] = DEFAULT_TITLE_MODEL
+                else:
+                    shadowed.append("agent.title_model")
                 if model is None:
                     choices = replace_choices(choices, agent_model="")
                 if fields.profile is None:
@@ -1944,7 +1966,9 @@ async def set_channels(req: ChannelsRequest, actor: Actor = Depends(require_pers
 
         _write(ctx, machine=machine, portable=portable, secret=secret)
         if defaults and not ctx.facts.lockdown:
-            merge_settings_defaults(Path(config.workspace), defaults)
+            merge_settings_defaults(
+                Path(config.workspace), defaults, provided=ctx.facts.defaults_paths,
+            )
         logger.info("Setup: channels step written (telegram=%s, slack=%s)", tg is not None, slack is not None)
         return await _finish_mutation(ctx, step=STEP_CHANNELS)
 

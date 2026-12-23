@@ -219,7 +219,9 @@ A few things worth knowing per step:
   on it; to run them on a cheaper model, set `agent.cron_model` in
   `settings.yaml` afterwards (a later save that picks nothing leaves it
   alone; a switch into or out of Bedrock resets both to the installer's
-  defaults, as before).
+  defaults, as before). Where the operator's
+  [defaults file](config.md#the-defaults-file) names the model or the effort,
+  the step does not offer it: a pick would outrank that file.
 - **About you** prefills the time zone from your browser. Quiet hours are
   optional: on a personal install the switch starts on with 22:00–07:00 while
   the instance still has the defaults; a worker's starts off. The agent's name
@@ -848,6 +850,7 @@ field).
 | Connection | Setting(s) and layer | Environment-reference example | How the setup page reports it |
 |---|---|---|---|
 | Model provider | `anthropic_api_key` or `claude_oauth_token` in `config.local.yaml`; or `ANTHROPIC_API_KEY` / `CLAUDE_CODE_OAUTH_TOKEN` in the service environment; Bedrock: `provider.type`, `provider.aws_region` in `settings.yaml` | `anthropic_api_key: "${ANTHROPIC_API_KEY}"` in `settings.yaml` from a configuration repository, or `Environment=ANTHROPIC_API_KEY=…` in the service unit | Model: done · "Configured by your operator (environment)"; the model and effort picker stays open |
+| Model and effort | `agent.model`, `agent.effort` (and `agent.cron_model` for scheduled jobs) in `defaults.yaml` in the config directory (see [The defaults file](config.md#the-defaults-file)) | (none: the file states the values) | Model: no picker for what the file names. With the credential provided too, the step is the operator's: listed under **Your operator has configured**, and Continue does not stop at it |
 | Memory (vector search) | `openai_api_key` in `config.local.yaml` | `openai_api_key: "${OPENAI_API_KEY}"` | Memory: done, read-only |
 | Telegram bot | `telegram.bot_token` in `config.local.yaml`; `telegram.enabled` in `config.yaml` | `telegram: {bot_token: "${TELEGRAM_BOT_TOKEN}"}` in `settings.yaml`, or `config.local.yaml` written by provisioning | Channels: done; the Telegram card is read-only, pairing still works |
 | Slack with your own app | `slack.bot_token`, `slack.app_token` in `config.local.yaml`; `slack.enabled` in `config.yaml`; allow-lists in `settings.yaml` | `slack: {bot_token: "${SLACK_BOT_TOKEN}", app_token: "${SLACK_APP_TOKEN}"}` | Channels: done; token fields read-only |
