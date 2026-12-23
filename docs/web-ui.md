@@ -298,7 +298,10 @@ any file below it), and each 2 seconds while the panel and the browser tab
 are visible: a file that a shell command writes sends no event. The tab draws
 the page again only when the fingerprint of the bundle changed (a file was
 added, removed, written or replaced: the fingerprint has the size, the
-modification and status change times, and the identity of each file). A deck goes back to the slide it was on.
+modification and status change times, and the identity of each file). A check
+that finds no change shows nothing: the header has a spinner only while the
+tab makes the page again, after a change or with Reload. A deck goes back to
+the slide it was on.
 
 **How the page is made.** The tab reads the description of the bundle
 (`GET /api/preview/bundle`), then the files that the entry page uses

@@ -154,6 +154,94 @@ describe('the Preview tab', () => {
     expect(screen.getByLabelText('Source').textContent).toContain('Slide two');
   });
 
+  describe('the spinner of the header', () => {
+    const spinner = () => screen.getByRole('group', { name: 'Preview header' }).querySelector('.lucide-loader-circle');
+
+    /** The next call of `mock` waits for the returned function. */
+    function hold<T>(mock: { mockImplementationOnce: (fn: () => Promise<T>) => unknown }, answer: () => T) {
+      let release = () => {};
+      mock.mockImplementationOnce(() => new Promise<T>(resolve => { release = () => resolve(answer()); }));
+      return async () => {
+        release();
+        await settle();
+      };
+    }
+    const bytes = () => encoder.encode(entry).slice().buffer;
+    const poll = () => act(async () => { await vi.advanceTimersByTimeAsync(POLL_MS); });
+
+    it('is not shown while a poll reads the description and finds no change', async () => {
+      await openTab();
+      expect(spinner()).toBeNull();
+      const answer = hold(getBundle(), description);
+      await poll();
+      expect(getBundle()).toHaveBeenCalledTimes(2);
+      expect(spinner()).toBeNull();
+      await answer();
+      expect(spinner()).toBeNull();
+      expect(getFile()).toHaveBeenCalledTimes(1);
+    });
+
+    it('is shown while a changed page is built', async () => {
+      await openTab();
+      fingerprint = 'f2';
+      const answer = hold(getFile(), bytes);
+      await poll();
+      expect(getFile()).toHaveBeenCalledTimes(2);
+      expect(spinner()).not.toBeNull();
+      await answer();
+      expect(spinner()).toBeNull();
+    });
+
+    it('is shown from the click on Reload, also during a poll', async () => {
+      await openTab();
+      const answer = hold(getBundle(), description);
+      await poll();
+      expect(spinner()).toBeNull();
+      await userEvent.click(screen.getByRole('button', { name: 'Reload the preview' }));
+      expect(spinner()).not.toBeNull();
+      await answer();
+      expect(getFile()).toHaveBeenCalledTimes(2);
+      expect(spinner()).toBeNull();
+    });
+
+    it('goes after a build, also when each read takes longer than the time between two polls', async () => {
+      await openTab();
+      getBundle().mockImplementation(
+        () => new Promise(resolve => { setTimeout(() => resolve(description()), POLL_MS * 1.25); }),
+      );
+      await userEvent.click(screen.getByRole('button', { name: 'Reload the preview' }));
+      expect(spinner()).not.toBeNull();
+      // The build is done, and the check of a poll in between runs.
+      await act(async () => { await vi.advanceTimersByTimeAsync(POLL_MS * 1.5); });
+      expect(getFile()).toHaveBeenCalledTimes(2);
+      expect(getBundle()).toHaveBeenCalledTimes(3);
+      expect(spinner()).toBeNull();
+    });
+
+    it('is not shown at the first load, when the stage says that it loads', async () => {
+      const answer = hold(getFile(), bytes);
+      await openTab();
+      expect(screen.getByText('Loading the preview...')).toBeInTheDocument();
+      expect(spinner()).toBeNull();
+      await answer();
+      expect(screen.queryByText('Loading the preview...')).toBeNull();
+      expect(spinner()).toBeNull();
+    });
+
+    it('is shown while Try again reads a path that had a problem', async () => {
+      getBundle().mockRejectedValueOnce(new Error('offline'));
+      await openTab();
+      expect(screen.getByRole('alert')).toBeInTheDocument();
+      expect(spinner()).toBeNull();
+      const answer = hold(getBundle(), description);
+      await userEvent.click(screen.getByRole('button', { name: 'Try again' }));
+      expect(spinner()).not.toBeNull();
+      await answer();
+      expect(screen.queryByRole('alert')).toBeNull();
+      expect(spinner()).toBeNull();
+    });
+  });
+
   it('reads the description when a file event names a file of the bundle', async () => {
     await openTab();
     expect(getBundle()).toHaveBeenCalledTimes(1);

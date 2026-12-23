@@ -104,6 +104,7 @@ export function PreviewTab({ tab }: { tab: PanelTab }) {
   const [bundle, setBundle] = useState<PreviewBundle | null>(null);
   const [doc, setDoc] = useState<(PreviewDocument & { id: number }) | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
+  /** A build runs, or the read of a Reload. A check that finds no change is not busy. */
   const [busy, setBusy] = useState(false);
   const [showSource, setShowSource] = useState(false);
   const [frameError, setFrameError] = useState<string | null>(null);
@@ -149,7 +150,6 @@ export function PreviewTab({ tab }: { tab: PanelTab }) {
       return;
     }
     running.current = true;
-    setBusy(true);
     try {
       let force = build;
       let restarts = 0;
@@ -165,6 +165,7 @@ export function PreviewTab({ tab }: { tab: PanelTab }) {
           const failedBefore = !force && next.fingerprint === failed.current;
           if (!failedBefore && (force || next.fingerprint !== shown.current)) {
             attempt = next.fingerprint;
+            setBusy(true);
             const built = await buildPreviewDocument(
               next, file => api.getPreviewFile(path, file, next.fingerprint), maxBytes,
             );
@@ -198,6 +199,8 @@ export function PreviewTab({ tab }: { tab: PanelTab }) {
         }
         if (again.current === 'no') break;
         force = again.current === 'build';
+        // The build is over: a check that waited for it is not busy.
+        if (!force) setBusy(false);
       }
     } finally {
       running.current = false;
@@ -299,6 +302,8 @@ export function PreviewTab({ tab }: { tab: PanelTab }) {
     setFrameError(null);
     setDownloadError(null);
     setFrameKey(k => k + 1);
+    // Here and not in `refresh`: a Reload during a check shows at once too.
+    setBusy(true);
     void refresh(true);
   };
 
@@ -346,6 +351,8 @@ export function PreviewTab({ tab }: { tab: PanelTab }) {
   };
 
   const shownPath = bundle?.path || path;
+  /** No page and no problem yet: the stage says that it loads. */
+  const loading = !problem && !doc && !frameError;
 
   return (
     <div className="flex flex-col flex-1 min-h-0">
@@ -364,7 +371,7 @@ export function PreviewTab({ tab }: { tab: PanelTab }) {
               <Updated at={bundle.modified} />
             </>
           )}
-          {busy && <Loader2 size={12} className="motion-safe:animate-spin text-text-faint shrink-0" aria-hidden="true" />}
+          {busy && !loading && <Loader2 size={12} className="motion-safe:animate-spin text-text-faint shrink-0" aria-hidden="true" />}
         </div>
         <div className="ml-auto flex flex-wrap items-center justify-end gap-1 min-w-0">
           {isDeck && (
@@ -427,7 +434,7 @@ export function PreviewTab({ tab }: { tab: PanelTab }) {
             <Button variant="secondary" size="sm" onClick={reload}>Reload</Button>
           </div>
         )}
-        {!problem && !doc && !frameError && (
+        {loading && (
           <div className="absolute inset-0 flex items-center justify-center gap-2 text-sm text-text-dim">
             <Loader2 size={14} className="motion-safe:animate-spin" aria-hidden="true" /> Loading the preview...
           </div>
