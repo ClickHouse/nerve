@@ -42,10 +42,10 @@ async def _require_session(deps: Any, session_id: str) -> dict:
 
 
 def _last_turn_totals(session: dict) -> dict:
-    """Totals from the session's last usage, as the context bar estimates
-    them: ``context_tokens`` (measured after a compact, or the last model
-    call's input on Codex), else the turn's input tokens divided by its model
-    calls."""
+    """Totals from the session's last usage, as the context bar shows
+    them: ``context_tokens`` (measured at the end of the turn, or the last
+    model call's input on Codex), else the turn's input tokens divided by its
+    model calls."""
     meta = json.loads(session.get("metadata") or "{}")
     usage = meta.get("last_usage") or {}
     total = usage.get("context_tokens")

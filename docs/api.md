@@ -1389,8 +1389,9 @@ What fills the session's context window. With a live Claude runtime
 with no tokens and tools that load only on demand are not in the list), and
 `auto_compact_threshold` is where the runtime compacts by itself (`null` when
 auto-compact is off). Otherwise (`live: false`: a Codex session, no live
-runtime, or a runtime that did not answer) the totals come from the last
-turn's usage, as the context bar estimates them, and `categories` is empty.
+runtime, or a runtime that did not answer) the totals are those of the end
+of the last turn, as the context bar shows them (what the runtime measured
+then, else an estimate from the turn's usage), and `categories` is empty.
 `can_compact` is `true` when the session has a live Claude runtime, or no
 live runtime and a stored Claude conversation (not for archived or satellite
 sessions). `window` is the session's context window setting, sizes in tokens:
@@ -3217,9 +3218,14 @@ those for another session. Events marked *global* go to every socket.
 // the model's window is not known.
 { type: "context_usage", session_id: "main", context_tokens: 20662, max_context_tokens: 272000 }
 
-// Turn complete (context usage). After a compact, usage also has
-// context_tokens: the measured context use, which the context bar shows.
-{ type: "done", session_id: "main", usage?: { input_tokens: 1234, output_tokens: 567, cache_read_input_tokens: 890, cache_creation_input_tokens: 0, context_tokens?: 20662 }, max_context_tokens?: 1048576, num_turns?: 1 }
+// Turn complete (context usage). max_context_tokens is the context window:
+// the one the runtime reports (Claude is asked at the end of the turn and
+// names the window that it compacts at), else the model's window.
+// context_tokens is how full the context is: what the runtime measured at
+// the end of the turn (Claude), or the input tokens of the turn's last model
+// call (Codex). After a compact it is in usage. The context bar shows it;
+// without it, the bar shows an estimate from the turn's usage.
+{ type: "done", session_id: "main", usage?: { input_tokens: 1234, output_tokens: 567, cache_read_input_tokens: 890, cache_creation_input_tokens: 0, context_tokens?: 20662 }, max_context_tokens?: 400000, num_turns?: 1, context_tokens?: 20662 }
 
 // Turn stopped by a user / error
 { type: "stopped", session_id: "main" }

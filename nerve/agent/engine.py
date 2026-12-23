@@ -551,6 +551,9 @@ class _TurnState:
     # and its blocks start at ``block_floor``.
     parts: list[_TurnPart] = field(default_factory=list)
     block_floor: int = 0
+    # The runtime was asked for its context once the turn ended (a compact
+    # asks by itself): the turn's end does not ask again.
+    context_asked: bool = False
 
 
 def _log_write_failure(task: asyncio.Future) -> None:
@@ -563,6 +566,11 @@ def _db_timestamp() -> str:
     """Now, in the format of the database's ``CURRENT_TIMESTAMP`` (UTC):
     messages sort by this text, so another format would sort out of order."""
     return datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+
+
+def _positive_int(value: Any) -> int | None:
+    """``value`` when it is a whole number above zero, else None."""
+    return value if type(value) is int and value > 0 else None
 
 
 def _user_db_text(user_message: str, images: list[dict[str, Any]] | None) -> str:
@@ -658,6 +666,9 @@ class AgentEngine:
     # How long a stop waits for an interrupted turn to end before it cancels
     # the turn or reports it not stopped.
     _STOP_WAIT_SECONDS: float = 5.0
+    # How long the end of a turn waits for the runtime's context report (see
+    # _context_at_turn_end): the turn's ``done`` event comes after it.
+    _TURN_END_CONTEXT_SECONDS: float = 3.0
     # After Stop all, how long to wait for the stopped agents to settle before
     # the runtime's queued notifications about them are dropped (see stop_all).
     _STOP_ALL_SETTLE_SECONDS: float = 5.0
@@ -4580,6 +4591,32 @@ class AgentEngine:
             logger.info("No context usage for session %s: %s", session_id, e)
             return None
 
+    async def _context_at_turn_end(self, session_id: str) -> dict | None:
+        """What the runtime says about its context once a turn ended
+        (``context_usage``), or None when it says nothing within
+        ``_TURN_END_CONTEXT_SECONDS``.
+
+        The runtime knows the window that it compacts at, also where nothing
+        names a size and it follows its own default, which can be smaller
+        than the model's window. So the context bar counts with these
+        numbers, as the context popover does. The runtime decides the window
+        anew with each model call, and one that has just started may not have
+        its default yet: after a first turn of one model call it can still
+        report the model's window, and its default from the next call on.
+        """
+        try:
+            context = await asyncio.wait_for(
+                self.context_usage(session_id), timeout=self._TURN_END_CONTEXT_SECONDS,
+            )
+        except asyncio.TimeoutError:
+            logger.info(
+                "No context usage at the end of a turn of session %s: no answer in %ss",
+                session_id, self._TURN_END_CONTEXT_SECONDS,
+            )
+            return None
+        # A runtime's answer that is no report counts as none.
+        return context if isinstance(context, dict) else None
+
     async def compact_session(self, session_id: str, *, actor: Actor | None) -> None:
         """Compact the conversation of the session's client. With no live
         client, the compact turn starts one that resumes the conversation.
@@ -5532,13 +5569,25 @@ class AgentEngine:
                 # from now on the fork resumes it.
                 await self._clear_fork_source(session_id)
 
-        # Persist usage for context bar on session switch. Backends that
-        # report the serving model's context window (codex, via
-        # thread/tokenUsage/updated) override the Anthropic-derived value.
+        # Persist usage for context bar on session switch. A window that came
+        # with the turn counts first (codex, via thread/tokenUsage/updated;
+        # a compact, which measures). A turn without one asks the runtime,
+        # which knows the window that it compacts at.
         reported_window = (st.result_meta or {}).get("context_window")
+        context_tokens = (st.result_meta or {}).get("context_tokens")
+        if st.last_usage and not reported_window and not st.context_asked:
+            st.context_asked = True
+            measured = await self._context_at_turn_end(session_id)
+            if measured is not None:
+                reported_window = _positive_int(measured.get("max_tokens"))
+                if context_tokens is None:
+                    # How full the context is now: the context bar shows it
+                    # in place of an estimate from the turn's usage.
+                    context_tokens = _positive_int(measured.get("total_tokens"))
         if reported_window:
             max_context = int(reported_window)
         else:
+            # The runtime said nothing: the model's window, as configured.
             max_context = (
                 1_048_576
                 if self.config.agent.context_1m_enabled_for(st.last_model)
@@ -5550,7 +5599,6 @@ class AgentEngine:
             if window:
                 max_context = min(max_context, window)
         num_turns = (st.result_meta or {}).get("num_turns") or 1
-        context_tokens = (st.result_meta or {}).get("context_tokens")
         if st.last_usage:
             usage_data = {
                 **st.last_usage,
@@ -6216,6 +6264,7 @@ class AgentEngine:
         if st.result_meta is not None:
             # The result of a compact reports no usage: measure the context,
             # which the context bar then shows (``context_tokens``).
+            st.context_asked = True
             context = await self.context_usage(session_id)
             if context is not None:
                 st.last_usage = {**(st.last_usage or {}), "context_tokens": context["total_tokens"]}

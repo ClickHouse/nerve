@@ -13,7 +13,9 @@ export type WSMessage =
   | { type: 'tool_result'; session_id: string; tool_use_id?: string; result: string; is_error?: boolean; parent_tool_use_id?: string; mcp_app_result?: McpCallToolResult }
   | { type: 'tool_output'; session_id: string; tool_use_id?: string; content: string; parent_tool_use_id?: string }
   // usage.context_tokens: the context use measured after a compact.
-  // context_tokens: the input tokens of the turn's last model call (Codex).
+  // context_tokens: the context use that the runtime measured at the end of
+  // the turn (Claude), or the input tokens of the turn's last model call
+  // (Codex).
   | { type: 'done'; session_id: string; usage?: { input_tokens?: number; output_tokens?: number; cache_creation_input_tokens?: number; cache_read_input_tokens?: number; context_tokens?: number }; max_context_tokens?: number; num_turns?: number; context_tokens?: number }
   // The context use after a model call of the running turn (Codex).
   | { type: 'context_usage'; session_id: string; context_tokens: number; max_context_tokens?: number | null }
