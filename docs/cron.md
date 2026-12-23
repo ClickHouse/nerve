@@ -1348,6 +1348,11 @@ sheet, **History** lists the runs, newest first, with ✓,
 hides the source runs that found nothing new; **Show runs with no new items**
 shows them. **All jobs** in the job list shows the runs of every job.
 
+The name of a job's [prompt file](#prompt-files) on the sheet opens the file on
+the Files page. A file that the Files page cannot open shows its name only: a
+missing file, a file outside the workspace, or one that
+[`files.exclude`](config.md#files-page) hides.
+
 ### Switching a job on and off
 
 The **Active** switch writes `enabled` into the job's YAML file and reloads the

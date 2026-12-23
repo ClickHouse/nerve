@@ -1,4 +1,5 @@
 import { useEffect, useState, type ReactNode } from 'react';
+import { useParams } from 'react-router-dom';
 import { useFilesStore } from '../stores/filesStore';
 import { FileTree } from '../components/Files/FileTree';
 import { EditorTabBar } from '../components/Files/EditorTabBar';
@@ -51,11 +52,16 @@ export function FilesPage() {
 
   useEffect(() => { loadTree(); }, []);
 
+  // `/files/<path>` opens that workspace file. A file picked on the page does
+  // not change the address.
+  const { '*': linkedPath = '' } = useParams();
+  useEffect(() => { if (linkedPath) openFile(linkedPath); }, [linkedPath, openFile]);
+
   // On a phone the tree is a left drawer: a 256px column leaves the editor
   // too narrow to read. It starts open when no file is open, because the
   // editor pane has nothing to show until a file is picked.
   const isMobile = useIsMobile();
-  const [treeOpen, setTreeOpen] = useState(() => activeFile === null);
+  const [treeOpen, setTreeOpen] = useState(() => activeFile === null && !linkedPath);
 
   // Retire the drawer when the layout leaves the phone breakpoint, so a later
   // resize back down does not arrive with an overlay already open. Adjusted
