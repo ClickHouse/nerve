@@ -301,8 +301,9 @@ async def _answer_open_question(
     web chat closes it with a message, and the message then runs as the next
     turn (returns ``False``). An open ``ask_user`` question takes the message
     as its answer through the notification service, which runs the turn that
-    gives the answer to the session, as for an answer in the web UI (returns
-    ``True``).
+    gives the answer to the session (returns ``True``). Unlike an answer in
+    the web UI, the answer does not go into a turn that runs: it waits for
+    that turn to end, as a message of ``agent_send`` does.
     """
     hub = interactive.get_handler(session_id)
     waiting = hub.pending() if hub is not None else []
@@ -313,8 +314,11 @@ async def _answer_open_question(
     question = await _pending_question(ctx.db, session_id)
     if question is None:
         return False
+    # Not into a running turn: agent_send reports the turn of the answer,
+    # which is the first run of a message after its delivery event.
     return await ctx.notification_service.handle_answer(
         question["id"], message, answered_by=MCP_LABEL, answerer=person,
+        steer=False,
     )
 
 

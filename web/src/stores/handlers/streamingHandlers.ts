@@ -397,9 +397,19 @@ function patchLivePart(
   return out;
 }
 
+/** The turn on screen ended: a message that the server did not place during
+ *  it (``awaitsPlace``) waits no more, so that the next turn does not hide
+ *  it. For every way a tab leaves streaming mode with its rows kept. */
+export function placeWaiting(messages: ChatMessage[]): ChatMessage[] {
+  if (!messages.some(m => m.awaitsPlace)) return messages;
+  return messages.map(m => (m.awaitsPlace ? { ...m, awaitsPlace: undefined } : m));
+}
+
 /** The turn ended: its ``livePart`` rows are ordinary rows now, and a tool
- *  call in them that got no result is not running any more. */
-export function settleLiveParts(messages: ChatMessage[]): ChatMessage[] {
+ *  call in them that got no result is not running any more. A message that
+ *  still waits for its place waits no more (``placeWaiting``). */
+export function settleLiveParts(waiting: ChatMessage[]): ChatMessage[] {
+  const messages = placeWaiting(waiting);
   if (!messages.some(m => m.livePart)) return messages;
   return messages.map(m => {
     if (!m.livePart) return m;

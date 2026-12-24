@@ -93,7 +93,9 @@ function MessageListImpl({
 
   // A message waiting in the turn queue, or steered into the turn and not
   // read yet (an echo from another tab), shows as a row above the composer,
-  // not as a bubble, until it starts or the model reads it.
+  // not as a bubble, until it starts or the model reads it. The server lists
+  // such a message a moment after the tab gets it: it shows no bubble in
+  // between either (`awaitsPlace`).
   const queue = useAgentStore(s => s.queue);
   const steering = useAgentStore(s => s.steering);
   const queuedMsgIds = new Set([...queue.map(q => q.client_msg_id), ...steering.map(e => e.client_msg_id)]);
@@ -238,7 +240,8 @@ function MessageListImpl({
       )}
 
       {visibleMessages.map((msg, i) => {
-        if (msg.role === 'user' && msg.client_msg_id && queuedMsgIds.has(msg.client_msg_id)) return null;
+        if (msg.role === 'user' && msg.client_msg_id
+            && (queuedMsgIds.has(msg.client_msg_id) || (isStreaming && msg.awaitsPlace))) return null;
         // "Fork from here" needs a persisted row id (live-streamed messages
         // gain one on the next reload) and at least one native turn mapping
         // in the transcript to anchor the branch to.

@@ -202,7 +202,8 @@ It returns at once, with JSON: `session_id` and `status` (`running`).
 - When the agent waits for the person, the message answers it:
   - An open `ask_user` question takes the message as its answer, as an
     answer in the web UI does: the answer goes to the session as
-    `[Answer to: <title>]` and the message. The notification records the
+    `[Answer to: <title>]` and the message. Unlike an answer in the web UI,
+    it never goes into a turn that runs: it waits for that turn to end. The notification records the
     person and `answered_by` `mcp`. In a satellite session (source
     `external`), the client outside runs the conversation and reads the
     answer itself: Nerve stores the answer and runs no turn. The delivery

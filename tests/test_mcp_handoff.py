@@ -574,6 +574,26 @@ class TestATurnThatHasNotStarted:
         assert again == {"session_id": session_id, "status": "running"}
         assert len(runtime.turns) == 2
 
+    async def test_an_answer_runs_as_a_turn_of_its_own(self, instance, runtime, monkeypatch):
+        """Never as a steered message of a turn that runs: agent_send reports
+        the turn of the answer, the first run of a message after its
+        delivery."""
+        service, alice, sid, session_id = await self._question(instance)
+        sent: list[dict] = []
+        dispatch = service._dispatch_into_session
+
+        def _recorded(*args, **kwargs):
+            sent.append(kwargs)
+            dispatch(*args, **kwargs)
+
+        monkeypatch.setattr(service, "_dispatch_into_session", _recorded)
+
+        await _send(instance, alice, sid, "eu", session_id)
+        await _read(instance, alice, sid, session_id)
+        await _settle(instance, session_id)
+
+        assert [kwargs["steer"] for kwargs in sent] == [False]
+
     async def test_an_answer_whose_turn_never_starts_fails_after_a_restart(
         self, instance, runtime, monkeypatch,
     ):

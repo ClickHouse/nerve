@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { ChatState } from '../chatStore';
 import type { Get, Set } from './types';
-import type { PanelTab, Session } from '../../types/chat';
+import type { ChatMessage, PanelTab, Session } from '../../types/chat';
 import type { WSMessage } from '../../api/websocket';
 
 // The handlers reach the agent store, whose modules read localStorage at
@@ -40,6 +40,11 @@ const row = (id: string, extra: Partial<Session> = {}): Session => ({
   id, title: id, source: 'web', updated_at: '2026-01-01T00:00:00Z',
   is_running: true, ...extra,
 });
+
+/** The bubble of a message that arrived while a turn ran, not placed yet. */
+const waiting: ChatMessage = {
+  role: 'user', blocks: [{ type: 'text', content: 'yes' }], client_msg_id: 'a1', awaitsPlace: true,
+};
 
 const running = (
   extra: Partial<Extract<WSMessage, { type: 'session_running' }>> = {},
@@ -179,6 +184,42 @@ describe('handleAnswerInjected: the person who answered', () => {
     handleAnswerInjected(injected({ answered_by: 'telegram' }), store.get, store.set);
 
     expect(store.current().messages[0].actor_id).toBeNull();
+  });
+
+  it('gives the bubble the id of the message, and shows one bubble for one id', () => {
+    const store = fakeStore([row('s1')], 's1');
+
+    handleAnswerInjected(injected({ client_msg_id: 'a1' }), store.get, store.set);
+    handleAnswerInjected(injected({ client_msg_id: 'a1' }), store.get, store.set);
+
+    expect(store.current().messages.map(m => m.client_msg_id)).toEqual(['a1']);
+  });
+
+  it('shows nothing in another chat', () => {
+    const store = fakeStore([row('s1'), row('s2')], 's2');
+
+    handleAnswerInjected(injected({ client_msg_id: 'a1' }), store.get, store.set);
+
+    expect(store.current().messages).toEqual([]);
+  });
+
+  it('waits for its place while a turn runs: the server lists it a moment later', () => {
+    const store = fakeStore([row('s1')], 's1');
+    store.set({ isStreaming: true });
+
+    handleAnswerInjected(injected({ client_msg_id: 'a1' }), store.get, store.set);
+    // An answer without an id (an older server) is not listed: it shows.
+    handleAnswerInjected(injected(), store.get, store.set);
+
+    expect(store.current().messages.map(m => m.awaitsPlace)).toEqual([true, undefined]);
+  });
+
+  it('shows at once in a chat that runs no turn', () => {
+    const store = fakeStore([row('s1')], 's1');
+
+    handleAnswerInjected(injected({ client_msg_id: 'a1' }), store.get, store.set);
+
+    expect(store.current().messages[0].awaitsPlace).toBeUndefined();
   });
 });
 
@@ -323,6 +364,25 @@ describe('handleSessionStatus: a running turn with a steered message', () => {
 
     expect(store.current().messages.map(m => m.role)).toEqual(['user', 'assistant', 'user']);
   });
+
+  it('lets a message that waited for its place show: the bind has the lists of the server as they are now', () => {
+    // With the buffer of the running turn, and without one.
+    for (const buffered_events of [events, undefined]) {
+      const store = fakeStore([row(fx.FX_SESSION_ID)], fx.FX_SESSION_ID);
+      store.set({ isStreaming: true, panels: [], activePanelId: null, panelVisible: false, planSummaries: {}, messages: [
+        { role: 'user', blocks: [{ type: 'text', content: 'first' }] },
+        waiting,
+      ] });
+
+      handleSessionStatus(status({ agents: fx.makeSnapshot([]), buffered_events }), store.get, store.set);
+
+      const s = store.current();
+      expect(s.isStreaming).toBe(true);
+      const bubble = s.messages.find(m => m.client_msg_id === waiting.client_msg_id);
+      expect(bubble).toMatchObject({ role: 'user', blocks: waiting.blocks });
+      expect(bubble?.awaitsPlace).toBeUndefined();
+    }
+  });
 });
 
 describe('handleSessionStatus: sends that ran while the socket was down', () => {
@@ -425,6 +485,30 @@ describe('handleSessionStatus: a turn that ended while the socket was down', () 
     expect(store.current().pendingInteraction).not.toBeNull();
     expect(catchUp).not.toHaveBeenCalled();
   });
+
+  it('lets a message that waited for its place in that turn show', () => {
+    const { store } = streamingStore();
+    store.set({ messages: [waiting] });
+
+    handleSessionStatus(idle, store.get, store.set);
+
+    expect(store.current().messages.map(m => m.awaitsPlace)).toEqual([undefined]);
+  });
+});
+
+describe('handleSessionRunning: a turn that ended without its done reaching the tab', () => {
+  it('lets a message that waited for its place in that turn show, with or without a streamed part', () => {
+    for (const streamingBlocks of [[], [{ type: 'text' as const, content: 'half a rep' }]]) {
+      const store = fakeStore([row('s1')], 's1');
+      store.set({ isStreaming: true, streamingBlocks, messages: [waiting] });
+
+      handleSessionRunning(running(), store.get, store.set);
+
+      const s = store.current();
+      expect(s.isStreaming).toBe(false);
+      expect(s.messages.map(m => m.awaitsPlace)).toEqual(Array(1 + streamingBlocks.length).fill(undefined));
+    }
+  });
 });
 
 describe('handleSessionRunning — the agent count', () => {
@@ -473,6 +557,17 @@ describe('handleUserMessage — queued echoes', () => {
     handleUserMessage({ ...echo, client_msg_id: null }, store.get, store.set);
 
     expect(store.current().messages.map(m => m.client_msg_id)).toEqual(['c-1', null, null]);
+  });
+
+  it('waits for its place while a turn runs, and shows at once in a chat that runs none', () => {
+    const store = fakeStore([row('s1')], 's1');
+    const echo = { type: 'user_message' as const, session_id: 's1', content: 'also run the e2e suite' };
+
+    handleUserMessage({ ...echo, client_msg_id: 'c-1' }, store.get, store.set);
+    store.set({ isStreaming: true });
+    handleUserMessage({ ...echo, client_msg_id: 'c-2' }, store.get, store.set);
+
+    expect(store.current().messages.map(m => m.awaitsPlace)).toEqual([undefined, true]);
   });
 });
 

@@ -2239,7 +2239,8 @@ export const useChatStore = create<ChatState>((set, get) => ({
         // A message that starts runs after every reply on screen: its bubble
         // goes to the end, in the order the server runs it, in every tab,
         // with the start time that the stored message gets. The bubble is the
-        // echo of the send, or a new one for a send that this tab queued.
+        // echo of the send, or a new one for a send that this tab queued. It
+        // has its place now (`awaitsPlace`).
         const startedIds = idsOf(['started']);
         if (unsent.length === 0 && startedIds.length === 0) return;
         const queuedHere = new Map(started.map(p => [p.clientMsgId, p]));
@@ -2249,7 +2250,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
         set((s) => {
           const moved = startedIds.flatMap((id): ChatMessage[] => {
             const echo = s.messages.find(m => m.role === 'user' && m.client_msg_id === id);
-            if (echo) return [{ ...echo, created_at: now }];
+            if (echo) return [{ ...echo, created_at: now, awaitsPlace: undefined }];
             const p = queuedHere.get(id);
             return p ? [{ role: 'user', blocks: p.blocks, created_at: now, actor_id: actor, client_msg_id: id }] : [];
           });
