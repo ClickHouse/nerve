@@ -1908,7 +1908,11 @@ the connection's advisory character limit and paces streaming edits by its
 edit interval. The typing indicator is an `eyes` reaction on the message that
 started the turn, and a turn that completes adds a `white_check_mark` reaction
 to it. With `slack.stream_mode: full` no placeholder message is posted, so the
-reactions are the only sign of a turn in progress. `slack.allow_outbound` still
+reactions are the only sign of a turn in progress. The same holds in either
+mode for a turn whose answer is not streamed (see
+[Turns that need no reply](#turns-that-need-no-reply)). A turn that a
+reaction starts shows nothing until its answer: a reaction is no message
+that these reactions could mark. `slack.allow_outbound` still
 decides whether the agent may use `send_channel_message`. When
 `allow_channels` or `deny_channels` is set,
 the conversation ID must also pass them. Hosted events carry no trusted
@@ -2034,6 +2038,15 @@ card, which goes to the session that raised the notification, get no such
 line. In `tool` answer mode the line of
 [Connection behaviour](#connection-behaviour) follows it.
 
+A reply in a thread that does not mention the agent, and a reaction, start a
+turn that often needs no answer. As with Socket Mode, the agent is told
+about the `no_reply` tool in such a turn, and its answer is not streamed
+(see [Turns that need no reply](#turns-that-need-no-reply)). A direct
+message, a message that mentions the agent, and a reply to a notification
+card that goes to the session that raised the notification are written to
+the agent: their turn is as before. A turn in `tool` answer mode has no such
+note: Nerve posts nothing for it, so there is nothing to hold back.
+
 `send_file` uploads a file of up to the connection's advertised file limit
 in chunks after its operation. The attachments of a message that starts a
 turn are read through the gateway before the turn, after the gateway has
@@ -2131,7 +2144,7 @@ answer the turns of its events and which session they go to:
 
 | Member | Values | Default | Effect |
 |--------|--------|---------|--------|
-| `answer` | `post`, `tool` | `post` | `post`: Nerve posts the turn's answer in the conversation, with the typing indicator, the streamed placeholder, and an `Error:` message when the turn fails. `tool`: Nerve posts nothing in the conversation for the turn. The answer stays in the session, and the agent answers only with a tool |
+| `answer` | `post`, `tool` | `post` | `post`: Nerve posts the turn's answer in the conversation, with the typing indicator, the streamed placeholder where the answer is streamed, and an `Error:` message when the turn fails. `tool`: Nerve posts nothing in the conversation for the turn. The answer stays in the session, and the agent answers only with a tool |
 | `reply_tool` | tool name | none | Only with `tool`: the tool that the agent can answer with |
 | `session` | `rotate`, `keep` | `rotate` | `rotate`: a conversation gets a new session after `sessions.sticky_period_minutes` of idle time. `keep`: a conversation continues its last session, however long it was idle, until that session is archived or deleted. The mode decides for a conversation that is one target, such as an email conversation. A thread always continues its last session, as with `keep` |
 
@@ -2342,6 +2355,48 @@ sender is resolved.
   conversation, so every thread streaming in one channel shares a single edit
   every 1.2s and the rest are dropped. Only replies to inbound messages
   stream; cron output and notifications are a single post either way.
+- A thread reply that does not mention the bot, and a reaction, start a turn
+  that is told about the `no_reply` tool, and whose answer is not streamed.
+  See [Turns that need no reply](#turns-that-need-no-reply).
+
+### Turns that need no reply
+
+Not every message that starts a turn needs an answer: the people of a thread
+talk to each other, somebody says thanks, somebody leaves a reaction. For
+these the agent has the `no_reply` tool. After the call, the turn posts
+nothing in the conversation: not the text that the agent wrote before the
+call, not the text after it, and no `Error:` message when the runtime
+reports a failure of the turn after it. A `⏳` placeholder is deleted at
+once, with what it showed of the answer so far. The text stays in the
+session, where the web UI shows it. What the agent sends with a tool
+(`react`, `send_file`, `send_channel_message`) still goes out, and the
+`typing_reaction` and `done_reaction` are set as for every turn. The tool
+works in the same way in Telegram. It changes nothing in a turn whose answer
+is not posted to a chat, such as a turn of the web chat or of a cron job.
+
+A turn that ends without text posts nothing either, in both stream modes,
+and its placeholder is deleted. The tool is still the way to stay silent:
+after an answer without text, the Claude Code CLI (2.1.354, the version
+that Nerve installs today) asks the model once more for visible output, and
+what the model then writes is posted.
+
+A thread reply that does not mention the bot, and a reaction, are the
+messages that most often need no answer. The text of such a message does not
+show that the mention is missing, because the bot's own mention is left out
+of every message. So when no message of a turn is a direct message, mentions
+the bot, or is a reply to a notification card that goes to the session of
+the card, Nerve adds a note to what the model gets for the turn: "[Nerve:
+nothing in this turn is a direct message to you or mentions you. Answer what
+is meant for you. If nothing needs an answer from you, call the no_reply
+tool, and the turn posts nothing.]" The note is not a part of the message:
+it is not stored, and the web UI does not show it. A turn that joins several
+messages has it once, and only when none of them is written to the bot. The
+answer of such a turn is not streamed, also with `stream_mode: partial`: no
+placeholder is posted, and the answer is one message when the turn ends.
+Until then the status reactions are the only sign of the turn, and a turn
+that a reaction starts shows nothing new: a reaction is no message that they
+could mark. Every other turn has no note, and its answer streams as the
+stream mode says. All of this holds in hosted mode too.
 
 ### Commands
 

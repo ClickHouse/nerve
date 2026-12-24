@@ -18,11 +18,12 @@ import uuid
 from dataclasses import asdict, replace
 from typing import Any, TYPE_CHECKING
 
-from nerve.agent.engine import SessionClosedError
+from nerve.agent.engine import SessionClosedError, turn_options
 from nerve.agent.interactive import get_handler
 from nerve.agent.streaming import TurnListener
 from nerve.channels.access import Decision
 from nerve.channels.base import (
+    NO_REPLY_NOTE,
     BaseChannel,
     ChannelCapability,
     InboundMessage,
@@ -90,6 +91,13 @@ def _message_id(msg: InboundMessage) -> str | None:
     """The provider message ID of *msg*, or ``None`` (a reaction event has none)."""
     message_id = msg.metadata.get("message_id") if msg.metadata else None
     return None if message_id is None else str(message_id)
+
+
+def _turn_note(post_answer: bool, written_to_agent: bool) -> str | None:
+    """The note for the model's input of a turn: how to keep the turn's
+    answer out of the conversation. A turn has it when it posts its answer
+    and none of its messages is written to the agent."""
+    return NO_REPLY_NOTE if post_answer and not written_to_agent else None
 
 
 class ChannelRouter:
@@ -229,6 +237,10 @@ class ChannelRouter:
         A turn whose messages do not ask to post their answer
         (``post_answer``) sends nothing to the channel: no typing
         indicator, no streamed or final answer, and no error message.
+        A turn in which no message is written to the agent
+        (``written_to_agent``) posts its answer as one message when the
+        turn ends, and the model's input of the turn has
+        :data:`~nerve.channels.base.NO_REPLY_NOTE` after the message.
 
         The messages of one channel key resolve their session one at a
         time, in arrival order. Simultaneous first messages of a
@@ -358,11 +370,13 @@ class ChannelRouter:
             await self._show_typing(channel, msg.sender_id, msg.channel_name)
             listener = await self._setup_streaming(
                 channel, msg.sender_id, session_id, _message_id(msg),
+                stream=msg.written_to_agent,
             )
         images = msg.metadata.get("images") if msg.metadata else None
 
         task = asyncio.create_task(
-            self.engine.run(
+            self._run_engine(
+                _turn_note(msg.post_answer, msg.written_to_agent),
                 session_id=session_id,
                 user_message=msg.text,
                 source=msg.channel_name,
@@ -394,11 +408,14 @@ class ChannelRouter:
 
         Every message in *pending* has the same actor, channel and reply
         target. The turn posts its answer only when every message asks for
-        it.
+        it. One message that is written to the agent makes the turn one
+        that is: its answer streams, and the turn has no note about the
+        ``no_reply`` tool.
         """
         last_msg = pending[-1][0]
         sender_id = last_msg.sender_id
         post_answer = all(m.post_answer for m, _ in pending)
+        written_to_agent = any(m.written_to_agent for m, _ in pending)
 
         # Combine texts (each message on its own line)
         combined_text = "\n\n".join(m.text for m, _ in pending)
@@ -422,10 +439,14 @@ class ChannelRouter:
                 (i for i in (_message_id(m) for m, _ in reversed(pending)) if i is not None),
                 None,
             )
-            listener = await self._setup_streaming(channel, sender_id, session_id, message_id)
+            listener = await self._setup_streaming(
+                channel, sender_id, session_id, message_id,
+                stream=written_to_agent,
+            )
 
         task = asyncio.create_task(
-            self.engine.run(
+            self._run_engine(
+                _turn_note(post_answer, written_to_agent),
                 session_id=session_id,
                 user_message=combined_text,
                 source=last_msg.channel_name,
@@ -443,6 +464,15 @@ class ChannelRouter:
             if task.done() and not task.cancelled():
                 return task.result()
             return ""
+
+    async def _run_engine(self, note: str | None, **run: Any) -> str:
+        """Run the engine for a turn, with *note* added to the model's input
+        of the turn. The note is not stored (see
+        :func:`~nerve.agent.engine.turn_options`). The options are those of
+        the task that makes the run, so this is the body of the turn's task.
+        """
+        with turn_options(note=note):
+            return await self.engine.run(**run)
 
     async def _show_typing(
         self, channel: BaseChannel, target: str, channel_name: str,
@@ -911,12 +941,16 @@ class ChannelRouter:
         target: str,
         session_id: str,
         message_id: str | None = None,
+        *,
+        stream: bool = True,
     ) -> TurnListener:
         """Create the streaming adapter of a channel response, as the
         listener of the turn's run. The engine puts it on the session's
         channel only while that run holds the session's run lock: a run that
         waits in the turn queue gets nothing of the turn before it.
-        *message_id* is the message that the turn answers, for its done mark."""
-        adapter = StreamAdapter(channel, target, session_id, message_id)
+        *message_id* is the message that the turn answers, for its done mark.
+        With *stream* false, the answer is one message when the turn ends,
+        also in a channel that streams."""
+        adapter = StreamAdapter(channel, target, session_id, message_id, stream=stream)
         await adapter.initialize()
         return TurnListener(f"{channel.name}:{target}", adapter.on_event)

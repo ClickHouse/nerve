@@ -3,12 +3,17 @@
 Each inbound message gets a StreamAdapter that handles the response lifecycle:
 - For channels with STREAMING + edit support (Telegram): sends a placeholder,
   accumulates tokens, edits periodically, sends final edit on "done".
-- For all other channels, and when no placeholder was created: accumulates
-  everything, sends once on "done".
+- For all other channels, for a turn that does not stream its answer, and
+  when no placeholder was created: accumulates everything, sends once on
+  "done".
+
+A turn that ends without text posts nothing, and its placeholder is deleted.
+A turn in which the agent called the ``no_reply`` tool posts nothing either,
+whatever text it holds, and no error (see :meth:`AgentEngine.mark_no_reply`).
 
 A channel with a typing indicator also gets ``send_done`` for the message
 that the turn answered, after the answer of a turn that completed, also when
-that answer could not be sent.
+that answer could not be sent or the turn posts none.
 """
 
 from __future__ import annotations
@@ -35,6 +40,9 @@ class StreamAdapter:
     Created per inbound message by the ChannelRouter. It is the listener of
     that message's run (``TurnListener``), so it gets the events of that
     run's turn only.
+
+    With ``stream=False`` the answer is not shown while the agent writes it,
+    also in a channel that streams: no placeholder, one message at the end.
     """
 
     def __init__(
@@ -43,6 +51,8 @@ class StreamAdapter:
         target: str,
         session_id: str,
         message_id: str | None = None,
+        *,
+        stream: bool = True,
     ):
         self.channel = channel
         self.target = target
@@ -58,9 +68,12 @@ class StreamAdapter:
         # Set by a tool call: the next text starts a new paragraph.
         self._tool_since_text: bool = False
 
+        # Set by the no_reply tool: the turn posts nothing from here on.
+        self._no_reply: bool = False
+
         # Precompute capability checks
         self._supports_streaming = (
-            ChannelCapability.STREAMING in channel.capabilities
+            stream and ChannelCapability.STREAMING in channel.capabilities
         )
         self._supports_edit = channel.constraints.supports_message_edit
         self._edit_interval = channel.constraints.min_edit_interval
@@ -113,6 +126,9 @@ class StreamAdapter:
         elif msg_type == "error":
             await self._handle_error(message.get("error", "unknown"))
 
+        elif msg_type == "no_reply":
+            await self._handle_no_reply()
+
         elif msg_type == "interaction":
             await self._handle_interaction(message)
 
@@ -125,6 +141,8 @@ class StreamAdapter:
     # ------------------------------------------------------------------ #
 
     async def _handle_token(self, content: str) -> None:
+        if self._no_reply:
+            return
         if self._tool_since_text and self._buffer:
             self._buffer += "\n\n"
         self._tool_since_text = False
@@ -159,12 +177,37 @@ class StreamAdapter:
             except Exception:
                 pass  # Edit failures are non-fatal
 
+    async def _handle_no_reply(self) -> None:
+        """The agent called the ``no_reply`` tool: the turn posts nothing,
+        neither the text before the call nor the text after it. The
+        placeholder goes now, not when the turn ends."""
+        self._no_reply = True
+        self._buffer = ""
+        await self._delete_placeholder()
+
+    async def _delete_placeholder(self) -> None:
+        """Delete the placeholder, when there is one. A failure leaves it."""
+        async with self._edit_lock:
+            placeholder_id, self._placeholder_id = self._placeholder_id, None
+            if placeholder_id is None:
+                return
+            try:
+                await self.channel.delete_message(self.target, placeholder_id)
+            except Exception as e:
+                logger.debug("Placeholder not deleted in %s: %s", self.target, e)
+
     async def _handle_done(self) -> None:
+        if self._no_reply:
+            return
+        if not self._normalize_text(self._buffer):
+            # A turn without text posts nothing.
+            await self._delete_placeholder()
+            return
         if self._supports_streaming and self._supports_edit and self._placeholder_id:
             # Send final text as a new message (triggers notification),
             # then delete the streaming placeholder.
             async with self._edit_lock:
-                text = self._normalize_text(self._buffer) or "(no response)"
+                text = self._normalize_text(self._buffer)
                 formatted = self.channel.format_response(text)
                 placeholder_id = self._placeholder_id
                 try:
@@ -188,17 +231,17 @@ class StreamAdapter:
                 except Exception:
                     pass  # Duplicate is better than lost response
         else:
-            # No placeholder exists: the channel does not stream, it cannot
-            # edit, or the placeholder was not created. Nothing has shown the
-            # response yet, so send it as one message.
+            # No placeholder exists: the channel does not stream, the turn
+            # does not, the channel cannot edit, or the placeholder was not
+            # created. Nothing has shown the response yet, so send it as one
+            # message.
             text = self._normalize_text(self._buffer)
-            if text:
-                formatted = self.channel.format_response(text)
-                await self.channel.send(OutboundMessage(
-                    target=self.target,
-                    text=formatted,
-                    session_id=self.session_id,
-                ))
+            formatted = self.channel.format_response(text)
+            await self.channel.send(OutboundMessage(
+                target=self.target,
+                text=formatted,
+                session_id=self.session_id,
+            ))
 
     async def _mark_done(self) -> None:
         if not self._supports_typing or self.message_id is None:
@@ -209,6 +252,10 @@ class StreamAdapter:
             logger.debug("Done mark failed for %s: %s", self.target, e)
 
     async def _handle_error(self, error: str) -> None:
+        if self._no_reply:
+            # The turn posts nothing, so its failure is not posted either.
+            # The error stays in the session.
+            return
         error_text = f"Error: {error}"
         if self._supports_streaming and self._supports_edit and self._placeholder_id:
             async with self._edit_lock:

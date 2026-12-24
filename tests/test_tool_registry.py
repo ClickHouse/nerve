@@ -160,7 +160,7 @@ class TestDefaultRegistry:
             # sources
             "list_sources", "poll_source",
             # notifications
-            "notify", "ask_user", "react", "send_sticker", "send_file",
+            "notify", "ask_user", "react", "no_reply", "send_sticker", "send_file",
             "send_channel_message", "list_channel_conversations", "read_channel_messages",
             "read_channel_file", "delete_channel_message",
             # forms

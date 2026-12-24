@@ -1,6 +1,7 @@
-"""Hosted channel parts that need no stream: content, the line that names the
-author of a turn, stream choice, caches, the text, reaction, and button
-helpers of outbound operations, and the extraction of attachments."""
+"""Hosted channel parts that need no stream: content, which events are
+written to the agent, the line that names the author of a turn, stream
+choice, caches, the text, reaction, and button helpers of outbound
+operations, and the extraction of attachments."""
 
 from __future__ import annotations
 
@@ -20,7 +21,14 @@ from nerve.agent.backends.images import MAX_IMAGE_BYTES
 from nerve.channels.archives import MAX_TEXT_SIZE
 from nerve.channels.hosted import attachments as hosted_attachments
 from nerve.channels.hosted.attachments import extract_attachments
-from nerve.channels.hosted.channel import author_note, describe_attachments, describe_author, render_content, target_words
+from nerve.channels.hosted.channel import (
+    author_note,
+    describe_attachments,
+    describe_author,
+    render_content,
+    target_words,
+    written_to_agent,
+)
 from nerve.channels.hosted.contract import ContentPart
 from nerve.channels.hosted.contract.model import (
     MAX_ACTION_ELEMENTS,
@@ -137,6 +145,37 @@ class TestRenderContent:
         ]))
 
         assert rendered == "@channel"
+
+
+def event(
+    parts: list[dict[str, Any]], *, kind: str = "message", conversation: str = "channel",
+) -> types.SimpleNamespace:
+    """What :func:`written_to_agent` reads of an event."""
+    return types.SimpleNamespace(
+        kind=kind, conversation=types.SimpleNamespace(kind=conversation), content=content(parts),
+    )
+
+
+class TestWrittenToAgent:
+    """A direct message and a message that mentions the agent are written to it. A reply in a
+    thread starts a turn without a mention, and so does a reaction."""
+
+    @pytest.mark.parametrize(("subject", "written"), [
+        (event(MESSAGE), True),
+        (event(MESSAGE_UTF8, conversation="direct"), True),
+        (event([text("is it done?")]), False),
+        # A mention of another member.
+        (event(MESSAGE_UTF8), False),
+        # The agent's ID without the flag of the gateway.
+        (event([reference(kind="mention", mention_kind="user", id="U_FIXTURE_AGENT", label="Nerve")]), False),
+        (event([], kind="reaction_added"), False),
+        (event([], kind="reaction_added", conversation="direct"), False),
+    ], ids=[
+        "mention", "direct", "no_mention", "mention_of_another", "mention_without_the_flag", "reaction",
+        "reaction_in_a_direct_conversation",
+    ])
+    def test_which_events_are(self, subject, written):
+        assert written_to_agent(subject) is written
 
 
 class TestAuthorNote:

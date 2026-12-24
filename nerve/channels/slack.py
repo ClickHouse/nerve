@@ -1028,15 +1028,29 @@ class SlackChannel(BaseChannel):
         running a session for — otherwise adding the bot to a busy channel
         would start an agent turn for every remark in it.
         """
-        if channel_type == "im":
-            return True
-        if event.get("type") == "app_mention":
-            return True
-        if self._bot_user_id and f"<@{self._bot_user_id}>" in (event.get("text") or ""):
+        if self._written_to_agent(event, channel_type):
             return True
         if event.get("thread_ts"):
             return bool(await self.router.get_last_session(channel_key))
         return False
+
+    def _written_to_agent(self, event: dict[str, Any], channel_type: str) -> bool:
+        """Whether a message is a direct message or mentions the bot.
+
+        A message that continues a thread starts a turn without either (see
+        :meth:`_should_answer`). Its turn often needs no answer, and its
+        text does not show that the mention is missing: the bot's own
+        mention is stripped from every message, with a label or without
+        (:func:`slack_to_plain`).
+        """
+        if channel_type == "im":
+            return True
+        if event.get("type") == "app_mention":
+            return True
+        if not self._bot_user_id:
+            return False
+        text = event.get("text") or ""
+        return f"<@{self._bot_user_id}>" in text or f"<@{self._bot_user_id}|" in text
 
     @property
     def observation(self) -> ObservationPolicy:
@@ -1266,6 +1280,11 @@ class SlackChannel(BaseChannel):
             session_id=session_id,
             metadata=metadata,
             conversation_title=next(iter(conversation.names), ""),
+            # A reply that goes to the session of a notification card is
+            # written to the agent too. Any other reply in a thread often
+            # needs no answer: the router then posts no placeholder and
+            # names the no_reply tool.
+            written_to_agent=bool(session_id) or self._written_to_agent(event, channel_type),
         )
 
         try:
@@ -1282,10 +1301,12 @@ class SlackChannel(BaseChannel):
                 if msg.session_id is None:
                     raise
                 # The notification's session closed after the check. The
-                # message goes once more, to where it goes without a card.
+                # message goes once more, to where it goes without a card,
+                # and is written to the agent only as a message without one.
                 target = format_target(channel_id, thread_ts)
                 msg.channel_key, msg.sender_id = f"slack:{target}", target
                 msg.session_id = None
+                msg.written_to_agent = self._written_to_agent(event, channel_type)
                 self._cache_message(
                     ts, target,
                     slack_to_plain(event.get("text") or "", self._bot_user_id),
@@ -1366,6 +1387,8 @@ class SlackChannel(BaseChannel):
             sender_id=target,
             text=text,
             metadata={},
+            # A reaction often needs no answer: see written_to_agent.
+            written_to_agent=False,
         )
         try:
             await self.router.handle_message(msg)

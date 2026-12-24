@@ -1,6 +1,7 @@
 """Notification tool handlers — notify, ask_user, propose_action, react,
-send_sticker, send_file, send_channel_message, list_channel_conversations,
-read_channel_messages, read_channel_file, delete_channel_message.
+no_reply, send_sticker, send_file, send_channel_message,
+list_channel_conversations, read_channel_messages, read_channel_file,
+delete_channel_message.
 
 Most of these need ``ctx.session_id`` so the channel router can deliver to
 the correct chat (web, Telegram). The session_id arrives via
@@ -15,6 +16,10 @@ the messages of a conversation or a thread with the same addressing: the
 channel gateway decides what may be read, and the result marks the messages
 as the words of others. ``delete_channel_message`` addresses one post by
 conversation and message ID. Slack checks who posted it.
+
+``no_reply`` keeps the answer of the turn that calls it out of the channel
+conversation: the engine gives the mark to the listener that posts that
+answer (:meth:`AgentEngine.mark_no_reply`).
 
 ``propose_action`` files an ``approval``-kind notification whose answer
 routes through a server-side dispatcher (``ctx.notification_service``)
@@ -40,6 +45,7 @@ from nerve.agent.tools.schemas import (
     ASK_USER_SCHEMA,
     DELETE_CHANNEL_MESSAGE_SCHEMA,
     LIST_CHANNEL_CONVERSATIONS_SCHEMA,
+    NO_REPLY_SCHEMA,
     NOTIFICATION_SILENCE_SCHEMA,
     NOTIFY_SCHEMA,
     PROPOSE_ACTION_SCHEMA,
@@ -434,6 +440,27 @@ async def react_handler(ctx: ToolContext, args: dict) -> ToolResult:
     except Exception as e:
         logger.error("react tool failed: %s", e)
         return ToolResult.text(f"Failed to set reaction: {e}")
+
+
+# What the no_reply tool answers. Both end with what to do next: after a turn
+# that ends without text, the Claude Code CLI (2.1.354) asks the model once
+# more for visible output.
+NO_REPLY_HELD = (
+    "This turn posts no reply: nothing that you write in it goes to the "
+    "conversation. End the turn with one short line that says why; it stays "
+    "in the session."
+)
+NO_REPLY_NOTHING_HELD = (
+    "Nothing changed: the answer of this turn is not posted to a channel "
+    "conversation, so there is nothing to hold back. Go on as usual."
+)
+
+
+async def no_reply_handler(ctx: ToolContext, args: dict) -> ToolResult:
+    if not ctx.engine:
+        return ToolResult.text("Engine not available.")
+    held = await ctx.engine.mark_no_reply(ctx.session_id)
+    return ToolResult.text(NO_REPLY_HELD if held else NO_REPLY_NOTHING_HELD)
 
 
 async def send_sticker_handler(ctx: ToolContext, args: dict) -> ToolResult:
@@ -919,6 +946,26 @@ REACT_SPEC = ToolSpec(
     handler=react_handler,
 )
 
+NO_REPLY_SPEC = ToolSpec(
+    name="no_reply",
+    description=(
+        "Post no reply for this turn in the chat conversation. "
+        "Use it when a message in a chat channel (Slack, Telegram) needs no reply from you: "
+        "people who talk to each other, a message for somebody else, an acknowledgement "
+        "such as thanks or ok, a reaction that asks nothing. "
+        "After the call, nothing that you write in this turn is posted, neither the text "
+        "before the call nor the text after it. Call it before you write: a channel that "
+        "streams answers shows your text until the call. When the turn holds several "
+        "messages, call it only when none of them needs a reply. Call it in place of an "
+        "empty answer or of a sentence such as 'no reply needed', which would be posted. "
+        "What you send with a tool (react, send_file, send_channel_message) still goes "
+        "out. In a turn whose answer is not posted to a channel (the web chat, a cron "
+        "job), the call changes nothing."
+    ),
+    input_schema=NO_REPLY_SCHEMA,
+    handler=no_reply_handler,
+)
+
 SEND_STICKER_SPEC = ToolSpec(
     name="send_sticker",
     description=(
@@ -1039,6 +1086,7 @@ NOTIFICATION_SPECS = [
     PROPOSE_ACTION_SPEC,
     NOTIFICATION_SILENCE_SPEC,
     REACT_SPEC,
+    NO_REPLY_SPEC,
     SEND_STICKER_SPEC,
     SEND_FILE_SPEC,
     SEND_CHANNEL_MESSAGE_SPEC,

@@ -295,7 +295,7 @@ def batching_router(recorder: Recorder, *channels: Any) -> ChannelRouter:
         router._channels[channel.name] = channel
 
     async def stream(
-        channel: Any, target: str, session_id: str, message_id: str | None = None,
+        channel: Any, target: str, session_id: str, message_id: str | None = None, *, stream: bool = True,
     ) -> None:
         recorder.streams.append((channel.name, target))
 
