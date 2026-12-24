@@ -791,8 +791,8 @@ class CronService:
             logger.info("Scheduled job: %s (%s)", job.id, job.schedule)
 
         # Register source runners (pure ingestors — no engine needed)
-        self._register_source_runners()
-        await self._restore_source_streaks()
+        if self._register_source_runners():
+            await self._restore_source_streaks(self._source_runners)
 
         # Daily cleanup of expired messages and consumer cursors
         self.scheduler.add_job(
@@ -1200,17 +1200,21 @@ class CronService:
         pinned.sync = pinned_sync
         return pinned
 
-    def _register_source_runners(self) -> None:
+    def _register_source_runners(self) -> bool:
         """Build + schedule source runners at startup. Swallows errors so a bad
-        source config never crashes the daemon boot."""
+        source config never crashes the daemon boot. Returns whether the
+        runners were built."""
+        built = False
         try:
             from nerve.sources.registry import build_source_runners
 
             self._source_runners = build_source_runners(self._source_config(), self.db)
+            built = True
             self._wire_source_runners(self._source_runners)
             self._schedule_source_runners(self._source_runners)
         except Exception as e:  # noqa: BLE001 — boot must not fail on a bad source
             logger.warning("Failed to register source runners: %s", e, exc_info=True)
+        return built
 
     def _wire_source_runners(self, runners: list) -> None:
         """Have each runner make the cursors of the jobs gated on its source
@@ -1223,17 +1227,17 @@ class CronService:
             )
             runner.on_health_change = functools.partial(self._source_health_changed, runner)
 
-    async def _restore_source_streaks(self) -> None:
-        """Give each source runner the streak of failures that its source had
-        when Nerve stopped, and delete the streaks of the sources without a
-        runner."""
-        runners = {runner.source.source_name: runner for runner in self._source_runners}
+    async def _restore_source_streaks(self, runners: list) -> None:
+        """Give each of *runners* the stored streak of failures of its source,
+        and delete the streaks of the sources without a runner."""
+        restored = {runner.source.source_name: runner for runner in runners}
+        known = {runner.source.source_name for runner in self._source_runners}
         try:
             for row in await self.db.list_source_failures():
                 source = row.pop("source")
-                if source in runners:
-                    runners[source].health.restore(**row)
-                else:
+                if source in restored:
+                    restored[source].health.restore(**row)
+                elif source not in known:
                     await self.db.clear_source_failures(source)
         except Exception:  # noqa: BLE001 - the sources run without it
             logger.warning("Could not restore the failures of the sources", exc_info=True)
@@ -1306,17 +1310,21 @@ class CronService:
             for runner in self._source_runners:
                 runner.on_health_change = None
                 health[runner.source.source_name] = runner.health
+            added = []
             for runner in new_runners:
-                kept = health.pop(runner.source.source_name, None)
-                if kept is not None:
+                kept = health.get(runner.source.source_name)
+                if kept is None:
+                    added.append(runner)
+                else:
                     runner.health = copy.copy(kept)
                     runner.health.backoff_until = None
             self._source_runners = new_runners
             self._wire_source_runners(new_runners)
             self._apply_source_runners(planned)
             new_ids = {runner.job_id for runner, _, _ in planned}
-            for source in health:  # those that are gone
-                await self._store_source_streak(source, None)
+            # An added source has a stored streak when the runners could not be
+            # built at the start.
+            await self._restore_source_streaks(added)
         self._schedule_changed()
         return {
             "sources": sorted(new_ids),

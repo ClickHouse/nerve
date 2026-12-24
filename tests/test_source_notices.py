@@ -245,6 +245,21 @@ async def test_a_source_that_is_removed_starts_again_when_it_comes_back(instance
     assert instance.told() == [FAILED]
 
 
+async def test_a_failed_start_of_the_sources_keeps_their_streaks(instance, monkeypatch):
+    await instance.run("refused", "refused")
+    since = instance.runner.health.failing_since
+    with monkeypatch.context() as broken:
+        broken.setattr(registry, "build_source_runners", MagicMock(side_effect=ValueError("bad config")))
+        await instance.restart()
+        assert instance.service._source_runners == []
+
+    await instance.service.reload_sources()
+
+    assert (await instance.service.job_health()).failing[0].since == since
+    await instance.run(None)
+    assert instance.told() == [FAILED, WORKS_AGAIN]
+
+
 async def test_the_streak_is_stored_without_the_error_text(instance):
     await instance.run("refused: a private address")
 
