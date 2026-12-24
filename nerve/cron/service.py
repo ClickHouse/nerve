@@ -3374,18 +3374,22 @@ class CronService:
         return {"next": tick.as_dict() if tick else None, "jobs": jobs}
 
     async def scheduled_jobs(self, max_runs: int) -> tuple[ScheduledJob, ...]:
-        """The jobs that :meth:`job_health` counts, each with its
-        next time in the schedule and its last *max_runs* finished runs
-        (:meth:`Database.get_finished_cron_runs`).
+        """The jobs that :meth:`job_health` counts, each with its next time in
+        the schedule and its last *max_runs* finished runs
+        (:meth:`Database.get_finished_cron_runs`). An id that the
+        configuration has more than once is one job here, as on the
+        scheduler: the last enabled entry.
 
         A gate can still skip the run at that time. A workflow job has no
         runs here: its run log says only that the run was launched. The runs
         of a persistent job have no cost, because they share a session.
         """
-        jobs = [job for job in self._jobs if job.enabled]
-        workflows = {job.id for job in jobs if job.workflow is not None}
-        persistent = {job.id for job in jobs if job.session_mode == "persistent"}
-        job_ids = [job.id for job in jobs] + [runner.job_id for runner in self._source_runners]
+        jobs = {job.id: job for job in self._jobs if job.enabled}
+        workflows = {job.id for job in jobs.values() if job.workflow is not None}
+        persistent = {job.id for job in jobs.values() if job.session_mode == "persistent"}
+        job_ids = list(dict.fromkeys(
+            [*jobs, *(runner.job_id for runner in self._source_runners)],
+        ))
         logged = await self.db.get_finished_cron_runs(
             [job_id for job_id in job_ids if job_id not in workflows], max_runs,
         )

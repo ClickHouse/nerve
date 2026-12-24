@@ -383,9 +383,12 @@ def scheduled_jobs_summary(
         ],
     }
     if jobs is not None:
-        summary["jobs"] = [
-            _reported_job(job) for job in _in_report_order(jobs, failing)[:MAX_LISTED_JOBS]
-        ]
+        # Two ids can have the same name in this form. A reader finds a job by
+        # its name, so each name is listed once.
+        by_name: dict[str, ScheduledJob] = {}
+        for job in _in_report_order(jobs, failing):
+            by_name.setdefault(_job_name(job.job_id), job)
+        summary["jobs"] = [_reported_job(job) for job in list(by_name.values())[:MAX_LISTED_JOBS]]
     return summary
 
 

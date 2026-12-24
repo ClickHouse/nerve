@@ -115,7 +115,7 @@ the same job in both lists by its name.
 
 | Field | Meaning |
 |-------|---------|
-| `jobs[].name` | The name, in the form of `failing[].name`. |
+| `jobs[].name` | The name, in the form of `failing[].name`. Each name is listed once: when two job ids give the same name, the first one in the order above stays. |
 | `jobs[].nextRunAt` | The next time in the schedule of the job, in UTC. It can be earlier than `nextScheduledAt`, which leaves out the runs that a gate would skip. Absent when the job has no next time. |
 | `jobs[].runs` | The last 14 finished runs in the [run history](cron.md), oldest first. Empty when there is none. Absent for a workflow job, whose history says only that the run was launched. |
 | `runs[].startedAt` | When the run started, in UTC. |

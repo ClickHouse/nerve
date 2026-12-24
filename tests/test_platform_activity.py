@@ -1723,6 +1723,19 @@ def test_a_job_has_one_name_in_both_lists():
     assert re.fullmatch(r"[A-Za-z0-9._:-]{1,64}", name)
 
 
+def test_two_jobs_with_the_same_name_are_listed_once():
+    jobs = (
+        ScheduledJob("daily_report", NOON, (_finished(),)),
+        ScheduledJob("daily report", None, (_finished(status="error"),)),
+    )
+    failing = (_failing("daily report", NOON),)
+    summary = scheduled_jobs_summary(JobHealth(running=True, total=2, failing=failing), jobs)
+
+    assert [(job["name"], job["runs"][0]["result"]) for job in summary["jobs"]] == [
+        ("daily_report", "failed"),
+    ]
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("broken", ["fails", "is late"])
 async def test_without_the_runs_the_summary_still_names_the_failing_jobs(

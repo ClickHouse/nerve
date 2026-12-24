@@ -367,10 +367,14 @@ async def test_the_finished_runs_of_each_job_are_the_newest_oldest_first(db):
         await _add_log(db, "digest", "success", started=f"2030-01-01 0{hour}:00:00")
     await _add_log(db, "digest", "error", started="2030-01-01 04:00:00")
     await _add_log(db, "digest", "stopped", started="2030-01-01 05:00:00")
-    # A missed run, a run that goes on and the source runs that found nothing
-    # take the place of no other run.
+    # A missed run, a run that goes on, a run without an end and the source
+    # runs that found nothing take the place of no other run.
     await db.log_cron_missed("digest", "2030-01-01 06:00:00")
     await _add_log(db, "digest", None, started="2030-01-01 07:00:00")
+    await db._write(
+        "INSERT INTO cron_logs (job_id, started_at, status) "
+        "VALUES ('digest', '2030-01-01 08:00:00', 'success')",
+    )
     await _add_log(db, "source:mail", "success", started="2030-01-01 01:00:00", records=2)
     await _add_log(db, "source:mail", "error", started="2030-01-01 02:00:00", records=0)
     for hour in range(3, 9):
@@ -445,3 +449,23 @@ async def test_scheduled_jobs_have_their_next_time_and_their_runs(svc, db):
         ScheduledJob("audit", due, None),
         ScheduledJob("source:mail", due, (FinishedRun(ran, ran, "success", None),)),
     }
+
+
+async def test_a_job_id_that_is_configured_twice_is_one_scheduled_job(svc, db):
+    from types import SimpleNamespace
+
+    svc._jobs = [
+        _job("digest", session_mode="persistent"),
+        _job("digest"),
+        _job("digest", enabled=False),
+    ]
+    svc._source_runners = [SimpleNamespace(job_id="source:mail")] * 2
+    for hour in range(3):
+        log_id = await _add_log(db, "digest", "success", started=f"2030-01-01 0{hour}:00:00")
+        await _in_session(db, log_id, f"cron:digest:{hour}", 0.5)
+
+    jobs = await svc.scheduled_jobs(2)
+
+    assert [job.job_id for job in jobs] == ["digest", "source:mail"]
+    # The last enabled entry is the one that the scheduler runs.
+    assert [run.cost_usd for run in jobs[0].runs] == [0.5, 0.5]
