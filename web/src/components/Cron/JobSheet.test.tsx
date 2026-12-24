@@ -212,6 +212,17 @@ describe('the Active switch', () => {
     expect(listCronJobs).not.toHaveBeenCalled();
   });
 
+  it('reads Active when on and Paused when off, under the same name', () => {
+    const { unmount } = renderSheet();
+    expect(screen.getByRole('switch', { name: 'Active' })).toHaveTextContent('Active');
+    unmount();
+
+    renderSheet({ enabled: false });
+    const toggle = screen.getByRole('switch', { name: 'Active' });
+    expect(toggle).toHaveAttribute('aria-checked', 'false');
+    expect(toggle).toHaveTextContent('Paused');
+  });
+
   it('is not there for a source', () => {
     renderSheet({ id: 'source:mail', type: 'source', kind: 'source' });
     expect(screen.queryByRole('switch')).toBeNull();
