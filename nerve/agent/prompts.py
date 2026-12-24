@@ -7,12 +7,14 @@ from __future__ import annotations
 import dataclasses
 import json
 import logging
+import unicodedata
 from datetime import datetime
 from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
 
 from nerve.agent.sessions import INTERACTIVE_SOURCES
+from nerve.identity import Actor
 from nerve.memory import loom_prompts
 from nerve.skills.library_proposals import (
     LIBRARY_GUIDANCE,
@@ -1075,6 +1077,34 @@ def current_time_str(timezone_name: str = "America/New_York") -> str:
         return datetime.now(tz).strftime("%Y-%m-%d %H:%M %Z")
     except Exception:
         return datetime.now().strftime("%Y-%m-%d %H:%M")
+
+
+# The most characters of a name in the note of a message.
+MAX_SENDER_NAME_CHARS = 100
+
+
+def web_sender_name(actor: Actor | None, channel: str | None) -> str:
+    """The name of the person who wrote a message of the web chat, for the
+    per-turn message reminder, or ``""`` when the reminder names no one.
+
+    Several people can write in one session, and the text of a message does
+    not say who wrote it. Only a person with a display name is named: a
+    prompt that Nerve composed runs as the system actor. A message of
+    another channel is not named here (hosted Slack names the author in the
+    text of the turn). The name is display text that the person can choose,
+    so it is made fit for one line inside the reminder's tag, and control and
+    format characters (Unicode category C) go.
+    """
+    if channel != "web" or actor is None or not actor.is_human:
+        return ""
+    # Imported here: the package of the channels imports the engine.
+    from nerve.channels.uploads import label_text
+
+    name = "".join(
+        char for char in label_text(actor.display_name)
+        if char not in "<>" and not unicodedata.category(char).startswith("C")
+    )
+    return name[:MAX_SENDER_NAME_CHARS].strip()
 
 
 def _kilobytes(size: int) -> str:

@@ -93,6 +93,7 @@ from nerve.agent.prompts import (
     prepend_session_preamble,
     set_skill_manager,
     surface_excluded_tools,
+    web_sender_name,
 )
 from nerve.agent.session_titles import REPLACEABLE_SOURCES, STYLE_EXAMPLES, outcome_title
 from nerve.agent.spawn_policy import (
@@ -4088,7 +4089,10 @@ class AgentEngine:
         # request returns.
         pending.setdefault(session_id, []).append(steer)
         turn = TurnInput(
-            text=self._with_time_note(user_message, images), images=images,
+            text=self._with_time_note(
+                user_message, images, sender=web_sender_name(actor, channel),
+            ),
+            images=images,
         )
         try:
             taken = await client.steer(turn, steer.client_msg_id)
@@ -4130,11 +4134,16 @@ class AgentEngine:
         text: str,
         images: list[dict[str, Any]] | None,
         clock: TurnClock | None = None,
+        *,
+        sender: str = "",
     ) -> str:
         """``text`` with the wall-clock reminder of a turn's input: of the
         message that starts a turn (``_run_inner``) and of a steered one.
         ``clock``: the clock of the turn that the message starts; the note
-        then gives its start time and the next run of its cron job."""
+        then gives its start time and the next run of its cron job.
+        ``sender``: the name of the person who wrote the message (see
+        :func:`~nerve.agent.prompts.web_sender_name`), which the note then
+        gives first."""
         if not (text or images):
             return text
         if clock is None:
@@ -4144,7 +4153,8 @@ class AgentEngine:
             now = format_time(clock.started, clock.zone)
             sentence = next_run_sentence(clock.next_run_time(), clock.zone, clock.started)
             next_run = f".{sentence}" if sentence else ""
-        note = f"<system-reminder>Current time: {now}{next_run}</system-reminder>"
+        who = f"Message from: {sender}. " if sender else ""
+        note = f"<system-reminder>{who}Current time: {now}{next_run}</system-reminder>"
         return f"{text}\n\n{note}" if text else note
 
     async def _deliver_steer(
@@ -6465,7 +6475,10 @@ class AgentEngine:
             # The turn's clock starts here; the notes after its tool calls
             # count from this time (see _start_turn_clock).
             clock = self._start_turn_clock(session_id, next_run=next_run)
-            query_text = self._with_time_note(user_message, images, clock)
+            # In the web chat the reminder also names the person who wrote the
+            # message. An internal trigger is no one's message.
+            sender = "" if internal else web_sender_name(actor, channel)
+            query_text = self._with_time_note(user_message, images, clock, sender=sender)
             # A note of the sender of the turn (spawned sessions: the spend
             # so far), not stored either.
             turn_note = _current_turn_options().note
