@@ -12,9 +12,9 @@ cuts it: the title, the first lines of the body, the agent name, and the
 silent flag after quiet hours. The gateway applies its own display limits
 again and builds the push.
 
-The hand-over does not wait for a stream and does not retry. No connection,
-or an outcome other than ``succeeded``, gives no delivery. The logs name the
-notification and the outcome, never the text.
+The hand-over waits for a stream only when the caller gives a time for it, and
+it does not retry. No connection, or an outcome other than ``succeeded``, gives
+no delivery. The logs name the notification and the outcome, never the text.
 """
 
 from __future__ import annotations
@@ -83,13 +83,20 @@ async def hand_over(
     body: str,
     priority: str,
     silent: bool,
+    stream_wait: float = 0.0,
 ) -> bool:
     """Hand one notification over to the platform. True when the gateway took it.
 
     *runtime* is the hosted channel runtime, or ``None`` when Nerve has none.
+    *stream_wait* is how many seconds the hand-over may wait for a stream.
     """
     operations = getattr(runtime, "operations", None)
-    connections = sorted(operations.streams.connections(PLATFORM_NOTIFY)) if operations else []
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + stream_wait
+    connections = (
+        sorted(await operations.connections(PLATFORM_NOTIFY, stream_wait=stream_wait))
+        if operations else []
+    )
     if not connections:
         logger.debug(
             "No connection advertises %s; notification %s gets no push", PLATFORM_NOTIFY, notification_id,
@@ -104,7 +111,8 @@ async def hand_over(
         # A value that the gateway refuses would close the stream.
         operation.validate()
         await operations.perform(
-            connections[0], PLATFORM_NOTIFY, operation, rate_limit_retries=0, stream_wait=0,
+            connections[0], PLATFORM_NOTIFY, operation, rate_limit_retries=0,
+            stream_wait=max(0.0, deadline - loop.time()),
         )
     except Rejected as error:
         logger.info("Notification %s gets no push: %s", notification_id, error.reason)
