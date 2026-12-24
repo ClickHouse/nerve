@@ -81,8 +81,8 @@ When a job fails:
   keeps 14 days of runs, so a longer streak counts from its oldest run kept.
 - **Source runner:** its circuit breaker counts failures. A source that backs
   off logs the runs it skips as successful runs that found nothing, so the
-  history cannot tell. The breaker lives in memory: after a restart, a streak
-  counts from its first failure since then.
+  history cannot tell. The streak goes on after a restart (see
+  [When a source fails](sources.md#when-a-source-fails)).
 - **Workflow job:** never reported as failing. Its run history says only that
   the run was launched.
 
@@ -132,7 +132,7 @@ expires on its own after its lifetime.
 | `nerve-backup` | The scheduled backup (`backup.*`) writes and prunes bundles. |
 | `nerve-background` | Any session has a live background agent or task, that is anything still starting, running or stopping in the session's [Agents panel](agents.md): sub-agents, workflows, background shells, monitors, teammates, remote agents and MCP tasks that an agent started. The lease is held after the turn that started them has ended. A task that never ends on its own, such as a dev server in a background shell or a monitor, keeps the machine awake until it is stopped. |
 | `nerve-delivery` | A cron job waits to run for newly delivered source records, from the delivery to the end of that run (see [Runs on delivery](cron.md#runs-on-delivery)). The wait before the run is not a scheduled task, so without the lease the machine could be parked in it. |
-| `nerve-notice` | A notice about a cron job goes out. It can wait up to 10 seconds for a stream of the channel gateway after the run has ended (see [Failure notices](cron.md#failure-notices)). |
+| `nerve-notice` | A notice about a cron job or a source goes out. It can wait up to 10 seconds for a stream of the channel gateway after the run has ended (see [Failure notices](cron.md#failure-notices)). |
 
 Not covered by a lease:
 

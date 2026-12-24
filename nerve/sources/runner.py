@@ -22,7 +22,7 @@ import os
 import signal
 import tempfile
 from collections import OrderedDict
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
 from typing import TYPE_CHECKING, Any, Awaitable, Callable
 
@@ -49,9 +49,10 @@ class SourceHealth:
     state: str = "healthy"  # healthy | degraded | open
     backoff_until: datetime | None = None
     # When the first failure of the current streak happened, or None while
-    # the last run succeeded. Kept in memory like the rest: after a restart
-    # a streak counts from its first failure since the restart.
+    # the last run succeeded.
     failing_since: datetime | None = None
+    # Whether the user was told of the current streak.
+    notified: bool = False
 
     # Thresholds
     DEGRADED_AFTER: int = 2
@@ -68,6 +69,7 @@ class SourceHealth:
         self.state = "healthy"
         self.backoff_until = None
         self.failing_since = None
+        self.notified = False
         return prev if prev != "healthy" else None
 
     def record_failure(self, error: str) -> str | None:
@@ -79,11 +81,7 @@ class SourceHealth:
         if self.failing_since is None:
             self.failing_since = self.last_error_at
 
-        # State transitions
-        if self.consecutive_failures >= self.OPEN_AFTER:
-            self.state = "open"
-        elif self.consecutive_failures >= self.DEGRADED_AFTER:
-            self.state = "degraded"
+        self._set_failing_state()
 
         # Compute backoff: min(30 * 2^(failures-1), 3600) seconds
         backoff_secs = min(
@@ -93,6 +91,23 @@ class SourceHealth:
         self.backoff_until = datetime.now(timezone.utc) + timedelta(seconds=backoff_secs)
 
         return self.state if self.state != prev else None
+
+    def restore(
+        self, *, failures: int, failing_since: datetime, last_failure_at: datetime, notified: bool,
+    ) -> None:
+        """Go on with a streak of failures from before a restart, without a
+        backoff: the first run goes out as scheduled."""
+        self.consecutive_failures = failures
+        self.failing_since = failing_since
+        self.last_error_at = last_failure_at
+        self.notified = notified
+        self._set_failing_state()
+
+    def _set_failing_state(self) -> None:
+        if self.consecutive_failures >= self.OPEN_AFTER:
+            self.state = "open"
+        elif self.consecutive_failures >= self.DEGRADED_AFTER:
+            self.state = "degraded"
 
     @property
     def is_backed_off(self) -> bool:
@@ -234,15 +249,15 @@ class SourceRunner:
         self._lock = asyncio.Lock()
         self._condense_client: Any | None = None
         self.health = SourceHealth()
-        self._notification_service: Any | None = None
+        # Awaited after a run that failed, or that ended a streak of failures,
+        # with the health as it was before the run. The cron service sets it,
+        # to keep the streak and to tell the user
+        # (CronService._source_health_changed).
+        self.on_health_change: Callable[[SourceHealth], Awaitable[None]] | None = None
         # Awaited before each batch of records is stored. The cron service
         # sets it, to make the cursors live that the jobs gated on this source
         # read (CronService._start_gate_cursors).
         self.before_store: Callable[[], Awaitable[None]] | None = None
-
-    def set_notification_service(self, service: Any) -> None:
-        """Set the notification service for degradation alerts."""
-        self._notification_service = service
 
     async def wait_until_idle(self) -> None:
         """Return once no run of this runner is in progress; at once when idle.
@@ -254,28 +269,6 @@ class SourceRunner:
         if self._lock.locked():
             async with self._lock:
                 pass
-
-    async def _notify_state_change(self, new_state: str) -> None:
-        """Send a notification when health state transitions."""
-        svc = self._notification_service
-        if not svc:
-            return
-        priority = "urgent" if new_state == "open" else "high"
-        title = f"Source {self.source.source_name}: {new_state}"
-        body = (
-            f"Circuit breaker is now **{new_state}** after "
-            f"{self.health.consecutive_failures} consecutive failures.\n"
-            f"Last error: {self.health.last_error or 'unknown'}"
-        )
-        try:
-            await svc.send_notification(
-                session_id="system",
-                title=title,
-                body=body,
-                priority=priority,
-            )
-        except Exception as e:
-            logger.warning("Failed to send health notification: %s", e)
 
     async def run(self) -> IngestResult:
         """Full ingestion cycle: fetch → preprocess → guardrail → persist → condense → drop hook → advance cursor.
@@ -303,6 +296,7 @@ class SourceRunner:
             result = await self._run_locked()
 
         # Update health state based on result
+        before = replace(self.health)
         if result.error:
             new_state = self.health.record_failure(result.error)
             if new_state:
@@ -310,7 +304,6 @@ class SourceRunner:
                     "Source %s: health transitioned to %s (%d consecutive failures)",
                     self.source.source_name, new_state, self.health.consecutive_failures,
                 )
-                await self._notify_state_change(new_state)
         else:
             prev_state = self.health.record_success()
             if prev_state:
@@ -318,6 +311,8 @@ class SourceRunner:
                     "Source %s: recovered from %s → healthy",
                     self.source.source_name, prev_state,
                 )
+        if self.on_health_change is not None and (result.error or before.consecutive_failures):
+            await self.on_health_change(before)
 
         return result
 

@@ -1607,6 +1607,31 @@ Running sync: all
 
 ## Monitoring
 
+### When a source fails
+
+A run of a source fails when Nerve cannot read the source or cannot store its
+records. The next run goes on from the last cursor that was stored. You get at
+most two notifications for a series of failed runs:
+
+- **Source `<name>` failed**, priority `high`, after the second failed run in a
+  row, with the first lines of the error. One failed run sends nothing, and
+  neither do the runs that fail after the second one.
+- **Source `<name>` works again**, priority `low`, after the first run that
+  succeeds. It comes only when the first notification was sent.
+
+Notification silences and channel levels apply to both. A silence rule that
+matches `Source <name>` mutes both.
+
+While a source fails, Nerve skips its scheduled runs for a time that doubles
+with each failure, from 30 seconds up to one hour. The state on the Sources
+page is `degraded` after two failed runs in a row and `open` after five.
+
+A restart does not end the series: the count, its start and whether you were
+notified are kept in the database. A restart and a reload of the sources end
+the wait, so the next run goes out as scheduled. A source that you remove from
+the config starts from zero when you add it again. `nerve sync` in a terminal
+sends no notification and does not change the count.
+
 ### Web UI
 The Sources page (`/sources`) has three tabs:
 - **Inbox** — Messages sorted by timestamp, with source-specific renderers (HTML for email, GitHub cards, markdown)
@@ -1618,6 +1643,7 @@ The Sources page (`/sources`) has three tabs:
 - `consumer_cursors` — Per (consumer, source) read position with TTL and session linking
 - `source_messages` — Inbox messages with `raw_content` (original HTML), `processed_content` (LLM-condensed), TTL-based expiry
 - `source_run_log` — Per-run diagnostics (records ingested, errors, timestamps)
+- `source_failures`: one row per source whose latest run failed: failed runs in a row, the time of the first and the latest, and whether the notification was sent. No error text
 - `channel_observations` — Push buffer for chat messages a channel collected for the inbox, drained by `ChannelSource`, and for the records of the hosted GitHub sources, drained by the `github` and `github_repos` runners. Trimmed toward a per-transport row target and TTL-swept by daily cleanup
 - `cron_logs` — Job execution history (source jobs use `source:<name>` as job ID)
 

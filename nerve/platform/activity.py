@@ -32,7 +32,7 @@ What is sent:
   :func:`keep_awake`; :data:`LEASE_BACKGROUND` is held while any session has
   a live background agent, :data:`LEASE_DELIVERY` while a cron job waits
   to run for newly delivered source records, and :data:`LEASE_NOTICE` while a
-  notice about a job goes out.
+  notice about a job or a source goes out.
 
 Every request is best effort: a failure is logged (at INFO the first time,
 then at DEBUG at most every few minutes) and never reaches the work it

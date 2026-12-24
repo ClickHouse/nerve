@@ -20,12 +20,13 @@ from nerve.config_reload import (
     reload_failures,
 )
 from nerve.cron.service import CronService
+from nerve.sources.runner import SourceHealth
 
 def _fake_runner(job_id, source_name):
     return SimpleNamespace(
         job_id=job_id,
         source=SimpleNamespace(source_name=source_name),
-        set_notification_service=lambda *a, **k: None,
+        health=SourceHealth(),
     )
 
 
@@ -85,19 +86,6 @@ class TestReloadSources:
             await svc.reload_sources()
         # Old source still scheduled — built new BEFORE removing old.
         assert svc.scheduler.get_job("source:gmail") is not None
-
-    @pytest.mark.asyncio
-    async def test_notification_service_rewired_on_reload(self, svc, monkeypatch):
-        wired = []
-        runner = SimpleNamespace(
-            job_id="source:gmail",
-            source=SimpleNamespace(source_name="gmail"),
-            set_notification_service=lambda ns: wired.append(ns),
-        )
-        monkeypatch.setattr(registry, "build_source_runners", lambda config, db: [runner])
-        svc.notification_service = object()
-        await svc.reload_sources()
-        assert wired == [svc.notification_service]
 
 
 class TestReloadAll:
