@@ -22,13 +22,20 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta, timezone
 from typing import Any
 
+import httpx
 import pytest
 import pytest_asyncio
 
 import nerve.config
 from nerve.agent.sessions import SessionManager
 from nerve.config import NerveConfig, PlatformConfig
-from nerve.cron.service import FailingJob, JobHealth, ScheduledTick
+from nerve.cron.service import (
+    FailingJob,
+    FinishedRun,
+    JobHealth,
+    ScheduledJob,
+    ScheduledTick,
+)
 from nerve.platform import activity
 from nerve.platform.activity import (
     LEASE_BACKGROUND,
@@ -36,6 +43,8 @@ from nerve.platform.activity import (
     LEASE_CONFIG_SYNC,
     LEASE_MEMORIZE,
     MAX_FAILING_JOBS,
+    MAX_JOB_RUNS,
+    MAX_LISTED_JOBS,
     ActivityReporter,
     activity_socket_present,
     keep_awake,
@@ -237,6 +246,11 @@ class FakeCron:
         self.health_calls = 0
         self.health_hold: asyncio.Event | None = None
         self.health_fail = False
+        # The same for scheduled_jobs.
+        self.jobs: tuple[ScheduledJob, ...] = ()
+        self.jobs_calls = 0
+        self.jobs_hold: asyncio.Event | None = None
+        self.jobs_fail = False
 
     async def job_health(self) -> JobHealth:
         self.health_calls += 1
@@ -245,6 +259,15 @@ class FakeCron:
         if self.health_fail:
             raise RuntimeError("database broke")
         return self.health
+
+    async def scheduled_jobs(self, max_runs: int) -> tuple[ScheduledJob, ...]:
+        assert max_runs == MAX_JOB_RUNS
+        self.jobs_calls += 1
+        if self.jobs_hold is not None:
+            await self.jobs_hold.wait()
+        if self.jobs_fail:
+            raise RuntimeError("database broke")
+        return self.jobs
 
     async def next_scheduled(self, now: datetime | None = None, horizon: timedelta | None = None):
         self.calls += 1
@@ -1013,7 +1036,9 @@ async def test_stop_releases_leases_and_reports_nothing_running(fake_socket):
         "activeSessions": 0,
         "nextScheduledAt": "2026-10-22T03:00:00Z",
         "nextScheduledName": "digest",
-        "scheduledJobs": {"state": "running", "total": 0, "failingCount": 0, "failing": []},
+        "scheduledJobs": {
+            "state": "running", "total": 0, "failingCount": 0, "failing": [], "jobs": [],
+        },
     }
     assert not reporter.active
     assert engine.sessions._running_listeners == ()
@@ -1249,6 +1274,10 @@ async def cron_service(tmp_path, monkeypatch):
     db.get_last_successful_cron_run = AsyncMock(return_value=None)
     db.list_pending_wakeups = AsyncMock(return_value=[])
     db.get_failing_cron_streaks = AsyncMock(return_value={})
+    db.get_finished_cron_runs = AsyncMock(return_value={"nightly-digest": [{
+        "status": "success", "started_at": "2026-10-20 03:00:00",
+        "finished_at": "2026-10-20T03:00:42.500000+00:00", "cost_usd": 0.25,
+    }]})
     mock_system_principal(db)
     service = CronService(config, engine, db)
     jobs = [
@@ -1418,7 +1447,7 @@ async def test_the_summary_says_the_scheduler_runs_and_no_job_fails(fake_socket,
     await fake_socket.wait_for(lambda: fake_socket.reports())
 
     assert fake_socket.reports()[0]["scheduledJobs"] == {
-        "state": "running", "total": 4, "failingCount": 0, "failing": [],
+        "state": "running", "total": 4, "failingCount": 0, "failing": [], "jobs": [],
     }
 
 
@@ -1449,6 +1478,7 @@ async def test_failing_jobs_are_reported_longest_failing_first(fake_socket, repo
             {"name": "weekly_review", "since": "2026-10-20T08:00:30Z", "failures": 3, "lastRunAt": "2026-10-20T11:00:30Z"},
             {"name": "source:mail", "since": "2026-10-21T08:00:30Z", "failures": 7, "lastRunAt": "2026-10-21T15:00:30Z"},
         ],
+        "jobs": [],
     }
 
 
@@ -1493,7 +1523,7 @@ async def test_the_summary_is_read_again_only_when_a_run_ends_or_the_schedule_ch
     await fake_socket.wait_for(lambda: fake_socket.reports()[-1]["runningTurns"] == 0)
     reporter.notify()
     await fake_socket.wait_for(lambda: len(fake_socket.reports()) >= 4)
-    assert cron.health_calls == 1
+    assert (cron.health_calls, cron.jobs_calls) == (1, 1)
     assert all(report["scheduledJobs"]["total"] == 1 for report in fake_socket.reports())
 
     # The end of a run tells the schedule listeners.
@@ -1502,7 +1532,7 @@ async def test_the_summary_is_read_again_only_when_a_run_ends_or_the_schedule_ch
     ))
     cron.changed()
     await fake_socket.wait_for(lambda: fake_socket.reports()[-1]["scheduledJobs"]["failingCount"] == 1)
-    assert cron.health_calls == 2
+    assert (cron.health_calls, cron.jobs_calls) == (2, 2)
 
 
 @pytest.mark.asyncio
@@ -1567,9 +1597,168 @@ async def test_a_socket_that_predates_the_new_keys_gets_reports_without_both(
 
 @pytest.mark.asyncio
 async def test_the_cron_services_summary_reaches_the_socket(fake_socket, reporters, cron_service):
+    due = datetime.now(UTC).replace(microsecond=0) + timedelta(hours=1)
+    for job_id, at in (("nightly-digest", due), ("weekly-review", due + timedelta(hours=1))):
+        cron_service.scheduler.modify_job(job_id, next_run_time=at)
     await started(reporters, make_reporter(fake_socket.path, cron=cron_service))
     await fake_socket.wait_for(lambda: fake_socket.reports())
 
     assert fake_socket.reports()[0]["scheduledJobs"] == {
         "state": "running", "total": 2, "failingCount": 0, "failing": [],
+        "jobs": [
+            {"name": "nightly-digest", "nextRunAt": _rfc(due), "runs": [{
+                "startedAt": "2026-10-20T03:00:00Z", "seconds": 42,
+                "result": "succeeded", "costUsd": 0.25,
+            }]},
+            {"name": "weekly-review", "nextRunAt": _rfc(due + timedelta(hours=1)), "runs": []},
+        ],
     }
+
+
+# --------------------------------------------------------------------------- #
+#  The jobs with their latest runs                                            #
+# --------------------------------------------------------------------------- #
+
+
+NOON = datetime(2026, 10, 20, 12, 0, tzinfo=UTC)
+
+
+def _finished(
+    started_at: datetime = NOON, seconds: float = 60, status: str = "success",
+    cost_usd: float | None = None,
+) -> FinishedRun:
+    return FinishedRun(started_at, started_at + timedelta(seconds=seconds), status, cost_usd)
+
+
+def _reported_runs(*runs: FinishedRun) -> list[dict]:
+    summary = scheduled_jobs_summary(
+        JobHealth(running=True, total=1, failing=()), (ScheduledJob("digest", None, runs),),
+    )
+    return summary["jobs"][0]["runs"]
+
+
+def test_a_run_has_its_start_duration_result_and_cost():
+    assert _reported_runs(
+        _finished(NOON, 42.9, "error", 0.013249),
+        _finished(NOON + timedelta(hours=1), 0, "stopped"),
+        _finished(NOON + timedelta(hours=2), 60, "success", 1.5),
+    ) == [
+        {"startedAt": "2026-10-20T12:00:00Z", "seconds": 42, "result": "failed", "costUsd": 0.0132},
+        {"startedAt": "2026-10-20T13:00:00Z", "seconds": 0, "result": "stopped"},
+        {"startedAt": "2026-10-20T14:00:00Z", "seconds": 60, "result": "succeeded", "costUsd": 1.5},
+    ]
+
+
+@pytest.mark.parametrize("cost", [None, 0.0, 0.00001, 100_001.0, float("inf"), float("nan")])
+def test_a_cost_that_is_not_known_or_out_of_bounds_is_left_out(cost):
+    assert "costUsd" not in _reported_runs(_finished(cost_usd=cost))[0]
+
+
+def test_a_duration_stays_within_the_bounds_of_the_socket():
+    runs = _reported_runs(_finished(seconds=-30), _finished(seconds=40 * 86400))
+    assert [run["seconds"] for run in runs] == [0, 30 * 86400]
+
+
+def test_no_next_time_no_runs_and_runs_not_reported_differ():
+    summary = scheduled_jobs_summary(JobHealth(running=True, total=2, failing=()), (
+        ScheduledJob("digest", None, ()), ScheduledJob("audit", NOON, None),
+    ))
+    assert summary["jobs"] == [
+        {"name": "audit", "nextRunAt": "2026-10-20T12:00:00Z"},
+        {"name": "digest", "runs": []},
+    ]
+
+
+def test_failing_jobs_are_listed_first_then_the_next_due_then_those_that_ran_last():
+    def job(job_id: str, due_in: int | None, ran_ago: int | None) -> ScheduledJob:
+        return ScheduledJob(
+            job_id, None if due_in is None else NOON + timedelta(hours=due_in),
+            () if ran_ago is None else (
+                _finished(NOON - timedelta(days=20)), _finished(NOON - timedelta(hours=ran_ago)),
+            ),
+        )
+
+    jobs = (
+        job("never-ran", 3, None),
+        job("ran-long-ago", 4, 50),
+        job("fails-since-today", 1, 1),
+        job("due-next", 2, 90),
+        job("ran-last", 4, 2),
+        job("not-scheduled", None, 5),
+        job("fails-for-long", 9, 80),
+    )
+    failing = (
+        _failing("fails-since-today", NOON - timedelta(hours=1)),
+        _failing("fails-for-long", NOON - timedelta(days=9)),
+    )
+    summary = scheduled_jobs_summary(JobHealth(running=True, total=7, failing=failing), jobs)
+
+    assert [job["name"] for job in summary["jobs"]] == [
+        "fails-for-long", "fails-since-today", "due-next",
+        "ran-last", "not-scheduled", "ran-long-ago", "never-ran",
+    ]
+
+
+def test_at_most_sixteen_jobs_are_listed():
+    jobs = tuple(
+        ScheduledJob(f"job-{i:02d}", None, (_finished(NOON - timedelta(hours=i)),))
+        for i in range(20)
+    )
+    failing = (_failing("job-19", NOON),)
+    summary = scheduled_jobs_summary(JobHealth(running=True, total=20, failing=failing), jobs)
+
+    assert MAX_LISTED_JOBS == 16
+    assert summary["total"] == 20
+    assert [job["name"] for job in summary["jobs"]] == ["job-19"] + [f"job-{i:02d}" for i in range(15)]
+
+
+def test_a_job_has_one_name_in_both_lists():
+    job_id = "très/long " + "x" * 80
+    summary = scheduled_jobs_summary(
+        JobHealth(running=True, total=1, failing=(_failing(job_id, NOON),)),
+        (ScheduledJob(job_id, None, ()),),
+    )
+    name = summary["jobs"][0]["name"]
+    assert name == summary["failing"][0]["name"]
+    assert re.fullmatch(r"[A-Za-z0-9._:-]{1,64}", name)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("broken", ["fails", "is late"])
+async def test_without_the_runs_the_summary_still_names_the_failing_jobs(
+    fake_socket, reporters, monkeypatch, caplog, broken,
+):
+    monkeypatch.setattr(activity, "JOB_RUNS_TIMEOUT_SECONDS", 0.1)
+    cron = FakeCron(health=JobHealth(running=True, total=1, failing=(_failing("digest", NOON),)))
+    cron.jobs = (ScheduledJob("digest", None, ()),)
+    if broken == "fails":
+        cron.jobs_fail = True
+    else:
+        cron.jobs_hold = asyncio.Event()  # never set: the read times out
+    with caplog.at_level(logging.INFO, logger="nerve.platform.activity"):
+        await started(reporters, make_reporter(fake_socket.path, cron=cron))
+        await fake_socket.wait_for(lambda: fake_socket.reports())
+    summary = fake_socket.reports()[0]["scheduledJobs"]
+    assert [job["name"] for job in summary["failing"]] == ["digest"]
+    assert "jobs" not in summary
+    assert sum("latest runs of the scheduled jobs failed" in r.getMessage() for r in caplog.records) == 1
+
+    cron.jobs_fail, cron.jobs_hold = False, None
+    cron.changed()
+    await fake_socket.wait_for(lambda: "jobs" in fake_socket.reports()[-1]["scheduledJobs"])
+
+
+def test_the_largest_report_fits_the_socket():
+    """The socket takes a body of 64 KiB and refuses a larger one."""
+    names = [f"{i:02d}-" + "x" * 80 for i in range(MAX_LISTED_JOBS + 1)]
+    failing = tuple(_failing(name, NOON, failures=1_000_000) for name in names)
+    run = _finished(seconds=40 * 86400, cost_usd=99_999.9999)
+    jobs = tuple(ScheduledJob(name, NOON, (run,) * MAX_JOB_RUNS) for name in names)
+    reporter = make_reporter("/nonexistent.sock", cron=FakeCron())
+    reporter._scheduled_jobs = scheduled_jobs_summary(
+        JobHealth(running=True, total=2_000_000_000, failing=failing), jobs,
+    )
+    body = reporter._body(2_000_000_000, 2_000_000_000, tick(NOON, names[0]))
+
+    assert [len(job["runs"]) for job in body["scheduledJobs"]["jobs"]] == [14] * 16
+    assert len(httpx.Request("POST", "http://localhost", json=body).content) < 64 * 1024

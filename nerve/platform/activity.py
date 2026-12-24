@@ -22,10 +22,11 @@ What is sent:
   A turn start goes out at once with the last one, so it is never held up by
   a forecast.
 * With it, ``scheduledJobs``: whether the scheduler runs, how many jobs it
-  has, and which of them fail, since when (see :func:`scheduled_jobs_summary`
-  for the shape and the bounds). It is read again when a job or source run
-  ends, when the schedule changes, and with the periodic report, and kept
-  between them, so the reports of turns and clients never read the database.
+  has, which of them fail, since when, and the latest runs of each (see
+  :func:`scheduled_jobs_summary` for the shape and the bounds). It is read
+  again when a job or source run ends, when the schedule changes, and with
+  the periodic report, and kept between them, so the reports of turns and
+  clients never read the database.
 * Keep-awake leases for background work that is not a turn
   (``POST /v1/leases``, renewed every half ``platform.lease_ttl_seconds``,
   ``DELETE /v1/leases/<name>`` when the work ends). Work takes one with
@@ -60,7 +61,14 @@ from nerve.utils.aio import stop_background_task
 
 if TYPE_CHECKING:
     from nerve.config import NerveConfig
-    from nerve.cron.service import CronService, JobHealth, ScheduledTick
+    from nerve.cron.service import (
+        CronService,
+        FailingJob,
+        FinishedRun,
+        JobHealth,
+        ScheduledJob,
+        ScheduledTick,
+    )
 
 logger = logging.getLogger(__name__)
 
@@ -92,8 +100,20 @@ SCHEDULE_TIMEOUT_SECONDS = 5.0
 # Bound on asking the cron service how the scheduled jobs do, which reads the
 # database: a stuck database never holds a report up for longer.
 JOB_HEALTH_TIMEOUT_SECONDS = 5.0
+# Bound on reading the latest runs of the jobs. Without them the summary still
+# says which jobs fail.
+JOB_RUNS_TIMEOUT_SECONDS = 5.0
 # A report names at most this many failing jobs; failingCount counts all.
 MAX_FAILING_JOBS = 16
+# A report lists at most this many jobs, each with at most this many runs. The
+# socket takes a body of 64 KiB, and the largest report must stay below that.
+MAX_LISTED_JOBS = 16
+MAX_JOB_RUNS = 14
+# The largest duration and cost of a run that the socket takes.
+MAX_RUN_SECONDS = 30 * 24 * 3600
+MAX_RUN_COST_USD = 100_000
+# How a run ended, by its status in the run history.
+_RUN_RESULTS = {"success": "succeeded", "error": "failed", "stopped": "stopped"}
 # The states of the scheduler in scheduledJobs: it runs, or the cron service
 # did not start or does not run. Nerve has no setting that turns cron off.
 SCHEDULER_RUNNING = "running"
@@ -269,9 +289,63 @@ def next_task_name(name: object) -> str | None:
     return cleaned or None
 
 
-def scheduled_jobs_summary(health: JobHealth | None) -> dict[str, Any]:
+def _job_name(job_id: str) -> str:
+    """The name of a job in both lists of the summary, which a reader joins by it."""
+    return next_task_name(job_id) or "_"
+
+
+def _reported_run(run: FinishedRun) -> dict[str, Any]:
+    seconds = int((run.finished_at - run.started_at).total_seconds())
+    reported: dict[str, Any] = {
+        "startedAt": _rfc3339(run.started_at),
+        # A clock that was set back during the run gives a negative duration.
+        "seconds": min(max(seconds, 0), MAX_RUN_SECONDS),
+        "result": _RUN_RESULTS[run.status],
+    }
+    # A session whose cost is not known has 0, so 0 is left out.
+    cost = round(run.cost_usd or 0, 4)
+    if 0 < cost <= MAX_RUN_COST_USD:
+        reported["costUsd"] = cost
+    return reported
+
+
+def _reported_job(job: ScheduledJob) -> dict[str, Any]:
+    reported: dict[str, Any] = {"name": _job_name(job.job_id)}
+    if job.next_run is not None:
+        reported["nextRunAt"] = _rfc3339(job.next_run)
+    if job.runs is not None:
+        reported["runs"] = [_reported_run(run) for run in job.runs]
+    return reported
+
+
+def _in_report_order(
+    jobs: tuple[ScheduledJob, ...], failing: list[FailingJob],
+) -> list[ScheduledJob]:
+    """*jobs* with the ones to keep first: those of *failing* in that order,
+    the one due next, then the others by their latest run, newest first."""
+    rank = {job.job_id: index for index, job in enumerate(failing)}
+    due = min(
+        (job for job in jobs if job.job_id not in rank and job.next_run is not None),
+        key=lambda job: job.next_run, default=None,
+    )
+
+    def order(job: ScheduledJob) -> tuple[int, float]:
+        if job.job_id in rank:
+            return 0, rank[job.job_id]
+        if job is due:
+            return 1, 0
+        return 2, -job.runs[-1].started_at.timestamp() if job.runs else 0
+
+    return sorted(jobs, key=order)
+
+
+def scheduled_jobs_summary(
+    health: JobHealth | None, jobs: tuple[ScheduledJob, ...] | None = None,
+) -> dict[str, Any]:
     """The ``scheduledJobs`` value of a report, from the cron service's
-    :class:`~nerve.cron.service.JobHealth`, or for no cron service.
+    :class:`~nerve.cron.service.JobHealth`, or for no cron service, and from
+    its :class:`~nerve.cron.service.ScheduledJob` list, or ``None`` when that
+    could not be read.
 
     ``{"state", "total", "failingCount", "failing"}``: ``state`` is
     :data:`SCHEDULER_RUNNING` or :data:`SCHEDULER_FAILED` (always failed
@@ -280,18 +354,27 @@ def scheduled_jobs_summary(health: JobHealth | None) -> dict[str, Any]:
     :data:`MAX_FAILING_JOBS` of them, the one failing longest first and then
     by id: ``{"name", "since", "failures", "lastRunAt"}``, with the name in
     the form :func:`next_task_name` gives and the times in UTC to the second.
-    No error text: the summary goes outside the machine.
+
+    ``jobs``, absent without *jobs*, has at most :data:`MAX_LISTED_JOBS`: the
+    failing ones in the same order, the one due next, then those that ran
+    last: ``{"name", "nextRunAt", "runs"}``. ``nextRunAt`` is absent for a job
+    without a next time, and ``runs`` for a workflow job. A run, oldest
+    first, is ``{"startedAt", "seconds", "result", "costUsd"}``: ``result`` is
+    ``succeeded``, ``failed`` or ``stopped``, and ``costUsd`` is absent when
+    the cost of the run is not known.
+
+    No error text and no output: the summary goes outside the machine.
     """
     if health is None:
         return {"state": SCHEDULER_FAILED, "total": 0, "failingCount": 0, "failing": []}
     failing = sorted(health.failing, key=lambda job: (job.since, job.job_id))
-    return {
+    summary: dict[str, Any] = {
         "state": SCHEDULER_RUNNING if health.running else SCHEDULER_FAILED,
         "total": health.total,
         "failingCount": len(failing),
         "failing": [
             {
-                "name": next_task_name(job.job_id) or "_",
+                "name": _job_name(job.job_id),
                 "since": _rfc3339(job.since),
                 "failures": job.failures,
                 "lastRunAt": _rfc3339(job.last_run_at),
@@ -299,6 +382,11 @@ def scheduled_jobs_summary(health: JobHealth | None) -> dict[str, Any]:
             for job in failing[:MAX_FAILING_JOBS]
         ],
     }
+    if jobs is not None:
+        summary["jobs"] = [
+            _reported_job(job) for job in _in_report_order(jobs, failing)[:MAX_LISTED_JOBS]
+        ]
+    return summary
 
 
 def _without_optional_keys(body: dict[str, Any]) -> dict[str, Any]:
@@ -415,6 +503,9 @@ class ActivityReporter:
         )
         self._job_health_failures = _FailureLog(
             "summary of the scheduled jobs", "Activity reporter",
+        )
+        self._job_runs_failures = _FailureLog(
+            "latest runs of the scheduled jobs", "Activity reporter",
         )
         self._loop_failures = _FailureLog("reporting", "Activity reporter")
 
@@ -795,7 +886,22 @@ class ActivityReporter:
             self._job_health_failures.failed(f"{type(e).__name__}: {e}")
             return
         self._job_health_failures.succeeded()
-        self._scheduled_jobs = scheduled_jobs_summary(health)
+        self._scheduled_jobs = scheduled_jobs_summary(health, await self._read_job_runs())
+
+    async def _read_job_runs(self) -> tuple[ScheduledJob, ...] | None:
+        """The jobs with their latest runs, or ``None`` when the read fails or
+        takes longer than :data:`JOB_RUNS_TIMEOUT_SECONDS`."""
+        try:
+            jobs = await asyncio.wait_for(
+                self._cron.scheduled_jobs(MAX_JOB_RUNS), JOB_RUNS_TIMEOUT_SECONDS,
+            )
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:  # noqa: BLE001 - the summary goes out without them
+            self._job_runs_failures.failed(f"{type(e).__name__}: {e}")
+            return None
+        self._job_runs_failures.succeeded()
+        return jobs
 
     # ------------------------------------------------------------------ #
     #  Leases                                                             #
