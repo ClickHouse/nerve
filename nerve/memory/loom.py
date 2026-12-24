@@ -47,7 +47,11 @@ policy refusal (``-32001``, :class:`LoomToolRefused`), a condition that may
 pass (``-32002``), a server fault, a timeout, a rate limit — raises
 :class:`~nerve.memory.backend.MemoryBackendUnavailable`, so a session starts
 without priors instead of crashing and the sweep keeps its watermark. A
-request Loom refused as invalid raises :class:`LoomRequestError`. A call the
+request Loom refused as invalid raises :class:`LoomRequestError`. An
+extraction Loom refuses because it makes no model call for the agent
+(``MODEL_CALL_REFUSED``, ``MODEL_CALLS_DISABLED``) is unavailable as well and
+holds extraction for ten minutes: the refusal is about the agent, so every
+other window of the sweep would get the same answer. A call the
 gateway did not send, because the session it kept with Loom had ended, is
 sent again at once, a transcript for extraction too. An extraction request
 Loom refuses over text it was told to forget (Loom 1.4) goes again with less
@@ -199,6 +203,15 @@ _TRANSIENT_CODES = frozenset({
     "RATE_LIMITED", "OVERLOADED", "BACKEND_TIMEOUT", "EMBED_TIMEOUT", "SCHEMA_PENDING",
     "AUTH_UNAVAILABLE", "BACKEND_UNAVAILABLE", "GRANT_BUSY",
 })
+# Loom's answer when it makes no model call for the agent: the gateway in
+# front of its models refuses the agent (a budget that is used up, for one),
+# or the org's model calls are switched off. Neither is about the request,
+# so every extraction gets the same answer until the refusal ends. One such
+# answer holds extraction for this long, as long as Loom's background jobs
+# leave the work of an agent the gateway refused (by default): the windows a
+# sweep has left fail at once instead of each costing a refused call.
+_MODEL_REFUSALS = frozenset({"MODEL_CALL_REFUSED", "MODEL_CALLS_DISABLED"})
+_MODEL_REFUSAL_HOLD_S = 600.0
 # How Loom words a fault of its own it gives no code: the one fault (JSON-RPC
 # -32000) taken as possibly about the request itself. Every coded fault is
 # Loom saying "not now". Loom 1.4 words it the second way.
@@ -910,6 +923,14 @@ class LoomMemory:
             return MemoryBackendUnavailable(
                 f"memory backend unavailable: Loom refused {op} for now ({code})"
                 + (f": {message}" if message else "")
+            )
+        if op == "memory.set_from_messages" and code in _MODEL_REFUSALS:
+            # Extraction only: a read keeps its own way with a refusal (a
+            # refused pack gets the search).
+            why = f"Loom makes no model call for the agent ({code})"
+            self._held[op] = (time.monotonic() + _MODEL_REFUSAL_HOLD_S, why)
+            return MemoryBackendUnavailable(
+                f"memory backend unavailable: {why}" + (f": {message}" if message else "")
             )
         reason = str(detail.get("reason") or data.get("reason") or "")
         return LoomRequestError(op, status, code, message, reason)

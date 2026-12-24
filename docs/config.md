@@ -2953,7 +2953,14 @@ Loom may still finish the batch, and the window goes again with the next
 sweep in batches half as large; after ten batches in a row go through, the
 budget grows back toward the default. A fault Loom gives a code (its database
 unreachable, a grant busy, an overload) is "not now", as is any other
-failure. Only Loom's uncoded internal error can be about the batch itself: a
+failure. So is Loom's answer that it makes no model call for the agent:
+`MODEL_CALL_REFUSED` (the gateway in front of Loom's models refuses the agent,
+for example because its budget is used up) or `MODEL_CALLS_DISABLED` (the org's
+model calls are switched off). That answer is about the agent, not the batch,
+so it holds extraction for 10 minutes: the sweep's other windows fail at once
+instead of each getting the same answer, and the first batch after the hold
+asks Loom again. Only Loom's uncoded internal error can be about the batch
+itself: a
 batch failing with it three sweeps in a row is halved until the one message
 it fails on is found. That message is left out of the next batch and of its
 context, and is skipped, with a `conversation_turn_skipped` audit row (its
