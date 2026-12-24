@@ -6141,10 +6141,11 @@ class AgentEngine:
                 drop_leading_thinking=drop_leading_thinking,
                 compact=compact,
                 on_user_message=record.start,
-                # A message of the web chat's socket: its reply goes to the
-                # chat only. The reply of a channel, API or scheduled turn
-                # goes to its own sender, who must not get what a person in
-                # the chat steered in.
+                # A message of the web chat (one from its socket, or an
+                # answer given there to a question of the agent): its reply
+                # goes to the chat only. The reply of a channel, API or
+                # scheduled turn goes to its own sender, who must not get
+                # what a person in the chat steered in.
                 takes_steers=origin == "web" and channel == "web" and not internal,
                 next_run=next_run,
             )

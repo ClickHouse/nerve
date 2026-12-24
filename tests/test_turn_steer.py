@@ -18,7 +18,8 @@ import pytest
 from nerve.agent.backends import events as ev
 from nerve.agent.engine import AgentEngine
 from nerve.agent.streaming import broadcaster
-from nerve.config import NerveConfig
+from nerve.config import NerveConfig, NotificationsConfig
+from nerve.notifications.service import NotificationService
 
 SID = "s-steer"
 
@@ -799,3 +800,166 @@ async def test_a_steer_goes_only_into_the_window_it_arrived_in(db, tmp_path):
         assert client.steered == []
     finally:
         await _settle(client, first, second, *([late] if late else []))
+
+
+# ------------------------------------------------------------------ #
+#  An answer to a question of the agent (ask_user)                    #
+# ------------------------------------------------------------------ #
+
+ANSWER = "[Answer to: Deploy it?]\n\nyes"
+
+
+async def _asked(engine, db, tmp_path) -> tuple[NotificationService, str]:
+    """A notification service on the engine, and the id of a question that
+    the session asked."""
+    cfg = NerveConfig()
+    cfg.workspace = tmp_path
+    cfg.notifications = NotificationsConfig(
+        channels=["web"], telegram_chat_id=None, default_expiry_hours=48,
+        priority_prefixes={"high": "", "urgent": ""},
+    )
+    service = NotificationService(cfg, db, engine)
+    engine.set_notification_service(service)
+    question = await service.ask_question(SID, "Deploy it?", options=["yes", "no"])
+    return service, question["notification_id"]
+
+
+async def _finish(engine, client: _Client) -> None:
+    """End the turns of the session until it runs none and none waits (test
+    cleanup: the service starts the run of an answer itself)."""
+    async def _loop():
+        idle = 0
+        while idle < 3:
+            if engine.is_session_running(SID) or engine.queue_view(SID):
+                idle = 0
+                if client.events.empty():
+                    client.end()
+            else:
+                idle += 1
+            await asyncio.sleep(0.02)
+    with contextlib.suppress(asyncio.TimeoutError):
+        await asyncio.wait_for(_loop(), timeout=5)
+
+
+@pytest.mark.asyncio
+async def test_an_answer_to_a_question_goes_into_the_running_turn(db, tmp_path):
+    alice = db.system_actor
+    client = _Client()
+    engine = await _engine(db, tmp_path, client)
+    service, nid = await _asked(engine, db, tmp_path)
+    async with _listening() as seen:
+        first = await _first_turn(engine, client, alice)
+        try:
+            client.push(ev.TextDelta(text="Working on it. "))
+            assert await service.handle_answer(nid, "yes", "web", answerer=alice)
+            await _until(lambda: engine.steering_view(SID))
+            # The chat knows the answer's bubble by the id that it is
+            # steered with.
+            injected = next(m for m in seen if m.get("type") == "answer_injected")
+            text, msg_id = client.steered[0]
+            assert msg_id == injected["client_msg_id"]
+            assert text.startswith(ANSWER + "\n\n<system-reminder>")
+            assert [s["client_msg_id"] for s in engine.steering_view(SID)] == [msg_id]
+            assert engine.queue_view(SID) == []
+            client.push(ev.SteerDelivered(client_msg_id=msg_id), ev.TextDelta(text="Deploying."))
+            client.end()
+            assert await asyncio.wait_for(first, timeout=5) == "Deploying."
+        finally:
+            await _settle(client, first)
+            await _finish(engine, client)
+    assert await _rows(db) == [
+        ("user", "first"),
+        ("assistant", "Working on it. "),
+        ("user", ANSWER),
+        ("assistant", "Deploying."),
+    ]
+    # The answer started no turn of its own.
+    assert client.prompts == ["first"]
+    answer = (await db.get_messages(SID))[2]
+    assert answer["actor_id"] == alice.actor_id
+    assert answer["channel"] == "web"
+
+
+@pytest.mark.asyncio
+async def test_an_answer_waits_for_a_turn_that_takes_no_steered_message(db, tmp_path):
+    # A turn from outside the web chat: its reply goes to its own sender.
+    alice = db.system_actor
+    client = _Client()
+    engine = await _engine(db, tmp_path, client)
+    service, nid = await _asked(engine, db, tmp_path)
+    async with _listening() as seen:
+        first = asyncio.create_task(engine.run(
+            SID, "first", channel="telegram", origin="telegram", actor=alice, client_msg_id="m1",
+        ))
+        try:
+            await client.wait_turns(1)
+            assert await service.handle_answer(nid, "yes", "web", answerer=alice)
+            await _until(lambda: len(engine.queue_view(SID)) == 1)
+            assert client.steered == []
+            # The queue entry has the id of the answer's bubble: the chat
+            # shows the answer as a queued row until its turn starts.
+            injected = next(m for m in seen if m.get("type") == "answer_injected")
+            assert engine.queue_view(SID)[0]["client_msg_id"] == injected["client_msg_id"]
+            client.end()
+            await client.wait_turns(2)
+        finally:
+            await _settle(client, first)
+            await _finish(engine, client)
+    assert client.prompts == ["first", ANSWER]
+
+
+@pytest.mark.asyncio
+async def test_an_answer_that_must_not_be_steered_waits_for_the_turn(db, tmp_path):
+    # For a caller that reports the turn of the answer.
+    alice = db.system_actor
+    client = _Client()
+    engine = await _engine(db, tmp_path, client)
+    service, nid = await _asked(engine, db, tmp_path)
+    first = await _first_turn(engine, client, alice)
+    try:
+        assert await service.handle_answer(nid, "yes", "mcp", answerer=alice, steer=False)
+        await _until(lambda: len(engine.queue_view(SID)) == 1)
+        assert client.steered == []
+    finally:
+        await _settle(client, first)
+        await _finish(engine, client)
+    assert client.prompts == ["first", ANSWER]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("answered_by,steers", [("web", True), ("telegram", False)])
+async def test_the_turn_of_an_answer_given_in_the_web_chat_takes_steered_messages(
+    db, tmp_path, answered_by, steers,
+):
+    # As a turn that a message of the web chat starts. The turn of an answer
+    # given in a channel does not: its files and reactions go to the channel.
+    alice = db.system_actor
+    client = _Client()
+    engine = await _engine(db, tmp_path, client)
+    service, nid = await _asked(engine, db, tmp_path)
+    second = None
+    try:
+        assert await service.handle_answer(
+            nid, "yes", answered_by, answerer=alice if answered_by == "web" else None,
+        )
+        await client.wait_turns(1)
+        assert client.prompts == [ANSWER]
+        if steers:
+            await _until(lambda: engine.steer_window(SID) is not None)
+        else:
+            await asyncio.sleep(0.1)
+            assert engine.steer_window(SID) is None
+        second = asyncio.create_task(engine.run(
+            SID, "and the docs", channel="web", origin="web", actor=alice,
+            client_msg_id="m2", mode="steer",
+        ))
+        if steers:
+            await _until(lambda: client.steered)
+            assert client.steered[0][1] == "m2"
+            assert engine.queue_view(SID) == []
+        else:
+            await _until(lambda: len(engine.queue_view(SID)) == 1)
+            assert client.steered == []
+    finally:
+        await _settle(client, *([second] if second else []))
+        await _finish(engine, client)

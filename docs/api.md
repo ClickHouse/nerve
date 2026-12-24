@@ -3400,8 +3400,11 @@ those for another session. Events marked *global* go to every socket.
 { type: "notification_expired", notification_id: "…", session_id: "…", notification_type: "question", title: "…" }
 // One row was dismissed. actor_id: the person who dismissed it
 { type: "notification_dismissed", notification_id: "…", session_id: "…", notification_type: "question", title: "…", actor_id: "…" }
-// An answer was relayed into the session as a message
-{ type: "answer_injected", session_id: "…", notification_id: "…", title: "…", answer: "…", answered_by: "…", content: "…", actor_id: "…" }
+// An answer was relayed into the session as a message. client_msg_id: the
+// server's id for that message. While a turn runs, the message is listed by
+// it in queue_update: in steering when it went into the turn (steer_delivered
+// marks where the model read it), else in queue until its own turn starts.
+{ type: "answer_injected", session_id: "…", notification_id: "…", title: "…", answer: "…", answered_by: "…", content: "…", actor_id: "…", client_msg_id: "4b6f…" }
 
 // Keep-alive response
 { type: "pong" }

@@ -300,6 +300,23 @@ describe('a message waiting in the turn queue', () => {
     renderList([bubble('stored message', null)]);
     expect(screen.getByText('stored message')).toBeInTheDocument();
   });
+
+  it('has no bubble either before the server lists it, while the turn runs', () => {
+    // The tab gets the message a moment before the server lists it.
+    useAgentStore.setState({ queue: [], steering: [] });
+    const messages = [bubble('earlier message', null), { ...bubble('an answer', 'a1'), awaitsPlace: true }];
+    const { rerender } = renderList(messages);
+    expect(screen.getByText('earlier message')).toBeInTheDocument();
+    expect(screen.queryByText('an answer')).toBeNull();
+
+    // No turn runs: nothing will place it, so it shows.
+    rerender(
+      <MemoryRouter>
+        <MessageList messages={messages} isStreaming={false} />
+      </MemoryRouter>,
+    );
+    expect(screen.getByText('an answer')).toBeInTheDocument();
+  });
 });
 
 describe('long history rendering', () => {

@@ -154,6 +154,13 @@ export interface ChatMessage {
       after a reconnect makes these rows again; the end of the turn clears
       the flag. */
   livePart?: boolean;
+  /** A message of another sender that arrived while a turn ran, and that the
+      server has not placed yet: it lists the message a moment later (in the
+      turn queue, or steered into the turn), and the bubble comes where the
+      agent gets it. Until the turn ends the bubble does not show (live rows
+      only; the start of the message's own turn and the end of the running
+      one clear the flag). */
+  awaitsPlace?: boolean;
 }
 
 /** The kind of event that started a session: a closed vocabulary that the

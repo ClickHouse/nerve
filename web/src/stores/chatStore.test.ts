@@ -406,6 +406,21 @@ describe('agent events in the dispatcher', () => {
     expect(texts()).toEqual(['run the tests', 'tests pass', 'second', 'second done', 'first']);
   });
 
+  it('gives a message that starts its place: its bubble shows in the turn that it starts', () => {
+    // The echo came while this tab showed a turn, and the server ran the
+    // message at once: it never listed it.
+    onSession({ isStreaming: true });
+    dispatch({ type: 'user_message', session_id: SID, content: 'second', client_msg_id: 'c-2' });
+    expect(useChatStore.getState().messages[0].awaitsPlace).toBe(true);
+
+    dispatch({ type: 'queue_update', session_id: SID, queue: [], removed: [
+      { queue_id: null, client_msg_id: 'c-2', reason: 'started' },
+    ] });
+    const [started] = useChatStore.getState().messages;
+    expect(started.client_msg_id).toBe('c-2');
+    expect(started.awaitsPlace).toBeUndefined();
+  });
+
   it('drops the agent events of a session that is not on screen', () => {
     dispatch({ type: 'agent_update', session_id: 's-other', agents: [{ ...fx.FX_RUNNING, session_id: 's-other' }], summary: fx.makeSummary([]) });
     dispatch({ type: 'queue_update', session_id: 's-other', queue: [fx.makeQueueEntry()] });

@@ -586,6 +586,7 @@ class NotificationService:
         actor: str | None = None,
         *,
         answerer: Actor | None = None,
+        steer: bool = True,
     ) -> bool:
         """Process a user's answer to a question or approval.
 
@@ -607,8 +608,12 @@ class NotificationService:
           maintenance tick (:meth:`redeliver_due`) fans it out again
           with a fresh card.
         - For ``type=question`` rows (legacy): persist the answer,
-          inject it back into the originating session, broadcast. For an
-          archived or deleted session, persist and broadcast only: no turn.
+          inject it back into the originating session, broadcast. While a
+          turn of the session takes steered messages, the answer goes into
+          that turn; else it runs as a turn of its own, after the running
+          one. With ``steer`` False it always runs as a turn of its own: for
+          a caller that reports the turn of the answer. For an archived or
+          deleted session, persist and broadcast only: no turn.
         - Fire-and-forget ``type=notify`` rows do not flow through this
           method; the dismiss endpoint handles those.
 
@@ -684,6 +689,10 @@ class NotificationService:
 
         # Inject answer as user message into the session
         injected_message = f"[Answer to: {notif['title']}]\n\n{answer}"
+        # The id of the relayed message, as a client gives one to a message
+        # that it sends: the chat matches the bubble of the answer with its
+        # entry in the turn queue or among the steered messages by it.
+        client_msg_id = str(uuid.uuid4())
 
         # Broadcast the injected user message to the chat UI
         await broadcaster.broadcast(session_id, {
@@ -696,14 +705,17 @@ class NotificationService:
             "content": injected_message,
             # The relayed message is written by the answerer.
             "actor_id": answerer_id,
+            "client_msg_id": client_msg_id,
             **attribution,
         })
 
-        # Dispatch unconditionally — ``engine.run`` serializes per
-        # session, so a mid-turn session picks the answer up when its
-        # current turn finishes (FIFO), same pattern as the wakeup
-        # dispatcher. The old ``is_running`` skip here silently dropped
-        # answers that arrived while the session was busy.
+        # Dispatch unconditionally. With ``steer``, a turn that takes
+        # steered messages gets the answer now, and the agent reads it at its
+        # next step. Without such a turn, ``engine.run`` serializes per
+        # session, so a mid-turn session picks the answer up when its current
+        # turn finishes (FIFO), same pattern as the wakeup dispatcher. The
+        # old ``is_running`` skip here silently dropped answers that arrived
+        # while the session was busy.
         try:
             self._dispatch_into_session(
                 session_id,
@@ -711,6 +723,9 @@ class NotificationService:
                 source=f"notification:{answered_by}",
                 channel=answered_by,
                 actor=answerer,
+                client_msg_id=client_msg_id,
+                origin=answered_by,
+                steer=steer,
             )
         except Exception as e:
             logger.error(
@@ -960,6 +975,9 @@ class NotificationService:
         actor: Actor | None,
         channel: str | None = None,
         internal: bool = False,
+        client_msg_id: str | None = None,
+        origin: str | None = None,
+        steer: bool = False,
     ) -> None:
         """Fire-and-forget ``engine.run()`` into a session.
 
@@ -968,6 +986,14 @@ class NotificationService:
         any in-flight turn and runs when it finishes (FIFO) — the
         wakeup-dispatcher pattern. Never skip-on-busy here; that drops
         the message.
+
+        ``steer``: the message goes into the session's running turn when
+        that turn takes steered messages (``engine.run(mode="steer")``), and
+        waits as above when it does not. ``client_msg_id`` is the id that
+        the session's clients know the message by. ``origin`` is where the
+        message was written (a channel name), as for a message of that
+        channel: a turn that a message of the web chat starts takes steered
+        messages.
 
         ``actor`` writes the turn's user row. For a relayed answer it is the
         person who answered, or ``None`` when the answer came through a
@@ -984,6 +1010,9 @@ class NotificationService:
                 channel=channel,
                 internal=internal,
                 actor=actor,
+                client_msg_id=client_msg_id,
+                origin=origin,
+                mode="steer" if steer else "queue",
             )
         )
         task.add_done_callback(self._on_answer_task_done)

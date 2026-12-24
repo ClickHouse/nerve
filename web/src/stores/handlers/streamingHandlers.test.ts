@@ -377,6 +377,39 @@ describe('a steered message', () => {
     expect(useAgentStore.getState().pendingSends).toEqual({});
   });
 
+  it('shows an answer to a question of the agent once, where the agent read it', () => {
+    const answer = '[Answer to: Pick one]\n\nyes';
+    send(token('Reply. '));
+    send({
+      type: 'answer_injected', session_id: 's1', notification_id: 'ask-1', title: 'Pick one',
+      answer: 'yes', answered_by: 'web', content: answer, actor_id: 'act_alice', client_msg_id: 'a1',
+    });
+    send(delivered({ client_msg_id: 'a1', content: answer }));
+    const s = useChatStore.getState();
+    expect(s.messages.map(m => m.blocks[0])).toEqual([
+      { type: 'text', content: 'first' },
+      { type: 'text', content: 'Reply. ' },
+      { type: 'text', content: answer },
+    ]);
+    expect(s.messages[2]).toMatchObject({ role: 'user', client_msg_id: 'a1', actor_id: 'act_alice', livePart: true });
+    // Read by the agent: it has its place.
+    expect(s.messages[2].awaitsPlace).toBeUndefined();
+  });
+
+  it('lets a message that the server did not place show when the turn ends', () => {
+    send(token('Reply.'));
+    send({ type: 'user_message', session_id: 's1', content: 'echo', client_msg_id: 'm9' });
+    expect(useChatStore.getState().messages.at(-1)).toMatchObject({ client_msg_id: 'm9', awaitsPlace: true });
+    send({ type: 'done', session_id: 's1' });
+    const s = useChatStore.getState();
+    expect(s.messages.some(m => m.awaitsPlace)).toBe(false);
+    expect(s.messages.map(m => m.blocks[0])).toEqual([
+      { type: 'text', content: 'first' },
+      { type: 'text', content: 'echo' },
+      { type: 'text', content: 'Reply.' },
+    ]);
+  });
+
   it('shows the files of this tab’s send, from the delivery', () => {
     useAgentStore.setState({
       pendingSends: { m2: { clientMsgId: 'm2', content: '', blocks: [], at: 0 } },
