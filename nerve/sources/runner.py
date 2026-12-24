@@ -51,7 +51,8 @@ class SourceHealth:
     # When the first failure of the current streak happened, or None while
     # the last run succeeded.
     failing_since: datetime | None = None
-    # Whether the user was told of the current streak.
+    # Whether the notice of the current streak was given to the notification
+    # service, which can silence it.
     notified: bool = False
 
     # Thresholds

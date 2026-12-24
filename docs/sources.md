@@ -1617,20 +1617,21 @@ most two notifications for a series of failed runs:
   row, with the first lines of the error. One failed run sends nothing, and
   neither do the runs that fail after the second one.
 - **Source `<name>` works again**, priority `low`, after the first run that
-  succeeds. It comes only when the first notification was sent.
+  succeeds. It comes only when at least two runs in a row failed.
 
-Notification silences and channel levels apply to both. A silence rule that
-matches `Source <name>` mutes both.
+Notification silences and channel levels apply to each of the two on its own. A
+silence rule that matches `Source <name>` mutes both. A rule that matches only
+the first, for example by its error, does not mute the second.
 
 While a source fails, Nerve skips its scheduled runs for a time that doubles
 with each failure, from 30 seconds up to one hour. The state on the Sources
 page is `degraded` after two failed runs in a row and `open` after five.
 
-A restart does not end the series: the count, its start and whether you were
-notified are kept in the database. A restart and a reload of the sources end
-the wait, so the next run goes out as scheduled. A source that you remove from
-the config starts from zero when you add it again. `nerve sync` in a terminal
-sends no notification and does not change the count.
+A restart does not end the series: the count, its start and whether the first
+notification was made are kept in the database. A restart and a reload of the
+sources end the wait, so the next run goes out as scheduled. A source that you
+remove from the config starts from zero when you add it again. `nerve sync` in
+a terminal sends no notification and does not change the count.
 
 ### Web UI
 The Sources page (`/sources`) has three tabs:
@@ -1643,7 +1644,7 @@ The Sources page (`/sources`) has three tabs:
 - `consumer_cursors` — Per (consumer, source) read position with TTL and session linking
 - `source_messages` — Inbox messages with `raw_content` (original HTML), `processed_content` (LLM-condensed), TTL-based expiry
 - `source_run_log` — Per-run diagnostics (records ingested, errors, timestamps)
-- `source_failures`: one row per source whose latest run failed: failed runs in a row, the time of the first and the latest, and whether the notification was sent. No error text
+- `source_failures`: one row per source whose latest run failed: failed runs in a row, the time of the first and the latest, and whether the notification was made. No error text
 - `channel_observations` — Push buffer for chat messages a channel collected for the inbox, drained by `ChannelSource`, and for the records of the hosted GitHub sources, drained by the `github` and `github_repos` runners. Trimmed toward a per-transport row target and TTL-swept by daily cleanup
 - `cron_logs` — Job execution history (source jobs use `source:<name>` as job ID)
 

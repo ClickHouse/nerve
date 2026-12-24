@@ -2,7 +2,7 @@
 
 Adds ``source_failures``, one row for each source whose latest run failed
 (``CronService._source_health_changed``). A run that succeeds deletes the
-row. The failures in a row, their start and whether the user was told then
+row. The failures in a row, their start and whether their notice was made then
 survive a restart, so that a restart neither repeats the notice that a source
 failed nor loses the one that it works again.
 
