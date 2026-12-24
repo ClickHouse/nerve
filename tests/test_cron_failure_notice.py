@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -10,6 +11,7 @@ import pytest_asyncio
 from nerve.agent.engine import TurnOutcome, TurnResult
 from nerve.cron.jobs import CronJob
 from nerve.cron.service import CronService
+from nerve.platform.activity import LEASE_NOTICE, held_leases
 from nerve.sources.models import IngestResult
 from tests.actor_rows import ensure_system_principal
 
@@ -48,12 +50,18 @@ def _job(job_id: str = "digest", **kwargs) -> CronJob:
     return CronJob(id=job_id, schedule="1h", prompt="write the digest", **kwargs)
 
 
+async def notices_sent(svc: CronService) -> None:
+    """Wait until every notice of *svc* went out, each in its own task."""
+    await asyncio.gather(*svc._notice_tasks)
+
+
 async def _run(svc: CronService, result: TurnResult | Exception, job: CronJob | None = None):
     if isinstance(result, Exception):
         svc.engine.run_cron = AsyncMock(side_effect=result)
     else:
         svc.engine.run_cron = AsyncMock(return_value=result)
     await svc._run_job_inner(job or _job())
+    await notices_sent(svc)
 
 
 def _notices(svc: CronService) -> list[tuple[str, str]]:
@@ -105,6 +113,7 @@ async def test_two_overlapping_failures_still_send_the_notice(svc, db):
     # run that finished last.
     await svc._send_health_notice("digest", second, "error")
     await svc._send_health_notice("digest", first, "error")
+    await notices_sent(svc)
 
     assert _notices(svc) == [("Cron job digest failed", "high")]
 
@@ -116,6 +125,7 @@ async def test_an_earlier_run_that_is_still_going_does_not_count(svc, db):
     await db.log_cron_finish(later, "error", error="boom")
 
     await svc._send_health_notice("digest", later, "error")
+    await notices_sent(svc)
 
     assert _notices(svc) == [("Cron job digest failed", "high")]
 
@@ -243,3 +253,57 @@ async def test_a_failing_source_run_sends_no_notice(svc, db):
     await svc._run_source_inner(runner)
 
     assert _notices(svc) == []
+
+
+# --------------------------------------------------------------------------- #
+#  A notice that waits for a stream                                           #
+# --------------------------------------------------------------------------- #
+
+
+@pytest.fixture
+def waiting(svc):
+    """The notification service, whose delivery waits until the event is set."""
+    svc.waiting, svc.stream = asyncio.Event(), asyncio.Event()
+
+    async def send_notification(**notice) -> str:
+        svc.waiting.set()
+        await svc.stream.wait()
+        return "notif-1"
+
+    svc.notification_service.send_notification = AsyncMock(side_effect=send_notification)
+    return svc
+
+
+async def test_a_run_ends_while_its_notice_waits(waiting, db):
+    svc = waiting
+    svc.engine.run_cron = AsyncMock(side_effect=RuntimeError("boom"))
+    ended: list[bool] = []
+    svc.add_schedule_listener(lambda: ended.append(svc.stream.is_set()))
+    job = _job(lock=True)
+
+    await svc._run_job_wrapper(job)
+    await svc.waiting.wait()
+
+    # The run is over for the schedule, the platform, the lock and the log.
+    assert ended == [False]
+    assert not svc._job_locks["digest"].locked()
+    assert not svc._runs.running("digest")
+    assert [row["status"] for row in await _logs(db, "digest")] == ["error"]
+    assert svc.notification_service.send_notification.call_args.kwargs["stream_wait"] == 10
+    # The machine stays up until the notice is out.
+    assert LEASE_NOTICE in held_leases()
+    svc.stream.set()
+    await notices_sent(svc)
+    assert LEASE_NOTICE not in held_leases()
+
+
+async def test_a_stop_ends_a_notice_that_waits(waiting):
+    svc = waiting
+    svc.engine.run_cron = AsyncMock(side_effect=RuntimeError("boom"))
+    await svc._run_job_wrapper(_job())
+    await svc.waiting.wait()
+
+    await svc.stop()
+
+    assert not svc._notice_tasks
+    assert LEASE_NOTICE not in held_leases()

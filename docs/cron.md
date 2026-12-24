@@ -1398,6 +1398,13 @@ metadata has `cron_job_id` and `cron_log_id`. A failing job is not switched
 off. Workflow-run jobs and source runners are left out: a workflow run sends
 its own notices, and a source sends its health notices.
 
+A notice does not hold up the run or the next one. The web UI, Telegram and
+Slack in Socket Mode get it at once. Hosted Slack and, in external mode, Web
+Push need a stream of the channel gateway. A machine that just woke for the run
+can have none yet, so the notice waits up to 10 seconds for one. After that it
+is only in the other channels. A notice whose delivery had an unclear result is
+not sent again. The notices about a gate check go out in the same way.
+
 ### Stopped runs
 
 A run that somebody stopped did not fail. It is logged as `stopped`, and it
