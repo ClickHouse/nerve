@@ -262,12 +262,14 @@ def _resolve_env_refs(merged: dict[str, Any]) -> dict[str, Any]:
 
 # --- Multi-source config resolution ----------------------------------------- #
 #
-# Configuration is assembled from up to three layers, lowest precedence first:
+# Configuration is assembled from up to four layers, lowest precedence first:
 #
-#   1. workspace/config/settings.yaml  — shareable, git-tracked settings (the
+#   1. defaults.yaml                   — optional defaults of whoever runs the
+#      instance, for what the other layers leave out (read_defaults_layer)
+#   2. workspace/config/settings.yaml  — shareable, git-tracked settings (the
 #      portable surface synced from a remote workspace repo)
-#   2. config.yaml                     — machine-local base (the historical file)
-#   3. config.local.yaml               — machine-local secrets / overrides
+#   3. config.yaml                     — machine-local base (the historical file)
+#   4. config.local.yaml               — machine-local secrets / overrides
 #
 # ${ENV_VAR} interpolation is applied once at the end. This keeps existing
 # single-file installs working unchanged (layer 1 absent → prior behavior) while
@@ -823,11 +825,96 @@ def read_machine_layers(config_dir: Path) -> dict[str, Any]:
     )
 
 
+#: The defaults file of a configuration directory, the lowest layer.
+DEFAULTS_FILE_NAME = "defaults.yaml"
+
+# Keys a defaults file cannot state: the workspace is located before any layer
+# below the machine's is read, and lockdown belongs to the tracked settings.
+_DEFAULTS_REFUSED_KEYS = ("workspace", "lockdown")
+
+
+def config_defaults_file(config_dir: Path) -> Path:
+    """The defaults file of a configuration directory (``<config_dir>/defaults.yaml``)."""
+    return Path(config_dir) / DEFAULTS_FILE_NAME
+
+
+def read_defaults_layer(config_dir: Path) -> dict[str, Any]:
+    """The defaults layer of ``config_dir``, or ``{}`` when there is no file.
+
+    ``defaults.yaml`` answers for the settings that no other layer states: it
+    sits below the tracked settings, so what an instance says for itself
+    always wins. It is for whoever runs the instance for somebody else (a
+    hosting platform, the operator of a fleet): a default written there
+    belongs to them and moves when they replace the file, where a value
+    written into the instance's own ``settings.yaml`` stays as it is until
+    somebody edits it. A setting the instance leaves out follows the file,
+    then the built-in default.
+
+    Read strictly, like the tracked settings: a file of the wrong shape is an
+    error, not an empty layer whose defaults quietly go back to the built-in
+    ones. ``workspace`` and ``lockdown`` are dropped with a warning.
+    """
+    path = config_defaults_file(config_dir)
+    data = _read_yaml_mapping(path, strict=True)
+    refused = [key for key in _DEFAULTS_REFUSED_KEYS if key in data]
+    if refused:
+        logger.warning(
+            "config: ignoring %s in %s (the workspace location comes from "
+            "config.yaml or the default, and lockdown from the tracked settings)",
+            ", ".join(f"'{key}'" for key in refused), path,
+        )
+        data = {k: v for k, v in data.items() if k not in refused}
+    return data
+
+
+def defaults_layer_leaves(config_dir: Path) -> dict[str, Any]:
+    """The settings that the defaults file of ``config_dir`` states, by
+    dotted path, with the value it gives each: every leaf that holds one.
+
+    These are what setup leaves to the file. The installer writes none of
+    its own defaults for the agent, the sessions and the memory models among
+    them, the setup page none of the defaults it fills in, and the page does
+    not ask for the model or the effort among them
+    (:mod:`nerve.setup_writer`, :mod:`nerve.setup_checklist`): a value
+    written into the instance's settings would outrank the file and hold the
+    instance at that value when the file moves. A leaf with no value
+    (``key:`` or ``""``) states nothing.
+
+    Never raises: no file states nothing, and neither does a file that cannot
+    be read, which the loader reports.
+    """
+    try:
+        data = _read_yaml_mapping(config_defaults_file(config_dir), strict=True)
+    except (ConfigError, OSError):
+        return {}
+    found: dict[str, Any] = {}
+
+    def _walk(node: dict[str, Any], prefix: str) -> None:
+        for key, value in node.items():
+            path = f"{prefix}{key}"
+            if isinstance(value, dict):
+                _walk(value, f"{path}.")
+            elif value is not None and value != "":
+                found[path] = value
+
+    _walk({k: v for k, v in data.items() if k not in _DEFAULTS_REFUSED_KEYS}, "")
+    return found
+
+
+def defaults_layer_paths(config_dir: Path) -> frozenset[str]:
+    """The dotted paths of :func:`defaults_layer_leaves`."""
+    return frozenset(defaults_layer_leaves(config_dir))
+
+
 def _read_config_sources(config_dir: Path, *, workspace: Path | None = None) -> dict[str, Any]:
     """Merge all config layers for ``config_dir`` and resolve ${ENV_VAR} refs.
 
     Returns the fully-merged, env-interpolated config dict (untyped). Shared by
     :func:`load_config` and :func:`load_mcp_servers` so both see the same view.
+
+    The layers, lowest first: ``defaults.yaml`` (:func:`read_defaults_layer`),
+    the tracked settings, ``config.yaml``, ``config.local.yaml``. A locked
+    instance reads the tracked settings alone.
 
     ``workspace`` overrides where the workspace is: the tracked settings file
     is read from there and the ``workspace`` key resolves to it. The host side
@@ -894,9 +981,18 @@ def _read_config_sources(config_dir: Path, *, workspace: Path | None = None) -> 
     if locked:
         merged = dict(ws_settings)
         merged["workspace"] = str(workspace)  # keep the machine-local workspace path
+        if _path_exists(config_defaults_file(config_dir)):
+            # A file on the box, like the machine layers: a locked instance
+            # takes nothing from it, and says so once per load.
+            logger.warning(
+                "config: ignoring %s: this instance is locked and reads only "
+                "the tracked settings", config_defaults_file(config_dir),
+            )
     else:
-        # Precedence, lowest first: settings < config.yaml < config.local.yaml
-        merged = _deep_merge(_deep_merge(ws_settings, base), local)
+        # Precedence, lowest first:
+        # defaults.yaml < settings < config.yaml < config.local.yaml
+        defaults = _normalise_layer_auth(read_defaults_layer(config_dir), DEFAULTS_FILE_NAME)
+        merged = _deep_merge(_deep_merge(_deep_merge(defaults, ws_settings), base), local)
         if override is not None:
             merged["workspace"] = str(workspace)  # the caller's view, not config.yaml's
     # Authoritative: the effective lockdown flag matches the resolution decision.

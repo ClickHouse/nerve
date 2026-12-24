@@ -130,6 +130,14 @@ NO_LOCAL_SECRETS_TEXT = (
     "This instance does not store credentials entered here. "
     "Connections are provided by the operator of this deployment."
 )
+# The Model step where the operator answered all of it: the credential comes
+# from outside this page, and the defaults file names the model and the
+# effort. The read-only reason of that step.
+MODEL_PROVIDED_TEXT = (
+    "The operator of this deployment provides the credential and the defaults "
+    "for the model and its effort. A model or an effort for this instance "
+    "alone is a setting in its config/settings.yaml (agent.model, agent.effort)."
+)
 # The Sources step under ``setup.local_secrets: false`` when the operator
 # provides the GitHub token from the environment (``GH_TOKEN`` /
 # ``GITHUB_TOKEN`` in the service environment, or a ``${VAR}`` reference):
@@ -208,6 +216,7 @@ ETAG_FIELDS: dict[str, tuple[str, ...]] = {
     STEP_PROVIDER: (
         "type", "credential", "anthropic_api_key", "claude_oauth_token",
         "proxy_enabled", "aws_region", "aws_profile", "model", "effort", "cron_model",
+        "model_managed", "effort_managed",
     ),
     STEP_PROFILE: (
         "name", "name_source", "display_name_editable", "writable_fields", "timezone",
@@ -302,6 +311,11 @@ class Facts:
     #: states each (:func:`nerve.setup_provenance.machine_switches`). The page
     #: writes them to ``settings.yaml``, which those files outrank.
     machine_switches: dict[str, str] = field(default_factory=dict)
+    #: The dotted paths of the settings that the instance's defaults file
+    #: states (:func:`nerve.setup_provenance.defaults_paths`). They are the
+    #: operator's: the page does not ask for the model or the effort among
+    #: them, and the Mode step fills in none of them.
+    defaults_paths: frozenset[str] = frozenset()
     #: ``slack.mode: hosted`` or ``sync.github.mode: hosted`` only: the
     #: stream manager's ``status()`` — ``{"streams", "connected",
     #: "last_event_at"}``; ``None`` otherwise or when no process can ask
@@ -609,6 +623,11 @@ def _provider_detail(facts: Facts) -> tuple[dict[str, Any], str]:
         "model": config.agent.model,
         "effort": config.agent.effort,
         "cron_model": config.agent.cron_model,
+        # The defaults file states the setting: it is the operator's, and
+        # the page offers no picker for it (a pick would be written into
+        # this instance's settings, which outrank the file).
+        "model_managed": "agent.model" in facts.defaults_paths,
+        "effort_managed": "agent.effort" in facts.defaults_paths,
         "warning": warning,
         "last_test": facts.provider_last_test,
     }
@@ -1119,6 +1138,16 @@ def derive(facts: Facts) -> list[Step]:
             )
             if done:
                 status = STATUS_DONE
+                # Nothing left to decide here: the credential is one this
+                # page does not replace (the environment), and the defaults
+                # file names the model and the effort. The step is the
+                # operator's, as under a lockdown: the page lists it as
+                # configured and does not stop at it.
+                if (
+                    detail["credential_source"] not in (None, SOURCE_FILE)
+                    and detail["model_managed"] and detail["effort_managed"]
+                ):
+                    read_only, read_only_reason = True, MODEL_PROVIDED_TEXT
             elif locked:
                 status, blocked_reason, blocked_kind = _lockdown(_LOCKDOWN_CONFIG_STEP)
             else:

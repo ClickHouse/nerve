@@ -24,6 +24,7 @@ from fastapi import APIRouter, Body, Depends, HTTPException
 
 from nerve import setup_provenance
 from nerve.config import (
+    DEFAULTS_FILE_NAME,
     NOTIFY_CHANNELS,
     NOTIFY_LEVEL_ALL,
     NOTIFY_LEVELS,
@@ -267,14 +268,15 @@ def _new_problems(config: NerveConfig, writes: dict[str, dict[str, Any]]) -> lis
     """The validator's errors for the configuration with ``writes`` applied
     that it does not report for the configuration as it is.
 
-    Both checks run on copies of the three files, so nothing live is
-    written before the result is known.
+    Both checks run on copies of the three files (and of the defaults file,
+    which is read with them and never written), so nothing live is written
+    before the result is known.
     """
     config_dir, workspace = Path(config.config_dir), Path(config.workspace)
     with tempfile.TemporaryDirectory(prefix="nerve-settings-") as tmp:
         copy_dir, copy_ws = Path(tmp) / "config", Path(tmp) / "workspace"
         copy_dir.mkdir()
-        for name in (_MACHINE_FILE, _LOCAL_FILE):
+        for name in (_MACHINE_FILE, _LOCAL_FILE, DEFAULTS_FILE_NAME):
             if (config_dir / name).is_file():
                 shutil.copy2(config_dir / name, copy_dir / name)
         settings = workspace_settings_file(workspace)

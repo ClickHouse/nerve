@@ -464,6 +464,7 @@ def _setup_summary(config) -> dict | None:
             telegram_live=False,
             credential_sources=setup_provenance.credential_sources(config),
             machine_switches=setup_provenance.machine_switches(config),
+            defaults_paths=setup_provenance.defaults_paths(config),
             telegram_session_present=setup_telegram_login.session_present(),
             env_credential=bool(
                 os.environ.get("ANTHROPIC_API_KEY") or os.environ.get("CLAUDE_CODE_OAUTH_TOKEN")
@@ -2208,16 +2209,25 @@ def doctor_report(config, config_source: str = "", check_api: bool = False) -> s
         suffix = f" (via {source_label})" if source_label else ""
         has_base = (Path(config_dir) / "config.yaml").exists()
         has_local = (Path(config_dir) / "config.local.yaml").exists()
-        from nerve.config import _path_exists, workspace_settings_file
+        from nerve.config import (
+            DEFAULTS_FILE_NAME,
+            _path_exists,
+            config_defaults_file,
+            workspace_settings_file,
+        )
         # The workspace may be a path this account cannot stat (the container's
         # path, seen from a Docker host): absent, not a crash.
         has_settings = _path_exists(workspace_settings_file(config.workspace))
+        # A locked instance does not read the defaults file, so it is not
+        # named as a source there.
+        has_defaults = not config.lockdown and _path_exists(config_defaults_file(Path(config_dir)))
         if has_base or has_local or has_settings:
             present = " + ".join(
                 n for n, ok in (
                     ("config.yaml", has_base),
                     ("config.local.yaml", has_local),
                     ("workspace/config/settings.yaml", has_settings),
+                    (DEFAULTS_FILE_NAME, has_defaults),
                 ) if ok
             )
             lines.append(f"[OK] Config: {config_dir} ({present}){suffix}")
@@ -2980,8 +2990,9 @@ def _gateway_url(config, path: str) -> str:
 def reload(ctx: click.Context) -> None:
     """Apply config edits to the running daemon without restarting it.
 
-    Re-reads config.yaml, config.local.yaml and the workspace settings, then
-    reloads cron jobs, cron sources, MCP servers and skills. Anything that needs
+    Re-reads config.yaml, config.local.yaml, the workspace settings and
+    defaults.yaml where there is one, then reloads cron jobs, cron sources,
+    MCP servers and skills. Anything that needs
     a restart instead is listed rather than silently skipped; `docs/config.md`
     has the full table.
     """

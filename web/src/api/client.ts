@@ -201,6 +201,13 @@ export interface SetupProviderDetail {
   model: string;
   effort: string;
   cron_model: string;
+  /**
+   * The instance's defaults file states the model (the effort): it is the
+   * operator's, and the step offers no picker for it. An older backend
+   * sends neither, which means the picker is offered.
+   */
+  model_managed?: boolean;
+  effort_managed?: boolean;
   /** A short label the frontend turns into copy; `oauth_background_jobs` today. */
   warning: string | null;
   last_test: { ok: boolean; checked_at: string } | null;

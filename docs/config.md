@@ -1,16 +1,19 @@
 # Configuration Reference
 
-Nerve merges configuration from up to three layers, lowest precedence first:
+Nerve merges configuration from up to four layers, lowest precedence first:
 
-1. `workspace/config/settings.yaml`: shareable, git-tracked settings that live
+1. `defaults.yaml`: optional defaults from whoever runs the instance, for the
+   settings that the other layers leave out (see
+   [The defaults file](#the-defaults-file)).
+2. `workspace/config/settings.yaml`: shareable, git-tracked settings that live
    inside the workspace. This is the layer a remote config repo syncs.
-2. `config.yaml`: machine-local base settings.
-3. `config.local.yaml`: machine-local secrets and personal overrides (gitignored).
+3. `config.yaml`: machine-local base settings.
+4. `config.local.yaml`: machine-local secrets and personal overrides (gitignored).
 
 Each layer is deep-merged over the one before it, so a machine can override a
-shared setting locally. Lockdown mode drops both machine-local layers and leaves
-the workspace as the only source of truth. With no `settings.yaml` present, only
-`config.yaml` and `config.local.yaml` are read.
+shared setting locally. Lockdown mode drops `defaults.yaml` and both
+machine-local layers and leaves the workspace as the only source of truth. With
+no `settings.yaml` present, only the other layers are read.
 
 The workspace location is resolved from `config.yaml` (or the default
 `~/nerve-workspace`) *before* `settings.yaml` is read, so a `workspace:` key
@@ -18,8 +21,8 @@ inside `settings.yaml` is ignored.
 
 ## Which layer a key belongs in
 
-The first two layers divide as below. `nerve init` writes its answers this way,
-and migration splits a legacy `config.yaml` on the same table:
+`config.yaml` and `settings.yaml` divide as below. `nerve init` writes its
+answers this way, and migration splits a legacy `config.yaml` on the same table:
 
 | Layer | Gets |
 |-------|------|
@@ -61,9 +64,103 @@ A blank value (`runs_dir:` with nothing after it, or `""`) means *unset*, so the
 documented default applies. That includes `gateway.ssl.cert`/`key`: blank means
 TLS is off, not TLS with an empty certificate path.
 
+## The defaults file
+
+Whoever runs instances for other people (a hosting platform, the operator of
+a fleet) can state their own defaults in `defaults.yaml`, next to `config.yaml`
+in the config directory:
+
+```yaml
+# <config dir>/defaults.yaml
+agent:
+  model: claude-sonnet-5-6
+  cron_model: claude-sonnet-5-6
+  effort: high
+```
+
+It is the lowest layer: it answers only where `settings.yaml`, `config.yaml`
+and `config.local.yaml` say nothing. Replace the file, and every instance that
+states no value of its own follows the new one at its next start or
+[reload](#hot-reload). That is what the file is for. A value in an instance's
+`settings.yaml` stays as it is until somebody edits it, so a fleet whose model
+is written into each instance cannot be moved to a newer model from one place.
+
+Setup leaves alone what the file states:
+
+- `nerve init` writes none of its own defaults for the agent (`agent.*`: the
+  model, the effort, the turn limits), for sessions (`sessions.*`) and for the
+  memory models where the file states the setting. The setup page's Mode and
+  Channels steps write none of the defaults they fill in for a setting that
+  the file states. (Where the file is silent, all of them write their
+  defaults as on any install. A locked instance does not read the file, so
+  there it changes nothing in setup either.)
+- The setup page's Model step offers no model where the file states
+  `agent.model`, and no effort where it states `agent.effort`: a pick would be
+  written into the instance's settings and hold it there. Where the credential
+  comes from outside the page as well (the environment), nothing is left to
+  decide in that step, so the page does not stop at it and lists it under
+  **Your operator has configured**.
+- A value for one instance alone is a key in that instance's `settings.yaml`,
+  written by hand or by the agent when its owner asks: `agent.model` for
+  conversations, `agent.cron_model` for scheduled jobs, `agent.effort`. It
+  outranks the file and stays when the file changes. Remove the key to follow
+  the file again.
+- One exception, for Bedrock, which names a model by an id of its own
+  (`<geo>.anthropic.<id>`, where every other provider takes the catalogue id,
+  `claude-...`). It is about the settings that name a model: `agent.model`,
+  `agent.cron_model`, `agent.title_model`, and `recall_model`,
+  `memorize_model` and `fast_model` of `memory`.
+  - On the setup page, a save of Bedrock in the Model step (a switch to it, a
+    new region or profile) and a switch away from Bedrock write the model ids
+    of the new provider, also for a model that the file names.
+  - The terminal wizard (`nerve init --terminal`) and the unattended install
+    (`nerve init --non-interactive`) write the settings themselves. On a
+    Bedrock install they write the installer's id where the id that would be
+    in force, the one in the instance's settings or else the file's, is a
+    catalogue id, or an id of `us`, `eu` or `apac` that is not the geography
+    of the region (`eu` for `eu-*`, `apac` for `ap-*` and `au-*`, `us` for
+    every other region, as `nerve doctor` reads it). Any other id stays:
+    `global`, another geography, an ARN, a `${VAR}` reference that does not
+    resolve when the installer runs. A reference that resolves counts as its
+    value.
+  - On any other install they write the installer's id only over a Bedrock id
+    in the instance's settings, as an earlier install on Bedrock leaves it.
+    (Not for the title model: the installer has one of its own only for
+    Bedrock.) The file's own ids are not judged there: an LLM gateway in
+    front of the provider may take names of any shape. So a file that names
+    Bedrock ids does not fit an instance on another provider; such an
+    instance states its models in its own settings.
+  - The setup page's Mode step fills in Bedrock's ids for the region (and
+    `bedrock` where it fills in `provider.type`) on an instance that is on
+    Bedrock when the step runs, with or without the file: such an instance
+    may never save the Model step, which is what writes them. There it reads
+    the id in force as the installer does on Bedrock: where that is a
+    catalogue id or an id of the wrong geography, the step fills in its own
+    id also for a setting that the file states. A value in the instance's
+    settings stays, as always in this step.
+
+Without the file, setup is what it is on any install: the installer writes
+its defaults, and the model picked on the setup page is written as
+`agent.model` and `agent.cron_model`.
+
+Rules:
+
+- Any setting can be given there except `workspace` and `lockdown`, which are
+  ignored with a warning. `${VAR}` references resolve as in the other layers.
+  A key with no value states nothing.
+- A file that is not a YAML mapping is an error, as for `settings.yaml`: its
+  defaults must not go back to the built-in ones in silence.
+- A locked instance does not read it (it reads the tracked settings alone),
+  and `nerve config validate --portable-only` leaves it out, like the
+  machine-local layers.
+- Nerve never writes it.
+- A value that setup wrote into `settings.yaml` before the file stated the
+  setting stays there and outranks the file. Remove the key to hand the
+  setting to the file.
+
 ## Environment Variable References
 
-Any string value in any of the three layers may reference an environment
+Any string value in any layer may reference an environment
 variable, so secrets can come from the environment (or a secret store) instead of
 being written into a file:
 
@@ -81,7 +178,7 @@ gateway:
 
 Only the braced `${...}` form is interpolated. A bare `$` is never touched, so
 bcrypt `password_hash` values (`$2b$...`), jwt secrets and connection strings
-are safe as written. Interpolation runs once, after all three layers are merged,
+are safe as written. Interpolation runs once, after the layers are merged,
 so any of them may use references.
 
 Resolved values arrive as strings and are converted back to the field's declared
@@ -223,8 +320,8 @@ changing on disk is not by itself a reload.
 
 A reload is always explicit. Two things cause one:
 
-- **`nerve reload`**, or `POST /api/config/reload` directly. Re-reads all three
-  layers and reloads every reloadable subsystem at once. This is the one to use
+- **`nerve reload`**, or `POST /api/config/reload` directly. Re-reads every
+  layer and reloads every reloadable subsystem at once. This is the one to use
   after editing a file on the box.
 - **A sync cycle that finds config this daemon is not running.** Applies exactly
   the same set, so a reviewed config PR takes effect on the instance without
@@ -734,8 +831,9 @@ Two things to know about `NERVE_LOCKDOWN`:
 ### When locked
 
 - **Config is remote-only.** Only `workspace/config/` and `${ENV_VAR}` are used.
-  The machine-local `config.yaml` and `config.local.yaml` and the legacy
-  `~/.nerve/cron` are ignored, and secrets come from the environment.
+  The machine-local `config.yaml` and `config.local.yaml`, a `defaults.yaml`
+  beside them and the legacy `~/.nerve/cron` are ignored, and secrets come from
+  the environment.
 - **The lever is remote-owned.** Lockdown is read only from the tracked
   `settings.yaml`, so a local edit to `config.yaml` or `config.local.yaml` cannot
   unlock the instance or fake-lock it. With `NERVE_WORKSPACE` set, neither can

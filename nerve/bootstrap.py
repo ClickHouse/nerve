@@ -32,7 +32,12 @@ import click
 import yaml
 
 from nerve import paths
-from nerve.config import DEFAULT_BEDROCK_MODEL, default_timezone, workspace_settings_file
+from nerve.config import (
+    DEFAULT_BEDROCK_MODEL,
+    default_timezone,
+    defaults_layer_leaves,
+    workspace_settings_file,
+)
 from nerve.setup_writer import (
     CONFIG_YAML_HEADER,
     CORE_CRONS,
@@ -1921,7 +1926,9 @@ class SetupWizard:
         as it was — the operator is told rather than having a hand-written
         settings file replaced by generated one.
         """
-        outcome = write_workspace_settings(self.choices)
+        outcome = write_workspace_settings(
+            self.choices, provided=defaults_layer_leaves(self.config_dir),
+        )
         if outcome.status == "invalid_yaml":
             click.secho(
                 f"\n    Warning: {outcome.path} is not valid YAML"

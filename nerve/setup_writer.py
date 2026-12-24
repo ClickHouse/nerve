@@ -48,7 +48,7 @@ import re
 import secrets
 import shutil
 import stat
-from collections.abc import Iterator
+from collections.abc import Collection, Iterator, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -67,8 +67,11 @@ from nerve.config import (
     DEFAULT_RECALL_MODEL,
     DEFAULT_TITLE_MODEL,
     GITHUB_SYNC_MODES,
+    ConfigError,
+    _as_lockdown,
     _expand_path,
     _interpolate_str,
+    lockdown_anchor,
     workspace_settings_file,
 )
 from nerve.onboarding_catalog import ITEMS as WORK_ITEMS
@@ -933,7 +936,82 @@ class SettingsOutcome:
         return self.status == "written"
 
 
-def write_workspace_settings(choices: SetupChoices) -> SettingsOutcome:
+def _unasked_defaults(portable: dict[str, Any]) -> dict[str, Any]:
+    """The leaves of a generated tracked layer that setup asks nobody about,
+    by dotted path: the ``agent`` and ``sessions`` sections and the memory
+    models. (The model and the effort are among them until somebody picks
+    one on the setup page.)"""
+    found: dict[str, Any] = {}
+    for section in ("agent", "sessions"):
+        for key, value in portable[section].items():
+            found[f"{section}.{key}"] = value
+    for key in ("recall_model", "memorize_model", "fast_model", "embed_model"):
+        found[f"memory.{key}"] = portable["memory"][key]
+    return found
+
+
+# The settings that name a model by the provider's own id: Bedrock names a
+# model ``<geo>.anthropic.<id>`` (``anthropic.<id>`` without an inference
+# profile), every other provider by its catalogue id (``claude-...``).
+BEDROCK_MODEL_PATHS = (
+    "agent.model", "agent.cron_model", "agent.title_model",
+    "memory.recall_model", "memory.memorize_model", "memory.fast_model",
+)
+_BEDROCK_MODEL_ID = re.compile(r"^(?:([a-z][a-z0-9-]*)\.)?anthropic\.")
+# The geographies that bedrock_geo_prefix tells from a region.
+_BEDROCK_GEOGRAPHIES = ("us", "eu", "apac")
+
+
+def _model_fits(model: Any, choices: SetupChoices) -> bool:
+    """Whether ``model`` is an id of the kind that the provider of
+    ``choices`` takes.
+
+    Off Bedrock every id is but Bedrock's. On Bedrock a catalogue id is not,
+    nor is an id of ``us``, ``eu`` or ``apac`` that is not the geography of
+    the region. Whatever tells neither is: ``global``, a geography that
+    bedrock_geo_prefix does not tell from a region, an id without one, an
+    ARN, a reference to a variable that is not set. Nothing here knows
+    better than whoever wrote it.
+    """
+    if not isinstance(model, str):
+        return False
+    if "${" in model:
+        model = _interpolate_str(model, [])
+    model = model.strip()
+    if not model:
+        return False
+    found = _BEDROCK_MODEL_ID.match(model)
+    if choices.provider_type != "bedrock":
+        return not found
+    if not found:
+        return not model.startswith("claude-")
+    geo = found.group(1)
+    return geo not in _BEDROCK_GEOGRAPHIES or geo == bedrock_geo_prefix(choices.aws_region)
+
+
+def _locked(settings: Mapping[str, Any]) -> bool:
+    """Whether the instance of these tracked settings is locked, as the
+    loader decides it. A flag that cannot be read counts as locked: the
+    loader takes nothing from the defaults file then either."""
+    try:
+        return lockdown_anchor() or _as_lockdown(settings.get("lockdown"))
+    except ConfigError:
+        return True
+
+
+def _settings_leaves(settings_path: Path) -> dict[str, Any]:
+    """The leaves of a settings file by dotted path; none when the file is
+    missing, cannot be read or is not a mapping."""
+    try:
+        data: Any = yaml.safe_load(settings_path.read_text(encoding="utf-8"))
+    except (OSError, yaml.YAMLError):
+        return {}
+    return leaf_paths(data) if isinstance(data, dict) else {}
+
+
+def write_workspace_settings(
+    choices: SetupChoices, *, provided: Mapping[str, Any] | None = None,
+) -> SettingsOutcome:
     """Write the portable half into ``<workspace>/config/settings.yaml``.
 
     Ownership model: the wizard owns the keys it generates and rewrites
@@ -951,12 +1029,46 @@ def write_workspace_settings(choices: SetupChoices) -> SettingsOutcome:
     A GitHub mode the choices leave open is the one this file states: it is
     the layer of ``sync.github.mode`` that the installer keeps, since it
     rewrites config.yaml without one.
+
+    ``provided`` holds the settings that the instance's defaults file states,
+    with their values (:func:`nerve.config.defaults_layer_leaves`). The
+    installer writes no default of its own for one of them: the value would
+    outrank the file and stay when the file moves. A model or an effort that
+    somebody picked is written all the same. So is the installer's own model
+    id where the one that would be in force without it is of the wrong kind
+    for the provider of this install (:func:`_model_fits`): the one this
+    file holds already, as an earlier install on another provider leaves it,
+    or, on Bedrock, the defaults file's.
     """
     settings_path = workspace_settings_file(workspace_dir(choices))
     if choices.github_mode is None:
         choices = dataclasses.replace(choices, github_mode=settings_github_mode(settings_path))
     _machine, portable, shadowed = build_config_layers(choices)
-    return _merge_settings(settings_path, leaf_paths(portable), shadowed)
+    updates = leaf_paths(portable)
+    picked: set[str] = set()
+    if choices.agent_model:
+        picked.update(("agent.model", "agent.cron_model"))
+    if choices.agent_effort:
+        picked.add("agent.effort")
+    held = _settings_leaves(settings_path)
+    # A locked instance does not read the defaults file: it states nothing.
+    stated = {} if _locked(held) else (provided or {})
+    on_bedrock = choices.provider_type == "bedrock"
+
+    def wrong_kind(path: str) -> bool:
+        if path in held:
+            return not _model_fits(held[path], choices)
+        # Off Bedrock the file's own id is not judged: an LLM gateway in
+        # front of the provider may take names of any shape.
+        return on_bedrock and not _model_fits(stated[path], choices)
+
+    for path in _unasked_defaults(portable):
+        if path not in stated or path in picked:
+            continue
+        if path in BEDROCK_MODEL_PATHS and wrong_kind(path):
+            continue
+        updates.pop(path, None)
+    return _merge_settings(settings_path, updates, shadowed)
 
 
 def settings_github_mode(settings_path: Path) -> str:
@@ -992,13 +1104,17 @@ def merge_settings_paths(
 
 
 def merge_settings_defaults(
-    workspace: Path, leaf_values: dict[str, Any],
+    workspace: Path, leaf_values: dict[str, Any], *, provided: Collection[str] = (),
 ) -> SettingsOutcome:
     """Fill the given dotted paths into the tracked settings only where absent.
 
     The Mode step's writer: a terminal-configured install, or one whose
     settings arrived from a config repository, keeps every value it already
     states. Only the leaves that are missing are added.
+
+    ``provided`` names the settings that the instance's defaults file states
+    (:func:`nerve.config.defaults_layer_paths`). They are not filled in: the
+    file answers for them, and a value written here would outrank it.
     """
     settings_path = workspace_settings_file(workspace)
     existing: dict[str, Any] = {}
@@ -1014,7 +1130,10 @@ def merge_settings_defaults(
     # A present *section* also counts: ``agent: {}`` written by hand is a
     # statement, and filling leaves under it is the one case where a
     # missing leaf is wanted. Only whole-leaf absence is filled.
-    missing = {path: value for path, value in leaf_values.items() if path not in present}
+    missing = {
+        path: value for path, value in leaf_values.items()
+        if path not in present and path not in provided
+    }
     if not missing:
         return SettingsOutcome(status="unchanged", path=settings_path)
     return _merge_settings(settings_path, missing, [])
@@ -2485,6 +2604,9 @@ def apply_mode(
     in_container: bool = False,
     locked: bool = False,
     memory_backend: str = "memu",
+    provided: Collection[str] = (),
+    bedrock_region: str | None = None,
+    models: Mapping[str, Any] | None = None,
 ) -> ModeOutcome:
     """Choose the mode: templates, ``TASK.md``, settings defaults, ``system.yaml``.
 
@@ -2503,6 +2625,18 @@ def apply_mode(
     ``memory_backend`` is the instance's ``memory.backend``: under ``loom``
     the templates, the bundled skills and ``system.yaml`` name Loom's memory
     tools.
+
+    ``provided`` names the settings that the instance's defaults file states:
+    none of the defaults below is filled in for them
+    (:func:`merge_settings_defaults`).
+
+    ``bedrock_region`` is the AWS region of an instance that is on Bedrock
+    when the step runs (its defaults file or a machine layer says so), else
+    ``None``. Such an instance may never save the provider step, which is
+    what writes Bedrock's model ids, so the defaults filled in here are
+    Bedrock's. ``models`` then holds the model ids in force, by the dotted
+    path of their setting: one that Bedrock is known to reject
+    (:func:`_model_fits`) is not left to the defaults file.
     """
     if mode not in ("personal", "worker"):
         raise ValueError(f"mode must be personal or worker, got {mode!r}")
@@ -2540,24 +2674,29 @@ def apply_mode(
 
     # Settings: the mode decides the memory categories (set, where absent) and
     # the quiet hours (a worker's are empty: none), and the rest of the
-    # installer's defaults are filled only where absent.
+    # installer's defaults are filled only where absent. None of them is
+    # filled for a setting the defaults file states (``provided``).
     categories = (
         _PERSONAL_MEMORY_CATEGORIES if mode == "personal" else _WORKER_MEMORY_CATEGORIES
     )
-    _machine, portable, _shadowed = build_config_layers(SetupChoices(mode=mode))
+    choices = SetupChoices(mode=mode)
+    left_to_the_file = set(provided)
+    if bedrock_region is not None:
+        choices = dataclasses.replace(choices, provider_type="bedrock", aws_region=bedrock_region)
+        left_to_the_file -= {
+            path for path, model in (models or {}).items()
+            if path in BEDROCK_MODEL_PATHS and not _model_fits(model, choices)
+        }
+    _machine, portable, _shadowed = build_config_layers(choices)
     defaults: dict[str, Any] = {"memory.categories": categories}
-    for section in ("agent", "sessions"):
-        for key, value in portable[section].items():
-            defaults[f"{section}.{key}"] = value
-    for key in ("recall_model", "memorize_model", "fast_model", "embed_model"):
-        defaults[f"memory.{key}"] = portable["memory"][key]
+    defaults.update(_unasked_defaults(portable))
     defaults["quiet_start"] = portable["quiet_start"]
     defaults["quiet_end"] = portable["quiet_end"]
     defaults["provider.type"] = portable["provider"]["type"]
     if mode == "personal":
         defaults["telegram.dm_policy"] = "pairing"
         defaults["telegram.stream_mode"] = "partial"
-    outcome = merge_settings_defaults(ws, defaults)
+    outcome = merge_settings_defaults(ws, defaults, provided=left_to_the_file)
     added = tuple(outcome.added) if outcome.wrote else ()
 
     # Cron: the catalogue for this mode, with the default set on — only when

@@ -289,6 +289,9 @@ Three layers, lowest precedence first:
 - `config.yaml` — machine-local settings (gitignored)
 - `config.local.yaml` — secrets and personal overrides (gitignored)
 
+An optional `defaults.yaml` next to `config.yaml` sits below all three: defaults
+from whoever runs the instance, for the settings the three leave out.
+
 See [docs/config.md](docs/config.md) for all options.
 
 ## Requirements

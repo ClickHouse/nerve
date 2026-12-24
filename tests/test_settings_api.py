@@ -248,6 +248,20 @@ class TestSave:
         # An error the configuration has already does not block a change.
         assert (await _put(inst, {LEVEL_SLACK: "all"})).status_code == 200
 
+    async def test_the_check_reads_the_defaults_file_with_the_other_files(self, inst, monkeypatch):
+        (inst.config_dir / "defaults.yaml").write_text("agent:\n  effort: high\n", encoding="utf-8")
+        seen: list[bool] = []
+
+        def fake_validate(config_dir, workspace_override=None, **_):
+            seen.append((config_dir / "defaults.yaml").is_file())
+            return ValidationResult()
+
+        monkeypatch.setattr(settings_routes, "validate_config_bundle", fake_validate)
+        assert (await _put(inst, {LEVEL_SLACK: "important"})).status_code == 200
+        # The check before the write and the one after it judge the view the
+        # instance runs: its three files and the defaults file below them.
+        assert seen == [True, True]
+
     async def test_the_response_names_a_part_that_did_not_reload(self, inst, monkeypatch):
         monkeypatch.setattr(settings_routes, "_reload", AsyncMock(return_value={
             "config": "reloaded", "cron": "error: the cron file is not valid",
