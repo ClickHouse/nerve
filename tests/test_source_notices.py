@@ -15,7 +15,7 @@ from nerve.config import NerveConfig
 from nerve.cron.service import CronService
 from nerve.notifications.service import NotificationService
 from nerve.sources.base import Source
-from nerve.sources.models import FetchResult
+from nerve.sources.models import FetchResult, SourceRecord
 from nerve.sources.runner import SourceRunner
 from tests.actor_rows import ensure_system_principal
 from tests.test_cron_failure_notice import notices_sent
@@ -258,6 +258,27 @@ async def test_a_failed_start_of_the_sources_keeps_their_streaks(instance, monke
     assert (await instance.service.job_health()).failing[0].since == since
     await instance.run(None)
     assert instance.told() == [FAILED, WORKS_AGAIN]
+
+
+@pytest.mark.parametrize("step", ["fetch", "store"])
+async def test_an_exception_without_text_is_a_failure(instance, monkeypatch, step):
+    await instance.run("refused", "refused")
+    if step == "fetch":
+        monkeypatch.setattr(instance.source, "fetch", AsyncMock(side_effect=TimeoutError()))
+    else:
+        monkeypatch.setattr(instance.source, "fetch", AsyncMock(return_value=FetchResult(
+            records=[SourceRecord(
+                id="1", source="mail", record_type="mail", summary="", content="",
+                timestamp="2030-01-01T00:00:00Z",
+            )], next_cursor="1",
+        )))
+        monkeypatch.setattr(instance.db, "insert_source_messages", AsyncMock(side_effect=TimeoutError()))
+
+    await instance.run(None)
+
+    assert instance.told() == [FAILED]
+    assert instance.runner.health.last_error == "TimeoutError"
+    assert (await instance.db.list_source_failures())[0]["failures"] == 3
 
 
 async def test_the_streak_is_stored_without_the_error_text(instance):

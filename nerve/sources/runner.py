@@ -431,7 +431,7 @@ class SourceRunner:
             result = await self.source.fetch(cursor, limit=self.batch_size)
         except Exception as e:
             logger.error("Source %s fetch failed: %s", self.source.source_name, e, exc_info=True)
-            return _BatchResult(records_ingested=0, error=str(e))
+            return _BatchResult(records_ingested=0, error=str(e) or type(e).__name__)
 
         if not result.records:
             # Even with 0 records, advance cursor if it changed
@@ -496,7 +496,7 @@ class SourceRunner:
             return IngestResult(
                 records_ingested=0,
                 records_dropped=dropped_count,
-                error=str(e),
+                error=str(e) or type(e).__name__,
             )
         # Storage skips an unchanged record and keeps the last copy of a repeated id;
         # condense and count only what it stored, once per id.
