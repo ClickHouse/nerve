@@ -9,22 +9,46 @@ questions, and a web turn queued behind a channel turn sends nothing to the
 channel. Autonomous turns that the run's pre-query drain runs do not go to
 the channel either. The channel tools (send_file, react, send_sticker) act
 for the channel's own turn only.
+
+So does the ``no_reply`` tool: it holds back the reply of the channel turn
+that calls it, and nothing in a web turn, an autonomous turn, a turn that
+posts no answer, or after the turn.
+
+A turn in which no message is written to the agent (``written_to_agent``)
+gets no placeholder, and the model's input of the turn has the note that
+names the tool, after the message and the time. The note is not stored, and
+a task that the turn starts does not get it. One message that is written to
+the agent makes a batch a turn that streams and has no note.
 """
 
 from __future__ import annotations
 
 import asyncio
 import contextlib
+import logging
 
 import pytest
 
 from nerve.agent.backends import events as ev
-from nerve.agent.engine import AgentEngine
+from nerve.agent.engine import AgentEngine, _current_turn_options
 from nerve.agent.streaming import broadcaster
-from nerve.agent.tools.handlers.notifications import react_handler, send_sticker_handler
+from nerve.agent.tools.handlers.notifications import (
+    NO_REPLY_HELD,
+    NO_REPLY_NOTHING_HELD,
+    no_reply_handler,
+    react_handler,
+    send_sticker_handler,
+)
 from nerve.agent.tools.registry import ToolContext
-from nerve.channels.base import BaseChannel, ChannelCapability, InboundMessage
+from nerve.channels.base import (
+    NO_REPLY_NOTE,
+    BaseChannel,
+    ChannelCapability,
+    ChannelConstraints,
+    InboundMessage,
+)
 from nerve.channels.router import ChannelRouter
+from nerve.channels.stream_adapter import STREAMING_INDICATOR, StreamAdapter
 from nerve.config import NerveConfig
 
 SID = "s-listener"
@@ -76,6 +100,34 @@ class _Chat(BaseChannel):
         self.stickers.append((target, sticker))
 
 
+class _StreamingChat(_Chat):
+    """The chat app with streamed answers: a placeholder that it edits and deletes."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.placeholders: list[str] = []
+        self.shown: list[str] = []
+        self.deleted: list[str] = []
+
+    @property
+    def capabilities(self) -> ChannelCapability:
+        return super().capabilities | ChannelCapability.STREAMING
+
+    @property
+    def constraints(self) -> ChannelConstraints:
+        return ChannelConstraints(supports_message_edit=True)
+
+    async def send_placeholder(self, target, session_id) -> str:
+        self.placeholders.append(f"p{len(self.placeholders) + 1}")
+        return self.placeholders[-1]
+
+    async def edit_message(self, target, message_id, text, *, throttle=False) -> None:
+        self.shown.append(text)
+
+    async def delete_message(self, target, message_id) -> None:
+        self.deleted.append(message_id)
+
+
 class _Client:
     """A runtime whose turn answers "reply to <prompt>" when it is released."""
 
@@ -84,11 +136,18 @@ class _Client:
 
     def __init__(self, idle: list[list] | None = None) -> None:
         self.prompts: list[str] = []
+        # The whole input of each turn, with the notes that are not stored.
+        self.inputs: list[str] = []
+        # What a turn writes before it waits, as text before a tool call.
+        self.opening = ""
         self._idle = list(idle or [])
         self._turn_end: asyncio.Event | None = None
         # Called when the engine reads a buffered batch, as a tool call of
         # the autonomous turn would run then.
         self.on_idle_batch = lambda: None
+        # Awaited when the engine waits for the rest of an autonomous turn,
+        # as a tool call in the middle of that turn would run then.
+        self.on_idle_wait = None
         # Called when the run gets its client, before its pre-query drain.
         self.on_connect = lambda: None
 
@@ -103,11 +162,14 @@ class _Client:
         await asyncio.wait_for(_until(), timeout=5)
 
     async def start_turn(self, turn) -> None:
+        self.inputs.append(turn.text)
         self.prompts.append(turn.text.split("\n\n<system-reminder>")[0])
 
     async def receive_turn(self):
         end = self._turn_end = asyncio.Event()
         prompt = self.prompts[-1]
+        if self.opening:
+            yield ev.TextDelta(text=self.opening)
         await end.wait()
         yield ev.TextDelta(text=f"reply to {prompt}")
         yield ev.TurnCompleted(native_session_id="native-l")
@@ -126,6 +188,8 @@ class _Client:
 
     async def receive_idle_events(self, timeout):
         if self._idle:
+            if self.on_idle_wait is not None:
+                await self.on_idle_wait()
             return self._idle.pop(0)
         await asyncio.sleep(timeout if timeout is not None else 3600)
         raise asyncio.TimeoutError
@@ -134,7 +198,9 @@ class _Client:
         return 0
 
 
-async def _setup(db, tmp_path, monkeypatch, client: _Client) -> tuple[AgentEngine, _Chat]:
+async def _setup(
+    db, tmp_path, monkeypatch, client: _Client, chat: _Chat | None = None,
+) -> tuple[AgentEngine, _Chat]:
     workspace = tmp_path / "ws"
     workspace.mkdir(parents=True, exist_ok=True)
     cfg = NerveConfig.from_dict({"workspace": str(workspace), "agent": {"backend": "claude"}})
@@ -148,7 +214,7 @@ async def _setup(db, tmp_path, monkeypatch, client: _Client) -> tuple[AgentEngin
 
     engine._get_or_create_client = _get_client
     monkeypatch.setattr(ChannelRouter, "BATCH_DEBOUNCE", 0)
-    chat = _Chat()
+    chat = chat or _Chat()
     chat.engine = engine
     engine.router.register(chat)
     return engine, chat
@@ -156,13 +222,15 @@ async def _setup(db, tmp_path, monkeypatch, client: _Client) -> tuple[AgentEngin
 
 def _channel_message(
     engine: AgentEngine, text: str, *, target: str = "C1", message_id: int | None = 42,
+    **flags: bool,
 ) -> asyncio.Task:
     """A message of the chat *target*; ``message_id=None``: an event without
-    a message of its own, such as a reaction."""
+    a message of its own, such as a reaction. *flags* are the message's
+    ``post_answer`` and ``written_to_agent``."""
     metadata = {} if message_id is None else {"message_id": message_id}
     return asyncio.create_task(engine.router.handle_message(InboundMessage(
         channel_name="fakechat", channel_key=f"fakechat:{target}", sender_id=target,
-        text=text, session_id=SID, metadata=metadata,
+        text=text, session_id=SID, metadata=metadata, **flags,
     )))
 
 
@@ -505,3 +573,301 @@ async def test_a_batch_that_ends_with_a_reaction_keeps_the_target_of_its_chat(
         await asyncio.wait_for(asyncio.gather(first, second, reaction), timeout=5)
     finally:
         await _finish(client, first, second, reaction)
+
+
+async def _no_reply(engine: AgentEngine) -> str:
+    """Call the no_reply tool in the session, and return what it answers."""
+    result = await no_reply_handler(ToolContext(session_id=SID, engine=engine), {})
+    return result.to_dict()["content"][0]["text"]
+
+
+@pytest.mark.asyncio
+async def test_no_reply_without_an_engine_says_so():
+    result = await no_reply_handler(ToolContext(session_id=SID), {})
+    assert result.to_dict()["content"][0]["text"] == "Engine not available."
+
+
+async def _said(db) -> list[tuple[str, str]]:
+    return [(row["role"], row["content"]) for row in await db.get_messages(SID)]
+
+
+async def _until(condition) -> None:
+    async def _wait():
+        while not condition():
+            await asyncio.sleep(0.01)
+    await asyncio.wait_for(_wait(), timeout=5)
+
+
+@pytest.mark.asyncio
+async def test_no_reply_holds_back_the_reply_of_the_channel_turn_that_calls_it(
+    db, tmp_path, monkeypatch,
+):
+    client = _Client()
+    engine, chat = await _setup(db, tmp_path, monkeypatch, client, _StreamingChat())
+    first = _channel_message(engine, "thanks, that helped")
+    second = None
+    try:
+        await client.wait_turns(1)
+        assert chat.placeholders == ["p1"]
+
+        assert await _no_reply(engine) == NO_REPLY_HELD
+
+        # The placeholder goes when the tool is called, before the turn ends.
+        assert chat.deleted == ["p1"]
+        client.release()
+        await asyncio.wait_for(first, timeout=5)
+        assert chat.sent == []
+        # The session keeps what the agent wrote.
+        assert await _said(db) == [
+            ("user", "thanks, that helped"), ("assistant", "reply to thanks, that helped"),
+        ]
+
+        # The mark is of that turn only.
+        second = _channel_message(engine, "chat question")
+        await client.wait_turns(2)
+        client.release()
+        await asyncio.wait_for(second, timeout=5)
+        assert chat.sent == ["reply to chat question"]
+        assert chat.deleted == ["p1", "p2"]
+    finally:
+        await _finish(client, first, *([second] if second else []))
+
+
+@pytest.mark.asyncio
+async def test_no_reply_takes_back_what_the_turn_wrote_before_the_call(
+    db, tmp_path, monkeypatch,
+):
+    client = _Client()
+    client.opening = "Nothing to add. "
+    engine, chat = await _setup(db, tmp_path, monkeypatch, client, _StreamingChat())
+    channel = _channel_message(engine, "thanks, that helped")
+    shown = [f"Nothing to add.{STREAMING_INDICATOR}"]
+    try:
+        await client.wait_turns(1)
+        # The placeholder shows the text until the call.
+        await _until(lambda: chat.shown)
+        assert chat.shown == shown
+
+        assert await _no_reply(engine) == NO_REPLY_HELD
+
+        assert chat.deleted == ["p1"]
+        client.release()
+        await asyncio.wait_for(channel, timeout=5)
+        assert (chat.sent, chat.shown, chat.deleted) == ([], shown, ["p1"])
+        assert await _said(db) == [
+            ("user", "thanks, that helped"),
+            ("assistant", "Nothing to add. reply to thanks, that helped"),
+        ]
+    finally:
+        await _finish(client, channel)
+
+
+@pytest.mark.asyncio
+async def test_a_listener_that_fails_on_the_mark_does_not_fail_the_tool_call(
+    db, tmp_path, monkeypatch, caplog,
+):
+    client = _Client()
+    engine, chat = await _setup(db, tmp_path, monkeypatch, client, _StreamingChat())
+    takes_the_mark = StreamAdapter.on_event
+
+    async def _then_fails(self, session_id, message):
+        await takes_the_mark(self, session_id, message)
+        if message["type"] == "no_reply":
+            raise RuntimeError("the listener failed")
+
+    monkeypatch.setattr(StreamAdapter, "on_event", _then_fails)
+    channel = _channel_message(engine, "thanks, that helped")
+    try:
+        await client.wait_turns(1)
+        with caplog.at_level(logging.WARNING, logger="nerve.agent.engine"):
+            assert await _no_reply(engine) == NO_REPLY_HELD
+        assert f"No-reply mark to {LISTENER_ID} failed: the listener failed" in caplog.text
+        client.release()
+        await asyncio.wait_for(channel, timeout=5)
+        assert chat.sent == []
+    finally:
+        await _finish(client, channel)
+
+
+@pytest.mark.asyncio
+async def test_no_reply_in_a_web_turn_does_not_hold_back_the_reply_of_a_channel_message_that_waits(
+    db, tmp_path, monkeypatch,
+):
+    client = _Client()
+    engine, chat = await _setup(db, tmp_path, monkeypatch, client)
+    web = _web_message(engine, db, "web question", "w1")
+    await client.wait_turns(1)
+    channel = _channel_message(engine, "chat question")
+    try:
+        await _wait_queued(engine, 1)
+
+        assert await _no_reply(engine) == NO_REPLY_NOTHING_HELD
+
+        client.release()
+        assert await asyncio.wait_for(web, timeout=5) == "reply to web question"
+        await client.wait_turns(2)
+        client.release()
+        await asyncio.wait_for(channel, timeout=5)
+        assert chat.sent == ["reply to chat question"]
+    finally:
+        await _finish(client, web, channel)
+
+
+@pytest.mark.asyncio
+async def test_no_reply_in_an_autonomous_turn_that_the_run_drains_first_holds_nothing_back(
+    db, tmp_path, monkeypatch,
+):
+    # A background task settled before the message: its turn is buffered,
+    # and the tool is called in the middle of it.
+    client = _Client(idle=[
+        [ev.SystemEvent(subtype="init"), ev.TextDelta(text="background news")],
+        [ev.TurnCompleted(native_session_id="native-l")],
+    ])
+    engine, chat = await _setup(db, tmp_path, monkeypatch, client)
+    answers: list[str] = []
+
+    async def _call() -> None:
+        answers.append(await _no_reply(engine))
+
+    client.on_idle_wait = _call
+    channel = _channel_message(engine, "chat question")
+    try:
+        await client.wait_turns(1)
+        assert answers == [NO_REPLY_NOTHING_HELD]
+        client.release()
+        await asyncio.wait_for(channel, timeout=5)
+        assert chat.sent == ["reply to chat question"]
+    finally:
+        await _finish(client, channel)
+
+
+@pytest.mark.asyncio
+async def test_no_reply_holds_nothing_back_outside_a_turn_that_posts_its_answer(
+    db, tmp_path, monkeypatch,
+):
+    client = _Client()
+    engine, chat = await _setup(db, tmp_path, monkeypatch, client)
+    # Before a turn.
+    assert await _no_reply(engine) == NO_REPLY_NOTHING_HELD
+    posted = _channel_message(engine, "chat question")
+    not_posted = None
+    try:
+        await client.wait_turns(1)
+        client.release()
+        await asyncio.wait_for(posted, timeout=5)
+        assert chat.sent == ["reply to chat question"]
+        # After a turn that posted its answer: its listener is gone.
+        assert await _no_reply(engine) == NO_REPLY_NOTHING_HELD
+
+        # In a turn whose answer the router does not post.
+        not_posted = _channel_message(engine, "a mail", post_answer=False)
+        await client.wait_turns(2)
+        assert await _no_reply(engine) == NO_REPLY_NOTHING_HELD
+        client.release()
+        await asyncio.wait_for(not_posted, timeout=5)
+        assert chat.sent == ["reply to chat question"]
+    finally:
+        await _finish(client, posted, *([not_posted] if not_posted else []))
+
+
+@pytest.mark.asyncio
+async def test_a_turn_without_a_message_written_to_the_agent_gets_the_note_and_no_placeholder(
+    db, tmp_path, monkeypatch,
+):
+    client = _Client()
+    engine, chat = await _setup(db, tmp_path, monkeypatch, client, _StreamingChat())
+    channel = _channel_message(engine, "and then?", written_to_agent=False)
+    try:
+        await client.wait_turns(1)
+        # The note ends the model's input, after the message and the time.
+        assert client.inputs[0].startswith("and then?\n\n<system-reminder>Current time: ")
+        assert client.inputs[0].endswith(f"</system-reminder>\n\n{NO_REPLY_NOTE}")
+        client.release()
+        await asyncio.wait_for(channel, timeout=5)
+        assert (chat.placeholders, chat.deleted) == ([], [])
+        assert chat.sent == ["reply to and then?"]
+        # The note is not stored: the session has the person's words.
+        assert await _said(db) == [("user", "and then?"), ("assistant", "reply to and then?")]
+    finally:
+        await _finish(client, channel)
+
+
+@pytest.mark.asyncio
+async def test_a_task_that_the_turn_starts_does_not_get_the_note(db, tmp_path, monkeypatch):
+    """Such a task has a copy of the context of the turn's task, where the
+    note is set. A run that it makes, of another session, is not this turn."""
+    client = _Client()
+    engine, _chat = await _setup(db, tmp_path, monkeypatch, client)
+    notes: dict[str, str | None] = {}
+    started: list[asyncio.Task] = []
+
+    async def _in_its_own_task() -> None:
+        notes["a task of the turn"] = _current_turn_options().note
+
+    def _on_connect() -> None:
+        notes["the turn"] = _current_turn_options().note
+        started.append(asyncio.create_task(_in_its_own_task()))
+
+    client.on_connect = _on_connect
+    channel = _channel_message(engine, "and then?", written_to_agent=False)
+    try:
+        await client.wait_turns(1)
+        await asyncio.wait_for(asyncio.gather(*started), timeout=5)
+        assert notes == {"the turn": NO_REPLY_NOTE, "a task of the turn": None}
+    finally:
+        await _finish(client, channel)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("flags", "placeholders"), [
+    ({}, ["p1"]),
+    ({"written_to_agent": False, "post_answer": False}, []),
+], ids=["written_to_the_agent", "answer_not_posted"])
+async def test_a_turn_has_no_note_when_its_message_is_written_to_the_agent_or_its_answer_is_not_posted(
+    db, tmp_path, monkeypatch, flags, placeholders,
+):
+    client = _Client()
+    engine, chat = await _setup(db, tmp_path, monkeypatch, client, _StreamingChat())
+    channel = _channel_message(engine, "chat question", **flags)
+    try:
+        await client.wait_turns(1)
+        assert client.inputs[0].startswith("chat question\n\n<system-reminder>Current time: ")
+        assert NO_REPLY_NOTE not in client.inputs[0]
+        assert chat.placeholders == placeholders
+    finally:
+        await _finish(client, channel)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("written", "placeholders", "noted"), [
+    ((False, False), ["p1"], True),
+    ((False, True), ["p1", "p2"], False),
+    ((True, False), ["p1", "p2"], False),
+])
+async def test_one_message_that_is_written_to_the_agent_makes_a_batch_a_turn_that_is(
+    db, tmp_path, monkeypatch, written, placeholders, noted,
+):
+    client = _Client()
+    engine, chat = await _setup(db, tmp_path, monkeypatch, client, _StreamingChat())
+    first = _channel_message(engine, "first question")
+    await client.wait_turns(1)
+    # Two messages of the chat wait: one batch.
+    waiting = [
+        _channel_message(engine, f"message {number}", written_to_agent=flag)
+        for number, flag in enumerate(written, start=1)
+    ]
+    try:
+        await _until(lambda: len(engine.router._pending_batches.get(SID, [])) == 2)
+        client.release()
+        await client.wait_turns(2)
+        # The batch streams its answer when one of its messages is written
+        # to the agent, and has the note, once, when none is.
+        assert chat.placeholders == placeholders
+        assert client.prompts[1] == "message 1\n\nmessage 2"
+        assert client.inputs[1].count(NO_REPLY_NOTE) == int(noted)
+        assert client.inputs[1].endswith(NO_REPLY_NOTE) is noted
+        client.release()
+        await asyncio.wait_for(asyncio.gather(first, *waiting), timeout=5)
+        assert chat.sent == ["reply to first question", "reply to message 1\n\nmessage 2"]
+    finally:
+        await _finish(client, first, *waiting)

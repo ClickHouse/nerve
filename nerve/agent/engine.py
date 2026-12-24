@@ -965,6 +965,34 @@ class AgentEngine:
         """Return the channel name currently driving ``session_id`` (or None)."""
         return self._active_channel.get(session_id)
 
+    async def mark_no_reply(self, session_id: str) -> bool:
+        """Mark the session's running turn as one that posts no reply in its
+        channel conversation (the ``no_reply`` tool).
+
+        Returns whether a reply was held back. That needs the turn of a run
+        whose listener posts the reply, which is a turn of a channel message
+        that posts its answer. A turn of the web chat, of the API or of a
+        cron job has no such listener, and neither has an autonomous turn:
+        nothing changes for them.
+
+        The listener gets the mark directly, not through the session's
+        channel: the mark is for the conversation of this turn only.
+        """
+        if session_id not in self._active_channel:
+            # Not the run's own turn: an autonomous turn before it, or the
+            # runtime already ended the turn.
+            return False
+        listener = self._turn_listeners.get(session_id)
+        if listener is None:
+            return False
+        try:
+            await listener.callback(
+                session_id, {"type": "no_reply", "session_id": session_id},
+            )
+        except Exception as e:  # noqa: BLE001 (as in broadcast: the turn goes on)
+            logger.warning("No-reply mark to %s failed: %s", listener.listener_id, e)
+        return True
+
     def session_cause(self, session_id: str) -> str | None:
         """The session's stored cause: who all agent work in it runs for.
 

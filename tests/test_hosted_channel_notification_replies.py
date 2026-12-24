@@ -231,10 +231,13 @@ class TestReplyUnderACard:
         ("C_FIXTURE_CHANNEL", FIRST_MESSAGE_ID),
     ], ids=["another_thread", "another_conversation"])
     async def test_a_thread_that_no_card_roots_has_its_own_session(self, hosted, conversation, thread):
+        """The reply mentions the agent, so its answer is streamed: a placeholder comes first."""
         stream = await notify_stream(hosted)
         assert await card(hosted) == (NOTIFICATION_CONVERSATION, FIRST_MESSAGE_ID)
 
-        run = await turn_of(hosted, stream, thread_reply(conversation, thread), StreamingTurns())
+        run = await turn_of(
+            hosted, stream, thread_reply(conversation, thread, mention_agent=True), StreamingTurns(),
+        )
 
         assert run["session_id"] == await session_of(hosted, f"slack:{conversation}:{thread}") != RAISED
         assert (await answers(hosted))[-1] == ("The report is fine.", in_thread(conversation, thread))

@@ -18,6 +18,14 @@ message, a mention of the agent, a reply in a thread that the agent takes
 part in, a reaction, an interaction, or a command. A mention of the agent
 carries the ``self`` flag, so intake needs no capabilities.
 
+A message is written to the agent when it is a direct message, mentions
+the agent (:func:`written_to_agent`), or is a reply to one of the agent's
+notifications that goes to the session that raised it. Any other reply in a
+thread is not, and neither is a reaction: their turn often needs no answer.
+The channel says so in the message (``InboundMessage.written_to_agent``),
+and the router then posts no placeholder for the turn and tells the agent
+about the ``no_reply`` tool.
+
 A thread keeps its session. A turn whose target has a thread, for a message
 or a reaction, continues the last session of its session key however long
 that session was idle, while the session exists and is not archived. Without
@@ -335,6 +343,28 @@ def render_content(parts: tuple[ContentPart, ...]) -> str:
             else:
                 out.append(reference.label)
     return "".join(out).strip()
+
+
+def written_to_agent(event: Event) -> bool:
+    """Whether the event is a message that is written to the agent: a direct
+    message, or a message that mentions the agent. A reply to one of the
+    agent's notifications is written to it as well, while the session that
+    raised the notification takes the reply. The event does not show that
+    (see :meth:`HostedChannel._invoke_message`).
+
+    A reply in a thread that the agent takes part in starts a turn without
+    a mention, and a reaction starts one too. The text of the turn does not
+    show the difference, because :func:`render_content` leaves the agent's
+    own mention out.
+    """
+    if event.kind != "message":
+        return False
+    if event.conversation.kind == "direct":
+        return True
+    return any(
+        part.reference is not None and part.reference.kind == "mention" and part.reference.self
+        for part in event.content
+    )
 
 
 def describe_attachments(event: Event) -> str:
@@ -1789,6 +1819,9 @@ class HostedChannel(BaseChannel):
                 event.conversation.display_name
                 if event.conversation.kind != "direct" else ""
             ),
+            # A reply that goes to the session of the agent's own
+            # notification is written to the agent too.
+            written_to_agent=written_to_agent(event) or session_id is not None,
         ), event, attachments=bool(event.attachments), thread=(
             self._thread_to_read(event) if session_id is None else None
         ))
@@ -2080,6 +2113,7 @@ class HostedChannel(BaseChannel):
             sender_id=target,
             text=f'[Reaction: {label} on message: "{snippet}"]',
             metadata={},
+            written_to_agent=False,
         ), event, thread=target if ":" in target and self._reads_threads(event) else None)
 
     def _dispatch(
@@ -2221,12 +2255,15 @@ class HostedChannel(BaseChannel):
 
         The message gets the session key and the target of its conversation
         or thread, and no session. A later reaction to it goes there too.
-        A reaction has the session key and the target of the message that it
-        is on, and keeps them: it only loses the session.
+        It is written to the agent only as its event says
+        (:func:`written_to_agent`): the session of a notification does not
+        take it any more. A reaction has the session key and the target of
+        the message that it is on, and keeps them: it only loses the session.
         """
         if event.kind != "message":
             message.session_id = None
             return
+        message.written_to_agent = written_to_agent(event)
         target = self._target(event)
         logger.info(
             "Hosted %s: session %s closed before the turn of its message ran; "
@@ -2350,4 +2387,5 @@ __all__ = [
     "describe_author",
     "render_content",
     "thread_note",
+    "written_to_agent",
 ]

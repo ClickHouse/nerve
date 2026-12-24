@@ -60,6 +60,17 @@ class InboundMessage:
     is ``False``, the router sends nothing to the channel for the turn: no
     typing indicator, no streamed or final answer, and no error message. The
     answer stays in the session, and the agent can answer with a tool.
+
+    ``written_to_agent`` says that the message is written to the agent: a
+    direct message, a message that mentions it, or a reply to one of its
+    notifications that goes to the session that raised it. A channel can
+    set it to ``False`` for a message that starts a turn without that. The
+    Slack channels do, for a reply in a thread that does not mention the
+    agent, and for a reaction. A turn in which no message is written to the
+    agent often needs no answer. The router does not show the answer of such
+    a turn while the agent writes it, where the channel streams answers: it
+    posts no placeholder, and the answer is one message when the turn ends.
+    It also adds :data:`NO_REPLY_NOTE` to the model's input of the turn.
     """
 
     channel_name: str                               # "telegram", "web", "discord"
@@ -71,6 +82,7 @@ class InboundMessage:
     actor: Actor | None = None
     conversation_title: str = ""                    # "general"; "" when unknown or direct
     post_answer: bool = True
+    written_to_agent: bool = True
 
 
 @dataclass
@@ -124,6 +136,19 @@ class ObservedMessage:
     principal_id: str = ""                          # "" when no person is linked
     principal_name: str = ""                        # "" when no person or name
     metadata: dict[str, Any] = field(default_factory=dict)
+
+
+# What the router adds to the model's input of a turn in which no message is
+# written to the agent (``InboundMessage.written_to_agent``). The text of
+# such a turn does not show that a mention is missing, because a channel
+# leaves the agent's own mention out of every message. It names the
+# ``no_reply`` tool, which keeps the turn's answer out of the conversation.
+# It is fit for the agent.
+NO_REPLY_NOTE = (
+    "[Nerve: nothing in this turn is a direct message to you or mentions you. "
+    "Answer what is meant for you. If nothing needs an answer from you, call "
+    "the no_reply tool, and the turn posts nothing.]"
+)
 
 
 # Why a message that is also for the channel is refused when its target

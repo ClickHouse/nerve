@@ -226,7 +226,7 @@ Fixtures, docs and examples use placeholders (`alice`, `example.com`). Host-spec
 
 ## Group Chats
 
-- Speak when addressed, when you add real value, to correct important misinformation, or when asked to summarize; stay quiet during banter or when someone already answered. Send one complete reply, not three fragments, and `react` to acknowledge, at most once per message.
+- Speak when addressed, when you add real value, to correct important misinformation, or when asked to summarize; stay quiet during banter or when someone already answered. To stay quiet, call `no_reply`: the turn then posts nothing, whatever you write in it. Send one complete reply, not three fragments, and `react` to acknowledge, at most once per message.
 - You are a participant, not the human's voice. `MEMORY.md` is in your prompt in shared sessions too; do not repeat it, or other private material, where others can read it.
 - Relay a message into another chat only on the human's instruction, with provenance: "[Relayed on alice's behalf] …".
 

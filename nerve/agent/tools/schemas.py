@@ -1048,6 +1048,10 @@ REACT_SCHEMA = {
     "required": ["emoji"],
 }
 
+# No argument: the call itself is the mark, for the turn that runs in the
+# session of the call.
+NO_REPLY_SCHEMA = {"type": "object", "properties": {}, "required": []}
+
 SEND_STICKER_SCHEMA = {
     "type": "object",
     "properties": {
