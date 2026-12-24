@@ -19,7 +19,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta, timezone, tzinfo
 from pathlib import Path
-from typing import TYPE_CHECKING, Literal
+from typing import TYPE_CHECKING, Any, Literal
 from zoneinfo import ZoneInfo
 
 from apscheduler.events import EVENT_JOB_MAX_INSTANCES, EVENT_JOB_MISSED
@@ -60,7 +60,7 @@ if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Iterator
 
     from nerve.cron.gates import CronGate, GateContext
-    from nerve.sources.runner import SourceRunner
+    from nerve.sources.runner import SourceHealth, SourceRunner
 
 logger = logging.getLogger(__name__)
 
@@ -111,6 +111,11 @@ _STATS_DAYS = 7
 # How much of a failed run's error goes into the notice that a job fails.
 _FAILURE_NOTICE_LINES = 5
 _FAILURE_NOTICE_CHARS = 600
+
+# How long the delivery of a notice about a job or a source may wait for a
+# stream to Slack and to browser push. A machine that wakes for a run has none
+# until the gateway connects, and the run can fail before that.
+_NOTICE_STREAM_WAIT_SECONDS = 10.0
 
 # Why the Cron page cannot switch a job on or off. ``{file}`` is the name of
 # the job's YAML file. The keys are CronTogglePlan problems (setup_writer).
@@ -678,9 +683,10 @@ class CronService:
         # When this service was made, as the run log writes times: a row
         # that was opened before it is of no run of this service.
         self._since = datetime.now(UTC).strftime("%Y-%m-%d %H:%M:%S")
-        # Set by the gateway before start() so freshly-(re)built source runners
-        # get wired to health-alert notifications, including after a reload.
+        # Set by the gateway before start(). It takes the notices about jobs
+        # and sources (see _send_notice), which are sent in these tasks.
         self.notification_service = None
+        self._notice_tasks: set[asyncio.Task] = set()
         # Serialize reload() so the sync loop and the HTTP routes can't
         # interleave scheduler mutations.
         self._reload_lock = asyncio.Lock()
@@ -785,7 +791,8 @@ class CronService:
             logger.info("Scheduled job: %s (%s)", job.id, job.schedule)
 
         # Register source runners (pure ingestors — no engine needed)
-        self._register_source_runners()
+        if self._register_source_runners():
+            await self._restore_source_streaks(self._source_runners)
 
         # Daily cleanup of expired messages and consumer cursors
         self.scheduler.add_job(
@@ -1126,11 +1133,9 @@ class CronService:
         return planned
 
     def _apply_source_runners(self, planned: list) -> None:
-        """Put planned runner/trigger pairs on the scheduler (wiring
-        notifications). No parsing, so nothing here can fail half-way."""
+        """Put planned runner/trigger pairs on the scheduler. No parsing, so
+        nothing here can fail half-way."""
         for runner, trigger, schedule_str in planned:
-            if self.notification_service is not None:
-                runner.set_notification_service(self.notification_service)
             source_name = runner.source.source_name
             self.scheduler.add_job(
                 self._run_source_wrapper,
@@ -1195,26 +1200,47 @@ class CronService:
         pinned.sync = pinned_sync
         return pinned
 
-    def _register_source_runners(self) -> None:
+    def _register_source_runners(self) -> bool:
         """Build + schedule source runners at startup. Swallows errors so a bad
-        source config never crashes the daemon boot."""
+        source config never crashes the daemon boot. Returns whether the
+        runners were built."""
+        built = False
         try:
             from nerve.sources.registry import build_source_runners
 
             self._source_runners = build_source_runners(self._source_config(), self.db)
+            built = True
             self._wire_source_runners(self._source_runners)
             self._schedule_source_runners(self._source_runners)
         except Exception as e:  # noqa: BLE001 — boot must not fail on a bad source
             logger.warning("Failed to register source runners: %s", e, exc_info=True)
+        return built
 
     def _wire_source_runners(self, runners: list) -> None:
         """Have each runner make the cursors of the jobs gated on its source
         live before it stores a batch of records
-        (:meth:`_start_gate_cursors`)."""
+        (:meth:`_start_gate_cursors`), and report when its source fails and
+        when it works again (:meth:`_source_health_changed`)."""
         for runner in runners:
             runner.before_store = functools.partial(
                 self._start_gate_cursors, runner.source.source_name,
             )
+            runner.on_health_change = functools.partial(self._source_health_changed, runner)
+
+    async def _restore_source_streaks(self, runners: list) -> None:
+        """Give each of *runners* the stored streak of failures of its source,
+        and delete the streaks of the sources without a runner."""
+        restored = {runner.source.source_name: runner for runner in runners}
+        known = {runner.source.source_name for runner in self._source_runners}
+        try:
+            for row in await self.db.list_source_failures():
+                source = row.pop("source")
+                if source in restored:
+                    restored[source].health.restore(**row)
+                elif source not in known:
+                    await self.db.clear_source_failures(source)
+        except Exception:  # noqa: BLE001 - the sources run without it
+            logger.warning("Could not restore the failures of the sources", exc_info=True)
 
     async def _start_gate_cursors(self, source: str) -> None:
         """Make the cursors on *source* live that the jobs on the schedule read
@@ -1277,10 +1303,28 @@ class CronService:
             for jid in old_ids:
                 if self.scheduler.get_job(jid) is not None:
                     self.scheduler.remove_job(jid)
+            # A source that stays keeps its health, without the backoff: the
+            # new settings get a run as scheduled. A run of the old settings
+            # that is still going does not count.
+            health = {}
+            for runner in self._source_runners:
+                runner.on_health_change = None
+                health[runner.source.source_name] = runner.health
+            added = []
+            for runner in new_runners:
+                kept = health.get(runner.source.source_name)
+                if kept is None:
+                    added.append(runner)
+                else:
+                    runner.health = copy.copy(kept)
+                    runner.health.backoff_until = None
             self._source_runners = new_runners
             self._wire_source_runners(new_runners)
             self._apply_source_runners(planned)
             new_ids = {runner.job_id for runner, _, _ in planned}
+            # An added source has a stored streak when the runners could not be
+            # built at the start.
+            await self._restore_source_streaks(added)
         self._schedule_changed()
         return {
             "sources": sorted(new_ids),
@@ -1289,14 +1333,14 @@ class CronService:
 
     async def stop(self) -> None:
         """Stop the clock watcher, the catch-ups it started, the schedule
-        listeners still running, the runs for delivered source records, and
-        the scheduler.
+        listeners still running, the runs for delivered source records, the
+        notices on their way, and the scheduler.
 
         Nothing new starts once this begins: the scheduler is paused first, and
         the clock check, the catch-ups, the schedule listeners and the source
         deliveries do nothing more. The watcher, the catch-ups, the listener
-        tasks and the runs for delivered source records, pending or already
-        going, are cancelled and given ``_STOP_WAIT_SECONDS`` to wind down;
+        tasks, the notices and the runs for delivered source records, pending or
+        already going, are cancelled and given ``_STOP_WAIT_SECONDS`` to wind down;
         then the scheduler shuts down, which cancels the runs it has in
         flight. Stopping again does nothing.
         """
@@ -1310,6 +1354,7 @@ class CronService:
             t for t in (
                 watcher, *self._catchup_tasks, *self._listener_tasks,
                 *self._delivery_tasks.values(), *self._delivery_started,
+                *self._notice_tasks,
             )
             if t is not None
         }
@@ -2164,7 +2209,7 @@ class CronService:
             ctx.mcp_managed = self.engine.managed_mcp
             decision = await evaluate_gates(gates, ctx)
             if decision.notices:
-                await self._send_gate_notices(job.id, decision.notices)
+                self._send_gate_notices(job.id, decision.notices)
             if not decision.should_run:
                 logger.info("Skipping cron job %s: %s", job.id, decision.reason)
                 return
@@ -2364,7 +2409,7 @@ class CronService:
         text = final_text(blocks) if blocks else str(message.get("content") or "")
         return one_line(text) or None
 
-    async def _send_gate_notices(self, job_id: str, notices: list) -> None:
+    def _send_gate_notices(self, job_id: str, notices: list) -> None:
         """Send the notices that the job's gates give about their own checks
         (:class:`nerve.cron.gates.GateNotice`).
 
@@ -2373,28 +2418,51 @@ class CronService:
         it. A gate gives each notice once, so this sends each one. A gate
         check is not a run: no run log row is written, and the job's run
         status and its run notices (:meth:`_send_health_notice`) stay as the
-        runs left them. A notice that fails is logged.
+        runs left them.
         """
         for notice in notices:
             if notice.failed:
                 logger.warning("Cron job %s: %s", job_id, notice.message)
             else:
                 logger.info("Cron job %s: %s", job_id, notice.message)
-            service = self.notification_service
-            if service is None:
-                continue
-            title = f"Cron job {job_id}: run gate check " + (
-                "failed" if notice.failed else "works again"
+            self._send_notice(
+                f"Cron job {job_id}: run gate check "
+                + ("failed" if notice.failed else "works again"),
+                _failure_notice_body(notice.message) if notice.failed else notice.message,
+                priority="high" if notice.failed else "low",
+                metadata={"cron_job_id": job_id},
             )
+
+    def _send_notice(
+        self, title: str, body: str = "", *, priority: str, session_id: str = "system",
+        metadata: dict[str, Any] | None = None,
+    ) -> None:
+        """Send a notice about a job or a source, in a task of its own.
+
+        The delivery can wait for a stream (``_NOTICE_STREAM_WAIT_SECONDS``).
+        The run, its locks and the report of the jobs to the platform go on
+        meanwhile, and a keep-awake lease holds the machine. A notice that
+        fails is logged, and one whose result is not known is not sent again.
+        """
+        service = self.notification_service
+        if service is None:
+            return
+
+        async def send() -> None:
+            from nerve.platform.activity import LEASE_NOTICE, keep_awake
+
             try:
-                await service.send_notification(
-                    session_id="system", title=title,
-                    body=_failure_notice_body(notice.message) if notice.failed else notice.message,
-                    priority="high" if notice.failed else "low",
-                    metadata={"cron_job_id": job_id},
-                )
-            except Exception:
-                logger.warning("Gate notice for cron job %s failed", job_id, exc_info=True)
+                with keep_awake(LEASE_NOTICE):
+                    await service.send_notification(
+                        session_id=session_id, title=title, body=body, priority=priority,
+                        metadata=metadata, stream_wait=_NOTICE_STREAM_WAIT_SECONDS,
+                    )
+            except Exception:  # noqa: BLE001 - a notice never breaks what it is about
+                logger.warning("Could not send the notice %r", title, exc_info=True)
+
+        task = asyncio.get_running_loop().create_task(send(), name="cron-notice")
+        self._notice_tasks.add(task)
+        task.add_done_callback(self._notice_tasks.discard)
 
     async def _send_health_notice(
         self, job_id: str, log_id: int, status: str, *,
@@ -2408,33 +2476,75 @@ class CronService:
         failed" (high); more errors send nothing. The first success after an error sends
         "Cron job <id> works again" (low). The notice goes through the
         notification service, so silences and channels apply, and it names the
-        run's session. A notice that fails is logged and does not change the run.
+        run's session. It does not hold up the run (:meth:`_send_notice`), and
+        one that fails does not change it.
 
         A run that was stopped (``stopped`` in the run log) is not a run with
         a result: it sends no notice, and it is not the previous run of a
         later one.
 
-        Agent jobs only: a workflow run and a source runner send their own.
+        Agent jobs only: a workflow run sends its own, and a source has
+        :meth:`_source_health_changed`.
         """
-        service = self.notification_service
-        if service is None:
+        if self.notification_service is None:
             return
         try:
             previous = await self.db.get_previous_cron_status(log_id)
-            if status == "error" and previous != "error":
-                title = f"Cron job {job_id} failed"
-                body, priority = _failure_notice_body(error), "high"
-            elif status == "success" and previous == "error":
-                title, body, priority = f"Cron job {job_id} works again", "", "low"
-            else:
-                return
-            await service.send_notification(
-                session_id=session_id or "system", title=title, body=body,
-                priority=priority,
-                metadata={"cron_job_id": job_id, "cron_log_id": log_id},
-            )
         except Exception:
             logger.warning("Health notice for cron job %s failed", job_id, exc_info=True)
+            return
+        if status == "error" and previous != "error":
+            title = f"Cron job {job_id} failed"
+            body, priority = _failure_notice_body(error), "high"
+        elif status == "success" and previous == "error":
+            title, body, priority = f"Cron job {job_id} works again", "", "low"
+        else:
+            return
+        self._send_notice(
+            title, body, priority=priority, session_id=session_id or "system",
+            metadata={"cron_job_id": job_id, "cron_log_id": log_id},
+        )
+
+    async def _source_health_changed(self, runner: SourceRunner, before: SourceHealth) -> None:
+        """Keep the streak of failures of a source, and tell the user when the
+        source starts to fail and when it works again.
+
+        A runner awaits this after a run that failed, or that ended a streak
+        (:attr:`SourceRunner.on_health_change`). The second failure in a row
+        sends "Source <name> failed" (high), and more failures send nothing.
+        The first success after that notice sends "Source <name> works again"
+        (low). The streak is stored before the notice goes out, so a restart
+        does not repeat it.
+        """
+        health, source = runner.health, runner.source.source_name
+        title = body = priority = ""
+        if health.state != "healthy" and not health.notified and self.notification_service is not None:
+            health.notified = True
+            title, priority = f"Source {source} failed", "high"
+            body = (
+                f"{health.consecutive_failures} runs in a row failed. The last error:\n"
+                + _failure_notice_body(health.last_error)
+            )
+        elif before.notified and not health.consecutive_failures:
+            title, priority = f"Source {source} works again", "low"
+        await self._store_source_streak(source, health if health.consecutive_failures else None)
+        if title:
+            self._send_notice(title, body, priority=priority)
+
+    async def _store_source_streak(self, source: str, health: SourceHealth | None) -> None:
+        """Store the streak of failures of *source*, or delete it without
+        *health*. A failure is logged: it costs only what a restart restores."""
+        try:
+            if health is None:
+                await self.db.clear_source_failures(source)
+            else:
+                await self.db.save_source_failures(
+                    source, failures=health.consecutive_failures,
+                    failing_since=health.failing_since,
+                    last_failure_at=health.last_error_at, notified=health.notified,
+                )
+        except Exception:  # noqa: BLE001 - the run of the source is over
+            logger.warning("Could not store the failures of source %s", source, exc_info=True)
 
     async def _start_workflow_run(
         self, job: CronJob, log_id: int, attribution: Attribution | None = None,
@@ -3358,8 +3468,8 @@ class CronService:
         A source runner fails while its circuit breaker counts failures:
         a source that backs off logs its skipped runs as successes that found
         nothing, so the logs cannot tell. Its streak is the breaker's, which
-        lives in memory and starts again with the process. A workflow job
-        counts in the total but is never judged here: its run log says only
+        goes on after a restart (:meth:`_restore_source_streaks`). A workflow
+        job counts in the total but is never judged here: its run log says only
         that the run was launched. The housekeeping jobs never count.
         """
         jobs = [job for job in self._jobs if job.enabled]

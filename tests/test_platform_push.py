@@ -489,6 +489,138 @@ class TestHandOver:
 
 
 @pytest.mark.asyncio
+class TestStreamWait:
+    """A notice about a job or a source gives the delivery a time to wait for a
+    stream: right after a machine wakes, no gateway has connected yet."""
+
+    async def test_with_a_stream_there_is_no_wait(self, hosted_external):
+        hosted = hosted_external
+        await platform_stream(hosted, slack=True)
+        loop = asyncio.get_running_loop()
+
+        started = loop.time()
+        notification_id = await hosted.notifications.send_notification("s1", "Job failed", stream_wait=5)
+
+        assert loop.time() - started < 1.0
+        assert sorted(await delivered(hosted, notification_id)) == ["slack", "web", webpush.PUSH_CHANNEL]
+
+    async def test_a_stream_that_opens_later_takes_the_notice_once_for_each_channel(self, hosted_external):
+        hosted = hosted_external
+        sending = asyncio.create_task(
+            hosted.notifications.send_notification("s1", "Job failed", stream_wait=5),
+        )
+        await asyncio.sleep(0.3)
+        assert not sending.done()
+        # The panel has the notice meanwhile.
+        [row] = await hosted.db.list_notifications(channel="web")
+        assert row["title"] == "Job failed"
+
+        await platform_stream(hosted, slack=True)
+        notification_id = await asyncio.wait_for(sending, 2)
+
+        assert len(handed_over(hosted)) == len(hosted.gateway.sent_operations("notify")) == 1
+        assert sorted(await delivered(hosted, notification_id)) == ["slack", "web", webpush.PUSH_CHANNEL]
+
+    async def test_two_channels_without_a_stream_wait_once(self, hosted_external):
+        hosted = hosted_external
+        loop = asyncio.get_running_loop()
+
+        started = loop.time()
+        notification_id = await hosted.notifications.send_notification("s1", "Job failed", stream_wait=0.6)
+
+        assert 0.6 <= loop.time() - started < 1.1
+        assert await delivered(hosted, notification_id) == ["web"]
+        # A stream that opens after the wait gets nothing.
+        await platform_stream(hosted, slack=True)
+        await asyncio.sleep(0.1)
+        assert hosted.gateway.operations == []
+
+    async def test_a_channel_with_a_stream_does_not_wait_for_the_other(self, hosted_external):
+        hosted = hosted_external
+        stream = await hosted.stream(advertise=False)
+        await stream.advertise(operations=NOTIFY_OPERATIONS)
+        sending = asyncio.create_task(
+            hosted.notifications.send_notification("s1", "Job failed", stream_wait=5),
+        )
+
+        await hosted.gateway.wait_for(lambda: hosted.gateway.sent_operations("notify"))
+        assert not sending.done()
+        sending.cancel()
+
+    @pytest.mark.parametrize("kind", ["notify", PLATFORM_NOTIFY])
+    async def test_the_wait_for_room_is_part_of_the_one_wait(self, hosted_external, kind):
+        hosted = hosted_external
+        stream = await hosted.stream(advertise=False)
+        if kind == "notify":
+            await stream.advertise(operations=NOTIFY_OPERATIONS, in_flight_operations=1)
+        else:
+            capabilities = json.loads(json.dumps(ANNOUNCEMENT["payload"]["capabilities"]))
+            capabilities["limits"]["in_flight_operations"] = 1
+            await stream.send("capabilities", capabilities, connection_id=PLATFORM_CONNECTION)
+        await hosted.gateway.wait_for(lambda: hosted.runtime.streams.connections(kind))
+        hosted.gateway.script(kind, "hold")
+        first = asyncio.create_task(hosted.notifications.send_notification("s1", "Build finished"))
+        await hosted.gateway.wait_for(lambda: stream.held)
+        loop = asyncio.get_running_loop()
+
+        started = loop.time()
+        notification_id = await hosted.notifications.send_notification("s1", "Job failed", stream_wait=0.4)
+
+        # The operation runner of these tests waits up to 1 s by default.
+        assert 0.4 <= loop.time() - started < 0.9
+        assert await delivered(hosted, notification_id) == ["web"]
+        first.cancel()
+
+    @pytest.mark.parametrize("kind", ["notify", PLATFORM_NOTIFY])
+    @pytest.mark.parametrize("reply", [
+        {"outcome": "forbidden", "reason_code": "invalid_target"}, {"outcome": "ambiguous"}, "close", "hold",
+    ], ids=["refused", "ambiguous", "stream_closed", "no_result_in_time"])
+    async def test_a_refused_or_unclear_result_is_not_sent_again(self, hosted_external, kind, reply):
+        hosted = hosted_external
+        hosted.gateway.script(kind, reply)
+        sending = asyncio.create_task(
+            hosted.notifications.send_notification("s1", "Job failed", stream_wait=1.5),
+        )
+        await asyncio.sleep(0.1)
+        for _ in range(2):  # another stream could take a second attempt
+            stream = await hosted.stream(advertise=False)
+            if kind == "notify":
+                await stream.advertise(operations=NOTIFY_OPERATIONS, operation_deadline_millis=200)
+            else:
+                capabilities = json.loads(json.dumps(ANNOUNCEMENT["payload"]["capabilities"]))
+                capabilities["limits"]["operation_deadline_millis"] = 200
+                await stream.send("capabilities", capabilities, connection_id=PLATFORM_CONNECTION)
+
+        notification_id = await asyncio.wait_for(sending, 5)
+
+        assert [record["kind"] for record in hosted.gateway.operations] == [kind]
+        assert await delivered(hosted, notification_id) == ["web"]
+
+    async def test_a_silenced_notice_neither_waits_nor_goes_out(self, hosted_external):
+        hosted = hosted_external
+        await hosted.db.create_silence(silence_id="sil-1", pattern="^Source mail")
+
+        notification_id = await asyncio.wait_for(
+            hosted.notifications.send_notification("s1", "Source mail failed", stream_wait=5), 1,
+        )
+
+        assert (await hosted.db.get_notification(notification_id))["status"] == "silenced"
+        await platform_stream(hosted, slack=True)
+        await asyncio.sleep(0.1)
+        assert hosted.gateway.operations == []
+
+    async def test_a_channel_below_its_level_is_not_waited_for(self, hosted_external):
+        hosted = hosted_external
+        hosted.config.notifications.levels = {"slack": "important", webpush.PUSH_CHANNEL: "important"}
+
+        notification_id = await asyncio.wait_for(
+            hosted.notifications.send_notification("s1", "Job works again", priority="low", stream_wait=5), 1,
+        )
+
+        assert await delivered(hosted, notification_id) == ["web"]
+
+
+@pytest.mark.asyncio
 class TestLocalMode:
     async def test_the_platform_connection_is_not_used(self, hosted_local, monkeypatch):
         hosted = hosted_local

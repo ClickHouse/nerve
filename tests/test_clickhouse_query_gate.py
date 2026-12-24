@@ -48,6 +48,7 @@ from nerve.cron.service import CronService
 from nerve.mcp_gateway import GatewayToolResult, McpGatewayServer
 from tests.actor_rows import ensure_system_principal
 from tests.test_cron import _hours_ago, _make_cron_service, _make_job, _map_current, _pers_job
+from tests.test_cron_failure_notice import notices_sent
 
 T0 = datetime(2026, 1, 5, 12, 0, tzinfo=timezone.utc)
 
@@ -1163,6 +1164,12 @@ def _spike_job() -> CronJob:
     )
 
 
+async def _run_and_notify(svc: CronService, job: CronJob) -> None:
+    """Run *job*, and wait until its notices went out."""
+    await svc._run_job_inner(job)
+    await notices_sent(svc)
+
+
 class TestGateNoticesAreSent:
     @pytest.mark.asyncio
     async def test_a_series_of_failures_gives_one_notice_and_no_run_row(
@@ -1171,7 +1178,7 @@ class TestGateNoticesAreSent:
         svc, job = real_db_service, _spike_job()
         fake_call.result = McpCallError("MCP server 'clickhouse' refused run_select_query: key expired")
         for _ in range(5):
-            await svc._run_job_inner(job)
+            await _run_and_notify(svc, job)
         svc.engine.run_cron.assert_not_called()
         assert await db.get_cron_logs("spike") == []
         assert _titles(svc) == [("Cron job spike: run gate check failed", "high")]
@@ -1180,7 +1187,7 @@ class TestGateNoticesAreSent:
         assert call.kwargs["metadata"] == {"cron_job_id": "spike"}
 
         fake_call.result = _rows([1])
-        await svc._run_job_inner(job)
+        await _run_and_notify(svc, job)
         svc.engine.run_cron.assert_awaited_once()
         assert _titles(svc)[1:] == [("Cron job spike: run gate check works again", "low")]
 
@@ -1192,7 +1199,7 @@ class TestGateNoticesAreSent:
         svc, job = real_db_service, _spike_job()
         for result in [McpCallError("down")] * 3 + [_rows([0])] + [McpCallError("down again")] * 3:
             fake_call.result = result
-            await svc._run_job_inner(job)
+            await _run_and_notify(svc, job)
         assert _titles(svc) == [
             ("Cron job spike: run gate check failed", "high"),
             ("Cron job spike: run gate check works again", "low"),
@@ -1207,14 +1214,14 @@ class TestGateNoticesAreSent:
         """The run notices see only runs, so a gate outage hides no run failure."""
         svc, job = real_db_service, _spike_job()
         fake_call.result = _rows([1])
-        await svc._run_job_inner(job)  # a run that works
+        await _run_and_notify(svc, job)  # a run that works
         fake_call.result = McpCallError("down")
         for _ in range(3):
-            await svc._run_job_inner(job)
+            await _run_and_notify(svc, job)
         svc.engine.run_cron = AsyncMock(side_effect=RuntimeError("the agent failed"))
         fake_call.result = _rows([1])
         clock.advance(hours=7)  # after the cooldown
-        await svc._run_job_inner(job)
+        await _run_and_notify(svc, job)
         assert _titles(svc) == [
             ("Cron job spike: run gate check failed", "high"),
             ("Cron job spike: run gate check works again", "low"),
@@ -1235,6 +1242,6 @@ class TestGateNoticesAreSent:
         job = _make_job()
         job.gates = [_Noticing(False)]
         with caplog.at_level(logging.WARNING, logger="nerve.cron.service"):
-            await svc._run_job_inner(job)
-        assert "Gate notice for cron job" in caplog.text
+            await _run_and_notify(svc, job)
+        assert "Could not send the notice 'Cron job" in caplog.text
         svc.engine.run_cron.assert_not_called()

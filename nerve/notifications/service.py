@@ -278,6 +278,7 @@ class NotificationService:
         silent: bool = False,
         force: bool = False,
         metadata: dict[str, Any] | None = None,
+        stream_wait: float = 0.0,
     ) -> str:
         """Fire-and-forget notification. Returns notification_id.
 
@@ -307,6 +308,10 @@ class NotificationService:
                 plan and the task that the notification is about: the web
                 UI shows links to them, and Telegram shows an "Open plan"
                 button.
+            stream_wait: How many seconds the delivery may wait, once for all
+                channels, until a stream of the channel gateway can take the
+                notification for Slack and for browser push. The other
+                channels do not wait. The caller waits too.
         """
         notification_id = f"notif-{uuid.uuid4().hex[:8]}"
         refs = dict(metadata or {})
@@ -368,6 +373,7 @@ class NotificationService:
             channels=channels, silent=silent,
             extra_web={"metadata": refs} if refs else None,
             plan_id=refs.get("plan_id"),
+            stream_wait=stream_wait,
         )
 
         return notification_id
@@ -1101,6 +1107,7 @@ class NotificationService:
         option_labels: dict[str, str] | None = None,
         extra_web: dict[str, Any] | None = None,
         plan_id: str | None = None,
+        stream_wait: float = 0.0,
     ) -> None:
         """Deliver notification to all configured channels in parallel.
 
@@ -1116,6 +1123,9 @@ class NotificationService:
 
         ``plan_id`` names the plan of a ``notify`` row. Telegram adds an
         "Open plan" button for it.
+
+        ``stream_wait`` is the time that Slack and Web Push have, side by
+        side, until a stream of the channel gateway can take the item.
 
         Without ``channels`` the configured list goes out, with the panel
         in it (:meth:`NotificationsConfig.delivery_channels`), and Web Push
@@ -1149,6 +1159,12 @@ class NotificationService:
                     await self.db.record_notification_delivery(
                         notification_id, "web",
                     )
+                    if stream_wait:
+                        # The panel lists the item during the wait of the
+                        # other channels, and after a stop that ends it.
+                        await self.db.update_notification(
+                            notification_id, channels_delivered=json.dumps(["web"]),
+                        )
                     return "web"
                 elif channel_name == "telegram":
                     msg_id = await self._deliver_telegram(
@@ -1167,7 +1183,7 @@ class NotificationService:
                     msg_id = await self._deliver_slack(
                         notification_id, session_id, notif_type,
                         title, body, priority, options,
-                        option_labels=option_labels,
+                        option_labels=option_labels, stream_wait=stream_wait,
                     )
                     if not msg_id:
                         return None
@@ -1178,6 +1194,7 @@ class NotificationService:
                             self.engine.get_channel_runtime("hosted"), self.config,
                             notification_id=notification_id, notif_type=notif_type,
                             title=title, body=body, priority=priority, silent=silent,
+                            stream_wait=stream_wait,
                         )
                     else:
                         pushed = await webpush.deliver(
@@ -1600,8 +1617,20 @@ class NotificationService:
         priority: str,
         options: list[str] | None,
         option_labels: dict[str, str] | None = None,
+        stream_wait: float = 0.0,
     ) -> str | None:
-        """Send a notification to Slack, with Block Kit buttons for answers."""
+        """Send a notification to Slack, with Block Kit buttons for answers.
+
+        ``stream_wait`` is for hosted Slack, which posts on a stream of the
+        channel gateway: how many seconds the post may wait for one.
+        """
+        post_options: dict[str, Any] = {}
+        hosted = self.engine.get_channel_runtime("hosted") if stream_wait else None
+        if hosted is not None and "slack" in hosted.channels:
+            loop = asyncio.get_running_loop()
+            deadline = loop.time() + stream_wait
+            await hosted.operations.connections("notify", "slack", stream_wait=stream_wait)
+            post_options["stream_wait"] = max(0.0, deadline - loop.time())
         channel = self._get_slack_channel()
         if not channel:
             # Slack is in the default channel list, so most installations
@@ -1640,6 +1669,7 @@ class NotificationService:
             notification_id,
             text,
             button_options or None,
+            **post_options,
         )
         if not delivery:
             return None

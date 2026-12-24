@@ -1534,6 +1534,34 @@ async def test_a_stuck_database_keeps_the_last_summary(fake_socket, reporters, m
 
 
 @pytest.mark.asyncio
+async def test_the_report_of_a_failed_job_does_not_wait_for_its_notice(fake_socket, reporters, cron_service):
+    from unittest.mock import AsyncMock, MagicMock
+
+    waiting = asyncio.Event()
+
+    async def wait_for_a_stream(**_notice: Any) -> str:
+        waiting.set()
+        await asyncio.Event().wait()
+
+    cron_service.notification_service = MagicMock()
+    cron_service.notification_service.send_notification = AsyncMock(side_effect=wait_for_a_stream)
+    cron_service.engine.run_cron = AsyncMock(side_effect=RuntimeError("boom"))
+    cron_service.db.get_previous_cron_status = AsyncMock(return_value="success")
+    await started(reporters, make_reporter(fake_socket.path, cron=cron_service))
+    await fake_socket.wait_for(lambda: fake_socket.reports())
+    cron_service.db.get_failing_cron_streaks.return_value = {"nightly-digest": {
+        "failures": 1, "since": "2030-01-01 02:00:00", "last_run": "2030-01-01 02:00:00",
+    }}
+
+    await cron_service.run_job("nightly-digest")
+
+    await waiting.wait()
+    await fake_socket.wait_for(lambda: fake_socket.reports()[-1]["scheduledJobs"]["failingCount"] == 1)
+    assert ("POST", "/v1/leases", {"name": "nerve-notice", "ttlSeconds": 120}) in fake_socket.lease_calls()
+    assert cron_service._notice_tasks  # the notice still waits
+
+
+@pytest.mark.asyncio
 async def test_a_failed_first_read_leaves_the_summary_out(fake_socket, reporters):
     cron = FakeCron()
     cron.health_fail = True
