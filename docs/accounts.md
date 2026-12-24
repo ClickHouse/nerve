@@ -325,6 +325,32 @@ names through `GET /api/actors`, which returns every actor that these columns
 can name: the display name, or the username when none is set. The web UI shows
 the system actor with a person as cause as "Nerve for <person>".
 
+### Who wrote a message
+
+Several people can write in one session, so the agent gets the name of the
+person with each message of the web chat. The name is in the note with the
+current time that Nerve adds after the text of the message:
+
+```
+<system-reminder>Message from: Alice Example. Current time: 2026-03-02 10:00 CET</system-reminder>
+```
+
+- A message that goes into a running turn has the note too, and so has a
+  message that a person sends with `POST /api/chat` or `agent_send`. An
+  `agent_send` that answers an open question of the agent is not named.
+- The note is part of the model's input, so the runtime's own transcript has
+  it. It is not stored with the message in Nerve's database, which is what the
+  web UI, the session titles and the memory backend read.
+- The name is the display name of the person's actor. It is display text, not an
+  identity: it gives the agent no proof of who the person is, and no permission
+  depends on it. Nerve puts it on one line, removes angle brackets and control
+  and format characters, and cuts it at 100 characters.
+- An account without a display name is not named. Neither is a turn whose
+  prompt Nerve composed, such as a cron run or a plan implementation, nor a
+  wakeup, which is also how a message sent with "run later" runs.
+- Other channels do not use this note. Hosted Slack names the author of a
+  message in the text of the turn, see [Hosted mode](config.md#hosted-mode).
+
 ### The session's cause
 
 Every session has one cause. Nerve stores it when it creates the session and

@@ -830,6 +830,9 @@ refresh, so same-tab renames update immediately without rewriting messages;
 renames in another tab converge on reload. Request generations prevent a stale
 lookup from repopulating the map after logout or overwriting a newer refresh.
 
+The agent gets the name of the person with each message, see
+[Who wrote a message](accounts.md#who-wrote-a-message).
+
 ### Diagnostics Panel
 System status dashboard (`/diagnostics`) with:
 - **System** — Hostname, platform, memory (RSS), disk usage
