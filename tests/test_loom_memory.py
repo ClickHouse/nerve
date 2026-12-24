@@ -1294,6 +1294,51 @@ async def test_a_loom_refusal_is_a_request_error(make_memory) -> None:
         await memory.memorize_conversation("s", _messages(2, datetime.now(UTC)))
 
 
+def _no_model_call(code: str) -> dict:
+    """Loom's answer when it makes no model call for the agent."""
+    return tool_error({
+        "code": code, "message": "no model call is made for this agent", "status": 403,
+        "retryable": False,
+    })
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("code", ["MODEL_CALL_REFUSED", "MODEL_CALLS_DISABLED"])
+async def test_a_refusal_of_the_agents_model_calls_holds_extraction(make_memory, code) -> None:
+    """The refusal is about the agent, not the window: the windows a sweep
+    has left fail without a call each, and the first one after the hold asks
+    Loom again."""
+    gateway = FakeGateway()
+    memory = await make_memory(gateway)
+    start = datetime(2026, 10, 18, tzinfo=UTC)
+    gateway.fail("loom_memory_set_from_messages", _no_model_call(code))
+    with pytest.raises(MemoryBackendUnavailable, match=code):
+        await memory.memorize_conversation("sess-1", _messages(4, start))
+    held_until, _ = memory._held["memory.set_from_messages"]
+    assert 590 < held_until - __import__("time").monotonic() <= 600
+    for session in ("sess-2", "sess-3"):
+        with pytest.raises(MemoryBackendUnavailable, match=f"{code}.*held for another"):
+            await memory.memorize_conversation(session, _messages(4, start))
+    assert len(_extractions(gateway)) == 1 and gateway.queued == []
+    assert await memory.startup_recall("anything") == []  # a read is not held
+    memory._held.clear()  # the hold is over
+    assert await memory.memorize_conversation("sess-2", _messages(4, start)) is True
+    assert len(_extractions(gateway)) == 2 and len(gateway.queued) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_refusal_of_the_agents_model_calls_holds_no_read(make_memory) -> None:
+    """Only extraction is held: a pack refused that way gets the search, as a
+    pack refused any other way does."""
+    gateway = FakeGateway()
+    gateway.add_row(HOME, "deploys", "Deploys go out on Tuesdays")
+    memory = await make_memory(gateway)
+    gateway.fail("loom_context_pack", _no_model_call("MODEL_CALL_REFUSED"))
+    items = await memory.startup_recall("deploys")
+    assert [item["summary"] for item in items] == ["Deploys go out on Tuesdays"]
+    assert len(gateway.args("loom_search")) == 1 and memory._held == {}
+
+
 @pytest.mark.asyncio
 async def test_explicit_settings_name_the_org_and_namespace(make_memory) -> None:
     gateway = FakeGateway()
