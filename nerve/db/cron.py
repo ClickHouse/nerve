@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from collections.abc import Collection, Iterable
 from datetime import UTC, datetime
 
@@ -461,6 +462,41 @@ class CronStore:
                 }
                 async for row in cursor
             }
+
+    async def get_finished_cron_runs(
+        self, job_ids: Collection[str], limit: int,
+    ) -> dict[str, list[dict]]:
+        """Per job of ``job_ids``, its last ``limit`` finished runs, oldest first:
+        ``{job_id: [{"status", "started_at", "finished_at", "cost_usd"}]}``.
+
+        ``status`` is ``success``, ``error`` or ``stopped``. Missed runs, runs
+        without a result and source runs that found nothing new
+        (:data:`EMPTY_RUN`) are left out. A job without such a run has no
+        entry. ``cost_usd`` is what the session of the run has cost. It is
+        None when the session no longer exists or other runs share it: only
+        the cost of the whole session is known.
+        """
+        async with self._read(
+            "WITH latest AS ("
+            "SELECT l.id, l.job_id, l.status, l.started_at, l.finished_at, l.session_id "
+            "FROM json_each(?) AS j JOIN cron_logs AS l ON l.id IN ("
+            "SELECT r.id FROM cron_logs AS r WHERE r.job_id = j.value "
+            f"AND r.status IN ('success', 'error', 'stopped') AND NOT {EMPTY_RUN} "
+            "ORDER BY r.started_at DESC, r.id DESC LIMIT ?)), "
+            "used AS (SELECT session_id, COUNT(*) AS runs FROM cron_logs "
+            "WHERE session_id IN (SELECT session_id FROM latest) GROUP BY session_id) "
+            "SELECT latest.*, CASE WHEN used.runs = 1 THEN s.total_cost_usd END AS cost_usd "
+            "FROM latest LEFT JOIN used ON used.session_id = latest.session_id "
+            "LEFT JOIN sessions AS s ON s.id = latest.session_id "
+            "ORDER BY latest.started_at, latest.id",
+            (json.dumps(list(job_ids)), limit),
+        ) as cursor:
+            runs: dict[str, list[dict]] = {}
+            async for row in cursor:
+                runs.setdefault(row["job_id"], []).append({
+                    key: row[key] for key in ("status", "started_at", "finished_at", "cost_usd")
+                })
+            return runs
 
     async def get_last_successful_cron_run(self, job_id: str) -> dict | None:
         """Get the most recent successful cron_logs entry for a job."""
