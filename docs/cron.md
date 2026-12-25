@@ -188,12 +188,15 @@ jobs:
   bare `mcp_only:`), is refused at load: it must not run with the servers that
   the file wants to keep from it.
 - The choice holds for the whole session: also when a person continues the
-  chat of a run, and in the sessions that the run starts with
-  `session_create`. A fork of the chat, and a [workflow run](workflow-runs.md)
-  or review loop that the run starts, get every server.
+  chat of a run, in a fork of it, and in the sessions that the run starts with
+  `session_create`. A [workflow run](workflow-runs.md) or review loop that the
+  run starts gets every server.
 - A persistent job's session follows a changed choice from its next run.
 - The servers of Claude Code plugins can be chosen too (`plugin_<plugin>_<server>`).
   The model still sees their tools, and Nerve refuses the calls.
+- On Codex the choice also covers the servers of Codex's own `config.toml`, and
+  `mcp_only` turns off the connectors of the ChatGPT account and the plugins
+  (with Ultracode on, plugins stay).
 - Run gates do not follow the choice: a `clickhouse_query` gate reads its server
   itself.
 - A workflow job takes neither key.
@@ -229,9 +232,14 @@ jobs:
   data out.
 - Such a session gets no Claude Code plugins and no skills. Its system prompt
   still holds the identity and memory files of the workspace.
-- Only the `claude` backend can keep to the list. A job that names another
-  backend is refused at load; when the config selects another one for cron
-  jobs, the run fails.
+- It works on every backend, with the names of Claude Code. Antigravity has
+  `Bash`, `Read`, `Write`, `Edit`, `WebFetch` and `WebSearch`. Codex has `Bash`
+  and `WebSearch`: it reads and edits files through its shell, so `Read` or
+  `Edit` alone gives nothing there, and `Bash` gives them all.
+- Without `Bash`, a Codex session has no environment to run anything in, and
+  Codex itself refuses commands, patches and local images. The model can still
+  be offered tools that reach nothing outside the session, such as its
+  sub-agents, which have the same limits.
 - It holds as long as the choice of MCP servers does: also in the continued
   chat, in a fork of it, and in sessions that the run starts. A bare
   `tools_only:` is refused.
@@ -255,7 +263,7 @@ On the Cron page, **Strict: no other tools** writes `tools_only: [notify]`.
 | `context_window` | string or int | no | Context window of this job's Claude sessions: how full the context gets before the CLI compacts the conversation, as `400k`, `1M` or a number of tokens from `100000` (default: `agent.context_window`, else the CLI's own choice). It comes before a size picked in the session's chat. The session of a persistent job follows a changed value from its next run. `nerve config validate` reports a value that is no size; a run logs it and uses the default |
 | `mcp_only` | list | no | The MCP servers the job's sessions get, and no other; `[]` is none. See [MCP servers of a job](#mcp-servers-of-a-job) |
 | `mcp_exclude` | list | no | The MCP servers the job's sessions do not get. Not together with `mcp_only` |
-| `tools_only` | list | no | The built-in tools and the tools of Nerve that the job's sessions get, and no other. Claude backend only. See [Limiting a job to a few tools](#limiting-a-job-to-a-few-tools) |
+| `tools_only` | list | no | The built-in tools and the tools of Nerve that the job's sessions get, and no other. See [Limiting a job to a few tools](#limiting-a-job-to-a-few-tools) |
 | `target` | string | no | Delivery channel (default: `telegram`) |
 | `session_mode` | string | no | `isolated` (new session per run), `persistent` (reuse context), or `main` |
 | `context_rotate_hours` | int | no | Hours before a persistent job rotates to a fresh chat (default: 24, 0 = never). The old chat is preserved |

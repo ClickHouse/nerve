@@ -2328,7 +2328,7 @@ class AgentEngine:
             ):
                 raise RuntimeError(
                     "The tools of this session are limited (tools_only), "
-                    f"which the {backend.name} backend cannot do. Use the claude backend."
+                    f"which the {backend.name} backend cannot do. Use another backend."
                 )
 
             if client is not None:

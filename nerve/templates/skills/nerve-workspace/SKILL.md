@@ -154,7 +154,7 @@ one of these keys, never both. Use the names from `mcp_servers` in the config
 ```
 
 `mcp_only` alone leaves the job the terminal, files and the web. When the person
-wants it to have access to nothing else, add `tools_only` (claude backend only).
+wants it to have access to nothing else, add `tools_only`.
 It must name `notify`, or the job cannot send its result.
 
 Add or edit a skill — submit the full `skills/<id>/SKILL.md`:

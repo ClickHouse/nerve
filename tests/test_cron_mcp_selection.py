@@ -391,7 +391,6 @@ class TestToolsOnly:
 
     @pytest.mark.parametrize("extra", [
         {"tools_only": None}, {"tools_only": "notify"},
-        {"tools_only": [], "backend": "codex"}, {"tools_only": [], "backend": "antigravity"},
     ])
     def test_a_limit_that_cannot_be_kept_drops_the_job(self, tmp_path, extra):
         path = tmp_path / "jobs.yaml"
@@ -402,7 +401,6 @@ class TestToolsOnly:
     @pytest.mark.asyncio
     async def test_the_route(self, svc, bypass_auth, monkeypatch):  # noqa: F811
         monkeypatch.setattr("nerve.gateway.server._cron_service", svc)
-        svc.config.agent.resolved_cron_backend = "claude"
         before = svc.config.cron.jobs_file.read_text()
         async with _client(bypass_auth) as client:
             async def put(tools):
@@ -414,9 +412,6 @@ class TestToolsOnly:
             assert (await put(None)).status_code == 200
             assert svc.config.cron.jobs_file.read_text() == before
             assert (await client.put("/api/cron/jobs/digest/tools", json={})).status_code == 422
-            svc.config.agent.resolved_cron_backend = "codex"
-            refused = await put(["notify"])
-            assert refused.status_code == 409 and "codex" in refused.json()["detail"]
 
     @pytest.mark.asyncio
     async def test_a_backend_that_cannot_limit_runs_no_turn(self, db, tmp_path):

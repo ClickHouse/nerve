@@ -11,8 +11,9 @@ Nerve's own server, ``nerve``, is no part of that choice: every session has it.
 
 ``tools_only`` limits everything else: the runtime's built-in tools
 (``Bash``, ``Read``, ...) and Nerve's own (``notify``, ...). It names the ones
-the session gets. It does not limit the external servers. Only a backend with
-``supports_tool_limit`` can keep to it, and no other runs such a session.
+the session gets, by the names that the Claude backend uses. It does not limit
+the external servers. Only a backend with ``supports_tool_limit`` can keep to
+it, and no other runs such a session.
 """
 
 from __future__ import annotations

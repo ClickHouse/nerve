@@ -193,11 +193,6 @@ class CronJob:
                 f"Cron job {self.id!r}: 'mcp_only', 'mcp_exclude' and "
                 "'tools_only' do not apply to a workflow job"
             )
-        if selection.tools is not None and self.backend not in ("", "claude"):
-            raise ValueError(
-                f"Cron job {self.id!r}: 'tools_only' works on the claude "
-                f"backend only, not on {self.backend}"
-            )
 
     def _validate_workflow(self) -> None:
         """Validate the workflow declaration at construction time.

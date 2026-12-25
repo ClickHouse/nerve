@@ -90,7 +90,7 @@ export function ToolAccessControls({
       />
       <p id={strictId} className="text-xs text-text-dim">
         {!strictOffered
-          ? `Only a Claude ${subject} can be strict.`
+          ? `This ${subject} cannot be strict: its backend cannot limit the tools.`
           : toolsOnly === null
             ? `The ${subject} can also use the terminal, files, the web and the tools of Nerve.`
             : toolsOnly.length

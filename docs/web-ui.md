@@ -114,8 +114,9 @@ while the chat is limited.
   change applies from the next message and restarts the chat's runtime; it
   waits until background agents end.
 - A fork, and a session that the agent starts, get the same limits.
-- Strict works in Claude chats only. The MCP servers can be chosen on every
-  backend.
+- It works on every backend. In a Codex chat, strict turns off commands, file
+  edits, local images, web search, plugins and the connectors of the ChatGPT
+  account.
 - What the chat has read stays in its conversation when a limit is lifted. The
   system prompt of a strict chat still holds the identity and memory files.
 - The chat of a cron job has no such button: it follows its job (see

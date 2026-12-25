@@ -1285,7 +1285,8 @@ renames it on its own.
 
 It applies from the next turn, which recreates the runtime: the same `409` while
 background agents run. `400` for an unknown key or a value that is no list, for
-`tools_only` on a backend other than Claude, and for the session of a cron job,
+`tools_only` on a backend that cannot limit the tools (each built-in backend
+can), and for the session of a cron job,
 which follows its job. Every session payload carries `tool_access` (`null` for
 no limit), also when a cron job sets it.
 
@@ -3064,8 +3065,7 @@ Response: { "job_id": "daily-digest", "mode": "exclude", "servers": ["chrome"] }
 Limit an agent job to the named built-in tools and tools of Nerve (see
 [Limiting a job to a few tools](cron.md#limiting-a-job-to-a-few-tools)); `null`
 lifts the limit. Writes or removes `tools_only`. The same errors as
-`PUT /api/cron/jobs/{job_id}/mcp`; also `409` for a job that does not run on the
-`claude` backend.
+`PUT /api/cron/jobs/{job_id}/mcp`.
 
 ```json
 Request:  { "tools": ["notify"] }

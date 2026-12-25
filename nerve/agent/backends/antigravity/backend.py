@@ -253,6 +253,7 @@ class AntigravityBackend:
         interactive_builtins=False,
         reports_context_window=False,
         supports_fork=False,
+        supports_tool_limit=True,
     )
 
     def __init__(self, deps: Any):
@@ -456,6 +457,9 @@ class AntigravityBackend:
         names = list(tools.ENABLED_BUILTINS)
         if not self.ag.base_url and (spec is None or spec.source != "workflow"):
             names.append(tools.SEARCH_BUILTIN)
+        if spec is not None:
+            # What the session's limit (``tools_only``) leaves.
+            names = [n for n in names if spec.mcp.allows_tool(tools.nerve_name(n))]
         return names
 
     def mcp_servers(self, spec: SessionSpec, skip: Collection[str] = ()) -> list[Any]:
@@ -1008,13 +1012,17 @@ class AntigravityClient(AgentClient):
             from nerve.agent.backends.claude import lockdown_denial  # noqa: PLC0415
 
             denial = lockdown_denial(name, tool_input)
+            if not self._spec.mcp.allows_tool(name):
+                # Not offered to the model either: this is a second lock.
+                denial = "This session runs without this tool."
             written = tools.written_path(call.name, call.server_name, call.args)
             if not denial and written:
                 denial = lockdown_denial("Write", {"file_path": written})
             if denial:
                 logger.info(
-                    "Session %s: denying %s under lockdown (%s)",
-                    self._spec.session_id, name, tool_input.get("file_path") or written,
+                    "Session %s: denying %s (%s)",
+                    self._spec.session_id, name,
+                    tool_input.get("file_path") or written or denial,
                 )
                 self._post(ev.ToolResult(tool_use_id=call_id, content=denial, is_error=True))
                 return sdk_types.HookResult(allow=False, message=denial)
@@ -1024,6 +1032,10 @@ class AntigravityClient(AgentClient):
                 self._open_calls[call_id] = (name, tool_input, time.monotonic())
         except Exception as e:  # noqa: BLE001 - a broken hook must not stop the turn
             logger.warning("antigravity pre-tool hook failed: %s", e)
+            if self._spec.mcp.tools is not None:
+                return sdk_types.HookResult(
+                    allow=False, message="The tool could not be checked. It did not run.",
+                )
         return sdk_types.HookResult(allow=True)
 
     async def _snapshot(self, path: str) -> None:

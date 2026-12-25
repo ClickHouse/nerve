@@ -3254,8 +3254,7 @@ class CronService:
     async def set_job_tools(self, job_id: str, tools: list[str] | None) -> dict:
         """Write which built-in tools and tools of Nerve the job's sessions get
         (``tools_only``) into the job's YAML file, then reload. ``None`` lifts
-        the limit. Refuses and raises as :meth:`set_job_mcp`, and
-        CronToggleRefused for a job that does not run on the claude backend.
+        the limit. Refuses and raises as :meth:`set_job_mcp`.
         """
         value = {} if tools is None else {"tools_only": sorted({name.strip() for name in tools})}
         try:
@@ -3266,11 +3265,6 @@ class CronService:
         def plan(job: CronJob, path: Path) -> CronTogglePlan:
             if job.workflow is not None:
                 raise CronToggleRefused("The tools of a workflow job cannot be limited.")
-            backend = job.backend or self.config.agent.resolved_cron_backend
-            if value and backend != "claude":
-                raise CronToggleRefused(
-                    f"This job runs on the {backend} backend. Only claude can limit the tools."
-                )
             return plan_cron_job_lists(path, job_id, TOOLS_JOB_KEYS, value)
 
         summary = await self._change_job_file(job_id, plan, hand_edited=_MCP_HAND_EDITED)
