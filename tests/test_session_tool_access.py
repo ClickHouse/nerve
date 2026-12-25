@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import pytest
 
+from nerve.agent.backends import events as ev
 from nerve.agent.mcp_selection import (
     ALL_SERVERS,
     METADATA_KEY,
+    NOTHING,
     McpSelection,
     parse_access,
     selection_from_metadata,
@@ -15,6 +17,7 @@ from nerve.agent.sessions import SessionManager
 from tests.conftest import TEST_ACTOR
 from tests.test_context_window import TestRoutes as _ContextRoutes
 from tests.test_context_window import _build, _engine, _meta
+from tests.test_session_effort import SID, _live_agent
 
 STRICT = McpSelection(only=frozenset({"mail"}), tools=frozenset())
 ACCESS = {"mcp_only": ["mail"], "tools_only": []}
@@ -63,6 +66,63 @@ async def test_a_change_rebuilds_the_client_of_a_chat(db, tmp_path):
     await db.set_session_tool_access("s", STRICT)
     second = await _build(engine, "s")
     assert second is not first and second.spec.mcp == STRICT
+
+
+@pytest.mark.asyncio
+async def test_a_change_while_agents_run_starts_no_turn(db, tmp_path):
+    """A cron run writes its job's choice before its turn, also while agents
+    of an earlier turn run: the runtime they run on keeps the old servers and
+    tools, so the turn must not start on it."""
+    engine, stub = _engine(db, tmp_path)
+    stub.capabilities = type(stub.capabilities)(supports_tool_limit=True)
+    first = await _build(engine)
+    rec = await _live_agent(engine)
+    await db.set_session_tool_access(SID, STRICT)
+    with pytest.raises(RuntimeError, match=r"1 background agent\(s\) are still running"):
+        await engine._get_or_create_client(SID, "web", None)
+    assert engine.sessions.get_client(SID) is first and len(stub.built) == 1
+    assert rec.status == "running"
+
+    await engine.agents.on_system_event(SID, ev.SystemEvent(
+        "task_notification", {"task_id": rec.task_id, "status": "completed"},
+    ))
+    switched = await engine._get_or_create_client(SID, "web", None)
+    assert switched is not first and switched.spec.mcp == STRICT
+
+
+async def _damage(db, sid):
+    await db.db.execute(
+        "UPDATE sessions SET metadata = ? WHERE id = ?", ('{"mcp_selection": {"only"', sid),
+    )
+    await db.db.commit()
+
+
+@pytest.mark.asyncio
+class TestUnreadableMetadata:
+    """Metadata that cannot be read may hold a limit: it gives nothing."""
+
+    async def test_the_runtime_gets_no_server_and_no_tool(self, db, tmp_path):
+        engine, stub = _engine(db, tmp_path)
+        stub.capabilities = type(stub.capabilities)(supports_tool_limit=True)
+        await engine.sessions.get_or_create(SID, source="web", backend="claude", actor=None)
+        await _damage(db, SID)
+        client = await engine._get_or_create_client(SID, "web", None)
+        assert client.spec.mcp == NOTHING
+
+    async def test_a_fork_gets_nothing_either(self, db):
+        sm = SessionManager(db)
+        await sm.get_or_create("src", source="web", actor=None)
+        await db.update_session_fields("src", {"sdk_session_id": "native"})
+        await _damage(db, "src")
+        fork = await sm.fork_session("src", actor=None)
+        assert await _meta(db, fork["id"]) == {METADATA_KEY: NOTHING.to_metadata()}
+
+    async def test_a_new_choice_replaces_it(self, db):
+        await SessionManager(db).get_or_create("s", source="web", actor=None)
+        await _damage(db, "s")
+        assert not await db.set_session_tool_access("s", NOTHING)
+        assert await db.set_session_tool_access("s", ALL_SERVERS)
+        assert await _meta(db, "s") == {}
 
 
 @pytest.mark.asyncio

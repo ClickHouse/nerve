@@ -1032,7 +1032,9 @@ class AntigravityClient(AgentClient):
                 self._open_calls[call_id] = (name, tool_input, time.monotonic())
         except Exception as e:  # noqa: BLE001 - a broken hook must not stop the turn
             logger.warning("antigravity pre-tool hook failed: %s", e)
-            if self._spec.mcp.tools is not None:
+            # A limited session refuses what it could not check: the call
+            # may be one that its limit keeps from it.
+            if self._spec.mcp:
                 return sdk_types.HookResult(
                     allow=False, message="The tool could not be checked. It did not run.",
                 )

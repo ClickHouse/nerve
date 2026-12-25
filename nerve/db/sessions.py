@@ -985,7 +985,9 @@ class SessionStore:
                 meta = {}
             if not isinstance(meta, dict):
                 meta = {}
-            previous = selection_from_metadata(meta)
+            # From the stored text: metadata that cannot be read holds no
+            # server and no tool, so a write of the same is no change.
+            previous = selection_from_metadata(row["metadata"])
             if previous == selection:
                 return False
             if selection:

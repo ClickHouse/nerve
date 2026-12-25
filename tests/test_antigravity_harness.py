@@ -633,4 +633,8 @@ async def test_the_hook_refuses_what_the_limit_leaves_out(tmp_path, fake, monkey
         assert not (await limited._pre_tool(refused)).allow
     monkeypatch.setattr(backend_mod.tools, "nerve_tool", lambda *a: 1 / 0)
     assert not (await limited._pre_tool(call("notify", "nerve"))).allow
+    # A limit on the MCP servers alone refuses what the hook could not check too.
+    for servers_only in (McpSelection(only=frozenset({"docs"})),
+                         McpSelection(exclude=frozenset({"chrome"}))):
+        assert not (await client(servers_only)._pre_tool(call("navigate", "chrome"))).allow
     assert (await client(McpSelection())._pre_tool(call("run_command"))).allow

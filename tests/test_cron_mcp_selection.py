@@ -77,6 +77,15 @@ class TestSelection:
         selection = selection_from_metadata({METADATA_KEY: stored})
         assert selection.only == selection.tools == frozenset()
 
+    @pytest.mark.parametrize("metadata", ['{"mcp_selection": {"only"', "{", "[1]", '"x"', [1]])
+    def test_metadata_that_cannot_be_read_gives_no_server(self, metadata):
+        selection = selection_from_metadata(metadata)
+        assert selection.only == selection.tools == frozenset()
+
+    @pytest.mark.parametrize("metadata", [None, "", "{}", "null", {}, '{"effort": "low"}'])
+    def test_no_metadata_is_no_limit(self, metadata):
+        assert selection_from_metadata(metadata) == ALL_SERVERS
+
     @pytest.mark.parametrize(("only", "exclude"), [
         ("docs", None), ({}, None), ([1], None), ([""], None),
         (["docs"], ["chrome"]), (None, ["nerve"]),

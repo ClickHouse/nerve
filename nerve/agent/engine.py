@@ -2321,7 +2321,9 @@ class AgentEngine:
                 )
             # The MCP servers and tools that the session's cron job or the
             # person in the chat chooses, read each time too: a runtime takes its servers at start.
-            mcp_selection = selection_from_metadata(session_meta)
+            # From the stored text, not ``session_meta``: metadata that cannot
+            # be read must give no server and no tool, not every one.
+            mcp_selection = selection_from_metadata((session or {}).get("metadata"))
             if (
                 mcp_selection.tools is not None
                 and not backend.capabilities.supports_tool_limit
@@ -2358,14 +2360,30 @@ class AgentEngine:
                         session_id,
                     )
                     reason = "process_exit"
+                elif mcp_switch and self.agents.has_live(session_id):
+                    # The runtime keeps the MCP servers and tools it was built
+                    # with, so a turn on it would get what the new limit takes
+                    # away, and a new runtime would stop the background agents.
+                    # The API refuses the change while agents run (409
+                    # live_background_agents); a cron run, which writes its
+                    # job's choice before its turn, gets here: no turn.
+                    live = self.agents.live_count(session_id)
+                    raise RuntimeError(
+                        "The MCP servers or tools of this session changed "
+                        f"({self._session_mcp[session_id].describe()} → "
+                        f"{mcp_selection.describe()}) while {live} background "
+                        "agent(s) are still running on its runtime, which keeps "
+                        "the old ones. The turn did not start: run it again when "
+                        "the agents are done."
+                    )
                 elif (
-                    (model_switch or effort_switch or window_switch or mcp_switch)
+                    (model_switch or effort_switch or window_switch)
                     and self.agents.has_live(session_id)
                 ):
-                    # A model, effort, context window or MCP server switch
-                    # recreates the runtime, and every background agent dies
-                    # with it: keep the bound client (and what it was built
-                    # with) while agents run. The API refuses the switch too (409
+                    # A model, effort or context window switch recreates the
+                    # runtime, and every background agent dies with it: keep
+                    # the bound client (and what it was built with) while
+                    # agents run. The API refuses the switch too (409
                     # live_background_agents).
                     logger.warning(
                         "Session %s: %s deferred: %d background agent(s) "
@@ -2377,8 +2395,6 @@ class AgentEngine:
                             f"effort change {self._session_efforts.get(session_id)}"
                             f" → {requested_effort}"
                             if effort_switch else
-                            f"MCP servers change → {mcp_selection.describe()}"
-                            if not window_switch else
                             "context window change "
                             f"{format_context_window(self._session_windows.get(session_id))}"
                             f" → {format_context_window(context_window)}"

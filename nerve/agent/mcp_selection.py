@@ -106,6 +106,10 @@ class McpSelection:
 #: Every server: what a session without a choice gets.
 ALL_SERVERS = McpSelection()
 
+#: No server and no tool but Nerve's own server, which offers no tool then:
+#: what a session whose stored choice cannot be read gets.
+NOTHING = McpSelection(only=frozenset(), tools=frozenset())
+
 
 def parse_selection(only: Any, exclude: Any, tools: Any = None) -> McpSelection:
     """The selection that ``mcp_only``, ``mcp_exclude`` and ``tools_only`` of
@@ -163,14 +167,20 @@ def selection_from_metadata(metadata: Any) -> McpSelection:
     """The selection in a session's metadata (a dict or its JSON text).
 
     A stored value that cannot be read gives no server and no tool: a limit is
-    never dropped because its record is damaged.
+    never dropped because its record is damaged. So does metadata that cannot
+    be read as a whole, which may hold a limit too. No metadata (``None`` or
+    empty text) is no limit.
     """
     if isinstance(metadata, str):
         try:
             metadata = json.loads(metadata or "{}")
         except (TypeError, ValueError):
-            return ALL_SERVERS
-    if not isinstance(metadata, dict) or METADATA_KEY not in metadata:
+            return NOTHING
+    if metadata is None:
+        return ALL_SERVERS
+    if not isinstance(metadata, dict):
+        return NOTHING
+    if METADATA_KEY not in metadata:
         return ALL_SERVERS
     stored = metadata[METADATA_KEY]
     try:
@@ -179,4 +189,4 @@ def selection_from_metadata(metadata: Any) -> McpSelection:
         )
     except (AttributeError, ValueError):
         selection = ALL_SERVERS
-    return selection or McpSelection(only=frozenset(), tools=frozenset())
+    return selection or NOTHING
