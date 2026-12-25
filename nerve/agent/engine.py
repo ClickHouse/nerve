@@ -2323,6 +2323,14 @@ class AgentEngine:
             # The MCP servers the session's cron job chooses, read each time
             # too: a runtime takes its servers at start.
             mcp_selection = selection_from_metadata(session_meta)
+            if (
+                mcp_selection.tools is not None
+                and not backend.capabilities.supports_tool_limit
+            ):
+                raise RuntimeError(
+                    f"The cron job of this session limits its tools (tools_only), "
+                    f"which the {backend.name} backend cannot do. Use the claude backend."
+                )
 
             if client is not None:
                 # The row is the truth for the chat's Daybreak switch: a live
@@ -2684,8 +2692,12 @@ class AgentEngine:
                 source=source,
                 timezone_name=self.config.timezone,
                 recalled_memories=recalled_memories or None,
-                skill_summaries=self._collect_skill_summaries(),
-                excluded_tools=backend.excluded_tools(),
+                skill_summaries=(
+                    self._collect_skill_summaries() if mcp_selection.tools is None else None
+                ),
+                excluded_tools=backend.excluded_tools() | mcp_selection.refused(
+                    tool.name for tool in self.registry.list(include_hoa=True)
+                ),
                 static=static_prompt,
                 memory_note=memory_note,
                 memory_backend=self.config.memory.backend,

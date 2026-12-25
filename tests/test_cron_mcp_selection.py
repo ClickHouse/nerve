@@ -30,6 +30,7 @@ from tests.test_cron_toggle import _job as entry
 
 ONLY_DOCS = McpSelection(only=frozenset({"docs"}))
 NO_CHROME = McpSelection(exclude=frozenset({"chrome"}))
+STRICT = McpSelection(only=frozenset({"docs"}), tools=frozenset({"notify"}))
 
 
 def _servers() -> list[McpServerConfig]:
@@ -63,7 +64,8 @@ class TestSelection:
         assert ONLY_DOCS.allows_tool("Bash")
 
     @pytest.mark.parametrize("selection", [
-        ALL_SERVERS, ONLY_DOCS, NO_CHROME, McpSelection(only=frozenset()),
+        ALL_SERVERS, ONLY_DOCS, NO_CHROME, McpSelection(only=frozenset()), STRICT,
+        McpSelection(tools=frozenset()),
     ])
     def test_it_survives_the_metadata(self, selection):
         stored = selection.to_metadata()
@@ -72,7 +74,8 @@ class TestSelection:
 
     @pytest.mark.parametrize("stored", [None, [], "chrome", {}, {"only": "docs"}, {"exclude": [1]}])
     def test_a_damaged_record_gives_no_server(self, stored):
-        assert selection_from_metadata({METADATA_KEY: stored}).only == frozenset()
+        selection = selection_from_metadata({METADATA_KEY: stored})
+        assert selection.only == selection.tools == frozenset()
 
     @pytest.mark.parametrize(("only", "exclude"), [
         ("docs", None), ({}, None), ([1], None), ([""], None),
@@ -119,7 +122,7 @@ class TestJob:
 
 
 def _set(path, job_id, value):
-    plan = setup_writer.plan_cron_job_mcp(path, job_id, value)
+    plan = setup_writer.plan_cron_job_lists(path, job_id, setup_writer.MCP_JOB_KEYS, value)
     assert plan.ok, plan.problem
     plan.publish()
     return path.read_text()
@@ -138,7 +141,9 @@ class TestPlan:
         text = _set(path, "morning-digest", {"mcp_only": []})
         assert text == DOCUMENTED.replace(id_line, id_line + "    mcp_only: []\n")
         assert _set(path, "morning-digest", {}) == DOCUMENTED
-        assert not setup_writer.plan_cron_job_mcp(path, "morning-digest", {}).changes_anything
+        assert not setup_writer.plan_cron_job_lists(
+            path, "morning-digest", setup_writer.MCP_JOB_KEYS, {},
+        ).changes_anything
 
     @pytest.mark.parametrize("written", [
         "    mcp_only: [docs, chrome]  # two\n",
@@ -169,7 +174,9 @@ class TestPlan:
     def test_a_flow_mapping_is_refused(self, tmp_path):
         path = tmp_path / "jobs.yaml"
         path.write_text("jobs: [{id: a, schedule: 1h, prompt: p}]\n")
-        plan = setup_writer.plan_cron_job_mcp(path, "a", {"mcp_only": []})
+        plan = setup_writer.plan_cron_job_lists(
+            path, "a", setup_writer.MCP_JOB_KEYS, {"mcp_only": []},
+        )
         assert plan.problem == setup_writer.CRON_FILE_HAND_EDITED
 
 
@@ -360,3 +367,80 @@ class TestBackends:
 
         assert names(ALL_SERVERS) == {"chrome", "docs"}
         assert names(NO_CHROME) == {"docs"}
+
+
+# --------------------------------------------------------------------------- #
+#  tools_only                                                                  #
+# --------------------------------------------------------------------------- #
+
+
+class TestToolsOnly:
+    def test_what_it_allows(self):
+        assert [t for t in (
+            "Bash", "notify", "mcp__nerve__notify", "mcp__nerve__memorize",
+            "mcp__docs__search", "mcp__chrome__click",
+        ) if STRICT.allows_tool(t)] == ["notify", "mcp__nerve__notify", "mcp__docs__search"]
+
+    def test_a_job_loads_and_saves_it(self, tmp_path):
+        path = tmp_path / "jobs.yaml"
+        path.write_text(yaml.safe_dump({"jobs": [
+            entry("a", mcp_only=["docs"], tools_only=["notify"]),
+        ]}))
+        save_jobs(load_jobs(path, strict=True), path)
+        assert load_jobs(path, strict=True)[0].mcp_selection == STRICT
+
+    @pytest.mark.parametrize("extra", [
+        {"tools_only": None}, {"tools_only": "notify"},
+        {"tools_only": [], "backend": "codex"}, {"tools_only": [], "backend": "antigravity"},
+    ])
+    def test_a_limit_that_cannot_be_kept_drops_the_job(self, tmp_path, extra):
+        path = tmp_path / "jobs.yaml"
+        path.write_text(yaml.safe_dump({"jobs": [entry("a", **extra)]}))
+        errors: list[str] = []
+        assert load_jobs(path, errors=errors) == [] and "tools_only" in errors[0]
+
+    @pytest.mark.asyncio
+    async def test_the_route(self, svc, bypass_auth, monkeypatch):  # noqa: F811
+        monkeypatch.setattr("nerve.gateway.server._cron_service", svc)
+        svc.config.agent.resolved_cron_backend = "claude"
+        before = svc.config.cron.jobs_file.read_text()
+        async with _client(bypass_auth) as client:
+            async def put(tools):
+                return await client.put("/api/cron/jobs/digest/tools", json={"tools": tools})
+
+            assert (await put(["notify"])).status_code == 200
+            jobs = (await client.get("/api/cron/jobs")).json()["jobs"]
+            assert _listed(jobs, "digest")["tools_only"] == ["notify"]
+            assert (await put(None)).status_code == 200
+            assert svc.config.cron.jobs_file.read_text() == before
+            assert (await client.put("/api/cron/jobs/digest/tools", json={})).status_code == 422
+            svc.config.agent.resolved_cron_backend = "codex"
+            refused = await put(["notify"])
+            assert refused.status_code == 409 and "codex" in refused.json()["detail"]
+
+    @pytest.mark.asyncio
+    async def test_a_backend_that_cannot_limit_runs_no_turn(self, db, tmp_path):
+        engine, backend = _engine(db, tmp_path)
+        with pytest.raises(RuntimeError, match="tools_only"):
+            await _build(engine, "c", "cron", {METADATA_KEY: STRICT.to_metadata()})
+        assert backend.built == []
+
+    @pytest.mark.asyncio
+    async def test_claude(self, real_engine, tmp_path):
+        claude = real_engine._backends["claude"]
+        claude._deps.claude_plugins = lambda: [{"type": "local", "path": "/p"}]
+        with patch("nerve.agent.tools.build_session_mcp_server") as build:
+            limited = claude._build_options(_spec(tmp_path, STRICT))
+            served = {t.name for t in real_engine.registry.list(include_hoa=True)}
+            assert served - build.call_args.kwargs["exclude"] == {"notify"}
+            free = claude._build_options(_spec(tmp_path))
+        assert limited.tools == ["notify"] and free.tools is None
+        assert limited.plugins == [] and free.plugins
+        assert set(limited.mcp_servers) == {"nerve", "docs"}
+
+        hooks = [h for m in limited.hooks["PreToolUse"] if m.matcher is None for h in m.hooks]
+        for tool, denied in (("Bash", True), ("mcp__nerve__notify", False)):
+            answers = [await h({"tool_name": tool, "tool_input": {}}, "t", None) for h in hooks]
+            assert any(
+                a["hookSpecificOutput"].get("permissionDecision") == "deny" for a in answers
+            ) is denied

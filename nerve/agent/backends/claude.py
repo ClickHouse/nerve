@@ -730,6 +730,7 @@ class ClaudeBackend:
         supports_agent_transcripts=True,
         supports_compact=True,
         supports_steer=True,
+        supports_tool_limit=True,
     )
 
     def __init__(self, deps: Any):
@@ -986,6 +987,9 @@ class ClaudeBackend:
             # fatal to the turn the moment a Read returns a screenshot — see
             # AgentConfig.cli_max_message_bytes.
             max_buffer_size=config.agent.cli_max_message_bytes,
+            # The built-in tools of a session that its cron job limits; a name
+            # of one of Nerve's tools means nothing to the CLI. None = all.
+            tools=None if spec.mcp.tools is None else sorted(spec.mcp.tools),
             # No allowed_tools — can_use_tool handles permissions.
             # External MCP server tools are discovered at connection time,
             # so we can't enumerate them upfront.
@@ -1033,7 +1037,9 @@ class ClaudeBackend:
             strict_mcp_config=self._deps.managed_mcp,
             # Claude Code plugins — loaded via --plugin-dir so the CLI
             # handles OAuth, credentials, and plugin lifecycle natively.
-            plugins=self._deps.claude_plugins(),
+            # A session with limited tools gets none: a plugin brings skills
+            # and hooks too.
+            plugins=self._deps.claude_plugins() if spec.mcp.tools is None else [],
             # Foreground and nested sub-agents' text and thinking reach Nerve
             # too (background agents always stream everything); the engine
             # routes all of it to the agent registry, never into the turn.
@@ -1271,7 +1277,11 @@ class ClaudeBackend:
             "nerve": build_session_mcp_server(
                 self._deps.registry, tool_ctx,
                 include_hoa=include_hoa,
-                exclude=self.excluded_tools() | excluded,
+                exclude=self.excluded_tools() | excluded | (
+                    set() if selection.tools is None else selection.refused(
+                        tool.name for tool in self._deps.registry.list(include_hoa=True)
+                    )
+                ),
             ),
         }
         for srv in selection.servers(self._deps.external_mcp_servers()):
@@ -1379,10 +1389,10 @@ class ClaudeBackend:
             return {"hookSpecificOutput": {"hookEventName": "PreToolUse"}}
 
         async def _mcp_selection_hook(hook_input, tool_use_id, context):
-            """PreToolUse on MCP tools: refuse a server the session's cron job
-            leaves out. Its configured servers are not there at all; this is
-            for the servers that Claude Code plugins bring, which the CLI
-            starts itself."""
+            """PreToolUse: refuse a server or a tool the session's cron job
+            leaves out. What it leaves out is not offered at all; this is for
+            the servers that Claude Code plugins bring, which the CLI starts
+            itself, and a second lock on the rest."""
             tool_name = hook_input.get("tool_name", "")
             if spec.mcp.allows_tool(tool_name):
                 return {"hookSpecificOutput": {"hookEventName": "PreToolUse"}}
@@ -1391,7 +1401,7 @@ class ClaudeBackend:
                     "hookEventName": "PreToolUse",
                     "permissionDecision": "deny",
                     "permissionDecisionReason": (
-                        "This cron job runs without this MCP server "
+                        "This cron job runs without this tool "
                         f"(MCP servers of the job: {spec.mcp.describe()})."
                     ),
                 }
@@ -1518,7 +1528,10 @@ class ClaudeBackend:
         ]
         if spec.mcp:
             pre_tool_use.append(
-                HookMatcher(matcher="mcp__.*", hooks=[_mcp_selection_hook])
+                HookMatcher(
+                    matcher="mcp__.*" if spec.mcp.tools is None else None,
+                    hooks=[_mcp_selection_hook],
+                )
             )
         # Catch-all permission grant so background sub-agents inherit the
         # foreground's tool permissions. Registered last so the snapshot/

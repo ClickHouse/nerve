@@ -102,6 +102,9 @@ class CronJob:
     # See nerve/agent/mcp_selection.py.
     mcp_only: list[str] | None = None
     mcp_exclude: list[str] | None = None
+    # The built-in tools and the tools of Nerve that the job's sessions get,
+    # and no other; None = no such limit. It does not limit MCP servers.
+    tools_only: list[str] | None = None
     session_mode: str = "isolated"  # "isolated" (new session per run) or "persistent" (reuse context)
     context_rotate_hours: int = 24  # Hours before persistent context is rotated (0 = never)
     context_rotate_at: str = ""  # Time of day to rotate (e.g. "04:00"); overrides hours-based rotation
@@ -170,10 +173,10 @@ class CronJob:
 
     @property
     def mcp_selection(self) -> "McpSelection":
-        """The MCP servers of the job's sessions."""
+        """The MCP servers and tools of the job's sessions."""
         from nerve.agent.mcp_selection import parse_selection
 
-        return parse_selection(self.mcp_only, self.mcp_exclude)
+        return parse_selection(self.mcp_only, self.mcp_exclude, self.tools_only)
 
     def _validate_mcp(self) -> None:
         """Refuse a choice of MCP servers that cannot be read.
@@ -187,8 +190,13 @@ class CronJob:
             raise ValueError(f"Cron job {self.id!r}: {e}") from e
         if selection and self.workflow is not None:
             raise ValueError(
-                f"Cron job {self.id!r}: 'mcp_only' and 'mcp_exclude' do not "
-                "apply to a workflow job"
+                f"Cron job {self.id!r}: 'mcp_only', 'mcp_exclude' and "
+                "'tools_only' do not apply to a workflow job"
+            )
+        if selection.tools is not None and self.backend not in ("", "claude"):
+            raise ValueError(
+                f"Cron job {self.id!r}: 'tools_only' works on the claude "
+                f"backend only, not on {self.backend}"
             )
 
     def _validate_workflow(self) -> None:
@@ -336,6 +344,7 @@ class CronJob:
             ),
             mcp_only=_listed(d, "mcp_only"),
             mcp_exclude=_listed(d, "mcp_exclude"),
+            tools_only=_listed(d, "tools_only"),
             session_mode=d.get("session_mode", "isolated"),
             context_rotate_hours=int(d.get("context_rotate_hours", 24)),
             context_rotate_at=d.get("context_rotate_at", ""),
@@ -537,6 +546,7 @@ def save_jobs(jobs: list[CronJob], jobs_file: Path) -> None:
             **{
                 key: value for key, value in (
                     ("mcp_only", job.mcp_only), ("mcp_exclude", job.mcp_exclude),
+                    ("tools_only", job.tools_only),
                 ) if value is not None
             },
             "session_mode": job.session_mode,

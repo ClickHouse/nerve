@@ -15,6 +15,7 @@ vi.mock('../../api/client', () => ({
     setCronJobEnabled: vi.fn(),
     listCronMcpServers: vi.fn(),
     setCronJobMcp: vi.fn(),
+    setCronJobTools: vi.fn(),
   },
 }));
 
@@ -28,6 +29,7 @@ const getCronLogs = vi.mocked(api.getCronLogs);
 const setCronJobEnabled = vi.mocked(api.setCronJobEnabled);
 const listCronMcpServers = vi.mocked(api.listCronMcpServers);
 const setCronJobMcp = vi.mocked(api.setCronJobMcp);
+const setCronJobTools = vi.mocked(api.setCronJobTools);
 
 const SKIP_REASON = "gate 'tasks' not satisfied (pending tasks exist)";
 
@@ -202,6 +204,7 @@ describe('the MCP servers', () => {
     renderSheet({ mcp: null });
     renderSheet({ kind: 'source' });
     expect(screen.queryByText('MCP servers')).toBeNull();
+    expect(screen.queryByRole('switch', { name: /Strict/ })).toBeNull();
   });
 
   it('turns one server off, and the last one on again', async () => {
@@ -237,6 +240,19 @@ describe('the MCP servers', () => {
     renderSheet({ mcp: { mode: 'only', servers: ['notion'] } });
     await userEvent.selectOptions(later(), 'on');
     expect(setCronJobMcp).toHaveBeenLastCalledWith('planner', { mode: 'exclude', servers: ['chrome'] });
+  });
+
+  it('limits the job to notify besides its servers, and lifts the limit', async () => {
+    setCronJobTools.mockResolvedValue({ job_id: 'planner' });
+    const { unmount } = renderSheet({ mcp: { mode: 'all', servers: [] }, tools_only: null });
+    await userEvent.click(screen.getByRole('switch', { name: /Strict/ }));
+    expect(setCronJobTools).toHaveBeenLastCalledWith('planner', ['notify']);
+    unmount();
+
+    renderSheet({ mcp: { mode: 'all', servers: [] }, tools_only: ['Read', 'notify'] });
+    expect(screen.getByText(/can use only: Read, notify\./)).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('switch', { name: /Strict/ }));
+    expect(setCronJobTools).toHaveBeenLastCalledWith('planner', null);
   });
 
   it('shows a chosen server that is no longer configured', async () => {

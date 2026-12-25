@@ -150,7 +150,12 @@ one of these keys, never both. Use the names from `mcp_servers` in the config
     prompt: "..."
     mcp_only: [notion]        # these and no other; [] is none
     # mcp_exclude: [chrome]   # or: all except these, also servers added later
+    tools_only: [notify]      # optional: no terminal, files, web or other nerve tools
 ```
+
+`mcp_only` alone leaves the job the terminal, files and the web. When the person
+wants it to have access to nothing else, add `tools_only` (claude backend only).
+It must name `notify`, or the job cannot send its result.
 
 Add or edit a skill — submit the full `skills/<id>/SKILL.md`:
 

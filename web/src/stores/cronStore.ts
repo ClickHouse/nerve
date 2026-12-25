@@ -93,6 +93,8 @@ export interface CronJob {
   gates?: string[];
   /** Null for a workflow job. Absent on a source and from an older server. */
   mcp?: CronMcpChoice | null;
+  /** The only tools besides MCP servers that the job gets; null for no limit. */
+  tools_only?: string[] | null;
   next_run: string | null;
   /** Most recently active chat session for this job (cron:{id}[:{run}]). */
   last_session_id?: string | null;
@@ -220,9 +222,9 @@ interface CronState {
 
   /** The names of the MCP servers that a job can be given; null until loaded. */
   mcpServers: string[] | null;
-  /** The job whose MCP servers are being saved. */
+  /** The job whose MCP servers or tools are being saved. */
   savingMcp: string | null;
-  /** Why the last change of a job's MCP servers failed. */
+  /** Why the last change of a job's MCP servers or tools failed. */
   mcpError: { jobId: string; message: string } | null;
 
   /** Load the page: the jobs, the first job if none is selected, its runs. */
@@ -238,6 +240,7 @@ interface CronState {
   setJobEnabled: (jobId: string, enabled: boolean) => Promise<void>;
   loadMcpServers: () => Promise<void>;
   setJobMcp: (jobId: string, choice: CronMcpChoice) => Promise<void>;
+  setJobTools: (jobId: string, tools: string[] | null) => Promise<void>;
   refresh: () => Promise<void>;
 }
 
@@ -375,6 +378,18 @@ export const useCronStore = create<CronState>((set, get) => ({
       await get().loadJobs();
     } catch (e) {
       set({ mcpError: { jobId, message: refusal(e, 'The MCP servers could not be changed.') } });
+    } finally {
+      set({ savingMcp: null });
+    }
+  },
+
+  setJobTools: async (jobId: string, tools: string[] | null) => {
+    set({ savingMcp: jobId, mcpError: null });
+    try {
+      await api.setCronJobTools(jobId, tools);
+      await get().loadJobs();
+    } catch (e) {
+      set({ mcpError: { jobId, message: refusal(e, 'The tools could not be changed.') } });
     } finally {
       set({ savingMcp: null });
     }

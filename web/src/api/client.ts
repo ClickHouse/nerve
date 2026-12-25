@@ -2141,6 +2141,12 @@ export const api = {
       method: 'PUT',
       body: JSON.stringify(choice),
     }),
+  /** Limit a job to these built-in tools and tools of Nerve; null lifts the limit. */
+  setCronJobTools: (jobId: string, tools: string[] | null) =>
+    request<{ job_id: string }>(`/cron/jobs/${encodeURIComponent(jobId)}/tools`, {
+      method: 'PUT',
+      body: JSON.stringify({ tools }),
+    }),
 
   // Skills
   listSkills: () => request<{ skills: any[]; library?: any }>('/skills'),

@@ -200,10 +200,42 @@ jobs:
 
 The choice limits the tools that the agent is offered. It is no sandbox: a job
 that can run shell commands can still reach a server that listens on the
-network.
+network. `tools_only` takes the shell away.
 
 The [Cron page](#the-mcp-servers-of-a-job-on-the-cron-page) has a switch for each
 server.
+
+### Limiting a job to a few tools
+
+`mcp_only` says nothing about the terminal, files, the web and Nerve's own
+tools. `tools_only` names the ones of these that the job gets, and no other:
+
+```yaml
+jobs:
+  - id: mail-check
+    schedule: "0 9 * * *"
+    prompt: "Read the new mail and send me a short summary with notify."
+    mcp_only: [mail]
+    tools_only: [notify]
+```
+
+- Use it for a job that reads text from strangers, such as mail: an instruction
+  hidden in a message then finds no shell, file or web tool to use.
+- A name is a built-in tool of Claude Code (`Read`, `WebFetch`, ...) or a tool
+  of Nerve (`notify`, `task_create`, ...). `[]` is none. Name `notify`, or the
+  job cannot send its result. A name that is no tool has no effect.
+- It does not limit the MCP servers: use `mcp_only` for them, and give a server
+  no more rights than the job needs. A mail server that can send mail can carry
+  data out.
+- Such a session gets no Claude Code plugins and no skills. Its system prompt
+  still holds the identity and memory files of the workspace.
+- Only the `claude` backend can keep to the list. A job that names another
+  backend is refused at load; when the config selects another one for cron
+  jobs, the run fails.
+- It holds as long as the choice of MCP servers does: also in the continued
+  chat, and in sessions that the run starts. A bare `tools_only:` is refused.
+
+On the Cron page, **Strict: no other tools** writes `tools_only: [notify]`.
 
 ## Job Fields
 
@@ -220,6 +252,7 @@ server.
 | `context_window` | string or int | no | Context window of this job's Claude sessions: how full the context gets before the CLI compacts the conversation, as `400k`, `1M` or a number of tokens from `100000` (default: `agent.context_window`, else the CLI's own choice). It comes before a size picked in the session's chat. The session of a persistent job follows a changed value from its next run. `nerve config validate` reports a value that is no size; a run logs it and uses the default |
 | `mcp_only` | list | no | The MCP servers the job's sessions get, and no other; `[]` is none. See [MCP servers of a job](#mcp-servers-of-a-job) |
 | `mcp_exclude` | list | no | The MCP servers the job's sessions do not get. Not together with `mcp_only` |
+| `tools_only` | list | no | The built-in tools and the tools of Nerve that the job's sessions get, and no other. Claude backend only. See [Limiting a job to a few tools](#limiting-a-job-to-a-few-tools) |
 | `target` | string | no | Delivery channel (default: `telegram`) |
 | `session_mode` | string | no | `isolated` (new session per run), `persistent` (reuse context), or `main` |
 | `context_rotate_hours` | int | no | Hours before a persistent job rotates to a fresh chat (default: 24, 0 = never). The old chat is preserved |

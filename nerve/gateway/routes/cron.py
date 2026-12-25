@@ -151,6 +151,22 @@ async def set_cron_job_mcp(
     return {"job_id": job_id, "mode": req.mode, "servers": req.servers}
 
 
+class JobToolsRequest(BaseModel):
+    tools: list[str] | None
+
+
+@router.put("/api/cron/jobs/{job_id}/tools")
+async def set_cron_job_tools(
+    job_id: str, req: JobToolsRequest, actor: Actor = Depends(require_auth),
+):
+    """Limit a cron job to the named built-in tools and tools of Nerve
+    (``tools_only``), or lift the limit with ``null``. A person's action."""
+    from nerve.gateway.server import _cron_service
+
+    await _change_job(actor, lambda: _cron_service.set_job_tools(job_id, req.tools))
+    return {"job_id": job_id, "tools": req.tools}
+
+
 @router.post("/api/cron/jobs/{job_id}/rotate")
 async def rotate_cron_session(job_id: str):
     """Force-rotate a persistent cron session's context."""

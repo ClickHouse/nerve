@@ -2091,9 +2091,9 @@ CRON_JOB_MISSING = "no such job"
 _ID_LINE = re.compile(r"""^(?P<lead>[ \t]*(?:-[ \t]+)?)id:[ \t]*(?P<q>["']?)(?P<id>[^#\r\n]*?)(?P=q)[ \t]*(?:#.*)?$""")
 _ENABLED_LINE = re.compile(r"^(?P<lead>[ \t]*(?:-[ \t]+)?)enabled:(?P<value>[^#\r\n]*)(?P<comment>#.*)?$")
 _ITEM_START = re.compile(r"^[ \t]*-[ \t]+")
-#: The keys of a job that choose its MCP servers, and a line with one.
+#: The keys of a job that choose its MCP servers, and its other tools.
 MCP_JOB_KEYS = ("mcp_only", "mcp_exclude")
-_MCP_LINE = re.compile(r"^[ \t]*(?:mcp_only|mcp_exclude)[ \t]*:")
+TOOLS_JOB_KEYS = ("tools_only",)
 
 
 def _indent(line: str) -> int | None:
@@ -2207,11 +2207,14 @@ def plan_cron_job_enabled(path: Path, job_id: str, enabled: bool) -> CronToggleP
     return CronTogglePlan(path=path, text=text, **names)
 
 
-def _mcp_edits(raw: str, job_id: str, value: dict[str, list[str]]) -> Iterator[str]:
-    """Each text that ``raw`` becomes when the MCP server keys of a list item
+def _list_edits(
+    raw: str, job_id: str, keys: tuple[str, ...], value: dict[str, list[str]],
+) -> Iterator[str]:
+    """Each text that ``raw`` becomes when the ``keys`` of a list item
     with ``id: <job_id>`` give way to ``value``, written under the ``id:``
     line. As :func:`_enabled_edits`, one text for each such ``id:`` line.
     """
+    key_line = re.compile(rf"^[ \t]*(?:{'|'.join(keys)})[ \t]*:")
     lines = raw.splitlines(keepends=True)
     for i, line in enumerate(lines):
         match = _ID_LINE.match(line.rstrip("\r\n"))
@@ -2233,7 +2236,7 @@ def _mcp_edits(raw: str, job_id: str, value: dict[str, list[str]]) -> Iterator[s
                     edited += [f"{' ' * column}{entry}{eol}" for entry in block.splitlines()]
                 k += 1
                 continue
-            if not (_indent(lines[k]) == column and _MCP_LINE.match(lines[k])):
+            if not (_indent(lines[k]) == column and key_line.match(lines[k])):
                 edited.append(lines[k])
                 k += 1
                 continue
@@ -2252,23 +2255,25 @@ def _mcp_edits(raw: str, job_id: str, value: dict[str, list[str]]) -> Iterator[s
         yield "".join([*lines[:bounds[0]], *edited, *lines[bounds[1]:]])
 
 
-def plan_cron_job_mcp(path: Path, job_id: str, value: dict[str, list[str]]) -> CronTogglePlan:
-    """Set the MCP server choice of the job ``job_id`` in the cron file
-    ``path``: ``value`` is ``{"mcp_only": [...]}``, ``{"mcp_exclude": [...]}``
-    or, for every server, ``{}``.
+def plan_cron_job_lists(
+    path: Path, job_id: str, keys: tuple[str, ...], value: dict[str, list[str]],
+) -> CronTogglePlan:
+    """Give the job ``job_id`` in the cron file ``path`` the lists ``value`` in
+    place of its ``keys`` (:data:`MCP_JOB_KEYS`, :data:`TOOLS_JOB_KEYS`). An
+    empty ``value`` only removes them.
 
     Nothing is written, and ``problem`` is as for :func:`plan_cron_job_enabled`.
     """
     document, raw, jobs, problem = _read_cron_job(path, job_id)
     if problem or document is None:
         return CronTogglePlan(path=path, text=None, problem=problem or "unreadable")
-    if all({key: job[key] for key in MCP_JOB_KEYS if key in job} == value for job in jobs):
+    if all({key: job[key] for key in keys if key in job} == value for job in jobs):
         return CronTogglePlan(path=path, text=None)
     for job in jobs:
-        for key in MCP_JOB_KEYS:
+        for key in keys:
             job.pop(key, None)
         job.update(value)
-    text, problem = _first_intended(path, _mcp_edits(raw, job_id, value), document)
+    text, problem = _first_intended(path, _list_edits(raw, job_id, keys, value), document)
     return CronTogglePlan(path=path, text=text, problem=problem)
 
 

@@ -50,10 +50,12 @@ from nerve.setup_writer import (
     CRON_FILE_HAND_EDITED,
     CRON_FILE_READ_ONLY,
     CRON_JOB_MISSING,
+    MCP_JOB_KEYS,
+    TOOLS_JOB_KEYS,
     CronTogglePlan,
     default_run_if,
     plan_cron_job_enabled,
-    plan_cron_job_mcp,
+    plan_cron_job_lists,
     publish_text,
     rewrite_superseded_cron_values,
 )
@@ -126,7 +128,8 @@ _TOGGLE_PROBLEMS = {
     CRON_JOB_MISSING: "{file} does not have this job.",
 }
 _MCP_HAND_EDITED = (
-    "Nerve could not change only the MCP servers of this job in {file}. Change them in the file."
+    "Nerve could not change only the MCP servers or tools of this job in {file}. "
+    "Change them in the file."
 )
 _TOGGLE_UNREADABLE = "Nerve cannot read {file}."
 
@@ -3119,6 +3122,7 @@ class CronService:
                 "session_mode": job.session_mode,
                 "lock": job.lock,
                 "mcp": _mcp_choice(job),
+                "tools_only": job.tools_only,
                 "gates": [gate.describe() for gate in job.gates],
                 "next_run": next_run.isoformat() if next_run else None,
                 "last_session_id": last_session_id,
@@ -3241,10 +3245,36 @@ class CronService:
         def plan(job: CronJob, path: Path) -> CronTogglePlan:
             if job.workflow is not None:
                 raise CronToggleRefused("A workflow job has no choice of MCP servers.")
-            return plan_cron_job_mcp(path, job_id, value)
+            return plan_cron_job_lists(path, job_id, MCP_JOB_KEYS, value)
 
         summary = await self._change_job_file(job_id, plan, hand_edited=_MCP_HAND_EDITED)
         logger.info("Cron job %s: MCP servers set (%s %s)", job_id, mode, ", ".join(names))
+        return summary
+
+    async def set_job_tools(self, job_id: str, tools: list[str] | None) -> dict:
+        """Write which built-in tools and tools of Nerve the job's sessions get
+        (``tools_only``) into the job's YAML file, then reload. ``None`` lifts
+        the limit. Refuses and raises as :meth:`set_job_mcp`, and
+        CronToggleRefused for a job that does not run on the claude backend.
+        """
+        value = {} if tools is None else {"tools_only": sorted({name.strip() for name in tools})}
+        try:
+            parse_selection(None, None, value.get("tools_only"))
+        except ValueError as e:
+            raise CronToggleRefused(str(e)) from e
+
+        def plan(job: CronJob, path: Path) -> CronTogglePlan:
+            if job.workflow is not None:
+                raise CronToggleRefused("The tools of a workflow job cannot be limited.")
+            backend = job.backend or self.config.agent.resolved_cron_backend
+            if value and backend != "claude":
+                raise CronToggleRefused(
+                    f"This job runs on the {backend} backend. Only claude can limit the tools."
+                )
+            return plan_cron_job_lists(path, job_id, TOOLS_JOB_KEYS, value)
+
+        summary = await self._change_job_file(job_id, plan, hand_edited=_MCP_HAND_EDITED)
+        logger.info("Cron job %s: tools set (%s)", job_id, "all" if tools is None else tools)
         return summary
 
     async def mcp_servers(self) -> list[dict]:
