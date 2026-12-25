@@ -397,6 +397,22 @@ async def test_a_runtime_that_says_nothing_leaves_the_derived_window(api, report
 
 
 @pytest.mark.asyncio
+async def test_the_end_of_a_turn_carries_its_booked_cost_and_duration(api):
+    """The channels' cost footer (agent.cost_footer) reads them from ``done``."""
+    before = (await api.db.get_session(SID))["total_cost_usd"] or 0
+    done = await _end_turn(api, {"total_cost_usd": 0.75, "duration_ms": 125_000})
+    booked = (await api.db.get_session(SID))["total_cost_usd"] - before
+    assert done["cost_usd"] == pytest.approx(booked) and booked > 0
+    assert done["duration_ms"] == 125_000
+
+
+@pytest.mark.asyncio
+async def test_a_turn_without_usage_carries_no_cost(api):
+    done = await _end_turn(api, {"duration_ms": 5_000}, usage=None)
+    assert "cost_usd" not in done and done["duration_ms"] == 5_000
+
+
+@pytest.mark.asyncio
 async def test_a_turn_with_no_live_runtime_has_the_models_window(api):
     done = await _end_turn(api)
     assert done["max_context_tokens"] == 1_048_576 and "context_tokens" not in done

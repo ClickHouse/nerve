@@ -266,6 +266,8 @@ class StreamBroadcaster:
         max_context_tokens: int | None = None,
         num_turns: int | None = None,
         context_tokens: int | None = None,
+        cost_usd: float | None = None,
+        duration_ms: int | None = None,
     ) -> None:
         msg: dict[str, Any] = {"type": "done", "session_id": session_id}
         if usage is not None:
@@ -276,6 +278,11 @@ class StreamBroadcaster:
             msg["num_turns"] = num_turns
         if context_tokens is not None:
             msg["context_tokens"] = context_tokens
+        # The turn's booked cost and its duration (the channels' cost footer).
+        if cost_usd is not None:
+            msg["cost_usd"] = cost_usd
+        if duration_ms is not None:
+            msg["duration_ms"] = duration_ms
         await self.broadcast(session_id, msg)
 
     async def broadcast_plan_update(self, session_id: str, content: str) -> None:

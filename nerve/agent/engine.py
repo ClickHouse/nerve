@@ -5645,6 +5645,9 @@ class AgentEngine:
             if window:
                 max_context = min(max_context, window)
         num_turns = (st.result_meta or {}).get("num_turns") or 1
+        # What the turn cost, as booked below, for the channels' cost footer
+        # (agent.cost_footer). None when the turn has no usage or no cost.
+        footer_cost: float | None = None
         if st.last_usage:
             usage_data = {
                 **st.last_usage,
@@ -5767,6 +5770,9 @@ class AgentEngine:
             await self.db.update_session_fields(session_id, {
                 "total_cost_usd": current_session_cost + (turn_cost or 0.0),
             })
+            # A turn without a billed cost (Codex on a ChatGPT plan) shows
+            # its API-equivalent estimate.
+            footer_cost = turn_cost if turn_cost is not None else estimated_cost
 
         # The turn's cost is now recorded — settled Workflow snapshots must
         # leave the live registry or budget metering double-counts them.
@@ -5778,6 +5784,8 @@ class AgentEngine:
             max_context_tokens=max_context,
             num_turns=num_turns,
             context_tokens=context_tokens,
+            cost_usd=footer_cost,
+            duration_ms=(st.result_meta or {}).get("duration_ms"),
         )
         self.sessions.touch(session_id)
         if stopped is not None:
