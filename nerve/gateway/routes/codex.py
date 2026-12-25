@@ -13,6 +13,7 @@ from nerve.agent.backends.codex.ultracode import (
     read_dashboard_run,
     recoverable_runs,
 )
+from nerve.agent.mcp_selection import selection_from_metadata
 from nerve.gateway.auth import (
     ACTOR_CONTEXT_HEADER,
     MCP_WORKER_CLAIM,
@@ -89,10 +90,42 @@ async def mint_worker_token(request: Request):
         secret, session_id, ttl_seconds=2 * 60 * 60, worker_id=worker_id,
     )
     response = {"token": token, "worker_id": worker_id, "expires_in": 7200}
+    worker_config = await _worker_config(deps, session_id)
+    if worker_config:
+        response["config"] = worker_config
     worker_daybreak = await _worker_daybreak(deps, session_id)
     if worker_daybreak is not None:
         response["daybreak"] = worker_daybreak
     return response
+
+
+async def _worker_config(deps, session_id: str) -> list[str]:
+    """The ``--config`` overrides that a worker adds for the MCP servers
+    that its parent session is kept from (``mcp_only`` / ``mcp_exclude``).
+
+    The servers of Codex's own config that the session turns off are known
+    to its live client only (``CodexClient.worker_limit_overrides``). A
+    limited session whose client does not know them gets no token: its
+    worker must not start with a server that the session is kept from.
+    """
+    db = getattr(deps, "db", None)
+    session = await db.get_session(session_id) if db is not None else None
+    if session is None:
+        return []
+    selection = selection_from_metadata(session.get("metadata"))
+    if selection.only is None and not selection.exclude:
+        return []
+    client = deps.engine.sessions.get_client(session_id)
+    overrides = getattr(client, "worker_limit_overrides", lambda: None)()
+    if overrides is None:
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                "The MCP servers that this session is kept from are not known "
+                "yet, so no worker starts"
+            ),
+        )
+    return overrides
 
 
 async def _worker_daybreak(deps, session_id: str) -> dict | None:

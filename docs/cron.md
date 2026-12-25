@@ -197,7 +197,9 @@ jobs:
   The model still sees their tools, and Nerve refuses the calls.
 - On Codex the choice also covers the servers of Codex's own `config.toml`, and
   `mcp_only` turns off the connectors of the ChatGPT account and the plugins
-  (with Ultracode on, plugins stay).
+  (with Ultracode on, plugins stay). Ultracode workers get the same: a worker
+  of a limited session does not start while Nerve does not know which servers
+  of `config.toml` to turn off for it.
 - Run gates do not follow the choice: a `clickhouse_query` gate reads its server
   itself.
 - A workflow job takes neither key.

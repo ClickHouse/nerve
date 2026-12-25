@@ -454,6 +454,62 @@ class TestWorkerTokenExchange:
         assert res.status_code == 200
         assert res.json()["worker_id"] == worker_id
 
+    def _limited_app(self, install, monkeypatch, metadata, client):
+        from types import SimpleNamespace
+
+        from nerve.config import get_config
+        from nerve.gateway.routes import codex as codex_routes
+
+        async def get_session(sid):
+            return {"id": sid, "metadata": metadata, "model": None, "source": "web"}
+
+        monkeypatch.setattr(codex_routes, "get_deps", lambda: SimpleNamespace(
+            engine=SimpleNamespace(
+                config=get_config(),
+                sessions=SimpleNamespace(get_client=lambda sid: client),
+            ),
+            db=SimpleNamespace(get_session=get_session),
+        ))
+        app = FastAPI()
+        app.include_router(codex_routes.router)
+        return app
+
+    async def _exchange_as_worker(self, app):
+        async with _client(app) as client:
+            return await client.post(
+                "/api/codex/worker-token",
+                headers=_bearer(create_mcp_session_token(_SECRET, "engine-sess-1")),
+                json={"worker_id": "ultracode-0123456789abcdef"},
+            )
+
+    async def test_a_worker_of_a_limited_session_is_told_the_servers_to_turn_off(
+        self, install, monkeypatch,
+    ):
+        """The parent's client knows the servers of Codex's own config that
+        the session is kept from; a worker reads the same config."""
+        from types import SimpleNamespace
+
+        off = ["mcp_servers.home.enabled=false"]
+        parent = SimpleNamespace(worker_limit_overrides=lambda: off)
+        only = '{"mcp_selection": {"only": ["mail"]}}'
+        res = await self._exchange_as_worker(self._limited_app(install, monkeypatch, only, parent))
+        assert res.status_code == 200 and res.json()["config"] == off
+
+        res = await self._exchange_as_worker(self._limited_app(install, monkeypatch, "{}", parent))
+        assert res.status_code == 200 and "config" not in res.json()
+
+    @pytest.mark.parametrize("parent", [None, "not-a-codex-client", "not-connected"])
+    async def test_no_worker_starts_while_the_servers_are_not_known(
+        self, install, monkeypatch, parent,
+    ):
+        from types import SimpleNamespace
+
+        if parent == "not-connected":
+            parent = SimpleNamespace(worker_limit_overrides=lambda: None)
+        for metadata in ('{"mcp_selection": {"exclude": ["chrome"]}}', "{damaged"):
+            res = await self._exchange_as_worker(self._limited_app(install, monkeypatch, metadata, parent))
+            assert res.status_code == 409
+
     async def test_a_parent_token_minted_before_typ_is_still_exchanged(
         self, install, monkeypatch,
     ):

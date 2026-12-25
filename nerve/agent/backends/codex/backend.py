@@ -1312,6 +1312,12 @@ class CodexClient(AgentClient):
             # The key and the inference headers stay in the inherited
             # environment (env_key / env_http_headers), never in argv.
             child_overrides += backend.endpoint_overrides(_session_headers(spec))
+            # The features that the session's limit turns off (the ChatGPT
+            # account's connectors under ``mcp_only``), off for workers too.
+            # The servers of Codex's own config that it turns off are known
+            # only after connect: the token broker hands them to each worker
+            # (worker_limit_overrides).
+            child_overrides += _limit_overrides(spec.mcp, ultracode=True)
             env["NERVE_CODEX_CHILD_CONFIG"] = json.dumps(child_overrides)
             port = backend._deps.gateway_port()
             if port:
@@ -1328,6 +1334,9 @@ class CodexClient(AgentClient):
         self._thread_id: str | None = None
         self._turn_id: str | None = None
         self._resume_dropped = False
+        # The servers of Codex's own config that the session is kept from,
+        # read at connect; None until then.
+        self._unlisted_servers: list[str] | None = None
         # Serving model as resolved for this thread; updated on
         # model/rerouted notifications.
         self.model: str = spec.model or backend.codex.model
@@ -1423,6 +1432,7 @@ class CodexClient(AgentClient):
         backend = self._backend
         params = backend.thread_params(spec, persistent=self.runs_persistent())
         unlisted = await self._unlisted_mcp_servers()
+        self._unlisted_servers = unlisted
         if unlisted:
             # One key for each server: a whole ``mcp_servers`` table would
             # replace the servers that the session gets.
@@ -1496,6 +1506,18 @@ class CodexClient(AgentClient):
         self._thread_id = str(thread_id)
         if spec.resume_native_id and not self._resume_dropped:
             await self._align_saved_choice(thread)
+
+    def worker_limit_overrides(self) -> list[str] | None:
+        """The ``--config`` overrides that keep an Ultracode worker of this
+        session from the servers of Codex's own config that the session is
+        kept from, or ``None`` before :meth:`connect` read them.
+
+        A worker reads the same config, and the session turns these servers
+        off for its thread, which a worker's command line does not inherit.
+        """
+        if self._unlisted_servers is None:
+            return None
+        return [f"mcp_servers.{name}.enabled=false" for name in self._unlisted_servers]
 
     async def _unlisted_mcp_servers(self) -> list[str]:
         """The MCP servers of Codex's own config (``config.toml`` of its home

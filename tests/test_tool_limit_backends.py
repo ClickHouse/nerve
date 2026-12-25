@@ -50,10 +50,11 @@ class TestCodex:
         assert "features.shell_tool=false" not in only
         assert not any(o.startswith("features.") for o in self._overrides(tmp_path, ALL_SERVERS))
 
-    async def _requests(self, tmp_path, monkeypatch, selection, servers=None, **spec):
+    async def _requests(self, tmp_path, monkeypatch, selection, servers=None, seen=None, **spec):
         """The requests of a client that connects and runs a turn. Codex's own
         config has the servers ``mail``, ``home`` and ``off``, which is not
-        enabled, unless ``servers`` names others."""
+        enabled, unless ``servers`` names others. ``seen`` gets what the
+        client hands its workers after connect."""
         _mode(monkeypatch, "basic")
         sent: dict[str, dict] = {}
         real = CodexAppServerClient.request
@@ -72,9 +73,29 @@ class TestCodex:
         try:
             await client.start_turn(TurnInput(text="hello"))
             await _collect_turn(client)
+            if seen is not None:
+                seen.append(client.worker_limit_overrides())
         finally:
             await client.disconnect()
         return sent
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(("selection", "expected"), [
+        (ONLY_MAIL, ["mcp_servers.home.enabled=false"]),
+        (McpSelection(exclude=frozenset({"home"})), ["mcp_servers.home.enabled=false"]),
+        (ALL_SERVERS, []),
+    ])
+    async def test_workers_learn_the_servers_to_turn_off(self, tmp_path, monkeypatch, selection, expected):
+        seen: list = []
+        await self._requests(tmp_path, monkeypatch, selection, seen=seen)
+        assert seen == [expected]
+
+    def test_before_connect_the_servers_are_not_known(self, tmp_path):
+        from nerve.agent.backends.codex.backend import CodexClient
+
+        cfg = _config(tmp_path)
+        client = CodexClient(CodexBackend(_deps(cfg)), _spec(cfg, mcp=ONLY_MAIL))
+        assert client.worker_limit_overrides() is None
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize(("selection", "locked", "unlisted"), [
