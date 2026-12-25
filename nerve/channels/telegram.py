@@ -110,10 +110,14 @@ def _md_to_tg_html(text: str) -> str:
     and ``[text](url)``.  Unmatched markers pass through as-is.
     """
     protected: list[str] = []
+    # Plain-text form of each protected span, for a span inside a link label:
+    # Telegram rejects a code or pre entity inside a link.
+    plain: list[str] = []
 
-    def _protect(replacement: str) -> str:
+    def _protect(replacement: str, plain_text: str | None = None) -> str:
         idx = len(protected)
         protected.append(replacement)
+        plain.append(replacement if plain_text is None else plain_text)
         return f"\x00{idx}\x00"
 
     # -- protect constructs that contain chars we'd otherwise escape --
@@ -129,17 +133,23 @@ def _md_to_tg_html(text: str) -> str:
 
     # Code fences: ```lang\n...\n```
     def _fence(m: re.Match) -> str:
-        return _protect(f"<pre>{_html.escape(m.group(2))}</pre>")
+        body = _html.escape(m.group(2))
+        return _protect(f"<pre>{body}</pre>", body)
     text = re.sub(r"```(\w*)\n?(.*?)```", _fence, text, flags=re.DOTALL)
 
     # Inline code: `...`
     def _code(m: re.Match) -> str:
-        return _protect(f"<code>{_html.escape(m.group(1))}</code>")
+        body = _html.escape(m.group(1))
+        return _protect(f"<code>{body}</code>", body)
     text = re.sub(r"`([^`]+)`", _code, text)
 
     # Markdown links: [text](url)
     def _link(m: re.Match) -> str:
-        label = _html.escape(m.group(1))
+        label = re.sub(
+            r"\x00(\d+)\x00",
+            lambda p: plain[int(p.group(1))],
+            _html.escape(m.group(1)),
+        )
         url = m.group(2)
         return _protect(f'<a href="{url}">{label}</a>')
     text = re.sub(r"\[([^\]]+)\]\(([^)]+)\)", _link, text)
