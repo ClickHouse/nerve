@@ -119,6 +119,33 @@ class TestJob:
         assert load_jobs(path, errors=errors) == []
         assert "mcp_" in errors[0]
 
+    def test_a_refused_override_keeps_the_built_in_job_from_running(self, tmp_path, caplog):
+        """The built-in job of the id would run with every server and tool
+        that the entry of jobs.yaml wants to keep from it."""
+        from tests.test_cron import _loaded
+
+        system = [entry("inbox"), entry("other")]
+        with caplog.at_level("ERROR", logger="nerve.cron.service"):
+            loaded = _loaded(tmp_path, system, [entry("inbox", mcp_only="mail")])
+        assert set(loaded) == {"other"}
+        assert any(
+            "inbox" in r.getMessage() and "does not run either" in r.getMessage()
+            for r in caplog.records
+        )
+        for limit in ({"mcp_only": None}, {"tools_only": "notify"}, {"mcp_exclude": ["nerve"]}):
+            assert set(_loaded(tmp_path, system, [entry("inbox", **limit)])) == {"other"}
+
+    def test_other_overrides_are_as_before(self, tmp_path):
+        from tests.test_cron import _loaded
+
+        system = [entry("inbox"), entry("other")]
+        # Refused for another reason, and naming no limit: the built-in job runs.
+        loaded = _loaded(tmp_path, system, [entry("inbox", backend="nope")])
+        assert set(loaded) == {"inbox", "other"} and loaded["inbox"].mcp_selection == ALL_SERVERS
+        # A limit that loads replaces the built-in job.
+        loaded = _loaded(tmp_path, system, [entry("inbox", mcp_only=["mail"])])
+        assert loaded["inbox"].mcp_selection == McpSelection(only=frozenset({"mail"}))
+
     def test_a_workflow_job_has_no_choice(self):
         with pytest.raises(ValueError, match="workflow"):
             CronJob(id="a", schedule="1h", mcp_exclude=["chrome"],

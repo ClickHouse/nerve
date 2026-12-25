@@ -1993,11 +1993,15 @@ class CronService:
         system_file = self.config.cron.system_file
         jobs_file = self.config.cron.jobs_file
 
-        user_jobs = load_jobs(jobs_file, strict=strict)
+        # An entry of jobs.yaml that limits its MCP servers or tools and is
+        # refused still replaces the built-in job of its id: that job would
+        # run with what the entry keeps from it.
+        refused_limits: set[str] = set()
+        user_jobs = load_jobs(jobs_file, strict=strict, refused_limits=refused_limits)
         # A built-in job has the gates it ships with unless its entry states
         # some. A job that jobs.yaml replaces is not loaded for running, so
         # it is given none (and no line in the log says it runs under them).
-        replaced = {j.id for j in user_jobs}
+        replaced = {j.id for j in user_jobs} | refused_limits
         backend = self.config.memory.backend
         system_jobs = load_jobs(
             system_file, strict=strict,
@@ -2021,6 +2025,16 @@ class CronService:
                 _reword_for_loom(user_jobs)
             kept, self._rejected_job_ids = _drop_reserved(user_jobs)
             return kept
+
+        for job_id in sorted(refused_limits & {j.id for j in system_jobs}):
+            logger.error(
+                "Cron job %s: its entry in jobs.yaml limits its MCP servers or "
+                "tools and cannot be loaded, so the built-in job of that id "
+                "does not run either: it would get every server and tool. "
+                "Fix the entry, or remove it to run the built-in job.",
+                job_id,
+            )
+        system_jobs = [j for j in system_jobs if j.id not in refused_limits]
 
         # Tag sources for display in CLI
         for j in system_jobs:

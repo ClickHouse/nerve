@@ -186,7 +186,8 @@ jobs:
 - Nerve's own server, `nerve`, always stays. `mcp_exclude` cannot name it.
 - A job with both keys, or with a value that is not a list of names (also a
   bare `mcp_only:`), is refused at load: it must not run with the servers that
-  the file wants to keep from it.
+  the file wants to keep from it. When such an entry of `jobs.yaml` has the id
+  of a built-in job of `system.yaml`, the built-in job does not run either.
 - The choice holds for the whole session: also when a person continues the
   chat of a run, in a fork of it, and in the sessions that the run starts with
   `session_create`. A [workflow run](workflow-runs.md) or review loop that the

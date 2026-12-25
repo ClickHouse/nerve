@@ -406,6 +406,10 @@ def _with_default_run_if(
     return {**item, "run_if": specs} if specs else item
 
 
+#: The keys of a job that limit the MCP servers and tools of its sessions.
+LIMIT_KEYS = ("mcp_only", "mcp_exclude", "tools_only")
+
+
 def load_jobs(
     jobs_file: Path,
     strict: bool = False,
@@ -413,6 +417,7 @@ def load_jobs(
     *,
     build_gates: bool = True,
     default_run_if: Callable[[str], list[dict]] | None = None,
+    refused_limits: set[str] | None = None,
 ) -> list[CronJob]:
     """Load cron jobs from a YAML file.
 
@@ -440,6 +445,11 @@ def load_jobs(
     build is logged as an error and left out: the entry loads as the file has
     it. The scheduler passes it for ``system.yaml``, so that a built-in job
     has the gates it ships with without the file stating them.
+
+    ``refused_limits`` collects the id of each entry that is skipped and names
+    one of :data:`LIMIT_KEYS`. The scheduler passes it for ``jobs.yaml``: the
+    built-in job of such an id must not run in the entry's place, with every
+    server and tool that the entry wants to keep from it.
     """
     if not jobs_file.exists():
         logger.info("No cron jobs file at %s", jobs_file)
@@ -498,6 +508,12 @@ def load_jobs(
                     "; ".join(gate.describe() for gate in job.gates) or "not built",
                 )
         except (KeyError, TypeError, ValueError) as e:
+            if (
+                refused_limits is not None and isinstance(item, dict)
+                and isinstance(item.get("id"), str)
+                and any(key in item for key in LIMIT_KEYS)
+            ):
+                refused_limits.add(item["id"])
             message = f"Invalid cron job in {jobs_file}: {item!r} — {e}"
             if errors is not None:
                 errors.append(message)
