@@ -287,6 +287,29 @@ class JobHealth:
     failing: tuple[FailingJob, ...]
 
 
+@dataclass(frozen=True)
+class FinishedRun:
+    """A finished run of a scheduled job, as ``cron_logs`` has it: ``status``
+    is ``success``, ``error`` or ``stopped``. ``cost_usd`` is ``None`` when
+    the cost of this run alone is not known."""
+
+    started_at: datetime
+    finished_at: datetime
+    status: str
+    cost_usd: float | None
+
+
+@dataclass(frozen=True)
+class ScheduledJob:
+    """An enabled job with its latest runs (see :meth:`CronService.scheduled_jobs`)."""
+
+    job_id: str
+    # When the scheduler fires it next; None when it does not.
+    next_run: datetime | None
+    # Oldest first. None for a workflow job.
+    runs: tuple[FinishedRun, ...] | None
+
+
 def _stored_time(value: str) -> datetime:
     """A time as ``cron_logs`` stores it, ``YYYY-MM-DD HH:MM:SS`` in UTC or
     ISO 8601, as an aware UTC datetime."""
@@ -3349,6 +3372,43 @@ class CronService:
                 "reason": None if forecast.runs else forecast.reason,
             })
         return {"next": tick.as_dict() if tick else None, "jobs": jobs}
+
+    async def scheduled_jobs(self, max_runs: int) -> tuple[ScheduledJob, ...]:
+        """The jobs that :meth:`job_health` counts, each with its next time in
+        the schedule and its last *max_runs* finished runs
+        (:meth:`Database.get_finished_cron_runs`). An id that the
+        configuration has more than once is one job here, as on the
+        scheduler: the last enabled entry.
+
+        A gate can still skip the run at that time. A workflow job has no
+        runs here: its run log says only that the run was launched. The runs
+        of a persistent job have no cost, because they share a session.
+        """
+        jobs = {job.id: job for job in self._jobs if job.enabled}
+        workflows = {job.id for job in jobs.values() if job.workflow is not None}
+        persistent = {job.id for job in jobs.values() if job.session_mode == "persistent"}
+        job_ids = list(dict.fromkeys(
+            [*jobs, *(runner.job_id for runner in self._source_runners)],
+        ))
+        logged = await self.db.get_finished_cron_runs(
+            [job_id for job_id in job_ids if job_id not in workflows], max_runs,
+        )
+        return tuple(
+            ScheduledJob(
+                job_id=job_id,
+                next_run=self._scheduled_next_run(job_id),
+                runs=None if job_id in workflows else tuple(
+                    FinishedRun(
+                        started_at=_stored_time(run["started_at"]),
+                        finished_at=_stored_time(run["finished_at"]),
+                        status=run["status"],
+                        cost_usd=None if job_id in persistent else run["cost_usd"],
+                    )
+                    for run in logged.get(job_id, ())
+                ),
+            )
+            for job_id in job_ids
+        )
 
     async def job_health(self) -> JobHealth:
         """Which scheduled jobs fail now, and since when.
