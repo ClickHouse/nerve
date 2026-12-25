@@ -1426,11 +1426,17 @@ class TelegramChannel(BaseChannel):
     # ------------------------------------------------------------------ #
 
     async def send_placeholder(self, target: str, session_id: str) -> str | None:
-        """Send a placeholder message for streaming. Returns message_id."""
+        """Send a placeholder message for streaming. Returns message_id.
+
+        The placeholder shows the reply while the turn streams, which can be
+        many minutes, so a reply to it routes to ``session_id`` like a reply
+        to any sent message (see ``_record_reply_route``).
+        """
         if self._app is None:
             return None
         chat_id = int(target)
         msg = await self._app.bot.send_message(chat_id=chat_id, text="⏳")
+        await self._record_reply_route(msg.message_id, chat_id, session_id)
         return str(msg.message_id)
 
     async def edit_message(
