@@ -1,5 +1,6 @@
-"""Markdown to Telegram HTML: spans nested inside a link label."""
+"""Markdown to Telegram HTML and Slack mrkdwn: spans nested inside a link label."""
 
+from nerve.channels.slack_presentation import _md_to_slack
 from nerve.channels.telegram import _md_to_tg_html
 
 URL = "https://example.com/pull/1"
@@ -24,3 +25,13 @@ def test_code_outside_a_link_stays_code():
     html = _md_to_tg_html(f"Ran `make` for [the PR]({URL}), then `test`")
 
     assert html == f'Ran <code>make</code> for <a href="{URL}">the PR</a>, then <code>test</code>'
+
+
+def test_slack_code_in_a_link_label_becomes_plain_text():
+    html = _md_to_slack(f"Done: [Speed up `a<b` in bar]({URL})")
+
+    assert html == f"Done: <{URL}|Speed up a&lt;b in bar>"
+
+
+def test_slack_code_outside_a_link_stays_code():
+    assert _md_to_slack(f"Ran `make` for [the PR]({URL})") == f"Ran `make` for <{URL}|the PR>"
