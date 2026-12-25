@@ -935,6 +935,11 @@ class ChannelRouter:
     #  Streaming adapter lifecycle                                         #
     # ------------------------------------------------------------------ #
 
+    def _cost_footer(self) -> bool:
+        """``agent.cost_footer``: channel replies end with the turn's cost."""
+        agent = getattr(getattr(self.engine, "config", None), "agent", None)
+        return getattr(agent, "cost_footer", False) is True
+
     async def _setup_streaming(
         self,
         channel: BaseChannel,
@@ -951,6 +956,9 @@ class ChannelRouter:
         *message_id* is the message that the turn answers, for its done mark.
         With *stream* false, the answer is one message when the turn ends,
         also in a channel that streams."""
-        adapter = StreamAdapter(channel, target, session_id, message_id, stream=stream)
+        adapter = StreamAdapter(
+            channel, target, session_id, message_id, stream=stream,
+            cost_footer=self._cost_footer(),
+        )
         await adapter.initialize()
         return TurnListener(f"{channel.name}:{target}", adapter.on_event)

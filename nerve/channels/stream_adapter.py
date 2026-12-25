@@ -11,6 +11,9 @@ A turn that ends without text posts nothing, and its placeholder is deleted.
 A turn in which the agent called the ``no_reply`` tool posts nothing either,
 whatever text it holds, and no error (see :meth:`AgentEngine.mark_no_reply`).
 
+With ``cost_footer`` the final reply ends with the turn's booked cost and its
+duration (``agent.cost_footer``), from the ``done`` event.
+
 A channel with a typing indicator also gets ``send_done`` for the message
 that the turn answered, after the answer of a turn that completed, also when
 that answer could not be sent or the turn posts none.
@@ -20,7 +23,9 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import math
 import re
+import time
 from typing import Any
 
 from nerve.channels.base import (
@@ -43,6 +48,8 @@ class StreamAdapter:
 
     With ``stream=False`` the answer is not shown while the agent writes it,
     also in a channel that streams: no placeholder, one message at the end.
+    With ``cost_footer=True`` the final message ends with the turn's cost and
+    duration (:func:`cost_footer`).
     """
 
     def __init__(
@@ -53,6 +60,7 @@ class StreamAdapter:
         message_id: str | None = None,
         *,
         stream: bool = True,
+        cost_footer: bool = False,
     ):
         self.channel = channel
         self.target = target
@@ -70,6 +78,10 @@ class StreamAdapter:
 
         # Set by the no_reply tool: the turn posts nothing from here on.
         self._no_reply: bool = False
+
+        self._cost_footer = cost_footer
+        # The duration of the footer when the turn reports none.
+        self._started = time.monotonic()
 
         # Precompute capability checks
         self._supports_streaming = (
@@ -116,7 +128,7 @@ class StreamAdapter:
 
         elif msg_type == "done":
             try:
-                await self._handle_done()
+                await self._handle_done(message)
             except Exception:
                 # The turn completed even though its answer was not sent.
                 await self._mark_done()
@@ -196,13 +208,21 @@ class StreamAdapter:
             except Exception as e:
                 logger.debug("Placeholder not deleted in %s: %s", self.target, e)
 
-    async def _handle_done(self) -> None:
+    async def _handle_done(self, message: dict[str, Any] | None = None) -> None:
         if self._no_reply:
             return
         if not self._normalize_text(self._buffer):
             # A turn without text posts nothing.
             await self._delete_placeholder()
             return
+        if self._cost_footer and message is not None:
+            footer = cost_footer(
+                message.get("cost_usd"),
+                message.get("duration_ms"),
+                time.monotonic() - self._started,
+            )
+            if footer:
+                self._buffer = self._buffer.rstrip() + "\n\n" + footer
         if self._supports_streaming and self._supports_edit and self._placeholder_id:
             # Send final text as a new message (triggers notification),
             # then delete the streaming placeholder.
@@ -320,3 +340,39 @@ class StreamAdapter:
         if len(text) > effective:
             return text[:effective]
         return text
+
+
+def _format_duration(seconds: float) -> str:
+    s = int(seconds)
+    if s < 60:
+        return f"{s}s"
+    if s < 3600:
+        return f"{s // 60}m"
+    return f"{s // 3600}h {s % 3600 // 60:02d}m"
+
+
+def cost_footer(
+    cost_usd: Any, duration_ms: Any, elapsed_s: float,
+) -> str:
+    """The last line of a channel reply: ``— ⏱ 4m · $1.56``.
+
+    *cost_usd* is the turn's booked cost; without one the line shows the
+    duration only. The duration is the turn's own (*duration_ms*), else the
+    time since the message arrived (*elapsed_s*). Values that are not finite
+    non-negative numbers are left out.
+    """
+    def number(value: Any) -> float | None:
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            return None
+        value = float(value)
+        return value if math.isfinite(value) and value >= 0 else None
+
+    duration_ms = number(duration_ms)
+    seconds = duration_ms / 1000 if duration_ms is not None else number(elapsed_s)
+    cost = number(cost_usd)
+    parts = []
+    if seconds is not None:
+        parts.append(f"⏱ {_format_duration(seconds)}")
+    if cost is not None:
+        parts.append(f"${cost:.2f}")
+    return "— " + " · ".join(parts) if parts else ""
