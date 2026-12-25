@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+from collections.abc import Awaitable, Callable
+from typing import Literal
+
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 
@@ -90,17 +93,26 @@ async def set_cron_job_enabled(
 ):
     """Switch a cron job on or off: write ``enabled`` into its YAML file and
     reload. A person's action: a system or MCP token gets 403."""
+    from nerve.gateway.server import _cron_service
+
+    await _change_job(actor, lambda: _cron_service.set_job_enabled(job_id, req.enabled))
+    return {"job_id": job_id, "enabled": req.enabled}
+
+
+async def _change_job(actor: Actor, change: Callable[[], Awaitable[object]]) -> None:
+    """Run ``change``, which writes a job's YAML file, with its failures as
+    HTTP errors."""
     from nerve.config import ConfigError
     from nerve.cron.service import CronToggleRefused
     from nerve.gateway.server import _cron_service
 
     if not actor.is_human:
-        raise HTTPException(status_code=403, detail="A person switches cron jobs, not a token.")
+        raise HTTPException(status_code=403, detail="A person changes cron jobs here, not a token.")
     if not _cron_service:
         raise HTTPException(status_code=503, detail="Cron service not available")
 
     try:
-        await _cron_service.set_job_enabled(job_id, req.enabled)
+        await change()
     except CronToggleRefused as e:
         raise HTTPException(status_code=409, detail=str(e)) from e
     except ConfigError as e:  # before ValueError, its base class
@@ -109,7 +121,34 @@ async def set_cron_job_enabled(
         raise HTTPException(status_code=404, detail=str(e)) from e
     except OSError as e:
         raise HTTPException(status_code=500, detail="The cron file could not be written.") from e
-    return {"job_id": job_id, "enabled": req.enabled}
+
+
+@router.get("/api/cron/mcp-servers")
+async def list_cron_mcp_servers():
+    """The MCP servers that a cron job can be given or kept from."""
+    from nerve.gateway.server import _cron_service
+
+    return {"servers": await _cron_service.mcp_servers() if _cron_service else []}
+
+
+class JobMcpRequest(BaseModel):
+    mode: Literal["all", "only", "exclude"]
+    servers: list[str] = []
+
+
+@router.put("/api/cron/jobs/{job_id}/mcp")
+async def set_cron_job_mcp(
+    job_id: str, req: JobMcpRequest, actor: Actor = Depends(require_auth),
+):
+    """Choose the MCP servers of a cron job's sessions: write ``mcp_only`` or
+    ``mcp_exclude`` into its YAML file and reload. A person's action, as the
+    Active switch."""
+    from nerve.gateway.server import _cron_service
+
+    await _change_job(
+        actor, lambda: _cron_service.set_job_mcp(job_id, req.mode, req.servers),
+    )
+    return {"job_id": job_id, "mode": req.mode, "servers": req.servers}
 
 
 @router.post("/api/cron/jobs/{job_id}/rotate")

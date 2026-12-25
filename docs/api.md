@@ -2961,6 +2961,7 @@ also has:
 |---|---|
 | `kind` | `agent`, `workflow` (a workflow-run job) or `source` |
 | `prompt_workspace_path` | The job's `prompt_file` as a path from the workspace root, or `null` when the Files page cannot open it (no prompt file, a missing file, a file outside the workspace, or one that `files.exclude` hides). Not on a source |
+| `mcp` | The MCP servers of the job's sessions: `{mode, servers}`, where `mode` is `all`, `only` (`servers` and no other) or `exclude` (all except `servers`). `null` for a workflow job. Not on a source |
 | `last_run` | `{status, started_at, finished_at, session_id}` of the latest run, or `null`. `status` is `null` while the run goes on, and `stopped` when somebody stopped the run (see [Stopped runs](cron.md#stopped-runs)). `session_id` is the chat of the run, or `null` when the run has no chat that still exists |
 | `running` | The run that goes on, or `null`: `{runs, started_at, session_id}`. `runs` is how many runs of the job go on (a run that somebody starts can overlap a scheduled one); `started_at` and `session_id` are of the one that started last. It tells what the cron service has in progress. `last_run` does not tell it: of two runs that overlap, the later one can end first, and a run that a process left without a result when it stopped has `status` `null` for good |
 | `last_finished` | The latest run that has a result (`success` or `error`), or `null`: `{status, started_at, finished_at, summary, error, session_id}`. While a run goes on, this is the run before it; a run that was stopped or missed is not one. `summary` is the result of the run in one line (see [Logging](cron.md#logging)). `session_id` is `null` when the chat of the run was deleted |
@@ -3017,6 +3018,28 @@ get their old text back.
 ```json
 Request:  { "enabled": false }
 Response: { "job_id": "daily-digest", "enabled": false }
+```
+
+#### `GET /api/cron/mcp-servers`
+The MCP servers that a job can be given or kept from: the enabled ones that new
+sessions get, without Nerve's own, and the servers of Claude Code plugins that
+were used before.
+
+```json
+Response: { "servers": [ { "name": "notion", "type": "stdio" } ] }
+```
+
+#### `PUT /api/cron/jobs/{job_id}/mcp`
+Choose the MCP servers of an agent job (see
+[MCP servers of a job](cron.md#mcp-servers-of-a-job)). `mode` is `all`, `only` or
+`exclude`. Writes `mcp_only` or `mcp_exclude` into the job's YAML file, or removes
+both, and reloads the cron jobs. A person's action, with the same errors as
+`PUT /api/cron/jobs/{job_id}/enabled`; also `409` for a workflow job and for
+`exclude` with `nerve`.
+
+```json
+Request:  { "mode": "exclude", "servers": ["chrome"] }
+Response: { "job_id": "daily-digest", "mode": "exclude", "servers": ["chrome"] }
 ```
 
 #### `GET /api/cron/logs?job_id=&limit=50&offset=0&hide_empty=0&session_id=`

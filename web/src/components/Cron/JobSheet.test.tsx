@@ -13,6 +13,8 @@ vi.mock('../../api/client', () => ({
     triggerCronJob: vi.fn(),
     rotateCronJob: vi.fn(),
     setCronJobEnabled: vi.fn(),
+    listCronMcpServers: vi.fn(),
+    setCronJobMcp: vi.fn(),
   },
 }));
 
@@ -24,6 +26,8 @@ const listCronJobs = vi.mocked(api.listCronJobs);
 const getCronSchedule = vi.mocked(api.getCronSchedule);
 const getCronLogs = vi.mocked(api.getCronLogs);
 const setCronJobEnabled = vi.mocked(api.setCronJobEnabled);
+const listCronMcpServers = vi.mocked(api.listCronMcpServers);
+const setCronJobMcp = vi.mocked(api.setCronJobMcp);
 
 const SKIP_REASON = "gate 'tasks' not satisfied (pending tasks exist)";
 
@@ -177,6 +181,75 @@ describe('the job sheet', () => {
     expect(within(fact('Next run')).getByText('Paused')).toBeInTheDocument();
     expect(screen.queryByTestId('cron-forecast')).toBeNull();
     expect(screen.queryByRole('button', { name: /Run now/ })).toBeNull();
+  });
+});
+
+describe('the MCP servers', () => {
+  beforeEach(() => {
+    setCronJobMcp.mockReset().mockResolvedValue({ job_id: 'planner' });
+    listCronJobs.mockReset().mockResolvedValue({ jobs: [job()] });
+    getCronSchedule.mockReset().mockResolvedValue({ next: null, jobs: [] });
+    listCronMcpServers.mockReset().mockResolvedValue({
+      servers: [{ name: 'chrome', type: 'http' }, { name: 'notion', type: 'stdio' }],
+    });
+    useCronStore.setState({ mcpServers: null, savingMcp: null, mcpError: null });
+  });
+
+  const isOn = async (name: string) =>
+    (await screen.findByRole('switch', { name })).getAttribute('aria-checked') === 'true';
+
+  it('is absent for a job without the choice', () => {
+    renderSheet({ mcp: null });
+    renderSheet({ kind: 'source' });
+    expect(screen.queryByText('MCP servers')).toBeNull();
+  });
+
+  it('turns one server off, and the last one on again', async () => {
+    const { unmount } = renderSheet({ mcp: { mode: 'all', servers: [] } });
+    expect([await isOn('chrome'), await isOn('notion')]).toEqual([true, true]);
+    await userEvent.click(screen.getByRole('switch', { name: 'chrome' }));
+    expect(setCronJobMcp).toHaveBeenLastCalledWith('planner', { mode: 'exclude', servers: ['chrome'] });
+    unmount();
+
+    renderSheet({ mcp: { mode: 'exclude', servers: ['chrome'] } });
+    expect([await isOn('chrome'), await isOn('notion')]).toEqual([false, true]);
+    await userEvent.click(screen.getByRole('switch', { name: 'chrome' }));
+    expect(setCronJobMcp).toHaveBeenLastCalledWith('planner', { mode: 'all', servers: [] });
+  });
+
+  it('adds to and takes from the servers of a job that gets only those', async () => {
+    renderSheet({ mcp: { mode: 'only', servers: ['notion'] } });
+    expect([await isOn('chrome'), await isOn('notion')]).toEqual([false, true]);
+    await userEvent.click(screen.getByRole('switch', { name: 'chrome' }));
+    expect(setCronJobMcp).toHaveBeenLastCalledWith('planner', { mode: 'only', servers: ['chrome', 'notion'] });
+    await userEvent.click(screen.getByRole('switch', { name: 'notion' }));
+    expect(setCronJobMcp).toHaveBeenLastCalledWith('planner', { mode: 'only', servers: [] });
+  });
+
+  it('changes what happens to later servers and keeps the switches', async () => {
+    const { unmount } = renderSheet({ mcp: { mode: 'exclude', servers: ['chrome'] } });
+    await screen.findByRole('switch', { name: 'chrome' });
+    const later = () => screen.getByRole('combobox', { name: 'Servers added later' });
+    await userEvent.selectOptions(later(), 'off');
+    expect(setCronJobMcp).toHaveBeenLastCalledWith('planner', { mode: 'only', servers: ['notion'] });
+    unmount();
+
+    renderSheet({ mcp: { mode: 'only', servers: ['notion'] } });
+    await userEvent.selectOptions(later(), 'on');
+    expect(setCronJobMcp).toHaveBeenLastCalledWith('planner', { mode: 'exclude', servers: ['chrome'] });
+  });
+
+  it('shows a chosen server that is no longer configured', async () => {
+    renderSheet({ mcp: { mode: 'exclude', servers: ['old'] } });
+    await screen.findByRole('switch', { name: 'chrome' });
+    expect(screen.getByRole('switch', { name: 'old (not configured)' })).toHaveAttribute('aria-checked', 'false');
+  });
+
+  it('shows why a change failed', async () => {
+    setCronJobMcp.mockRejectedValue(new Error('409: {"detail": "This instance is in lockdown."}'));
+    renderSheet({ mcp: { mode: 'all', servers: [] } });
+    await userEvent.click(await screen.findByRole('switch', { name: 'chrome' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('This instance is in lockdown.');
   });
 });
 

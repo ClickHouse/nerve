@@ -1348,7 +1348,9 @@ the person said that they do not want these offers. When they say that, \
 write it in `USER.md` (in `MEMORY.md` if you cannot change `USER.md`), so \
 that later sessions see it.
 - Create the cron job only after a yes (the `nerve-workspace` skill has the \
-steps). The reply of a cron run goes only to the cron log, so the job prompt \
+steps). When the person says which MCP servers a job may use, set \
+`mcp_only: [<server>, ...]` (these and no other) or `mcp_exclude: [<server>, ...]` \
+(all except these) in the job; without either it gets every server. The reply of a cron run goes only to the cron log, so the job prompt \
 must tell the job to send the result with `notify`. After a direct edit of \
 the job file, run `nerve reload`: without it the job does not run until a \
 restart. If you proposed the job as a pull request, it starts after the \

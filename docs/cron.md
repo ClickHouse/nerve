@@ -162,6 +162,49 @@ jobs on Claude and others on Codex or Antigravity.
   it is, as after a context rotation.
 - A workflow job takes no `backend`: its `engine` selects the backend.
 
+### MCP servers of a job
+
+A job's sessions get every enabled MCP server, unless the job has one of two
+keys:
+
+```yaml
+jobs:
+  - id: inbox-digest
+    schedule: "0 9 * * *"
+    prompt: "Summarize my inbox."
+    mcp_exclude: [chrome]     # all except these, also the servers added later
+
+  - id: notion-report
+    schedule: "0 18 * * 5"
+    prompt: "Write the weekly report."
+    mcp_only: [notion]        # these and no other; [] is none
+```
+
+- The names are those of `mcp_servers` in the config, or of the MCP gateway's
+  catalog in external mode. A name that is no server has no effect in
+  `mcp_exclude`, and gives nothing in `mcp_only`.
+- Nerve's own server, `nerve`, always stays. `mcp_exclude` cannot name it.
+- A job with both keys, or with a value that is not a list of names (also a
+  bare `mcp_only:`), is refused at load: it must not run with the servers that
+  the file wants to keep from it.
+- The choice holds for the whole session: also when a person continues the
+  chat of a run, and in the sessions that the run starts with
+  `session_create`. A fork of the chat, and a [workflow run](workflow-runs.md)
+  or review loop that the run starts, get every server.
+- A persistent job's session follows a changed choice from its next run.
+- The servers of Claude Code plugins can be chosen too (`plugin_<plugin>_<server>`).
+  The model still sees their tools, and Nerve refuses the calls.
+- Run gates do not follow the choice: a `clickhouse_query` gate reads its server
+  itself.
+- A workflow job takes neither key.
+
+The choice limits the tools that the agent is offered. It is no sandbox: a job
+that can run shell commands can still reach a server that listens on the
+network.
+
+The [Cron page](#the-mcp-servers-of-a-job-on-the-cron-page) has a switch for each
+server.
+
 ## Job Fields
 
 | Field | Type | Required | Description |
@@ -175,6 +218,8 @@ jobs on Claude and others on Codex or Antigravity.
 | `backend` | string | no | Agent backend of the job's sessions: `claude`, `codex` or `antigravity` (default: `agent.cron_backend`). See [Backend of a job](#backend-of-a-job) |
 | `cache_ttl` | string | no | Prompt-cache TTL override for this job's sessions: `5m`, `1h`, or `auto` (default: `agent.cache_ttl`). Sparse-schedule persistent jobs benefit from `1h` — see `nerve/agent/cache_policy.py` |
 | `context_window` | string or int | no | Context window of this job's Claude sessions: how full the context gets before the CLI compacts the conversation, as `400k`, `1M` or a number of tokens from `100000` (default: `agent.context_window`, else the CLI's own choice). It comes before a size picked in the session's chat. The session of a persistent job follows a changed value from its next run. `nerve config validate` reports a value that is no size; a run logs it and uses the default |
+| `mcp_only` | list | no | The MCP servers the job's sessions get, and no other; `[]` is none. See [MCP servers of a job](#mcp-servers-of-a-job) |
+| `mcp_exclude` | list | no | The MCP servers the job's sessions do not get. Not together with `mcp_only` |
 | `target` | string | no | Delivery channel (default: `telegram`) |
 | `session_mode` | string | no | `isolated` (new session per run), `persistent` (reuse context), or `main` |
 | `context_rotate_hours` | int | no | Hours before a persistent job rotates to a fresh chat (default: 24, 0 = never). The old chat is preserved |
@@ -1376,6 +1421,22 @@ there has a local change. In both cases, change the job in the config
 repository. A file outside the workspace, such as the legacy `~/.nerve/cron/jobs.yaml`,
 keeps its switch. A file that Nerve cannot write is refused too. A source has
 no switch: switch it in its `sync` settings.
+
+### The MCP servers of a job on the Cron page
+
+The sheet of an agent job has a switch for each MCP server
+(`PUT /api/cron/jobs/{job_id}/mcp`). **Servers added later** says what the job
+does with a server that is configured after this: **On** writes `mcp_exclude`
+with the servers that are off, **Off** writes `mcp_only` with the servers that
+are on. With every server on and later ones on, the job has neither key. A
+change is saved at once and holds from the next run; a run that goes on keeps
+its servers.
+
+Nerve replaces only these two keys, under the job's `id:` line. The rest of the
+file stays as it is, except comments inside the old list. The change is refused
+in the same cases as the Active switch. A plugin's server is listed after its
+first use. A server that the job names and that is no longer configured is shown
+as **not configured**.
 
 ### Failure notices
 

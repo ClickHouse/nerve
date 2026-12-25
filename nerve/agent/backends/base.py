@@ -21,6 +21,7 @@ from typing import (
 )
 
 from nerve.agent.backends.events import AgentEvent
+from nerve.agent.mcp_selection import ALL_SERVERS, McpSelection
 from nerve.widget_state import WIDGET_STATE_TOOL, widgets_drawn
 
 # async (session_id, file_path, content_or_none) -> None
@@ -144,6 +145,9 @@ class SessionSpec:
     # exclusions: the ones of no use on the surface the session is read on
     # (nerve.agent.prompts.surface_excluded_tools).
     excluded_tools: frozenset[str] = frozenset()
+    # The external MCP servers of the session: all, or what its cron job
+    # chose. A backend offers no other server (nerve.agent.mcp_selection).
+    mcp: McpSelection = ALL_SERVERS
     extra: dict[str, Any] = field(default_factory=dict)
 
 

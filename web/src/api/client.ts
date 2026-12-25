@@ -2133,6 +2133,14 @@ export const api = {
       method: 'PUT',
       body: JSON.stringify({ enabled }),
     }),
+  /** The MCP servers that a job can be given or kept from. */
+  listCronMcpServers: () =>
+    request<{ servers: { name: string; type: string }[] }>('/cron/mcp-servers'),
+  setCronJobMcp: (jobId: string, choice: { mode: 'all' | 'only' | 'exclude'; servers: string[] }) =>
+    request<{ job_id: string }>(`/cron/jobs/${encodeURIComponent(jobId)}/mcp`, {
+      method: 'PUT',
+      body: JSON.stringify(choice),
+    }),
 
   // Skills
   listSkills: () => request<{ skills: any[]; library?: any }>('/skills'),

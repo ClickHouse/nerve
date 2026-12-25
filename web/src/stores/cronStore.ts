@@ -68,6 +68,13 @@ export interface CronJobStats {
   missed: number;
 }
 
+/** The MCP servers that a job's sessions get: all of them, `servers` and no
+ *  other, or all except `servers`. */
+export interface CronMcpChoice {
+  mode: 'all' | 'only' | 'exclude';
+  servers: string[];
+}
+
 export interface CronJob {
   id: string;
   type: 'cron' | 'source';
@@ -84,6 +91,8 @@ export interface CronJob {
   session_mode?: string;
   /** Human-readable run-gate conditions; job runs only if all are satisfied. */
   gates?: string[];
+  /** Null for a workflow job. Absent on a source and from an older server. */
+  mcp?: CronMcpChoice | null;
   next_run: string | null;
   /** Most recently active chat session for this job (cron:{id}[:{run}]). */
   last_session_id?: string | null;
@@ -209,6 +218,13 @@ interface CronState {
   /** Why the last switch of a job failed. */
   toggleError: { jobId: string; message: string } | null;
 
+  /** The names of the MCP servers that a job can be given; null until loaded. */
+  mcpServers: string[] | null;
+  /** The job whose MCP servers are being saved. */
+  savingMcp: string | null;
+  /** Why the last change of a job's MCP servers failed. */
+  mcpError: { jobId: string; message: string } | null;
+
   /** Load the page: the jobs, the first job if none is selected, its runs. */
   open: () => Promise<void>;
   /** Load the jobs. A selected job that is gone gives way to the first job. */
@@ -220,6 +236,8 @@ interface CronState {
   triggerJob: (jobId: string) => Promise<void>;
   rotateSession: (jobId: string) => Promise<void>;
   setJobEnabled: (jobId: string, enabled: boolean) => Promise<void>;
+  loadMcpServers: () => Promise<void>;
+  setJobMcp: (jobId: string, choice: CronMcpChoice) => Promise<void>;
   refresh: () => Promise<void>;
 }
 
@@ -236,6 +254,9 @@ export const useCronStore = create<CronState>((set, get) => ({
   rotating: null,
   toggling: null,
   toggleError: null,
+  mcpServers: null,
+  savingMcp: null,
+  mcpError: null,
 
   open: async () => {
     await get().loadJobs();
@@ -258,7 +279,7 @@ export const useCronStore = create<CronState>((set, get) => ({
       const gone = selectedJobId !== null && !jobs.some((job: CronJob) => job.id === selectedJobId);
       set({
         jobs: keepForecasts(jobs, get().jobs),
-        ...(gone ? { selectedJobId: jobs[0]?.id ?? null, logsOffset: 0, toggleError: null } : {}),
+        ...(gone ? { selectedJobId: jobs[0]?.id ?? null, logsOffset: 0, toggleError: null, mcpError: null } : {}),
       });
     } catch (e) {
       console.error('Failed to load cron jobs:', e);
@@ -296,7 +317,7 @@ export const useCronStore = create<CronState>((set, get) => ({
   },
 
   selectJob: (jobId: string | null) => {
-    set({ selectedJobId: jobId, logsOffset: 0, toggleError: null });
+    set({ selectedJobId: jobId, logsOffset: 0, toggleError: null, mcpError: null });
     get().loadLogs(0);
   },
 
@@ -335,6 +356,27 @@ export const useCronStore = create<CronState>((set, get) => ({
       set({ toggleError: { jobId, message: refusal(e, 'The job could not be switched.') } });
     } finally {
       set({ toggling: null });
+    }
+  },
+
+  loadMcpServers: async () => {
+    try {
+      const { servers } = await api.listCronMcpServers();
+      set({ mcpServers: servers.map(server => server.name) });
+    } catch (e) {
+      console.error('Failed to load the MCP servers:', e);
+    }
+  },
+
+  setJobMcp: async (jobId: string, choice: CronMcpChoice) => {
+    set({ savingMcp: jobId, mcpError: null });
+    try {
+      await api.setCronJobMcp(jobId, choice);
+      await get().loadJobs();
+    } catch (e) {
+      set({ mcpError: { jobId, message: refusal(e, 'The MCP servers could not be changed.') } });
+    } finally {
+      set({ savingMcp: null });
     }
   },
 

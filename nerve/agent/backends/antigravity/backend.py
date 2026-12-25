@@ -490,7 +490,7 @@ class AntigravityBackend:
                 "Antigravity session %s starts WITHOUT nerve tools: gateway port "
                 "or token minter unavailable", spec.session_id,
             )
-        for srv in self._deps.external_mcp_servers():
+        for srv in spec.mcp.servers(self._deps.external_mcp_servers()):
             if not getattr(srv, "enabled", True) or srv.name == "nerve" or srv.name in skip:
                 continue
             name = str(srv.name)

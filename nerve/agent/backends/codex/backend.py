@@ -890,7 +890,7 @@ class CodexBackend:
         # Keep external MCP credentials out of process argv. Stdio values are
         # inherited by name through ``env_vars``; HTTP headers use synthetic
         # environment names referenced by ``env_http_headers``.
-        for srv in self._deps.external_mcp_servers():
+        for srv in spec.mcp.servers(self._deps.external_mcp_servers()):
             if not srv.enabled or srv.name == "nerve":
                 continue
             if getattr(srv, "command", None):
@@ -987,7 +987,7 @@ class CodexBackend:
         # External MCP servers (grafana, langfuse, ...) — translate the
         # nerve config into codex's mcp_servers shape. Claude-plugin MCPs
         # have no codex equivalent and are skipped (docs plan §14).
-        for srv in self._deps.external_mcp_servers():
+        for srv in spec.mcp.servers(self._deps.external_mcp_servers()):
             if not srv.enabled or srv.name == "nerve":
                 continue
             try:

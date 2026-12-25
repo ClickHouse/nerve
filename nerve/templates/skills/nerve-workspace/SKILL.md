@@ -8,7 +8,7 @@ description: >
   a cron job, create or change a skill, adjust settings, or "change your config".
   Triggers on "add a cron", "change your schedule", "edit your config",
   "update settings", "propose a config change".
-version: 1.0.2
+version: 1.0.3
 context: domain
 ---
 
@@ -138,6 +138,18 @@ propose_config_change(
   body="Runs at 06:00 to summarize overnight PR activity.",
   changes=[{"path": "config/cron/jobs.yaml", "content": "<full updated jobs.yaml>"}],
 )
+```
+
+Choose the MCP servers of a cron job — a job gets every MCP server unless it has
+one of these keys, never both. Use the names from `mcp_servers` in the config
+(`nerve_api` with `cron/mcp-servers` lists them). Your own `nerve` tools always stay:
+
+```yaml
+  - id: inbox-digest
+    schedule: "0 9 * * *"
+    prompt: "..."
+    mcp_only: [notion]        # these and no other; [] is none
+    # mcp_exclude: [chrome]   # or: all except these, also servers added later
 ```
 
 Add or edit a skill — submit the full `skills/<id>/SKILL.md`:

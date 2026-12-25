@@ -77,6 +77,7 @@ from nerve.agent.interactive import (
     _read_file_safe,
     defer_idle_timeout,
 )
+from nerve.agent.mcp_selection import ALL_SERVERS, McpSelection
 from nerve.inference_principal import custom_headers_env
 from nerve.observability import langfuse as lf_observability
 from nerve.utils.fs import atomic_write_text
@@ -1024,7 +1025,9 @@ class ClaudeBackend:
             # "project" sources. Native skills/plugins are unaffected — they
             # load via ``plugins`` (--plugin-dir), independent of this setting.
             setting_sources=[],
-            mcp_servers=self._build_mcp_servers(spec.session_id, spec.excluded_tools),
+            mcp_servers=self._build_mcp_servers(
+                spec.session_id, spec.excluded_tools, spec.mcp,
+            ),
             # External mode: the CLI reads no MCP configuration other than
             # ``mcp_servers``, which holds the MCP gateway's servers.
             strict_mcp_config=self._deps.managed_mcp,
@@ -1248,6 +1251,7 @@ class ClaudeBackend:
 
     def _build_mcp_servers(
         self, session_id: str, excluded: frozenset[str] = frozenset(),
+        selection: McpSelection = ALL_SERVERS,
     ) -> dict[str, Any]:
         """Build the mcp_servers dict: in-process nerve + external servers.
 
@@ -1257,6 +1261,7 @@ class ClaudeBackend:
 
         ``excluded`` names the nerve tools this session is not offered on
         top of the backend's own exclusions (``SessionSpec.excluded_tools``).
+        ``selection`` is the choice of external servers (``SessionSpec.mcp``).
         """
         from nerve.agent.tools import build_session_mcp_server
 
@@ -1269,7 +1274,7 @@ class ClaudeBackend:
                 exclude=self.excluded_tools() | excluded,
             ),
         }
-        for srv in self._deps.external_mcp_servers():
+        for srv in selection.servers(self._deps.external_mcp_servers()):
             if srv.enabled and srv.name != "nerve":
                 try:
                     servers[srv.name] = srv.to_sdk_config()
@@ -1287,6 +1292,7 @@ class ClaudeBackend:
 
         PreToolUse: file snapshots (Edit/Write/NotebookEdit), image
         validation (Read), the refusal of a sub-agent's ``schedule_wakeup``,
+        the refusal of an MCP server that the session's cron job leaves out,
         and on every tool the effort the main loop or a
         sub-agent runs at, reported once per agent via
         ``spec.observe_effort``. PostToolUse: on every tool, when
@@ -1371,6 +1377,25 @@ class ClaudeBackend:
                     }
                 }
             return {"hookSpecificOutput": {"hookEventName": "PreToolUse"}}
+
+        async def _mcp_selection_hook(hook_input, tool_use_id, context):
+            """PreToolUse on MCP tools: refuse a server the session's cron job
+            leaves out. Its configured servers are not there at all; this is
+            for the servers that Claude Code plugins bring, which the CLI
+            starts itself."""
+            tool_name = hook_input.get("tool_name", "")
+            if spec.mcp.allows_tool(tool_name):
+                return {"hookSpecificOutput": {"hookEventName": "PreToolUse"}}
+            return {
+                "hookSpecificOutput": {
+                    "hookEventName": "PreToolUse",
+                    "permissionDecision": "deny",
+                    "permissionDecisionReason": (
+                        "This cron job runs without this MCP server "
+                        f"(MCP servers of the job: {spec.mcp.describe()})."
+                    ),
+                }
+            }
 
         async def _elapsed_note_hook(hook_input, tool_use_id, context):
             """PostToolUse: the time and how long the turn has run, when a
@@ -1491,6 +1516,10 @@ class ClaudeBackend:
             HookMatcher(matcher="Read", hooks=[_validate_image_hook]),
             HookMatcher(matcher=_WAKEUP_TOOL, hooks=[_main_loop_wakeup_hook]),
         ]
+        if spec.mcp:
+            pre_tool_use.append(
+                HookMatcher(matcher="mcp__.*", hooks=[_mcp_selection_hook])
+            )
         # Catch-all permission grant so background sub-agents inherit the
         # foreground's tool permissions. Registered last so the snapshot/
         # validator hooks still run for their tools; a deny from the

@@ -11,6 +11,7 @@ import {
 import {
   ChatLink, JobTypeBadge, JobTypeIcon, RotateButton, RunStatusIcon, TriggerButton,
 } from './controls';
+import { JobMcpServers } from './JobMcpServers';
 
 /** One labelled value of the sheet, with an optional second line. */
 function Fact({ label, children, detail }: { label: string; children: ReactNode; detail?: ReactNode }) {
@@ -143,6 +144,8 @@ export function JobSheet({ job }: { job: CronJob }) {
           </div>
         </div>
       )}
+
+      {job.mcp && <JobMcpServers jobId={job.id} choice={job.mcp} />}
     </section>
   );
 }

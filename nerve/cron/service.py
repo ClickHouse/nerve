@@ -29,6 +29,7 @@ from apscheduler.triggers.interval import IntervalTrigger
 
 from nerve import paths
 from nerve.agent.context_window import lenient_context_window
+from nerve.agent.mcp_selection import NERVE_SERVER, parse_selection
 from nerve.agent.engine import AgentEngine, NotAcceptingTurnsError, SessionClosedError
 from nerve.agent.sessions import new_cron_run_id
 from nerve.agent.streaming import broadcaster
@@ -49,8 +50,10 @@ from nerve.setup_writer import (
     CRON_FILE_HAND_EDITED,
     CRON_FILE_READ_ONLY,
     CRON_JOB_MISSING,
+    CronTogglePlan,
     default_run_if,
     plan_cron_job_enabled,
+    plan_cron_job_mcp,
     publish_text,
     rewrite_superseded_cron_values,
 )
@@ -122,11 +125,27 @@ _TOGGLE_PROBLEMS = {
     CRON_FILE_READ_ONLY: "Nerve cannot write {file}.",
     CRON_JOB_MISSING: "{file} does not have this job.",
 }
+_MCP_HAND_EDITED = (
+    "Nerve could not change only the MCP servers of this job in {file}. Change them in the file."
+)
 _TOGGLE_UNREADABLE = "Nerve cannot read {file}."
 
 
 class CronToggleRefused(Exception):
-    """A job cannot be switched on or off through the API. The message says why."""
+    """A job cannot be changed through the API. The message says why."""
+
+
+def _mcp_choice(job: CronJob) -> dict | None:
+    """The MCP servers of a job for the API; None for a workflow job, which
+    has no such choice."""
+    if job.workflow is not None:
+        return None
+    selection = job.mcp_selection
+    if selection.only is not None:
+        return {"mode": "only", "servers": sorted(selection.only)}
+    if selection.exclude:
+        return {"mode": "exclude", "servers": sorted(selection.exclude)}
+    return {"mode": "all", "servers": []}
 
 
 def _toggle_refusal(problem: str, file: Path) -> str:
@@ -2203,6 +2222,7 @@ class CronService:
             context_window = lenient_context_window(
                 job.context_window, f"Cron job {job.id!r}: context_window", logger,
             )
+            mcp = job.mcp_selection
             rotated = False
             base_prompt = job.resolve_prompt()
 
@@ -2276,6 +2296,7 @@ class CronService:
                     next_run=lambda: self._scheduled_next_run(job.id),
                     backend=backend,
                     context_window=context_window,
+                    mcp=mcp,
                 )
             else:
                 record_run()
@@ -2290,6 +2311,7 @@ class CronService:
                     next_run=lambda: self._scheduled_next_run(job.id),
                     backend=backend,
                     context_window=context_window,
+                    mcp=mcp,
                 )
 
             response = result.text
@@ -3096,6 +3118,7 @@ class CronService:
                 "enabled": job.enabled,
                 "session_mode": job.session_mode,
                 "lock": job.lock,
+                "mcp": _mcp_choice(job),
                 "gates": [gate.describe() for gate in job.gates],
                 "next_run": next_run.isoformat() if next_run else None,
                 "last_session_id": last_session_id,
@@ -3186,6 +3209,65 @@ class CronService:
         text back before the error goes on. Returns the reload summary, as
         :meth:`reload` does.
         """
+        summary = await self._change_job_file(
+            job_id, lambda _job, path: plan_cron_job_enabled(path, job_id, enabled),
+        )
+        logger.info("Cron job %s %s", job_id, "enabled" if enabled else "disabled")
+        return summary
+
+    async def set_job_mcp(self, job_id: str, mode: str, servers: list[str]) -> dict:
+        """Write which MCP servers the job's sessions get into the job's YAML
+        file, then reload.
+
+        ``mode``: ``all``, ``only`` (the ``servers`` and no other; none for an
+        empty list) or ``exclude`` (all except the ``servers``). Only the
+        job's ``mcp_only`` and ``mcp_exclude`` keys change
+        (:func:`nerve.setup_writer.plan_cron_job_mcp`). Refuses and raises as
+        :meth:`set_job_enabled`, and CronToggleRefused for a workflow job and
+        for servers that cannot be chosen. A run that goes on keeps the
+        servers it started with.
+        """
+        value: dict[str, list[str]] = {}
+        names = sorted({name.strip() for name in servers})
+        if mode == "only":
+            value = {"mcp_only": names}
+        elif mode == "exclude" and names:
+            value = {"mcp_exclude": names}
+        try:
+            parse_selection(value.get("mcp_only"), value.get("mcp_exclude"))
+        except ValueError as e:
+            raise CronToggleRefused(str(e)) from e
+
+        def plan(job: CronJob, path: Path) -> CronTogglePlan:
+            if job.workflow is not None:
+                raise CronToggleRefused("A workflow job has no choice of MCP servers.")
+            return plan_cron_job_mcp(path, job_id, value)
+
+        summary = await self._change_job_file(job_id, plan, hand_edited=_MCP_HAND_EDITED)
+        logger.info("Cron job %s: MCP servers set (%s %s)", job_id, mode, ", ".join(names))
+        return summary
+
+    async def mcp_servers(self) -> list[dict]:
+        """The MCP servers that a job can be given or kept from: the enabled
+        ones that new sessions get, and the servers of Claude Code plugins,
+        which are known from their first use on."""
+        servers = {
+            srv.name: srv.type for srv in self.engine.current_mcp_servers()
+            if srv.enabled and srv.name != NERVE_SERVER
+        }
+        if not self.engine.managed_mcp:
+            for row in await self.db.get_mcp_server_stats():
+                if row.get("type") == "plugin":
+                    servers.setdefault(row["name"], "plugin")
+        return [{"name": name, "type": servers[name]} for name in sorted(servers)]
+
+    async def _change_job_file(
+        self, job_id: str, plan_for: Callable[[CronJob, Path], CronTogglePlan],
+        *, hand_edited: str = "",
+    ) -> dict:
+        """Write the change that ``plan_for`` works out for the job's file, then
+        reload. See :meth:`set_job_enabled` for what is refused; ``hand_edited``
+        is the message for a file in which the change cannot be made."""
         async with self._reload_lock:
             job = next((j for j in self._jobs if j.id == job_id), None)
             if job is None:
@@ -3195,8 +3277,10 @@ class CronService:
             path = self._job_file(job)
             if self._synced_from_config_repo(path):
                 raise CronToggleRefused(_TOGGLE_SYNCED)
-            plan = plan_cron_job_enabled(path, job_id, enabled)
+            plan = plan_for(job, path)
             if not plan.ok:
+                if hand_edited and plan.problem == CRON_FILE_HAND_EDITED:
+                    raise CronToggleRefused(hand_edited.format(file=path.name))
                 raise CronToggleRefused(_toggle_refusal(plan.problem, path))
             original = path.read_text(encoding="utf-8")
             plan.publish()
@@ -3207,7 +3291,6 @@ class CronService:
                     publish_text(path, original)
                 raise
         self._schedule_changed()
-        logger.info("Cron job %s %s", job_id, "enabled" if enabled else "disabled")
         return summary
 
     # -- What runs next --------------------------------------------------------

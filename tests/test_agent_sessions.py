@@ -386,6 +386,18 @@ class TestCreate:
         refused = await inst.create(caller, backend="codex", sandbox="danger-full-access")
         assert refused["error_code"] == "invalid"
 
+    async def test_the_child_keeps_the_mcp_choice_of_the_callers_cron_job(self, inst):
+        caller = await inst.caller()
+        row = await inst.db.get_session(caller)
+        choice = {"mcp_selection": {"exclude": ["chrome"]}}
+        await inst.db.update_session_metadata(
+            caller, {**json.loads(row["metadata"] or "{}"), **choice},
+        )
+        child = (await inst.create(caller))["session_id"]
+        await inst.settle(child)
+        mcp = inst.runtime.spec_of(child).mcp
+        assert mcp.allows("docs") and not mcp.allows("chrome")
+
     async def test_the_session_list_hears_of_the_new_session(self, inst):
         events: list[dict] = []
 

@@ -15,6 +15,7 @@ from typing import TYPE_CHECKING, Any
 import yaml
 
 if TYPE_CHECKING:
+    from nerve.agent.mcp_selection import McpSelection
     from nerve.cron.gates import CronGate
 
 logger = logging.getLogger(__name__)
@@ -52,6 +53,15 @@ def _none_to_empty(value: Any) -> Any:
     return [] if value is None else value
 
 
+def _listed(d: dict, key: str) -> Any:
+    """The value of ``key``; None only when the key is not there.
+
+    A bare ``mcp_only:`` parses to None too. It says nothing about which
+    servers are meant, so it is passed on as a value that validation refuses.
+    """
+    return ("" if d[key] is None else d[key]) if key in d else None
+
+
 @dataclass
 class CronJob:
     """A cron job definition."""
@@ -86,6 +96,12 @@ class CronJob:
     # or a number of tokens; empty = agent.context_window from config, else
     # the CLI's own choice. See nerve/agent/context_window.py.
     context_window: str = ""
+    # The MCP servers of the job's sessions: ``mcp_only`` names the ones they
+    # get (an empty list is none), ``mcp_exclude`` the ones they do not get.
+    # None = the key is not there; with neither key a session gets them all.
+    # See nerve/agent/mcp_selection.py.
+    mcp_only: list[str] | None = None
+    mcp_exclude: list[str] | None = None
     session_mode: str = "isolated"  # "isolated" (new session per run) or "persistent" (reuse context)
     context_rotate_hours: int = 24  # Hours before persistent context is rotated (0 = never)
     context_rotate_at: str = ""  # Time of day to rotate (e.g. "04:00"); overrides hours-based rotation
@@ -116,6 +132,7 @@ class CronJob:
     def __post_init__(self) -> None:
         self.gates = self._build_gates()
         self._validate_backend()
+        self._validate_mcp()
         if self.workflow is not None:
             self._validate_workflow()
         elif not self.prompt and not self.prompt_file:
@@ -149,6 +166,29 @@ class CronJob:
             raise ValueError(
                 f"Cron job {self.id!r}: 'backend' does not apply to a "
                 "workflow job (the workflow's 'engine' selects the backend)"
+            )
+
+    @property
+    def mcp_selection(self) -> "McpSelection":
+        """The MCP servers of the job's sessions."""
+        from nerve.agent.mcp_selection import parse_selection
+
+        return parse_selection(self.mcp_only, self.mcp_exclude)
+
+    def _validate_mcp(self) -> None:
+        """Refuse a choice of MCP servers that cannot be read.
+
+        Raises ValueError, so the job is dropped at load with a log: it must
+        not run with the servers that the file wants to keep from it.
+        """
+        try:
+            selection = self.mcp_selection
+        except ValueError as e:
+            raise ValueError(f"Cron job {self.id!r}: {e}") from e
+        if selection and self.workflow is not None:
+            raise ValueError(
+                f"Cron job {self.id!r}: 'mcp_only' and 'mcp_exclude' do not "
+                "apply to a workflow job"
             )
 
     def _validate_workflow(self) -> None:
@@ -294,6 +334,8 @@ class CronJob:
                 "" if d.get("context_window") is None
                 else str(d["context_window"]).strip()
             ),
+            mcp_only=_listed(d, "mcp_only"),
+            mcp_exclude=_listed(d, "mcp_exclude"),
             session_mode=d.get("session_mode", "isolated"),
             context_rotate_hours=int(d.get("context_rotate_hours", 24)),
             context_rotate_at=d.get("context_rotate_at", ""),
@@ -491,6 +533,12 @@ def save_jobs(jobs: list[CronJob], jobs_file: Path) -> None:
             "backend": job.backend,
             "cache_ttl": job.cache_ttl,
             "context_window": job.context_window,
+            # Left out when not set: a null is refused at load.
+            **{
+                key: value for key, value in (
+                    ("mcp_only", job.mcp_only), ("mcp_exclude", job.mcp_exclude),
+                ) if value is not None
+            },
             "session_mode": job.session_mode,
             "context_rotate_hours": job.context_rotate_hours,
             "context_rotate_at": job.context_rotate_at,
