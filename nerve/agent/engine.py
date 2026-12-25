@@ -2366,9 +2366,11 @@ class AgentEngine:
                     # away, and a new runtime would stop the background agents.
                     # The API refuses the change while agents run (409
                     # live_background_agents); a cron run, which writes its
-                    # job's choice before its turn, gets here: no turn.
+                    # job's choice before its turn, gets here: no turn, and
+                    # the runtime and its agents stay (a refused turn keeps
+                    # the client, where another error would end it).
                     live = self.agents.live_count(session_id)
-                    raise RuntimeError(
+                    raise TurnRefusedError(
                         "The MCP servers or tools of this session changed "
                         f"({self._session_mcp[session_id].describe()} → "
                         f"{mcp_selection.describe()}) while {live} background "

@@ -5,6 +5,7 @@ from __future__ import annotations
 import pytest
 
 from nerve.agent.backends import events as ev
+from nerve.agent.backends.base import TurnRefusedError
 from nerve.agent.mcp_selection import (
     ALL_SERVERS,
     METADATA_KEY,
@@ -78,8 +79,15 @@ async def test_a_change_while_agents_run_starts_no_turn(db, tmp_path):
     first = await _build(engine)
     rec = await _live_agent(engine)
     await db.set_session_tool_access(SID, STRICT)
-    with pytest.raises(RuntimeError, match=r"1 background agent\(s\) are still running"):
+    with pytest.raises(TurnRefusedError, match=r"1 background agent\(s\) are still running"):
         await engine._get_or_create_client(SID, "web", None)
+    assert engine.sessions.get_client(SID) is first and len(stub.built) == 1
+    assert rec.status == "running"
+
+    # A turn ends as failed, and the runtime and its agent stay.
+    result = await engine.run_turn(SID, "go", source="cron", actor=None)
+    assert result.outcome.status == "failed"
+    assert "background agent(s) are still running" in (result.outcome.error or "")
     assert engine.sessions.get_client(SID) is first and len(stub.built) == 1
     assert rec.status == "running"
 
