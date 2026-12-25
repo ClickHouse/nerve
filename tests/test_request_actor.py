@@ -461,6 +461,8 @@ class TestWorkerTokenExchange:
         from nerve.gateway.routes import codex as codex_routes
 
         async def get_session(sid):
+            if metadata is None:
+                return None
             return {"id": sid, "metadata": metadata, "model": None, "source": "web"}
 
         monkeypatch.setattr(codex_routes, "get_deps", lambda: SimpleNamespace(
@@ -495,7 +497,20 @@ class TestWorkerTokenExchange:
         res = await self._exchange_as_worker(self._limited_app(install, monkeypatch, only, parent))
         assert res.status_code == 200 and res.json()["config"] == off
 
-        res = await self._exchange_as_worker(self._limited_app(install, monkeypatch, "{}", parent))
+        # The runtime's limit holds in its turn, also after the stored choice
+        # was lifted (it reaches the runtime at the next turn), and without a
+        # session row.
+        for metadata in ("{}", None):
+            res = await self._exchange_as_worker(
+                self._limited_app(install, monkeypatch, metadata, parent),
+            )
+            assert res.status_code == 200 and res.json()["config"] == off
+
+        unlimited = SimpleNamespace(worker_limit_overrides=lambda: [])
+        res = await self._exchange_as_worker(self._limited_app(install, monkeypatch, only, unlimited))
+        assert res.status_code == 200 and "config" not in res.json()
+        # No runtime of the session: an unlimited choice gives no entry.
+        res = await self._exchange_as_worker(self._limited_app(install, monkeypatch, "{}", None))
         assert res.status_code == 200 and "config" not in res.json()
 
     @pytest.mark.parametrize("parent", [None, "not-a-codex-client", "not-connected"])

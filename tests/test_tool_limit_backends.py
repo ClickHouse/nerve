@@ -96,6 +96,9 @@ class TestCodex:
         cfg = _config(tmp_path)
         client = CodexClient(CodexBackend(_deps(cfg)), _spec(cfg, mcp=ONLY_MAIL))
         assert client.worker_limit_overrides() is None
+        # A runtime that is kept from no server has nothing to hand on.
+        client = CodexClient(CodexBackend(_deps(cfg)), _spec(cfg, mcp=SHELL))
+        assert client.worker_limit_overrides() == []
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize(("selection", "locked", "unlisted"), [

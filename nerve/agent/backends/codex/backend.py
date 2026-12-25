@@ -1514,7 +1514,12 @@ class CodexClient(AgentClient):
 
         A worker reads the same config, and the session turns these servers
         off for its thread, which a worker's command line does not inherit.
+        The answer is of the limit that this runtime was built with, which a
+        change of the session's choice reaches only at the next turn.
         """
+        selection = self._spec.mcp
+        if selection.only is None and not selection.exclude:
+            return []
         if self._unlisted_servers is None:
             return None
         return [f"mcp_servers.{name}.enabled=false" for name in self._unlisted_servers]

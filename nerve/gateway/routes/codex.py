@@ -103,20 +103,26 @@ async def _worker_config(deps, session_id: str) -> list[str]:
     """The ``--config`` overrides that a worker adds for the MCP servers
     that its parent session is kept from (``mcp_only`` / ``mcp_exclude``).
 
-    The servers of Codex's own config that the session turns off are known
-    to its live client only (``CodexClient.worker_limit_overrides``). A
-    limited session whose client does not know them gets no token: its
-    worker must not start with a server that the session is kept from.
+    A worker runs in a turn of its parent's runtime, so the runtime's limit
+    is the one it keeps to: the servers of Codex's own config that the
+    runtime turned off, known to the live client only
+    (``CodexClient.worker_limit_overrides``). A change of the session's
+    choice is stored at once and reaches the runtime at its next turn. With
+    no such runtime, the session's stored choice decides. A limited session
+    whose servers are not known gets no token: its worker must not start
+    with a server that the session is kept from.
     """
-    db = getattr(deps, "db", None)
-    session = await db.get_session(session_id) if db is not None else None
-    if session is None:
-        return []
-    selection = selection_from_metadata(session.get("metadata"))
-    if selection.only is None and not selection.exclude:
-        return []
-    client = deps.engine.sessions.get_client(session_id)
-    overrides = getattr(client, "worker_limit_overrides", lambda: None)()
+    sessions = getattr(deps.engine, "sessions", None)
+    client = sessions.get_client(session_id) if sessions is not None else None
+    of_runtime = getattr(client, "worker_limit_overrides", None)
+    if callable(of_runtime):
+        overrides = of_runtime()
+    else:
+        db = getattr(deps, "db", None)
+        session = await db.get_session(session_id) if db is not None else None
+        selection = selection_from_metadata((session or {}).get("metadata"))
+        limited = selection.only is not None or bool(selection.exclude)
+        overrides = None if limited else []
     if overrides is None:
         raise HTTPException(
             status_code=409,
