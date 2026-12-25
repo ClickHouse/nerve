@@ -102,6 +102,25 @@ The browser tab title is the agent's name, and on the chat page the open session
 - **Live indicator** — Header shows current agent state: "Thinking...", "Writing...", "Using Read...", etc.
 - **Per-session** — Sidebar shows spinner on the active session when agent is working
 
+### Tools of a chat
+
+The shield button of the composer chooses what one chat can use: a switch for
+each MCP server, what happens to servers that are added later, and **Strict: no
+other tools**, which takes away the terminal, files, the web and the tools of
+Nerve. A strict chat has its MCP servers and nothing else. The button is lit
+while the chat is limited.
+
+- A new chat takes the choice with its first message. In a chat that exists a
+  change applies from the next message and restarts the chat's runtime; it
+  waits until background agents end.
+- A fork, and a session that the agent starts, get the same limits.
+- Strict works in Claude chats only. The MCP servers can be chosen on every
+  backend.
+- What the chat has read stays in its conversation when a limit is lifted. The
+  system prompt of a strict chat still holds the identity and memory files.
+- The chat of a cron job has no such button: it follows its job (see
+  [MCP servers of a job](cron.md#mcp-servers-of-a-job)).
+
 ### Context window
 - **Context bar**: the chat header shows how full the context is and the size of the window (on a phone, the percentage). In a Claude session the runtime measures both at the end of each turn; the window is the one it compacts at, also where nothing names a size and the CLI picks one, so the bar and the popover show the same numbers. A runtime that has just started may not have the CLI's default yet: after a first reply that took one model call, both can show the model's window, and the default from the next reply on. A `~` marks an estimate from the last turn's usage, where the runtime did not answer. In a Codex session the bar shows after the first model call of the first turn and moves after each call.
 - **Context popover**: a click on the bar opens it (Escape or a click outside closes it). For a Claude session with a live runtime it shows a bar with one segment per category (system prompt, system tools, MCP tools, skills, messages, and so on), the tokens of each category and the auto-compact threshold. For a Codex session, or a Claude session with no live runtime, it shows the totals only. A Claude runtime stops after `sessions.client_idle_timeout_minutes` (default 60) without a turn and at a restart; the next message or a compact starts it again. Below that are the last turn's tokens and the session cost.

@@ -31,6 +31,7 @@ from fastapi import APIRouter, Depends
 from nerve import models_catalog
 from nerve.agent.backends.claude import ClaudeBackend
 from nerve.agent.context_window import takes_context_window
+from nerve.agent.mcp_selection import takes_tool_limit
 from nerve.config import get_config
 from nerve.gateway.auth import require_auth
 from nerve.gateway.routes._deps import get_deps
@@ -50,6 +51,11 @@ def _can_fork(deps, backend: str) -> bool:
 def _takes_window(deps, backend: str) -> bool:
     """Whether a chat on *backend* can get its own context window."""
     return takes_context_window(deps.engine._backends.get(backend))
+
+
+def _takes_tool_limit(deps, backend: str) -> bool:
+    """Whether a chat on *backend* can be kept to a list of tools."""
+    return takes_tool_limit(deps.engine._backends.get(backend))
 
 
 @router.get("/api/models")
@@ -76,7 +82,8 @@ async def list_models():
     ``context_window`` of a ``backends`` option says whether a chat on that
     backend can get its own context window: the composer offers the choice
     only there. ``context_window_default`` is what a chat left on Default
-    gets, in tokens; ``null`` leaves the size to the runtime.
+    gets, in tokens; ``null`` leaves the size to the runtime. ``tool_limit``
+    says whether a chat on the backend can get ``tools_only``.
 
     ``provider`` is ``"anthropic"``, ``"openai"``, ``"google"`` or ``"ollama"``; the
     frontend formats display labels. Discovery is best-effort — if the
@@ -109,6 +116,7 @@ async def list_models():
             "models": claude_models, "available": True,
             "fork": _can_fork(deps, "claude"),
             "context_window": _takes_window(deps, "claude"),
+            "tool_limit": _takes_tool_limit(deps, "claude"),
         },
     ]
     codex_models = codex_preflight.get("models") or [config.codex.model]
@@ -121,6 +129,7 @@ async def list_models():
         "reason": codex_preflight.get("reason"),
         "fork": _can_fork(deps, "codex"),
         "context_window": _takes_window(deps, "codex"),
+        "tool_limit": _takes_tool_limit(deps, "codex"),
         # Model id → Daybreak program, for the offered models that the
         # signed-in Codex account may run with it. The composer shows its
         # Daybreak switch only when there is one.
@@ -155,6 +164,7 @@ async def list_models():
             "reason": antigravity_preflight.get("reason"),
             "fork": _can_fork(deps, "antigravity"),
             "context_window": _takes_window(deps, "antigravity"),
+            "tool_limit": _takes_tool_limit(deps, "antigravity"),
         })
     backends = {
         "default": (

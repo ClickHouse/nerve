@@ -1,7 +1,7 @@
 import { useState, useRef, useEffect, useLayoutEffect, useCallback, type KeyboardEvent, type ClipboardEvent, type DragEvent, type MouseEvent as ReactMouseEvent } from 'react';
 import { ArrowUp, X, Plus, Trash2, Sparkles, HelpCircle, StickyNote, Paperclip, FileText, Loader2, Repeat, MoreHorizontal, Clock, ChevronRight } from '../ui/icons';
 import { Button, IconButton, Select, TextField } from '../ui';
-import { useChatStore, EMPTY_REVIEW_LOOP, registerComposerFlush, registerDelayedDraftWrite, daybreakPrograms, offersDaybreak, offersPersistent, takesContextWindow, PERSISTENT_EFFORT } from '../../stores/chatStore';
+import { useChatStore, EMPTY_REVIEW_LOOP, registerComposerFlush, registerDelayedDraftWrite, daybreakPrograms, offersDaybreak, offersPersistent, takesContextWindow, takesToolLimit, PERSISTENT_EFFORT } from '../../stores/chatStore';
 import type { QuoteAction, QuoteEntry } from '../../stores/chatStore';
 import { useAgentStore } from '../../stores/agentStore';
 import { useIsTouch } from '../../hooks/useMediaQuery';
@@ -17,6 +17,7 @@ import { ModelSelector } from './ModelSelector';
 import { sizeLabel, windowSizes } from './contextUsage';
 import { ReviewLoopPanel } from './ReviewLoopPanel';
 import { QueuedMessages } from './agents/QueuedMessages';
+import { ToolAccessButton } from './ToolAccessButton';
 import { StopSplitButton } from './agents/StopSplitButton';
 import { QUEUE_COMBO, SendSplitButton } from './agents/SendSplitButton';
 
@@ -303,6 +304,15 @@ export function ChatInput({ onSend, onStop, isStreaming, disabled, seed = null }
   const currentWindow = isVirtualChat
     ? newChatContextWindow
     : (activeSessionRow?.context_window ?? null);
+
+  // ── MCP servers and tools (per-chat) ──
+  // Bound like the context window, and not offered in the same two sessions:
+  // a cron job's session follows its job.
+  const newChatToolAccess = useChatStore(s => s.newChatToolAccess);
+  const setNewChatToolAccess = useChatStore(s => s.setNewChatToolAccess);
+  const setSessionToolAccess = useChatStore(s => s.setSessionToolAccess);
+  const accessOffered = isVirtualChat || (!!activeSessionRow && activeSessionRow.source !== 'cron');
+  const currentAccess = isVirtualChat ? newChatToolAccess : (activeSessionRow?.tool_access ?? null);
 
   // ── Prompt rewrite ──
   // Server-side availability (config master switch) + per-user toggle.
@@ -1087,6 +1097,27 @@ export function ChatInput({ onSend, onStop, isStreaming, disabled, seed = null }
                   <option key={size} value={size}>{sizeLabel(size)} context</option>
                 ))}
               </Select>
+            )}
+            {/* PER-CHAT MCP servers and tools. A change restarts the runtime,
+                so it locks while agents run. On a phone a chat that exists
+                shows it only when it is limited, to keep the row on one line. */}
+            {accessOffered && (
+              <ToolAccessButton
+                // Its dialog closes when another chat opens.
+                key={activeSession}
+                access={currentAccess}
+                strictOffered={takesToolLimit(backendOptions, activeBackend)}
+                disabled={disabled || isStreaming || rewriteActive || liveAgents > 0}
+                lockedTitle={liveAgents > 0
+                  ? `Changing the tools restarts the runtime and would stop ${liveAgents} running agent${liveAgents === 1 ? '' : 's'}`
+                  : undefined}
+                className={isVirtualChat || currentAccess ? '' : 'max-md:hidden'}
+                onChange={async (access) => {
+                  if (!isVirtualChat) return setSessionToolAccess(activeSession, access);
+                  setNewChatToolAccess(access);
+                  return null;
+                }}
+              />
             )}
             {/* Prompt rewrite toggle, only on a fresh chat, where it applies */}
             {rewriteAvailable && isNewChat && (

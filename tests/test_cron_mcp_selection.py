@@ -281,7 +281,7 @@ class TestEngine:
         first = await _build(engine, "c", "cron", {METADATA_KEY: NO_CHROME.to_metadata()})
         assert first.spec.mcp == NO_CHROME
         assert await engine._get_or_create_client("c", "cron", None) is first
-        await db.update_session_metadata("c", {METADATA_KEY: ONLY_DOCS.to_metadata()})
+        await db.set_session_tool_access("c", ONLY_DOCS)
         second = await engine._get_or_create_client("c", "cron", None)
         assert second is not first and second.spec.mcp == ONLY_DOCS
         assert (await _build(engine, "web")).spec.mcp == ALL_SERVERS

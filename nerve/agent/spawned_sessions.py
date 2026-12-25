@@ -814,8 +814,8 @@ class SpawnedSessions:
             }
             if sandbox:
                 metadata["codex_sandbox"] = sandbox
-            # The new session has no MCP server that its caller's cron job
-            # leaves out.
+            # The new session has no MCP server or tool that its caller is
+            # kept from.
             selection = selection_from_metadata(caller.get("metadata"))
             if selection:
                 metadata[MCP_SELECTION_KEY] = selection.to_metadata()

@@ -6,7 +6,7 @@ import type {
   AgentDetail, AgentOutput, AgentSnapshot, AgentTranscriptPage, ForceStopResult, QueueEntryView,
   StopAgentResponse, StopAllResult, StopTurnResult,
 } from '../types/agents';
-import type { FileDiff } from '../types/chat';
+import type { FileDiff, ToolAccess } from '../types/chat';
 import type { PullRequestResult } from '../types/github';
 import type { McpAppResource, McpAppTool, McpAppsConfig, McpCallToolResult } from '../types/mcpApps';
 import type { PreviewBundle, ViewerPreview } from '../types/preview';
@@ -1693,7 +1693,7 @@ export const api = {
   searchSessions: (q: string) =>
     request<{ sessions: any[] }>(`/sessions/search?q=${encodeURIComponent(q)}`),
   getSession: (id: string) => request<any>(`/sessions/${id}`),
-  createSession: (title?: string, backend?: string | null, cwd?: string | null, reviewLoop?: ReviewLoopCreatePayload | null, model?: string | null, daybreak?: boolean, effort?: string | null, contextWindow?: number | null) =>
+  createSession: (title?: string, backend?: string | null, cwd?: string | null, reviewLoop?: ReviewLoopCreatePayload | null, model?: string | null, daybreak?: boolean, effort?: string | null, contextWindow?: number | null, toolAccess?: ToolAccess | null) =>
     request<any>('/sessions', {
       method: 'POST',
       body: JSON.stringify({
@@ -1709,6 +1709,8 @@ export const api = {
         // Composer's context window pick, in tokens, so that the first turn
         // already runs with it (omitted → the default window).
         ...(contextWindow ? { context_window: contextWindow } : {}),
+        // The MCP servers and tools picked for the chat (omitted → all).
+        ...(toolAccess ? { tool_access: toolAccess } : {}),
         ...(cwd ? { cwd } : {}),
         ...(reviewLoop ? { review_loop: reviewLoop } : {}),
         // The composer's Daybreak switch (Codex), sent only when it is on.
@@ -1759,8 +1761,9 @@ export const api = {
   deleteSession: (id: string) =>
     request<any>(`/sessions/${id}`, { method: 'DELETE' }),
   /** `effort: null` puts the chat back on the server's default effort, and
-   *  `context_window: null` on the default context window. */
-  updateSession: (id: string, data: { title?: string; starred?: boolean; model?: string; parent_session_id?: string | null; codex_daybreak?: boolean; effort?: string | null; context_window?: number | null; langfuse_trace?: boolean }) =>
+   *  `context_window: null` on the default context window; `tool_access: null`
+   *  lifts every limit of its MCP servers and tools. */
+  updateSession: (id: string, data: { title?: string; starred?: boolean; model?: string; parent_session_id?: string | null; codex_daybreak?: boolean; effort?: string | null; context_window?: number | null; tool_access?: ToolAccess | null; langfuse_trace?: boolean }) =>
     request<any>(`/sessions/${id}`, { method: 'PATCH', body: JSON.stringify(data) }),
   regenerateSessionTitle: (id: string) =>
     request<{ title: string }>(`/sessions/${id}/regenerate-title`, { method: 'POST' }),

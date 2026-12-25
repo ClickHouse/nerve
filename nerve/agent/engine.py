@@ -85,7 +85,6 @@ from nerve.agent.interactive import (
     get_handler,
 )
 from nerve.agent.mcp_selection import ALL_SERVERS, McpSelection, selection_from_metadata
-from nerve.agent.mcp_selection import METADATA_KEY as MCP_SELECTION_KEY
 from nerve.agent.plan_summary import summarize_plan
 from nerve.agent.prompts import (
     build_session_preamble,
@@ -2320,15 +2319,15 @@ class AgentEngine:
                     requested_context_window(session_meta)
                     or self.config.agent.context_window_tokens()
                 )
-            # The MCP servers the session's cron job chooses, read each time
-            # too: a runtime takes its servers at start.
+            # The MCP servers and tools that the session's cron job or the
+            # person in the chat chooses, read each time too: a runtime takes its servers at start.
             mcp_selection = selection_from_metadata(session_meta)
             if (
                 mcp_selection.tools is not None
                 and not backend.capabilities.supports_tool_limit
             ):
                 raise RuntimeError(
-                    f"The cron job of this session limits its tools (tools_only), "
+                    "The tools of this session are limited (tools_only), "
                     f"which the {backend.name} backend cannot do. Use the claude backend."
                 )
 
@@ -2428,7 +2427,7 @@ class AgentEngine:
                     )
                     reason = "context_window_switch"
                 elif mcp_switch:
-                    # The session's cron job chooses other MCP servers now.
+                    # The session gets other MCP servers or tools now.
                     logger.info(
                         "Session %s MCP servers changed (%s → %s), recreating client",
                         session_id, self._session_mcp[session_id].describe(),
@@ -7506,10 +7505,9 @@ class AgentEngine:
             updates["cache_ttl_override"] = cache_ttl
         if context_window:
             updates[CONTEXT_WINDOW_JOB_KEY] = context_window
-        if mcp:
-            updates[MCP_SELECTION_KEY] = mcp.to_metadata()
+        await self.db.set_session_tool_access(session_id, mcp)
         stale = [
-            key for key in (CONTEXT_WINDOW_JOB_KEY, MCP_SELECTION_KEY)
+            key for key in (CONTEXT_WINDOW_JOB_KEY,)
             if key in meta and key not in updates
         ]
         if not stale and all(meta.get(k) == v for k, v in updates.items()):

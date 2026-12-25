@@ -233,7 +233,10 @@ jobs:
   backend is refused at load; when the config selects another one for cron
   jobs, the run fails.
 - It holds as long as the choice of MCP servers does: also in the continued
-  chat, and in sessions that the run starts. A bare `tools_only:` is refused.
+  chat, in a fork of it, and in sessions that the run starts. A bare
+  `tools_only:` is refused.
+- A chat with a person can get the same limits: see
+  [Tools of a chat](web-ui.md#tools-of-a-chat).
 
 On the Cron page, **Strict: no other tools** writes `tools_only: [notify]`.
 

@@ -1124,6 +1124,9 @@ and a size for a backend without the setting, answer `400`. It is the same
 setting as `context_window` of
 [`PATCH /api/sessions/{id}`](#patch-apisessionsid), which changes it later.
 
+`tool_access` limits the MCP servers and tools of the new session from its
+first turn on; see [`PATCH /api/sessions/{id}`](#patch-apisessionsid).
+
 `created_by_actor_id` is an actor id for [`GET /api/actors`](#actors), not an
 account id. It is `null` for legacy rows and sessions caused by an unidentified
 external person. Every session payload carries the field.
@@ -1253,7 +1256,7 @@ a deleted session again: a run in it is refused.
 
 #### `PATCH /api/sessions/{id}`
 Update `title`, `starred`, `model`, `effort`, `context_window`,
-`parent_session_id` or `codex_daybreak`. `effort` takes a level, or `null` (or `""`) to go back to
+`tool_access`, `parent_session_id` or `codex_daybreak`. `effort` takes a level, or `null` (or `""`) to go back to
 Default; an unknown level answers `400`. It also takes `persistent`, as on
 create, checked against the model that the session has after the update.
 `context_window` is how full this session's context gets before its runtime
@@ -1271,6 +1274,20 @@ background agents: while any run it answers `409` with
 `{"detail": {"code": "live_background_agents", "message": "…", "live": 2}}`.
 A `title` sets the session's `title_source` to `manual`, so Nerve no longer
 renames it on its own.
+
+`tool_access` is what the session can use, under the keys of a
+[cron job](cron.md#mcp-servers-of-a-job): `mcp_only` or `mcp_exclude`, and
+`tools_only`. It replaces the whole value; `null` lifts every limit:
+
+```json
+{ "tool_access": { "mcp_only": ["mail"], "tools_only": [] } }
+```
+
+It applies from the next turn, which recreates the runtime: the same `409` while
+background agents run. `400` for an unknown key or a value that is no list, for
+`tools_only` on a backend other than Claude, and for the session of a cron job,
+which follows its job. Every session payload carries `tool_access` (`null` for
+no limit), also when a cron job sets it.
 
 `codex_daybreak` (boolean) sets the chat's Daybreak switch from its next
 message on. It answers `400` for a session that is not a Codex session, and

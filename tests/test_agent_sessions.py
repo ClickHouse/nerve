@@ -21,6 +21,7 @@ from nerve.agent import interactive
 from nerve.agent.backends.base import CONTEXT_LOST
 from nerve.agent.backends.events import TextDelta, ToolResult as ToolResultEvent, ToolUse, TurnCompleted
 from nerve.agent.engine import AgentEngine
+from nerve.agent.mcp_selection import McpSelection
 from nerve.agent.spawn_policy import (
     SESSION_CREATE,
     SESSION_LIST,
@@ -388,10 +389,8 @@ class TestCreate:
 
     async def test_the_child_keeps_the_mcp_choice_of_the_callers_cron_job(self, inst):
         caller = await inst.caller()
-        row = await inst.db.get_session(caller)
-        choice = {"mcp_selection": {"exclude": ["chrome"]}}
-        await inst.db.update_session_metadata(
-            caller, {**json.loads(row["metadata"] or "{}"), **choice},
+        await inst.db.set_session_tool_access(
+            caller, McpSelection(exclude=frozenset({"chrome"})),
         )
         child = (await inst.create(caller))["session_id"]
         await inst.settle(child)

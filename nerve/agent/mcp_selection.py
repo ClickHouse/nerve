@@ -1,15 +1,15 @@
 """Which MCP servers, and which other tools, a session gets.
 
-A session gets every enabled MCP server, unless its cron job says otherwise
-(``jobs.yaml``): ``mcp_only`` names the servers it gets, ``mcp_exclude`` the
-ones it does not. The choice is stamped into the session's metadata at each
+A session gets every enabled MCP server, unless its cron job (``jobs.yaml``) or
+the person in the chat (``tool_access`` of the session) says otherwise: ``mcp_only`` names the servers it gets, ``mcp_exclude`` the
+ones it does not. A job's choice is stamped into the session's metadata at each
 run, so every client of the session follows it, also when a person continues
-the run's chat. A session that the run starts (``session_create``) takes it
-over.
+the run's chat. A fork, and a session that the agent starts
+(``session_create``), take the choice over.
 
 Nerve's own server, ``nerve``, is no part of that choice: every session has it.
 
-``tools_only`` of the job limits everything else: the runtime's built-in tools
+``tools_only`` limits everything else: the runtime's built-in tools
 (``Bash``, ``Read``, ...) and Nerve's own (``notify``, ...). It names the ones
 the session gets. It does not limit the external servers. Only a backend with
 ``supports_tool_limit`` can keep to it, and no other runs such a session.
@@ -80,6 +80,16 @@ class McpSelection:
             stored["tools"] = sorted(self.tools)
         return stored
 
+    def to_access(self) -> dict[str, list[str]] | None:
+        """The selection under the keys of a job, as the API shows it;
+        ``None`` when nothing is limited."""
+        stored = self.to_metadata()
+        return {
+            key: stored[name] for key, name in (
+                ("mcp_only", "only"), ("mcp_exclude", "exclude"), ("tools_only", "tools"),
+            ) if name in stored
+        } or None
+
     def describe(self) -> str:
         """The servers, and the other tools when they are limited, in words."""
         if self.tools is None:
@@ -125,11 +135,34 @@ def parse_selection(only: Any, exclude: Any, tools: Any = None) -> McpSelection:
     )
 
 
+def parse_access(value: Any) -> McpSelection:
+    """The selection of a ``tool_access`` value of the API: an object with the
+    keys of a job, or ``None`` for no limit. Raises ValueError for anything
+    else, so a misspelled key never leaves a session without its limit."""
+    if value is None:
+        return ALL_SERVERS
+    if not isinstance(value, dict):
+        raise ValueError("'tool_access' must be an object or null")
+    unknown = sorted(set(value) - {"mcp_only", "mcp_exclude", "tools_only"})
+    if unknown:
+        raise ValueError(f"Unknown key of 'tool_access': {', '.join(map(str, unknown))}")
+    return parse_selection(
+        value.get("mcp_only"), value.get("mcp_exclude"), value.get("tools_only"),
+    )
+
+
+def takes_tool_limit(backend: Any) -> bool:
+    """Whether a backend can keep to :attr:`McpSelection.tools`."""
+    return bool(getattr(
+        getattr(backend, "capabilities", None), "supports_tool_limit", False,
+    ))
+
+
 def selection_from_metadata(metadata: Any) -> McpSelection:
     """The selection in a session's metadata (a dict or its JSON text).
 
-    A stored value that cannot be read gives no server and no tool: a limit is never
-    dropped because its record is damaged.
+    A stored value that cannot be read gives no server and no tool: a limit is
+    never dropped because its record is damaged.
     """
     if isinstance(metadata, str):
         try:

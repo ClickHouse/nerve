@@ -188,6 +188,15 @@ export interface SessionOriginDetail {
   spawned_by?: string;
 }
 
+/** What a chat can use, under the keys of a cron job: `mcp_only` (these MCP
+ *  servers and no other) or `mcp_exclude`, and `tools_only` (the only tools
+ *  besides the servers). */
+export interface ToolAccess {
+  mcp_only?: string[];
+  mcp_exclude?: string[];
+  tools_only?: string[];
+}
+
 export interface Session {
   id: string;
   title: string;
@@ -218,6 +227,9 @@ export interface Session {
   /** The context window picked for this chat, in tokens; null/absent = the
       default. Only a chat on a backend that takes a size carries one. */
   context_window?: number | null;
+  /** The MCP servers and tools the chat is limited to, by a person or its
+      cron job; null/absent = no limit. */
+  tool_access?: ToolAccess | null;
   backend?: string;
   cwd?: string;
   /** The Daybreak switch of a Codex chat (the composer's toggle sets it).
