@@ -140,7 +140,8 @@ class SessionCreateRequest(BaseModel):
     # turn already runs with it. Refused for a backend without the setting.
     context_window: Any = None
     # The MCP servers and other tools of the session, as in PATCH: an object
-    # with ``mcp_only`` or ``mcp_exclude``, and ``tools_only``; None = all.
+    # with ``mcp_only`` or ``mcp_exclude``, ``tools_only`` and
+    # ``mcp_tools_exclude``; None = all.
     tool_access: Any = None
     # Optional review loop attached at creation: this session becomes the
     # loop's observer (milestones land here; cwd is the shared workspace).
@@ -807,7 +808,7 @@ async def update_session(session_id: str, req: dict, actor: Actor = Depends(requ
 
     ``tool_access`` sets which MCP servers and other tools the session gets,
     under the keys of a cron job (``mcp_only`` or ``mcp_exclude``,
-    ``tools_only``); it replaces the whole value, and ``null`` lifts every
+    ``tools_only``, ``mcp_tools_exclude``); it replaces the whole value, and ``null`` lifts every
     limit. It applies from the next turn, which rebuilds the runtime: the same
     409 while agents run. 400 for ``tools_only`` on a backend that cannot
     keep to it, and for the session of a cron job, which follows its job. A

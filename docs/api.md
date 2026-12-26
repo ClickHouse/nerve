@@ -1276,15 +1276,19 @@ A `title` sets the session's `title_source` to `manual`, so Nerve no longer
 renames it on its own.
 
 `tool_access` is what the session can use, under the keys of a
-[cron job](cron.md#mcp-servers-of-a-job): `mcp_only` or `mcp_exclude`, and
-`tools_only`. It replaces the whole value; `null` lifts every limit:
+[cron job](cron.md#mcp-servers-of-a-job): `mcp_only` or `mcp_exclude`,
+`tools_only`, and `mcp_tools_exclude` (the
+[tools of servers](cron.md#turning-off-single-tools-of-a-server) that it does not
+get). It replaces the whole value; `null` lifts every limit:
 
 ```json
-{ "tool_access": { "mcp_only": ["mail"], "tools_only": [] } }
+{ "tool_access": { "mcp_only": ["mail"], "tools_only": [],
+                   "mcp_tools_exclude": { "mail": ["send_email"] } } }
 ```
 
 It applies from the next turn, which recreates the runtime: the same `409` while
-background agents run. `400` for an unknown key or a value that is no list, for
+background agents run. `400` for an unknown key or a value that is no list (no
+map of lists for `mcp_tools_exclude`), for
 `tools_only` on a backend that cannot limit the tools (each built-in backend
 can), and for the session of a cron job,
 which follows its job. Every session payload carries `tool_access` (`null` for
@@ -2981,6 +2985,7 @@ also has:
 | `prompt_workspace_path` | The job's `prompt_file` as a path from the workspace root, or `null` when the Files page cannot open it (no prompt file, a missing file, a file outside the workspace, or one that `files.exclude` hides). Not on a source |
 | `mcp` | The MCP servers of the job's sessions: `{mode, servers}`, where `mode` is `all`, `only` (`servers` and no other) or `exclude` (all except `servers`). `null` for a workflow job. Not on a source |
 | `tools_only` | The only built-in tools and tools of Nerve that the job's sessions get, or `null` for no limit. Not on a source |
+| `mcp_tools_exclude` | The tools of MCP servers that the job's sessions do not get, by server (`{"chrome": ["browser_run_code_unsafe"]}`), or `null` for none. `null` for a workflow job. Not on a source |
 | `last_run` | `{status, started_at, finished_at, session_id}` of the latest run, or `null`. `status` is `null` while the run goes on, and `stopped` when somebody stopped the run (see [Stopped runs](cron.md#stopped-runs)). `session_id` is the chat of the run, or `null` when the run has no chat that still exists |
 | `running` | The run that goes on, or `null`: `{runs, started_at, session_id}`. `runs` is how many runs of the job go on (a run that somebody starts can overlap a scheduled one); `started_at` and `session_id` are of the one that started last. It tells what the cron service has in progress. `last_run` does not tell it: of two runs that overlap, the later one can end first, and a run that a process left without a result when it stopped has `status` `null` for good |
 | `last_finished` | The latest run that has a result (`success` or `error`), or `null`: `{status, started_at, finished_at, summary, error, session_id}`. While a run goes on, this is the run before it; a run that was stopped or missed is not one. `summary` is the result of the run in one line (see [Logging](cron.md#logging)). `session_id` is `null` when the chat of the run was deleted |
@@ -3048,6 +3053,23 @@ were used before.
 Response: { "servers": [ { "name": "notion", "type": "stdio" } ] }
 ```
 
+#### `GET /api/cron/mcp-servers/{name}/tools`
+The tools of one MCP server, for turning single ones off
+(`mcp_tools_exclude`). Nerve asks the server for them (`tools/list`): it opens
+an MCP session with an `http` or `sse` server, and runs a `stdio` server's
+command for the time of the request. The answer is kept for 5 minutes while the
+server's config stays the same, a failure for 15 seconds. The server of a Claude
+Code plugin gives the tools that sessions have used. `error` says why there is
+no list: the server did not answer within 30 seconds, refused, or could not be
+reached; it never holds a header or a credential. `404` for a server that
+sessions do not get.
+
+```json
+Response: { "tools": [
+  { "name": "browser_click", "description": "Perform click on a web page" }
+], "error": null }
+```
+
 #### `GET /api/cron/tools`
 The tools that `tools_only` of a job or of a chat can name, each with a line on
 what it is for: the built-in tools that make sense in a limited session, then
@@ -3085,6 +3107,18 @@ lifts the limit. Writes or removes `tools_only`. The same errors as
 ```json
 Request:  { "tools": ["notify"] }
 Response: { "job_id": "daily-digest", "tools": ["notify"] }
+```
+
+#### `PUT /api/cron/jobs/{job_id}/mcp-tools`
+Turn off single tools of an agent job's MCP servers, by server (see
+[Turning off single tools of a server](cron.md#turning-off-single-tools-of-a-server));
+`null` or `{}` turns none off. Writes or removes `mcp_tools_exclude`. The same
+errors as `PUT /api/cron/jobs/{job_id}/mcp`; also `409` for a value that is no
+map of lists of names, and for `nerve`.
+
+```json
+Request:  { "mcp_tools_exclude": { "chrome": ["browser_run_code_unsafe"] } }
+Response: { "job_id": "daily-digest", "mcp_tools_exclude": { "chrome": ["browser_run_code_unsafe"] } }
 ```
 
 #### `GET /api/cron/logs?job_id=&limit=50&offset=0&hide_empty=0&session_id=`

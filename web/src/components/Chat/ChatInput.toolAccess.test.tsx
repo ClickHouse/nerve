@@ -24,6 +24,7 @@ const { api } = await import('../../api/client');
 const { ApiError } = await import('../../api/hosted');
 const { useAgentStore } = await import('../../stores/agentStore');
 const { useChatStore } = await import('../../stores/chatStore');
+const { useCronStore } = await import('../../stores/cronStore');
 const { FX_COMPLETED, FX_SESSION_ID, FX_WAVE, makeAgentStoreSeed } = await import('../../test/agentFixtures');
 const { ChatInput } = await import('./ChatInput');
 
@@ -64,6 +65,11 @@ beforeEach(() => {
   vi.mocked(api.updateSession).mockImplementation(async (id, data) => ({ id, ...data }));
   vi.mocked(api.createSession).mockReset();
   vi.mocked(api.listCronMcpServers).mockResolvedValue({ servers: [{ name: 'chrome', type: 'http' }, { name: 'mail', type: 'stdio' }] });
+  vi.mocked(api.listCronMcpServerTools).mockResolvedValue({ tools: [
+    { name: 'browser_click', description: 'Perform click on a web page' },
+    { name: 'browser_run_code_unsafe', description: 'Run a Playwright code snippet. Unsafe.' },
+  ], error: null });
+  useCronStore.setState({ serverTools: {} });
   vi.mocked(api.listCronTools).mockResolvedValue({ tools: [
     { name: 'Read', source: 'built-in', description: 'Reads files.' },
     { name: 'notify', source: 'nerve', description: 'Send an async notification to the user.' },
@@ -141,6 +147,45 @@ describe('ChatInput tool access', () => {
 
     await user.click(await screen.findByRole('button', { name: 'Remove Read' }));
     expect(api.updateSession).toHaveBeenLastCalledWith(FX_SESSION_ID, { tool_access: { tools_only: [] } });
+  });
+
+  it('keeps the tools of a server that are off when the servers or the strict list change', async () => {
+    const user = userEvent.setup();
+    const off = { chrome: ['browser_run_code_unsafe'] };
+    realChat({ mcp_tools_exclude: off });
+    await renderComposer();
+    await user.click(button());
+    expect(await screen.findByRole('button', { name: 'Tools of chrome' })).toHaveTextContent('1 off');
+    await user.click(await toggle('mail'));
+    expect(api.updateSession).toHaveBeenLastCalledWith(FX_SESSION_ID, {
+      tool_access: { mcp_exclude: ['mail'], mcp_tools_exclude: off },
+    });
+    await user.click(await toggle(/Strict/));
+    expect(api.updateSession).toHaveBeenLastCalledWith(FX_SESSION_ID, {
+      tool_access: { mcp_exclude: ['mail'], tools_only: [], mcp_tools_exclude: off },
+    });
+  });
+
+  it('turns off a tool of a server and keeps the servers and the strict list', async () => {
+    const user = userEvent.setup();
+    realChat({ mcp_only: ['chrome'], tools_only: ['Read'] });
+    await renderComposer();
+    await user.click(button());
+    // A server that is off has no tools to turn off.
+    expect(screen.queryByRole('button', { name: 'Tools of mail' })).toBeNull();
+    await user.click(await screen.findByRole('button', { name: 'Tools of chrome' }));
+    const field = await screen.findByRole('combobox', { name: 'Turn off a tool of chrome' });
+    await vi.waitFor(() => expect(field).not.toBeDisabled());
+    await user.type(field, 'unsafe');
+    await user.click(within(screen.getByRole('listbox')).getByRole('option', { name: /browser_run_code_unsafe/ }));
+    expect(api.updateSession).toHaveBeenLastCalledWith(FX_SESSION_ID, {
+      tool_access: { mcp_only: ['chrome'], tools_only: ['Read'], mcp_tools_exclude: { chrome: ['browser_run_code_unsafe'] } },
+    });
+
+    await user.click(await screen.findByRole('button', { name: 'Remove browser_run_code_unsafe' }));
+    expect(api.updateSession).toHaveBeenLastCalledWith(FX_SESSION_ID, {
+      tool_access: { mcp_only: ['chrome'], tools_only: ['Read'] },
+    });
   });
 
   it('says why the server refused a change', async () => {

@@ -2124,6 +2124,8 @@ _ITEM_START = re.compile(r"^[ \t]*-[ \t]+")
 #: The keys of a job that choose its MCP servers, and its other tools.
 MCP_JOB_KEYS = ("mcp_only", "mcp_exclude")
 TOOLS_JOB_KEYS = ("tools_only",)
+#: The key of a job that turns off single tools of its MCP servers.
+MCP_TOOLS_JOB_KEYS = ("mcp_tools_exclude",)
 
 
 def _indent(line: str) -> int | None:
@@ -2238,7 +2240,7 @@ def plan_cron_job_enabled(path: Path, job_id: str, enabled: bool) -> CronToggleP
 
 
 def _list_edits(
-    raw: str, job_id: str, keys: tuple[str, ...], value: dict[str, list[str]],
+    raw: str, job_id: str, keys: tuple[str, ...], value: dict[str, Any],
 ) -> Iterator[str]:
     """Each text that ``raw`` becomes when the ``keys`` of a list item
     with ``id: <job_id>`` give way to ``value``, written under the ``id:``
@@ -2286,11 +2288,12 @@ def _list_edits(
 
 
 def plan_cron_job_lists(
-    path: Path, job_id: str, keys: tuple[str, ...], value: dict[str, list[str]],
+    path: Path, job_id: str, keys: tuple[str, ...], value: dict[str, Any],
 ) -> CronTogglePlan:
     """Give the job ``job_id`` in the cron file ``path`` the lists ``value`` in
-    place of its ``keys`` (:data:`MCP_JOB_KEYS`, :data:`TOOLS_JOB_KEYS`). An
-    empty ``value`` only removes them.
+    place of its ``keys`` (:data:`MCP_JOB_KEYS`, :data:`TOOLS_JOB_KEYS`), or
+    the map of lists of :data:`MCP_TOOLS_JOB_KEYS`. An empty ``value`` only
+    removes them.
 
     Nothing is written, and ``problem`` is as for :func:`plan_cron_job_enabled`.
     """

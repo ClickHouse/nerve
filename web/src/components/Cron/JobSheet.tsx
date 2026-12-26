@@ -145,7 +145,14 @@ export function JobSheet({ job }: { job: CronJob }) {
         </div>
       )}
 
-      {job.mcp && <JobMcpServers jobId={job.id} choice={job.mcp} toolsOnly={job.tools_only ?? null} />}
+      {job.mcp && (
+        <JobMcpServers
+          jobId={job.id}
+          choice={job.mcp}
+          toolsOnly={job.tools_only ?? null}
+          toolsOff={job.mcp_tools_exclude ?? null}
+        />
+      )}
     </section>
   );
 }

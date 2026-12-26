@@ -114,6 +114,15 @@ tool's line shows when the pointer is on it, in the list and on its chip; the
 × of a chip takes the tool off. Each change is saved at once. The button is lit
 while the chat is limited.
 
+A server that is on can also lose single tools: **Tools** next to its switch
+(**2 off** once some are off) shows the tools of that server that the chat
+cannot use, and **Turn off a tool** searches the tools that Nerve lists by
+asking the server (`GET /api/cron/mcp-servers/{name}/tools`), by name and by
+what they do. When the server cannot be asked, the field says why and still
+takes a typed name. A name that the server does not list is marked **not
+listed**. The choice is `mcp_tools_exclude` of the chat's `tool_access`; it
+stays when the server is turned off, and holds again when it is turned on.
+
 - A new chat takes the choice with its first message. In a chat that exists a
   change applies from the next message and restarts the chat's runtime; it
   waits until background agents end.
@@ -873,7 +882,12 @@ run with its forecast, the latest run and the 7-day success count (for a
 workflow job, the number of starts). **History**
 lists the runs with ✓, ✗ or −, the duration and a link to the run's session,
 and hides the source runs that found nothing new until you select **Show runs
-with no new items**. See [The Cron page](cron.md#the-cron-page).
+with no new items**. Under them, the MCP servers of the job, single tools of
+each server that is on (**Tools** next to its switch, as in
+[Tools of a chat](#tools-of-a-chat)) and strict mode; see
+[MCP servers of a job](cron.md#mcp-servers-of-a-job) and
+[Turning off single tools of a server](cron.md#turning-off-single-tools-of-a-server). See
+[The Cron page](cron.md#the-cron-page).
 
 ### Reload Resilience
 - Server buffers streaming events per session

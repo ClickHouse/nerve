@@ -51,6 +51,7 @@ from nerve.setup_writer import (
     CRON_FILE_READ_ONLY,
     CRON_JOB_MISSING,
     MCP_JOB_KEYS,
+    MCP_TOOLS_JOB_KEYS,
     TOOLS_JOB_KEYS,
     CronTogglePlan,
     default_run_if,
@@ -136,6 +137,13 @@ _TOGGLE_UNREADABLE = "Nerve cannot read {file}."
 
 class CronToggleRefused(Exception):
     """A job cannot be changed through the API. The message says why."""
+
+
+#: How long the tools of an MCP server are kept (seconds), after an answer
+#: and after a failure; and how long a server has to list them.
+SERVER_TOOLS_TTL = 300.0
+SERVER_TOOLS_ERROR_TTL = 15.0
+SERVER_TOOLS_TIMEOUT = 30.0
 
 
 def _mcp_choice(job: CronJob) -> dict | None:
@@ -706,6 +714,11 @@ class CronService:
         # Serialize reload() so the sync loop and the HTTP routes can't
         # interleave scheduler mutations.
         self._reload_lock = asyncio.Lock()
+        # The tools of each MCP server, as the Cron page lists them
+        # (server_tools): by name, (config, monotonic time, answer), and one
+        # lock per name so that one request at a time asks a server.
+        self._server_tools: dict[str, tuple[object, float, dict]] = {}
+        self._server_tools_locks: dict[str, asyncio.Lock] = {}
         # Pause detection (see _watch_clock): the last (wall, monotonic) clock
         # sample, the watcher task, the jobs waiting to be caught up (each with
         # the number of runs it had started when it was queued), and the
@@ -3137,6 +3150,10 @@ class CronService:
                 "lock": job.lock,
                 "mcp": _mcp_choice(job),
                 "tools_only": job.tools_only,
+                "mcp_tools_exclude": (
+                    None if job.workflow is not None
+                    else job.mcp_selection.tool_exclude_map() or None
+                ),
                 "gates": [gate.describe() for gate in job.gates],
                 "next_run": next_run.isoformat() if next_run else None,
                 "last_session_id": last_session_id,
@@ -3284,6 +3301,83 @@ class CronService:
         summary = await self._change_job_file(job_id, plan, hand_edited=_MCP_HAND_EDITED)
         logger.info("Cron job %s: tools set (%s)", job_id, "all" if tools is None else tools)
         return summary
+
+    async def set_job_mcp_tools(
+        self, job_id: str, tool_exclude: dict[str, list[str]] | None,
+    ) -> dict:
+        """Write which tools of its MCP servers the job's sessions do not get
+        (``mcp_tools_exclude``) into the job's YAML file, then reload.
+        ``None`` or an empty map removes the key. Refuses and raises as
+        :meth:`set_job_mcp`.
+        """
+        try:
+            parsed = parse_selection(None, None, None, tool_exclude).tool_exclude_map()
+        except ValueError as e:
+            raise CronToggleRefused(str(e)) from e
+        value = {"mcp_tools_exclude": parsed} if parsed else {}
+
+        def plan(job: CronJob, path: Path) -> CronTogglePlan:
+            if job.workflow is not None:
+                raise CronToggleRefused("A workflow job has no choice of MCP servers.")
+            return plan_cron_job_lists(path, job_id, MCP_TOOLS_JOB_KEYS, value)
+
+        summary = await self._change_job_file(job_id, plan, hand_edited=_MCP_HAND_EDITED)
+        logger.info("Cron job %s: tools of MCP servers turned off (%s)", job_id, parsed or "none")
+        return summary
+
+    async def server_tools(self, name: str) -> dict:
+        """The tools of the MCP server *name*, for turning single ones off:
+        ``{"tools": [{"name", "description"}], "error": str | None}``.
+
+        Nerve asks the server (:func:`nerve.cron.mcp_call.list_tools`; a
+        stdio server's command runs for the time of the request). An answer
+        is kept for :data:`SERVER_TOOLS_TTL` seconds while the server's
+        config stays the same, a failure for :data:`SERVER_TOOLS_ERROR_TTL`.
+        The servers of Claude Code plugins, which the CLI starts itself, give
+        the tools that sessions have used. Raises ValueError for a server
+        that sessions do not get.
+        """
+        from nerve.cron.mcp_call import McpCallError, list_tools
+
+        server = next(
+            (srv for srv in self.engine.current_mcp_servers()
+             if srv.name == name and srv.enabled and srv.name != NERVE_SERVER),
+            None,
+        )
+        if server is None:
+            plugin = not self.engine.managed_mcp and any(
+                row.get("name") == name and row.get("type") == "plugin"
+                for row in await self.db.get_mcp_server_stats()
+            )
+            if not plugin:
+                raise ValueError(f"No MCP server named {name!r}")
+            used = await self.db.get_mcp_tool_breakdown(name)
+            tools = [{"name": row["tool_name"], "description": ""} for row in used]
+            return {"tools": tools, "error": None if tools else (
+                "The tools of a Claude Code plugin's server are known once a session uses them."
+            )}
+        lock = self._server_tools_locks.setdefault(name, asyncio.Lock())
+        async with lock:
+            config = (server.type, server.url, server.command, tuple(server.args or ()),
+                      tuple(sorted((server.headers or {}).items())),
+                      tuple(sorted((server.env or {}).items())))
+            kept = self._server_tools.get(name)
+            if kept is not None and kept[0] == config:
+                ttl = SERVER_TOOLS_ERROR_TTL if kept[2]["error"] else SERVER_TOOLS_TTL
+                if time.monotonic() - kept[1] < ttl:
+                    return kept[2]
+            try:
+                answer = {
+                    "tools": await list_tools(
+                        server, managed=self.engine.managed_mcp,
+                        timeout=SERVER_TOOLS_TIMEOUT,
+                    ),
+                    "error": None,
+                }
+            except McpCallError as e:
+                answer = {"tools": [], "error": str(e)}
+            self._server_tools[name] = (config, time.monotonic(), answer)
+            return answer
 
     async def mcp_servers(self) -> list[dict]:
         """The MCP servers that a job can be given or kept from: the enabled

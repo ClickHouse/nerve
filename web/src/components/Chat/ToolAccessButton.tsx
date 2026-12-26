@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { useCronStore, type CronMcpChoice } from '../../stores/cronStore';
+import { useCronStore, type CronMcpChoice, type McpToolsOff } from '../../stores/cronStore';
 import type { ToolAccess } from '../../types/chat';
 import { ToolAccessControls } from '../ToolAccessControls';
 import { Modal } from '../ui';
@@ -11,11 +11,16 @@ function choiceFrom(access: ToolAccess | null): CronMcpChoice {
   return { mode: 'all', servers: [] };
 }
 
-function accessFrom(choice: CronMcpChoice, toolsOnly: string[] | null): ToolAccess | null {
+/** The whole `tool_access` value: the server tools that are off stay when the
+ *  servers or the strict list change, since a change replaces the value. */
+function accessFrom(
+  choice: CronMcpChoice, toolsOnly: string[] | null, toolsOff: McpToolsOff | null,
+): ToolAccess | null {
   const access: ToolAccess = {
     ...(choice.mode === 'only' ? { mcp_only: choice.servers } : {}),
     ...(choice.mode === 'exclude' ? { mcp_exclude: choice.servers } : {}),
     ...(toolsOnly ? { tools_only: toolsOnly } : {}),
+    ...(toolsOff && Object.keys(toolsOff).length ? { mcp_tools_exclude: toolsOff } : {}),
   };
   return Object.keys(access).length ? access : null;
 }
@@ -38,7 +43,7 @@ export function ToolAccessButton({ access, strictOffered, disabled, lockedTitle,
   const [open, setOpen] = useState(false);
   const [saving, setSaving] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
-  const { mcpServers, tools, loadMcpServers, loadTools } = useCronStore();
+  const { mcpServers, tools, serverTools, loadMcpServers, loadTools, loadServerTools } = useCronStore();
 
   useEffect(() => {
     if (!open) return;
@@ -48,6 +53,7 @@ export function ToolAccessButton({ access, strictOffered, disabled, lockedTitle,
 
   const choice = choiceFrom(access);
   const toolsOnly = access?.tools_only ?? null;
+  const toolsOff = access?.mcp_tools_exclude ?? null;
   const save = async (next: ToolAccess | null) => {
     setSaving(true);
     try {
@@ -88,8 +94,12 @@ export function ToolAccessButton({ access, strictOffered, disabled, lockedTitle,
             strictTools={[]}
             strictOffered={strictOffered}
             saving={saving || !!disabled}
-            onChoice={(next) => void save(accessFrom(next, toolsOnly))}
-            onTools={(tools) => void save(accessFrom(choice, tools))}
+            onChoice={(next) => void save(accessFrom(next, toolsOnly, toolsOff))}
+            onTools={(tools) => void save(accessFrom(choice, tools, toolsOff))}
+            toolsOff={toolsOff}
+            serverTools={serverTools}
+            loadServerTools={(server) => void loadServerTools(server)}
+            onToolsOff={(next) => void save(accessFrom(choice, toolsOnly, next))}
           />
           <p className="mt-3 text-xs text-text-dim">
             Applies from the next message. What the chat has already read stays in it.

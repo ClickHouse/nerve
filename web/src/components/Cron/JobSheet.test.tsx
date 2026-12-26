@@ -18,6 +18,8 @@ vi.mock('../../api/client', () => ({
     listCronTools: vi.fn(),
     setCronJobMcp: vi.fn(),
     setCronJobTools: vi.fn(),
+    listCronMcpServerTools: vi.fn(),
+    setCronJobMcpTools: vi.fn(),
   },
 }));
 
@@ -33,6 +35,8 @@ const listCronMcpServers = vi.mocked(api.listCronMcpServers);
 const listCronTools = vi.mocked(api.listCronTools);
 const setCronJobMcp = vi.mocked(api.setCronJobMcp);
 const setCronJobTools = vi.mocked(api.setCronJobTools);
+const listCronMcpServerTools = vi.mocked(api.listCronMcpServerTools);
+const setCronJobMcpTools = vi.mocked(api.setCronJobMcpTools);
 
 const SKIP_REASON = "gate 'tasks' not satisfied (pending tasks exist)";
 
@@ -380,6 +384,116 @@ describe('the MCP servers', () => {
     renderSheet({ mcp: { mode: 'all', servers: [] } });
     await userEvent.click(await screen.findByRole('switch', { name: 'chrome' }));
     expect(await screen.findByRole('alert')).toHaveTextContent('This instance is in lockdown.');
+  });
+});
+
+const CHROME_TOOLS = [
+  { name: 'browser_click', description: 'Perform click on a web page' },
+  { name: 'browser_run_code_unsafe', description: 'Run a Playwright code snippet. Unsafe.' },
+  { name: 'browser_file_upload', description: 'Upload one or multiple files' },
+];
+
+describe('the tools of an MCP server', () => {
+  beforeEach(() => {
+    listCronJobs.mockReset().mockResolvedValue({ jobs: [job()] });
+    getCronSchedule.mockReset().mockResolvedValue({ next: null, jobs: [] });
+    listCronMcpServers.mockReset().mockResolvedValue({
+      servers: [{ name: 'chrome', type: 'http' }, { name: 'notion', type: 'stdio' }],
+    });
+    listCronTools.mockReset().mockResolvedValue({ tools: TOOLS });
+    listCronMcpServerTools.mockReset().mockResolvedValue({ tools: CHROME_TOOLS, error: null });
+    setCronJobMcpTools.mockReset().mockResolvedValue({ job_id: 'planner' });
+    useCronStore.setState({ mcpServers: null, tools: null, serverTools: {}, savingMcp: null, mcpError: null });
+  });
+  afterEach(() => { vi.unstubAllGlobals(); });
+
+  const field = async (server: string) => {
+    const input = await screen.findByRole('combobox', { name: `Turn off a tool of ${server}` });
+    await waitForTools(input);
+    return input;
+  };
+  const offChips = (server: string) =>
+    within(screen.getByRole('list', { name: `Tools of ${server} that are off` }))
+      .getAllByRole('listitem').map(item => item.querySelector('span')!.textContent);
+
+  it('offers the tools of a server only while it is on', async () => {
+    renderSheet({ mcp: { mode: 'exclude', servers: ['chrome'] }, mcp_tools_exclude: { chrome: ['browser_click'] } });
+    expect(await screen.findByRole('button', { name: 'Tools of notion' })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Tools of chrome' })).toBeNull();
+    expect(screen.queryByRole('combobox', { name: /Turn off a tool/ })).toBeNull();
+  });
+
+  it('turns a tool of a server off from its list, and on again', async () => {
+    const { unmount } = renderSheet({ mcp: { mode: 'all', servers: [] }, mcp_tools_exclude: { notion: ['search'] } });
+    await userEvent.click(await screen.findByRole('button', { name: 'Tools of chrome' }));
+    expect(listCronMcpServerTools).toHaveBeenCalledWith('chrome');
+    expect(screen.getByText('Tools of chrome that the job cannot use')).toBeInTheDocument();
+    const input = await field('chrome');
+    await userEvent.type(input, 'unsafe');
+    expect(offered()).toEqual(['browser_run_code_unsafe']);
+    await userEvent.click(screen.getByRole('option', { name: /browser_run_code_unsafe/ }));
+    // The other server keeps its tools that are off.
+    expect(setCronJobMcpTools).toHaveBeenLastCalledWith('planner', {
+      notion: ['search'], chrome: ['browser_run_code_unsafe'],
+    });
+    unmount();
+
+    renderSheet({ mcp: { mode: 'all', servers: [] }, mcp_tools_exclude: { chrome: ['browser_run_code_unsafe'] } });
+    const button = await screen.findByRole('button', { name: 'Tools of chrome' });
+    expect(button).toHaveTextContent('1 off');
+    await userEvent.click(button);
+    await field('chrome');
+    expect(offChips('chrome')).toEqual(['browser_run_code_unsafe']);
+    // Asked once: the list is kept in the store.
+    expect(listCronMcpServerTools).toHaveBeenCalledTimes(1);
+    await userEvent.click(screen.getByRole('button', { name: 'Remove browser_run_code_unsafe' }));
+    expect(setCronJobMcpTools).toHaveBeenLastCalledWith('planner', null);
+  });
+
+  it('says when a server cannot be asked, takes a typed name, and keeps a server that is off', async () => {
+    listCronMcpServerTools.mockResolvedValue({ tools: [], error: 'notion did not answer.' });
+    renderSheet({ mcp: { mode: 'exclude', servers: ['chrome'] }, mcp_tools_exclude: { chrome: ['browser_click'] } });
+    await userEvent.click(await screen.findByRole('button', { name: 'Tools of notion' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('notion did not answer. You can still type the name of a tool.');
+    const input = await field('notion');
+    await userEvent.type(input, 'search_pages');
+    expect(screen.getByRole('option', { name: 'Turn off “search_pages”' })).toBeInTheDocument();
+    await userEvent.keyboard('{Enter}');
+    expect(setCronJobMcpTools).toHaveBeenLastCalledWith('planner', {
+      chrome: ['browser_click'], notion: ['search_pages'],
+    });
+  });
+
+  it('asks a server again after it failed', async () => {
+    listCronMcpServerTools.mockRejectedValueOnce(new Error('500: {"detail": "Boom."}'));
+    renderSheet({ mcp: { mode: 'all', servers: [] } });
+    const button = await screen.findByRole('button', { name: 'Tools of chrome' });
+    await userEvent.click(button);
+    expect(await screen.findByRole('alert')).toHaveTextContent('Boom.');
+    await userEvent.click(button);
+    await userEvent.click(button);
+    await field('chrome');
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(listCronMcpServerTools).toHaveBeenCalledTimes(2);
+  });
+
+  it('marks a name that the server does not list', async () => {
+    vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
+    renderSheet({ mcp: { mode: 'all', servers: [] }, mcp_tools_exclude: { chrome: ['browser_click', 'gone_tool'] } });
+    await userEvent.click(await screen.findByRole('button', { name: 'Tools of chrome' }));
+    await field('chrome');
+    expect(offChips('chrome')).toEqual(['browser_click', 'gone_tool (not listed)']);
+    await userEvent.hover(screen.getByText('gone_tool (not listed)'));
+    expect(await screen.findByRole('tooltip')).toHaveTextContent('chrome did not list a tool of this name.');
+  });
+
+  it('shows why a change failed', async () => {
+    setCronJobMcpTools.mockRejectedValue(new Error('400: {"detail": "Bad tool list."}'));
+    renderSheet({ mcp: { mode: 'all', servers: [] } });
+    await userEvent.click(await screen.findByRole('button', { name: 'Tools of chrome' }));
+    await userEvent.type(await field('chrome'), 'click');
+    await userEvent.keyboard('{Enter}');
+    expect(await screen.findByText('Bad tool list.')).toBeInTheDocument();
   });
 });
 

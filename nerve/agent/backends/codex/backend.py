@@ -1030,7 +1030,8 @@ class CodexBackend:
             )
 
         # The disabled tools of each server that has tools only the runtime
-        # calls: those tools, and the ones that ``extra_config`` disables.
+        # calls or tools that the session's limit turns off: those tools, and
+        # the ones that ``extra_config`` disables.
         protected: dict[str, set[str]] = {}
 
         # External MCP servers (grafana, langfuse, ...) — translate the
@@ -1054,6 +1055,11 @@ class CodexBackend:
                     hidden = runtime_only_catalog_tools([srv]).get(srv.name)
                     if hidden:
                         protected[srv.name] = set(hidden)
+                # The tools that the session's limit turns off
+                # (``mcp_tools_exclude``). Workers inherit the entry.
+                excluded = spec.mcp.excluded_tools(srv.name)
+                if excluded:
+                    protected.setdefault(srv.name, set()).update(excluded)
             except Exception as e:
                 logger.warning(
                     "Skipping MCP server %r for codex: %s", srv.name, e,

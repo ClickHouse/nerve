@@ -1003,10 +1003,13 @@ class ClaudeBackend:
             # on the CLI fires the wakeup itself, between Nerve's turns.
             #
             # Also remove the tools of the MCP gateway's catalog that only the
-            # runtime calls (``_runtime_only_tools``).
+            # runtime calls (``_runtime_only_tools``), and the tools of MCP
+            # servers that the session's limit turns off
+            # (``mcp_tools_exclude``; the PreToolUse hook refuses them too).
             disallowed_tools=[
                 "CronCreate", "CronList", "CronDelete", "ScheduleWakeup",
                 *self._runtime_only_tools(),
+                *spec.mcp.disallowed(),
             ],
             env=self._build_env(
                 cache_ttl=spec.cache_ttl,

@@ -195,6 +195,8 @@ export interface ToolAccess {
   mcp_only?: string[];
   mcp_exclude?: string[];
   tools_only?: string[];
+  /** Single tools of MCP servers that the chat cannot use, by server. */
+  mcp_tools_exclude?: Record<string, string[]>;
 }
 
 export interface Session {

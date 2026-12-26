@@ -82,6 +82,22 @@ export interface LimitableTool {
   description: string;
 }
 
+/** A tool of an MCP server, with its description. */
+export interface McpServerTool {
+  name: string;
+  description: string;
+}
+
+/** The tools of one MCP server: `tools` is null while they load; `error` says
+ *  why the server could not be asked (and `tools` is then empty). */
+export interface McpServerTools {
+  tools: McpServerTool[] | null;
+  error: string | null;
+}
+
+/** The tools of MCP servers that are off, by server: `mcp_tools_exclude`. */
+export type McpToolsOff = Record<string, string[]>;
+
 export interface CronJob {
   id: string;
   type: 'cron' | 'source';
@@ -102,6 +118,8 @@ export interface CronJob {
   mcp?: CronMcpChoice | null;
   /** The only tools besides MCP servers that the job gets; null for no limit. */
   tools_only?: string[] | null;
+  /** Single tools of its MCP servers that the job cannot use; null for none. */
+  mcp_tools_exclude?: McpToolsOff | null;
   next_run: string | null;
   /** Most recently active chat session for this job (cron:{id}[:{run}]). */
   last_session_id?: string | null;
@@ -231,6 +249,8 @@ interface CronState {
   mcpServers: string[] | null;
   /** The tools that tools_only can name; null until loaded. */
   tools: LimitableTool[] | null;
+  /** The tools of each MCP server that has been asked, by server. */
+  serverTools: Record<string, McpServerTools>;
   /** The job whose MCP servers or tools are being saved. */
   savingMcp: string | null;
   /** Why the last change of a job's MCP servers or tools failed. */
@@ -251,6 +271,9 @@ interface CronState {
   loadTools: () => Promise<void>;
   setJobMcp: (jobId: string, choice: CronMcpChoice) => Promise<void>;
   setJobTools: (jobId: string, tools: string[] | null) => Promise<void>;
+  /** Ask a server for its tools, once; again after a failure. */
+  loadServerTools: (server: string) => Promise<void>;
+  setJobMcpTools: (jobId: string, toolsOff: McpToolsOff | null) => Promise<void>;
   refresh: () => Promise<void>;
 }
 
@@ -269,6 +292,7 @@ export const useCronStore = create<CronState>((set, get) => ({
   toggleError: null,
   mcpServers: null,
   tools: null,
+  serverTools: {},
   savingMcp: null,
   mcpError: null,
 
@@ -410,6 +434,34 @@ export const useCronStore = create<CronState>((set, get) => ({
       await get().loadJobs();
     } catch (e) {
       set({ mcpError: { jobId, message: refusal(e, 'The tools could not be changed.') } });
+    } finally {
+      set({ savingMcp: null });
+    }
+  },
+
+  loadServerTools: async (server: string) => {
+    const known = get().serverTools[server];
+    if (known && !known.error) return;
+    const put = (entry: McpServerTools) =>
+      set(state => ({ serverTools: { ...state.serverTools, [server]: entry } }));
+    put({ tools: null, error: null });
+    try {
+      const { tools, error } = await api.listCronMcpServerTools(server);
+      put(error
+        ? { tools: [], error }
+        : { tools: Array.isArray(tools) ? tools : [], error: null });
+    } catch (e) {
+      put({ tools: [], error: refusal(e, 'The tools of this server could not be listed.') });
+    }
+  },
+
+  setJobMcpTools: async (jobId: string, toolsOff: McpToolsOff | null) => {
+    set({ savingMcp: jobId, mcpError: null });
+    try {
+      await api.setCronJobMcpTools(jobId, toolsOff);
+      await get().loadJobs();
+    } catch (e) {
+      set({ mcpError: { jobId, message: refusal(e, 'The tools of the server could not be changed.') } });
     } finally {
       set({ savingMcp: null });
     }

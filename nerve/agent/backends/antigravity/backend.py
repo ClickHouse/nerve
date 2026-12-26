@@ -503,8 +503,11 @@ class AntigravityBackend:
                 continue
             hidden = runtime_only_catalog_tools([srv]).get(name) if self._deps.managed_mcp else None
             common: dict[str, Any] = {"name": name, "force_all_tools_eager": True}
-            if hidden:
-                common["disabled_tools"] = list(hidden)
+            # With the tools that the session's limit turns off
+            # (``mcp_tools_exclude``); the pre-tool hook refuses them too.
+            disabled = sorted(set(hidden or ()) | spec.mcp.excluded_tools(name))
+            if disabled:
+                common["disabled_tools"] = disabled
             command = getattr(srv, "command", None)
             url = getattr(srv, "url", None)
             try:

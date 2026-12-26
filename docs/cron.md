@@ -202,7 +202,7 @@ jobs:
   of `config.toml` to turn off for it.
 - Run gates do not follow the choice: a `clickhouse_query` gate reads its server
   itself.
-- A workflow job takes neither key.
+- A workflow job takes neither key, nor `tools_only` or `mcp_tools_exclude`.
 
 The choice limits the tools that the agent is offered. It is no sandbox: a job
 that can run shell commands can still reach a server that listens on the
@@ -210,6 +210,47 @@ network. `tools_only` takes the shell away.
 
 The [Cron page](#the-mcp-servers-of-a-job-on-the-cron-page) has a switch for each
 server.
+
+### Turning off single tools of a server
+
+A server that a job needs can have a tool that the job must not have: a browser
+server's tool that runs code on the machine of the browser, a mail server's tool
+that sends mail. `mcp_tools_exclude` names such tools, by server:
+
+```yaml
+jobs:
+  - id: flat-search
+    schedule: "0 * * * *"
+    prompt_file: prompts/flat-search.md
+    mcp_only: [chrome]
+    mcp_tools_exclude:
+      chrome: [browser_run_code_unsafe, browser_file_upload]
+```
+
+- The names are the server's own (`browser_click`), not the runtime's
+  (`mcp__chrome__browser_click`). A name that the server does not have does
+  nothing.
+- The model is not offered these tools, and a call of one is refused. On
+  Claude they are disallowed and the PreToolUse hook refuses them; Codex and
+  Antigravity get them as the server's `disabled_tools`, and Antigravity's
+  pre-tool hook refuses them too. Ultracode workers get the same entries.
+- A server that the job does not get has nothing to turn off: an entry for
+  it does nothing.
+- It cannot name `nerve`: `tools_only` limits Nerve's own tools.
+- On Codex it covers the servers of Nerve's config, not those of Codex's own
+  `config.toml`: keep such a server from the job with `mcp_only` or
+  `mcp_exclude`.
+- A value that is not a map of server names to lists of tool names is refused
+  at load, as for the other keys, and so is a key that names `nerve`.
+- It holds as long as the choice of servers does: in the continued chat, in a
+  fork, in sessions that the run starts. A chat with a person can get the same:
+  see [Tools of a chat](web-ui.md#tools-of-a-chat).
+
+On the Cron page, a server whose switch is on has a list of the tools that are
+off, and a field that searches the server's tools and turns the one you pick off
+(`GET /api/cron/mcp-servers/{name}/tools`). Nerve asks the server for its tools
+when the field opens: a `stdio` server's command runs for the time of the
+request. When the server cannot be reached, a name can still be typed in.
 
 ### Limiting a job to a few tools
 
@@ -282,6 +323,7 @@ can be any other tool of the runtime.
 | `mcp_only` | list | no | The MCP servers the job's sessions get, and no other; `[]` is none. See [MCP servers of a job](#mcp-servers-of-a-job) |
 | `mcp_exclude` | list | no | The MCP servers the job's sessions do not get. Not together with `mcp_only` |
 | `tools_only` | list | no | The built-in tools and the tools of Nerve that the job's sessions get, and no other. See [Limiting a job to a few tools](#limiting-a-job-to-a-few-tools) |
+| `mcp_tools_exclude` | map | no | Single tools of MCP servers that the job's sessions do not get, by server: `{chrome: [browser_run_code_unsafe]}`. See [Turning off single tools of a server](#turning-off-single-tools-of-a-server) |
 | `target` | string | no | Delivery channel (default: `telegram`) |
 | `session_mode` | string | no | `isolated` (new session per run), `persistent` (reuse context), or `main` |
 | `context_rotate_hours` | int | no | Hours before a persistent job rotates to a fresh chat (default: 24, 0 = never). The old chat is preserved |
@@ -1493,6 +1535,10 @@ with the servers that are off, **Off** writes `mcp_only` with the servers that
 are on. With every server on and later ones on, the job has neither key. A
 change is saved at once and holds from the next run; a run that goes on keeps
 its servers.
+
+The tools of a server that is on can be turned off one by one: see
+[Turning off single tools of a server](#turning-off-single-tools-of-a-server)
+(`PUT /api/cron/jobs/{job_id}/mcp-tools`, which writes `mcp_tools_exclude`).
 
 Nerve replaces only these two keys, under the job's `id:` line. The rest of the
 file stays as it is, except comments inside the old list. The change is refused

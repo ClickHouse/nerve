@@ -2153,6 +2153,18 @@ export const api = {
       method: 'PUT',
       body: JSON.stringify({ tools }),
     }),
+  /** The tools of one MCP server, as Nerve lists them by asking the server;
+   *  `error` says why it could not be asked. */
+  listCronMcpServerTools: (server: string) =>
+    request<{ tools: { name: string; description: string }[]; error: string | null }>(
+      `/cron/mcp-servers/${encodeURIComponent(server)}/tools`,
+    ),
+  /** Turn off single tools of a job's MCP servers, by server; null turns none off. */
+  setCronJobMcpTools: (jobId: string, toolsOff: Record<string, string[]> | null) =>
+    request<{ job_id: string }>(`/cron/jobs/${encodeURIComponent(jobId)}/mcp-tools`, {
+      method: 'PUT',
+      body: JSON.stringify({ mcp_tools_exclude: toolsOff }),
+    }),
 
   // Skills
   listSkills: () => request<{ skills: any[]; library?: any }>('/skills'),
