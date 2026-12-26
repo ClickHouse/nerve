@@ -450,8 +450,8 @@ class TestToolsOnly:
             assert (await client.put("/api/cron/jobs/digest/tools", json={})).status_code == 422
 
     @pytest.mark.asyncio
-    async def test_the_tools_to_choose_from(  # noqa: F811
-        self, svc, real_engine, bypass_auth, monkeypatch,
+    async def test_the_tools_to_choose_from(
+        self, svc, real_engine, bypass_auth, monkeypatch,  # noqa: F811
     ):
         from nerve.agent.tool_catalog import BUILTIN_TOOLS
 
