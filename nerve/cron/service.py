@@ -2686,6 +2686,9 @@ class CronService:
                 # sidebar. A model's own ScheduleWakeup tick is the session
                 # continuing its own loop — it keeps its place in the list.
                 bump_updated_at=run_later,
+                # Nobody reads the result of this run: the reply goes to the
+                # session's chat, where a person may write into the turn.
+                chat_only=True,
             )
         )
 

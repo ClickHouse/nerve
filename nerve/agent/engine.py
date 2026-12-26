@@ -3936,7 +3936,8 @@ class AgentEngine:
         """The running turn of ``client`` takes steered messages from now on
         (its ``start_turn`` returned). Only a client that can steer, and not
         a turn that a stop reached already (it can come during
-        ``start_turn``). The caller opens it only for a turn of the web chat."""
+        ``start_turn``). The caller opens it only for a turn whose reply goes
+        to the chat only (``_run_recorded``)."""
         if not getattr(client, "supports_steer", False):
             return
         if self.__dict__.get("_steer_stopped", {}).get(session_id) is asyncio.current_task():
@@ -3945,6 +3946,12 @@ class AgentEngine:
         windows = self.__dict__.setdefault("_steer_windows", {})
         self.__dict__["_steer_window_seq"] = self.__dict__.get("_steer_window_seq", 0) + 1
         windows[session_id] = self.__dict__["_steer_window_seq"]
+
+    async def _is_web_chat(self, session_id: str) -> bool:
+        """Whether the session is a chat of the web UI. That is the surface
+        of the session, not where one of its turns came from."""
+        session = await self.db.get_session(session_id)
+        return bool(session) and session.get("source") == "web"
 
     def steer_window(self, session_id: str) -> int | None:
         """The id of the session's open steering window (one turn attempt
@@ -4774,6 +4781,8 @@ class AgentEngine:
                     # the session keeps their messages; the continuation is
                     # the assistant's.
                     actor=self.db.system_actor,
+                    # Its reply goes to the session's chat only.
+                    chat_only=True,
                 )
                 resumed += 1
             except Exception as e:
@@ -5808,6 +5817,7 @@ class AgentEngine:
         mode: str = "queue",
         steer_window: int | None = None,
         listener: TurnListener | None = None,
+        chat_only: bool = False,
     ) -> str:
         """Run the agent for a user message and return the final text response.
 
@@ -5877,6 +5887,15 @@ class AgentEngine:
                       before it holds the lock. A channel sends its reply
                       with it, so that the reply of another turn does not go
                       to the channel.
+            chat_only: The instance starts this turn itself and nobody reads
+                      its result: a fired wakeup, a "Run later" message, the
+                      continuation after a restart, the wake-up when a
+                      session that this one started ends a turn. Its reply
+                      goes to the session's chat only, so in a chat of the
+                      web UI it takes steered messages, as a turn that a
+                      message of the web chat starts does. A caller that
+                      gets the reply (a channel, the API, a cron job) must
+                      not pass it.
 
         Raises:
             NotAcceptingTurnsError: the engine is draining. The user message
@@ -5903,6 +5922,7 @@ class AgentEngine:
             mode=mode,
             steer_window=steer_window,
             listener=listener,
+            chat_only=chat_only,
         )).text
 
     async def run_turn(
@@ -5958,6 +5978,7 @@ class AgentEngine:
         steer_window: int | None = None,
         next_run: NextRunFn | None = None,
         listener: TurnListener | None = None,
+        chat_only: bool = False,
     ) -> TurnResult:
         """``run()`` plus how the invocation's turn ended. ``compact``: the
         turn is the compact of :meth:`compact_session`, not a message.
@@ -6004,7 +6025,7 @@ class AgentEngine:
                 cause_id=cause_id, client_msg_id=client_msg_id, origin=origin,
                 drop_leading_thinking=drop_leading_thinking,
                 compact=compact, record=record, next_run=next_run,
-                listener=listener,
+                listener=listener, chat_only=chat_only,
             )
         except asyncio.CancelledError:
             # A run that ends before it holds the run lock (a turn that ran
@@ -6049,6 +6070,7 @@ class AgentEngine:
         record: TurnRecord,
         next_run: NextRunFn | None = None,
         listener: TurnListener | None = None,
+        chat_only: bool = False,
     ) -> TurnResult:
         """The run of :meth:`_run_turn`: the queue, the run lock and the turn.
         ``record`` writes the start of the turn, and, with the run lock
@@ -6132,6 +6154,16 @@ class AgentEngine:
                 # A turn that stores no message starts here; a turn of a
                 # message starts when _run_inner stores the message.
                 await record.start()
+            # A turn whose reply goes to the chat only takes steered
+            # messages: one that a message of the web chat starts (from its
+            # socket, or an answer given there to a question of the agent),
+            # and one that the instance starts itself in a chat of the web
+            # UI (``chat_only``). The reply of a channel, API or cron turn
+            # goes to its own sender, who must not get what a person in the
+            # chat steered in.
+            takes_steers = (origin == "web" and channel == "web" and not internal) or (
+                chat_only and await self._is_web_chat(session_id)
+            )
             result = await self._run_locked(
                 session_id, user_message, source, channel, model,
                 effort_override=effort_override, internal=internal,
@@ -6141,12 +6173,7 @@ class AgentEngine:
                 drop_leading_thinking=drop_leading_thinking,
                 compact=compact,
                 on_user_message=record.start,
-                # A message of the web chat (one from its socket, or an
-                # answer given there to a question of the agent): its reply
-                # goes to the chat only. The reply of a channel, API or
-                # scheduled turn goes to its own sender, who must not get
-                # what a person in the chat steered in.
-                takes_steers=origin == "web" and channel == "web" and not internal,
+                takes_steers=takes_steers,
                 next_run=next_run,
             )
             await record.end(result.outcome.status, result.outcome.error)
