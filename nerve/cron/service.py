@@ -3307,7 +3307,7 @@ class CronService:
         from nerve.agent.tool_catalog import limitable_tools
 
         specs = self.engine.registry.list(include_hoa=bool(self.config.houseofagents.enabled))
-        return limitable_tools(specs, config_excluded_tools(self.config, self.engine.library()))
+        return limitable_tools(specs, config_excluded_tools(self.config, self.engine.library))
 
     async def _change_job_file(
         self, job_id: str, plan_for: Callable[[CronJob, Path], CronTogglePlan],

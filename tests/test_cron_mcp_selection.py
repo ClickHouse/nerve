@@ -450,17 +450,21 @@ class TestToolsOnly:
             assert (await client.put("/api/cron/jobs/digest/tools", json={})).status_code == 422
 
     @pytest.mark.asyncio
-    async def test_the_tools_to_choose_from(self, svc, bypass_auth, monkeypatch):  # noqa: F811
+    async def test_the_tools_to_choose_from(  # noqa: F811
+        self, svc, real_engine, bypass_auth, monkeypatch,
+    ):
         from nerve.agent.tool_catalog import BUILTIN_TOOLS
-        from nerve.agent.tools import build_default_registry
 
         monkeypatch.setattr("nerve.gateway.server._cron_service", svc)
-        monkeypatch.setattr(
-            "nerve.agent.backends.base.config_excluded_tools",
-            lambda config, library: {"send_channel_message"},
-        )
-        svc.engine.registry = build_default_registry()
-        svc.engine.library = lambda: None
+        seen = []
+
+        def excluded(config, library):
+            seen.append(library)
+            return {"send_channel_message"}
+
+        monkeypatch.setattr("nerve.agent.backends.base.config_excluded_tools", excluded)
+        # A real engine: its registry, and its library, which is a property.
+        svc.engine = real_engine
         svc.config.houseofagents.enabled = False
         async with _client(bypass_auth) as client:
             tools = (await client.get("/api/cron/tools")).json()["tools"]
@@ -480,6 +484,7 @@ class TestToolsOnly:
             "description": "Send an async notification to the user.",
         }
         assert all(tool["description"] and "\n" not in tool["description"] for tool in tools)
+        assert seen == [real_engine.library]
 
     @pytest.mark.parametrize(("text", "line"), [
         ("Send it. Then more.", "Send it."),
