@@ -255,7 +255,10 @@ and **Add a tool** searches the tools that `tools_only` can name, by name and
 by what they do (`GET /api/cron/tools`), and adds the one you pick. Each line
 shows when the pointer is on the tool. Each change rewrites `tools_only` and
 holds from the next run. Without `notify`, the sheet says that the job cannot
-send its result. A name in the file that is no tool shows as **unknown**.
+send its result. A name in the file that the field does not offer shows as
+**not listed**: the job still gets a tool of the runtime by that name (on
+Claude, `Monitor` for example, which runs shell commands), and a name that is
+no tool does nothing.
 
 The field offers the built-in tools that make sense in a limited session
 (`Bash`, `Read`, `Write`, `Edit`, `NotebookEdit`, `WebFetch`, `WebSearch`,

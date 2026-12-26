@@ -79,18 +79,22 @@ export function ToolPicker({ subject, tools, value, disabled, onChange }: {
         <ul aria-label={`Tools of the ${subject}`} className="flex flex-wrap gap-1.5 mb-2">
           {value.map(name => {
             const tool = byName.get(name);
-            const unknown = tools !== null && !tool;
+            // Not in the list: a tool of the runtime that the list leaves out
+            // (Monitor, say) is still given, so this says nothing either way.
+            const unlisted = tools !== null && !tool;
             return (
               <li
                 key={name}
                 className="inline-flex items-center gap-1 rounded-md border border-border-subtle bg-surface-raised pl-2 pr-1 py-0.5 text-xs"
               >
                 <Tooltip
-                  content={unknown ? `No tool has this name: it gives the ${subject} nothing.` : tool?.description}
+                  content={unlisted
+                    ? `Not one of the tools listed here. If the runtime has a tool of this name, the ${subject} gets it; otherwise the name does nothing.`
+                    : tool?.description}
                   maxWidth="320px"
                 >
-                  <span tabIndex={0} className={`font-mono ${unknown ? 'text-text-dim' : 'text-text-secondary'}`}>
-                    {unknown ? `${name} (unknown)` : name}
+                  <span tabIndex={0} className={`font-mono ${unlisted ? 'text-text-dim' : 'text-text-secondary'}`}>
+                    {unlisted ? `${name} (not listed)` : name}
                   </span>
                 </Tooltip>
                 <button

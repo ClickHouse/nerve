@@ -1418,8 +1418,35 @@ class CronOutcome:
     migrated_from: Path | None = None
 
 
+def _kept_limits(system_file: Path) -> dict[str, dict[str, Any]]:
+    """The limits that the jobs of the current ``system.yaml`` carry
+    (``mcp_only``, ``mcp_exclude``, ``tools_only``), by job id.
+
+    The Cron page writes them into this file for a built-in job. A rewrite
+    keeps them: without them the job would get every MCP server and tool back
+    without a word. A file that cannot be read keeps nothing."""
+    from nerve.cron.jobs import LIMIT_KEYS
+
+    try:
+        data = yaml.safe_load(system_file.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, yaml.YAMLError):
+        return {}
+    entries = data.get("jobs") if isinstance(data, dict) else None
+    kept: dict[str, dict[str, Any]] = {}
+    for entry in entries if isinstance(entries, list) else []:
+        if not isinstance(entry, dict) or not isinstance(entry.get("id"), str):
+            continue
+        limits = {key: entry[key] for key in LIMIT_KEYS if key in entry}
+        if limits:
+            kept[entry["id"]] = limits
+    return kept
+
+
 def write_cron_jobs(choices: SetupChoices) -> CronOutcome:
-    """Write system crons to system.yaml and scaffold jobs.yaml for user crons."""
+    """Write system crons to system.yaml and scaffold jobs.yaml for user crons.
+
+    The limits that the Cron page stored for a built-in job stay
+    (:func:`_kept_limits`)."""
     jobs = build_cron_jobs(choices)
 
     # Cron config lives in the git-syncable workspace/config/cron subtree.
@@ -1437,6 +1464,9 @@ def write_cron_jobs(choices: SetupChoices) -> CronOutcome:
     # fails half way must leave the previous version rather than a truncated
     # one. Same bytes as before.
     system_file = cron_dir / "system.yaml"
+    kept = _kept_limits(system_file)
+    for job in jobs:
+        job.update(kept.get(job["id"], {}))
     publish_text(
         system_file,
         _CRON_FILE_HEADER

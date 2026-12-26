@@ -357,11 +357,16 @@ describe('the MCP servers', () => {
     expect(screen.getByText('Without notify, the job cannot send you its result.')).toBeInTheDocument();
   });
 
-  it('marks a name that is no tool', async () => {
-    renderSheet({ mcp: { mode: 'all', servers: [] }, tools_only: ['notify', 'Glob'] });
+  it('marks a name that the list leaves out, and does not call it nothing', async () => {
+    vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
+    renderSheet({ mcp: { mode: 'all', servers: [] }, tools_only: ['notify', 'Monitor'] });
     const field = await screen.findByRole('combobox', { name: 'Add a tool' });
     await waitForTools(field);
-    expect(chips()).toEqual(['notify', 'Glob (unknown)']);
+    expect(chips()).toEqual(['notify', 'Monitor (not listed)']);
+    await userEvent.hover(screen.getByText('Monitor (not listed)'));
+    expect(await screen.findByRole('tooltip')).toHaveTextContent(
+      'If the runtime has a tool of this name, the job gets it',
+    );
   });
 
   it('shows a chosen server that is no longer configured', async () => {
