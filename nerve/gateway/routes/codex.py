@@ -13,6 +13,7 @@ from nerve.agent.backends.codex.ultracode import (
     read_dashboard_run,
     recoverable_runs,
 )
+from nerve.agent.mcp_selection import selection_from_metadata
 from nerve.gateway.auth import (
     ACTOR_CONTEXT_HEADER,
     MCP_WORKER_CLAIM,
@@ -89,10 +90,48 @@ async def mint_worker_token(request: Request):
         secret, session_id, ttl_seconds=2 * 60 * 60, worker_id=worker_id,
     )
     response = {"token": token, "worker_id": worker_id, "expires_in": 7200}
+    worker_config = await _worker_config(deps, session_id)
+    if worker_config:
+        response["config"] = worker_config
     worker_daybreak = await _worker_daybreak(deps, session_id)
     if worker_daybreak is not None:
         response["daybreak"] = worker_daybreak
     return response
+
+
+async def _worker_config(deps, session_id: str) -> list[str]:
+    """The ``--config`` overrides that a worker adds for the MCP servers
+    that its parent session is kept from (``mcp_only`` / ``mcp_exclude``).
+
+    A worker runs in a turn of its parent's runtime, so the runtime's limit
+    is the one it keeps to: the servers of Codex's own config that the
+    runtime turned off, known to the live client only
+    (``CodexClient.worker_limit_overrides``). A change of the session's
+    choice is stored at once and reaches the runtime at its next turn. With
+    no such runtime, the session's stored choice decides. A limited session
+    whose servers are not known gets no token: its worker must not start
+    with a server that the session is kept from.
+    """
+    sessions = getattr(deps.engine, "sessions", None)
+    client = sessions.get_client(session_id) if sessions is not None else None
+    of_runtime = getattr(client, "worker_limit_overrides", None)
+    if callable(of_runtime):
+        overrides = of_runtime()
+    else:
+        db = getattr(deps, "db", None)
+        session = await db.get_session(session_id) if db is not None else None
+        selection = selection_from_metadata((session or {}).get("metadata"))
+        limited = selection.only is not None or bool(selection.exclude)
+        overrides = None if limited else []
+    if overrides is None:
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                "The MCP servers that this session is kept from are not known "
+                "yet, so no worker starts"
+            ),
+        )
+    return overrides
 
 
 async def _worker_daybreak(deps, session_id: str) -> dict | None:

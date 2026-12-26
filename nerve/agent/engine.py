@@ -84,6 +84,7 @@ from nerve.agent.interactive import (
     unregister_handler,
     get_handler,
 )
+from nerve.agent.mcp_selection import ALL_SERVERS, McpSelection, selection_from_metadata
 from nerve.agent.plan_summary import summarize_plan
 from nerve.agent.prompts import (
     build_session_preamble,
@@ -794,6 +795,8 @@ class AgentEngine:
         # runtime takes the size at start, so a changed size recreates the
         # client (see _get_or_create_client).
         self._session_windows: dict[str, int | None] = {}
+        # The MCP servers that the session's live client was built with.
+        self._session_mcp: dict[str, McpSelection] = {}
         # Last model *observed* serving each session (from
         # AssistantMessage.model). The API may silently serve a different
         # model than requested — e.g. a capacity fallback from a frontier
@@ -2316,6 +2319,19 @@ class AgentEngine:
                     requested_context_window(session_meta)
                     or self.config.agent.context_window_tokens()
                 )
+            # The MCP servers and tools that the session's cron job or the
+            # person in the chat chooses, read each time too: a runtime takes its servers at start.
+            # From the stored text, not ``session_meta``: metadata that cannot
+            # be read must give no server and no tool, not every one.
+            mcp_selection = selection_from_metadata((session or {}).get("metadata"))
+            if (
+                mcp_selection.tools is not None
+                and not backend.capabilities.supports_tool_limit
+            ):
+                raise RuntimeError(
+                    "The tools of this session are limited (tools_only), "
+                    f"which the {backend.name} backend cannot do. Use another backend."
+                )
 
             if client is not None:
                 # The row is the truth for the chat's Daybreak switch: a live
@@ -2333,6 +2349,10 @@ class AgentEngine:
                     session_id in self._session_windows
                     and self._session_windows[session_id] != context_window
                 )
+                mcp_switch = (
+                    session_id in self._session_mcp
+                    and self._session_mcp[session_id] != mcp_selection
+                )
                 # Health check: verify the underlying subprocess is alive
                 if not client.is_alive():
                     logger.warning(
@@ -2340,14 +2360,32 @@ class AgentEngine:
                         session_id,
                     )
                     reason = "process_exit"
+                elif mcp_switch and self.agents.has_live(session_id):
+                    # The runtime keeps the MCP servers and tools it was built
+                    # with, so a turn on it would get what the new limit takes
+                    # away, and a new runtime would stop the background agents.
+                    # The API refuses the change while agents run (409
+                    # live_background_agents); a cron run, which writes its
+                    # job's choice before its turn, gets here: no turn, and
+                    # the runtime and its agents stay (a refused turn keeps
+                    # the client, where another error would end it).
+                    live = self.agents.live_count(session_id)
+                    raise TurnRefusedError(
+                        "The MCP servers or tools of this session changed "
+                        f"({self._session_mcp[session_id].describe()} → "
+                        f"{mcp_selection.describe()}) while {live} background "
+                        "agent(s) are still running on its runtime, which keeps "
+                        "the old ones. The turn did not start: run it again when "
+                        "the agents are done."
+                    )
                 elif (
                     (model_switch or effort_switch or window_switch)
                     and self.agents.has_live(session_id)
                 ):
                     # A model, effort or context window switch recreates the
                     # runtime, and every background agent dies with it: keep
-                    # the bound client (and its model, effort and window)
-                    # while agents run. The API refuses the switch too (409
+                    # the bound client (and what it was built with) while
+                    # agents run. The API refuses the switch too (409
                     # live_background_agents).
                     logger.warning(
                         "Session %s: %s deferred: %d background agent(s) "
@@ -2406,6 +2444,14 @@ class AgentEngine:
                         format_context_window(context_window),
                     )
                     reason = "context_window_switch"
+                elif mcp_switch:
+                    # The session gets other MCP servers or tools now.
+                    logger.info(
+                        "Session %s MCP servers changed (%s → %s), recreating client",
+                        session_id, self._session_mcp[session_id].describe(),
+                        mcp_selection.describe(),
+                    )
+                    reason = "mcp_switch"
                 elif self._catalog_rebuild_due(
                     session_id, client, backend, sdk_resume_id, session_cwd,
                 ):
@@ -2418,6 +2464,7 @@ class AgentEngine:
                 self._session_models.pop(session_id, None)
                 self._session_efforts.pop(session_id, None)
                 self._session_windows.pop(session_id, None)
+                self._session_mcp.pop(session_id, None)
                 unregister_handler(session_id)
                 await self._safe_disconnect(client)
                 client = None
@@ -2549,7 +2596,7 @@ class AgentEngine:
             if (
                 self.config.memory.backend == "loom"
                 and self.config.memory.loom.code_index_notice
-                and self._loom_tools_offered()
+                and self._loom_tools_offered() and mcp_selection.allows("loom")
             ):
                 frozen_indexes = session_meta.get("code_indexes")
                 if isinstance(frozen_indexes, list):
@@ -2662,12 +2709,16 @@ class AgentEngine:
                 source=source,
                 timezone_name=self.config.timezone,
                 recalled_memories=recalled_memories or None,
-                skill_summaries=self._collect_skill_summaries(),
-                excluded_tools=backend.excluded_tools(),
+                skill_summaries=(
+                    self._collect_skill_summaries() if mcp_selection.tools is None else None
+                ),
+                excluded_tools=backend.excluded_tools() | mcp_selection.refused(
+                    tool.name for tool in self.registry.list(include_hoa=True)
+                ),
                 static=static_prompt,
                 memory_note=memory_note,
                 memory_backend=self.config.memory.backend,
-                memory_tools=self._loom_tools_offered(),
+                memory_tools=self._loom_tools_offered() and mcp_selection.allows("loom"),
                 config_dir=self.config.config_dir,
                 # The session's own surface decides what renders: a wakeup
                 # turn of a web session is still read in the web chat.
@@ -2787,6 +2838,7 @@ class AgentEngine:
                 excluded_tools=frozenset(surface_excluded_tools(
                     (session or {}).get("source") or source,
                 ) | (spawned_excluded_tools(session_meta, self.config) if spawned else set())),
+                mcp=mcp_selection,
                 extra={
                     # Per-session codex sandbox override (review-loop verifier
                     # legs run workspace-write instead of the global default).
@@ -2891,6 +2943,7 @@ class AgentEngine:
             self._session_models[session_id] = resolved_model
             self._session_efforts[session_id] = requested_effort
             self._session_windows[session_id] = context_window
+            self._session_mcp[session_id] = mcp_selection
             now = datetime.now(timezone.utc).isoformat()
             connected_at = session.get("connected_at") if session and sdk_resume_id else now
             await self.sessions.mark_active(
@@ -3135,6 +3188,7 @@ class AgentEngine:
         self._session_models.pop(session_id, None)
         self._session_efforts.pop(session_id, None)
         self._session_windows.pop(session_id, None)
+        self._session_mcp.pop(session_id, None)
         self._turn_clocks.pop(session_id, None)
         unregister_handler(session_id)
 
@@ -7446,6 +7500,7 @@ class AgentEngine:
     async def _stamp_cron_session_meta(
         self, session_id: str, mode: str, cache_ttl: str = "",
         context_window: int | None = None,
+        mcp: McpSelection = ALL_SERVERS,
     ) -> None:
         """Stamp what a cron session's client build reads from its job.
 
@@ -7454,6 +7509,7 @@ class AgentEngine:
         jobs.yaml (empty = no override). ``context_window`` is the size the
         job names (``None`` = none): written at each run and removed when
         the job names none, so a persistent job's session follows an edit.
+        ``mcp``, the MCP servers the job chooses, is kept in the same way.
         """
         session = await self.db.get_session(session_id)
         if not isinstance(session, dict):
@@ -7467,12 +7523,16 @@ class AgentEngine:
             updates["cache_ttl_override"] = cache_ttl
         if context_window:
             updates[CONTEXT_WINDOW_JOB_KEY] = context_window
-        stale_window = not context_window and CONTEXT_WINDOW_JOB_KEY in meta
-        if not stale_window and all(meta.get(k) == v for k, v in updates.items()):
+        await self.db.set_session_tool_access(session_id, mcp)
+        stale = [
+            key for key in (CONTEXT_WINDOW_JOB_KEY,)
+            if key in meta and key not in updates
+        ]
+        if not stale and all(meta.get(k) == v for k, v in updates.items()):
             return
         meta.update(updates)
-        if stale_window:
-            del meta[CONTEXT_WINDOW_JOB_KEY]
+        for key in stale:
+            del meta[key]
         await self.db.update_session_metadata(session_id, meta)
 
     def _cron_model(self, model: str | None, backend: str | None) -> str | None:
@@ -7500,6 +7560,7 @@ class AgentEngine:
         next_run: NextRunFn | None = None,
         backend: str | None = None,
         context_window: int | None = None,
+        mcp: McpSelection = ALL_SERVERS,
     ) -> TurnResult:
         """Run an agent turn for a cron job in an isolated session.
 
@@ -7515,7 +7576,8 @@ class AgentEngine:
         which the turn's time notes name. ``backend``: the backend the job
         names for its sessions; ``None`` is the cron backend of the config.
         ``context_window``: the context window the job names for its
-        sessions, in tokens; ``None`` is the configured default.
+        sessions, in tokens; ``None`` is the configured default. ``mcp``: the
+        MCP servers the job's sessions get.
 
         Returns the run's text and how its turn ended.
         """
@@ -7530,7 +7592,7 @@ class AgentEngine:
         )
         session_id = session["id"]
         await self._stamp_cron_session_meta(
-            session_id, "isolated", cache_ttl, context_window,
+            session_id, "isolated", cache_ttl, context_window, mcp,
         )
         try:
             return await self._run_turn(
@@ -7559,6 +7621,7 @@ class AgentEngine:
         next_run: NextRunFn | None = None,
         backend: str | None = None,
         context_window: int | None = None,
+        mcp: McpSelection = ALL_SERVERS,
     ) -> TurnResult:
         """Run a persistent cron job that maintains context across runs.
 
@@ -7577,9 +7640,9 @@ class AgentEngine:
 
         ``cause`` and ``backend`` are as for :meth:`run_cron`. They apply
         only when this call creates the session; a session of earlier runs
-        keeps its cause and its backend. ``next_run`` and ``context_window``
-        are as for :meth:`run_cron`; the size applies to every run, also in
-        a session of earlier runs.
+        keeps its cause and its backend. ``next_run``, ``context_window``
+        and ``mcp`` are as for :meth:`run_cron`; the size and the servers
+        apply to every run, also in a session of earlier runs.
 
         Returns the run's text and how its turn ended.
         """
@@ -7590,7 +7653,7 @@ class AgentEngine:
             cause=cause, origin=cron_origin(job_id), backend=backend,
         )
         await self._stamp_cron_session_meta(
-            session_id, "persistent", cache_ttl, context_window,
+            session_id, "persistent", cache_ttl, context_window, mcp,
         )
         try:
             return await self._run_turn(

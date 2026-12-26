@@ -48,6 +48,8 @@ from typing import TYPE_CHECKING, Any
 
 from nerve.agent import interactive, turn_delivery
 from nerve.agent.backends.base import CONTEXT_LOST
+from nerve.agent.mcp_selection import METADATA_KEY as MCP_SELECTION_KEY
+from nerve.agent.mcp_selection import selection_from_metadata
 from nerve.agent.spawn_policy import (
     SESSION_CREATE,
     SPAWN_META,
@@ -812,6 +814,11 @@ class SpawnedSessions:
             }
             if sandbox:
                 metadata["codex_sandbox"] = sandbox
+            # The new session has no MCP server or tool that its caller is
+            # kept from.
+            selection = selection_from_metadata(caller.get("metadata"))
+            if selection:
+                metadata[MCP_SELECTION_KEY] = selection.to_metadata()
             cause = ctx.cause_id
             self._admitting.add(session_id)
             try:

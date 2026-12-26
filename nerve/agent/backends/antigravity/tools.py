@@ -42,6 +42,11 @@ _NAME_MAP: dict[str, str] = {
 }
 
 
+def nerve_name(name: str) -> str:
+    """The Nerve name of a built-in tool; its own name when it has none."""
+    return _NAME_MAP.get(name, name)
+
+
 def _first(args: dict[str, Any], used: set[str], *keys: str) -> Any:
     """The first set value of *keys*; all of *keys* count as used."""
     used.update(keys)

@@ -29,6 +29,7 @@ from apscheduler.triggers.interval import IntervalTrigger
 
 from nerve import paths
 from nerve.agent.context_window import lenient_context_window
+from nerve.agent.mcp_selection import NERVE_SERVER, parse_selection
 from nerve.agent.engine import AgentEngine, NotAcceptingTurnsError, SessionClosedError
 from nerve.agent.sessions import new_cron_run_id
 from nerve.agent.streaming import broadcaster
@@ -49,8 +50,13 @@ from nerve.setup_writer import (
     CRON_FILE_HAND_EDITED,
     CRON_FILE_READ_ONLY,
     CRON_JOB_MISSING,
+    MCP_JOB_KEYS,
+    MCP_TOOLS_JOB_KEYS,
+    TOOLS_JOB_KEYS,
+    CronTogglePlan,
     default_run_if,
     plan_cron_job_enabled,
+    plan_cron_job_lists,
     publish_text,
     rewrite_superseded_cron_values,
 )
@@ -122,11 +128,35 @@ _TOGGLE_PROBLEMS = {
     CRON_FILE_READ_ONLY: "Nerve cannot write {file}.",
     CRON_JOB_MISSING: "{file} does not have this job.",
 }
+_MCP_HAND_EDITED = (
+    "Nerve could not change only the MCP servers or tools of this job in {file}. "
+    "Change them in the file."
+)
 _TOGGLE_UNREADABLE = "Nerve cannot read {file}."
 
 
 class CronToggleRefused(Exception):
-    """A job cannot be switched on or off through the API. The message says why."""
+    """A job cannot be changed through the API. The message says why."""
+
+
+#: How long the tools of an MCP server are kept (seconds), after an answer
+#: and after a failure; and how long a server has to list them.
+SERVER_TOOLS_TTL = 300.0
+SERVER_TOOLS_ERROR_TTL = 15.0
+SERVER_TOOLS_TIMEOUT = 30.0
+
+
+def _mcp_choice(job: CronJob) -> dict | None:
+    """The MCP servers of a job for the API; None for a workflow job, which
+    has no such choice."""
+    if job.workflow is not None:
+        return None
+    selection = job.mcp_selection
+    if selection.only is not None:
+        return {"mode": "only", "servers": sorted(selection.only)}
+    if selection.exclude:
+        return {"mode": "exclude", "servers": sorted(selection.exclude)}
+    return {"mode": "all", "servers": []}
 
 
 def _toggle_refusal(problem: str, file: Path) -> str:
@@ -684,6 +714,11 @@ class CronService:
         # Serialize reload() so the sync loop and the HTTP routes can't
         # interleave scheduler mutations.
         self._reload_lock = asyncio.Lock()
+        # The tools of each MCP server, as the Cron page lists them
+        # (server_tools): by name, (config, monotonic time, answer), and one
+        # lock per name so that one request at a time asks a server.
+        self._server_tools: dict[str, tuple[object, float, dict]] = {}
+        self._server_tools_locks: dict[str, asyncio.Lock] = {}
         # Pause detection (see _watch_clock): the last (wall, monotonic) clock
         # sample, the watcher task, the jobs waiting to be caught up (each with
         # the number of runs it had started when it was queued), and the
@@ -1971,11 +2006,15 @@ class CronService:
         system_file = self.config.cron.system_file
         jobs_file = self.config.cron.jobs_file
 
-        user_jobs = load_jobs(jobs_file, strict=strict)
+        # An entry of jobs.yaml that limits its MCP servers or tools and is
+        # refused still replaces the built-in job of its id: that job would
+        # run with what the entry keeps from it.
+        refused_limits: set[str] = set()
+        user_jobs = load_jobs(jobs_file, strict=strict, refused_limits=refused_limits)
         # A built-in job has the gates it ships with unless its entry states
         # some. A job that jobs.yaml replaces is not loaded for running, so
         # it is given none (and no line in the log says it runs under them).
-        replaced = {j.id for j in user_jobs}
+        replaced = {j.id for j in user_jobs} | refused_limits
         backend = self.config.memory.backend
         system_jobs = load_jobs(
             system_file, strict=strict,
@@ -1999,6 +2038,16 @@ class CronService:
                 _reword_for_loom(user_jobs)
             kept, self._rejected_job_ids = _drop_reserved(user_jobs)
             return kept
+
+        for job_id in sorted(refused_limits & {j.id for j in system_jobs}):
+            logger.error(
+                "Cron job %s: its entry in jobs.yaml limits its MCP servers or "
+                "tools and cannot be loaded, so the built-in job of that id "
+                "does not run either: it would get every server and tool. "
+                "Fix the entry, or remove it to run the built-in job.",
+                job_id,
+            )
+        system_jobs = [j for j in system_jobs if j.id not in refused_limits]
 
         # Tag sources for display in CLI
         for j in system_jobs:
@@ -2203,6 +2252,7 @@ class CronService:
             context_window = lenient_context_window(
                 job.context_window, f"Cron job {job.id!r}: context_window", logger,
             )
+            mcp = job.mcp_selection
             rotated = False
             base_prompt = job.resolve_prompt()
 
@@ -2276,6 +2326,7 @@ class CronService:
                     next_run=lambda: self._scheduled_next_run(job.id),
                     backend=backend,
                     context_window=context_window,
+                    mcp=mcp,
                 )
             else:
                 record_run()
@@ -2290,6 +2341,7 @@ class CronService:
                     next_run=lambda: self._scheduled_next_run(job.id),
                     backend=backend,
                     context_window=context_window,
+                    mcp=mcp,
                 )
 
             response = result.text
@@ -3096,6 +3148,12 @@ class CronService:
                 "enabled": job.enabled,
                 "session_mode": job.session_mode,
                 "lock": job.lock,
+                "mcp": _mcp_choice(job),
+                "tools_only": job.tools_only,
+                "mcp_tools_exclude": (
+                    None if job.workflow is not None
+                    else job.mcp_selection.tool_exclude_map() or None
+                ),
                 "gates": [gate.describe() for gate in job.gates],
                 "next_run": next_run.isoformat() if next_run else None,
                 "last_session_id": last_session_id,
@@ -3186,6 +3244,172 @@ class CronService:
         text back before the error goes on. Returns the reload summary, as
         :meth:`reload` does.
         """
+        summary = await self._change_job_file(
+            job_id, lambda _job, path: plan_cron_job_enabled(path, job_id, enabled),
+        )
+        logger.info("Cron job %s %s", job_id, "enabled" if enabled else "disabled")
+        return summary
+
+    async def set_job_mcp(self, job_id: str, mode: str, servers: list[str]) -> dict:
+        """Write which MCP servers the job's sessions get into the job's YAML
+        file, then reload.
+
+        ``mode``: ``all``, ``only`` (the ``servers`` and no other; none for an
+        empty list) or ``exclude`` (all except the ``servers``). Only the
+        job's ``mcp_only`` and ``mcp_exclude`` keys change
+        (:func:`nerve.setup_writer.plan_cron_job_mcp`). Refuses and raises as
+        :meth:`set_job_enabled`, and CronToggleRefused for a workflow job and
+        for servers that cannot be chosen. A run that goes on keeps the
+        servers it started with.
+        """
+        value: dict[str, list[str]] = {}
+        names = sorted({name.strip() for name in servers})
+        if mode == "only":
+            value = {"mcp_only": names}
+        elif mode == "exclude" and names:
+            value = {"mcp_exclude": names}
+        try:
+            parse_selection(value.get("mcp_only"), value.get("mcp_exclude"))
+        except ValueError as e:
+            raise CronToggleRefused(str(e)) from e
+
+        def plan(job: CronJob, path: Path) -> CronTogglePlan:
+            if job.workflow is not None:
+                raise CronToggleRefused("A workflow job has no choice of MCP servers.")
+            return plan_cron_job_lists(path, job_id, MCP_JOB_KEYS, value)
+
+        summary = await self._change_job_file(job_id, plan, hand_edited=_MCP_HAND_EDITED)
+        logger.info("Cron job %s: MCP servers set (%s %s)", job_id, mode, ", ".join(names))
+        return summary
+
+    async def set_job_tools(self, job_id: str, tools: list[str] | None) -> dict:
+        """Write which built-in tools and tools of Nerve the job's sessions get
+        (``tools_only``) into the job's YAML file, then reload. ``None`` lifts
+        the limit. Refuses and raises as :meth:`set_job_mcp`.
+        """
+        value = {} if tools is None else {"tools_only": sorted({name.strip() for name in tools})}
+        try:
+            parse_selection(None, None, value.get("tools_only"))
+        except ValueError as e:
+            raise CronToggleRefused(str(e)) from e
+
+        def plan(job: CronJob, path: Path) -> CronTogglePlan:
+            if job.workflow is not None:
+                raise CronToggleRefused("The tools of a workflow job cannot be limited.")
+            return plan_cron_job_lists(path, job_id, TOOLS_JOB_KEYS, value)
+
+        summary = await self._change_job_file(job_id, plan, hand_edited=_MCP_HAND_EDITED)
+        logger.info("Cron job %s: tools set (%s)", job_id, "all" if tools is None else tools)
+        return summary
+
+    async def set_job_mcp_tools(
+        self, job_id: str, tool_exclude: dict[str, list[str]] | None,
+    ) -> dict:
+        """Write which tools of its MCP servers the job's sessions do not get
+        (``mcp_tools_exclude``) into the job's YAML file, then reload.
+        ``None`` or an empty map removes the key. Refuses and raises as
+        :meth:`set_job_mcp`.
+        """
+        try:
+            parsed = parse_selection(None, None, None, tool_exclude).tool_exclude_map()
+        except ValueError as e:
+            raise CronToggleRefused(str(e)) from e
+        value = {"mcp_tools_exclude": parsed} if parsed else {}
+
+        def plan(job: CronJob, path: Path) -> CronTogglePlan:
+            if job.workflow is not None:
+                raise CronToggleRefused("A workflow job has no choice of MCP servers.")
+            return plan_cron_job_lists(path, job_id, MCP_TOOLS_JOB_KEYS, value)
+
+        summary = await self._change_job_file(job_id, plan, hand_edited=_MCP_HAND_EDITED)
+        logger.info("Cron job %s: tools of MCP servers turned off (%s)", job_id, parsed or "none")
+        return summary
+
+    async def server_tools(self, name: str) -> dict:
+        """The tools of the MCP server *name*, for turning single ones off:
+        ``{"tools": [{"name", "description"}], "error": str | None}``.
+
+        Nerve asks the server (:func:`nerve.cron.mcp_call.list_tools`; a
+        stdio server's command runs for the time of the request). An answer
+        is kept for :data:`SERVER_TOOLS_TTL` seconds while the server's
+        config stays the same, a failure for :data:`SERVER_TOOLS_ERROR_TTL`.
+        The servers of Claude Code plugins, which the CLI starts itself, give
+        the tools that sessions have used. Raises ValueError for a server
+        that sessions do not get.
+        """
+        from nerve.cron.mcp_call import McpCallError, list_tools
+
+        server = next(
+            (srv for srv in self.engine.current_mcp_servers()
+             if srv.name == name and srv.enabled and srv.name != NERVE_SERVER),
+            None,
+        )
+        if server is None:
+            plugin = not self.engine.managed_mcp and any(
+                row.get("name") == name and row.get("type") == "plugin"
+                for row in await self.db.get_mcp_server_stats()
+            )
+            if not plugin:
+                raise ValueError(f"No MCP server named {name!r}")
+            used = await self.db.get_mcp_tool_breakdown(name)
+            tools = [{"name": row["tool_name"], "description": ""} for row in used]
+            return {"tools": tools, "error": None if tools else (
+                "The tools of a Claude Code plugin's server are known once a session uses them."
+            )}
+        lock = self._server_tools_locks.setdefault(name, asyncio.Lock())
+        async with lock:
+            config = (server.type, server.url, server.command, tuple(server.args or ()),
+                      tuple(sorted((server.headers or {}).items())),
+                      tuple(sorted((server.env or {}).items())))
+            kept = self._server_tools.get(name)
+            if kept is not None and kept[0] == config:
+                ttl = SERVER_TOOLS_ERROR_TTL if kept[2]["error"] else SERVER_TOOLS_TTL
+                if time.monotonic() - kept[1] < ttl:
+                    return kept[2]
+            try:
+                answer = {
+                    "tools": await list_tools(
+                        server, managed=self.engine.managed_mcp,
+                        timeout=SERVER_TOOLS_TIMEOUT,
+                    ),
+                    "error": None,
+                }
+            except McpCallError as e:
+                answer = {"tools": [], "error": str(e)}
+            self._server_tools[name] = (config, time.monotonic(), answer)
+            return answer
+
+    async def mcp_servers(self) -> list[dict]:
+        """The MCP servers that a job can be given or kept from: the enabled
+        ones that new sessions get, and the servers of Claude Code plugins,
+        which are known from their first use on."""
+        servers = {
+            srv.name: srv.type for srv in self.engine.current_mcp_servers()
+            if srv.enabled and srv.name != NERVE_SERVER
+        }
+        if not self.engine.managed_mcp:
+            for row in await self.db.get_mcp_server_stats():
+                if row.get("type") == "plugin":
+                    servers.setdefault(row["name"], "plugin")
+        return [{"name": name, "type": servers[name]} for name in sorted(servers)]
+
+    def tools(self) -> list[dict]:
+        """The tools that ``tools_only`` can name, with a line on each: the
+        built-in tools, then the tools of Nerve that the configuration serves
+        (:func:`~nerve.agent.tool_catalog.limitable_tools`)."""
+        from nerve.agent.backends.base import config_excluded_tools
+        from nerve.agent.tool_catalog import limitable_tools
+
+        specs = self.engine.registry.list(include_hoa=bool(self.config.houseofagents.enabled))
+        return limitable_tools(specs, config_excluded_tools(self.config, self.engine.library))
+
+    async def _change_job_file(
+        self, job_id: str, plan_for: Callable[[CronJob, Path], CronTogglePlan],
+        *, hand_edited: str = "",
+    ) -> dict:
+        """Write the change that ``plan_for`` works out for the job's file, then
+        reload. See :meth:`set_job_enabled` for what is refused; ``hand_edited``
+        is the message for a file in which the change cannot be made."""
         async with self._reload_lock:
             job = next((j for j in self._jobs if j.id == job_id), None)
             if job is None:
@@ -3195,8 +3419,10 @@ class CronService:
             path = self._job_file(job)
             if self._synced_from_config_repo(path):
                 raise CronToggleRefused(_TOGGLE_SYNCED)
-            plan = plan_cron_job_enabled(path, job_id, enabled)
+            plan = plan_for(job, path)
             if not plan.ok:
+                if hand_edited and plan.problem == CRON_FILE_HAND_EDITED:
+                    raise CronToggleRefused(hand_edited.format(file=path.name))
                 raise CronToggleRefused(_toggle_refusal(plan.problem, path))
             original = path.read_text(encoding="utf-8")
             plan.publish()
@@ -3207,7 +3433,6 @@ class CronService:
                     publish_text(path, original)
                 raise
         self._schedule_changed()
-        logger.info("Cron job %s %s", job_id, "enabled" if enabled else "disabled")
         return summary
 
     # -- What runs next --------------------------------------------------------

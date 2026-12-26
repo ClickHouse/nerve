@@ -21,6 +21,7 @@ from typing import (
 )
 
 from nerve.agent.backends.events import AgentEvent
+from nerve.agent.mcp_selection import ALL_SERVERS, McpSelection
 from nerve.widget_state import WIDGET_STATE_TOOL, widgets_drawn
 
 # async (session_id, file_path, content_or_none) -> None
@@ -144,6 +145,10 @@ class SessionSpec:
     # exclusions: the ones of no use on the surface the session is read on
     # (nerve.agent.prompts.surface_excluded_tools).
     excluded_tools: frozenset[str] = frozenset()
+    # The external MCP servers of the session, and its other tools: all, or
+    # what its cron job chose. A backend offers no other server, and one with
+    # supports_tool_limit no other tool (nerve.agent.mcp_selection).
+    mcp: McpSelection = ALL_SERVERS
     extra: dict[str, Any] = field(default_factory=dict)
 
 
@@ -176,6 +181,9 @@ class BackendCapabilities:
     # A chat on this backend can be forked (POST /api/sessions/fork): the
     # runtime can branch its native conversation.
     supports_fork: bool = True
+    # The runtime can be kept to a list of tools (McpSelection.tools). The
+    # engine builds no client for a limited session on a backend without it.
+    supports_tool_limit: bool = False
 
 
 @runtime_checkable

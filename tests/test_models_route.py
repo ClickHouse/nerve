@@ -367,6 +367,7 @@ class TestListModels:
         assert options["codex"]["daybreak_programs"] == {"gpt-6-sol": "daybreakBlue"}
         assert set(options["claude"]) == {
             "id", "label", "model", "models", "available", "fork", "context_window",
+            "tool_limit",
         }
         assert all(set(m) == {"id", "provider", "backend"} for m in data["models"])
 

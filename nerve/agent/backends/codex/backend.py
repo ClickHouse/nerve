@@ -67,6 +67,7 @@ from nerve.agent.backends.codex.ultracode import (
 from nerve.agent.backends.images import validate_image_data
 from nerve.agent.effort import PERSISTENT
 from nerve.agent.interactive import defer_idle_timeout
+from nerve.agent.mcp_selection import McpSelection
 from nerve.inference_principal import (
     INFERENCE_ORIGIN_HEADER,
     INFERENCE_PRINCIPAL_HEADER,
@@ -84,6 +85,48 @@ logger = logging.getLogger(__name__)
 # the CLI version: the catalog of an older CLI can be without the models of
 # codex.models, and then the model menu shows only codex.model.
 TESTED_CLI_VERSION = "0.177.4"
+
+
+# What a session with limited tools (McpSelection.tools) turns off. The lock is
+# the empty ``environments`` of its turns (CodexClient.start_turn): Codex then
+# refuses every command, patch and local image itself. These entries keep the
+# model from being offered tools that cannot work, and turn off the ones that
+# need no environment. A Codex that does not know a feature ignores it.
+_LIMITED_FEATURES_OFF = (
+    "shell_tool", "unified_exec", "view_image", "multi_agent", "multi_agent_v2",
+    "apps", "plugins", "remote_plugin", "hooks", "goals", "sleep_tool",
+    "image_generation", "browser_use", "computer_use", "in_app_browser",
+    "tool_suggest", "memories", "skill_mcp_dependency_install",
+    "workspace_dependencies",
+)
+# ... and what stays when the limit names ``Bash``.
+_SHELL_FEATURES = frozenset({"shell_tool", "unified_exec", "view_image"})
+# The oldest Codex CLI that was seen to keep to empty ``environments``.
+_TOOL_LIMIT_SINCE = (0, 135, 0)
+
+
+def _runs_commands(selection: McpSelection) -> bool:
+    """Whether a session gets Codex's shell, and with it patches and local
+    images: Codex has no tool that only reads or only edits files."""
+    return selection.allows_tool("Bash")
+
+
+def _limit_overrides(selection: McpSelection, *, ultracode: bool) -> list[str]:
+    """The ``--config`` overrides that keep a session to *selection*."""
+    off: list[str] = []
+    overrides: list[str] = []
+    if selection.tools is not None:
+        off = [
+            name for name in _LIMITED_FEATURES_OFF
+            if not (name in _SHELL_FEATURES and _runs_commands(selection))
+        ]
+        if not selection.allows_tool("WebSearch"):
+            overrides.append('web_search="disabled"')
+    elif selection.only is not None:
+        # The connectors of the ChatGPT account and the servers of plugins are
+        # not in ``mcp_only``. Ultracode is a plugin itself.
+        off = ["apps"] if ultracode else ["apps", "plugins", "remote_plugin"]
+    return overrides + [f"features.{name}=false" for name in off]
 
 
 def _parse_version(value: str) -> tuple[int, ...] | None:
@@ -478,6 +521,7 @@ class CodexBackend:
         supports_task_stop=True,
         supports_agent_transcripts=True,
         supports_steer=True,
+        supports_tool_limit=True,
     )
 
     def __init__(self, deps: Any):
@@ -694,6 +738,11 @@ class CodexBackend:
 
     async def create_client(self, spec: SessionSpec) -> "CodexClient":
         await self.build_model_catalog(await self._check_cli_version())
+        if spec.mcp.tools is not None and (self._cli_version or ()) < _TOOL_LIMIT_SINCE:
+            raise BackendError(
+                "The tools of this session are limited (tools_only). That needs "
+                f"Codex CLI {'.'.join(map(str, _TOOL_LIMIT_SINCE))} or newer."
+            )
         if self.codex.ultracode.enabled:
             await ensure_ultracode_installed(self.config)
         if self.nerve_tools_served():
@@ -890,7 +939,7 @@ class CodexBackend:
         # Keep external MCP credentials out of process argv. Stdio values are
         # inherited by name through ``env_vars``; HTTP headers use synthetic
         # environment names referenced by ``env_http_headers``.
-        for srv in self._deps.external_mcp_servers():
+        for srv in spec.mcp.servers(self._deps.external_mcp_servers()):
             if not srv.enabled or srv.name == "nerve":
                 continue
             if getattr(srv, "command", None):
@@ -981,13 +1030,14 @@ class CodexBackend:
             )
 
         # The disabled tools of each server that has tools only the runtime
-        # calls: those tools, and the ones that ``extra_config`` disables.
+        # calls or tools that the session's limit turns off: those tools, and
+        # the ones that ``extra_config`` disables.
         protected: dict[str, set[str]] = {}
 
         # External MCP servers (grafana, langfuse, ...) — translate the
         # nerve config into codex's mcp_servers shape. Claude-plugin MCPs
         # have no codex equivalent and are skipped (docs plan §14).
-        for srv in self._deps.external_mcp_servers():
+        for srv in spec.mcp.servers(self._deps.external_mcp_servers()):
             if not srv.enabled or srv.name == "nerve":
                 continue
             try:
@@ -1005,6 +1055,11 @@ class CodexBackend:
                     hidden = runtime_only_catalog_tools([srv]).get(srv.name)
                     if hidden:
                         protected[srv.name] = set(hidden)
+                # The tools that the session's limit turns off
+                # (``mcp_tools_exclude``). Workers inherit the entry.
+                excluded = spec.mcp.excluded_tools(srv.name)
+                if excluded:
+                    protected.setdefault(srv.name, set()).update(excluded)
             except Exception as e:
                 logger.warning(
                     "Skipping MCP server %r for codex: %s", srv.name, e,
@@ -1040,6 +1095,8 @@ class CodexBackend:
         # the same entries in the same order (CodexClient).
         for name, tools in sorted(protected.items()):
             overrides.append(f"mcp_servers.{name}.disabled_tools=" + json.dumps(sorted(tools)))
+        # After ``extra_config``, which must not lift a limit.
+        overrides += _limit_overrides(spec.mcp, ultracode=self.codex.ultracode.enabled)
         return overrides
 
     _TOML_KEY_RE = re.compile(r"^[A-Za-z0-9_-]+$")
@@ -1234,7 +1291,7 @@ class CodexClient(AgentClient):
         self._spec = spec
         config_overrides = backend.build_config_overrides(spec)
         env = backend.build_env(spec)
-        if backend.codex.ultracode.enabled:
+        if backend.codex.ultracode.enabled and spec.mcp.tools is None:
             # Child workers inherit the parent session's FULL MCP surface —
             # the Nerve bridge and external servers alike — with the same
             # permissions as the session itself (no worker-side tool
@@ -1261,6 +1318,12 @@ class CodexClient(AgentClient):
             # The key and the inference headers stay in the inherited
             # environment (env_key / env_http_headers), never in argv.
             child_overrides += backend.endpoint_overrides(_session_headers(spec))
+            # The features that the session's limit turns off (the ChatGPT
+            # account's connectors under ``mcp_only``), off for workers too.
+            # The servers of Codex's own config that it turns off are known
+            # only after connect: the token broker hands them to each worker
+            # (worker_limit_overrides).
+            child_overrides += _limit_overrides(spec.mcp, ultracode=True)
             env["NERVE_CODEX_CHILD_CONFIG"] = json.dumps(child_overrides)
             port = backend._deps.gateway_port()
             if port:
@@ -1277,6 +1340,9 @@ class CodexClient(AgentClient):
         self._thread_id: str | None = None
         self._turn_id: str | None = None
         self._resume_dropped = False
+        # The servers of Codex's own config that the session is kept from,
+        # read at connect; None until then.
+        self._unlisted_servers: list[str] | None = None
         # Serving model as resolved for this thread; updated on
         # model/rerouted notifications.
         self.model: str = spec.model or backend.codex.model
@@ -1371,6 +1437,14 @@ class CodexClient(AgentClient):
         spec = self._spec
         backend = self._backend
         params = backend.thread_params(spec, persistent=self.runs_persistent())
+        unlisted = await self._unlisted_mcp_servers()
+        self._unlisted_servers = unlisted
+        if unlisted:
+            # One key for each server: a whole ``mcp_servers`` table would
+            # replace the servers that the session gets.
+            params["config"] = {
+                f"mcp_servers.{name}.enabled": False for name in unlisted
+            }
         start_params = self._thread_start_params(params)
 
         response: dict | None = None
@@ -1438,6 +1512,51 @@ class CodexClient(AgentClient):
         self._thread_id = str(thread_id)
         if spec.resume_native_id and not self._resume_dropped:
             await self._align_saved_choice(thread)
+
+    def worker_limit_overrides(self) -> list[str] | None:
+        """The ``--config`` overrides that keep an Ultracode worker of this
+        session from the servers of Codex's own config that the session is
+        kept from, or ``None`` before :meth:`connect` read them.
+
+        A worker reads the same config, and the session turns these servers
+        off for its thread, which a worker's command line does not inherit.
+        The answer is of the limit that this runtime was built with, which a
+        change of the session's choice reaches only at the next turn.
+        """
+        selection = self._spec.mcp
+        if selection.only is None and not selection.exclude:
+            return []
+        if self._unlisted_servers is None:
+            return None
+        return [f"mcp_servers.{name}.enabled=false" for name in self._unlisted_servers]
+
+    async def _unlisted_mcp_servers(self) -> list[str]:
+        """The MCP servers of Codex's own config (``config.toml`` of its home
+        and of the project, ``codex.extra_config``) that the session is kept
+        from. Nerve does not start the ones of its own config that are left
+        out; these it has to turn off. An error stops the session: it must not
+        run with a server that it is kept from."""
+        selection = self._spec.mcp
+        if selection.only is None and not selection.exclude:
+            return []
+        response = await self._transport.request(
+            "config/read", {"includeLayers": False, "cwd": self._spec.cwd},
+        )
+        config = response.get("config") if isinstance(response, dict) else None
+        if not isinstance(config, dict):
+            raise BackendError("Codex did not tell its MCP servers (config/read)")
+        unlisted = sorted(
+            name for name, server in (config.get("mcp_servers") or {}).items()
+            if not selection.allows(name) and (server or {}).get("enabled") is not False
+        )
+        for name in unlisted:
+            if not self._backend._TOML_KEY_RE.match(name):
+                raise BackendError(
+                    f"This session is kept from the MCP server {name!r} of Codex's "
+                    "config.toml, and Nerve cannot turn it off: the name has a "
+                    "character other than A-Z, a-z, 0-9, '_' and '-'. Rename it."
+                )
+        return unlisted
 
     async def _validate_live_model(self) -> None:
         """Confirm the selected model against the authenticated app-server.
@@ -1717,6 +1836,11 @@ class CodexClient(AgentClient):
             params["effort"] = effort
         if program:
             params["cyberAccessProgram"] = program
+        if not _runs_commands(self._spec.mcp):
+            # No environment to run anything in. It holds for the turns that
+            # follow and for sub-agents, and ends with this process: a session
+            # whose limit is lifted gets a new one.
+            params["environments"] = []
 
         response = await self._transport.request("turn/start", params)
         if program:
