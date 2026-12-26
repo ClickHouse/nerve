@@ -7,6 +7,7 @@ from __future__ import annotations
 import dataclasses
 import json
 import logging
+import os
 import unicodedata
 from datetime import datetime
 from pathlib import Path
@@ -1135,15 +1136,20 @@ def _read_if_exists(path: Path) -> str | None:
     return None
 
 
-def _read_platform_notes(config_dir: Path | None) -> str | None:
-    """``platform.md`` in the config directory (next to config.yaml), written by
-    whoever runs the instance (an operator or a hosting platform), never by
-    Nerve. At most 16 KiB of it; ``None`` when missing, empty or unreadable."""
-    path = Path(config_dir) / "platform.md" if config_dir is not None else None
-    if path is None or not path.is_file():
-        return None
+#: Names one more file of platform notes, for whoever keeps such a text
+#: outside the config directory (:func:`_read_platform_notes`).
+PLATFORM_NOTES_FILE_ENV = "NERVE_PLATFORM_NOTES_FILE"
+
+
+def _read_platform_file(path: Path) -> str | None:
+    """At most 16 KiB of one file of platform notes; ``None`` when it is
+    missing, empty, unreadable or not a regular file."""
     cap = 16 * 1024
     try:
+        # Inside the try: the check itself can fail (no permission to search
+        # the directory), and such a file is left out like an unreadable one.
+        if not path.is_file():
+            return None
         with path.open("rb") as f:
             raw = f.read(cap + 1)
     except OSError:
@@ -1152,6 +1158,28 @@ def _read_platform_notes(config_dir: Path | None) -> str | None:
     if text and len(raw) > cap:
         text += "\n[platform notes truncated at 16 KiB]"
     return text or None
+
+
+def _read_platform_notes(config_dir: Path | None) -> list[str]:
+    """The platform notes: what whoever runs the instance (an operator or a
+    hosting platform) tells the agent, never written by Nerve.
+
+    ``platform.md`` in the config directory (next to config.yaml), then the
+    file that the environment variable ``NERVE_PLATFORM_NOTES_FILE`` names
+    (a leading ``~`` is the home directory, as in ``NERVE_CONFIG_DIR``).
+    At most 16 KiB of each; a file that is missing, empty or unreadable is
+    left out."""
+    paths = []
+    if config_dir is not None:
+        paths.append(Path(config_dir) / "platform.md")
+    named = os.environ.get(PLATFORM_NOTES_FILE_ENV, "").strip()
+    if named:
+        try:
+            paths.append(Path(named).expanduser())
+        except RuntimeError:
+            # "~name" of a user that does not exist: no such file.
+            pass
+    return [text for text in map(_read_platform_file, paths) if text]
 
 
 def _format_skills_list(skill_summaries: list[dict] | None = None) -> str | None:
@@ -1378,8 +1406,9 @@ def build_system_prompt(
     """Build the system prompt for the agent.
 
     Loads identity files from the workspace, adds the session-context
-    block and the skills summary. A ``platform.md`` in ``config_dir``
-    follows ``TOOLS.md`` (see :func:`_read_platform_notes`).
+    block and the skills summary. The platform notes follow ``TOOLS.md``:
+    ``platform.md`` in ``config_dir`` and the file that
+    ``NERVE_PLATFORM_NOTES_FILE`` names (see :func:`_read_platform_notes`).
 
     The prompt does not list Nerve's tools. Each session gets them, with
     their names and full descriptions, from its MCP server: on the Claude
@@ -1447,9 +1476,7 @@ def build_system_prompt(
         if content:
             parts.append(content)
 
-    platform_notes = _read_platform_notes(config_dir)
-    if platform_notes:
-        parts.append(platform_notes)
+    parts.extend(_read_platform_notes(config_dir))
 
     # MEMORY.md is loaded whole, like the other workspace files: a cut by
     # line count keeps the rules at the end of the file out of every session.

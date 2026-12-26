@@ -4,6 +4,8 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
+import pytest
+
 from nerve.agent.prompts import (
     AUTOMATION_OFFER_SECTION,
     SESSION_CONTEXT_TAG,
@@ -169,6 +171,110 @@ def test_platform_md_over_16_kib_is_cut_with_a_marker(tmp_path: Path):
     prompt = build_system_prompt(workspace=ws, config_dir=config_dir)
     assert f"\n\n---\n\n{kept}\n[platform notes truncated at 16 KiB]\n\n---\n\n# MEMORY" in prompt
     assert "dropped" not in prompt
+
+
+# ---------------------------------------------------------------------------
+# NERVE_PLATFORM_NOTES_FILE names one more file of platform notes, for a text
+# that is kept outside the config directory.
+# ---------------------------------------------------------------------------
+
+
+def test_the_named_notes_file_follows_platform_md_and_precedes_memory(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+):
+    ws, config_dir = _workspace_and_config_dir(tmp_path)
+    (config_dir / "platform.md").write_text("# This instance\n4 vCPUs\n", encoding="utf-8")
+    named = tmp_path / "elsewhere" / "notes.md"
+    named.parent.mkdir()
+    named.write_text("# Every instance\nread this first\n", encoding="utf-8")
+    monkeypatch.setenv("NERVE_PLATFORM_NOTES_FILE", f" {named} ")
+    prompt = build_system_prompt(workspace=ws, config_dir=config_dir)
+    assert (
+        "# TOOLS\ntools file\n\n---\n\n# This instance\n4 vCPUs\n\n---\n\n"
+        "# Every instance\nread this first\n\n---\n\n# MEMORY\nmemory file"
+    ) in prompt
+
+
+def test_the_named_notes_file_needs_no_platform_md_and_has_its_own_bound(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+):
+    ws, config_dir = _workspace_and_config_dir(tmp_path)
+    kept = "b" * (16 * 1024)
+    named = tmp_path / "notes.md"
+    named.write_text(kept + "dropped", encoding="utf-8")
+    monkeypatch.setenv("NERVE_PLATFORM_NOTES_FILE", str(named))
+    cut = f"{kept}\n[platform notes truncated at 16 KiB]"
+    # With a config directory that has no platform.md, and with none at all.
+    for kwargs in ({"config_dir": config_dir}, {}):
+        prompt = build_system_prompt(workspace=ws, **kwargs)
+        assert f"# TOOLS\ntools file\n\n---\n\n{cut}\n\n---\n\n# MEMORY" in prompt
+        assert "dropped" not in prompt
+    # A platform.md at its own bound takes nothing from the named file's.
+    full = "a" * (16 * 1024)
+    (config_dir / "platform.md").write_text(full, encoding="utf-8")
+    prompt = build_system_prompt(workspace=ws, config_dir=config_dir)
+    assert f"\n\n---\n\n{full}\n\n---\n\n{cut}\n\n---\n\n# MEMORY" in prompt
+
+
+def test_a_leading_tilde_in_the_variable_is_the_home_directory(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+):
+    ws, config_dir = _workspace_and_config_dir(tmp_path)
+    home = tmp_path / "home"
+    home.mkdir()
+    (home / "notes.md").write_text("# Every instance\nread this first\n", encoding="utf-8")
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("NERVE_PLATFORM_NOTES_FILE", "~/notes.md")
+    prompt = build_system_prompt(workspace=ws, config_dir=config_dir)
+    assert "# TOOLS\ntools file\n\n---\n\n# Every instance\nread this first\n\n---\n\n# MEMORY" in prompt
+
+
+@pytest.mark.parametrize(
+    "names", ["nothing", "blank", "missing", "empty", "whitespace", "directory", "unknown user"],
+)
+def test_a_variable_that_names_no_notes_leaves_the_prompt_byte_identical(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, names: str,
+):
+    ws, config_dir = _workspace_and_config_dir(tmp_path)
+    (config_dir / "platform.md").write_text("# This instance\n4 vCPUs\n", encoding="utf-8")
+    monkeypatch.delenv("NERVE_PLATFORM_NOTES_FILE", raising=False)
+    before = build_system_prompt(workspace=ws, config_dir=config_dir)
+    named = tmp_path / "notes.md"
+    if names == "empty":
+        named.write_text("", encoding="utf-8")
+    elif names == "whitespace":
+        named.write_text(" \n\n", encoding="utf-8")
+    elif names == "directory":
+        named.mkdir()
+    value = {
+        "nothing": "", "blank": "   ", "unknown user": "~no-such-user-0b7e/notes.md",
+    }.get(names, str(named))
+    monkeypatch.setenv("NERVE_PLATFORM_NOTES_FILE", value)
+    assert build_system_prompt(workspace=ws, config_dir=config_dir) == before
+
+
+def test_a_platform_file_that_cannot_be_examined_is_left_out(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+):
+    """No permission to search a file's directory fails the check of the file
+    itself (``Path.is_file`` raises on Python 3.13). The file is left out,
+    like one that cannot be read, and the prompt is built."""
+    ws, config_dir = _workspace_and_config_dir(tmp_path)
+    before = build_system_prompt(workspace=ws)
+    closed = tmp_path / "closed"
+    closed.mkdir()
+    (config_dir / "platform.md").write_text("# This instance\n", encoding="utf-8")
+    (closed / "notes.md").write_text("# Every instance\n", encoding="utf-8")
+    monkeypatch.setenv("NERVE_PLATFORM_NOTES_FILE", str(closed / "notes.md"))
+    is_file = Path.is_file
+
+    def no_search_permission(self: Path) -> bool:
+        if self.parent in (config_dir, closed):
+            raise PermissionError(13, "Permission denied", str(self))
+        return is_file(self)
+
+    monkeypatch.setattr(Path, "is_file", no_search_permission)
+    assert build_system_prompt(workspace=ws, config_dir=config_dir) == before
 
 
 # ---------------------------------------------------------------------------
