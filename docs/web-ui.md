@@ -107,7 +107,11 @@ The browser tab title is the agent's name, and on the chat page the open session
 The shield button of the composer chooses what one chat can use: a switch for
 each MCP server, what happens to servers that are added later, and **Strict: no
 other tools**, which takes away the terminal, files, the web and the tools of
-Nerve. A strict chat has its MCP servers and nothing else. The button is lit
+Nerve. A strict chat has its MCP servers and nothing else, until you give it
+tools back: under the switch, **Add a tool** searches the built-in tools and
+the tools of Nerve by name and by what they do, and adds the one you pick. A
+tool's line shows when the pointer is on it, in the list and on its chip; the
+× of a chip takes the tool off. Each change is saved at once. The button is lit
 while the chat is limited.
 
 - A new chat takes the choice with its first message. In a chat that exists a

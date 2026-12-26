@@ -2139,6 +2139,9 @@ export const api = {
   /** The MCP servers that a job can be given or kept from. */
   listCronMcpServers: () =>
     request<{ servers: { name: string; type: string }[] }>('/cron/mcp-servers'),
+  /** The built-in tools and tools of Nerve that tools_only can name. */
+  listCronTools: () =>
+    request<{ tools: { name: string; source: 'built-in' | 'nerve'; description: string }[] }>('/cron/tools'),
   setCronJobMcp: (jobId: string, choice: { mode: 'all' | 'only' | 'exclude'; servers: string[] }) =>
     request<{ job_id: string }>(`/cron/jobs/${encodeURIComponent(jobId)}/mcp`, {
       method: 'PUT',

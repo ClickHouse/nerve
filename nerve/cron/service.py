@@ -3299,6 +3299,16 @@ class CronService:
                     servers.setdefault(row["name"], "plugin")
         return [{"name": name, "type": servers[name]} for name in sorted(servers)]
 
+    def tools(self) -> list[dict]:
+        """The tools that ``tools_only`` can name, with a line on each: the
+        built-in tools, then the tools of Nerve that the configuration serves
+        (:func:`~nerve.agent.tool_catalog.limitable_tools`)."""
+        from nerve.agent.backends.base import config_excluded_tools
+        from nerve.agent.tool_catalog import limitable_tools
+
+        specs = self.engine.registry.list(include_hoa=bool(self.config.houseofagents.enabled))
+        return limitable_tools(specs, config_excluded_tools(self.config, self.engine.library()))
+
     async def _change_job_file(
         self, job_id: str, plan_for: Callable[[CronJob, Path], CronTogglePlan],
         *, hand_edited: str = "",

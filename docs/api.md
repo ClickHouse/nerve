@@ -3048,6 +3048,21 @@ were used before.
 Response: { "servers": [ { "name": "notion", "type": "stdio" } ] }
 ```
 
+#### `GET /api/cron/tools`
+The tools that `tools_only` of a job or of a chat can name, each with a line on
+what it is for: the built-in tools that make sense in a limited session, then
+the tools of Nerve that the configuration serves (without those it leaves
+nothing to serve, such as `send_channel_message` while outbound is off), by
+name. `source` is `built-in` or `nerve`. The strict mode of the Cron page and
+of a chat's tools dialog offers them.
+
+```json
+Response: { "tools": [
+  { "name": "Bash", "source": "built-in", "description": "Runs shell commands: ..." },
+  { "name": "notify", "source": "nerve", "description": "Send an async notification to the user." }
+] }
+```
+
 #### `PUT /api/cron/jobs/{job_id}/mcp`
 Choose the MCP servers of an agent job (see
 [MCP servers of a job](cron.md#mcp-servers-of-a-job)). `mode` is `all`, `only` or

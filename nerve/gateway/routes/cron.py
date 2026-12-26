@@ -131,6 +131,15 @@ async def list_cron_mcp_servers():
     return {"servers": await _cron_service.mcp_servers() if _cron_service else []}
 
 
+@router.get("/api/cron/tools")
+async def list_cron_tools():
+    """The built-in tools and the tools of Nerve that ``tools_only`` of a job
+    or a chat can name, each with a line on what it is for."""
+    from nerve.gateway.server import _cron_service
+
+    return {"tools": _cron_service.tools() if _cron_service else []}
+
+
 class JobMcpRequest(BaseModel):
     mode: Literal["all", "only", "exclude"]
     servers: list[str] = []

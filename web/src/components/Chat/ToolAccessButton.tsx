@@ -38,9 +38,13 @@ export function ToolAccessButton({ access, strictOffered, disabled, lockedTitle,
   const [open, setOpen] = useState(false);
   const [saving, setSaving] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
-  const { mcpServers, loadMcpServers } = useCronStore();
+  const { mcpServers, tools, loadMcpServers, loadTools } = useCronStore();
 
-  useEffect(() => { if (open) void loadMcpServers(); }, [open, loadMcpServers]);
+  useEffect(() => {
+    if (!open) return;
+    void loadMcpServers();
+    void loadTools();
+  }, [open, loadMcpServers, loadTools]);
 
   const choice = choiceFrom(access);
   const toolsOnly = access?.tools_only ?? null;
@@ -77,6 +81,7 @@ export function ToolAccessButton({ access, strictOffered, disabled, lockedTitle,
           <ToolAccessControls
             subject="chat"
             mcpServers={mcpServers}
+            tools={tools}
             choice={choice}
             toolsOnly={toolsOnly}
             // The answer in the chat needs no tool.

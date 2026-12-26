@@ -75,6 +75,13 @@ export interface CronMcpChoice {
   servers: string[];
 }
 
+/** A tool that tools_only can name, with a line on what it is for. */
+export interface LimitableTool {
+  name: string;
+  source: 'built-in' | 'nerve';
+  description: string;
+}
+
 export interface CronJob {
   id: string;
   type: 'cron' | 'source';
@@ -222,6 +229,8 @@ interface CronState {
 
   /** The names of the MCP servers that a job can be given; null until loaded. */
   mcpServers: string[] | null;
+  /** The tools that tools_only can name; null until loaded. */
+  tools: LimitableTool[] | null;
   /** The job whose MCP servers or tools are being saved. */
   savingMcp: string | null;
   /** Why the last change of a job's MCP servers or tools failed. */
@@ -239,6 +248,7 @@ interface CronState {
   rotateSession: (jobId: string) => Promise<void>;
   setJobEnabled: (jobId: string, enabled: boolean) => Promise<void>;
   loadMcpServers: () => Promise<void>;
+  loadTools: () => Promise<void>;
   setJobMcp: (jobId: string, choice: CronMcpChoice) => Promise<void>;
   setJobTools: (jobId: string, tools: string[] | null) => Promise<void>;
   refresh: () => Promise<void>;
@@ -258,6 +268,7 @@ export const useCronStore = create<CronState>((set, get) => ({
   toggling: null,
   toggleError: null,
   mcpServers: null,
+  tools: null,
   savingMcp: null,
   mcpError: null,
 
@@ -368,6 +379,15 @@ export const useCronStore = create<CronState>((set, get) => ({
       set({ mcpServers: servers.map(server => server.name) });
     } catch (e) {
       console.error('Failed to load the MCP servers:', e);
+    }
+  },
+
+  loadTools: async () => {
+    try {
+      const { tools } = await api.listCronTools();
+      set({ tools: Array.isArray(tools) ? tools : null });
+    } catch (e) {
+      console.error('Failed to load the tools:', e);
     }
   },
 

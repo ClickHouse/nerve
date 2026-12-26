@@ -1,5 +1,6 @@
 import { useId } from 'react';
-import type { CronMcpChoice } from '../stores/cronStore';
+import type { CronMcpChoice, LimitableTool } from '../stores/cronStore';
+import { ToolPicker } from './ToolPicker';
 import { Select, Switch } from './ui';
 
 /** The choice that turns exactly `off` off, with later servers on or off. */
@@ -12,18 +13,21 @@ function choiceOf(names: string[], off: Set<string>, laterOn: boolean): CronMcpC
 /**
  * What a cron job or a chat can use: a switch for each MCP server, what happens
  * to a server that is added later, and whether it gets anything besides the
- * servers.
+ * servers. In strict mode it gets the tools of the list, which starts as
+ * `strictTools` and takes more from a search field.
  */
 export function ToolAccessControls({
-  subject, mcpServers, choice, toolsOnly, strictTools, strictOffered = true, saving, onChoice, onTools,
+  subject, mcpServers, tools, choice, toolsOnly, strictTools, strictOffered = true, saving, onChoice, onTools,
 }: {
   /** "job" or "chat", for the texts. */
   subject: string;
   /** The servers there are; null until they are loaded. */
   mcpServers: string[] | null;
+  /** The tools that strict mode can add; null until they are loaded. */
+  tools: LimitableTool[] | null;
   choice: CronMcpChoice;
   toolsOnly: string[] | null;
-  /** What the strict switch leaves besides the MCP servers. */
+  /** What the strict switch leaves besides the MCP servers when it is turned on. */
   strictTools: string[];
   /** The backend can keep to a list of tools. */
   strictOffered?: boolean;
@@ -94,9 +98,12 @@ export function ToolAccessControls({
           : toolsOnly === null
             ? `The ${subject} can also use the terminal, files, the web and the tools of Nerve.`
             : toolsOnly.length
-              ? `Besides its MCP servers, the ${subject} can use only: ${toolsOnly.join(', ')}.`
+              ? `Besides its MCP servers, the ${subject} can use only the tools below.`
               : `The ${subject} can use its MCP servers and nothing else.`}
       </p>
+      {strictOffered && toolsOnly !== null && (
+        <ToolPicker subject={subject} tools={tools} value={toolsOnly} disabled={saving} onChange={onTools} />
+      )}
     </>
   );
 }

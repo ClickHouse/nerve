@@ -250,6 +250,18 @@ jobs:
   [Tools of a chat](web-ui.md#tools-of-a-chat).
 
 On the Cron page, **Strict: no other tools** writes `tools_only: [notify]`.
+Under the switch, the tools of the list are chips: the × of one takes it off,
+and **Add a tool** searches the tools that `tools_only` can name, by name and
+by what they do (`GET /api/cron/tools`), and adds the one you pick. Each line
+shows when the pointer is on the tool. Each change rewrites `tools_only` and
+holds from the next run. Without `notify`, the sheet says that the job cannot
+send its result. A name in the file that is no tool shows as **unknown**.
+
+The field offers the built-in tools that make sense in a limited session
+(`Bash`, `Read`, `Write`, `Edit`, `NotebookEdit`, `WebFetch`, `WebSearch`,
+`Agent`, `ToolSearch`), with the backends that have each, and the tools of
+Nerve that the configuration serves. A name typed into the file by hand
+can be any other tool of the runtime.
 
 ## Job Fields
 

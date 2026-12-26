@@ -1,4 +1,5 @@
-import { act, render, screen } from '@testing-library/react';
+import { ClickUIProvider } from '@clickhouse/click-ui';
+import { act, render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import type { ToolAccess } from '../../types/chat';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -30,7 +31,11 @@ const VIRTUAL_ID = 'virtual-chat';
 const NOW = '2026-11-05T12:00:00Z';
 
 async function renderComposer() {
-  const view = render(<ChatInput onSend={vi.fn()} onStop={vi.fn(async () => {})} isStreaming={false} />);
+  const view = render(
+    <ClickUIProvider theme="dark" persistTheme={false}>
+      <ChatInput onSend={vi.fn()} onStop={vi.fn(async () => {})} isStreaming={false} />
+    </ClickUIProvider>,
+  );
   await act(async () => {});
   return view;
 }
@@ -59,6 +64,10 @@ beforeEach(() => {
   vi.mocked(api.updateSession).mockImplementation(async (id, data) => ({ id, ...data }));
   vi.mocked(api.createSession).mockReset();
   vi.mocked(api.listCronMcpServers).mockResolvedValue({ servers: [{ name: 'chrome', type: 'http' }, { name: 'mail', type: 'stdio' }] });
+  vi.mocked(api.listCronTools).mockResolvedValue({ tools: [
+    { name: 'Read', source: 'built-in', description: 'Reads files.' },
+    { name: 'notify', source: 'nerve', description: 'Send an async notification to the user.' },
+  ] });
   useChatStore.setState({
     drafts: {}, messages: [{ role: 'user', blocks: [{ type: 'text', content: 'go' }] }],
     archivedSessions: null, systemSessions: null, quoteDrafts: {},
@@ -117,6 +126,21 @@ describe('ChatInput tool access', () => {
     await user.click(await toggle('chrome'));
     await user.selectOptions(screen.getByLabelText('Servers added later'), 'On');
     expect(api.updateSession).toHaveBeenLastCalledWith(FX_SESSION_ID, { tool_access: null });
+  });
+
+  it('adds a tool to a strict chat from the search field, and takes it off', async () => {
+    const user = userEvent.setup();
+    realChat({ tools_only: [] });
+    await renderComposer();
+    await user.click(button());
+    const field = await screen.findByRole('combobox', { name: 'Add a tool' });
+    await vi.waitFor(() => expect(field).not.toBeDisabled());
+    await user.type(field, 'read');
+    await user.click(within(screen.getByRole('listbox')).getByRole('option', { name: /Read/ }));
+    expect(api.updateSession).toHaveBeenLastCalledWith(FX_SESSION_ID, { tool_access: { tools_only: ['Read'] } });
+
+    await user.click(await screen.findByRole('button', { name: 'Remove Read' }));
+    expect(api.updateSession).toHaveBeenLastCalledWith(FX_SESSION_ID, { tool_access: { tools_only: [] } });
   });
 
   it('says why the server refused a change', async () => {

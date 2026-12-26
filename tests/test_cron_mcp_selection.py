@@ -450,6 +450,56 @@ class TestToolsOnly:
             assert (await client.put("/api/cron/jobs/digest/tools", json={})).status_code == 422
 
     @pytest.mark.asyncio
+    async def test_the_tools_to_choose_from(self, svc, bypass_auth, monkeypatch):  # noqa: F811
+        from nerve.agent.tool_catalog import BUILTIN_TOOLS
+        from nerve.agent.tools import build_default_registry
+
+        monkeypatch.setattr("nerve.gateway.server._cron_service", svc)
+        monkeypatch.setattr(
+            "nerve.agent.backends.base.config_excluded_tools",
+            lambda config, library: {"send_channel_message"},
+        )
+        svc.engine.registry = build_default_registry()
+        svc.engine.library = lambda: None
+        svc.config.houseofagents.enabled = False
+        async with _client(bypass_auth) as client:
+            tools = (await client.get("/api/cron/tools")).json()["tools"]
+
+        names = [tool["name"] for tool in tools]
+        built_in = [name for name, _ in BUILTIN_TOOLS]
+        assert names[: len(built_in)] == built_in
+        assert {t["source"] for t in tools[: len(built_in)]} == {"built-in"}
+        nerve = names[len(built_in):]
+        assert nerve == sorted(nerve) and len(set(names)) == len(names)
+        assert "notify" in nerve and "task_create" in nerve
+        assert "send_channel_message" not in names
+        assert not [name for name in names if name.startswith("hoa_")]
+        notify = next(t for t in tools if t["name"] == "notify")
+        assert notify == {
+            "name": "notify", "source": "nerve",
+            "description": "Send an async notification to the user.",
+        }
+        assert all(tool["description"] and "\n" not in tool["description"] for tool in tools)
+
+    @pytest.mark.parametrize(("text", "line"), [
+        ("Send it. Then more.", "Send it."),
+        ("Read the messages, e.g. of a thread. More.", "Read the messages, e.g. of a thread."),
+        ("No stop at all", "No stop at all"),
+        ("One\nline wrapped.\n\nA second paragraph.", "One line wrapped."),
+        ("Version 1.2 of it. More.", "Version 1.2 of it."),
+    ])
+    def test_the_line_of_a_tool_of_nerve(self, text, line):
+        from nerve.agent.tool_catalog import first_sentence
+
+        assert first_sentence(text) == line
+
+    def test_a_long_line_is_cut(self):
+        from nerve.agent.tool_catalog import first_sentence
+
+        line = first_sentence("word " * 100, limit=40)
+        assert len(line) <= 40 and line.endswith("…")
+
+    @pytest.mark.asyncio
     async def test_a_backend_that_cannot_limit_runs_no_turn(self, db, tmp_path):
         engine, backend = _engine(db, tmp_path)
         with pytest.raises(RuntimeError, match="tools_only"):
