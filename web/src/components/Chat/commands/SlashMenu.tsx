@@ -84,7 +84,7 @@ const Key = ({ children }: { children: ReactNode }) => (
 function CommandRow({ command }: { command: SlashCommand }) {
   return (
     <>
-      <span className={cx('min-w-28 shrink-0 font-medium', command.blocked ? 'text-text-faint' : 'text-text')}>
+      <span className={cx('min-w-28 max-w-full shrink-0 truncate font-medium', command.blocked ? 'text-text-faint' : 'text-text')}>
         /{command.name}
         {command.kind === 'text' && <span className="font-normal text-text-muted"> {command.argument}</span>}
       </span>

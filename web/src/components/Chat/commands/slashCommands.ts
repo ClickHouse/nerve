@@ -55,7 +55,14 @@ export interface TextCommand extends CommandBase {
   run: (text: string) => void;
 }
 
-export type SlashCommand = OptionsCommand | ActionCommand | TextCommand;
+/** A skill. It goes to the agent as a message that starts with its name, with
+ *  the text that the person puts after it. */
+export interface SkillCommand extends CommandBase {
+  kind: 'skill';
+  skillId: string;
+}
+
+export type SlashCommand = OptionsCommand | ActionCommand | TextCommand | SkillCommand;
 
 /**
  * What a text that starts with a slash asks for: a command whose name is still
@@ -78,12 +85,19 @@ export function findCommand(commands: SlashCommand[], name: string): SlashComman
   return commands.find(c => same(c.name, name));
 }
 
-/** The commands whose name has `query` in it. Names that start with it come first. */
+/** How well `query` names the command: 0 is its name, 1 the start of it, 2 a
+ *  part of it, 3 no part of it. */
+export function nameRank(command: SlashCommand, query: string): number {
+  if (same(command.name, query)) return 0;
+  const at = command.name.toLowerCase().indexOf(query.toLowerCase());
+  return at === 0 ? 1 : at > 0 ? 2 : 3;
+}
+
+/** The commands whose name has `query` in it: the built-in ones, then the
+ *  skills. In each group, the names that start with it come first. */
 export function matchCommands(commands: SlashCommand[], query: string): SlashCommand[] {
-  const q = query.toLowerCase();
-  const at = (c: SlashCommand) => c.name.toLowerCase().indexOf(q);
-  const matches = commands.filter(c => at(c) >= 0);
-  return [...matches.filter(c => at(c) === 0), ...matches.filter(c => at(c) > 0)];
+  const order = (c: SlashCommand) => (c.group ? 4 : 0) + nameRank(c, query);
+  return commands.filter(c => nameRank(c, query) < 3).sort((a, b) => order(a) - order(b));
 }
 
 /** The options that have every word of `query` in their label or keywords. */

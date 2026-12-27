@@ -32,7 +32,8 @@ from fastapi.staticfiles import StaticFiles
 
 from nerve import paths
 from nerve.agent.agents.emitter import agent_channel
-from nerve.agent.engine import AgentEngine, NotAcceptingTurnsError, SessionClosedError
+from nerve.agent.engine import AgentEngine, NotAcceptingTurnsError, SessionClosedError, turn_options
+from nerve.agent.skill_command import SkillCommandError
 from nerve.agent.sessions import SessionNotFoundError
 from nerve.agent.streaming import broadcaster
 from nerve.config import EXTERNAL_VERIFICATION_LOG, NerveConfig, get_config
@@ -229,6 +230,14 @@ def _client_msg_id(raw: Any) -> str | None:
         return None
     raw = raw.strip()
     return raw if raw and len(raw) <= _MAX_CLIENT_MSG_ID else None
+
+
+async def _run_with_note(engine: AgentEngine, note: str | None, **run: Any) -> str:
+    """The body of a run's task, with ``note`` in the model's input of the
+    turn (see :func:`turn_options`)."""
+    with turn_options(note=note):
+        return await engine.run(**run)
+
 
 WS_ACCOUNT_DISABLED_CODE = 1008
 WS_ACCOUNT_DISABLED_REASON = "Account disabled"
@@ -1552,6 +1561,21 @@ def create_app() -> FastAPI:
                         })
                         continue
 
+                    # ``skill``: the message starts this skill. Its
+                    # instructions go to the model with the message.
+                    skill_note = None
+                    if data.get("skill"):
+                        try:
+                            skill_note = await _engine.skill_command_note(session_id, data["skill"])
+                        except SkillCommandError as e:
+                            await websocket.send_json({
+                                "type": "error",
+                                "session_id": session_id,
+                                "error": str(e),
+                                "client_msg_id": client_msg_id,
+                            })
+                            continue
+
                     # The person's own message into an archived chat opens
                     # it again (an ``unarchived`` event in their name). Every
                     # other run in an archived session is refused.
@@ -1589,7 +1613,8 @@ def create_app() -> FastAPI:
                     # holds the lock. The message is this connection's
                     # person, fixed at accept — never re-read mid-stream.
                     task = asyncio.create_task(
-                        _engine.run(
+                        _run_with_note(
+                            _engine, skill_note,
                             session_id=session_id,
                             user_message=user_text,
                             source="web",

@@ -7,6 +7,7 @@ import type { QuoteAction, QuoteEntry } from '../../stores/chatStore';
 import { useAgentStore } from '../../stores/agentStore';
 import { useContextPanelStore } from '../../stores/contextPanelStore';
 import { useSideQuestionStore } from '../../stores/sideQuestionStore';
+import { useSkillsStore } from '../../stores/skillsStore';
 import { useStarredModels } from '../../stores/starredModelsStore';
 import { useIsTouch } from '../../hooks/useMediaQuery';
 import { dockLine } from '../../stores/helpers/agentSelectors';
@@ -20,6 +21,7 @@ import { DaybreakToggle } from './DaybreakToggle';
 import { ModelSelector } from './ModelSelector';
 import { contextTokens, sizeLabel, windowSizes } from './contextUsage';
 import { modelOptions, otherModelsNote } from './commands/modelOptions';
+import { skillCommands } from './commands/skillCommands';
 import { SLASH_MENU_ID, SlashMenu, slashRowId } from './commands/SlashMenu';
 import type { SlashCommand } from './commands/slashCommands';
 import { useSlashMenu } from './commands/useSlashMenu';
@@ -89,6 +91,11 @@ type RewriteFlowState =
   | { status: 'ready'; original: string; rewritten: string; model: string }
   | { status: 'error'; original: string; message: string };
 
+interface SendOptions {
+  queue?: boolean;
+  skill?: string;
+}
+
 interface AttachmentFile {
   id: string;
   file: File;
@@ -101,8 +108,9 @@ interface AttachmentFile {
 
 export function ChatInput({ onSend, onStop, isStreaming, disabled, seed = null }: {
   /** `opts.queue`: the message waits for the running turn to end, also on a
-   *  runtime that can take it into the turn. */
-  onSend: (message: string, fileIds?: string[], imageBlocks?: Array<{ url: string; filename: string; media_type: string }>, opts?: { queue?: boolean }) => void;
+   *  runtime that can take it into the turn. `opts.skill`: the id of the
+   *  skill that the message starts. */
+  onSend: (message: string, fileIds?: string[], imageBlocks?: Array<{ url: string; filename: string; media_type: string }>, opts?: SendOptions) => void;
   /** Stop the turn; the store's stop is async (it answers with what happened). */
   onStop: () => void | Promise<void>;
   /** A turn is running. Typing and sending stay possible. On a runtime that
@@ -346,6 +354,7 @@ export function ChatInput({ onSend, onStop, isStreaming, disabled, seed = null }
   // the header's context popover offer, under the same conditions.
   const contextUsage = useChatStore(s => s.contextUsage);
   const starredModels = useStarredModels(s => s.starred);
+  const skills = useSkillsStore(s => s.skills);
   const buildCommands = (): SlashCommand[] => {
     const backendOrder = backendOptions.map(o => o.id);
     // A change of the model or the effort restarts the runtime.
@@ -404,10 +413,17 @@ export function ChatInput({ onSend, onStop, isStreaming, disabled, seed = null }
         run: question => useSideQuestionStore.getState().start(activeSession, question),
       });
     }
-    return commands;
+    return [...commands, ...skillCommands(skills, commands)];
   };
   // Built only while the text is a command: the lists are of no use otherwise.
-  const commands = input.startsWith('/') ? buildCommands() : NO_COMMANDS;
+  const isCommand = input.startsWith('/');
+  const commands = isCommand ? buildCommands() : NO_COMMANDS;
+  // Loaded before the first command, so that a name typed fast is known. The
+  // skills can change at any time, so each new command reads them again.
+  useEffect(() => {
+    const store = useSkillsStore.getState();
+    if (isCommand || store.skills.length === 0) void store.loadSkills();
+  }, [isCommand]);
   /** Replace the text, with the caret at its end. */
   const replaceText = (text: string) => {
     setInput(text);
@@ -653,9 +669,11 @@ export function ChatInput({ onSend, onStop, isStreaming, disabled, seed = null }
       parts.push(instr ? `${blockquote}\n${label}: ${instr}` : blockquote);
     }
 
-    if (input.trim()) {
-      parts.push(input.trim());
-    }
+    const text = input.trim();
+    // The text of a skill comes first, so that a message that comes back into
+    // the composer (edited, refused, recalled) still starts the skill.
+    if (text && slash.skillId) parts.unshift(text);
+    else if (text) parts.push(text);
 
     return parts.join('\n\n');
   };
@@ -672,7 +690,7 @@ export function ChatInput({ onSend, onStop, isStreaming, disabled, seed = null }
   const enterSends = !useIsTouch();
 
   /** Actually dispatch a message (with current attachments) and reset the composer. */
-  const dispatchSend = (message: string, opts?: { queue?: boolean }) => {
+  const dispatchSend = (message: string, opts?: SendOptions) => {
     const fileIds = attachments.filter(a => a.uploadedId).map(a => a.uploadedId!);
     const imageBlocks = attachments
       .filter(a => a.uploadedId && a.uploadedMeta?.file_type === 'image')
@@ -737,8 +755,10 @@ export function ChatInput({ onSend, onStop, isStreaming, disabled, seed = null }
     const message = composeMessage();
     if (!message && attachments.length === 0) return;
 
+    // The text of a skill is its input, so it stays as it is.
+    const skill = slash.skillId ?? undefined;
     // First message of a new chat with rewrite on → preview instead of send.
-    const shouldRewrite =
+    const shouldRewrite = !skill &&
       rewriteAvailable && rewriteEnabled && isNewChat && rewrite.status === 'idle' &&
       message.trim().length >= REWRITE_MIN_CHARS && message.length <= REWRITE_MAX_CHARS;
     if (shouldRewrite) {
@@ -746,7 +766,7 @@ export function ChatInput({ onSend, onStop, isStreaming, disabled, seed = null }
       return;
     }
 
-    dispatchSend(message, { queue });
+    dispatchSend(message, { queue, skill });
   };
 
   /** "Stop turn and send": the message queues behind the stopping turn and runs next. */

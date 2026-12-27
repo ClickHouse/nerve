@@ -24,6 +24,7 @@ const { useAgentStore } = await import('../../stores/agentStore');
 const { useChatStore } = await import('../../stores/chatStore');
 const { useContextPanelStore } = await import('../../stores/contextPanelStore');
 const { useSideQuestionStore } = await import('../../stores/sideQuestionStore');
+const { useSkillsStore } = await import('../../stores/skillsStore');
 const { useStarredModels } = await import('../../stores/starredModelsStore');
 const { FX_COMPLETED, FX_SESSION_ID, FX_WAVE, makeAgentStoreSeed } = await import('../../test/agentFixtures');
 const { ChatInput } = await import('./ChatInput');
@@ -64,6 +65,8 @@ beforeEach(() => {
   vi.mocked(api.updateSession).mockClear();
   vi.mocked(api.askSideQuestion).mockReset().mockResolvedValue({ answer: 'Because of the **rate limit**.' });
   useSideQuestionStore.setState({ cards: {} });
+  vi.mocked(api.listSkills).mockReset().mockResolvedValue({ skills: [], library: null });
+  useSkillsStore.setState({ skills: [] });
   useStarredModels.setState({ starred: [] });
   useContextPanelStore.setState({ request: null });
   useChatStore.setState({
@@ -366,5 +369,113 @@ describe('/btw', () => {
     expect(card()).toBeNull();
     act(() => useChatStore.setState({ activeSession: FX_SESSION_ID }));
     expect(card()).not.toBeNull();
+  });
+});
+
+describe('skills', () => {
+  const skill = (id: string, extra: object = {}) => ({
+    id, name: id, description: `About ${id}`, version: 1, enabled: true, source: 'workspace',
+    user_invocable: true, model_invocable: true, allowed_tools: null, total_invocations: 0, success_count: 0,
+    avg_duration_ms: null, last_used: null, created_at: '', updated_at: '', ...extra,
+  });
+  const offer = (...skills: ReturnType<typeof skill>[]) =>
+    vi.mocked(api.listSkills).mockResolvedValue({ skills, library: null });
+
+  it('lists the skills that a person can start, below the commands', async () => {
+    offer(
+      skill('release-notes'), skill('off', { enabled: false }), skill('agent-only', { user_invocable: false }),
+      skill('@org/no-files', { failed: true }), skill('@org/deploy', { source: 'library' }),
+      // A name that is taken: the id of the library skill, and no row for an own skill.
+      skill('@org/release-notes', { source: 'library' }), skill('context'),
+    );
+    const user = await renderComposer();
+    await user.keyboard('/');
+    await screen.findByText('Skills');
+    expect(rows().slice(5)).toEqual([
+      '/@org/release-notesAbout @org/release-notes@org',
+      '/deployAbout @org/deploy@org',
+      '/release-notesAbout release-notes',
+    ]);
+  });
+
+  it('completes the name, and sends the skill with the text after it', async () => {
+    offer(skill('@org/release-notes', { source: 'library' }));
+    const user = await renderComposer();
+    await user.keyboard('/rel');
+    await screen.findByText('Skills');
+    await user.keyboard('{Enter}');
+    expect(box()).toHaveValue('/release-notes ');
+    expect(onSend).not.toHaveBeenCalled();
+    await user.keyboard('for v2');
+    expect(menu()).toBeNull();
+    await user.keyboard('{Enter}');
+    expect(onSend).toHaveBeenCalledExactlyOnceWith(
+      '/release-notes for v2', undefined, undefined, { queue: false, skill: '@org/release-notes' });
+    expect(box()).toHaveValue('');
+  });
+
+  it('knows a skill name that is pasted and sent at once, and puts it before the quote cards', async () => {
+    offer(skill('release-notes'));
+    useChatStore.setState({ quoteDrafts: { [FX_SESSION_ID]: [
+      { id: 'q-1', text: 'quoted', action: 'note', instruction: '' },
+    ] } });
+    const user = await renderComposer();
+    vi.mocked(api.listSkills).mockReturnValue(new Promise(() => {}));
+    await user.paste('/release-notes v2');
+    await user.keyboard('{Enter}');
+    expect(onSend).toHaveBeenLastCalledWith(
+      '/release-notes v2\n\n> quoted', undefined, undefined, { queue: false, skill: 'release-notes' });
+  });
+
+  it('sends a skill without text by its full name', async () => {
+    offer(skill('release'), skill('release-notes'));
+    const user = await renderComposer();
+    await user.keyboard('/release');
+    await screen.findByText('Skills');
+    await user.keyboard('{ArrowDown}{Enter}');
+    expect(box()).toHaveValue('/release-notes ');
+    await user.clear(box());
+    await user.keyboard('/release{Enter}');
+    expect(onSend).toHaveBeenCalledExactlyOnceWith(
+      '/release', undefined, undefined, { queue: false, skill: 'release' });
+  });
+
+  it('is a message without the skill after Escape, and with it from the prompt history', async () => {
+    offer(skill('release-notes'));
+    useChatStore.setState({ messages: [{ role: 'user', blocks: [{ type: 'text', content: '/release-notes v1' }] }] });
+    const user = await renderComposer();
+    await user.keyboard('/release-notes');
+    await screen.findByText('Skills');
+    await user.keyboard('{Escape}{Enter}');
+    expect(onSend).toHaveBeenLastCalledWith('/release-notes', undefined, undefined, { queue: false, skill: undefined });
+    await user.keyboard('{ArrowUp}{Enter}');
+    expect(onSend).toHaveBeenLastCalledWith(
+      '/release-notes v1', undefined, undefined, { queue: false, skill: 'release-notes' });
+  });
+
+  it('goes into a running turn, or waits for its end with Ctrl+Enter', async () => {
+    offer(skill('release-notes'));
+    useAgentStore.setState({ capabilities: { ...useAgentStore.getState().capabilities, steer: true } });
+    const user = await renderComposer(true);
+    await user.keyboard('/release-notes');
+    await screen.findByText('Skills');
+    await user.keyboard('{Enter}');
+    expect(onSend).toHaveBeenLastCalledWith('/release-notes', undefined, undefined, { queue: false, skill: 'release-notes' });
+    await user.keyboard('/release-notes{Control>}{Enter}{/Control}');
+    expect(onSend).toHaveBeenLastCalledWith('/release-notes', undefined, undefined, { queue: true, skill: 'release-notes' });
+  });
+
+  it('selects the skill that the text names best before a command that only contains the text', async () => {
+    offer(skill('del'), skill('compact-notes'));
+    const user = await renderComposer(true);
+    await user.keyboard('/del');
+    await screen.findByText('Skills');
+    expect(rows()[0]).toContain('/model');
+    expect(selected()).toHaveTextContent('/del');
+    // The full name of a command that cannot run now stays selected.
+    await user.clear(box());
+    await user.keyboard('/compact{Enter}');
+    expect(selected()).toHaveTextContent('/compact');
+    expect(box()).toHaveValue('/compact');
   });
 });

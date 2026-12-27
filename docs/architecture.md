@@ -245,7 +245,8 @@ tools that a backend-managed agent calls through the MCP endpoint.
 Each row of `skill_usage` records the skill id, the session, the source, the
 version and the digest (NULL when the source gives none), and an `action`:
 `get` for `skill_get`, `create` for `skill_create`, `update` for
-`skill_update`. The statistics in the API (`total_invocations`,
+`skill_update`. `invoked_by` is `model` for a tool call, and `user` for a
+skill that a person starts from the web chat (`/<skill>`). The statistics in the API (`total_invocations`,
 `success_count`, `avg_duration_ms`, `last_used`) count only `get`.
 
 #### On and off

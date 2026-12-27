@@ -584,14 +584,14 @@ interface ChatState {
   requestSearchFocus: () => void;
   /** Send a message. While a turn streams it goes into that turn where the
    *  runtime can take it, else it is queued on the server; with
-   *  `{ queue: true }` it is always queued. The agent store tracks it as a
-   *  pending send meanwhile. Resolves to the id of the session that got the
+   *  `{ queue: true }` it is always queued. `skill` is the id of a skill that
+   *  it starts. The agent store tracks it as a pending send meanwhile. Resolves to the id of the session that got the
    *  message, or null when the message could not be sent. */
   sendMessage: (
     content: string,
     fileIds?: string[],
     imageBlocks?: Array<{ url: string; filename: string; media_type: string }>,
-    opts?: { queue?: boolean },
+    opts?: { queue?: boolean; skill?: string },
   ) => Promise<string | null>;
   /** Start a new chat with the default backend and model, open it and send
    *  `content` to it. The unsent new chat, its draft and its settings stay
@@ -1936,7 +1936,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
     }
   },
 
-  sendMessage: async (content: string, fileIds?: string[], imageBlocks?: Array<{ url: string; filename: string; media_type: string }>, opts?: { queue?: boolean }) => {
+  sendMessage: async (content: string, fileIds?: string[], imageBlocks?: Array<{ url: string; filename: string; media_type: string }>, opts?: { queue?: boolean; skill?: string }) => {
     let session = get().activeSession;
     // Only a send while a turn streams goes into it. A send while idle that
     // reaches the server during a turn (a socket that reconnects, another
@@ -1961,7 +1961,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
       // steering or queued, then until it is delivered, starts (it then
       // becomes a bubble) or is cancelled.
       useAgentStore.getState().addPendingSend({ clientMsgId, content, blocks, at: Date.now() });
-      if (ws.sendMessage(content, session, fileIds, clientMsgId, mode) === 'dropped') {
+      if (ws.sendMessage(content, session, fileIds, clientMsgId, mode, opts?.skill) === 'dropped') {
         useAgentStore.getState().dropPendingSend(clientMsgId);
         set((state) => ({
           messages: [...state.messages, {
@@ -2010,7 +2010,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
     // No per-message model override: the session row is the source of
     // truth (bound at creation for new chats, PATCHed by setSessionModel
     // for existing ones), so a pick in another chat can never leak here.
-    const status = ws.sendMessage(content, session, fileIds, clientMsgId, mode);
+    const status = ws.sendMessage(content, session, fileIds, clientMsgId, mode, opts?.skill);
     if (status === 'dropped') {
       // The message could not reach the server. Revert the optimistic
       // state and surface the failure inline so the user knows to retry.

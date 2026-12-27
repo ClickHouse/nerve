@@ -3187,7 +3187,11 @@ fresh.
 // did not read (the turn was interrupted first) is queued when the turn
 // ends. A steer without client_msg_id gets one from the server ("srv_…"),
 // in its echo and its delivery.
-{ type: "message", content: "Hello", session_id: "main", file_ids?: [], model?: "…", client_msg_id?: "4b6f…", mode?: "steer" | "queue" }
+// skill (optional): the id of a skill that the message starts. The model gets
+// the skill's instructions with the message, as skill_get gives them; the
+// stored message is content alone. A skill that is off, or that the session
+// does not have, gets an error event, and the message does not run.
+{ type: "message", content: "Hello", session_id: "main", file_ids?: [], model?: "…", client_msg_id?: "4b6f…", mode?: "steer" | "queue", skill?: "release-notes" }
 
 // Stop the session's turn; background agents keep running (records a
 // stop_requested session event for the connection's person). The web UI
