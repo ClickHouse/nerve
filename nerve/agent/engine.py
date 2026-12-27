@@ -65,7 +65,7 @@ from nerve.agent.backends import (
     TurnRefusedError,
     build_backends,
 )
-from nerve.agent.backends.base import ContextLostError
+from nerve.agent.backends.base import SIDE_QUESTION_SECONDS, ContextLostError
 from nerve.agent.backends.events import COMPACT_BOUNDARY, TurnStatus
 from nerve.agent.cache_policy import resolve_cache_ttl
 from nerve.agent.context_window import (
@@ -229,6 +229,16 @@ class SessionClosedError(RuntimeError):
 # A compact turn that ended with no COMPACT_BOUNDARY: the runtime had no
 # messages.
 _NOTHING_TO_COMPACT = "Nothing to compact yet."
+
+
+class SideQuestionError(RuntimeError):
+    """``AgentEngine.ask_side_question`` has no answer. ``code``:
+    ``unavailable`` (see :meth:`AgentEngine.can_ask_side_question`), ``busy``
+    (too many side questions run in the session) or ``failed``."""
+
+    def __init__(self, code: str, message: str) -> None:
+        super().__init__(message)
+        self.code = code
 
 
 class CompactError(RuntimeError):
@@ -708,6 +718,8 @@ class AgentEngine:
         # Sessions whose answer to the first message gets an outcome title when it ends.
         self._titles_due: set[str] = set()
         self._session_locks: dict[str, asyncio.Lock] = {}
+        # The tasks of the side questions that run now, by session.
+        self._side_questions: dict[str, set[asyncio.Task]] = {}
         # Idle stream watchers — one per live SDK client. Between run()
         # calls nothing reads the SDK message stream, but the CLI keeps
         # producing: background tasks (Bash/Agent run_in_background,
@@ -3162,9 +3174,12 @@ class AgentEngine:
         return self._accepting_turns
 
     def stop_accepting_turns(self) -> None:
-        """Make run() refuse every new turn. Running turns continue."""
+        """Make run() refuse every new turn, and end the side questions that
+        run. Running turns continue."""
         if self._accepting_turns:
             self._accepting_turns = False
+            for task in [t for tasks in self._side_questions.values() for t in tasks]:
+                task.cancel()
             logger.info("Engine no longer accepts new turns")
 
     async def drain(self, timeout: float) -> bool:
@@ -4594,12 +4609,23 @@ class AgentEngine:
         return session
 
     async def can_compact(self, session_id: str) -> bool:
-        """Compact can run on the session: it has a live client whose backend
-        can compact, or it has no live client and a stored native
-        conversation on such a backend, which the compact resumes as a
-        message does. Archived and satellite sessions cannot compact."""
+        """Compact can run on the session (see :meth:`_conversation_can`)."""
+        return await self._conversation_can(session_id, "supports_compact")
+
+    async def can_ask_side_question(self, session_id: str) -> bool:
+        """A side question can be asked on the session (see
+        :meth:`_conversation_can`)."""
+        return await self._conversation_can(session_id, "supports_side_question")
+
+    async def _conversation_can(self, session_id: str, capability: str) -> bool:
+        """The session has a live client whose backend has ``capability``, or
+        no live client and a stored native conversation on such a backend,
+        which a client resumes as for a message. Never an archived or
+        satellite session."""
         if self.sessions.get_client(session_id) is not None:
-            return self._backend_for_live_session(session_id).capabilities.supports_compact
+            return bool(getattr(
+                self._backend_for_live_session(session_id).capabilities, capability,
+            ))
         session = await self.db.get_session(session_id)
         if (
             not session
@@ -4612,7 +4638,7 @@ class AgentEngine:
             backend = self._backend_for(session, "web")
         except RuntimeError:  # the session's backend is not configured
             return False
-        return bool(backend.capabilities.supports_compact)
+        return bool(getattr(backend.capabilities, capability))
 
     async def context_usage(self, session_id: str) -> dict | None:
         """The live client's context use by category (the
@@ -4696,6 +4722,113 @@ class AgentEngine:
         if outcome.error == _NOTHING_TO_COMPACT:
             raise CompactError("nothing_to_compact", _NOTHING_TO_COMPACT)
         raise CompactError("failed", f"Compact failed: {outcome.error or 'no detail'}")
+
+    # Side questions that can run in one session at the same time.
+    _MAX_SIDE_QUESTIONS = 3
+
+    async def ask_side_question(
+        self, session_id: str, question: str, history: list[tuple[str, str]],
+    ) -> str:
+        """The answer to a question about the session's conversation, given
+        outside of it: no turn, no message, no event to the clients. It can
+        run while a turn runs. ``history``: the earlier questions of the same
+        exchange with their answers.
+
+        With no live client, it starts one that resumes the conversation.
+        What it used is recorded for the session.
+
+        Raises:
+            SideQuestionError: there is no answer (see its ``code``).
+        """
+        if not self._accepting_turns:
+            raise NotAcceptingTurnsError()
+        tasks = self._side_questions.setdefault(session_id, set())
+        if len(tasks) >= self._MAX_SIDE_QUESTIONS:
+            raise SideQuestionError(
+                "busy", "Other side questions run in this chat. Try again when they end.",
+            )
+        task = asyncio.current_task()
+        tasks.add(task)
+        try:
+            async with asyncio.timeout(SIDE_QUESTION_SECONDS):
+                if not await self.can_ask_side_question(session_id):
+                    raise SideQuestionError(
+                        "unavailable", "This chat has no conversation to ask about.",
+                    )
+                client = await self._side_question_client(session_id)
+                # The idle sweep must not stop the runtime under the question.
+                self.sessions.touch(session_id)
+                answer = await client.side_question(question, history)
+        except asyncio.CancelledError:
+            if self._accepting_turns:
+                raise
+            task.uncancel()  # stop_accepting_turns() ended the question
+            raise NotAcceptingTurnsError() from None
+        except SideQuestionError:
+            raise
+        except ContextLostError as e:
+            raise SideQuestionError(
+                "unavailable", "The agent no longer has the earlier history of this chat.",
+            ) from e
+        except TimeoutError as e:
+            raise SideQuestionError(
+                "failed", f"No answer in {SIDE_QUESTION_SECONDS:.0f} seconds.",
+            ) from e
+        except Exception as e:  # noqa: BLE001 (the asker gets the reason)
+            logger.warning("Side question failed for session %s: %s", session_id, e)
+            raise SideQuestionError("failed", f"No answer: {str(e) or 'no detail'}") from e
+        finally:
+            tasks.discard(task)
+            if not tasks:
+                self._side_questions.pop(session_id, None)
+        if answer.usage is not None and answer.usage.usage is not None:
+            await self._record_side_usage(session_id, answer.usage)
+        if answer.error or not answer.text:
+            raise SideQuestionError(
+                "failed", f"No answer: {answer.error or 'the model gave no answer'}",
+            )
+        return answer.text
+
+    async def _side_question_client(self, session_id: str) -> AgentClient:
+        """The session's live client. With none, one is built that resumes
+        the conversation, with the run lock held; when a turn holds the lock,
+        it builds the client."""
+        lock = self._session_locks.setdefault(session_id, asyncio.Lock())
+        while True:
+            client = self.sessions.get_client(session_id)
+            if client is not None and client.is_alive():
+                return client
+            if not lock.locked():
+                async with self._holding_run_lock(session_id, lock):
+                    if closed := (
+                        self.sessions.closing_reason(session_id)
+                        or await self.db.closed_session_reason(session_id)
+                    ):
+                        raise SideQuestionError("unavailable", str(SessionClosedError(closed)))
+                    with turn_options(strict_resume=True):
+                        return await self._get_or_create_client(session_id, "web", None)
+            await asyncio.sleep(0.1)
+
+    async def _record_side_usage(self, session_id: str, turn: TurnCompleted) -> None:
+        """Record what a side question used, as one usage row of the session
+        and in its cost."""
+        usage = turn.usage.to_anthropic_shape()
+        await self.db.record_turn_usage(
+            session_id=session_id,
+            input_tokens=usage.get("input_tokens", 0),
+            output_tokens=usage.get("output_tokens", 0),
+            cache_creation=usage.get("cache_creation_input_tokens", 0),
+            cache_read=usage.get("cache_read_input_tokens", 0),
+            max_context=turn.context_window or 0,
+            model=turn.model,
+            cost_usd=turn.total_cost_usd,
+            cost_basis=turn.cost_basis,
+            estimated_cost_usd=turn.estimated_cost_usd,
+            duration_ms=turn.duration_ms,
+            num_turns=turn.num_turns or 1,
+        )
+        if turn.total_cost_usd:
+            await self.db.add_session_cost(session_id, turn.total_cost_usd)
 
     async def resume_enrolled_sessions(self) -> int:
         """Re-drive sessions enrolled via ``nerve restart --resume`` on startup.
@@ -5687,10 +5820,6 @@ class AgentEngine:
             #   API-equivalent estimate. Cumulative bookkeeping stays untouched.
             from nerve.db.usage import compute_turn_cost, extract_cache_ttl_split
             sdk_cost = (st.result_meta or {}).get("total_cost_usd")
-            current_session_cost = (
-                session_record.get("total_cost_usd", 0) if session_record else 0
-            ) or 0
-
             cost_is_cumulative = self._backend_for_live_session(
                 session_id,
             ).capabilities.cost_is_cumulative
@@ -5766,10 +5895,8 @@ class AgentEngine:
                 web_fetch_requests=web_fetch,
             )
 
-            # Update total_cost_usd on the session
-            await self.db.update_session_fields(session_id, {
-                "total_cost_usd": current_session_cost + (turn_cost or 0.0),
-            })
+            if turn_cost:
+                await self.db.add_session_cost(session_id, turn_cost)
 
         # The turn's cost is now recorded — settled Workflow snapshots must
         # leave the live registry or budget metering double-counts them.

@@ -54,6 +54,9 @@ named model/list entries an ``availableAccessPrograms`` of that value, as
 a newer codex-cli does (0.164). Unset, no entry has the key (the 0.153
 shape).
 
+FAKE_CODEX_MCP_SERVERS (names, comma-separated) are the MCP servers that
+mcpServerStatus/list reports. Unset, there are none.
+
 FAKE_CODEX_SAVED_DAYBREAK (JSON: true, false or null) is what the thread
 of a thread/resume or thread/fork answer has saved as ``daybreakEnabled``
 (0.164). Unset, the thread has no such key (the 0.153 shape).
@@ -192,7 +195,10 @@ def _log_request(method: str, params) -> None:
     home = os.environ.get("CODEX_HOME")
     if home:
         with open(os.path.join(home, "requests.jsonl"), "a") as fh:
-            fh.write(json.dumps({"method": method, "params": params}) + "\n")
+            entry = {"method": method, "params": params}
+            if method == "initialize":
+                entry["config"] = _config_overrides()
+            fh.write(json.dumps(entry) + "\n")
 
 
 def _resumed_thread(thread_id: str) -> dict:
@@ -581,6 +587,8 @@ def main() -> None:
                 respond_error(req_id, -32600, "no rollout found for thread")
             elif MODE == "resume_auth_fail":
                 respond_error(req_id, 401, "authentication expired")
+            elif method == "thread/fork" and msg["params"].get("ephemeral"):
+                respond(req_id, {"thread": {"id": "th_side", "ephemeral": True}})
             elif method == "thread/fork" and msg["params"].get("lastTurnId"):
                 respond(req_id, {
                     "thread": _resumed_thread("fork:" + msg["params"]["lastTurnId"]),
@@ -607,6 +615,9 @@ def main() -> None:
             threading.Thread(
                 target=run_turn, args=(thread_id, turn_id), daemon=True,
             ).start()
+        elif method == "mcpServerStatus/list":
+            names = os.environ.get("FAKE_CODEX_MCP_SERVERS", "")
+            respond(req_id, {"data": [{"name": n} for n in names.split(",") if n]})
         elif method == "thread/compact/start":
             respond(req_id, {})
             threading.Thread(

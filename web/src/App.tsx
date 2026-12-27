@@ -5,6 +5,7 @@ import { useAuthStore } from './stores/authStore';
 import { ws } from './api/websocket';
 import { clearUnavailable, stopsApp, useHostedStore } from './api/hosted';
 import { useChatStore } from './stores/chatStore';
+import { useSideQuestionStore } from './stores/sideQuestionStore';
 import { useUIStore } from './stores/uiStore';
 import { useKeyboardShortcuts } from './hooks/useKeyboardShortcuts';
 import { useIsMobile } from './hooks/useMediaQuery';
@@ -238,6 +239,18 @@ function GlobalShortcuts() {
       section: 'global',
       allowInInput: true,
       action: () => useUIStore.getState().toggleShortcutsModal(),
+    },
+    {
+      // The composer and the card take Escape themselves while they have the
+      // focus. After a click on the text of the card, nothing has it.
+      id: 'chat-esc-side-question',
+      combo: { key: 'Escape' },
+      description: 'Close the side question',
+      section: 'chat',
+      when: () => window.location.pathname.startsWith('/chat')
+        && !useUIStore.getState().shortcutsModalOpen
+        && !!useSideQuestionStore.getState().cards[useChatStore.getState().activeSession],
+      action: () => useSideQuestionStore.getState().close(useChatStore.getState().activeSession),
     },
     {
       id: 'global-esc-stop',

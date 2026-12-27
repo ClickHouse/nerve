@@ -485,4 +485,38 @@ describe('images of the chat', () => {
       vi.unstubAllGlobals();
     }
   });
+
+  it('keeps the end of the chat in view when the composer takes height from the list', () => {
+    let resized: () => void = () => {};
+    vi.stubGlobal('ResizeObserver', class {
+      constructor(callback: () => void) { resized = callback; }
+      observe() {}
+      disconnect() {}
+    });
+    try {
+      render(
+        <MemoryRouter>
+          <MessageList messages={[{ id: 1, role: 'user', blocks: [{ type: 'text', content: 'Resize turn' }] }]} isStreaming={false} />
+        </MemoryRouter>,
+      );
+      const list = screen.getByText('Resize turn').closest('.chat-row')!.parentElement!;
+      let height = 600;
+      Object.defineProperty(list, 'scrollHeight', { value: 2000 });
+      Object.defineProperty(list, 'clientHeight', { get: () => height });
+      const scrollTo = (top: number) => { list.scrollTop = top; fireEvent.scroll(list); };
+
+      scrollTo(1400);
+      height = 300;
+      resized();
+      expect(list.scrollTop).toBe(2000);
+
+      // A reader who scrolled up stays in place.
+      scrollTo(500);
+      height = 200;
+      resized();
+      expect(list.scrollTop).toBe(500);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
 });

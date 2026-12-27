@@ -20,7 +20,7 @@ from typing import (
     runtime_checkable,
 )
 
-from nerve.agent.backends.events import AgentEvent
+from nerve.agent.backends.events import AgentEvent, TurnCompleted
 from nerve.widget_state import WIDGET_STATE_TOOL, widgets_drawn
 
 # async (session_id, file_path, content_or_none) -> None
@@ -173,11 +173,31 @@ class BackendCapabilities:
     # The live client can compact the conversation on request
     # (AgentClient.start_compact).
     supports_compact: bool = False
+    # The live client answers a question about the conversation outside of it
+    # (AgentClient.side_question).
+    supports_side_question: bool = False
     # A message can go into the running turn (AgentClient.steer).
     supports_steer: bool = False
     # A chat on this backend can be forked (POST /api/sessions/fork): the
     # runtime can branch its native conversation.
     supports_fork: bool = True
+
+
+# A side question gets its answer within this many seconds, the start of the
+# runtime included.
+SIDE_QUESTION_SECONDS = 120.0
+
+
+@dataclass
+class SideAnswer:
+    """The answer to a side question (:meth:`AgentClient.side_question`)."""
+
+    text: str
+    # What the question used, when the runtime does not count it in the
+    # session's next turn (Claude does).
+    usage: TurnCompleted | None = None
+    # Why there is no answer, when the question used something all the same.
+    error: str | None = None
 
 
 @runtime_checkable
@@ -279,6 +299,16 @@ class AgentClient(Protocol):
         the conversation so far with a summary. Read the turn with
         :meth:`receive_turn`. The default: unsupported."""
         raise BackendError("compact unsupported")
+
+    async def side_question(
+        self, question: str, history: list[tuple[str, str]],
+    ) -> SideAnswer:
+        """Answer ``question`` from the conversation so far, idle or while a
+        turn runs. The model has no tools, and neither the question nor the
+        answer goes into the conversation. ``history``: the earlier side
+        questions of the same exchange with their answers. The default:
+        unsupported."""
+        raise BackendError("side questions unsupported")
 
     async def mcp_app_for_tool(self, tool_name: str) -> "dict[str, str] | None":
         """The MCP App that a call of ``tool_name`` opens:

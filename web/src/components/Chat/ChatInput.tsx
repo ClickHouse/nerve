@@ -2,10 +2,11 @@ import { useState, useRef, useEffect, useLayoutEffect, useCallback, type Keyboar
 import { ArrowUp, X, Plus, Trash2, Sparkles, HelpCircle, StickyNote, Paperclip, FileText, Loader2, Repeat, MoreHorizontal, Clock, ChevronRight } from '../ui/icons';
 import { Button, IconButton, Select, TextField } from '../ui';
 import { modelLabel } from '../../utils/modelNames';
-import { useChatStore, EMPTY_REVIEW_LOOP, registerComposerFlush, registerDelayedDraftWrite, daybreakPrograms, offersDaybreak, offersPersistent, takesContextWindow, backendCanCompact, PERSISTENT_EFFORT } from '../../stores/chatStore';
+import { useChatStore, EMPTY_REVIEW_LOOP, registerComposerFlush, registerDelayedDraftWrite, daybreakPrograms, offersDaybreak, offersPersistent, takesContextWindow, backendCanCompact, backendTakesSideQuestions, PERSISTENT_EFFORT } from '../../stores/chatStore';
 import type { QuoteAction, QuoteEntry } from '../../stores/chatStore';
 import { useAgentStore } from '../../stores/agentStore';
 import { useContextPanelStore } from '../../stores/contextPanelStore';
+import { useSideQuestionStore } from '../../stores/sideQuestionStore';
 import { useStarredModels } from '../../stores/starredModelsStore';
 import { useIsTouch } from '../../hooks/useMediaQuery';
 import { dockLine } from '../../stores/helpers/agentSelectors';
@@ -23,6 +24,7 @@ import { SLASH_MENU_ID, SlashMenu, slashRowId } from './commands/SlashMenu';
 import type { SlashCommand } from './commands/slashCommands';
 import { useSlashMenu } from './commands/useSlashMenu';
 import { ReviewLoopPanel } from './ReviewLoopPanel';
+import { SideQuestionCard } from './SideQuestionCard';
 import { QueuedMessages } from './agents/QueuedMessages';
 import { StopSplitButton } from './agents/StopSplitButton';
 import { QUEUE_COMBO, SendSplitButton } from './agents/SendSplitButton';
@@ -394,6 +396,14 @@ export function ChatInput({ onSend, onStop, isStreaming, disabled, seed = null }
         run: () => useContextPanelStore.getState().ask(activeSession, 'compact'),
       });
     }
+    if (backendTakesSideQuestions(backendOptions, activeBackend)) {
+      commands.push({
+        kind: 'text', name: 'btw', argument: '<question>',
+        description: 'Ask about this chat without adding to it',
+        blocked: isVirtualChat || isNewChat ? 'After the first message' : null,
+        run: question => useSideQuestionStore.getState().start(activeSession, question),
+      });
+    }
     return commands;
   };
   // Built only while the text is a command: the lists are of no use otherwise.
@@ -407,6 +417,11 @@ export function ChatInput({ onSend, onStop, isStreaming, disabled, seed = null }
   };
   const slash = useSlashMenu({ text: input, commands, focused: textFocused, setText: replaceText });
   const resetSlash = slash.reset;
+  const sideCard = useSideQuestionStore(s => s.cards[activeSession]);
+  const closeSideCard = () => {
+    useSideQuestionStore.getState().close(activeSession);
+    textareaRef.current?.focus();
+  };
 
   // ── Prompt rewrite ──
   // Server-side availability (config master switch) + per-user toggle.
@@ -813,6 +828,12 @@ export function ChatInput({ onSend, onStop, isStreaming, disabled, seed = null }
     if (e.nativeEvent.isComposing) return;
     // An open menu takes its keys before the prompt history and the agents.
     if (slash.onKeyDown(e)) return;
+    if (e.key === 'Escape' && sideCard) {
+      // Escape must not also stop the running turn.
+      e.stopPropagation();
+      closeSideCard();
+      return;
+    }
 
     if (e.key === 'Enter' && !e.shiftKey && (enterSends || e.metaKey || e.ctrlKey)) {
       e.preventDefault();
@@ -993,6 +1014,9 @@ export function ChatInput({ onSend, onStop, isStreaming, disabled, seed = null }
       <div className="px-4 pt-2 pb-3">
         {/* Messages waiting for the running turn, and this tab's unconfirmed sends. */}
         <QueuedMessages />
+        {sideCard && (
+          <SideQuestionCard key={activeSession} sessionId={activeSession} card={sideCard} onClose={closeSideCard} />
+        )}
         {/* `relative` is the anchor for the run-later popup. The popup aligns
             to the right edge of the box and opens above it, so it stays in
             the viewport. */}

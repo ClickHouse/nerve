@@ -44,6 +44,7 @@ from nerve.agent.backends.base import (
     BackendError,
     ForkSourceMissingError,
     SessionSpec,
+    SideAnswer,
     TransportDiedError,
     TurnInput,
     TurnRefusedError,
@@ -478,6 +479,7 @@ class CodexBackend:
         supports_task_stop=True,
         supports_agent_transcripts=True,
         supports_compact=True,
+        supports_side_question=True,
         supports_steer=True,
     )
 
@@ -1277,6 +1279,8 @@ class CodexClient(AgentClient):
         )
         self._thread_id: str | None = None
         self._turn_id: str | None = None
+        # More ``turn/start`` parameters of this client's turns.
+        self._turn_params: dict[str, Any] = {}
         self._resume_dropped = False
         # Serving model as resolved for this thread; updated on
         # model/rerouted notifications.
@@ -1692,6 +1696,7 @@ class CodexClient(AgentClient):
             params["effort"] = effort
         if program:
             params["cyberAccessProgram"] = program
+        params.update(self._turn_params)
 
         response = await self._transport.request("turn/start", params)
         if program:
@@ -1721,6 +1726,16 @@ class CodexClient(AgentClient):
         await self._transport.request(
             "thread/compact/start", {"threadId": self._thread_id},
         )
+
+    async def side_question(
+        self, question: str, history: list[tuple[str, str]],
+    ) -> SideAnswer:
+        # Imported here: the module subclasses this client.
+        from nerve.agent.backends.codex.side_question import ask
+
+        if not self._thread_id:
+            raise BackendError("codex client has no thread")
+        return await ask(self._backend, self._spec, self._thread_id, question, history)
 
     def _begin_turn(self) -> None:
         """Clear what the last turn left, before a turn is sent."""

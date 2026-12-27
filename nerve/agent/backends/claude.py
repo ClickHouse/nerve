@@ -61,6 +61,8 @@ from nerve.agent.backends.base import (
     BackendCapabilities,
     BackendError,
     SessionSpec,
+    SIDE_QUESTION_SECONDS,
+    SideAnswer,
     TransportDiedError,
     TurnInput,
     config_excluded_tools,
@@ -729,6 +731,7 @@ class ClaudeBackend:
         supports_agent_transcripts=True,
         supports_context_usage=True,
         supports_compact=True,
+        supports_side_question=True,
         supports_steer=True,
     )
 
@@ -2004,6 +2007,29 @@ class ClaudeClient(AgentClient):
         compact that a Stop ended does not say so."""
         return self._steer_state().stopped
 
+    async def side_question(
+        self, question: str, history: list[tuple[str, str]],
+    ) -> SideAnswer:
+        """The CLI's ``side_question``: its own ``/btw``. It adds the cost to
+        its running total, so the cost comes with the next turn."""
+        # The number that the SDK gives to the request: it takes it before
+        # its first await.
+        number = getattr(getattr(self._sdk, "_query", None), "_request_counter", 0) + 1
+        try:
+            answer = await self._control_request({
+                "subtype": "side_question",
+                "question": question,
+                "history": [{"question": q, "response": a} for q, a in history],
+            }, SIDE_QUESTION_SECONDS)
+        except asyncio.CancelledError:
+            await self._cancel_control_request(number)
+            raise
+        text = str(answer.get("response") or "") if isinstance(answer, dict) else ""
+        # ``synthetic``: words of the CLI, because the model gave none.
+        if not text or answer.get("synthetic"):
+            raise BackendError("the model gave no answer")
+        return SideAnswer(text)
+
     @staticmethod
     def _escape_slash(text: str) -> str:
         # Escape slash-prefixed messages so Claude Code CLI doesn't
@@ -2361,6 +2387,20 @@ class ClaudeClient(AgentClient):
         await self._sdk.interrupt()
 
     # -- MCP Apps (nerve/mcp_apps.py) ------------------------------------ #
+
+    async def _cancel_control_request(self, number: int) -> None:
+        """Tell the CLI to give up the control request with this SDK number.
+        The SDK neither does that for a cancelled request nor forgets it."""
+        query = getattr(self._sdk, "_query", None)
+        pending = getattr(query, "pending_control_responses", None) or {}
+        request_id = next((r for r in pending if r.startswith(f"req_{number}_")), None)
+        if request_id is None:
+            return
+        del pending[request_id]
+        with contextlib.suppress(Exception):  # a dead runtime runs nothing
+            await asyncio.wait_for(query.transport.write(json.dumps({
+                "type": "control_cancel_request", "request_id": request_id,
+            }) + "\n"), timeout=5)
 
     async def _control_request(
         self, request: dict[str, Any], timeout: float,

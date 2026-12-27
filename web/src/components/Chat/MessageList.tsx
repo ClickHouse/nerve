@@ -128,6 +128,18 @@ function MessageListImpl({
     isNearBottom.current = el.scrollHeight - el.scrollTop - el.clientHeight < 100;
   }, []);
 
+  // The composer takes height from the list when it grows (a card above it, a
+  // long text). While the end of the chat is in view, keep it in view.
+  useEffect(() => {
+    const el = containerRef.current;
+    if (!el || typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(() => {
+      if (isNearBottom.current) el.scrollTop = el.scrollHeight;
+    });
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, []);
+
   // Stops the follow of the end that starts after the first load, while it runs.
   const stopFollow = useRef<(() => void) | null>(null);
   useEffect(() => () => stopFollow.current?.(), []);

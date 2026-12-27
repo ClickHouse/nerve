@@ -319,7 +319,7 @@ class TestListModels:
         assert option["reason"] == "needs the optional extra"
         assert data["backends"]["default"] == "claude"
 
-    def test_options_say_whether_a_backend_can_compact(self, make_client):
+    def test_options_say_whether_a_backend_can_compact_and_take_a_side_question(self, make_client):
         client = make_client(
             codex_preflight={"available": True}, antigravity_preflight={"available": True},
         )
@@ -333,11 +333,11 @@ class TestListModels:
         from nerve.gateway.routes._deps import get_deps
 
         get_deps().engine._backends["claude"] = SimpleNamespace(
-            capabilities=BackendCapabilities(supports_compact=True),
+            capabilities=BackendCapabilities(supports_compact=True, supports_side_question=True),
         )
         options = {o["id"]: o for o in client.get("/api/models").json()["backends"]["options"]}
-        assert options["claude"]["compact"] is True
-        assert options["codex"]["compact"] is False
+        assert (options["claude"]["compact"], options["claude"]["side_question"]) == (True, True)
+        assert (options["codex"]["compact"], options["codex"]["side_question"]) == (False, False)
 
     def test_options_say_whether_a_backend_can_fork(self, make_client):
         client = make_client(
@@ -386,7 +386,8 @@ class TestListModels:
         options = {o["id"]: o for o in data["backends"]["options"]}
         assert options["codex"]["daybreak_programs"] == {"gpt-6-sol": "daybreakBlue"}
         assert set(options["claude"]) == {
-            "id", "label", "model", "models", "available", "fork", "compact", "context_window",
+            "id", "label", "model", "models", "available", "fork", "compact", "side_question",
+            "context_window",
         }
         assert all(set(m) == {"id", "provider", "backend"} for m in data["models"])
 

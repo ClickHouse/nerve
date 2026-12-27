@@ -357,7 +357,9 @@ class TestTheWaitForTheMainListener:
                 accepted.append(port)
 
         monkeypatch.setattr(
-            gw, "_engine", SimpleNamespace(mark_codex_mcp_serving=mark_codex_mcp_serving),
+            gw, "_engine", SimpleNamespace(
+                mark_codex_mcp_serving=mark_codex_mcp_serving, stop_accepting_turns=lambda: None,
+            ),
         )
         await server.startup()
         try:
