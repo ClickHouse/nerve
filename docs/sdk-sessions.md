@@ -90,6 +90,11 @@ resumes it (no `fork_session`). Such a fork starts with the context that the
 source had when the turn ended, which can be much larger than the source's
 context after the compaction.
 
+**A fork right after a compact (Codex).** A fork of the whole chat branches at
+the turn of its last message. A compact on request is a turn without a message,
+so a fork made before the next message starts with the context from before the
+compact.
+
 **Display parity.** `SessionManager.fork_session()` copies the source's
 message rows up to the fork boundary into the fork
 (`db.copy_messages_to_session`), so the forked chat shows the history the

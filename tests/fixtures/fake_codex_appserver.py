@@ -457,6 +457,37 @@ def run_turn(thread_id: str, turn_id: str) -> None:
     _completed(turn_id, thread_id)
 
 
+def run_compact(thread_id: str, turn_id: str) -> None:
+    """The turn of ``thread/compact/start`` as codex-cli 0.177.4 sends it:
+    the usage of the thread again, the compact's own model call, then the
+    estimate of the new context, which leaves ``total`` as it is."""
+    ids = {"threadId": thread_id, "turnId": turn_id}
+    item = {"id": "compact1", "type": "contextCompaction"}
+    call = _tokens(134_000, 131_000, 500)
+
+    def usage(total: dict, last: dict) -> None:
+        notify("thread/tokenUsage/updated", {**ids, "tokenUsage": {
+            "total": total, "last": last, "modelContextWindow": 272000,
+        }})
+
+    # The end of an earlier turn, late.
+    _completed("turn_earlier", thread_id)
+    notify("turn/started", {"threadId": thread_id, "turn": {
+        "id": turn_id, "status": "inProgress", "items": [],
+    }})
+    notify("item/started", {**ids, "item": item})
+    usage(_RESTORED_USAGE["total"], _RESTORED_USAGE["last"])
+    if "interrupt" in MODE:
+        _interrupted.wait(timeout=30)
+        _completed(turn_id, thread_id, status="interrupted")
+        return
+    total = {k: _RESTORED_USAGE["total"][k] + call[k] for k in call}
+    usage(total, call)
+    usage(total, {**_tokens(0, 0, 0), "totalTokens": 11_000})
+    notify("item/completed", {**ids, "item": item})
+    _completed(turn_id, thread_id)
+
+
 def main() -> None:
     threads_started = 0
     for line in sys.stdin:
@@ -556,7 +587,7 @@ def main() -> None:
                 })
             else:
                 respond(req_id, {"thread": _resumed_thread(msg["params"]["threadId"])})
-                if MODE == "resume_usage" and method == "thread/resume":
+                if "resume_usage" in MODE and method == "thread/resume":
                     notify("thread/tokenUsage/updated", {
                         "threadId": msg["params"]["threadId"],
                         "turnId": "turn_old",
@@ -576,7 +607,18 @@ def main() -> None:
             threading.Thread(
                 target=run_turn, args=(thread_id, turn_id), daemon=True,
             ).start()
+        elif method == "thread/compact/start":
+            respond(req_id, {})
+            threading.Thread(
+                target=run_compact,
+                args=(msg["params"]["threadId"], "turn_compact"),
+                daemon=True,
+            ).start()
         elif method == "turn/interrupt":
+            home = os.environ.get("CODEX_HOME")
+            if home:
+                with open(os.path.join(home, "last_interrupt.json"), "w") as fh:
+                    json.dump(msg["params"], fh)
             respond(req_id, {})
             _interrupted.set()
         elif method == "thread/metadata/update" and MODE == "metadata_update_fail":

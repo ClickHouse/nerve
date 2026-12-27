@@ -117,6 +117,71 @@ async def test_default_codex_version_range(tmp_path, monkeypatch, version, accep
 
 
 @pytest.mark.asyncio
+async def test_a_compact_runs_as_a_turn(tmp_path, monkeypatch):
+    # resume_usage: the client knows the usage of the thread before the
+    # compact, so the turn counts the compact's own call only.
+    _mode(monkeypatch, "resume_usage")
+    cfg = _config(tmp_path)
+    client = await CodexBackend(_deps(cfg)).create_client(
+        _spec(cfg, resume_native_id="th_old"),
+    )
+    try:
+        await client.start_compact()
+        events = await _collect_turn(client)
+        assert [e.subtype for e in events if isinstance(e, ev.SystemEvent)] == [
+            ev.COMPACT_BOUNDARY,
+        ]
+        done = events[-1]
+        assert (done.status, done.native_turn_id) == ("completed", "turn_compact")
+        assert done.usage.input_tokens == 3_000
+        assert done.usage.cache_read_tokens == 131_000
+        assert done.usage.output_tokens == 500
+        assert (done.context_tokens, done.context_window) == (11_000, 272_000)
+
+        # The next message is an ordinary turn.
+        await client.start_turn(TurnInput(text="go on"))
+        done = (await _collect_turn(client))[-1]
+        assert done.context_tokens == 134_000
+    finally:
+        await client.disconnect()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("early", [False, True])
+async def test_stop_interrupts_a_compact(tmp_path, monkeypatch, early):
+    """``early``: the stop comes before Codex names the turn."""
+    _mode(monkeypatch, "resume_usage,interrupt")
+    cfg = _config(tmp_path)
+    client = await CodexBackend(_deps(cfg)).create_client(
+        _spec(cfg, resume_native_id="th_old"),
+    )
+    try:
+        await client.start_compact()
+        assert client._turn_id is None
+        if early:
+            await client.interrupt()
+        stop = asyncio.create_task(asyncio.sleep(0) if early else _interrupt_when_known(client))
+        events = await _collect_turn(client)
+        await stop
+        sent = json.loads((tmp_path / "codex-home" / "last_interrupt.json").read_text())
+        assert sent == {"threadId": "th_old", "turnId": "turn_compact"}
+        assert events[-1].status == "interrupted"
+        # The context is as full as it was, and no model call ended.
+        assert events[-1].context_tokens == 132_040
+        usage = events[-1].usage
+        assert (usage.input_tokens, usage.cache_read_tokens, usage.output_tokens) == (0, 0, 0)
+        assert not [e for e in events if isinstance(e, ev.SystemEvent)]
+    finally:
+        await client.disconnect()
+
+
+async def _interrupt_when_known(client) -> None:
+    while client._turn_id is None:
+        await asyncio.sleep(0.01)
+    await client.interrupt()
+
+
+@pytest.mark.asyncio
 async def test_basic_turn_streams_and_completes(tmp_path, monkeypatch):
     _mode(monkeypatch, "basic")
     cfg = _config(tmp_path)

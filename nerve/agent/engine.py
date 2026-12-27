@@ -66,7 +66,7 @@ from nerve.agent.backends import (
     build_backends,
 )
 from nerve.agent.backends.base import ContextLostError
-from nerve.agent.backends.events import TurnStatus
+from nerve.agent.backends.events import COMPACT_BOUNDARY, TurnStatus
 from nerve.agent.cache_policy import resolve_cache_ttl
 from nerve.agent.context_window import (
     JOB_METADATA_KEY as CONTEXT_WINDOW_JOB_KEY,
@@ -226,9 +226,8 @@ class SessionClosedError(RuntimeError):
         self.reason = reason
 
 
-# The runtime's system frame that marks a compacted conversation.
-_COMPACT_BOUNDARY = "compact_boundary"
-# A compact turn that ended with no such frame: the runtime had no messages.
+# A compact turn that ended with no COMPACT_BOUNDARY: the runtime had no
+# messages.
 _NOTHING_TO_COMPACT = "Nothing to compact yet."
 
 
@@ -4594,21 +4593,13 @@ class AgentEngine:
         session = await self.db.get_session(session_id)
         return session
 
-    def _live_client_can_compact(self, session_id: str) -> bool:
-        """The session has a live client whose backend can compact (and tell
-        its context use by category)."""
-        return (
-            self.sessions.get_client(session_id) is not None
-            and self._backend_for_live_session(session_id).capabilities.supports_compact
-        )
-
     async def can_compact(self, session_id: str) -> bool:
         """Compact can run on the session: it has a live client whose backend
         can compact, or it has no live client and a stored native
         conversation on such a backend, which the compact resumes as a
         message does. Archived and satellite sessions cannot compact."""
         if self.sessions.get_client(session_id) is not None:
-            return self._live_client_can_compact(session_id)
+            return self._backend_for_live_session(session_id).capabilities.supports_compact
         session = await self.db.get_session(session_id)
         if (
             not session
@@ -4627,9 +4618,12 @@ class AgentEngine:
         """The live client's context use by category (the
         ``AgentClient.context_usage`` shape), or None: no live client, a
         backend that cannot tell it, or a runtime that did not answer."""
-        if not self._live_client_can_compact(session_id):
-            return None
         client = self.sessions.get_client(session_id)
+        if (
+            client is None
+            or not self._backend_for_live_session(session_id).capabilities.supports_context_usage
+        ):
+            return None
         try:
             return await client.context_usage()
         except Exception as e:  # noqa: BLE001 (the breakdown is optional)
@@ -4669,8 +4663,8 @@ class AgentEngine:
         The compact runs as a turn: it takes the run lock, the session shows
         as running, and Stop reaches it. Its frames are not shown and it adds
         no message to the transcript; its cost and usage are recorded as for
-        any turn. Its usage and ``done`` event carry the context use measured
-        after the compact (``usage.context_tokens``). A compact that compacts
+        any turn. Its usage and ``done`` event carry the context use after
+        the compact (``usage.context_tokens``). A compact that compacts
         records ``compacted`` with ``actor`` as actor and cause; a compact
         that stops, fails or has nothing to compact records no event.
 
@@ -4679,7 +4673,7 @@ class AgentEngine:
         """
         if not await self.can_compact(session_id):
             raise CompactError(
-                "unavailable", "Compact needs a Claude session with a conversation.",
+                "unavailable", "This chat has no conversation that can be compacted.",
             )
         lock = self._session_locks.get(session_id)
         if (
@@ -6315,7 +6309,7 @@ class AgentEngine:
             broadcaster.mark_turn_open(session_id)
             await client.start_compact()
             async for event in client.receive_turn():
-                if isinstance(event, SystemEvent) and event.subtype == _COMPACT_BOUNDARY:
+                if isinstance(event, SystemEvent) and event.subtype == COMPACT_BOUNDARY:
                     compacted = True
                 elif isinstance(event, TurnCompleted):
                     self._record_turn_result(event, st)
@@ -6331,6 +6325,9 @@ class AgentEngine:
             await self._discard_client(
                 session_id, background_memorize=True, reason="force_stop",
             )
+        except TurnRefusedError as e:
+            # Nothing was sent: the client stays, as after a refused message.
+            st.status, st.error = "failed", str(e)
         except Exception as e:  # noqa: BLE001 (the turn's outcome reports it)
             logger.warning("Compact failed for session %s: %s", session_id, e)
             st.status, st.error = "failed", str(e)
@@ -6338,15 +6335,19 @@ class AgentEngine:
                 session_id, background_memorize=True, reason="process_exit",
             )
         if st.result_meta is not None:
-            # The result of a compact reports no usage: measure the context,
-            # which the context bar then shows (``context_tokens``).
+            # Claude's result of a compact reports no usage: measure the
+            # context, which the context bar then shows (``context_tokens``).
+            # Codex says it with the turn.
             st.context_asked = True
             context = await self.context_usage(session_id)
             if context is not None:
                 st.last_usage = {**(st.last_usage or {}), "context_tokens": context["total_tokens"]}
                 st.result_meta["context_window"] = context["max_tokens"]
         if st.status == "completed" and not compacted:
-            st.status, st.error = "failed", _NOTHING_TO_COMPACT
+            if getattr(client, "turn_stopped", False) is True:
+                st.status, st.error = "interrupted", "stopped by user"
+            else:
+                st.status, st.error = "failed", _NOTHING_TO_COMPACT
         outcome = await self._finalize_turn(session_id, st, channel, persist_message=False)
         return TurnResult("", outcome)
 

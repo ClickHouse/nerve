@@ -1408,9 +1408,9 @@ auto-compact is off). Otherwise (`live: false`: a Codex session, no live
 runtime, or a runtime that did not answer) the totals are those of the end
 of the last turn, as the context bar shows them (what the runtime measured
 then, else an estimate from the turn's usage), and `categories` is empty.
-`can_compact` is `true` when the session has a live Claude runtime, or no
-live runtime and a stored Claude conversation (not for archived or satellite
-sessions). `window` is the session's context window setting, sizes in tokens:
+`can_compact` is `true` when the session's backend can compact (Claude and
+Codex) and it has a live runtime or a stored conversation (not for archived
+or satellite sessions). `window` is the session's context window setting, sizes in tokens:
 `supported` (its backend takes a size), `picked` (the session's own, set with
 `PATCH /api/sessions/{id}`), `job` (the size its cron job names, which comes
 first) and `default` (the configured size, `agent.context_window`); `null`
@@ -1439,7 +1439,8 @@ the session has no live runtime, the compact starts one that resumes the
 conversation, as a message does. The compact runs as a turn: it takes the
 session's run lock, the session shows as running, and Stop ends it. Its cost and usage are recorded as for any
 turn, with no message. Its usage (the `done` event and the session's last
-usage) has `context_tokens`, the context use measured after the compact.
+usage) has `context_tokens`, the context use after the compact: measured by
+Claude, estimated by Codex until the next message.
 A compact that compacts records the session event `compacted` with the
 person as actor and cause (see [Session changes](accounts.md#session-changes)).
 Responds with the `GET /api/sessions/{id}/context` shape, measured again.
@@ -3245,7 +3246,8 @@ those for another session. Events marked *global* go to every socket.
 // names the window that it compacts at), else the model's window.
 // context_tokens is how full the context is: what the runtime measured at
 // the end of the turn (Claude), or the input tokens of the turn's last model
-// call (Codex). After a compact it is in usage. The context bar shows it;
+// call (Codex). After a compact, Claude's number is in usage, and Codex's is
+// its estimate of the new context. The context bar shows it;
 // without it, the bar shows an estimate from the turn's usage.
 { type: "done", session_id: "main", usage?: { input_tokens: 1234, output_tokens: 567, cache_read_input_tokens: 890, cache_creation_input_tokens: 0, context_tokens?: 20662 }, max_context_tokens?: 400000, num_turns?: 1, context_tokens?: 20662 }
 
