@@ -1,9 +1,12 @@
 import { useState, useRef, useEffect, useLayoutEffect, useCallback, type KeyboardEvent, type ClipboardEvent, type DragEvent, type MouseEvent as ReactMouseEvent } from 'react';
 import { ArrowUp, X, Plus, Trash2, Sparkles, HelpCircle, StickyNote, Paperclip, FileText, Loader2, Repeat, MoreHorizontal, Clock, ChevronRight } from '../ui/icons';
 import { Button, IconButton, Select, TextField } from '../ui';
-import { useChatStore, EMPTY_REVIEW_LOOP, registerComposerFlush, registerDelayedDraftWrite, daybreakPrograms, offersDaybreak, offersPersistent, takesContextWindow, PERSISTENT_EFFORT } from '../../stores/chatStore';
+import { modelLabel } from '../../utils/modelNames';
+import { useChatStore, EMPTY_REVIEW_LOOP, registerComposerFlush, registerDelayedDraftWrite, daybreakPrograms, offersDaybreak, offersPersistent, takesContextWindow, backendCanCompact, PERSISTENT_EFFORT } from '../../stores/chatStore';
 import type { QuoteAction, QuoteEntry } from '../../stores/chatStore';
 import { useAgentStore } from '../../stores/agentStore';
+import { useContextPanelStore } from '../../stores/contextPanelStore';
+import { useStarredModels } from '../../stores/starredModelsStore';
 import { useIsTouch } from '../../hooks/useMediaQuery';
 import { dockLine } from '../../stores/helpers/agentSelectors';
 import { draftWipes } from '../../stores/helpers/draftStorage';
@@ -14,7 +17,11 @@ import { FOCUS_COMPOSER_COMBO, formatCombo } from '../../utils/keyboard';
 import { PromptRewriteCard } from './PromptRewriteCard';
 import { DaybreakToggle } from './DaybreakToggle';
 import { ModelSelector } from './ModelSelector';
-import { sizeLabel, windowSizes } from './contextUsage';
+import { contextTokens, sizeLabel, windowSizes } from './contextUsage';
+import { modelOptions, otherModelsNote } from './commands/modelOptions';
+import { SLASH_MENU_ID, SlashMenu, slashRowId } from './commands/SlashMenu';
+import type { SlashCommand } from './commands/slashCommands';
+import { useSlashMenu } from './commands/useSlashMenu';
 import { ReviewLoopPanel } from './ReviewLoopPanel';
 import { QueuedMessages } from './agents/QueuedMessages';
 import { StopSplitButton } from './agents/StopSplitButton';
@@ -33,6 +40,7 @@ const FOCUS_ACTIONS = new Set<QuoteAction>(['add', 'question', 'note']);
 
 /** The cards of a chat that has none: one array, so that the store selector returns the same value. */
 const NO_QUOTES: QuoteEntry[] = [];
+const NO_COMMANDS: SlashCommand[] = [];
 
 const FOCUS_HINT = `${formatCombo(FOCUS_COMPOSER_COMBO)} to focus`;
 
@@ -283,6 +291,33 @@ export function ChatInput({ onSend, onStop, isStreaming, disabled, seed = null }
   const effectiveDefault = effortDefault && !effortNotApplicable
     ? capEffort(effortDefault, allowedEfforts)
     : null;
+  // The choices of the effort picker and of `/effort`. '' = the default.
+  const effortChoices: Array<{ value: string; label: string; disabled?: boolean }> = [
+    { value: '', label: effectiveDefault ? `Default (${effectiveDefault})` : 'Default' },
+    ...EFFORT_LEVELS.map(level => {
+      const capped = capEffort(level, allowedEfforts);
+      const allowed = capped === level;
+      // A chat can hold a level its (since switched) model doesn't take: keep
+      // it selectable-as-is and say what it runs at.
+      const held = !allowed && level === currentEffort;
+      return { value: level, label: held && capped ? `${level} → ${capped}` : level, disabled: !allowed && !held };
+    }),
+    // Persistent mode, where the chat can run it. A chat that holds it on a
+    // model without it keeps the pick and says what it runs at.
+    ...(persistentOffered || currentEffort === PERSISTENT_EFFORT ? [{
+      value: PERSISTENT_EFFORT,
+      label: persistentOffered ? PERSISTENT_EFFORT : `${PERSISTENT_EFFORT} → ${effectiveDefault ?? 'default'}`,
+    }] : []),
+    // An effort outside the five levels (set through the API by an older or
+    // newer server) stays visible instead of the control silently snapping to
+    // Default.
+    ...(currentEffort && currentEffort !== PERSISTENT_EFFORT && !EFFORT_LEVELS.includes(currentEffort)
+      ? [{ value: currentEffort, label: currentEffort }] : []),
+  ];
+  const pickEffort = (effort: string | null) => {
+    if (isVirtualChat) setNewChatEffort(effort);
+    else void setSessionEffort(activeSession, effort);
+  };
 
   // ── Context window (per-chat, on a backend that takes one) ──
   // How full the chat's context gets before the conversation is compacted.
@@ -303,6 +338,75 @@ export function ChatInput({ onSend, onStop, isStreaming, disabled, seed = null }
   const currentWindow = isVirtualChat
     ? newChatContextWindow
     : (activeSessionRow?.context_window ?? null);
+
+  // ── Slash commands ──
+  // The commands of this chat. They offer what the pickers below the text and
+  // the header's context popover offer, under the same conditions.
+  const contextUsage = useChatStore(s => s.contextUsage);
+  const starredModels = useStarredModels(s => s.starred);
+  const buildCommands = (): SlashCommand[] => {
+    const backendOrder = backendOptions.map(o => o.id);
+    // A change of the model or the effort restarts the runtime.
+    const restart = isStreaming ? 'Available when the agent is idle'
+      : liveAgents > 0 ? `Would stop ${liveAgents} running agent${liveAgents === 1 ? '' : 's'}`
+      : null;
+    const noContext = contextUsage ? null : 'After the first reply';
+    const used = contextUsage && contextUsage.max_context_tokens > 0
+      ? Math.min(100, Math.round((contextTokens(contextUsage).tokens / contextUsage.max_context_tokens) * 100))
+      : null;
+    const commands: SlashCommand[] = [];
+    if (pickableModels.length > 1) {
+      commands.push({
+        kind: 'options', name: 'model', description: 'Change the model of this chat',
+        value: currentModel ? modelLabel(currentModel) : undefined,
+        blocked: restart,
+        options: modelOptions({
+          models: pickableModels, backendOrder, starred: starredModels, newChat: isVirtualChat,
+          isCurrent: m => m.id === currentModel && m.backend === activeBackend,
+          pick: pickModel,
+        }),
+        note: isVirtualChat
+          ? undefined
+          : otherModelsNote(availableModels.filter(m => m.backend !== activeBackend), backendOrder),
+      });
+    }
+    commands.push({
+      kind: 'options', name: 'effort', description: 'Change how hard the model thinks',
+      value: effortNotApplicable ? undefined : effortChoices.find(c => c.value === (currentEffort ?? ''))?.label,
+      blocked: effortNotApplicable ? 'Not on this model' : restart,
+      options: effortChoices.map(c => ({
+        key: c.value || 'default', label: c.label, group: 'Effort for this chat',
+        current: c.value === (currentEffort ?? ''),
+        blocked: c.disabled ? 'Not on this model' : null,
+        pick: () => pickEffort(c.value || null),
+      })),
+    });
+    commands.push({
+      kind: 'action', name: 'context', description: 'See what fills the context window',
+      value: used === null ? undefined : `${used}% used`,
+      blocked: noContext,
+      run: () => useContextPanelStore.getState().ask(activeSession, 'open'),
+    });
+    if (backendCanCompact(backendOptions, activeBackend)) {
+      commands.push({
+        kind: 'action', name: 'compact', description: 'Summarize the chat to free up context',
+        blocked: noContext ?? (isStreaming ? 'Available when the agent is idle' : null),
+        run: () => useContextPanelStore.getState().ask(activeSession, 'compact'),
+      });
+    }
+    return commands;
+  };
+  // Built only while the text is a command: the lists are of no use otherwise.
+  const commands = input.startsWith('/') ? buildCommands() : NO_COMMANDS;
+  /** Replace the text, with the caret at its end. */
+  const replaceText = (text: string) => {
+    setInput(text);
+    historyIndexRef.current = -1;
+    scheduleDraft(activeSession, text);
+    setCaretToEnd();
+  };
+  const slash = useSlashMenu({ text: input, commands, focused: textFocused, setText: replaceText });
+  const resetSlash = slash.reset;
 
   // ── Prompt rewrite ──
   // Server-side availability (config master switch) + per-user toggle.
@@ -359,10 +463,11 @@ export function ChatInput({ onSend, onStop, isStreaming, disabled, seed = null }
       setDraft(activeSession, text);
     }
     setInput(text);
+    resetSlash();
     historyIndexRef.current = -1;
     historyStashRef.current = '';
     if (activeSession) setTimeout(() => textareaRef.current?.focus(), 0);
-  }, [activeSession, setDraft, writeDelayedDraft]);
+  }, [activeSession, setDraft, writeDelayedDraft, resetSlash]);
 
   // The latest composer text, for the agent-store subscription below.
   const inputRef = useRef(input);
@@ -565,6 +670,7 @@ export function ChatInput({ onSend, onStop, isStreaming, disabled, seed = null }
     onSend(message, fileIds.length > 0 ? fileIds : undefined, imageBlocks.length > 0 ? imageBlocks : undefined, opts);
     cancelDraftFlush();
     setInput('');
+    resetSlash();
     historyIndexRef.current = -1;
     historyStashRef.current = '';
     setDraft(activeSession, '');
@@ -610,6 +716,8 @@ export function ChatInput({ onSend, onStop, isStreaming, disabled, seed = null }
   /** Send the composer's message. Without `opts` it goes into a running turn
    *  that can take it, and waits for a turn that cannot. */
   const handleSend = (opts?: { queue?: boolean }) => {
+    // The text is a command: it runs, and no message goes out.
+    if (slash.submit()) return;
     const queue = opts?.queue ?? (isStreaming && !steerable);
     const message = composeMessage();
     if (!message && attachments.length === 0) return;
@@ -703,6 +811,8 @@ export function ChatInput({ onSend, onStop, isStreaming, disabled, seed = null }
   const handleKeyDown = (e: KeyboardEvent) => {
     // Never intercept mid-IME-composition (Enter commits the candidate, etc.).
     if (e.nativeEvent.isComposing) return;
+    // An open menu takes its keys before the prompt history and the agents.
+    if (slash.onKeyDown(e)) return;
 
     if (e.key === 'Enter' && !e.shiftKey && (enterSends || e.metaKey || e.ctrlKey)) {
       e.preventDefault();
@@ -744,6 +854,7 @@ export function ChatInput({ onSend, onStop, isStreaming, disabled, seed = null }
         historyIndexRef.current = idx;
         e.preventDefault();
         setInput(history[idx]);
+        slash.onRecalled();
         setCaretToEnd();
       } else {
         if (historyIndexRef.current === -1) return;          // not navigating
@@ -754,9 +865,11 @@ export function ChatInput({ onSend, onStop, isStreaming, disabled, seed = null }
         if (idx <= 0) {
           historyIndexRef.current = -1;
           setInput(historyStashRef.current);                 // restore live draft
+          slash.reset();
         } else {
           historyIndexRef.current = idx - 1;
           setInput(history[idx - 1] ?? '');
+          slash.onRecalled();
         }
         setCaretToEnd();
       }
@@ -888,6 +1001,7 @@ export function ChatInput({ onSend, onStop, isStreaming, disabled, seed = null }
           onMouseDown={focusFromBlank}
           className="relative cursor-text rounded-2xl border border-border bg-surface-raised transition-colors has-[textarea:focus]:border-accent/50"
         >
+          {slash.open && <SlashMenu menu={slash} />}
           {quotes.length > 0 && (
             <div data-composer-blank="" className="px-3 pt-3 space-y-2">
               {quotes.map((quote, idx) => (
@@ -915,11 +1029,15 @@ export function ChatInput({ onSend, onStop, isStreaming, disabled, seed = null }
               id="nerve-chat-input"
               ref={textareaRef}
               value={input}
-              onChange={(e) => { const v = e.target.value; setInput(v); historyIndexRef.current = -1; scheduleDraft(activeSession, v); }}
+              onChange={(e) => { const v = e.target.value; slash.onTyped(); setInput(v); historyIndexRef.current = -1; scheduleDraft(activeSession, v); }}
               onFocus={() => setTextFocused(true)}
               onBlur={() => { setTextFocused(false); cancelDraftFlush(); setDraft(activeSession, input); }}
               onKeyDown={handleKeyDown}
               onPaste={handlePaste}
+              aria-autocomplete="list"
+              aria-haspopup="listbox"
+              aria-controls={slash.open ? SLASH_MENU_ID : undefined}
+              aria-activedescendant={slash.open && slash.view?.rows.length ? slashRowId(slash.active) : undefined}
               // The label of the Enter key on an on-screen keyboard. It agrees
               // with what Enter does.
               enterKeyHint={enterSends ? 'send' : 'enter'}
@@ -1002,14 +1120,7 @@ export function ChatInput({ onSend, onStop, isStreaming, disabled, seed = null }
             <Select
               aria-label="Effort"
               value={currentEffort ?? ''}
-              onChange={(e) => {
-                const picked = e.target.value || null;
-                if (isVirtualChat) {
-                  setNewChatEffort(picked);
-                } else {
-                  void setSessionEffort(activeSession, picked);
-                }
-              }}
+              onChange={(e) => pickEffort(e.target.value || null)}
               disabled={disabled || isStreaming || rewriteActive || liveAgents > 0 || effortNotApplicable}
               title={effortNotApplicable
                 ? "Effort doesn't apply to this model"
@@ -1021,35 +1132,9 @@ export function ChatInput({ onSend, onStop, isStreaming, disabled, seed = null }
               // Looks like the model menu's trigger beside it: no box, h-8.
               className="h-8 py-0 px-2 shrink-0 truncate max-w-[140px] rounded-lg border-0 bg-transparent text-sm text-text-secondary hover:bg-surface-hover"
             >
-              <option value="">{effectiveDefault ? `Default (${effectiveDefault})` : 'Default'}</option>
-              {EFFORT_LEVELS.map(level => {
-                const capped = capEffort(level, allowedEfforts);
-                const allowed = capped === level;
-                // A chat can hold a level its (since switched) model doesn't
-                // take: keep it selectable-as-is and say what it runs at.
-                const held = !allowed && level === currentEffort;
-                return (
-                  <option key={level} value={level} disabled={!allowed && !held}>
-                    {held && capped ? `${level} → ${capped}` : level}
-                  </option>
-                );
-              })}
-              {/* Persistent mode, where the chat can run it. A chat that
-                  holds it on a model without it keeps the pick and says
-                  what it runs at. */}
-              {(persistentOffered || currentEffort === PERSISTENT_EFFORT) && (
-                <option value={PERSISTENT_EFFORT}>
-                  {persistentOffered
-                    ? PERSISTENT_EFFORT
-                    : `${PERSISTENT_EFFORT} → ${effectiveDefault ?? 'default'}`}
-                </option>
-              )}
-              {/* An effort outside the five levels (set through the API by
-                  an older or newer server) stays visible instead of the
-                  control silently snapping to Default. */}
-              {currentEffort && currentEffort !== PERSISTENT_EFFORT && !EFFORT_LEVELS.includes(currentEffort) && (
-                <option value={currentEffort}>{currentEffort}</option>
-              )}
+              {effortChoices.map(c => (
+                <option key={c.value} value={c.value} disabled={c.disabled}>{c.label}</option>
+              ))}
             </Select>
             {/* PER-CHAT context window, on a backend that takes one. Same
                 binding as the effort: a virtual chat binds it at creation,

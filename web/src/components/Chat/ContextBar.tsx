@@ -1,6 +1,7 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useEffectEvent, useRef, useState } from 'react';
 import { api, apiErrorDetail, type SessionContext } from '../../api/client';
 import { useChatStore } from '../../stores/chatStore';
+import { useContextPanelStore } from '../../stores/contextPanelStore';
 import { ContextPopover, type CompactState, type WindowPickState } from './ContextPopover';
 import { contextTokens, formatTokens, meterColor, type ContextUsage } from './contextUsage';
 
@@ -56,7 +57,8 @@ export function ContextBar({ usage, sessionId, backend, busy, sessionCostUsd }: 
       e.preventDefault();
       e.stopPropagation();
       setOpen(false);
-      triggerRef.current?.focus();
+      // Opened from the composer, the focus is still there and stays there.
+      if (wrapRef.current?.contains(document.activeElement)) triggerRef.current?.focus();
     };
     document.addEventListener('mousedown', onDown);
     document.addEventListener('keydown', onKey, true);
@@ -74,10 +76,10 @@ export function ContextBar({ usage, sessionId, backend, busy, sessionCostUsd }: 
   const max = measured?.max_tokens || usage.max_context_tokens;
   const pct = max > 0 ? Math.min((used / max) * 100, 100) : 0;
 
-  const toggle = () => {
-    if (!open && compact.step !== 'running') setCompact({ step: 'idle' });
-    if (!open && windowPick.step !== 'saving') setWindowPick({ step: 'idle' });
-    setOpen(!open);
+  const show = () => {
+    if (compact.step !== 'running') setCompact({ step: 'idle' });
+    if (windowPick.step !== 'saving') setWindowPick({ step: 'idle' });
+    setOpen(true);
   };
 
   const pickWindow = async (tokens: number | null) => {
@@ -98,14 +100,31 @@ export function ContextBar({ usage, sessionId, backend, busy, sessionCostUsd }: 
   const runCompact = async () => {
     setCompact({ step: 'running' });
     try {
+      // From the composer, the compact can start before the breakdown loads.
+      const before = loaded ? used
+        : await api.getSessionContext(sessionId).then(c => c.total_tokens, () => used);
       const after = await api.compactSession(sessionId);
       setLoaded({ usage, context: after });
-      setCompact({ step: 'done', freed: used - after.total_tokens });
+      setCompact({ step: 'done', freed: before - after.total_tokens });
     } catch (e) {
       const message = apiErrorDetail(e)?.message;
       setCompact({ step: 'error', message: typeof message === 'string' ? message : 'Compact failed.' });
     }
   };
+
+  // The composer's `/context` and `/compact`.
+  const onRequest = useEffectEvent((action: 'open' | 'compact') => {
+    if (action === 'open') show();
+    else {
+      setOpen(true);
+      if (compact.step !== 'running') void runCompact();
+    }
+  });
+  useEffect(() => useContextPanelStore.subscribe((state, prev) => {
+    if (state.request && state.request !== prev.request && state.request.sessionId === sessionId) {
+      onRequest(state.request.action);
+    }
+  }), [sessionId]);
 
   return (
     <div ref={wrapRef} className="relative flex">
@@ -115,7 +134,7 @@ export function ContextBar({ usage, sessionId, backend, busy, sessionCostUsd }: 
         aria-expanded={open}
         aria-controls={open ? POPOVER_ID : undefined}
         aria-label={`Context window: ${exact ? '' : 'about '}${formatTokens(used)} of ${formatTokens(max)} tokens`}
-        onClick={toggle}
+        onClick={() => { if (open) setOpen(false); else show(); }}
         // On a phone, the pseudo-element makes the tap target 44 px high
         // (28 px + 2 x 8 px) and keeps the header and the meter as they are.
         className="relative flex items-center gap-2 h-7 px-1.5 rounded hover:bg-surface-raised cursor-pointer transition-colors before:absolute before:inset-x-0 before:-inset-y-2 md:before:hidden"
