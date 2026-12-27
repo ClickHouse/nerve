@@ -558,6 +558,8 @@ class SpawnedSessions:
                 await engine.run(
                     caller_id, message, source="wakeup",
                     actor=engine.db.system_actor,
+                    # Its reply goes to the caller's chat only.
+                    chat_only=True,
                 )
             except Exception as e:  # noqa: BLE001 - a closed caller, a drain
                 logger.info("No wake-up for session %s: %s", caller_id, e)

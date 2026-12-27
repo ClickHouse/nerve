@@ -609,6 +609,81 @@ async def test_a_turn_from_outside_the_web_chat_takes_no_steer(db, tmp_path, cha
         await _settle(client, first, *([second] if second else []))
 
 
+# The run of each caller that starts a turn itself, as that caller passes it.
+_SELF_STARTED = {
+    "wakeup": {"source": "wakeup", "internal": True, "bump_updated_at": False},
+    "run later": {"source": "cron", "internal": True},
+    "after a restart": {"source": "web", "internal": True},
+    "session ended": {"source": "wakeup"},
+}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", list(_SELF_STARTED))
+async def test_a_turn_that_the_instance_starts_in_a_web_chat_takes_a_steer(db, tmp_path, kind):
+    # A fired wakeup, a "Run later" message, the continuation after a
+    # restart, the wake-up for an ended turn of a started session: nobody
+    # reads the result of the run, its reply goes to the chat only.
+    alice = db.system_actor
+    client = _Client()
+    engine = await _engine(db, tmp_path, client)
+    first = asyncio.create_task(engine.run(
+        SID, "check the deploy", actor=alice, chat_only=True, **_SELF_STARTED[kind],
+    ))
+    try:
+        await client.wait_turns(1)
+        await _until(lambda: engine.steer_window(SID) is not None)
+        client.push(ev.TextDelta(text="Checking. "))
+        # As the WebSocket sends a message of the composer.
+        await engine.run(
+            SID, "and the logs", channel="web", origin="web", actor=alice,
+            client_msg_id="m2", mode="steer", steer_window=engine.steer_window(SID),
+        )
+        assert [m for _t, m in client.steered] == ["m2"]
+        assert engine.queue_view(SID) == []
+        client.push(ev.SteerDelivered(client_msg_id="m2"), ev.TextDelta(text="Both are fine."))
+        client.end()
+        assert await asyncio.wait_for(first, timeout=5) == "Both are fine."
+    finally:
+        await _settle(client, first)
+    assert (await _rows(db))[-3:] == [
+        ("assistant", "Checking. "),
+        ("user", "and the logs"),
+        ("assistant", "Both are fine."),
+    ]
+    # The message started no turn of its own.
+    assert client.prompts == ["check the deploy"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("source", ["telegram", "cron", "api"])
+async def test_a_turn_that_the_instance_starts_outside_the_web_ui_takes_no_steer(
+    db, tmp_path, source,
+):
+    # The session is not a chat of the web UI.
+    alice = db.system_actor
+    client = _Client()
+    engine = await _engine(db, tmp_path, client)
+    sid = "s-" + source
+    await engine.sessions.get_or_create(sid, title="t", source=source, backend="claude", actor=None)
+    first = asyncio.create_task(engine.run(
+        sid, "check the deploy", source="wakeup", internal=True, actor=alice, chat_only=True,
+    ))
+    second = None
+    try:
+        await client.wait_turns(1)
+        await asyncio.sleep(0.1)
+        assert engine.steer_window(sid) is None
+        second = asyncio.create_task(engine.run(
+            sid, "second", channel="web", origin="web", actor=alice,
+            client_msg_id="m2", mode="steer",
+        ))
+        await _until(lambda: len(engine.queue_view(sid)) == 1)
+        assert client.steered == []
+    finally:
+        await _settle(client, first, *([second] if second else []))
+
+
 @pytest.mark.asyncio
 async def test_a_failed_write_of_a_split_turn_is_tried_again(db, tmp_path, monkeypatch):
     alice = db.system_actor

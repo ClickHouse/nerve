@@ -3145,9 +3145,14 @@ fresh.
 // on a runtime that can steer (AgentCapabilities.steer), the message goes
 // into that turn. The model reads it at its next step. It is listed in
 // queue_update.steering until then, and steer_delivered marks where it went
-// in. Where the turn cannot take it (a turn from a channel, POST /api/chat
-// or a schedule, whose reply goes to its own sender; a compact; a stop that
-// started; a refusal), it is queued, as with mode "queue" (the default). A steered message that its turn
+// in. A turn that the instance starts itself in a chat of the web UI takes
+// the message in the same way: a scheduled wakeup, a "Run later" message,
+// the continuation after a restart, the wake-up when a session that the
+// chat started ends a turn. Where the turn cannot take it (a turn from a
+// channel, POST /api/chat or a cron job, whose reply goes to its own
+// sender; a turn that the instance starts in a session that is not a chat
+// of the web UI; a compact; a stop that started; a refusal), it is queued,
+// as with mode "queue" (the default). A steered message that its turn
 // did not read (the turn was interrupted first) is queued when the turn
 // ends. A steer without client_msg_id gets one from the server ("srv_…"),
 // in its echo and its delivery.

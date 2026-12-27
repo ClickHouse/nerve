@@ -1214,6 +1214,23 @@ class TestWakeOnDone:
         assert message["content"].startswith("[Nerve] A turn of a session")
         assert message["actor_id"] == inst.db.system_actor.actor_id
 
+    async def test_the_reply_of_the_wake_up_goes_to_the_callers_chat_only(self, inst, monkeypatch):
+        # Nobody reads the result of the run, so in a chat of the web UI the
+        # turn takes steered messages.
+        caller = await inst.caller()
+        runs: list[dict] = []
+        run = inst.engine.run
+
+        async def _run(*args, **kwargs):
+            runs.append(kwargs)
+            return await run(*args, **kwargs)
+
+        monkeypatch.setattr(inst.engine, "run", _run)
+        await inst.create(caller, wake_on_done=True)
+        await _until(lambda: _wakes(inst, caller))
+        [wake] = [kwargs for kwargs in runs if kwargs.get("source") == "wakeup"]
+        assert wake["chat_only"] is True
+
     async def test_no_wake_up_for_a_turn_that_the_caller_read(self, inst):
         caller = await inst.caller()
         child = (await inst.create(caller, wake_on_done=True))["session_id"]
