@@ -46,18 +46,17 @@ function skillOf(text: string, commands: SlashCommand[]): SkillCommand | null {
 }
 
 /** The row that is selected before the person moves: the choice in effect while
- *  nothing is typed, the command that the text names best, else the first row
- *  that can be picked. */
+ *  nothing is typed, the row that the text names best, else the first row that
+ *  can be picked. */
 function firstRow(view: SlashView): number {
   if (view.kind === 'options' && !view.query) {
     const current = view.rows.findIndex(o => o.current);
     if (current >= 0) return current;
   }
-  if (view.kind === 'commands') {
-    for (const rank of [0, 1]) {
-      const best = view.rows.findIndex(c => nameRank(c, view.query) === rank && (rank === 0 || !c.blocked));
-      if (best >= 0) return best;
-    }
+  for (const rank of [0, 1]) {
+    const best = view.rows.findIndex((r: SlashCommand | SlashOption) =>
+      nameRank('name' in r ? r.name : r.label, view.query) === rank && (rank === 0 || !r.blocked));
+    if (best >= 0) return best;
   }
   return Math.max(0, view.rows.findIndex((r: SlashCommand | SlashOption) => !r.blocked));
 }
@@ -132,7 +131,8 @@ export function useSlashMenu({ text, commands, focused, setText }: {
     /** Run what the text asks for. False when the text is a message, which the
      *  text of a skill is too. */
     submit: (): boolean => {
-      if (closed === 'esc') return false;
+      // A recalled text went out as a message, so it is one again.
+      if (closed !== null) return false;
       const typed = textFor(text, commands);
       if (typed) {
         setText('');

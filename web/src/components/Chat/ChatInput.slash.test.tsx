@@ -189,6 +189,20 @@ describe('the command list', () => {
     expect(menu()).toBeNull();
     await user.keyboard('{ArrowUp}');
     expect(box()).toHaveValue('the first prompt');
+    // It went out as a message before, so it does again.
+    await user.keyboard('{ArrowDown}{Enter}');
+    expect(onSend).toHaveBeenCalledWith('/compact', undefined, undefined, { queue: false });
+    expect(useContextPanelStore.getState().request).toBeNull();
+  });
+
+  it('says that an archived chat takes no compact and no side question', async () => {
+    useChatStore.setState(s => ({ sessions: s.sessions.map(row => ({ ...row, status: 'archived' })) }));
+    const user = await renderComposer();
+    await user.keyboard('/');
+    for (const name of [/^\/compact/, /^\/btw/]) {
+      expect(row(name)).toHaveAttribute('aria-disabled', 'true');
+      expect(row(name)).toHaveTextContent('Unarchive the chat first');
+    }
   });
 
   it('runs a command by click and by the Send button, and keeps the quote cards', async () => {
@@ -219,6 +233,14 @@ describe('/model', () => {
     expect(api.updateSession).toHaveBeenCalledWith(FX_SESSION_ID, { model: 'claude-sonnet-5-6' });
     expect(box()).toHaveValue('');
     expect(onSend).not.toHaveBeenCalled();
+  });
+
+  it('opens its list from the Send button', async () => {
+    const user = await renderComposer();
+    await user.keyboard('/model');
+    await user.click(screen.getByRole('button', { name: 'Send' }));
+    expect(box()).toHaveFocus();
+    expect(rows()).toEqual(['Opus 5.6current', 'Sonnet 5.6']);
   });
 
   it('offers a new chat the models of every backend, filters them, and binds the backend', async () => {
@@ -270,6 +292,14 @@ describe('/effort', () => {
     await user.keyboard('med{Enter}');
     expect(api.updateSession).toHaveBeenCalledWith(FX_SESSION_ID, { effort: 'medium' });
   });
+
+  it.each([['high', 'high'], ['hi', 'high'], ['xhigh', 'xhigh'], ['def', null]])(
+    'takes %s as the level that it names, not as the default that contains it', async (typed, effort) => {
+      useChatStore.setState({ effortDefault: 'xhigh' });
+      const user = await renderComposer();
+      await user.keyboard(`/effort ${typed}{Enter}`);
+      expect(api.updateSession).toHaveBeenCalledWith(FX_SESSION_ID, { effort });
+    });
 });
 
 describe('/btw', () => {
@@ -329,6 +359,16 @@ describe('/btw', () => {
     await user.click(within(card()!).getByRole('button', { name: 'Quote in message' }));
     expect(useChatStore.getState().quoteDrafts[FX_SESSION_ID]).toMatchObject([{ text: 'Up to 30 s.', action: 'note' }]);
     expect(card()).not.toBeNull();
+  });
+
+  it('starts a new card without the follow-up text of the last one', async () => {
+    const user = await renderComposer();
+    await user.keyboard('/btw why?{Enter}');
+    await user.type(within(card()!).getByRole('textbox', { name: 'Follow-up question' }), 'and');
+    await user.click(box());
+    await user.keyboard('/btw when?{Enter}');
+    expect(within(card()!).getByText('when?')).toBeInTheDocument();
+    expect(within(card()!).getByRole('textbox', { name: 'Follow-up question' })).toHaveValue('');
   });
 
   it('shows the reason of a failure, and asks the same question again', async () => {

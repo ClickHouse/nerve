@@ -355,6 +355,8 @@ export function ChatInput({ onSend, onStop, isStreaming, disabled, seed = null }
   const contextUsage = useChatStore(s => s.contextUsage);
   const starredModels = useStarredModels(s => s.starred);
   const skills = useSkillsStore(s => s.skills);
+  // A new `/btw` gets a card of its own, without the follow-up text of the last.
+  const [sideCardId, setSideCardId] = useState(0);
   const buildCommands = (): SlashCommand[] => {
     const backendOrder = backendOptions.map(o => o.id);
     // A change of the model or the effort restarts the runtime.
@@ -362,6 +364,7 @@ export function ChatInput({ onSend, onStop, isStreaming, disabled, seed = null }
       : liveAgents > 0 ? `Would stop ${liveAgents} running agent${liveAgents === 1 ? '' : 's'}`
       : null;
     const noContext = contextUsage ? null : 'After the first reply';
+    const archived = activeSessionRow?.status === 'archived' ? 'Unarchive the chat first' : null;
     const used = contextUsage && contextUsage.max_context_tokens > 0
       ? Math.min(100, Math.round((contextTokens(contextUsage).tokens / contextUsage.max_context_tokens) * 100))
       : null;
@@ -401,7 +404,7 @@ export function ChatInput({ onSend, onStop, isStreaming, disabled, seed = null }
     if (backendCanCompact(backendOptions, activeBackend)) {
       commands.push({
         kind: 'action', name: 'compact', description: 'Summarize the chat to free up context',
-        blocked: noContext ?? (isStreaming ? 'Available when the agent is idle' : null),
+        blocked: archived ?? noContext ?? (isStreaming ? 'Available when the agent is idle' : null),
         run: () => useContextPanelStore.getState().ask(activeSession, 'compact'),
       });
     }
@@ -409,8 +412,11 @@ export function ChatInput({ onSend, onStop, isStreaming, disabled, seed = null }
       commands.push({
         kind: 'text', name: 'btw', argument: '<question>',
         description: 'Ask about this chat without adding to it',
-        blocked: isVirtualChat || isNewChat ? 'After the first message' : null,
-        run: question => useSideQuestionStore.getState().start(activeSession, question),
+        blocked: archived ?? (isVirtualChat || isNewChat ? 'After the first message' : null),
+        run: question => {
+          useSideQuestionStore.getState().start(activeSession, question);
+          setSideCardId(id => id + 1);
+        },
       });
     }
     return [...commands, ...skillCommands(skills, commands)];
@@ -424,8 +430,10 @@ export function ChatInput({ onSend, onStop, isStreaming, disabled, seed = null }
     const store = useSkillsStore.getState();
     if (isCommand || store.skills.length === 0) void store.loadSkills();
   }, [isCommand]);
-  /** Replace the text, with the caret at its end. */
+  /** Replace the text, with the caret at its end. A text that is left to
+   *  complete needs the focus, which a click on Send took. */
   const replaceText = (text: string) => {
+    if (text) textareaRef.current?.focus();
     setInput(text);
     historyIndexRef.current = -1;
     scheduleDraft(activeSession, text);
@@ -1035,7 +1043,7 @@ export function ChatInput({ onSend, onStop, isStreaming, disabled, seed = null }
         {/* Messages waiting for the running turn, and this tab's unconfirmed sends. */}
         <QueuedMessages />
         {sideCard && (
-          <SideQuestionCard key={activeSession} sessionId={activeSession} card={sideCard} onClose={closeSideCard} />
+          <SideQuestionCard key={`${activeSession}:${sideCardId}`} sessionId={activeSession} card={sideCard} onClose={closeSideCard} />
         )}
         {/* `relative` is the anchor for the run-later popup. The popup aligns
             to the right edge of the box and opens above it, so it stays in

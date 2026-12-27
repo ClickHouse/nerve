@@ -85,19 +85,19 @@ export function findCommand(commands: SlashCommand[], name: string): SlashComman
   return commands.find(c => same(c.name, name));
 }
 
-/** How well `query` names the command: 0 is its name, 1 the start of it, 2 a
- *  part of it, 3 no part of it. */
-export function nameRank(command: SlashCommand, query: string): number {
-  if (same(command.name, query)) return 0;
-  const at = command.name.toLowerCase().indexOf(query.toLowerCase());
+/** How well `query` names a row: 0 is its name, 1 the start of it, 2 a part of
+ *  it, 3 no part of it. */
+export function nameRank(name: string, query: string): number {
+  if (same(name, query)) return 0;
+  const at = name.toLowerCase().indexOf(query.toLowerCase());
   return at === 0 ? 1 : at > 0 ? 2 : 3;
 }
 
 /** The commands whose name has `query` in it: the built-in ones, then the
  *  skills. In each group, the names that start with it come first. */
 export function matchCommands(commands: SlashCommand[], query: string): SlashCommand[] {
-  const order = (c: SlashCommand) => (c.group ? 4 : 0) + nameRank(c, query);
-  return commands.filter(c => nameRank(c, query) < 3).sort((a, b) => order(a) - order(b));
+  const order = (c: SlashCommand) => (c.group ? 4 : 0) + nameRank(c.name, query);
+  return commands.filter(c => nameRank(c.name, query) < 3).sort((a, b) => order(a) - order(b));
 }
 
 /** The options that have every word of `query` in their label or keywords. */
