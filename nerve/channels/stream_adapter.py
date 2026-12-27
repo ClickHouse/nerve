@@ -220,6 +220,7 @@ class StreamAdapter:
                 message.get("cost_usd"),
                 message.get("duration_ms"),
                 time.monotonic() - self._started,
+                estimated_cost_usd=message.get("estimated_cost_usd"),
             )
             if footer:
                 self._buffer = self._buffer.rstrip() + "\n\n" + footer
@@ -353,11 +354,13 @@ def _format_duration(seconds: float) -> str:
 
 def cost_footer(
     cost_usd: Any, duration_ms: Any, elapsed_s: float,
+    *, estimated_cost_usd: Any = None,
 ) -> str:
     """The last line of a channel reply: ``— ⏱ 4m · $1.56``.
 
-    *cost_usd* is the turn's booked cost; without one the line shows the
-    duration only. The duration is the turn's own (*duration_ms*), else the
+    *cost_usd* is the turn's billed cost. Without one the line shows the
+    API-equivalent estimate as ``~$1.56`` (*estimated_cost_usd*: Codex on a
+    ChatGPT plan), else the duration only. The duration is the turn's own (*duration_ms*), else the
     time since the message arrived (*elapsed_s*). Values that are not finite
     non-negative numbers are left out.
     """
@@ -370,9 +373,12 @@ def cost_footer(
     duration_ms = number(duration_ms)
     seconds = duration_ms / 1000 if duration_ms is not None else number(elapsed_s)
     cost = number(cost_usd)
+    estimate = number(estimated_cost_usd)
     parts = []
     if seconds is not None:
         parts.append(f"⏱ {_format_duration(seconds)}")
     if cost is not None:
         parts.append(f"${cost:.2f}")
+    elif estimate is not None:
+        parts.append(f"~${estimate:.2f}")
     return "— " + " · ".join(parts) if parts else ""

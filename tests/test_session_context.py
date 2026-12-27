@@ -407,6 +407,17 @@ async def test_the_end_of_a_turn_carries_its_booked_cost_and_duration(api):
 
 
 @pytest.mark.asyncio
+async def test_an_estimate_is_not_sent_as_the_cost(api):
+    """Codex on a ChatGPT plan: no billed cost, an API-equivalent estimate."""
+    api.engine._session_backends[SID] = "codex"
+    done = await _end_turn(api, {
+        "context_window": 272_000, "total_cost_usd": None,
+        "cost_basis": "api_equivalent_estimate", "estimated_cost_usd": 0.42,
+    })
+    assert "cost_usd" not in done and done["estimated_cost_usd"] == 0.42
+
+
+@pytest.mark.asyncio
 async def test_a_turn_without_usage_carries_no_cost(api):
     done = await _end_turn(api, {"duration_ms": 5_000}, usage=None)
     assert "cost_usd" not in done and done["duration_ms"] == 5_000
