@@ -1067,9 +1067,17 @@ class AgentEngine:
         """The note for a message that starts a skill, for
         :func:`turn_options`. Raises ``SkillCommandError`` when the skill
         cannot be used in the session."""
-        return await skill_command_note(
-            self._skill_manager, skill_id, self.session_skill_set(session_id), session_id,
-        )
+        skill_set = self.session_skill_set(session_id)
+        client = self.sessions.get_client(session_id)
+        if client is not None and not self.sessions.is_running(session_id):
+            session = await self.db.get_session(session_id) or {}
+            if self._catalog_rebuild_due(
+                session_id, client, self._backend_for(session, "web"),
+                session.get("sdk_session_id"), self._session_cwd(session),
+            ):
+                # The turn of this message starts with the current skills.
+                skill_set = None
+        return await skill_command_note(self._skill_manager, skill_id, skill_set, session_id)
 
     def _gateway_port(self) -> int | None:
         """The port on 127.0.0.1 where Codex sessions reach the MCP endpoint

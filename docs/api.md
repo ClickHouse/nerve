@@ -1466,7 +1466,8 @@ Response: { "answer": "It doubles from 0.5 s up to 30 s." }
 A question has 1 to 8,000 characters, an answer in `history` at most 40,000,
 and `history` at most 10 items (`422` otherwise). When the client closes the
 request, the question ends. The cost counts in the session's cost: a Codex
-question at once, a Claude question with the next turn.
+question at once, a Claude question with the next turn. When no turn follows
+before the Claude runtime stops, the cost of its questions is not recorded.
 
 A Claude question runs in the chat's own runtime. A Codex question runs in a
 temporary copy of the thread, in its own process without MCP servers, at

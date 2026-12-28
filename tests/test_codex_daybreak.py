@@ -492,6 +492,43 @@ class TestTurns:
             {"threadId": "th_fake_1", "daybreakEnabled": False},
         ]
 
+    async def test_a_side_question_follows_the_switch_as_it_is_now(self, tmp_path, monkeypatch):
+        _mode(monkeypatch, "basic")
+        monkeypatch.setenv("FAKE_CODEX_VERSION", "0.177.4")
+        _access_programs(monkeypatch, {SOL: BLUE})
+        cfg = _config(tmp_path)
+        client = await CodexBackend(_deps(cfg)).create_client(_spec(cfg, extra={"daybreak": True}))
+        try:
+            for switch in (True, False, True):
+                await client.set_daybreak(switch)
+                assert (await client.side_question("Q", [])).text
+        finally:
+            await client.disconnect()
+        assert [turn.get("cyberAccessProgram") for turn in _sent(tmp_path, "turn/start")] == [
+            "daybreakBlue", None, "daybreakBlue",
+        ]
+
+    async def test_a_compact_on_request_is_refused_while_the_switch_is_on(
+        self, tmp_path, monkeypatch,
+    ):
+        _mode(monkeypatch, "resume_usage")
+        _access_programs(monkeypatch, {SOL: BLUE})
+        cfg = _config(tmp_path)
+        client = await CodexBackend(_deps(cfg)).create_client(
+            _spec(cfg, resume_native_id="th_old", extra={"daybreak": True}),
+        )
+        try:
+            with pytest.raises(TurnRefusedError, match="Turn Daybreak off"):
+                await client.start_compact()
+            assert _sent(tmp_path, "thread/compact/start") == []
+
+            await client.set_daybreak(False)
+            await client.start_compact()
+            assert (await _collect_turn(client))[-1].status == "completed"
+        finally:
+            await client.disconnect()
+        assert len(_sent(tmp_path, "thread/compact/start")) == 1
+
     async def test_the_program_follows_the_model_of_the_thread_after_a_reroute(
         self, tmp_path, monkeypatch,
     ):
