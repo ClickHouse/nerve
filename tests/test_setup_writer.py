@@ -453,6 +453,44 @@ class TestSecretsLandInExactlyOneLayer:
         assert local["slack"] == {"bot_token": "xoxb-REPLACE", "app_token": "xapp-REPLACE"}
 
 
+class TestCronRewriteKeepsLimits:
+    """``nerve init`` rewrites ``system.yaml``; the limits that the Cron page
+    stored there for a built-in job stay, or the job would get every MCP
+    server and tool back without a word."""
+
+    def test_the_limits_of_a_built_in_job_stay(self, tmp_path: Path) -> None:
+        choices = personal_choices(tmp_path / "workspace")
+        outcome = write_cron_jobs(choices)
+        jobs = yaml.safe_load(outcome.system_file.read_text())["jobs"]
+        first, second = jobs[0]["id"], jobs[1]["id"]
+        jobs[0]["mcp_exclude"] = ["chrome"]
+        jobs[0]["tools_only"] = ["notify", "Read"]
+        jobs[1]["mcp_only"] = []
+        jobs.append({"id": "gone", "schedule": "1h", "prompt": "p", "mcp_only": ["x"]})
+        outcome.system_file.write_text(yaml.safe_dump({"jobs": jobs}))
+
+        write_cron_jobs(choices)
+
+        rewritten = {
+            job["id"]: job for job in yaml.safe_load(outcome.system_file.read_text())["jobs"]
+        }
+        assert rewritten[first]["mcp_exclude"] == ["chrome"]
+        assert rewritten[first]["tools_only"] == ["notify", "Read"]
+        assert rewritten[second]["mcp_only"] == []
+        assert "gone" not in rewritten
+        others = [job for job_id, job in rewritten.items() if job_id not in (first, second)]
+        assert not [job for job in others if {"mcp_only", "mcp_exclude", "tools_only"} & set(job)]
+
+    @pytest.mark.parametrize("text", ["jobs: [", "just text", "jobs: [7, {id: 3}]"])
+    def test_an_unreadable_file_is_rewritten_without_limits(self, tmp_path: Path, text) -> None:
+        choices = personal_choices(tmp_path / "workspace")
+        outcome = write_cron_jobs(choices)
+        outcome.system_file.write_text(text)
+        write_cron_jobs(choices)
+        jobs = yaml.safe_load(outcome.system_file.read_text())["jobs"]
+        assert jobs and not [job for job in jobs if "mcp_only" in job]
+
+
 class TestPublicationNeverTruncates:
     """A failed write must leave the previous file, not part of the new one."""
 

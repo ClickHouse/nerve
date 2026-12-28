@@ -1479,7 +1479,7 @@ describe('per-chat effort', () => {
     const id = await useChatStore.getState().ensureRealSession();
 
     expect(id).toBe('real-1');
-    expect(api.createSession).toHaveBeenCalledWith(undefined, null, undefined, null, undefined, false, 'medium', null);
+    expect(api.createSession).toHaveBeenCalledWith(undefined, null, undefined, null, undefined, false, 'medium', null, null);
     expect(useChatStore.getState().newChatEffort).toBeNull();
     expect(useChatStore.getState().sessions[0]).toMatchObject({ id: 'real-1', effort: 'medium' });
   });
@@ -1667,7 +1667,7 @@ describe('per-chat context window', () => {
     const id = await useChatStore.getState().ensureRealSession();
 
     expect(id).toBe('real-1');
-    expect(api.createSession).toHaveBeenCalledWith(undefined, null, undefined, null, undefined, false, undefined, 600_000);
+    expect(api.createSession).toHaveBeenCalledWith(undefined, null, undefined, null, undefined, false, undefined, 600_000, null);
     expect(useChatStore.getState().newChatContextWindow).toBeNull();
     expect(useChatStore.getState().sessions[0]).toMatchObject({ id: 'real-1', context_window: 600_000 });
   });

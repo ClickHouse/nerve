@@ -22,6 +22,13 @@ from nerve.agent.context_window import (
     takes_context_window,
 )
 from nerve.agent.effort import PERSISTENT, normalize_effort, session_effort
+from nerve.agent.mcp_selection import METADATA_KEY as MCP_SELECTION_KEY
+from nerve.agent.mcp_selection import (
+    McpSelection,
+    parse_access,
+    selection_from_metadata,
+    takes_tool_limit,
+)
 from nerve.agent.interactive import get_awaiting_ids
 from nerve.agent.session_options import (
     SessionOptionsError,
@@ -132,6 +139,10 @@ class SessionCreateRequest(BaseModel):
     # Default. Kept in metadata["context_window"], so the session's first
     # turn already runs with it. Refused for a backend without the setting.
     context_window: Any = None
+    # The MCP servers and other tools of the session, as in PATCH: an object
+    # with ``mcp_only`` or ``mcp_exclude``, ``tools_only`` and
+    # ``mcp_tools_exclude``; None = all.
+    tool_access: Any = None
     # Optional review loop attached at creation: this session becomes the
     # loop's observer (milestones land here; cwd is the shared workspace).
     review_loop: ReviewLoopRequest | None = None
@@ -412,11 +423,28 @@ async def _pending_wakeup_map(deps) -> dict[str, dict]:
 
 def _with_picks(session: dict) -> dict:
     """Expose the session's own picks as top-level fields, so clients never
-    parse the metadata JSON: ``effort`` (``None`` = Default) and
-    ``context_window``, in tokens (``None`` = the default)."""
+    parse the metadata JSON: ``effort`` (``None`` = Default),
+    ``context_window``, in tokens (``None`` = the default), and
+    ``tool_access``, which its cron job can set too (``None`` = no limit)."""
     session["effort"] = session_effort(session)
     session["context_window"] = session_context_window(session)
+    session["tool_access"] = selection_from_metadata(session.get("metadata")).to_access()
     return session
+
+
+def _parse_tool_access(deps, value: Any, backend: str) -> McpSelection:
+    """The ``tool_access`` of a request for a session on *backend*, or 400."""
+    try:
+        selection = parse_access(value)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e)) from e
+    chosen = deps.engine._backends.get(backend)
+    if selection.tools is not None and chosen is not None and not takes_tool_limit(chosen):
+        raise HTTPException(
+            status_code=400,
+            detail="This session's backend cannot limit the tools (tools_only)",
+        )
+    return selection
 
 
 async def _decorate(deps, sessions: list[dict], *, add_needs_you: bool = False) -> list[dict]:
@@ -533,17 +561,18 @@ async def list_system_sessions(offset: int = 0, actor: Actor = Depends(require_a
 @router.post("/api/sessions")
 async def create_session(req: SessionCreateRequest, actor: Actor = Depends(require_auth)):
     deps = get_deps()
-    # The context window is checked before the options are resolved:
-    # resolving them can create the working folder, and a refused request
-    # must leave nothing behind.
+    # The context window and the tool access are checked before the options
+    # are resolved: resolving them can create the working folder, and a
+    # refused request must leave nothing behind.
+    # The backend as resolve_session_options picks it. A name that it does
+    # not know is left to it: it refuses it before the folder too.
+    named = (req.backend or "").strip().lower() or deps.engine.config.agent.backend
+    access = _parse_tool_access(deps, req.tool_access, named)
     try:
         window = parse_context_window(req.context_window)
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e)) from e
     if window is not None:
-        # The backend as resolve_session_options picks it. A name that it
-        # does not know is left to it: it refuses it before the folder too.
-        named = (req.backend or "").strip().lower() or deps.engine.config.agent.backend
         chosen = deps.engine._backends.get(named)
         if chosen is not None and not takes_context_window(chosen):
             raise HTTPException(
@@ -560,6 +589,8 @@ async def create_session(req: SessionCreateRequest, actor: Actor = Depends(requi
     backend, model, cwd, metadata = options.backend, options.model, options.cwd, options.metadata
     if window is not None:
         metadata = {**(metadata or {}), CONTEXT_WINDOW_METADATA_KEY: window}
+    if access:
+        metadata = {**(metadata or {}), MCP_SELECTION_KEY: access.to_metadata()}
     if req.codex_daybreak is not None:
         await _validate_daybreak(deps, backend == "codex", model, req.codex_daybreak)
         if req.codex_daybreak:
@@ -729,7 +760,7 @@ async def _would_create_cycle(db, child_id: str, new_parent_id: str) -> bool:
 @router.patch("/api/sessions/{session_id}")
 async def update_session(session_id: str, req: dict, actor: Actor = Depends(require_auth)):
     """Update session fields (title, starred, model, effort, context_window,
-    parent_session_id, codex_daybreak, langfuse_trace).
+    tool_access, parent_session_id, codex_daybreak, langfuse_trace).
 
     ``langfuse_trace`` turns Langfuse tracing of this session on or off (with
     ``langfuse.sessions: opt_in``). On applies from the session's next turn;
@@ -774,6 +805,14 @@ async def update_session(session_id: str, req: dict, actor: Actor = Depends(requ
     with 409 ``live_background_agents`` while agents run, and a change
     records a ``context_window_changed`` session event. A size that the
     session's cron job names comes first.
+
+    ``tool_access`` sets which MCP servers and other tools the session gets,
+    under the keys of a cron job (``mcp_only`` or ``mcp_exclude``,
+    ``tools_only``, ``mcp_tools_exclude``); it replaces the whole value, and ``null`` lifts every
+    limit. It applies from the next turn, which rebuilds the runtime: the same
+    409 while agents run. 400 for ``tools_only`` on a backend that cannot
+    keep to it, and for the session of a cron job, which follows its job. A
+    change records a ``tool_access_changed`` session event.
 
     When ``sessions.star_project_hook`` is enabled (default off), a ``starred``
     0<->1 transition fires a one-shot internal turn in that same session so the
@@ -884,6 +923,32 @@ async def update_session(session_id: str, req: dict, actor: Actor = Depends(requ
                     "live": live,
                 })
             window_change = True
+    new_access: McpSelection | None = None
+    if "tool_access" in req:
+        access = _parse_tool_access(
+            deps, req["tool_access"],
+            session.get("backend") or deps.engine.config.agent.backend,
+        )
+        if access != selection_from_metadata(session.get("metadata")):
+            if session.get("source") == "cron":
+                raise HTTPException(
+                    status_code=400,
+                    detail="This session belongs to a cron job. Change the MCP "
+                           "servers and tools of the job instead.",
+                )
+            agents = getattr(deps.engine, "agents", None)
+            if agents is not None and agents.has_live(session_id):
+                live = agents.live_count(session_id)
+                raise HTTPException(status_code=409, detail={
+                    "code": "live_background_agents",
+                    "message": (
+                        f"{live} background agent(s) are still running in this "
+                        "session; changing its tools restarts its runtime and "
+                        "would stop them. Stop them or wait for them to finish."
+                    ),
+                    "live": live,
+                })
+            new_access = access
     if "parent_session_id" in req:
         raw = req["parent_session_id"]
         new_parent = str(raw).strip() if raw not in (None, "") else None
@@ -911,7 +976,8 @@ async def update_session(session_id: str, req: dict, actor: Actor = Depends(requ
         langfuse_trace = req["langfuse_trace"]
     switch, notice = await _daybreak_change(deps, session, req, fields.get("model"))
     if (not fields and "codex_daybreak" not in req and "effort" not in req
-            and "context_window" not in req and langfuse_trace is None):
+            and "context_window" not in req and "tool_access" not in req
+            and langfuse_trace is None):
         raise HTTPException(status_code=400, detail="No valid fields to update")
     old_starred = int(session.get("starred") or 0)
     attribution = attribution_for(actor)
@@ -935,6 +1001,10 @@ async def update_session(session_id: str, req: dict, actor: Actor = Depends(requ
     if window_change:
         await deps.db.set_session_context_window(
             session_id, new_window, attribution=attribution,
+        )
+    if new_access is not None:
+        await deps.db.set_session_tool_access(
+            session_id, new_access, attribution=attribution,
         )
     if langfuse_trace is not None:
         await deps.engine.set_langfuse_trace(session_id, langfuse_trace)

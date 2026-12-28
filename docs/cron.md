@@ -162,6 +162,151 @@ jobs on Claude and others on Codex or Antigravity.
   it is, as after a context rotation.
 - A workflow job takes no `backend`: its `engine` selects the backend.
 
+### MCP servers of a job
+
+A job's sessions get every enabled MCP server, unless the job has one of two
+keys:
+
+```yaml
+jobs:
+  - id: inbox-digest
+    schedule: "0 9 * * *"
+    prompt: "Summarize my inbox."
+    mcp_exclude: [chrome]     # all except these, also the servers added later
+
+  - id: notion-report
+    schedule: "0 18 * * 5"
+    prompt: "Write the weekly report."
+    mcp_only: [notion]        # these and no other; [] is none
+```
+
+- The names are those of `mcp_servers` in the config, or of the MCP gateway's
+  catalog in external mode. A name that is no server has no effect in
+  `mcp_exclude`, and gives nothing in `mcp_only`.
+- Nerve's own server, `nerve`, always stays. `mcp_exclude` cannot name it.
+- A job with both keys, or with a value that is not a list of names (also a
+  bare `mcp_only:`), is refused at load: it must not run with the servers that
+  the file wants to keep from it. When such an entry of `jobs.yaml` has the id
+  of a built-in job of `system.yaml`, the built-in job does not run either.
+- The choice holds for the whole session: also when a person continues the
+  chat of a run, in a fork of it, and in the sessions that the run starts with
+  `session_create`. A [workflow run](workflow-runs.md) or review loop that the
+  run starts gets every server.
+- A persistent job's session follows a changed choice from its next run.
+- The servers of Claude Code plugins can be chosen too (`plugin_<plugin>_<server>`).
+  The model still sees their tools, and Nerve refuses the calls.
+- On Codex the choice also covers the servers of Codex's own `config.toml`, and
+  `mcp_only` turns off the connectors of the ChatGPT account and the plugins
+  (with Ultracode on, plugins stay). Ultracode workers get the same: a worker
+  of a limited session does not start while Nerve does not know which servers
+  of `config.toml` to turn off for it.
+- Run gates do not follow the choice: a `clickhouse_query` gate reads its server
+  itself.
+- A workflow job takes neither key, nor `tools_only` or `mcp_tools_exclude`.
+
+The choice limits the tools that the agent is offered. It is no sandbox: a job
+that can run shell commands can still reach a server that listens on the
+network. `tools_only` takes the shell away.
+
+The [Cron page](#the-mcp-servers-of-a-job-on-the-cron-page) has a switch for each
+server.
+
+### Turning off single tools of a server
+
+A server that a job needs can have a tool that the job must not have: a browser
+server's tool that runs code on the machine of the browser, a mail server's tool
+that sends mail. `mcp_tools_exclude` names such tools, by server:
+
+```yaml
+jobs:
+  - id: flat-search
+    schedule: "0 * * * *"
+    prompt_file: prompts/flat-search.md
+    mcp_only: [chrome]
+    mcp_tools_exclude:
+      chrome: [browser_run_code_unsafe, browser_file_upload]
+```
+
+- The names are the server's own (`browser_click`), not the runtime's
+  (`mcp__chrome__browser_click`). A name that the server does not have does
+  nothing.
+- The model is not offered these tools, and a call of one is refused. On
+  Claude they are disallowed and the PreToolUse hook refuses them; Codex and
+  Antigravity get them as the server's `disabled_tools`, and Antigravity's
+  pre-tool hook refuses them too. Ultracode workers get the same entries.
+- A server that the job does not get has nothing to turn off: an entry for
+  it does nothing.
+- It cannot name `nerve`: `tools_only` limits Nerve's own tools.
+- On Codex it covers the servers of Nerve's config, not those of Codex's own
+  `config.toml`: keep such a server from the job with `mcp_only` or
+  `mcp_exclude`.
+- A value that is not a map of server names to lists of tool names is refused
+  at load, as for the other keys, and so is a key that names `nerve`.
+- It holds as long as the choice of servers does: in the continued chat, in a
+  fork, in sessions that the run starts. A chat with a person can get the same:
+  see [Tools of a chat](web-ui.md#tools-of-a-chat).
+
+On the Cron page, a server whose switch is on has a list of the tools that are
+off, and a field that searches the server's tools and turns the one you pick off
+(`GET /api/cron/mcp-servers/{name}/tools`). Nerve asks the server for its tools
+when the field opens: a `stdio` server's command runs for the time of the
+request. When the server cannot be reached, a name can still be typed in.
+
+### Limiting a job to a few tools
+
+`mcp_only` says nothing about the terminal, files, the web and Nerve's own
+tools. `tools_only` names the ones of these that the job gets, and no other:
+
+```yaml
+jobs:
+  - id: mail-check
+    schedule: "0 9 * * *"
+    prompt: "Read the new mail and send me a short summary with notify."
+    mcp_only: [mail]
+    tools_only: [notify]
+```
+
+- Use it for a job that reads text from strangers, such as mail: an instruction
+  hidden in a message then finds no shell, file or web tool to use.
+- A name is a built-in tool of Claude Code (`Read`, `WebFetch`, ...) or a tool
+  of Nerve (`notify`, `task_create`, ...). `[]` is none. Name `notify`, or the
+  job cannot send its result. A name that is no tool has no effect.
+- It does not limit the MCP servers: use `mcp_only` for them, and give a server
+  no more rights than the job needs. A mail server that can send mail can carry
+  data out.
+- Such a session gets no Claude Code plugins and no skills. Its system prompt
+  still holds the identity and memory files of the workspace.
+- It works on every backend, with the names of Claude Code. Antigravity has
+  `Bash`, `Read`, `Write`, `Edit`, `WebFetch` and `WebSearch`. Codex has `Bash`
+  and `WebSearch`: it reads and edits files through its shell, so `Read` or
+  `Edit` alone gives nothing there, and `Bash` gives them all.
+- Without `Bash`, a Codex session has no environment to run anything in, and
+  Codex itself refuses commands, patches and local images. The model can still
+  be offered tools that reach nothing outside the session, such as its
+  sub-agents, which have the same limits.
+- It holds as long as the choice of MCP servers does: also in the continued
+  chat, in a fork of it, and in sessions that the run starts. A bare
+  `tools_only:` is refused.
+- A chat with a person can get the same limits: see
+  [Tools of a chat](web-ui.md#tools-of-a-chat).
+
+On the Cron page, **Strict: no other tools** writes `tools_only: [notify]`.
+Under the switch, the tools of the list are chips: the × of one takes it off,
+and **Add a tool** searches the tools that `tools_only` can name, by name and
+by what they do (`GET /api/cron/tools`), and adds the one you pick. Each line
+shows when the pointer is on the tool. Each change rewrites `tools_only` and
+holds from the next run. Without `notify`, the sheet says that the job cannot
+send its result. A name in the file that the field does not offer shows as
+**not listed**: the job still gets a tool of the runtime by that name (on
+Claude, `Monitor` for example, which runs shell commands), and a name that is
+no tool does nothing.
+
+The field offers the built-in tools that make sense in a limited session
+(`Bash`, `Read`, `Write`, `Edit`, `NotebookEdit`, `WebFetch`, `WebSearch`,
+`Agent`, `ToolSearch`), with the backends that have each, and the tools of
+Nerve that the configuration serves. A name typed into the file by hand
+can be any other tool of the runtime.
+
 ## Job Fields
 
 | Field | Type | Required | Description |
@@ -175,6 +320,10 @@ jobs on Claude and others on Codex or Antigravity.
 | `backend` | string | no | Agent backend of the job's sessions: `claude`, `codex` or `antigravity` (default: `agent.cron_backend`). See [Backend of a job](#backend-of-a-job) |
 | `cache_ttl` | string | no | Prompt-cache TTL override for this job's sessions: `5m`, `1h`, or `auto` (default: `agent.cache_ttl`). Sparse-schedule persistent jobs benefit from `1h` — see `nerve/agent/cache_policy.py` |
 | `context_window` | string or int | no | Context window of this job's Claude sessions: how full the context gets before the CLI compacts the conversation, as `400k`, `1M` or a number of tokens from `100000` (default: `agent.context_window`, else the CLI's own choice). It comes before a size picked in the session's chat. The session of a persistent job follows a changed value from its next run. `nerve config validate` reports a value that is no size; a run logs it and uses the default |
+| `mcp_only` | list | no | The MCP servers the job's sessions get, and no other; `[]` is none. See [MCP servers of a job](#mcp-servers-of-a-job) |
+| `mcp_exclude` | list | no | The MCP servers the job's sessions do not get. Not together with `mcp_only` |
+| `tools_only` | list | no | The built-in tools and the tools of Nerve that the job's sessions get, and no other. See [Limiting a job to a few tools](#limiting-a-job-to-a-few-tools) |
+| `mcp_tools_exclude` | map | no | Single tools of MCP servers that the job's sessions do not get, by server: `{chrome: [browser_run_code_unsafe]}`. See [Turning off single tools of a server](#turning-off-single-tools-of-a-server) |
 | `target` | string | no | Delivery channel (default: `telegram`) |
 | `session_mode` | string | no | `isolated` (new session per run), `persistent` (reuse context), or `main` |
 | `context_rotate_hours` | int | no | Hours before a persistent job rotates to a fresh chat (default: 24, 0 = never). The old chat is preserved |
@@ -1376,6 +1525,26 @@ there has a local change. In both cases, change the job in the config
 repository. A file outside the workspace, such as the legacy `~/.nerve/cron/jobs.yaml`,
 keeps its switch. A file that Nerve cannot write is refused too. A source has
 no switch: switch it in its `sync` settings.
+
+### The MCP servers of a job on the Cron page
+
+The sheet of an agent job has a switch for each MCP server
+(`PUT /api/cron/jobs/{job_id}/mcp`). **Servers added later** says what the job
+does with a server that is configured after this: **On** writes `mcp_exclude`
+with the servers that are off, **Off** writes `mcp_only` with the servers that
+are on. With every server on and later ones on, the job has neither key. A
+change is saved at once and holds from the next run; a run that goes on keeps
+its servers.
+
+The tools of a server that is on can be turned off one by one: see
+[Turning off single tools of a server](#turning-off-single-tools-of-a-server)
+(`PUT /api/cron/jobs/{job_id}/mcp-tools`, which writes `mcp_tools_exclude`).
+
+Nerve replaces only these two keys, under the job's `id:` line. The rest of the
+file stays as it is, except comments inside the old list. The change is refused
+in the same cases as the Active switch. A plugin's server is listed after its
+first use. A server that the job names and that is no longer configured is shown
+as **not configured**.
 
 ### Failure notices
 

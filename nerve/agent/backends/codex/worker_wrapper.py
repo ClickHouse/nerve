@@ -164,6 +164,14 @@ def main() -> int:
     # Prevent nested plugin refreshes even if upstream defaults change.
     env["ULTRACODE_NO_AUTO_UPDATE"] = "1"
     worker_argv = sys.argv[1:]
+    # The entry is in the answer only for a parent session that is kept from
+    # some MCP servers: the ones of Codex's own config to turn off. Last, so
+    # that nothing turns them on again.
+    limits = grant.get("config")
+    if limits is not None:
+        if not isinstance(limits, list) or not all(isinstance(v, str) for v in limits):
+            raise RuntimeError("The worker token answer has an invalid config list")
+        overrides = [*overrides, *limits]
     # The entry is in the answer only for a parent chat that has Daybreak on.
     daybreak = grant.get("daybreak")
     if daybreak is not None:

@@ -123,6 +123,41 @@ def test_child_environment_inherits_full_mcp_without_persisting_token(tmp_path):
     assert env["ULTRACODE_MAX_AGENTS"] == "8"
 
 
+def test_a_session_kept_to_some_servers_turns_the_connectors_off_for_workers(tmp_path):
+    """``mcp_only`` turns the ChatGPT account's connectors off for the session,
+    and its workers inherit only the child config."""
+    from dataclasses import replace
+
+    from nerve.agent.backends.codex.backend import CodexClient
+    from nerve.agent.mcp_selection import McpSelection
+
+    cfg = _config(tmp_path)
+    backend = _backend(cfg)
+
+    def child(selection):
+        client = CodexClient(backend, replace(_spec(cfg), mcp=selection))
+        return json.loads(client._transport._env["NERVE_CODEX_CHILD_CONFIG"])
+
+    assert "features.apps=false" in child(McpSelection(only=frozenset({"docs"})))
+    assert "features.apps=false" not in child(McpSelection())
+    assert "features.apps=false" not in child(McpSelection(exclude=frozenset({"chrome"})))
+
+
+def test_worker_turns_off_the_servers_its_parent_is_kept_from(monkeypatch):
+    """The broker names the servers of Codex's own config that the parent
+    session turns off; they go last, so that nothing turns them on again."""
+    off = ["mcp_servers.home.enabled=false"]
+    code, started = _run_worker_wrapper(monkeypatch, _EXEC, {**_GRANT, "config": off})
+    assert code is None
+    assert started == [_REAL_BIN, "exec", *_CONFIG, "--config", off[0], *_EXEC[1:]]
+
+
+@pytest.mark.parametrize("config", ["mcp_servers.home.enabled=false", [1], {"a": "b"}])
+def test_worker_with_a_broken_config_entry_is_not_started(monkeypatch, config):
+    with pytest.raises(RuntimeError, match="invalid config"):
+        _run_worker_wrapper(monkeypatch, _EXEC, {**_GRANT, "config": config})
+
+
 def test_worker_wrapper_exchanges_token_and_injects_config(monkeypatch):
     class Response:
         def __enter__(self):

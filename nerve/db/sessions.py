@@ -9,6 +9,8 @@ from nerve.agent.context_window import METADATA_KEY as CONTEXT_WINDOW_METADATA_K
 from nerve.agent.context_window import context_window_from_metadata
 from nerve.agent.effort import METADATA_KEY as EFFORT_METADATA_KEY
 from nerve.agent.effort import effort_from_metadata
+from nerve.agent.mcp_selection import METADATA_KEY as MCP_SELECTION_KEY
+from nerve.agent.mcp_selection import McpSelection, selection_from_metadata
 from nerve.identity import (
     CAUSE_FROM_ACTOR,
     UNATTRIBUTED,
@@ -652,7 +654,9 @@ class SessionStore:
         metadata before an effort change and writes its copy back afterwards
         cannot undo the change. The same holds for the session's context
         window pick (``metadata["context_window"]``,
-        :meth:`set_session_context_window`).
+        :meth:`set_session_context_window`), and for what limits its MCP
+        servers and tools (:meth:`set_session_tool_access`): a stale copy must
+        not lift a limit.
         """
         col_sync: dict[str, str | None] = {}
         if "sdk_session_id" in metadata:
@@ -670,8 +674,17 @@ class SessionStore:
             stored_window = context_window_from_metadata(stored)
             out = {
                 k: v for k, v in metadata.items()
-                if k not in (EFFORT_METADATA_KEY, CONTEXT_WINDOW_METADATA_KEY)
+                if k not in (
+                    EFFORT_METADATA_KEY, CONTEXT_WINDOW_METADATA_KEY, MCP_SELECTION_KEY,
+                )
             }
+            # As it is stored, also when it cannot be read: that is a limit too.
+            try:
+                stored_meta = json.loads(stored or "{}")
+            except (TypeError, ValueError):
+                stored_meta = {}
+            if isinstance(stored_meta, dict) and MCP_SELECTION_KEY in stored_meta:
+                out[MCP_SELECTION_KEY] = stored_meta[MCP_SELECTION_KEY]
             if stored_effort is not None:
                 out[EFFORT_METADATA_KEY] = stored_effort
             if stored_window is not None:
@@ -939,6 +952,64 @@ class SessionStore:
                     attribution,
                 ),
             )
+        return True
+
+    async def set_session_tool_access(
+        self,
+        session_id: str,
+        selection: McpSelection,
+        *,
+        attribution: Attribution | None = None,
+    ) -> bool:
+        """Set which MCP servers and tools the session gets
+        (:mod:`nerve.agent.mcp_selection`).
+
+        The only writer of ``metadata["mcp_selection"]`` of a session that
+        exists. With ``attribution``, a person's change, a
+        ``tool_access_changed`` session event is recorded in the same
+        transaction; a cron run that stamps its job's choice records none.
+
+        Returns whether the stored value changed. An unknown session returns
+        ``False`` and writes nothing.
+        """
+        async with self._atomic():
+            async with self.db.execute(
+                "SELECT metadata FROM sessions WHERE id = ?", (session_id,),
+            ) as cursor:
+                row = await cursor.fetchone()
+            if row is None:
+                return False
+            try:
+                meta = json.loads(row["metadata"] or "{}")
+            except (TypeError, ValueError):
+                meta = {}
+            if not isinstance(meta, dict):
+                meta = {}
+            # From the stored text: metadata that cannot be read holds no
+            # server and no tool, so a write of the same is no change.
+            previous = selection_from_metadata(row["metadata"])
+            if previous == selection:
+                return False
+            if selection:
+                meta[MCP_SELECTION_KEY] = selection.to_metadata()
+            else:
+                meta.pop(MCP_SELECTION_KEY, None)
+            await self.db.execute(
+                "UPDATE sessions SET metadata = ? WHERE id = ?",
+                (json.dumps(meta), session_id),
+            )
+            if attribution is not None:
+                await self.db.execute(
+                    _SESSION_EVENT_SQL,
+                    _session_event_params(
+                        session_id, "tool_access_changed",
+                        {
+                            "tool_access": selection.to_access(),
+                            "previous": previous.to_access(),
+                        },
+                        attribution,
+                    ),
+                )
         return True
 
     async def change_session_status(

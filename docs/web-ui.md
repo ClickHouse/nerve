@@ -102,6 +102,39 @@ The browser tab title is the agent's name, and on the chat page the open session
 - **Live indicator** — Header shows current agent state: "Thinking...", "Writing...", "Using Read...", etc.
 - **Per-session** — Sidebar shows spinner on the active session when agent is working
 
+### Tools of a chat
+
+The shield button of the composer chooses what one chat can use: a switch for
+each MCP server, what happens to servers that are added later, and **Strict: no
+other tools**, which takes away the terminal, files, the web and the tools of
+Nerve. A strict chat has its MCP servers and nothing else, until you give it
+tools back: under the switch, **Add a tool** searches the built-in tools and
+the tools of Nerve by name and by what they do, and adds the one you pick. A
+tool's line shows when the pointer is on it, in the list and on its chip; the
+× of a chip takes the tool off. Each change is saved at once. The button is lit
+while the chat is limited.
+
+A server that is on can also lose single tools: **Tools** next to its switch
+(**2 off** once some are off) shows the tools of that server that the chat
+cannot use, and **Turn off a tool** searches the tools that Nerve lists by
+asking the server (`GET /api/cron/mcp-servers/{name}/tools`), by name and by
+what they do. When the server cannot be asked, the field says why and still
+takes a typed name. A name that the server does not list is marked **not
+listed**. The choice is `mcp_tools_exclude` of the chat's `tool_access`; it
+stays when the server is turned off, and holds again when it is turned on.
+
+- A new chat takes the choice with its first message. In a chat that exists a
+  change applies from the next message and restarts the chat's runtime; it
+  waits until background agents end.
+- A fork, and a session that the agent starts, get the same limits.
+- It works on every backend. In a Codex chat, strict turns off commands, file
+  edits, local images, web search, plugins and the connectors of the ChatGPT
+  account.
+- What the chat has read stays in its conversation when a limit is lifted. The
+  system prompt of a strict chat still holds the identity and memory files.
+- The chat of a cron job has no such button: it follows its job (see
+  [MCP servers of a job](cron.md#mcp-servers-of-a-job)).
+
 ### Context window
 - **Context bar**: the chat header shows how full the context is and the size of the window (on a phone, the percentage). In a Claude session the runtime measures both at the end of each turn; the window is the one it compacts at, also where nothing names a size and the CLI picks one, so the bar and the popover show the same numbers. A runtime that has just started may not have the CLI's default yet: after a first reply that took one model call, both can show the model's window, and the default from the next reply on. A `~` marks an estimate from the last turn's usage, where the runtime did not answer. In a Codex session the bar shows after the first model call of the first turn and moves after each call.
 - **Context popover**: a click on the bar opens it (Escape or a click outside closes it). For a Claude session with a live runtime it shows a bar with one segment per category (system prompt, system tools, MCP tools, skills, messages, and so on), the tokens of each category and the auto-compact threshold. For a Codex session, or a Claude session with no live runtime, it shows the totals only. A Claude runtime stops after `sessions.client_idle_timeout_minutes` (default 60) without a turn and at a restart; the next message or a compact starts it again. Below that are the last turn's tokens and the session cost.
@@ -849,7 +882,12 @@ run with its forecast, the latest run and the 7-day success count (for a
 workflow job, the number of starts). **History**
 lists the runs with ✓, ✗ or −, the duration and a link to the run's session,
 and hides the source runs that found nothing new until you select **Show runs
-with no new items**. See [The Cron page](cron.md#the-cron-page).
+with no new items**. Under them, the MCP servers of the job, single tools of
+each server that is on (**Tools** next to its switch, as in
+[Tools of a chat](#tools-of-a-chat)) and strict mode; see
+[MCP servers of a job](cron.md#mcp-servers-of-a-job) and
+[Turning off single tools of a server](cron.md#turning-off-single-tools-of-a-server). See
+[The Cron page](cron.md#the-cron-page).
 
 ### Reload Resilience
 - Server buffers streaming events per session

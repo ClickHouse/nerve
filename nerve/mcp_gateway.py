@@ -352,6 +352,10 @@ def _call_timeout(seconds: float) -> httpx.Timeout:
     return httpx.Timeout(seconds, connect=min(seconds, CONNECT_TIMEOUT_SECONDS))
 
 
+#: The most pages of a ``tools/list`` answer that are read.
+MAX_TOOL_PAGES = 20
+
+
 class McpGatewayServer:
     """Call the tools of one server of the MCP gateway.
 
@@ -384,17 +388,42 @@ class McpGatewayServer:
         """Run the tool ``name`` once. Raises :class:`GatewayCallError` when
         the call produced no tool result; a tool that ran and refused is a
         result with ``is_error``."""
+        return _tool_result(await self._request(
+            "tools/call", {"name": name, "arguments": arguments}, name, timeout,
+        ))
+
+    async def list_tools(self, *, timeout: float | None = None) -> list[dict[str, str]]:
+        """The tools of the server, each as ``{"name", "description"}``, in
+        the server's order; at most :data:`MAX_TOOL_PAGES` pages. Raises
+        :class:`GatewayCallError` as :meth:`call_tool` does."""
+        tools: list[dict[str, str]] = []
+        cursor: str | None = None
+        for _ in range(MAX_TOOL_PAGES):
+            result = await self._request(
+                "tools/list", {"cursor": cursor} if cursor else {}, "tools/list", timeout,
+            )
+            if not isinstance(result, dict) or not isinstance(result.get("tools"), list):
+                raise GatewayCallError("MCP server answered tools/list without a list of tools")
+            tools += [
+                {"name": tool["name"], "description": str(tool.get("description") or "")}
+                for tool in result["tools"]
+                if isinstance(tool, dict) and isinstance(tool.get("name"), str)
+            ]
+            cursor = result.get("nextCursor")
+            if not isinstance(cursor, str) or not cursor:
+                break
+        return tools
+
+    async def _request(
+        self, method: str, params: dict[str, Any], name: str, timeout: float | None,
+    ) -> Any:
+        """The ``result`` of one JSON-RPC request; ``name`` names it in errors."""
         if self._client is None:
             self._client = httpx.AsyncClient(
                 transport=self._transport, timeout=_call_timeout(self._timeout), trust_env=False,
             )
         request_id = next(self._ids)
-        body = {
-            "jsonrpc": "2.0",
-            "id": request_id,
-            "method": "tools/call",
-            "params": {"name": name, "arguments": arguments},
-        }
+        body = {"jsonrpc": "2.0", "id": request_id, "method": method, "params": params}
         try:
             response = await self._client.post(
                 self.url,
@@ -444,4 +473,4 @@ class McpGatewayServer:
                 retryable=response.status_code == 429 or response.status_code >= 500,
                 retry_after=_retry_after(response),
             )
-        return _tool_result(message.get("result"))
+        return message.get("result")

@@ -48,7 +48,7 @@ import re
 import secrets
 import shutil
 import stat
-from collections.abc import Collection, Iterator, Mapping
+from collections.abc import Collection, Iterable, Iterator, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -1418,8 +1418,35 @@ class CronOutcome:
     migrated_from: Path | None = None
 
 
+def _kept_limits(system_file: Path) -> dict[str, dict[str, Any]]:
+    """The limits that the jobs of the current ``system.yaml`` carry
+    (``mcp_only``, ``mcp_exclude``, ``tools_only``), by job id.
+
+    The Cron page writes them into this file for a built-in job. A rewrite
+    keeps them: without them the job would get every MCP server and tool back
+    without a word. A file that cannot be read keeps nothing."""
+    from nerve.cron.jobs import LIMIT_KEYS
+
+    try:
+        data = yaml.safe_load(system_file.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, yaml.YAMLError):
+        return {}
+    entries = data.get("jobs") if isinstance(data, dict) else None
+    kept: dict[str, dict[str, Any]] = {}
+    for entry in entries if isinstance(entries, list) else []:
+        if not isinstance(entry, dict) or not isinstance(entry.get("id"), str):
+            continue
+        limits = {key: entry[key] for key in LIMIT_KEYS if key in entry}
+        if limits:
+            kept[entry["id"]] = limits
+    return kept
+
+
 def write_cron_jobs(choices: SetupChoices) -> CronOutcome:
-    """Write system crons to system.yaml and scaffold jobs.yaml for user crons."""
+    """Write system crons to system.yaml and scaffold jobs.yaml for user crons.
+
+    The limits that the Cron page stored for a built-in job stay
+    (:func:`_kept_limits`)."""
     jobs = build_cron_jobs(choices)
 
     # Cron config lives in the git-syncable workspace/config/cron subtree.
@@ -1437,6 +1464,9 @@ def write_cron_jobs(choices: SetupChoices) -> CronOutcome:
     # fails half way must leave the previous version rather than a truncated
     # one. Same bytes as before.
     system_file = cron_dir / "system.yaml"
+    kept = _kept_limits(system_file)
+    for job in jobs:
+        job.update(kept.get(job["id"], {}))
     publish_text(
         system_file,
         _CRON_FILE_HEADER
@@ -2091,6 +2121,11 @@ CRON_JOB_MISSING = "no such job"
 _ID_LINE = re.compile(r"""^(?P<lead>[ \t]*(?:-[ \t]+)?)id:[ \t]*(?P<q>["']?)(?P<id>[^#\r\n]*?)(?P=q)[ \t]*(?:#.*)?$""")
 _ENABLED_LINE = re.compile(r"^(?P<lead>[ \t]*(?:-[ \t]+)?)enabled:(?P<value>[^#\r\n]*)(?P<comment>#.*)?$")
 _ITEM_START = re.compile(r"^[ \t]*-[ \t]+")
+#: The keys of a job that choose its MCP servers, and its other tools.
+MCP_JOB_KEYS = ("mcp_only", "mcp_exclude")
+TOOLS_JOB_KEYS = ("tools_only",)
+#: The key of a job that turns off single tools of its MCP servers.
+MCP_TOOLS_JOB_KEYS = ("mcp_tools_exclude",)
 
 
 def _indent(line: str) -> int | None:
@@ -2150,6 +2185,37 @@ def _enabled_edits(raw: str, job_id: str, enabled: bool) -> Iterator[str]:
         yield "".join(edited)
 
 
+def _read_cron_job(
+    path: Path, job_id: str,
+) -> tuple[dict[str, Any] | None, str, list[dict[str, Any]], str]:
+    """``(document, raw_text, jobs, problem)``: the entries of ``document``
+    with the id ``job_id``."""
+    document, raw, problem = _read_cron_file(path)
+    if problem or document is None:
+        return None, raw, [], problem or "unreadable"
+    jobs = [
+        job for job in document["jobs"]
+        if isinstance(job, dict) and str(job.get("id") or "") == job_id
+    ]
+    return document, raw, jobs, "" if jobs else CRON_JOB_MISSING
+
+
+def _first_intended(
+    path: Path, texts: Iterable[str], document: dict[str, Any],
+) -> tuple[str | None, str]:
+    """``(text, problem)``: the first of ``texts`` that parses as ``document``."""
+    # publish_text writes a temporary file beside the file, then renames it.
+    if not (os.access(path, os.W_OK) and os.access(path.parent, os.W_OK)):
+        return None, CRON_FILE_READ_ONLY
+    for text in texts:
+        try:
+            if yaml.safe_load(text) == document:
+                return text, ""
+        except yaml.YAMLError:
+            continue
+    return None, CRON_FILE_HAND_EDITED
+
+
 def plan_cron_job_enabled(path: Path, job_id: str, enabled: bool) -> CronTogglePlan:
     """Set ``enabled`` of the job ``job_id`` in the cron file ``path``.
 
@@ -2158,31 +2224,90 @@ def plan_cron_job_enabled(path: Path, job_id: str, enabled: bool) -> CronToggleP
     file in which no edit of one line gives the intended change
     (``CRON_FILE_HAND_EDITED``).
     """
-    document, raw, problem = _read_cron_file(path)
+    document, raw, jobs, problem = _read_cron_job(path, job_id)
     if problem or document is None:
         return CronTogglePlan(path=path, text=None, problem=problem or "unreadable")
-    jobs = [
-        job for job in document["jobs"]
-        if isinstance(job, dict) and str(job.get("id") or "") == job_id
-    ]
-    if not jobs:
-        return CronTogglePlan(path=path, text=None, problem=CRON_JOB_MISSING)
     names = {"enabled": (job_id,)} if enabled else {"disabled": (job_id,)}
     # A job without the key is enabled (CronJob.enabled defaults to True).
     if all(bool(job.get("enabled", True)) == enabled for job in jobs):
         return CronTogglePlan(path=path, text=None, **names)
-    # publish_text writes a temporary file beside the file, then renames it.
-    if not (os.access(path, os.W_OK) and os.access(path.parent, os.W_OK)):
-        return CronTogglePlan(path=path, text=None, problem=CRON_FILE_READ_ONLY)
     for job in jobs:
         job["enabled"] = enabled
-    for text in _enabled_edits(raw, job_id, enabled):
-        try:
-            if yaml.safe_load(text) == document:
-                return CronTogglePlan(path=path, text=text, **names)
-        except yaml.YAMLError:
+    text, problem = _first_intended(path, _enabled_edits(raw, job_id, enabled), document)
+    if problem:
+        return CronTogglePlan(path=path, text=None, problem=problem)
+    return CronTogglePlan(path=path, text=text, **names)
+
+
+def _list_edits(
+    raw: str, job_id: str, keys: tuple[str, ...], value: dict[str, Any],
+) -> Iterator[str]:
+    """Each text that ``raw`` becomes when the ``keys`` of a list item
+    with ``id: <job_id>`` give way to ``value``, written under the ``id:``
+    line. As :func:`_enabled_edits`, one text for each such ``id:`` line.
+    """
+    key_line = re.compile(rf"^[ \t]*(?:{'|'.join(keys)})[ \t]*:")
+    lines = raw.splitlines(keepends=True)
+    for i, line in enumerate(lines):
+        match = _ID_LINE.match(line.rstrip("\r\n"))
+        if not match or match["id"] != job_id:
             continue
-    return CronTogglePlan(path=path, text=None, problem=CRON_FILE_HAND_EDITED)
+        column = len(match["lead"])
+        bounds = _item_bounds(lines, i, column)
+        if bounds is None:
+            continue
+        eol = line[len(line.rstrip("\r\n")):] or "\n"
+        edited: list[str] = []
+        k = bounds[0]
+        while k < bounds[1]:
+            if k == i:
+                edited.append(line.rstrip("\r\n") + eol)
+                if value:
+                    # The layout that the whole file has when Nerve writes it.
+                    block = yaml.safe_dump(value, default_flow_style=False, allow_unicode=True)
+                    edited += [f"{' ' * column}{entry}{eol}" for entry in block.splitlines()]
+                k += 1
+                continue
+            if not (_indent(lines[k]) == column and key_line.match(lines[k])):
+                edited.append(lines[k])
+                k += 1
+                continue
+            # The key's line and the rest of its value: deeper lines, and the
+            # items of a list that starts at the column of its key. Blank and
+            # comment lines after the value stay.
+            end = k = k + 1
+            while k < bounds[1]:
+                indent = _indent(lines[k])
+                if indent is not None:
+                    if indent < column or (indent == column and not _ITEM_START.match(lines[k])):
+                        break
+                    end = k + 1
+                k += 1
+            k = end
+        yield "".join([*lines[:bounds[0]], *edited, *lines[bounds[1]:]])
+
+
+def plan_cron_job_lists(
+    path: Path, job_id: str, keys: tuple[str, ...], value: dict[str, Any],
+) -> CronTogglePlan:
+    """Give the job ``job_id`` in the cron file ``path`` the lists ``value`` in
+    place of its ``keys`` (:data:`MCP_JOB_KEYS`, :data:`TOOLS_JOB_KEYS`), or
+    the map of lists of :data:`MCP_TOOLS_JOB_KEYS`. An empty ``value`` only
+    removes them.
+
+    Nothing is written, and ``problem`` is as for :func:`plan_cron_job_enabled`.
+    """
+    document, raw, jobs, problem = _read_cron_job(path, job_id)
+    if problem or document is None:
+        return CronTogglePlan(path=path, text=None, problem=problem or "unreadable")
+    if all({key: job[key] for key in keys if key in job} == value for job in jobs):
+        return CronTogglePlan(path=path, text=None)
+    for job in jobs:
+        for key in keys:
+            job.pop(key, None)
+        job.update(value)
+    text, problem = _first_intended(path, _list_edits(raw, job_id, keys, value), document)
+    return CronTogglePlan(path=path, text=text, problem=problem)
 
 
 # --- Writing this release's values over an earlier release's -------------------

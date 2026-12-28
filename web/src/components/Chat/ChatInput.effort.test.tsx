@@ -248,7 +248,7 @@ describe('ChatInput effort picker: Persistent mode', () => {
     expect(persistent()).toBeNull();
     vi.mocked(api.createSession).mockResolvedValueOnce({ id: 'session-9', source: 'web', backend: 'codex', model: PLAIN });
     await act(async () => { await useChatStore.getState().ensureRealSession(); });
-    expect(api.createSession).toHaveBeenCalledWith(undefined, 'codex', undefined, null, PLAIN, false, undefined, null);
+    expect(api.createSession).toHaveBeenCalledWith(undefined, 'codex', undefined, null, PLAIN, false, undefined, null, null);
   });
 
   it('creates a new chat with it on a model that lists it', async () => {
@@ -258,6 +258,6 @@ describe('ChatInput effort picker: Persistent mode', () => {
     expect(picker()).toHaveValue('persistent');
     vi.mocked(api.createSession).mockResolvedValueOnce({ id: 'session-9', source: 'web', backend: 'codex', model: LONG, effort: 'persistent' });
     await act(async () => { await useChatStore.getState().ensureRealSession(); });
-    expect(api.createSession).toHaveBeenCalledWith(undefined, 'codex', undefined, null, LONG, false, 'persistent', null);
+    expect(api.createSession).toHaveBeenCalledWith(undefined, 'codex', undefined, null, LONG, false, 'persistent', null, null);
   });
 });

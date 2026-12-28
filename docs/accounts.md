@@ -441,6 +441,7 @@ work uses the system actor.
 | `model_changed` | The model changes | `model`, `previous` |
 | `effort_changed` | The session's effort changes | `effort`, `previous` (`null` for Default) |
 | `context_window_changed` | The session's own context window changes | `context_window`, `previous` (tokens; `null` for the default) |
+| `tool_access_changed` | A person changes the MCP servers or tools of the session | `tool_access`, `previous` (`null` for no limit) |
 | `parent_changed` | The session moves under another session, or back to the top level | `parent_session_id`, `previous` |
 | `compacted` | A Compact compacts the conversation. A Compact that stops, fails or has nothing to compact records no event | |
 | `archived`, `unarchived` | The session is archived or restored | `cascade_root` for a session that an archive of an ancestor archives; `reason` for an automatic archive (`idle_interactive`, `stale`, `overflow`, `codex_thread_archived`) |

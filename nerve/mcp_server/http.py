@@ -37,7 +37,7 @@ from __future__ import annotations
 import contextlib
 import json
 import logging
-from typing import TYPE_CHECKING, AsyncIterator, Callable
+from typing import TYPE_CHECKING, AsyncIterator, Awaitable, Callable
 
 from mcp.server.context import ServerRequestContext
 from mcp.server.lowlevel import Server
@@ -45,6 +45,7 @@ from mcp.server.streamable_http_manager import StreamableHTTPSessionManager
 from starlette.types import Receive, Scope, Send
 
 from nerve.agent.backends.base import config_excluded_tools
+from nerve.agent.mcp_selection import selection_from_metadata
 from nerve.agent.tools import ToolContext, ToolRegistry
 from nerve.gateway.auth import (
     MCP_WORKER_CLAIM,
@@ -318,6 +319,33 @@ class McpManagers:
         await self.stateless.handle_request(scope, receive, send)
 
 
+def build_tool_limit(
+    engine: "AgentEngine", registry: ToolRegistry, config: "NerveConfig",
+) -> Callable[[ServerRequestContext], Awaitable[frozenset[str] | None]]:
+    """What a request can list and call: for a person, the tools of the actor
+    context (:func:`person_tool_limit`); for a token that is bound to an agent
+    session (Codex, Antigravity, Ultracode workers), the tools that the session
+    is limited to (``tools_only``, :mod:`nerve.agent.mcp_selection`). ``None``,
+    no limit, for every other caller."""
+
+    async def limit(rctx: ServerRequestContext) -> frozenset[str] | None:
+        tools = person_tool_limit(rctx)
+        if tools is not None:
+            return tools
+        session_id = _bound_session_from_request(config, rctx)
+        if not session_id:
+            return None
+        session = await engine.db.get_session(session_id)
+        tools = selection_from_metadata((session or {}).get("metadata")).tools
+        if tools is None:
+            return None
+        # Only names of the registry: a limit must not add the tools that only
+        # a person's client gets (``limited`` below).
+        return tools & {spec.name for spec in registry.list(include_hoa=True)}
+
+    return limit
+
+
 def build_manager(
     engine: "AgentEngine",
     registry: ToolRegistry,
@@ -346,8 +374,9 @@ def build_manager(
         excluded=lambda: config_excluded_tools(engine.config, engine.library),
         # A person's client gets only the tools that the actor context of
         # the request names. Of the hand-off tools and session_search, which
-        # no other caller gets, it also gets only the named ones.
-        allowed=person_tool_limit,
+        # no other caller gets, it also gets only the named ones. An agent
+        # session with limited tools gets only those.
+        allowed=build_tool_limit(engine, registry, config),
         limited=(*HANDOFF_SPECS, SESSION_SEARCH_SPEC),
     )
     return McpManagers(server)

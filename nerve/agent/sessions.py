@@ -25,6 +25,8 @@ from nerve.agent.context_window import METADATA_KEY as CONTEXT_WINDOW_METADATA_K
 from nerve.agent.context_window import session_context_window
 from nerve.agent.effort import METADATA_KEY as EFFORT_METADATA_KEY
 from nerve.agent.effort import session_effort
+from nerve.agent.mcp_selection import METADATA_KEY as MCP_SELECTION_KEY
+from nerve.agent.mcp_selection import selection_from_metadata
 from nerve.db import Database
 from nerve.db.sessions import CAP_GROUPS
 from nerve.identity import (
@@ -853,11 +855,13 @@ class SessionManager:
 
         fork_id = f"fork-{str(uuid.uuid4())[:8]}"
         fork_title = title or f"Fork of {parent.get('title', source_session_id)}"
-        # The fork runs like its source: same backend, model, cwd, effort and
-        # context window.
+        # The fork runs like its source: same backend, model, cwd, effort,
+        # context window, and no MCP server or tool that the source, whose
+        # conversation it holds, is kept from.
         inherited = {
             EFFORT_METADATA_KEY: session_effort(parent),
             CONTEXT_WINDOW_METADATA_KEY: session_context_window(parent),
+            MCP_SELECTION_KEY: selection_from_metadata(parent.get("metadata")).to_metadata(),
         }
 
         session = await self._create_session(

@@ -580,3 +580,61 @@ async def test_interrupt_and_disconnect_while_the_harness_restarts(
     await client.disconnect()
     assert _kill_marked_processes(client._marker) == 0
     assert len(fake.model_requests()) == before
+
+
+@pytest.mark.asyncio
+async def test_a_limited_session_has_no_other_tool(tmp_path, fake):
+    """``tools_only``: the model is not offered the other tools, and a call
+    that it makes anyway does not run."""
+    from nerve.agent.mcp_selection import McpSelection
+
+    mcp = FakeMcp().start()
+    target = tmp_path / "written"
+    try:
+        client = await _backend(tmp_path, fake, mcp_port=mcp.port).create_client(
+            _spec(tmp_path, mcp=McpSelection(tools=frozenset({"notify"}))),
+        )
+        try:
+            await _turn(client, "CALL_MCP mcp_nerve_notify")
+            declared = {
+                fd["name"]
+                for tool in fake.model_requests()[-1]["body"]["tools"]
+                for fd in tool.get("functionDeclarations", [])
+            }
+            # The harness adds the two for the resources of the MCP servers; the
+            # hook refuses them.
+            assert declared - {"list_resources", "read_resource"} == {"mcp_nerve_notify"} and mcp.calls == ["hi"]
+            await _turn(client, f"RUN_CMD touch {target}")
+            await _turn(client, f"WRITE {target}")
+            assert not target.exists()
+        finally:
+            await client.disconnect()
+    finally:
+        mcp.stop()
+
+
+@pytest.mark.asyncio
+async def test_the_hook_refuses_what_the_limit_leaves_out(tmp_path, fake, monkeypatch):
+    """The second lock, for a harness that calls a tool it was not given."""
+    from nerve.agent.backends.antigravity.backend import AntigravityClient
+    from nerve.agent.mcp_selection import McpSelection
+
+    def client(selection):
+        made = AntigravityClient(_backend(tmp_path, fake), _spec(tmp_path, mcp=selection))
+        monkeypatch.setattr(made, "_post", lambda event: None)
+        return made
+
+    def call(name, server=None):
+        return SimpleNamespace(id="c", step_id=None, name=name, server_name=server, args={})
+
+    limited = client(McpSelection(tools=frozenset({"notify"})))
+    assert (await limited._pre_tool(call("notify", "nerve"))).allow
+    for refused in (call("run_command"), call("some_new_tool"), call("memorize", "nerve")):
+        assert not (await limited._pre_tool(refused)).allow
+    monkeypatch.setattr(backend_mod.tools, "nerve_tool", lambda *a: 1 / 0)
+    assert not (await limited._pre_tool(call("notify", "nerve"))).allow
+    # A limit on the MCP servers alone refuses what the hook could not check too.
+    for servers_only in (McpSelection(only=frozenset({"docs"})),
+                         McpSelection(exclude=frozenset({"chrome"}))):
+        assert not (await client(servers_only)._pre_tool(call("navigate", "chrome"))).allow
+    assert (await client(McpSelection())._pre_tool(call("run_command"))).allow

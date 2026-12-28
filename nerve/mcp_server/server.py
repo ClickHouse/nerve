@@ -27,6 +27,7 @@ but swallowed so a transient DB hiccup can't break the conversation.
 
 from __future__ import annotations
 
+import inspect
 import logging
 from typing import Any, Awaitable, Callable, Sequence
 
@@ -50,7 +51,9 @@ logger = logging.getLogger(__name__)
 CtxResolver = Callable[[ServerRequestContext], Awaitable[ToolContext]]
 AuditWriter = Callable[[ToolContext, str, dict, ToolResult, float, bool], Awaitable[None]]
 # The names that a request can list and call, or None for no limit.
-ToolLimit = Callable[[ServerRequestContext], "frozenset[str] | None"]
+ToolLimit = Callable[
+    [ServerRequestContext], "frozenset[str] | None | Awaitable[frozenset[str] | None]",
+]
 
 
 def build_mcp_server(
@@ -91,7 +94,7 @@ def build_mcp_server(
             ``tools/call`` request. It returns the only names that the
             request can list and call, or ``None`` for no limit. A call of
             another name is refused before the handler runs. The other
-            filters apply too.
+            filters apply too. It can be a coroutine function.
         limited: Tools that are not in the registry, for a request whose
             limit names them only. A request without a limit does not see
             them and gets ``Unknown tool`` for them. They are the tools of
@@ -118,8 +121,9 @@ def build_mcp_server(
     def _excluded_now() -> set[str]:
         return excluded() if excluded is not None else set()
 
-    def _allowed_now(rctx: ServerRequestContext) -> "frozenset[str] | None":
-        return allowed(rctx) if allowed is not None else None
+    async def _allowed_now(rctx: ServerRequestContext) -> "frozenset[str] | None":
+        limit = allowed(rctx) if allowed is not None else None
+        return await limit if inspect.isawaitable(limit) else limit
 
     limited_specs = {spec.name: spec for spec in limited}
 
@@ -134,7 +138,7 @@ def build_mcp_server(
         params: PaginatedRequestParams | None = None,
     ) -> ListToolsResult:
         hidden = _excluded_now()
-        limit = _allowed_now(rctx)
+        limit = await _allowed_now(rctx)
         return ListToolsResult(
             tools=[
                 Tool(
@@ -154,7 +158,7 @@ def build_mcp_server(
         name = params.name
         arguments: dict[str, Any] = dict(params.arguments or {})
 
-        limit = _allowed_now(rctx)
+        limit = await _allowed_now(rctx)
         spec = registry.get(name)
         if spec is None and limit is not None and name in limit:
             spec = limited_specs.get(name)

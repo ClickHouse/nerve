@@ -15,6 +15,7 @@ from typing import TYPE_CHECKING, Any
 import yaml
 
 if TYPE_CHECKING:
+    from nerve.agent.mcp_selection import McpSelection
     from nerve.cron.gates import CronGate
 
 logger = logging.getLogger(__name__)
@@ -52,6 +53,15 @@ def _none_to_empty(value: Any) -> Any:
     return [] if value is None else value
 
 
+def _listed(d: dict, key: str) -> Any:
+    """The value of ``key``; None only when the key is not there.
+
+    A bare ``mcp_only:`` parses to None too. It says nothing about which
+    servers are meant, so it is passed on as a value that validation refuses.
+    """
+    return ("" if d[key] is None else d[key]) if key in d else None
+
+
 @dataclass
 class CronJob:
     """A cron job definition."""
@@ -86,6 +96,19 @@ class CronJob:
     # or a number of tokens; empty = agent.context_window from config, else
     # the CLI's own choice. See nerve/agent/context_window.py.
     context_window: str = ""
+    # The MCP servers of the job's sessions: ``mcp_only`` names the ones they
+    # get (an empty list is none), ``mcp_exclude`` the ones they do not get.
+    # None = the key is not there; with neither key a session gets them all.
+    # See nerve/agent/mcp_selection.py.
+    mcp_only: list[str] | None = None
+    mcp_exclude: list[str] | None = None
+    # The built-in tools and the tools of Nerve that the job's sessions get,
+    # and no other; None = no such limit. It does not limit MCP servers.
+    tools_only: list[str] | None = None
+    # Single tools of MCP servers that the job's sessions do not get, by
+    # server: {"chrome": ["browser_run_code_unsafe"]}; None = the key is not
+    # there.
+    mcp_tools_exclude: dict[str, list[str]] | None = None
     session_mode: str = "isolated"  # "isolated" (new session per run) or "persistent" (reuse context)
     context_rotate_hours: int = 24  # Hours before persistent context is rotated (0 = never)
     context_rotate_at: str = ""  # Time of day to rotate (e.g. "04:00"); overrides hours-based rotation
@@ -116,6 +139,7 @@ class CronJob:
     def __post_init__(self) -> None:
         self.gates = self._build_gates()
         self._validate_backend()
+        self._validate_mcp()
         if self.workflow is not None:
             self._validate_workflow()
         elif not self.prompt and not self.prompt_file:
@@ -149,6 +173,31 @@ class CronJob:
             raise ValueError(
                 f"Cron job {self.id!r}: 'backend' does not apply to a "
                 "workflow job (the workflow's 'engine' selects the backend)"
+            )
+
+    @property
+    def mcp_selection(self) -> "McpSelection":
+        """The MCP servers and tools of the job's sessions."""
+        from nerve.agent.mcp_selection import parse_selection
+
+        return parse_selection(
+            self.mcp_only, self.mcp_exclude, self.tools_only, self.mcp_tools_exclude,
+        )
+
+    def _validate_mcp(self) -> None:
+        """Refuse a choice of MCP servers that cannot be read.
+
+        Raises ValueError, so the job is dropped at load with a log: it must
+        not run with the servers that the file wants to keep from it.
+        """
+        try:
+            selection = self.mcp_selection
+        except ValueError as e:
+            raise ValueError(f"Cron job {self.id!r}: {e}") from e
+        if selection and self.workflow is not None:
+            raise ValueError(
+                f"Cron job {self.id!r}: 'mcp_only', 'mcp_exclude', "
+                "'tools_only' and 'mcp_tools_exclude' do not apply to a workflow job"
             )
 
     def _validate_workflow(self) -> None:
@@ -294,6 +343,10 @@ class CronJob:
                 "" if d.get("context_window") is None
                 else str(d["context_window"]).strip()
             ),
+            mcp_only=_listed(d, "mcp_only"),
+            mcp_exclude=_listed(d, "mcp_exclude"),
+            tools_only=_listed(d, "tools_only"),
+            mcp_tools_exclude=_listed(d, "mcp_tools_exclude"),
             session_mode=d.get("session_mode", "isolated"),
             context_rotate_hours=int(d.get("context_rotate_hours", 24)),
             context_rotate_at=d.get("context_rotate_at", ""),
@@ -360,6 +413,10 @@ def _with_default_run_if(
     return {**item, "run_if": specs} if specs else item
 
 
+#: The keys of a job that limit the MCP servers and tools of its sessions.
+LIMIT_KEYS = ("mcp_only", "mcp_exclude", "tools_only", "mcp_tools_exclude")
+
+
 def load_jobs(
     jobs_file: Path,
     strict: bool = False,
@@ -367,6 +424,7 @@ def load_jobs(
     *,
     build_gates: bool = True,
     default_run_if: Callable[[str], list[dict]] | None = None,
+    refused_limits: set[str] | None = None,
 ) -> list[CronJob]:
     """Load cron jobs from a YAML file.
 
@@ -394,6 +452,11 @@ def load_jobs(
     build is logged as an error and left out: the entry loads as the file has
     it. The scheduler passes it for ``system.yaml``, so that a built-in job
     has the gates it ships with without the file stating them.
+
+    ``refused_limits`` collects the id of each entry that is skipped and names
+    one of :data:`LIMIT_KEYS`. The scheduler passes it for ``jobs.yaml``: the
+    built-in job of such an id must not run in the entry's place, with every
+    server and tool that the entry wants to keep from it.
     """
     if not jobs_file.exists():
         logger.info("No cron jobs file at %s", jobs_file)
@@ -452,6 +515,12 @@ def load_jobs(
                     "; ".join(gate.describe() for gate in job.gates) or "not built",
                 )
         except (KeyError, TypeError, ValueError) as e:
+            if (
+                refused_limits is not None and isinstance(item, dict)
+                and isinstance(item.get("id"), str)
+                and any(key in item for key in LIMIT_KEYS)
+            ):
+                refused_limits.add(item["id"])
             message = f"Invalid cron job in {jobs_file}: {item!r} — {e}"
             if errors is not None:
                 errors.append(message)
@@ -491,6 +560,14 @@ def save_jobs(jobs: list[CronJob], jobs_file: Path) -> None:
             "backend": job.backend,
             "cache_ttl": job.cache_ttl,
             "context_window": job.context_window,
+            # Left out when not set: a null is refused at load.
+            **{
+                key: value for key, value in (
+                    ("mcp_only", job.mcp_only), ("mcp_exclude", job.mcp_exclude),
+                    ("tools_only", job.tools_only),
+                    ("mcp_tools_exclude", job.mcp_tools_exclude),
+                ) if value is not None
+            },
             "session_mode": job.session_mode,
             "context_rotate_hours": job.context_rotate_hours,
             "context_rotate_at": job.context_rotate_at,

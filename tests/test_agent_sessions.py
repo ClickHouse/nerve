@@ -21,6 +21,7 @@ from nerve.agent import interactive
 from nerve.agent.backends.base import CONTEXT_LOST
 from nerve.agent.backends.events import TextDelta, ToolResult as ToolResultEvent, ToolUse, TurnCompleted
 from nerve.agent.engine import AgentEngine
+from nerve.agent.mcp_selection import McpSelection
 from nerve.agent.spawn_policy import (
     SESSION_CREATE,
     SESSION_LIST,
@@ -385,6 +386,16 @@ class TestCreate:
 
         refused = await inst.create(caller, backend="codex", sandbox="danger-full-access")
         assert refused["error_code"] == "invalid"
+
+    async def test_the_child_keeps_the_mcp_choice_of_the_callers_cron_job(self, inst):
+        caller = await inst.caller()
+        await inst.db.set_session_tool_access(
+            caller, McpSelection(exclude=frozenset({"chrome"})),
+        )
+        child = (await inst.create(caller))["session_id"]
+        await inst.settle(child)
+        mcp = inst.runtime.spec_of(child).mcp
+        assert mcp.allows("docs") and not mcp.allows("chrome")
 
     async def test_the_session_list_hears_of_the_new_session(self, inst):
         events: list[dict] = []
