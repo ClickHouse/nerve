@@ -434,6 +434,24 @@ class TestSlackAcceptsWhatWeSend:
             if entry.get("name") == "report.txt":
                 posted.note_file(entry.get("id"))
 
+    async def test_an_uploaded_file_downloads_with_the_bot_token(
+        self, bot, posted,
+    ):
+        """Slack serves a private file from hosts that the download accepts."""
+        from nerve.config import NerveConfig, SlackConfig
+
+        body = f"nerve live download {uuid.uuid4().hex}\n"
+        uploaded = await bot.files_upload_v2(filename="download.txt", content=body)
+        file_id = uploaded["files"][0]["id"]
+        posted.note_file(file_id)
+        info = await bot.files_info(file=file_id)
+
+        cfg = NerveConfig()
+        cfg.slack = SlackConfig(bot_token=BOT_TOKEN, app_token="unused")
+        channel = SlackChannel(cfg, router=None)  # type: ignore[arg-type]
+        data = await channel._download_file(info["file"]["url_private_download"])
+        assert data == body.encode()
+
     async def test_streaming_edits_then_removes_the_placeholder(
         self, bot, posted,
     ):
