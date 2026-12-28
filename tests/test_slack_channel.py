@@ -2700,6 +2700,87 @@ class TestNotificationSections:
         assert "more characters" in sections[-1]
 
 
+class TestFileDownloadHosts:
+    """The bot token goes only to Slack hosts, over HTTPS."""
+
+    def _serve(self, monkeypatch, handler) -> list:
+        """Answer every httpx request with *handler*; returns the requests."""
+        import httpx
+
+        requests = []
+
+        def record(request):
+            requests.append(request)
+            return handler(request)
+
+        real_client = httpx.AsyncClient
+        monkeypatch.setattr(
+            httpx, "AsyncClient",
+            lambda **kwargs: real_client(
+                transport=httpx.MockTransport(record), **kwargs,
+            ),
+        )
+        return requests
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("url", [
+        "https://files.slack.com/files-pri/T1-F1/download/a.txt",
+        "https://FILES.SLACK.COM/files-pri/T1-F1/download/a.txt",
+        "https://slack.com/files-pri/T1-F1/a.txt",
+        "https://files.slack-gov.com/files-pri/T1-F1/download/a.txt",
+    ])
+    async def test_a_slack_host_gets_the_token(self, monkeypatch, url):
+        import httpx
+
+        requests = self._serve(
+            monkeypatch, lambda request: httpx.Response(200, content=b"hello"),
+        )
+
+        assert await _channel()._download_file(url) == b"hello"
+        assert [r.headers["Authorization"] for r in requests] == [
+            "Bearer xoxb-test",
+        ]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("url", [
+        "https://files.example.com/a.txt",
+        "https://notslack.com/a.txt",
+        "https://files.slack.com.example.com/a.txt",
+        "https://files.slack.com@files.example.com/a.txt",
+        "http://files.slack.com/files-pri/T1-F1/download/a.txt",
+    ])
+    async def test_another_url_gets_no_request(self, monkeypatch, url):
+        import httpx
+
+        requests = self._serve(
+            monkeypatch, lambda request: httpx.Response(200, content=b"hello"),
+        )
+
+        text, blocks = await _channel()._extract_files([{
+            "name": "a.txt", "mimetype": "text/plain", "size": 5,
+            "url_private_download": url,
+        }])
+
+        assert requests == []
+        assert text == "[File: a.txt (0 KB, text/plain)]"
+        assert blocks == []
+
+    @pytest.mark.asyncio
+    async def test_a_redirect_to_another_host_is_not_followed(self, monkeypatch):
+        import httpx
+
+        requests = self._serve(
+            monkeypatch,
+            lambda request: httpx.Response(
+                302, headers={"Location": "https://files.example.com/a.txt"},
+            ),
+        )
+
+        url = "https://files.slack.com/files-pri/T1-F1/download/a.txt"
+        assert await _channel()._download_file(url) is None
+        assert [r.url.host for r in requests] == ["files.slack.com"]
+
+
 class _CapturedPosts:
     """Stand-in for ``httpx.AsyncClient`` recording response_url bodies."""
 

@@ -62,6 +62,8 @@ from nerve.config import (
 )
 
 if TYPE_CHECKING:
+    import httpx
+
     from nerve.channels.router import ChannelRouter
 
 logger = logging.getLogger(__name__)
@@ -118,6 +120,9 @@ _MAX_INFLIGHT = 100
 # session card's ``sessstar:`` toggle, which flips whatever the row holds —
 # a picker has to set the state the command asked for.
 _STAR_ACTION_PREFIX = "starpick:"
+
+# Private files are on these domains and their subdomains.
+_SLACK_FILE_DOMAINS = ("slack.com", "slack-gov.com")
 
 # Message subtypes that are not a person talking. ``file_share`` and
 # ``thread_broadcast`` are absent on purpose: the first is a real message that
@@ -215,6 +220,20 @@ def _describe_slack_files(files: list[dict[str, Any]]) -> str:
     return " ".join(
         f"[File: {f.get('name') or 'unnamed'}]" for f in files
     )
+
+
+async def _require_slack_host(request: httpx.Request) -> None:
+    """Refuse a file request that does not go to Slack over HTTPS.
+
+    The request carries the bot token, and the URL of an attachment can name
+    any host. As a request hook, this also checks the target of each redirect.
+    """
+    url = request.url
+    if url.scheme != "https" or not any(
+        url.host == domain or url.host.endswith(f".{domain}")
+        for domain in _SLACK_FILE_DOMAINS
+    ):
+        raise ValueError("not an HTTPS URL on a Slack host")
 
 
 def slack_ts_to_iso(ts: str) -> str:
@@ -1408,7 +1427,10 @@ class SlackChannel(BaseChannel):
 
         try:
             token = self._active_bot_token or self.config.slack.bot_token
-            async with httpx.AsyncClient(timeout=30.0) as client:
+            async with httpx.AsyncClient(
+                timeout=30.0,
+                event_hooks={"request": [_require_slack_host]},
+            ) as client:
                 resp = await client.get(
                     url,
                     headers={"Authorization": f"Bearer {token}"},
