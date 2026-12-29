@@ -39,6 +39,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
+from nerve import notes
 from nerve.sources.github import THREAD_ITEM_RECORD_TYPE
 from nerve.sources.hosted import HostedSource, record_fields
 from nerve.sources.models import SourceRecord
@@ -128,6 +129,12 @@ def thread_item_content(metadata: dict[str, Any], text: str) -> str:
     state, the item's kind, the author with their relation to the agent,
     whether the item mentions the agent, and the links. A thread whose title
     the gateway withheld says so.
+
+    The gateway can start the *text* with a note that says who wrote it and
+    what that author is to the agent (a ``written`` note, :mod:`nerve.notes`).
+    The record then says it once: the line of the author gives the name
+    alone, and the note under the lines says the rest. The relation stays in
+    the metadata (``author_relation``) for code that reads it.
     """
     subject = _SUBJECT_WORDS.get(metadata.get("subject_type", ""), "thread")
     kind = _ITEM_WORDS.get(metadata.get("item_kind", ""), "item")
@@ -137,6 +144,8 @@ def thread_item_content(metadata: dict[str, Any], text: str) -> str:
     if metadata.get("author_kind") == "bot":
         author = f"{author} (bot)"
     relation = _RELATION_WORDS.get(metadata.get("author_relation", ""))
+    if notes.kind_of(text.split("\n", 1)[0]) == "written":
+        relation = None
     title = metadata.get("title", "")
     lines = [
         f"Repository: {metadata.get('repo_name', '')}",

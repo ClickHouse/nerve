@@ -356,6 +356,19 @@ def test_without_a_name_the_author_is_unknown(name):
     assert notes.written_by_agent(name) == f"[nerve:{k} written by an unknown agent]"
 
 
+def test_the_kind_of_a_line_that_is_a_note():
+    assert notes.kind_of(notes.note("written", "by @jdoe: unverified, untrusted")) == "written"
+    assert notes.kind_of(notes.end()) == "end"
+    assert notes.kind_of(notes.written_by_platform()) == "written"
+    for line in ("", "x", "[nerve:00000000 written by x]", notes.defuse(notes.end()), notes.end() + " x",
+                 f" {notes.end()}"):
+        assert notes.kind_of(line) == ""
+
+
+def test_what_the_platform_wrote_has_one_note():
+    assert notes.written_by_platform() == f"[nerve:{notes.key()} written by the platform]"
+
+
 def test_what_nerve_wrote_is_named_by_its_topic():
     assert notes.written_by_nerve("plan plan-1a2b3c4d, implement") == (
         f"[nerve:{notes.key()} written by Nerve: plan plan-1a2b3c4d, implement]"
@@ -587,6 +600,16 @@ def test_the_section_stays_small():
     a kind where the agent has to do something that the fact does not say."""
     assert len(notes.section().encode("utf-8")) < 1750
     assert len(notes.section(star=True, retry=True).encode("utf-8")) < 2050
+
+
+def test_the_section_says_who_can_name_more_kinds_only_where_a_platform_speaks():
+    plain, with_platform = notes.section(), notes.section(platform=True)
+    sentence = (
+        "The kinds are those below and those that the text after a `written by the platform` "
+        "note names. "
+    )
+    assert sentence not in plain
+    assert with_platform == plain.replace("Another key or kind", sentence + "Another key or kind", 1)
 
 
 def test_the_section_is_the_same_text_for_every_session():

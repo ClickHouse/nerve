@@ -39,6 +39,7 @@ import uuid
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
+from nerve import notes
 from nerve.agent.spawn_policy import is_spawned_session
 from nerve.agent.tools.registry import ToolContext, ToolResult, ToolSpec
 from nerve.agent.tools.schemas import (
@@ -728,6 +729,10 @@ def _read_message(event) -> str:
     that gives its length. The files are named, not read. Every line after
     the first is indented, so that no line of a message reads as the first
     line of another message or as a line of Nerve.
+
+    The gateway of a hosted channel builds the text and can write notes into
+    it (:mod:`nerve.notes`), so the text stays as it is. The ID, the author
+    and the files are defused.
     """
     from nerve.channels.hosted.channel import describe_author, render_content
     from nerve.channels.uploads import label_text
@@ -735,12 +740,13 @@ def _read_message(event) -> str:
     text = render_content(event.content)
     if len(text) > MESSAGE_TEXT_MAX:
         text = f"{text[:MESSAGE_TEXT_MAX]} …[cut: the message has {len(text):,} characters]"
-    body = "\n".join(part for part in (text, _history_attachments(event)) if part) or "(no text)"
+    files = notes.defuse(_history_attachments(event))
+    body = "\n".join(part for part in (text, files) if part) or "(no text)"
     when = event.occurred_at.astimezone(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
     # The ID comes from the gateway: it is made fit for one line as a name is.
     ident = label_text(event.message.id) if event.message is not None else ""
     head = f"{when}, ID {ident}" if ident else when
-    return f"[{head}] {describe_author(event.author)}: " + "\n  ".join(body.splitlines())
+    return notes.defuse(f"[{head}] {describe_author(event.author)}: ") + "\n  ".join(body.splitlines())
 
 
 def _read_messages_text(name: str, page) -> str:
@@ -804,10 +810,12 @@ async def read_channel_messages_handler(ctx: ToolContext, args: dict) -> ToolRes
     try:
         page = await reader(target, limit=limit, cursor=str(args.get("cursor") or ""))
     except OutboundRefused as refusal:
-        return ToolResult.text(f"Cannot read {name} target {target}: {refusal.reason}")
+        return ToolResult.text(notes.defuse(f"Cannot read {name} target {target}: {refusal.reason}"))
     except Exception as e:
         logger.error("read_channel_messages failed: %s", e)
-        return ToolResult.text(f"Failed to read {name} target {target}: {e}", is_error=True)
+        return ToolResult.text(
+            notes.defuse(f"Failed to read {name} target {target}: {e}"), is_error=True,
+        )
     return ToolResult.text(_read_messages_text(name, page))
 
 
@@ -837,12 +845,13 @@ async def read_channel_file_handler(ctx: ToolContext, args: dict) -> ToolResult:
             args["target"].strip(), args["message_id"].strip(), args["file_id"].strip(), ctx.session_id,
         )
     except OutboundRefused as refusal:
-        return ToolResult.text(f"Cannot read the {name} file: {refusal.reason}")
+        return ToolResult.text(notes.defuse(f"Cannot read the {name} file: {refusal.reason}"))
     except Exception as error:
         logger.error("read_channel_file failed: %s", type(error).__name__)
         return ToolResult.text(f"Failed to read or save the {name} file.", is_error=True)
     return ToolResult.text(
-        f"Saved {file_label(attachment)} to {path}. Open it with your file tools.\n{READ_MESSAGES_NOTE}"
+        notes.defuse(f"Saved {file_label(attachment)} to {path}. Open it with your file tools.")
+        + f"\n{READ_MESSAGES_NOTE}"
     )
 
 
@@ -1053,6 +1062,7 @@ READ_CHANNEL_MESSAGES_SPEC = ToolSpec(
     ),
     input_schema=READ_CHANNEL_MESSAGES_SCHEMA,
     handler=read_channel_messages_handler,
+    composed=True,
 )
 
 DELETE_CHANNEL_MESSAGE_SPEC = ToolSpec(
@@ -1077,6 +1087,7 @@ READ_CHANNEL_FILE_SPEC = ToolSpec(
     ),
     input_schema=READ_CHANNEL_FILE_SCHEMA,
     handler=read_channel_file_handler,
+    composed=True,
 )
 
 
