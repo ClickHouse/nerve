@@ -248,14 +248,17 @@ class OperationRunner:
                 continue
             raise OperationFailed.from_result(result)
 
-    async def connections(self, kind: str, provider: str | None = None) -> set[uuid.UUID]:
-        """The connections that advertise *kind*, after up to ``stream_wait`` for one.
+    async def connections(
+        self, kind: str, provider: str | None = None, *, stream_wait: float | None = None,
+    ) -> set[uuid.UUID]:
+        """The connections that advertise *kind*, after up to *stream_wait* for one.
 
-        With *provider*, only the connections that serve that provider (see
+        *stream_wait* replaces the configured wait. With *provider*, only the
+        connections that serve that provider (see
         :meth:`StreamManager.connections`).
         """
         loop = asyncio.get_running_loop()
-        deadline = loop.time() + self._timing.stream_wait
+        deadline = loop.time() + (self._timing.stream_wait if stream_wait is None else stream_wait)
         while True:
             found = self._streams.connections(kind, provider)
             remaining = deadline - loop.time()

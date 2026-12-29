@@ -28,6 +28,36 @@ class SourceStore:
             (source, cursor_value, now),
         )
 
+    # --- Sources that fail now ---
+
+    async def save_source_failures(
+        self, source: str, *, failures: int, failing_since: datetime,
+        last_failure_at: datetime, notified: bool,
+    ) -> None:
+        """Store that the latest run of *source* failed, the last of *failures* in a row."""
+        await self._write(
+            "INSERT OR REPLACE INTO source_failures "
+            "(source, failures, failing_since, last_failure_at, notified) VALUES (?, ?, ?, ?, ?)",
+            (source, failures, failing_since.isoformat(), last_failure_at.isoformat(), int(notified)),
+        )
+
+    async def list_source_failures(self) -> list[dict]:
+        """Every source whose latest run failed, with its failures in a row."""
+        async with self.db.execute("SELECT * FROM source_failures ORDER BY source") as cursor:
+            return [
+                {
+                    **dict(row),
+                    "failing_since": datetime.fromisoformat(row["failing_since"]),
+                    "last_failure_at": datetime.fromisoformat(row["last_failure_at"]),
+                    "notified": bool(row["notified"]),
+                }
+                async for row in cursor
+            ]
+
+    async def clear_source_failures(self, source: str) -> None:
+        """Forget the failures of *source*: it works again, or it is gone."""
+        await self._write("DELETE FROM source_failures WHERE source = ?", (source,))
+
     # --- Source run log operations ---
 
     async def log_source_run(

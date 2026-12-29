@@ -13,6 +13,7 @@ import yaml
 
 from nerve.cron.service import CronService
 from nerve.cron.jobs import CronJob, is_reserved_job_id
+from nerve.sources.runner import SourceHealth
 
 
 def _write_jobs(path: Path, jobs: list[dict]) -> None:
@@ -94,7 +95,7 @@ def _source_runner(name: str):
     return SimpleNamespace(
         job_id=f"source:{name}",
         source=SimpleNamespace(source_name=name),
-        set_notification_service=lambda *a, **k: None,
+        health=SourceHealth(),
     )
 
 

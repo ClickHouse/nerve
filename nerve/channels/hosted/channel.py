@@ -1141,6 +1141,7 @@ class HostedChannel(BaseChannel):
 
     async def post_notification(
         self, notification_id: str, text: str, options: list[tuple[str, str]] | None = None,
+        *, stream_wait: float | None = None,
     ) -> tuple[str, str] | None:
         """Post a notification card: its text and one button for each option.
 
@@ -1148,9 +1149,10 @@ class HostedChannel(BaseChannel):
         agent's notification channel, which an admin sets in the control
         plane. The config does not choose the conversation. Nerve sends the
         card only when exactly one connection of the provider advertises
-        ``notify``. Returns ``(target, message_id)``, where the target is the
-        card's conversation, or ``None`` when there is no conversation or the
-        post fails.
+        ``notify``. *stream_wait* replaces the configured wait for a stream
+        that has room for the card. Returns ``(target, message_id)``, where
+        the target is the card's conversation, or ``None`` when there is no
+        conversation or the post fails.
         """
         if not self.is_available:
             return None
@@ -1167,6 +1169,7 @@ class HostedChannel(BaseChannel):
                 "notify", truncate_text(text, self._limits(connection).text_characters),
                 lambda body: self._perform(
                     connection, "notify", NotifyOperation(content=_markdown(body) + actions),
+                    stream_wait=stream_wait,
                 ),
             )
         except OperationFailed as error:
