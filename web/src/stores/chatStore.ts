@@ -211,6 +211,12 @@ export function backendCanCompact(options: ChatState['backendOptions'], backend:
   return options.find(o => o.id === (backend || 'claude'))?.compact === true;
 }
 
+/** Whether a chat on this backend takes `/btw` (`side_question` of its
+ *  option). False until the options load, as for `backendCanCompact`. */
+export function backendTakesSideQuestions(options: ChatState['backendOptions'], backend: string | null | undefined): boolean {
+  return options.find(o => o.id === (backend || 'claude'))?.side_question === true;
+}
+
 /**
  * Whether a chat on this backend can get its own context window
  * (`context_window` of its option in GET /api/models). False until the
@@ -472,9 +478,11 @@ interface ChatState {
   // `fork` is false for a backend whose chats cannot fork (backendCanFork).
   // `compact` is true for a backend whose chats can be compacted on request
   // (backendCanCompact).
+  // `side_question` is true for a backend whose chats take `/btw`
+  // (backendTakesSideQuestions).
   // `context_window` is true for a backend whose chats can get their own
   // context window (takesContextWindow).
-  backendOptions: { id: string; label: string; model: string; models?: string[]; available?: boolean; reason?: string; fork?: boolean; compact?: boolean; context_window?: boolean; daybreak_programs?: Record<string, string>; persistent_models?: string[] }[];
+  backendOptions: { id: string; label: string; model: string; models?: string[]; available?: boolean; reason?: string; fork?: boolean; compact?: boolean; side_question?: boolean; context_window?: boolean; daybreak_programs?: Record<string, string>; persistent_models?: string[] }[];
   backendDefault: string | null;
   // Backend picked for the CURRENT virtual (unsent) chat; null = default.
   // Bound at session materialization (ensureRealSession) and reset after.

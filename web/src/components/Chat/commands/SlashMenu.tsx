@@ -86,6 +86,7 @@ function CommandRow({ command }: { command: SlashCommand }) {
     <>
       <span className={cx('min-w-28 shrink-0 font-medium', command.blocked ? 'text-text-faint' : 'text-text')}>
         /{command.name}
+        {command.kind === 'text' && <span className="font-normal text-text-muted"> {command.argument}</span>}
       </span>
       <span className={cx('order-last min-w-0 basis-full truncate md:order-none md:flex-1 md:basis-0', command.blocked ? 'text-text-faint' : 'text-text-secondary')}>
         {command.description}

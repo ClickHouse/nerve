@@ -23,6 +23,7 @@ const { api } = await import('../../api/client');
 const { useAgentStore } = await import('../../stores/agentStore');
 const { useChatStore } = await import('../../stores/chatStore');
 const { useContextPanelStore } = await import('../../stores/contextPanelStore');
+const { useSideQuestionStore } = await import('../../stores/sideQuestionStore');
 const { useStarredModels } = await import('../../stores/starredModelsStore');
 const { FX_COMPLETED, FX_SESSION_ID, FX_WAVE, makeAgentStoreSeed } = await import('../../test/agentFixtures');
 const { ChatInput } = await import('./ChatInput');
@@ -61,6 +62,8 @@ function chatOn(backend: string, model: string) {
 beforeEach(() => {
   onSend.mockClear();
   vi.mocked(api.updateSession).mockClear();
+  vi.mocked(api.askSideQuestion).mockReset().mockResolvedValue({ answer: 'Because of the **rate limit**.' });
+  useSideQuestionStore.setState({ cards: {} });
   useStarredModels.setState({ starred: [] });
   useContextPanelStore.setState({ request: null });
   useChatStore.setState({
@@ -78,7 +81,7 @@ beforeEach(() => {
       { id: 'gpt-6-luna', provider: 'openai', backend: 'codex' },
     ],
     backendOptions: [
-      { id: 'claude', label: 'Claude', model: 'claude-opus-5-6', available: true, compact: true },
+      { id: 'claude', label: 'Claude', model: 'claude-opus-5-6', available: true, compact: true, side_question: true },
       { id: 'codex', label: 'Codex', model: 'gpt-6-sol', available: true, compact: false },
     ],
     backendDefault: 'claude', newChatBackend: null, newChatModels: {}, newChatEffort: null,
@@ -100,6 +103,7 @@ describe('the command list', () => {
       '/effortChange how hard the model thinksDefault (high)',
       '/contextSee what fills the context window42% used',
       '/compactSummarize the chat to free up context',
+      '/btw <question>Ask about this chat without adding to it',
     ]);
     expect(box()).toHaveAttribute('aria-activedescendant', selected().id);
   });
@@ -108,7 +112,7 @@ describe('the command list', () => {
     chatOn('codex', 'gpt-6-sol');
     const user = await renderComposer();
     await user.keyboard('/');
-    expect(within(menu()!).queryByRole('option', { name: /compact/ })).toBeNull();
+    expect(within(menu()!).queryByRole('option', { name: /compact|btw/ })).toBeNull();
   });
 
   it('greys out what needs an earlier reply', async () => {
@@ -165,7 +169,7 @@ describe('the command list', () => {
     await user.keyboard('{ArrowDown}');
     expect(selected()).toHaveTextContent('/effort');
     await user.keyboard('{ArrowUp}{ArrowUp}');
-    expect(selected()).toHaveTextContent('/compact');
+    expect(selected()).toHaveTextContent('/btw');
     expect(box()).toHaveValue('/');
   });
 
@@ -262,5 +266,105 @@ describe('/effort', () => {
     expect(row(/^max/)).toHaveAttribute('aria-disabled', 'true');
     await user.keyboard('med{Enter}');
     expect(api.updateSession).toHaveBeenCalledWith(FX_SESSION_ID, { effort: 'medium' });
+  });
+});
+
+describe('/btw', () => {
+  const card = () => screen.queryByRole('region', { name: 'Side question' });
+  const asked = () => vi.mocked(api.askSideQuestion).mock.calls.map(([id, question, history]) => ({ id, question, history }));
+
+  it('completes its name, waits for a question, and answers in a card while a turn runs', async () => {
+    let answer: (a: { answer: string }) => void = () => {};
+    vi.mocked(api.askSideQuestion).mockReturnValue(new Promise(resolve => { answer = resolve; }));
+    const user = await renderComposer(true);
+    await user.keyboard('/bt{Enter}');
+    expect(box()).toHaveValue('/btw ');
+    await user.keyboard('{Enter}');
+    expect(rows()).toHaveLength(1);
+    expect(api.askSideQuestion).not.toHaveBeenCalled();
+    await user.keyboard('why a delay?');
+    expect(menu()).toBeNull();
+    await user.keyboard('{Enter}');
+    expect(asked()).toEqual([{ id: FX_SESSION_ID, question: 'why a delay?', history: [] }]);
+    expect(onSend).not.toHaveBeenCalled();
+    expect(box()).toHaveValue('');
+    expect(box()).toHaveFocus();
+    expect(within(card()!).getByText('why a delay?')).toBeInTheDocument();
+    expect(within(card()!).getByRole('status')).toHaveTextContent('Answering');
+    await act(async () => answer({ answer: 'Because of the **rate limit**.' }));
+    expect(within(card()!).queryByRole('status')).toBeNull();
+    expect(within(card()!).getByText('rate limit').tagName).toBe('STRONG');
+  });
+
+  it('cannot run before the first message', async () => {
+    newChat();
+    const user = await renderComposer();
+    await user.keyboard('/btw why?{Enter}');
+    expect(row(/btw/)).toHaveTextContent('After the first message');
+    expect(api.askSideQuestion).not.toHaveBeenCalled();
+    expect(onSend).not.toHaveBeenCalled();
+    expect(box()).toHaveValue('/btw why?');
+  });
+
+  it('is a message after Escape', async () => {
+    const user = await renderComposer();
+    await user.keyboard('/btw{Escape} hello{Enter}');
+    expect(onSend).toHaveBeenCalledWith('/btw hello', undefined, undefined, { queue: false });
+    expect(api.askSideQuestion).not.toHaveBeenCalled();
+  });
+
+  it('takes a follow-up with the earlier answers, and quotes the newest one', async () => {
+    const user = await renderComposer();
+    await user.keyboard('/btw why?{Enter}');
+    vi.mocked(api.askSideQuestion).mockResolvedValue({ answer: 'Up to 30 s.' });
+    await user.type(within(card()!).getByRole('textbox', { name: 'Follow-up question' }), 'how long?{Enter}');
+    expect(asked()[1]).toEqual({
+      id: FX_SESSION_ID, question: 'how long?',
+      history: [{ question: 'why?', answer: 'Because of the **rate limit**.' }],
+    });
+    expect(within(card()!).getByText('why?')).toBeInTheDocument();
+    await user.click(within(card()!).getByRole('button', { name: 'Quote in message' }));
+    expect(useChatStore.getState().quoteDrafts[FX_SESSION_ID]).toMatchObject([{ text: 'Up to 30 s.', action: 'note' }]);
+    expect(card()).not.toBeNull();
+  });
+
+  it('shows the reason of a failure, and asks the same question again', async () => {
+    vi.mocked(api.askSideQuestion).mockRejectedValueOnce(
+      new Error('409: {"detail":{"code":"busy","message":"Too many side questions run in this chat."}}'));
+    const user = await renderComposer();
+    await user.keyboard('/btw why?{Enter}');
+    expect(within(card()!).getByRole('alert')).toHaveTextContent('Too many side questions run in this chat.');
+    await user.click(within(card()!).getByRole('button', { name: 'Retry' }));
+    expect(asked().map(a => a.question)).toEqual(['why?', 'why?']);
+    expect(within(card()!).getByText('rate limit')).toBeInTheDocument();
+    expect(within(card()!).queryByRole('alert')).toBeNull();
+  });
+
+  it.each([
+    ['the message box', () => box()],
+    ['the card', () => within(card()!).getByRole('textbox', { name: 'Follow-up question' })],
+  ])('closes on Escape in %s without stopping the turn', async (_, field) => {
+    const stop = vi.fn();
+    const user = await renderComposer(true);
+    await user.keyboard('/btw why?{Enter}');
+    await user.click(field());
+    document.addEventListener('keydown', stop);
+    await user.keyboard('{Escape}');
+    expect(card()).toBeNull();
+    expect(stop).not.toHaveBeenCalled();
+    expect(box()).toHaveFocus();
+    // The next Escape is for the turn.
+    await user.keyboard('{Escape}');
+    document.removeEventListener('keydown', stop);
+    expect(stop).toHaveBeenCalledTimes(1);
+  });
+
+  it('belongs to its chat', async () => {
+    const user = await renderComposer();
+    await user.keyboard('/btw why?{Enter}');
+    act(() => useChatStore.setState({ activeSession: 'another-chat' }));
+    expect(card()).toBeNull();
+    act(() => useChatStore.setState({ activeSession: FX_SESSION_ID }));
+    expect(card()).not.toBeNull();
   });
 });

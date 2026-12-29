@@ -47,7 +47,15 @@ export interface ActionCommand extends CommandBase {
   run: () => void;
 }
 
-export type SlashCommand = OptionsCommand | ActionCommand;
+/** A command that takes the text after its name. */
+export interface TextCommand extends CommandBase {
+  kind: 'text';
+  /** What the text is, shown after the name: `<question>`. */
+  argument: string;
+  run: (text: string) => void;
+}
+
+export type SlashCommand = OptionsCommand | ActionCommand | TextCommand;
 
 /**
  * What a text that starts with a slash asks for: a command whose name is still

@@ -1663,9 +1663,10 @@ export const api = {
         // `persistent_models` (Codex only): the models that it may run in
         // Persistent mode (the effort `persistent`).
         // `compact`: a chat on the backend can be compacted on request.
+        // `side_question`: it answers a question beside the conversation.
         // `context_window`: a chat on the backend can get its own context
-        // window. Both are absent from an older backend.
-        options: { id: string; label: string; model: string; models?: string[]; available?: boolean; reason?: string; daybreak_programs?: Record<string, string>; persistent_models?: string[]; compact?: boolean; context_window?: boolean }[];
+        // window. An older backend has none of these three.
+        options: { id: string; label: string; model: string; models?: string[]; available?: boolean; reason?: string; daybreak_programs?: Record<string, string>; persistent_models?: string[]; compact?: boolean; side_question?: boolean; context_window?: boolean }[];
         diagnostics?: Record<string, { available: boolean; reason?: string }>;
       };
       models: { id: string; provider: string; backend: string }[];
@@ -1805,6 +1806,15 @@ export const api = {
   /** Runs as a turn; answers with the context measured after it. */
   compactSession: (id: string) =>
     request<SessionContext>(`/sessions/${encodeURIComponent(id)}/compact`, { method: 'POST' }),
+  /** Answers from the conversation of the session, and adds nothing to it. */
+  askSideQuestion: (
+    id: string, question: string, history: { question: string; answer: string }[], signal?: AbortSignal,
+  ) =>
+    request<{ answer: string }>(`/sessions/${encodeURIComponent(id)}/side-question`, {
+      method: 'POST',
+      body: JSON.stringify({ question, history }),
+      signal,
+    }),
 
   // Agents — the subagent / background-task records of one session, their
   // transcripts and output, scoped stops, and the server-visible turn queue.

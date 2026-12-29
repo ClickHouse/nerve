@@ -133,6 +133,14 @@ class UsageStore:
             ),
         )
 
+    async def add_session_cost(self, session_id: str, cost_usd: float) -> None:
+        """Add to the session's total cost. In one statement: a side question
+        and a turn of the session can end at the same time."""
+        await self._write(
+            "UPDATE sessions SET total_cost_usd = COALESCE(total_cost_usd, 0) + ? WHERE id = ?",
+            (cost_usd, session_id),
+        )
+
     async def get_session_usage_totals(self, session_id: str) -> dict:
         """Aggregate token usage for a session."""
         async with self.db.execute(

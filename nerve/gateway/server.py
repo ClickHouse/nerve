@@ -2217,6 +2217,10 @@ class _DrainingServer(uvicorn.Server):
             self._drain_task.cancel()
             with contextlib.suppress(asyncio.CancelledError):
                 await self._drain_task
+        if _engine is not None:
+            # Not left to the lifespan: uvicorn first waits for the open
+            # requests, and a side question keeps its request open.
+            _engine.stop_accepting_turns()
         await super().shutdown(sockets)
 
 

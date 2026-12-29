@@ -1,6 +1,6 @@
 import { useCallback, useMemo, useState, type KeyboardEvent } from 'react';
 import {
-  findCommand, matchCommands, matchOptions, parseSlash, type SlashCommand, type SlashOption,
+  findCommand, matchCommands, matchOptions, parseSlash, type SlashCommand, type SlashOption, type TextCommand,
 } from './slashCommands';
 
 /** What the menu shows for the text of the message box. */
@@ -17,13 +17,24 @@ function viewOf(text: string, commands: SlashCommand[]): SlashView | null {
   }
   const command = findCommand(commands, query.name);
   if (!command) return null;
-  if (command.blocked || command.kind === 'action') {
-    const blocked = command.blocked ?? (query.args.trim() ? 'Takes no text' : null);
-    return { kind: 'commands', query: query.name, rows: [{ ...command, blocked }] };
+  const filter = query.args.trim();
+  if (command.blocked || command.kind !== 'options') {
+    if (command.blocked || !filter) return { kind: 'commands', query: query.name, rows: [command] };
+    if (command.kind !== 'action') return null;
+    return { kind: 'commands', query: query.name, rows: [{ ...command, blocked: 'Takes no text' }] };
   }
   if (query.args.includes('\n')) return null;
-  const filter = query.args.trim();
   return { kind: 'options', query: filter, rows: matchOptions(command.options, filter), note: command.note };
+}
+
+/** The command that takes `text`, and what it takes. Null while the command is
+ *  blocked, and before there is text after its name. */
+function textFor(text: string, commands: SlashCommand[]): { command: TextCommand; args: string } | null {
+  const query = parseSlash(text);
+  const command = query?.kind === 'args' ? findCommand(commands, query.name) : undefined;
+  if (query?.kind !== 'args' || command?.kind !== 'text' || command.blocked) return null;
+  const args = query.args.trim();
+  return args ? { command, args } : null;
 }
 
 /** The row that is selected before the person moves: the choice in effect while
@@ -65,8 +76,9 @@ export function useSlashMenu({ text, commands, focused, setText }: {
 
   const setActive = (index: number) => setMoved({ text, index });
 
-  /** Pick a row. A command with a second list opens it; anything else runs,
-   *  and its text leaves the message box. */
+  /** Pick a row. A command with a second list opens it, and one that takes
+   *  text gets its name completed; anything else runs, and its text leaves the
+   *  message box. */
   const choose = (index: number) => {
     if (!view) return;
     if (view.kind === 'options') {
@@ -78,7 +90,7 @@ export function useSlashMenu({ text, commands, focused, setText }: {
     }
     const command = view.rows[index];
     if (!command || command.blocked) return;
-    if (command.kind === 'options') {
+    if (command.kind !== 'action') {
       setText(`/${command.name} `);
       return;
     }
@@ -99,7 +111,14 @@ export function useSlashMenu({ text, commands, focused, setText }: {
 
     /** Run what the text asks for. False when the text is a message. */
     submit: (): boolean => {
-      if (closed === 'esc' || !view) return false;
+      if (closed === 'esc') return false;
+      const typed = textFor(text, commands);
+      if (typed) {
+        setText('');
+        typed.command.run(typed.args);
+        return true;
+      }
+      if (!view) return false;
       choose(active);
       return true;
     },

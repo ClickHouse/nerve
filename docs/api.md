@@ -1451,6 +1451,36 @@ turn runs or waits), `nothing_to_compact` (the runtime has no messages yet;
 its answer is not shown in the chat) or `stopped`; `502` `failed` (the
 runtime reported an error); `503` `not_accepting_turns` (Nerve shuts down).
 
+#### `POST /api/sessions/{id}/side-question`
+Ask a question about the conversation without adding to it (`/btw` in the web
+UI). The model answers from the conversation and has no tools. It works while a
+turn runs, and does not disturb it. Question and answer are not stored: a
+client that asks a follow-up sends the earlier ones in `history`.
+
+```json
+Request:  { "question": "Which retry delay did we pick?",
+            "history": [{ "question": "…", "answer": "…" }] }
+Response: { "answer": "It doubles from 0.5 s up to 30 s." }
+```
+
+A question has 1 to 8,000 characters, an answer in `history` at most 40,000,
+and `history` at most 10 items (`422` otherwise). When the client closes the
+request, the question ends. The cost counts in the session's cost: a Codex
+question at once, a Claude question with the next turn.
+
+A Claude question runs in the chat's own runtime. A Codex question runs in a
+temporary copy of the thread, in its own process without MCP servers, at
+effort `medium` or lower; it needs Codex CLI 0.177.0 or later. When the chat
+has no live runtime, the question starts one that resumes the conversation, as
+a message does.
+
+Errors are `{"detail": {"code": "…", "message": "…"}}`: `404`
+`session_not_found`; `409` `unavailable` (the session has no conversation, its
+runtime no longer has it, or its backend takes no side question) or `busy`
+(three questions of the session run already); `502` `failed` (the runtime
+reported an error or gave no answer within 2 minutes); `503`
+`not_accepting_turns` (Nerve shuts down).
+
 ### Modified Files
 
 #### `GET /api/sessions/{id}/modified-files`
