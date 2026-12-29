@@ -44,6 +44,18 @@ Every report is `POST /v1/activity` with this JSON body:
     "failingCount": 1,
     "failing": [
       {"name": "daily-digest", "since": "2026-10-21T07:00:00Z", "failures": 2, "lastRunAt": "2026-10-22T07:00:00Z"}
+    ],
+    "jobs": [
+      {
+        "name": "daily-digest",
+        "nextRunAt": "2026-10-23T07:00:00Z",
+        "runs": [
+          {"startedAt": "2026-10-21T07:00:00Z", "seconds": 42, "result": "failed", "costUsd": 0.0132},
+          {"startedAt": "2026-10-22T07:00:00Z", "seconds": 3, "result": "failed"}
+        ]
+      },
+      {"name": "source:mail", "nextRunAt": "2026-10-22T07:15:00Z", "runs": []},
+      {"name": "weekly-audit", "nextRunAt": "2026-10-26T09:00:00Z"}
     ]
   }
 }
@@ -60,7 +72,8 @@ Every report is `POST /v1/activity` with this JSON body:
 ### The summary of the scheduled jobs
 
 `scheduledJobs` lets the platform tell a scheduler that does not run, and jobs
-that keep failing, from an agent with nothing to do. It holds no error text.
+that keep failing, from an agent with nothing to do, and show the latest runs
+of each job. It holds no error text, no output and no session ID.
 
 | Field | Meaning |
 |-------|---------|
@@ -72,6 +85,7 @@ that keep failing, from an agent with nothing to do. It holds no error text.
 | `failing[].since` | When the first failed run of the current streak started, in UTC (RFC 3339, whole seconds). |
 | `failing[].failures` | Failed runs in a row. |
 | `failing[].lastRunAt` | When the latest failed run started, in UTC. |
+| `jobs` | At most 16 of the jobs that `total` counts, with their latest runs (see [The latest runs](#the-latest-runs)). Absent when they could not be read. |
 
 When a job fails:
 
@@ -90,7 +104,37 @@ The summary is read again when a job or source run ends, when the schedule
 changes, and with each periodic report, and kept between them, so the reports
 for turns and clients never read the database. A read is bounded at five
 seconds. A read that fails or times out keeps the last summary, and is logged
-like the other failures.
+like the other failures. The latest runs are a second read with the same
+bound: when it fails or times out, the new summary goes out without `jobs`.
+
+### The latest runs
+
+`jobs` lists the failing jobs first, in the order of `failing`, then the job
+that is due next, then the others, the one that ran last first. A reader finds
+the same job in both lists by its name.
+
+| Field | Meaning |
+|-------|---------|
+| `jobs[].name` | The name, in the form of `failing[].name`. Each name is listed once: when two job ids give the same name, the first one in the order above stays. |
+| `jobs[].nextRunAt` | The next time in the schedule of the job, in UTC. It can be earlier than `nextScheduledAt`, which leaves out the runs that a gate would skip. Absent when the job has no next time. |
+| `jobs[].runs` | The last 14 finished runs in the [run history](cron.md), oldest first. Empty when there is none. Absent for a workflow job, whose history says only that the run was launched. |
+| `runs[].startedAt` | When the run started, in UTC. |
+| `runs[].seconds` | How long it took, in whole seconds, from 0 to 2592000 (30 days). |
+| `runs[].result` | `succeeded`, `failed`, or `stopped` for a run that somebody stopped. |
+| `runs[].costUsd` | What the session of the run has cost, in US dollars, rounded to 4 decimals. |
+
+Missed runs, runs that still go, and source runs that found nothing new are
+not in `runs`.
+
+`costUsd` is absent when the cost of the run alone is not known:
+
+- a source runner, which has no session
+- a run whose session was deleted
+- a run of a job with `session_mode: persistent`, or any run that shares its
+  session with another one: only the cost of the whole session is known
+- a session with no recorded cost, or one above 100000 dollars
+
+### When a report is sent
 
 A report is sent:
 
@@ -210,9 +254,9 @@ platform:
 A platform that wants these reports serves HTTP/1.1 on a Unix socket that the
 Nerve process can open:
 
-- `POST /v1/activity`: the body above. It replaces the previous report. A
-  socket that ignores the fields it does not know keeps working when a later
-  release adds one.
+- `POST /v1/activity`: the body above, always below 64 KiB. It replaces the
+  previous report. A socket that ignores the fields it does not know keeps
+  working when a later release adds one.
 - `POST /v1/leases`: body `{"name", "ttlSeconds"}`. It creates or renews the
   lease. Lease names match `[A-Za-z0-9._-]{1,64}`.
 - `DELETE /v1/leases/<name>`: releases the lease. `404` counts as released.

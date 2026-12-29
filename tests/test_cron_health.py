@@ -344,3 +344,128 @@ async def test_a_source_streak_starts_at_its_first_failure_and_ends_with_a_succe
     assert health.failing_since == first
     health.record_success()
     assert health.failing_since is None
+
+
+# --------------------------------------------------------------------------- #
+#  The jobs with their latest runs                                            #
+# --------------------------------------------------------------------------- #
+
+
+async def _in_session(db, log_id: int, session_id: str, cost: float | None = None) -> None:
+    """Link a run to a session, which exists only when it has a *cost*."""
+    await db.set_cron_log_session(log_id, session_id)
+    if cost is not None:
+        await db._write(
+            "INSERT INTO sessions (id, total_cost_usd) VALUES (?, ?) "
+            "ON CONFLICT (id) DO UPDATE SET total_cost_usd = excluded.total_cost_usd",
+            (session_id, cost),
+        )
+
+
+async def test_the_finished_runs_of_each_job_are_the_newest_oldest_first(db):
+    for hour in range(5):
+        await _add_log(db, "digest", "success", started=f"2030-01-01 0{hour}:00:00")
+    await _add_log(db, "digest", "error", started="2030-01-01 04:00:00")
+    await _add_log(db, "digest", "stopped", started="2030-01-01 05:00:00")
+    # A missed run, a run that goes on, a run without an end and the source
+    # runs that found nothing take the place of no other run.
+    await db.log_cron_missed("digest", "2030-01-01 06:00:00")
+    await _add_log(db, "digest", None, started="2030-01-01 07:00:00")
+    await db._write(
+        "INSERT INTO cron_logs (job_id, started_at, status) "
+        "VALUES ('digest', '2030-01-01 08:00:00', 'success')",
+    )
+    await _add_log(db, "source:mail", "success", started="2030-01-01 01:00:00", records=2)
+    await _add_log(db, "source:mail", "error", started="2030-01-01 02:00:00", records=0)
+    for hour in range(3, 9):
+        await _add_log(db, "source:mail", "success", started=f"2030-01-01 0{hour}:00:00", records=0)
+    await _add_log(db, "other", "success", started="2030-01-01 01:00:00")
+
+    runs = await db.get_finished_cron_runs(["digest", "source:mail", "never-ran"], 4)
+
+    assert {
+        job_id: [(run["status"], run["started_at"][11:13]) for run in logged]
+        for job_id, logged in runs.items()
+    } == {
+        "digest": [("success", "03"), ("success", "04"), ("error", "04"), ("stopped", "05")],
+        "source:mail": [("success", "01"), ("error", "02")],
+    }
+    assert runs["digest"][0] == {
+        "status": "success", "started_at": "2030-01-01 03:00:00",
+        "finished_at": "2030-01-01 03:00:00", "cost_usd": None,
+    }
+
+
+async def test_a_run_has_a_cost_only_when_its_session_exists_and_is_its_own(db):
+    async def run(hour: int, status: str | None = "success") -> int:
+        return await _add_log(db, "digest", status, started=f"2030-01-01 {hour:02d}:00:00")
+
+    # The older run of this session is not among the runs that are asked for.
+    await _in_session(db, await run(1), "cron:digest:shared", 5.0)
+    await _in_session(db, await run(2), "cron:digest:shared", 5.0)
+    await _in_session(db, await run(3), "cron:digest:own", 0.25)
+    await _in_session(db, await run(4), "cron:digest:deleted")
+    await run(5)  # failed before it had a session
+    # A run that goes on in the same session spends too.
+    await _in_session(db, await run(6), "cron:digest:goes-on", 1.0)
+    await _in_session(db, await run(7, None), "cron:digest:goes-on", 1.0)
+
+    runs = await db.get_finished_cron_runs(["digest"], 5)
+
+    assert [run["cost_usd"] for run in runs["digest"]] == [None, 0.25, None, None, None]
+
+
+async def test_scheduled_jobs_have_their_next_time_and_their_runs(svc, db):
+    from datetime import UTC, datetime
+    from types import SimpleNamespace
+
+    from nerve.cron.service import FinishedRun, ScheduledJob
+
+    svc._jobs = [
+        _job("digest"),
+        _job("review", session_mode="persistent"),
+        _job("paused-job", enabled=False),
+        CronJob(id="audit", schedule="1h",
+                workflow={"engine": "claude-workflow", "prompt": "audit", "budget_usd": 1}),
+    ]
+    svc._source_runners = [SimpleNamespace(job_id="source:mail")]
+    due = datetime(2030, 1, 2, tzinfo=UTC)
+    svc.scheduler = MagicMock()
+    svc.scheduler.get_job = lambda job_id: (
+        None if job_id == "review" else SimpleNamespace(next_run_time=due)
+    )
+    for job_id in ("digest", "review", "paused-job", "audit", "source:mail"):
+        log_id = await _add_log(db, job_id, "success", started="2030-01-01 02:00:00")
+        if job_id != "source:mail":
+            await _in_session(db, log_id, f"cron:{job_id}:run", 0.5)
+
+    jobs = await svc.scheduled_jobs(14)
+
+    ran = datetime(2030, 1, 1, 2, tzinfo=UTC)
+    assert set(jobs) == {
+        ScheduledJob("digest", due, (FinishedRun(ran, ran, "success", 0.5),)),
+        # The only run so far in the session that its next runs go on in.
+        ScheduledJob("review", None, (FinishedRun(ran, ran, "success", None),)),
+        ScheduledJob("audit", due, None),
+        ScheduledJob("source:mail", due, (FinishedRun(ran, ran, "success", None),)),
+    }
+
+
+async def test_a_job_id_that_is_configured_twice_is_one_scheduled_job(svc, db):
+    from types import SimpleNamespace
+
+    svc._jobs = [
+        _job("digest", session_mode="persistent"),
+        _job("digest"),
+        _job("digest", enabled=False),
+    ]
+    svc._source_runners = [SimpleNamespace(job_id="source:mail")] * 2
+    for hour in range(3):
+        log_id = await _add_log(db, "digest", "success", started=f"2030-01-01 0{hour}:00:00")
+        await _in_session(db, log_id, f"cron:digest:{hour}", 0.5)
+
+    jobs = await svc.scheduled_jobs(2)
+
+    assert [job.job_id for job in jobs] == ["digest", "source:mail"]
+    # The last enabled entry is the one that the scheduler runs.
+    assert [run.cost_usd for run in jobs[0].runs] == [0.5, 0.5]
