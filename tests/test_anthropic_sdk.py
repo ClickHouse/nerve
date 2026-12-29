@@ -326,16 +326,19 @@ def test_credentials_in_the_environment_are_not_sent(stand_in, monkeypatch, use_
 
 
 @pytest.mark.parametrize("use_async", [False, True])
-def test_bedrock_ignores_an_inherited_x_api_key_line(stand_in, monkeypatch, use_async):
-    """The Bedrock clients do not read ``ANTHROPIC_CUSTOM_HEADERS``; they
-    sign each request."""
+def test_bedrock_requests_stay_signed_with_an_inherited_x_api_key_line(
+    stand_in, monkeypatch, use_async,
+):
+    """The Bedrock clients read ``ANTHROPIC_CUSTOM_HEADERS`` (SDK 2.7 and
+    later) and send its lines next to the signature. Nerve adds nothing of its
+    own: the SigV4 ``Authorization`` line is intact."""
     monkeypatch.setenv("ANTHROPIC_CUSTOM_HEADERS", "X-Api-Key: gateway-key")
 
     _call(_bedrock_config(), use_async=use_async, model="us.anthropic.claude-haiku-5-5")
 
     (request,) = stand_in.requests
-    ((name, value),) = _credentials(request)
-    assert name == "authorization" and value.startswith("AWS4-HMAC-SHA256 ")
+    authorization = [v for k, v in _credentials(request) if k == "authorization"]
+    assert len(authorization) == 1 and authorization[0].startswith("AWS4-HMAC-SHA256 ")
 
 
 @pytest.mark.parametrize("use_async", [False, True])
@@ -346,6 +349,7 @@ def test_bedrock_requests_use_the_new_api_version(stand_in, use_async):
     assert request["path"] == "/model/us.anthropic.claude-haiku-5-5/invoke"
     assert request["headers"]["authorization"].startswith("AWS4-HMAC-SHA256 ")
     assert request["body"]["anthropic_version"] == API_VERSION
+    assert "user_profile_id" not in request["body"]
 
 
 @pytest.mark.asyncio
