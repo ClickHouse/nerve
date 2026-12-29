@@ -1109,7 +1109,7 @@ Backups follow the same rule:
 | `agent.context_window` | string or int | *(the CLI decides)* | How full the context of a Claude session gets before the CLI compacts the conversation, in tokens (the CLI's auto-compact window): `400k`, `1M` or `600000`. At least `100000`; the CLI caps it at the model's own window. Not set (the key left out, empty or `auto`), the CLI picks a window for the model: 400K on a model with a 1M context in current CLI versions. Two settings come before it: a cron job's `context_window` in jobs.yaml, then the size a chat picks in its context popover (`context_window` on `PATCH /api/sessions/{id}`). A changed size applies to a session from its next turn: its runtime is rebuilt and the conversation resumes (while background agents run in the session, after they end). The context bar counts up to the size. Other backends ignore it. A size set here replaces a `CLAUDE_CODE_AUTO_COMPACT_WINDOW` from the daemon's own environment; with no size set, that variable reaches the CLI as before. `nerve config validate` reports a value that is no size; the daemon logs it and leaves the choice to the CLI |
 | `agent.cache_ttl` | string | `"5m"` | Prompt-cache write TTL policy: `5m` (status quo), `1h` (always request the 1-hour TTL), or `auto` (per session at client-build time: sparse-cadence sessions — persistent crons, wakeup loops, spaced chats — get `1h`; dense sessions stay on `5m`). Per-cron-job override via `cache_ttl` in jobs.yaml. See `nerve/agent/cache_policy.py` |
 | `agent.cache_ttl_excluded_models` | list | `[]` | Model-name substrings that never request the 1h TTL |
-| `agent.static_system_prompt` | bool | `true` | Keep the appended system prompt byte-identical across sessions of the same workspace/source/tool set so Anthropic's exact-prefix prompt cache shares it between sessions (a cache read instead of a full re-write at every session start). The per-session parts — session id and pre-recalled memories — are delivered once, in a `<session-context>` block at the top of the session's first user message; `mcp__nerve__session_context` returns them live. `false` restores the legacy shape (id and recall inline in the system prompt) |
+| `agent.static_system_prompt` | bool | `true` | Keep the appended system prompt byte-identical across sessions of the same workspace/source/tool set so Anthropic's exact-prefix prompt cache shares it between sessions (a cache read instead of a full re-write at every session start). The per-session parts — session id and pre-recalled memories — are delivered once, in the block of a `context` note at the top of the session's first user message; `mcp__nerve__session_context` returns them live. `false` restores the legacy shape (id and recall inline in the system prompt) |
 | `agent.cli_idle_timeout_seconds` | int | `900` | Hung-runtime detection: the longest silence between two messages of a turn before Nerve treats the agent runtime as hung, ends the turn and replaces the runtime (also the default of `codex.turn_idle_timeout_seconds`). It never fires while a question or a plan decision waits for the person: the interaction timeout (one hour) governs that wait. `0` disables it |
 | `agent.time_note_minutes` | int | `10` | The message that starts a turn carries the current time (and, in the web chat, the [name of the person](accounts.md#who-wrote-a-message) who wrote it). A turn can then run for a long time without seeing the clock again, so after a tool call of a turn that has run this many minutes (since its start or since its last note), the Claude backend adds a note to the tool result: the current time, when the turn started and how many minutes ago. The main loop and each sub-agent get at most one note per interval. In a cron run, the note at the start and each later note also give the job's next scheduled run, read from the scheduler when the note is built, and say that it does not stop the current run. `0` turns the later notes off (the time at the start of a turn stays). The Codex backend has no hook after a tool call and gets the time at the start of a turn only. Read when a turn starts |
 | `agent.cli_max_message_bytes` | int | `67108864` (64 MiB) | Upper bound on one stream-json message read from the Claude CLI subprocess (the Agent SDK's `max_buffer_size`). The SDK's own default is 1 MiB, and a line over the bound aborts the whole turn — image tool results routinely exceed it: the Read tool ships the base64 image twice per line and re-encodes anything over 2000 px, so a 300 KB screenshot can become a 1.3 MB line. The Read image validator also refuses images whose encoded line cannot fit under this bound, so a too-big image fails as a tool error instead of killing the turn |
@@ -3099,10 +3099,10 @@ them (`code.repos` takes neither: a code index has a namespace of its own).
 The startup recall freezes at most 8 memories, 500 characters each and
 4,000 bytes in all, into the session, as memU's does. A memory of another
 namespace is shown as `<namespace>/<key>`. Recalled text is data from whoever
-writes to the namespaces the agent reads, and it lands in the session's
-`<session-context>` block, so each memory is one line and keeps `<` and `>`
-escaped as Loom escapes them (`&lt;`, `&gt;`); the fallback search's text is
-escaped the same way. A startup call has 5 seconds; a pack the gateway's
+writes to the namespaces the agent reads, and it lands in the block of the
+session's `context` [note](notes.md), which defuses it. Each memory is one
+line and keeps `<` and `>` escaped as Loom escapes them (`&lt;`, `&gt;`); the
+fallback search's text is escaped the same way. A startup call has 5 seconds; a pack the gateway's
 policy refuses gets the search as well. `tests/test_loom_contract.py` holds
 these calls, the tools the agent is told about and the operations it is told
 to run through `loom_op`, to `tests/fixtures/loom_lifecycle_ops.json`, which
@@ -3111,8 +3111,8 @@ to run through `loom_op`, to `tests/fixtures/loom_lifecycle_ops.json`, which
 **Code indexes.** Loom can also keep code indexes: a searchable index of a
 repository, each in a namespace of its own, which a search must name. A new
 session that gets Loom's tools is told which ones the agent may read (the
-rows of `code.repos` that Loom marks readable), in its `<session-context>`
-block after the memories:
+rows of `code.repos` that Loom marks readable), in the block of its `context`
+note after the memories:
 
 ```text
 # Code Indexes

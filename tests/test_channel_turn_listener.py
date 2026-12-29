@@ -29,6 +29,7 @@ import logging
 
 import pytest
 
+from nerve import notes
 from nerve.agent.backends import events as ev
 from nerve.agent.engine import AgentEngine, _current_turn_options
 from nerve.agent.streaming import broadcaster
@@ -163,7 +164,7 @@ class _Client:
 
     async def start_turn(self, turn) -> None:
         self.inputs.append(turn.text)
-        self.prompts.append(turn.text.split("\n\n<system-reminder>")[0])
+        self.prompts.append(turn.text.split(f"\n\n[nerve:{notes.key()} time ")[0])
 
     async def receive_turn(self):
         end = self._turn_end = asyncio.Event()
@@ -780,8 +781,8 @@ async def test_a_turn_without_a_message_written_to_the_agent_gets_the_note_and_n
     try:
         await client.wait_turns(1)
         # The note ends the model's input, after the message and the time.
-        assert client.inputs[0].startswith("and then?\n\n<system-reminder>Current time: ")
-        assert client.inputs[0].endswith(f"</system-reminder>\n\n{NO_REPLY_NOTE}")
+        assert client.inputs[0].startswith(f"and then?\n\n[nerve:{notes.key()} time ")
+        assert client.inputs[0].endswith(f"]\n\n{NO_REPLY_NOTE}")
         client.release()
         await asyncio.wait_for(channel, timeout=5)
         assert (chat.placeholders, chat.deleted) == ([], [])
@@ -831,7 +832,7 @@ async def test_a_turn_has_no_note_when_its_message_is_written_to_the_agent_or_it
     channel = _channel_message(engine, "chat question", **flags)
     try:
         await client.wait_turns(1)
-        assert client.inputs[0].startswith("chat question\n\n<system-reminder>Current time: ")
+        assert client.inputs[0].startswith(f"chat question\n\n[nerve:{notes.key()} time ")
         assert NO_REPLY_NOTE not in client.inputs[0]
         assert chat.placeholders == placeholders
     finally:

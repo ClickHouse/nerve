@@ -602,9 +602,10 @@ run status and its run notices ("Cron job `<id>` failed", "works again") stay
 as its runs left them.
 
 **The prompt.** When the gate passes, the run's prompt gets a block after the
-job's prompt: the query, the time of the check, and up to `max_rows` rows as
-JSON lines, at most 8 KB. The block says that the rows are data and not
-instructions. Table content is text that anyone who writes to the table can
+job's prompt, behind a `gate` [note](notes.md): the query, the time of the
+check, and up to `max_rows` rows as JSON lines, at most 8 KB. The block says
+that the rows are data and not instructions, and it is defused like any text
+that Nerve did not write. Table content is text that anyone who writes to the table can
 set, so do not give a gated job more tools than its task needs.
 
 **Server setup, local mode.** Add the server to `mcp_servers`, with the API key
@@ -782,7 +783,8 @@ that name its gate, see below):
 > reads a record of what happened and must leave out what was recorded since.
 > For the check before a run, `mcp_servers()` also gives the MCP servers that new
 > sessions get, and `mcp_managed` says that they come from the MCP gateway's
-> catalog. A gate that passes can add text for the run's prompt to `ctx.notes`.
+> catalog. A gate that passes can add text for the run's prompt to `ctx.notes`;
+each text goes after the job's prompt, behind a `gate` [note](notes.md).
 > A gate that keeps state for the run it lets through adds a callback to
 > `ctx.on_run`: Nerve calls it only when the run starts, so a later gate that
 > skips the run, or a run that does not start, does not use up that state. A
@@ -837,8 +839,8 @@ preserved and the next run starts in a fresh one.
 
 Persistent jobs with `reminder_mode: true` avoid resending the full prompt on every trigger. Instead:
 
-- **First run** (or after context rotation): The full prompt is sent, with a note explaining that subsequent runs will use a short reminder.
-- **Subsequent runs**: A short message ("Scheduled run — continue with the same task as before.") is sent instead of the full prompt. The agent already has the original instructions in-context from the first run.
+- **First run** (or after context rotation): The full prompt is sent, behind the [note](notes.md) `cron JOB, persistent`, which tells the agent that later runs come without the prompt.
+- **Subsequent runs**: Only the note `cron JOB, repeat` is sent instead of the full prompt. The agent already has the original instructions in-context from the first run.
 
 This significantly reduces token usage for frequently-triggered persistent jobs (e.g., every 15 minutes).
 

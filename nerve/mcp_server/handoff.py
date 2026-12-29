@@ -48,7 +48,7 @@ Another agent that the gateway admits (an actor of kind ``agent``, see
 them, with two differences. Its ``session_id`` must name a session that this
 agent created (see :func:`person_session`): any other ID is answered as an ID
 that does not exist. And the text of a message that runs as a turn starts with
-the line ``From agent <name>:`` and an empty line (see :func:`_from_agent`), so
+a note that names the agent as its author (see :func:`_from_agent`), so
 that the model tells another agent from its own people. Another agent never
 answers or closes what the session waits on for the agent's people (an
 ``ask_user`` question, a form, a plan, an approval): its message goes in as an
@@ -65,6 +65,7 @@ import re
 import uuid
 from typing import TYPE_CHECKING, Any, AsyncIterator
 
+from nerve import notes
 from nerve.agent import interactive, turn_delivery
 from nerve.agent.tools.registry import ToolContext, ToolResult, ToolSpec
 from nerve.agent.turn_records import RUNNING, latest_turn
@@ -175,11 +176,12 @@ def _caller(ctx: ToolContext) -> Actor | None:
 
 def _from_agent(caller: Actor, message: str) -> str:
     """The text that the model receives for ``message``: as it is from a
-    person, and after the line ``From agent <name>:`` and an empty line from
-    another agent."""
+    person, and defused after a ``written by agent`` note from another agent.
+    The run of the second kind is ``composed`` (see :func:`_run`)."""
     if not caller.is_agent:
         return message
-    return f"From agent {caller.display_name or caller.actor_id}:\n\n{message}"
+    name = caller.display_name or caller.actor_id
+    return f"{notes.written_by_agent(name)}\n{notes.defuse(message)}"
 
 
 _json = turn_delivery.json_result
@@ -250,11 +252,14 @@ async def _run(
     the turn ends, and runs nothing for a message ID (see :func:`_msg_id`)
     that a run took already. A run that ends before the engine records it
     ends the delivery (see :func:`_no_run`)."""
+    from nerve.agent.engine import turn_options
+
     try:
-        result = await engine.run_turn(
-            session_id, message, "web", "web", actor=person, origin=MCP_LABEL,
-            client_msg_id=msg_id,
-        )
+        with turn_options(composed=person.is_agent):
+            result = await engine.run_turn(
+                session_id, message, "web", "web", actor=person, origin=MCP_LABEL,
+                client_msg_id=msg_id,
+            )
     except Exception as e:  # noqa: BLE001 - recorded for agent_session
         logger.info("agent_send turn in %s did not run: %s", session_id, e)
         await _no_run(engine, session_id, delivery, "failed", str(e))

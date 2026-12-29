@@ -27,6 +27,7 @@ import uuid
 from datetime import datetime, timezone
 from typing import TYPE_CHECKING, NoReturn
 
+from nerve import notes
 from nerve.agent.session_options import SessionOptionsError, resolve_session_options
 from nerve.identity import attribution_for
 from nerve.session_origin import plan_origin
@@ -62,6 +63,14 @@ _REVISION_PROMPT_TEMPLATE = (
     'feedback="<what changed>") with the revised plan and a summary of it '
     "in up to 3 short lines for the reviewer."
 )
+
+
+def _with_note(plan_id: str, action: str, prompt: str) -> str:
+    """``prompt`` below the note that says that Nerve wrote it. Titles, task
+    files, plans and feedback in it are other people's words, so it is
+    defused; the run needs ``turn_options(composed=True)``."""
+    topic = f"plan {notes.words(plan_id)}, {action}"
+    return f"{notes.written_by_nerve(topic)}\n{notes.defuse(prompt)}"
 
 
 def _build_impl_prompt(
@@ -197,6 +206,7 @@ async def request_plan_revision(
     # Import here to avoid a circular import: tool handlers import
     # plan_service indirectly via the engine wiring.
     from dataclasses import replace
+    from nerve.agent.engine import turn_options
     from nerve.agent.tools import _legacy_ctx
     from nerve.agent.tools.handlers.tasks import task_update_handler
 
@@ -250,11 +260,11 @@ async def request_plan_revision(
     })
 
     # 3. Build the revision prompt from the shared template.
-    prompt = _REVISION_PROMPT_TEMPLATE.format(
+    prompt = _with_note(plan_id, "revise", _REVISION_PROMPT_TEMPLATE.format(
         plan_id=plan_id,
         task_title=task["title"],
         feedback=feedback,
-    )
+    ))
 
     # 4. Route the prompt back to the original proposer session.
     #    Fall back to the cron planner if the plan was created without
@@ -285,14 +295,17 @@ async def request_plan_revision(
     await engine.reopen_archived(
         session_id, attribution=attribution_for(actor, cause),
     )
-    asyncio.create_task(
-        engine.run(
-            session_id=session_id, user_message=prompt, source="cron",
-            # The revision prompt is built from a template here, not typed by
-            # the person who asked for the revision.
-            actor=engine.db.system_actor,
-        )
-    )
+
+    async def _run_revision() -> None:
+        with turn_options(composed=True):
+            await engine.run(
+                session_id=session_id, user_message=prompt, source="cron",
+                # The revision prompt is built from a template here, not typed by
+                # the person who asked for the revision.
+                actor=engine.db.system_actor,
+            )
+
+    asyncio.create_task(_run_revision())
 
     logger.info(
         "Revision dispatched: plan=%s task=%s session=%s",
@@ -501,7 +514,10 @@ async def approve_plan(
                     task_file.read_text, encoding="utf-8",
                 )
 
-        prompt = _build_impl_prompt(task, task_content, plan_type, plan["content"])
+        prompt = _with_note(
+            plan_id, "implement",
+            _build_impl_prompt(task, task_content, plan_type, plan["content"]),
+        )
     except Exception:
         # Nothing has been dispatched yet, so hand the plan back to review.
         await _revert_plan(
@@ -514,12 +530,12 @@ async def approve_plan(
     )
 
     async def _run_impl():
-        from nerve.agent.engine import NotAcceptingTurnsError
+        from nerve.agent.engine import NotAcceptingTurnsError, turn_options
 
         try:
             # ``run`` returns normally for a failed turn too; the watch has
             # the turn's outcome.
-            with engine.watch_turns(impl_session_id) as turn:
+            with engine.watch_turns(impl_session_id) as turn, turn_options(composed=True):
                 await engine.run(
                     session_id=impl_session_id, user_message=prompt, source="web",
                     # Nerve assembles the prompt from the task file and the

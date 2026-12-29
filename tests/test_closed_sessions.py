@@ -18,9 +18,10 @@ import pytest
 import pytest_asyncio
 from fastapi import HTTPException
 
+from nerve import notes
 from nerve.agent.backends import events as ev
 from nerve.agent.backends.base import BackendCapabilities
-from nerve.agent.engine import AgentEngine, SessionClosedError
+from nerve.agent.engine import AgentEngine, SessionClosedError, _current_turn_options
 from nerve.agent.sessions import BUSY_RUNNING_REASON, SessionBusyError, SessionManager
 from nerve.config import NerveConfig, NotificationsConfig
 from nerve.cron.service import CronService
@@ -535,6 +536,34 @@ async def test_run_later_into_an_archived_session_unarchives_it(tmp_path, db):
 
 
 @pytest.mark.asyncio
+async def test_the_star_hook_gives_the_model_a_note(tmp_path, db, monkeypatch):
+    from nerve.gateway.routes import _deps as deps_mod
+    from nerve.gateway.routes import sessions as routes
+
+    engine, _backend = _engine(tmp_path, db)
+    engine.config.sessions.star_project_hook = True
+    monkeypatch.setattr(routes, "get_config", lambda: engine.config)
+    sid = "s-project"
+    await engine.sessions.get_or_create(sid, source="web", actor=None)
+    seen: list[tuple[str, bool, bool]] = []
+
+    async def _run(**run):
+        seen.append((run["user_message"], run["internal"], _current_turn_options().composed))
+
+    engine.run = _run
+    saved = deps_mod._deps
+    deps_mod.init_deps(engine, db)
+    try:
+        for starred in (True, False):
+            await routes.update_session(sid, {"starred": starred}, actor=db.system_actor)
+            await asyncio.sleep(0)
+    finally:
+        deps_mod._deps = saved
+
+    assert seen == [(notes.note("star", "on"), True, True), (notes.note("star", "off"), True, True)]
+
+
+@pytest.mark.asyncio
 async def test_unstarring_an_archived_session_runs_no_hook(tmp_path, db, monkeypatch):
     from nerve.gateway.routes import _deps as deps_mod
     from nerve.gateway.routes import sessions as routes
@@ -653,7 +682,7 @@ async def test_a_run_never_creates_a_deleted_session_again(tmp_path, db):
     assert await _delete(engine, db, sid) == {"deleted": True}
 
     with pytest.raises(SessionClosedError) as info:
-        await engine.run(sid, "[Answer to: Proceed?]\n\nyes", source="notification:web",
+        await engine.run(sid, "yes", source="notification:web",
                          actor=None)
 
     assert info.value.reason == "deleted"

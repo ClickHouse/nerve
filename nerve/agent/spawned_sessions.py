@@ -38,7 +38,6 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-import json
 import logging
 import math
 import re
@@ -46,6 +45,7 @@ import uuid
 from datetime import datetime, timedelta, timezone
 from typing import TYPE_CHECKING, Any
 
+from nerve import notes
 from nerve.agent import interactive, turn_delivery
 from nerve.agent.backends.base import CONTEXT_LOST
 from nerve.agent.spawn_policy import (
@@ -377,12 +377,11 @@ class SpawnedSessions:
         caller_spent, _ = await self._caller_spend(caller_id)
         parts = []
         if budget is not None:
-            parts.append(f"this session spent {usd(spent)} of its {usd(budget)} budget")
+            parts.append(f"spent {spent:,.2f} of {budget:,.2f} USD")
         parts.append(
-            f"all sessions that your caller started spent {usd(caller_spent)} of "
-            f"{usd(self._spawn.max_caller_budget_usd)}"
+            f"caller {caller_spent:,.2f} of {self._spawn.max_caller_budget_usd:,.2f} USD"
         )
-        return "[Nerve: " + "; ".join(parts) + ".]"
+        return notes.note("budget", ", ".join(parts))
 
     def _dispatch(
         self, child: str, caller_id: str, message: str, delivery: int, *,
@@ -545,6 +544,8 @@ class SpawnedSessions:
         """Run one turn in the caller for the ended turns that it has not
         read yet, after its own turn. Ended turns that come meanwhile go in
         the same turn, or in the next one."""
+        from nerve.agent.engine import turn_options
+
         engine = self.engine
         while self._wakes.get(caller_id):
             await asyncio.sleep(_WAKE_SETTLE_SECONDS)
@@ -554,19 +555,23 @@ class SpawnedSessions:
             if not pending or not engine.accepting_turns:
                 continue
             message = await self._wake_message(pending)
+            if not message:  # the ended sessions were deleted
+                continue
             try:
-                await engine.run(
-                    caller_id, message, source="wakeup",
-                    actor=engine.db.system_actor,
-                    # Its reply goes to the caller's chat only.
-                    chat_only=True,
-                )
+                with turn_options(composed=True):
+                    await engine.run(
+                        caller_id, message, source="wakeup",
+                        actor=engine.db.system_actor,
+                        # Its reply goes to the caller's chat only.
+                        chat_only=True,
+                    )
             except Exception as e:  # noqa: BLE001 - a closed caller, a drain
                 logger.info("No wake-up for session %s: %s", caller_id, e)
 
     async def _wake_message(self, pending: dict[int, str]) -> str:
-        lines = ["[Nerve] A turn of a session that you started ended:"]
-        ids: list[str] = []
+        """A note for each ended turn of ``pending``, each with the title of
+        its session as a quote."""
+        lines: list[str] = []
         for send_id, child in sorted(pending.items()):
             row = await self.engine.db.get_session(child)
             if row is None:
@@ -574,14 +579,9 @@ class SpawnedSessions:
             state = await self.state(row, send_id, with_answer=False)
             what = state["status"]
             if state.get("error_code"):
-                what += f" ({state['error_code']})"
-            lines.append(f"- {child} \"{row.get('title') or child}\": {what}, send_id {send_id}")
-            if child not in ids:
-                ids.append(child)
-        lines.append(
-            "Read the answers with session_wait(session_ids="
-            + json.dumps(ids) + ", wait_seconds=0)."
-        )
+                what += f" ({notes.words(state['error_code'])})"
+            lines.append(notes.note("session", f"{child} {what}, send {send_id}"))
+            lines.append(notes.quote(row.get("title") or child))
         return "\n".join(lines)
 
     def _attribution(self, caller_id: str):

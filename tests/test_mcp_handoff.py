@@ -18,6 +18,7 @@ from unittest.mock import patch
 import pytest
 from claude_agent_sdk import AssistantMessage, ResultMessage, TextBlock, ToolUseBlock
 
+from nerve import notes
 from nerve.agent import interactive
 from nerve.agent.backends.claude import translate_message
 from nerve.agent.backends.events import TurnCompleted
@@ -1236,7 +1237,7 @@ class TestQuestions:
         assert notification["answered_by_actor_id"] == ALICE
         assert state["status"] == "done"
         # The answer reaches the session as the web UI's answer does.
-        assert "[Answer to: Which region?]\n\neu" in runtime.turns[-1]
+        assert notes.note("question", "n-1 answered") + "\n> Which region?\neu" in runtime.turns[-1]
 
     async def test_an_answer_in_a_satellite_session_runs_no_turn_and_ends_at_once(
         self, instance, runtime,

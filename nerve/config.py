@@ -1406,7 +1406,7 @@ class AgentConfig:
     # Keep the appended system prompt byte-identical across sessions of the
     # same workspace/source/tool set so Anthropic's exact-prefix prompt cache
     # can share it: the per-session parts (session id, pre-recalled memories)
-    # are delivered in a <session-context> block at the top of the first user
+    # are delivered in the block of a `context` note at the top of the first user
     # message instead of in the system prompt. With per-session bytes in the
     # prompt, every session start is a cache WRITE of the whole block (on a
     # fleet of ~800 cron sessions/day that was measured at ~$850/day) instead

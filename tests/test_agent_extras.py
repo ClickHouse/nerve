@@ -9,6 +9,7 @@ import json
 
 import pytest
 
+from nerve import notes
 from nerve.agent.backends import events as ev
 from nerve.agent.engine import AgentEngine, _TurnState
 from nerve.agent.interactive import InteractiveToolHandler
@@ -92,15 +93,15 @@ async def test_the_next_turn_hears_about_agents_a_restart_ended(db, tmp_path):
 
     first, second = client.prompts
     assert first.startswith("what happened?")
-    assert "<system-reminder>Background work ended outside your control" in first
+    note = notes.note("background", "lost, 1 listed")
+    assert f"\n\n{note}\n- build-api (" in first
     assert "- build-api (a1b2c3d4e5f6a7b8c): interrupted by a gateway restart at" in first
     assert "last: Bash: pytest -q" in first
     assert "stopped-by-me" not in first
-    assert "Relaunch them if still needed.</system-reminder>" in first
     # Once only, and never persisted.
-    assert "Background work ended" not in second
+    assert note not in second
     rows = await db.get_messages(SID)
-    assert all("Background work ended" not in (r["content"] or "") for r in rows)
+    assert all(note not in (r["content"] or "") for r in rows)
     assert rec.orchestrator_notified_at is not None
 
 

@@ -13,7 +13,8 @@ import pytest
 from nerve.agent.backends.base import SessionSpec
 from nerve.agent.backends.claude import ClaudeBackend
 from nerve.agent.engine import AgentEngine
-from nerve.agent.turn_clock import MAIN_AGENT, TurnClock, format_time, local_zone
+from nerve import notes
+from nerve.agent.turn_clock import MAIN_AGENT, TurnClock, local_zone
 from nerve.config import NerveConfig
 
 ZONE = ZoneInfo("Europe/Amsterdam")
@@ -39,21 +40,20 @@ class TestTurnClock:
 
     def test_a_note_at_the_interval_names_the_time_and_the_minutes(self):
         note = _clock().note(now=START + timedelta(minutes=12))
-        assert note == (
-            "Current time: 2026-03-02 10:12 CET. This turn started at "
-            "2026-03-02 10:00 CET, 12 minutes ago."
+        assert note == notes.note(
+            "time", "2026-03-02 10:12 CET, turn started 2026-03-02 10:00 CET, 12 min ago",
         )
 
-    def test_one_minute_is_singular(self):
+    def test_the_minutes_are_whole_minutes(self):
         note = _clock(minutes=1).note(now=START + timedelta(minutes=1, seconds=30))
-        assert note is not None and note.endswith("1 minute ago.")
+        assert note is not None and note.endswith(", 1 min ago]")
 
     def test_at_most_one_note_per_interval(self):
         clock = _clock()
         assert clock.note(now=START + timedelta(minutes=10)) is not None
         assert clock.note(now=START + timedelta(minutes=19)) is None
         later = clock.note(now=START + timedelta(minutes=20))
-        assert later is not None and "20 minutes ago" in later
+        assert later is not None and "20 min ago" in later
 
     def test_each_agent_has_its_own_interval(self):
         clock = _clock()
@@ -70,10 +70,8 @@ class TestTurnClock:
         clock = _clock(next_run=lambda: datetime(2026, 3, 2, 10, 0, tzinfo=timezone.utc))
         note = clock.note(now=START + timedelta(minutes=30))
         assert note is not None
-        assert note.endswith(
-            "The next scheduled run of this job is at 2026-03-02 11:00 CET; "
-            "it does not stop this run."
-        )
+        assert note.endswith(", next run 2026-03-02 11:00 CET, not a deadline]")
+        assert notes.is_note(note)
 
     def test_the_next_run_is_read_when_the_note_is_built(self):
         """The scheduler moves the time on when it fires the job or skips a
@@ -81,26 +79,29 @@ class TestTurnClock:
         fire = [START + timedelta(minutes=15)]
         clock = _clock(next_run=lambda: fire[0])
         first = clock.note(now=START + timedelta(minutes=10))
-        assert first is not None and "is at 2026-03-02 10:15 CET;" in first
+        assert first is not None and ", next run 2026-03-02 10:15 CET," in first
         fire[0] = START + timedelta(minutes=25)
         second = clock.note(now=START + timedelta(minutes=20))
-        assert second is not None and "is at 2026-03-02 10:25 CET;" in second
+        assert second is not None and ", next run 2026-03-02 10:25 CET," in second
 
     def test_a_time_that_is_not_ahead_is_left_out(self):
         clock = _clock(next_run=lambda: START + timedelta(minutes=5))
         note = clock.note(now=START + timedelta(minutes=10))
-        assert note is not None and "next scheduled run" not in note
+        assert note is not None and "next run" not in note
 
     def test_a_scheduler_that_cannot_say_is_left_out(self):
         def boom():
             raise RuntimeError("scheduler stopped")
 
         note = _clock(next_run=boom).note(now=START + timedelta(minutes=10))
-        assert note is not None and "next scheduled run" not in note
+        assert note is not None and "next run" not in note
 
     def test_an_unknown_zone_falls_back_to_local_time(self):
         assert local_zone("Not/AZone") is None
-        assert format_time(START, None) == START.astimezone().strftime("%Y-%m-%d %H:%M")
+        clock = TurnClock(started=START, interval=timedelta(minutes=10), zone=None)
+        note = clock.note(now=START + timedelta(minutes=10))
+        local = (START + timedelta(minutes=10)).astimezone().strftime("%Y-%m-%d %H:%M")
+        assert note is not None and note.startswith(f"[nerve:{notes.key()} time {local}")
 
 
 # --------------------------------------------------------------------------- #
@@ -195,7 +196,7 @@ class TestEngine:
         clock = engine._start_turn_clock("s1")
         clock.started -= timedelta(minutes=11)
         note = engine._elapsed_note("s1", MAIN_AGENT)
-        assert note is not None and "11 minutes ago" in note
+        assert note is not None and "11 min ago" in note
         # A new turn starts a new clock: nothing is due yet.
         engine._start_turn_clock("s1")
         assert engine._elapsed_note("s1", MAIN_AGENT) is None
@@ -271,15 +272,14 @@ async def test_the_first_message_has_the_time_and_a_cron_run_the_next_run(tmp_pa
         await engine.run(sid, "hello", source="web", channel="web", actor=None)
     text = texts[-1]
     assert ("\n\nDo the job.\n\n" if cron else "\n\nhello\n\n") in text
-    reminder = text[text.index("<system-reminder>Current time: "):].split("</system-reminder>")[0]
+    (reminder,) = [
+        line for line in text.split("\n") if line.startswith(f"[nerve:{notes.key()} time ")
+    ]
     if cron:
-        assert reminder.endswith(
-            f". The next scheduled run of this job is at {format_time(fire, ZONE)}; "
-            "it does not stop this run."
-        )
+        assert reminder.endswith(f", next run {notes.when(fire, ZONE)}, not a deadline]")
     else:
-        assert "next scheduled run" not in reminder
-        assert reminder.endswith(("CET", "CEST"))
+        assert "next run" not in reminder
+        assert reminder.endswith(("CET]", "CEST]"))
     # The client's hook asks the engine for the note of this session's turn:
     # nothing is due at the start.
     assert backend.specs[-1].elapsed_note("") is None

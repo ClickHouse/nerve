@@ -471,7 +471,9 @@ class ChannelRouter:
         :func:`~nerve.agent.engine.turn_options`). The options are those of
         the task that makes the run, so this is the body of the turn's task.
         """
-        with turn_options(note=note):
+        # A channel builds the text of its turn itself: its own lines around
+        # the words of a person. The engine takes that text as it is.
+        with turn_options(note=note, composed=True):
             return await self.engine.run(**run)
 
     async def _show_typing(

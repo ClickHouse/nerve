@@ -24,6 +24,7 @@ import pytest
 import pytest_asyncio
 from fastapi import HTTPException
 
+from nerve import notes
 from nerve.agent.backends import events as ev
 from nerve.agent.backends.base import (
     BackendCapabilities, TransportDiedError, TurnInput, TurnRefusedError,
@@ -1196,7 +1197,7 @@ class TestEngineWithCodex:
         assert sent.outcome.ok
         (turn,) = _sent(tmp_path, "turn/start")
         assert "cyberAccessProgram" not in turn
-        assert turn["input"][0]["text"].startswith("<session-context>")
+        assert turn["input"][0]["text"].startswith(notes.note("context") + "\n")
         assert _sent(tmp_path).count("initialize") == 1
         assert (await db.get_session("s-codex"))["status"] != "error"
         assert [r.getMessage() for r in caplog.records] == []

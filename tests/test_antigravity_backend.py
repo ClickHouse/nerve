@@ -19,6 +19,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from nerve import notes
 from nerve.agent.backends import events as ev
 from nerve.agent.backends.antigravity import backend as backend_mod
 from nerve.agent.backends.antigravity import pricing, tools
@@ -782,3 +783,17 @@ async def test_engine_refuses_to_fork_an_antigravity_chat(tmp_path, db):
     await db.create_session("ag-chat", title="t", source="web", backend="antigravity", actor=None)
     with pytest.raises(ValueError, match="cannot be forked"):
         await engine.fork_session("ag-chat", actor=None)
+
+
+def test_the_retry_note_counts_the_servers_that_it_cannot_name():
+    assert backend_mod._continue_note(set()) == notes.note("retry")
+    assert backend_mod._continue_note({"b", "a/x"}) == notes.note(
+        "retry", "servers not loaded: a x, b",
+    )
+    names = {f"server-{n:02}-{'x' * 30}" for n in range(12)}
+    line = backend_mod._continue_note(names)
+    assert notes.is_note(line)
+    first, second, third, *_ = sorted(names)
+    assert line == notes.note(
+        "retry", f"servers not loaded: {first}, {second}, {third}, 9 more",
+    )

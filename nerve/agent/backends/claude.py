@@ -54,7 +54,7 @@ from claude_agent_sdk.types import (
     ToolPermissionContext,
 )
 
-from nerve import mcp_apps
+from nerve import mcp_apps, notes
 from nerve.agent.backends import events as ev
 from nerve.agent.backends.base import (
     AgentClient,
@@ -2070,15 +2070,20 @@ class ClaudeClient(AgentClient):
         self, question: str, history: list[tuple[str, str]],
     ) -> SideAnswer:
         """The CLI's ``side_question``: its own ``/btw``. It adds the cost to
-        its running total, so the cost comes with the next turn."""
+        its running total, so the cost comes with the next turn. The CLI
+        builds the text of the question's turn, so the questions and the
+        earlier answers are defused here (:func:`nerve.notes.defuse`)."""
         # The number that the SDK gives to the request: it takes it before
         # its first await.
         number = getattr(getattr(self._sdk, "_query", None), "_request_counter", 0) + 1
         try:
             answer = await self._control_request({
                 "subtype": "side_question",
-                "question": question,
-                "history": [{"question": q, "response": a} for q, a in history],
+                "question": notes.defuse(question),
+                "history": [
+                    {"question": notes.defuse(q), "response": notes.defuse(a)}
+                    for q, a in history
+                ],
             }, SIDE_QUESTION_SECONDS)
         except asyncio.CancelledError:
             await self._cancel_control_request(number)

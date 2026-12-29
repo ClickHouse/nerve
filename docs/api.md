@@ -930,9 +930,9 @@ running. Every dismissal sends a `notification_dismissed` event.
 
 A question or an approval ends without an answer, as at expiry: the Telegram
 and Slack cards get "🔕 Dismissed without an answer" and lose their buttons.
-The session that asked a question gets the internal turn
-`[Question dismissed without an answer: <title>]`, written by the person who
-dismissed it. An external, archived or missing session gets no turn. While
+The session that asked a question gets an internal turn: the
+[note](notes.md) `question <id> dismissed` and the question's title as a
+quote, written by the person who dismissed it. An external, archived or missing session gets no turn. While
 the engine drains, the dismissal of a question that would start a turn is
 refused (`503`) and the question stays pending. An approval gets an
 `approval-dismissed` record in the mechanical-actions audit log. A review loop

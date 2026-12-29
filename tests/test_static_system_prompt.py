@@ -2,8 +2,8 @@
 
 Anthropic prompt caching is exact-prefix, so the appended system prompt is
 shared between sessions only when it is byte-identical. The per-session
-parts — session id, pre-recalled memories — therefore travel in a
-``<session-context>`` block at the top of the FIRST user message of each
+parts — session id, pre-recalled memories — therefore travel in the block of
+a ``context`` note at the top of the FIRST user message of each
 native conversation. These tests drive the real ``_get_or_create_client``
 and ``_run_inner`` with a stub backend and pin that delivery contract.
 """
@@ -19,11 +19,13 @@ from claude_agent_sdk import AssistantMessage, ResultMessage, TextBlock
 from nerve.agent.backends.base import BackendCapabilities, TransportDiedError
 from nerve.agent.backends.claude import translate_message
 from nerve.agent.engine import AgentEngine
-from nerve.agent.prompts import SESSION_CONTEXT_TAG
+from nerve import notes
 from nerve.config import NerveConfig
 
-OPEN = f"<{SESSION_CONTEXT_TAG}>"
-CLOSE = f"</{SESSION_CONTEXT_TAG}>"
+# The two notes of the block. These tests open no global database, so the
+# key is the same when the module loads and when a test runs.
+OPEN = notes.note("context")
+CLOSE = notes.end()
 
 
 class _RecordingClient:
@@ -174,7 +176,7 @@ async def test_first_turn_carries_preamble_once_and_later_turns_do_not(
     assert first.index(CLOSE) < first.index("hello")
     assert f"- **Session ID:** {sid}" in first
     assert "- **Source:** web" in first
-    assert first.index("hello") < first.index("<system-reminder>Current time:")
+    assert first.index("hello") < first.index(f"[nerve:{notes.key()} time ")
     # Later turns on the same conversation do not repeat it.
     assert OPEN not in second and sid not in second
     assert second.startswith("and again")

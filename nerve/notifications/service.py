@@ -19,6 +19,7 @@ from datetime import datetime, timezone, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from nerve import notes
 from nerve.identity import actor_id_of, attribution_for
 from nerve.links import link_stays_whole, markdown_link, session_url, without_code
 from nerve.notifications import handlers as _handlers
@@ -90,6 +91,11 @@ def _stored_options(notif: dict[str, Any] | None) -> list:
     return options if isinstance(options, list) else []
 
 
+#: In front of a stored answer that stands for more than one option: what
+#: people see of it. The model gets a ``cut`` note (see :func:`_answer_text`).
+_CUT_MARK = "[truncated] "
+
+
 def _uncut_answer(notification_id: str, payload: str, options: list) -> str:
     """Map a ``notif:<id>:<payload>`` answer back to the option that sent it.
 
@@ -107,8 +113,33 @@ def _uncut_answer(notification_id: str, payload: str, options: list) -> str:
     if len(matches) == 1:
         return matches.pop()
     if matches:
-        return f"[truncated] {payload}"
+        return f"{_CUT_MARK}{payload}"
     return payload
+
+
+def _question_note(notification_id: str, state: str, title: str | None) -> str:
+    """The note that a question (its ``notification_id``) was answered,
+    dismissed or expired, and the question's title as a quote."""
+    return (
+        notes.note("question", f"{notification_id} {state}")
+        + "\n" + notes.quote(title or "")
+    )
+
+
+def _answer_text(notif: dict[str, Any], answer: str) -> str:
+    """The text of the turn that gives ``answer`` to the asking session. An
+    answer that :func:`_uncut_answer` marked as cut stands without the mark,
+    and a ``cut`` note follows it."""
+    payload = answer.removeprefix(_CUT_MARK)
+    cut = (
+        payload != answer
+        and _uncut_answer(notif["id"], payload, _stored_options(notif)) == answer
+    )
+    text = (
+        _question_note(notif["id"], "answered", notif["title"])
+        + "\n" + notes.defuse(payload if cut else answer)
+    )
+    return f"{text}\n{notes.note('cut')}" if cut else text
 
 
 def _resolve_workspace(config: NerveConfig | None) -> Path | None:
@@ -694,7 +725,7 @@ class NotificationService:
             return True
 
         # Inject answer as user message into the session
-        injected_message = f"[Answer to: {notif['title']}]\n\n{answer}"
+        injected_message = _answer_text(notif, answer)
         # The id of the relayed message, as a client gives one to a message
         # that it sends: the chat matches the bubble of the answer with its
         # entry in the turn queue or among the steered messages by it.
@@ -987,6 +1018,9 @@ class NotificationService:
     ) -> None:
         """Fire-and-forget ``engine.run()`` into a session.
 
+        ``message`` is built from notes, with the text of people in it
+        defused (:mod:`nerve.notes`).
+
         Safe to call while the session is mid-turn: ``engine.run``
         holds a per-session lock, so the injected message waits behind
         any in-flight turn and runs when it finishes (FIFO) — the
@@ -1009,7 +1043,7 @@ class NotificationService:
         cause.
         """
         task = asyncio.create_task(
-            self.engine.run(
+            self._run_composed(
                 session_id=session_id,
                 user_message=message,
                 source=source,
@@ -1022,6 +1056,14 @@ class NotificationService:
             )
         )
         task.add_done_callback(self._on_answer_task_done)
+
+    async def _run_composed(self, **run: Any) -> None:
+        """The body of the task of :meth:`_dispatch_into_session`: the
+        options of a run belong to the task that makes it."""
+        from nerve.agent.engine import turn_options
+
+        with turn_options(composed=True):
+            await self.engine.run(**run)
 
     def _on_answer_task_done(self, task: asyncio.Task) -> None:
         """Log errors from answer injection tasks.
@@ -1111,7 +1153,7 @@ class NotificationService:
         if takes_note:
             self._dispatch_into_session(
                 session_id,
-                f"[Question dismissed without an answer: {title}]",
+                _question_note(notification_id, "dismissed", title),
                 source="notification:dismiss",
                 actor=actor,
                 internal=True,
@@ -1948,19 +1990,9 @@ class NotificationService:
         if not await self._takes_note(session_id, "expiry note"):
             return
 
-        if len(rows) == 1:
-            message = (
-                f"[Question expired unanswered: {rows[0].get('title') or ''}]"
-            )
-        else:
-            titles = "\n".join(
-                f"- {r.get('title') or ''}" for r in rows
-            )
-            message = f"[Questions expired unanswered]\n{titles}"
-
         self._dispatch_into_session(
             session_id,
-            message,
+            "\n".join(_question_note(r["id"], "expired", r.get("title")) for r in rows),
             source="notification:expiry",
             actor=self.db.system_actor,
             internal=True,
