@@ -1,4 +1,4 @@
-import { render, screen, within } from '@testing-library/react';
+import { act, render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ContextWindowSetting, SessionContext } from '../../api/client';
@@ -12,6 +12,7 @@ vi.mock('../../api/client', async (orig) => ({
 
 const { api } = await import('../../api/client');
 const { ContextBar } = await import('./ContextBar');
+const { useContextPanelStore } = await import('../../stores/contextPanelStore');
 
 const getContext = vi.mocked(api.getSessionContext);
 const compactSession = vi.mocked(api.compactSession);
@@ -262,5 +263,41 @@ describe('ContextBar', () => {
     await user.keyboard('{Escape}');
     expect(screen.queryByRole('dialog')).toBeNull();
     expect(trigger()).toHaveFocus();
+  });
+});
+
+describe('a request of the composer', () => {
+  const ask = (action: 'open' | 'compact', sessionId = 's-1') =>
+    act(async () => useContextPanelStore.getState().ask(sessionId, action));
+
+  it('opens the popover, for its own session only', async () => {
+    getContext.mockResolvedValue(LIVE);
+    renderBar();
+    await ask('open', 's-2');
+    expect(screen.queryByRole('dialog')).toBeNull();
+    await ask('open');
+    expect(popover()).toBeInTheDocument();
+    expect(compactSession).not.toHaveBeenCalled();
+  });
+
+  it('compacts without a confirmation and shows what it freed', async () => {
+    getContext.mockResolvedValue(LIVE);
+    compactSession.mockResolvedValue({ ...LIVE, total_tokens: 5237 });
+    renderBar();
+    await ask('compact');
+    expect(compactSession).toHaveBeenCalledExactlyOnceWith('s-1');
+    // Measured before the compact, not the estimate of the last turn's usage.
+    expect(await within(popover()).findByText('Freed 15.0k tokens.')).toBeInTheDocument();
+  });
+
+  it('leaves the focus in the composer when Escape closes the popover', async () => {
+    getContext.mockResolvedValue(LIVE);
+    const user = renderBar();
+    render(<input aria-label="composer" />);
+    await user.click(screen.getByRole('textbox', { name: 'composer' }));
+    await ask('open');
+    await user.keyboard('{Escape}');
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(screen.getByRole('textbox', { name: 'composer' })).toHaveFocus();
   });
 });

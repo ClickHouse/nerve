@@ -40,7 +40,7 @@ const BACKEND_PROVIDERS: Record<string, string> = {
   antigravity: 'google',
 };
 
-function BackendIcon({ backend }: { backend: string }) {
+export function BackendIcon({ backend }: { backend: string }) {
   const style = BACKEND_ICONS[backend] ?? BACKEND_ICONS.claude;
   const Icon = style.icon;
   return <Icon size={14} className={`shrink-0 ${style.color}`} aria-hidden="true" />;

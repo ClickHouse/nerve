@@ -1662,9 +1662,10 @@ export const api = {
         // the models that the signed-in Codex account may run with Daybreak.
         // `persistent_models` (Codex only): the models that it may run in
         // Persistent mode (the effort `persistent`).
+        // `compact`: a chat on the backend can be compacted on request.
         // `context_window`: a chat on the backend can get its own context
-        // window. Absent from an older backend.
-        options: { id: string; label: string; model: string; models?: string[]; available?: boolean; reason?: string; daybreak_programs?: Record<string, string>; persistent_models?: string[]; context_window?: boolean }[];
+        // window. Both are absent from an older backend.
+        options: { id: string; label: string; model: string; models?: string[]; available?: boolean; reason?: string; daybreak_programs?: Record<string, string>; persistent_models?: string[]; compact?: boolean; context_window?: boolean }[];
         diagnostics?: Record<string, { available: boolean; reason?: string }>;
       };
       models: { id: string; provider: string; backend: string }[];

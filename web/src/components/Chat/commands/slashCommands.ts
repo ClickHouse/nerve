@@ -1,0 +1,88 @@
+import type { ReactNode } from 'react';
+
+/**
+ * The composer's slash commands: what a command is, and how the text of the
+ * message box selects one. No React state here; `useSlashMenu` holds it.
+ */
+
+/** One choice in the second list of a command (`/model`, `/effort`). */
+export interface SlashOption {
+  key: string;
+  label: string;
+  /** More text that the filter matches, for example the model id. */
+  keywords?: string;
+  /** The heading above this option and its neighbours with the same group. */
+  group: string;
+  icon?: ReactNode;
+  /** The choice that is in effect now. */
+  current?: boolean;
+  /** Why it cannot be picked now. */
+  blocked?: string | null;
+  pick: () => void;
+}
+
+interface CommandBase {
+  /** What the person types after the slash. */
+  name: string;
+  description: string;
+  /** The heading above the command. None for the built-in commands. */
+  group?: string;
+  /** The value now, on the right of the row. */
+  value?: string;
+  /** Why the command cannot run now. The row stays, greyed out. */
+  blocked?: string | null;
+}
+
+/** A command with a second list of choices. */
+export interface OptionsCommand extends CommandBase {
+  kind: 'options';
+  options: SlashOption[];
+  /** A line below the choices. */
+  note?: string;
+}
+
+/** A command that runs at once. */
+export interface ActionCommand extends CommandBase {
+  kind: 'action';
+  run: () => void;
+}
+
+export type SlashCommand = OptionsCommand | ActionCommand;
+
+/**
+ * What a text that starts with a slash asks for: a command whose name is still
+ * being typed, or a command with the text after it. Null for any other text.
+ */
+export type SlashQuery =
+  | { kind: 'name'; name: string }
+  | { kind: 'args'; name: string; args: string };
+
+export function parseSlash(text: string): SlashQuery | null {
+  const match = /^\/(\S*)(\s[\s\S]*)?$/.exec(text);
+  if (!match) return null;
+  if (match[2] === undefined) return { kind: 'name', name: match[1] };
+  return { kind: 'args', name: match[1], args: match[2].slice(1) };
+}
+
+const same = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
+
+export function findCommand(commands: SlashCommand[], name: string): SlashCommand | undefined {
+  return commands.find(c => same(c.name, name));
+}
+
+/** The commands whose name has `query` in it. Names that start with it come first. */
+export function matchCommands(commands: SlashCommand[], query: string): SlashCommand[] {
+  const q = query.toLowerCase();
+  const at = (c: SlashCommand) => c.name.toLowerCase().indexOf(q);
+  const matches = commands.filter(c => at(c) >= 0);
+  return [...matches.filter(c => at(c) === 0), ...matches.filter(c => at(c) > 0)];
+}
+
+/** The options that have every word of `query` in their label or keywords. */
+export function matchOptions(options: SlashOption[], query: string): SlashOption[] {
+  const words = query.toLowerCase().split(/\s+/).filter(Boolean);
+  return options.filter(o => {
+    const text = `${o.label} ${o.keywords ?? ''}`.toLowerCase();
+    return words.every(w => text.includes(w));
+  });
+}

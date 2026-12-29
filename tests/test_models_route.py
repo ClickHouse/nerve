@@ -319,6 +319,26 @@ class TestListModels:
         assert option["reason"] == "needs the optional extra"
         assert data["backends"]["default"] == "claude"
 
+    def test_options_say_whether_a_backend_can_compact(self, make_client):
+        client = make_client(
+            codex_preflight={"available": True}, antigravity_preflight={"available": True},
+        )
+        options = {o["id"]: o for o in client.get("/api/models").json()["backends"]["options"]}
+        # The stub backends cannot, and a backend that is not registered cannot.
+        assert {i: o["compact"] for i, o in options.items()} == {
+            "claude": False, "codex": False, "antigravity": False,
+        }
+
+        from nerve.agent.backends.base import BackendCapabilities
+        from nerve.gateway.routes._deps import get_deps
+
+        get_deps().engine._backends["claude"] = SimpleNamespace(
+            capabilities=BackendCapabilities(supports_compact=True),
+        )
+        options = {o["id"]: o for o in client.get("/api/models").json()["backends"]["options"]}
+        assert options["claude"]["compact"] is True
+        assert options["codex"]["compact"] is False
+
     def test_options_say_whether_a_backend_can_fork(self, make_client):
         client = make_client(
             codex_preflight={"available": True, "models": ["gpt-5.6-sol"]},
@@ -366,7 +386,7 @@ class TestListModels:
         options = {o["id"]: o for o in data["backends"]["options"]}
         assert options["codex"]["daybreak_programs"] == {"gpt-6-sol": "daybreakBlue"}
         assert set(options["claude"]) == {
-            "id", "label", "model", "models", "available", "fork", "context_window",
+            "id", "label", "model", "models", "available", "fork", "compact", "context_window",
         }
         assert all(set(m) == {"id", "provider", "backend"} for m in data["models"])
 

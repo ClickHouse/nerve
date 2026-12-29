@@ -1,0 +1,266 @@
+import { act, render, screen, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+
+/** The composer's slash menu: what it lists in which chat, which keys it
+ *  takes, and that a command never goes out as a message. */
+
+vi.mock('../../api/client', async (orig) => ({
+  ...(await orig<typeof import('../../api/client')>()),
+  api: new Proxy({} as Record<string, unknown>, {
+    get: (target, key: string) => (target[key] ??= vi.fn(async () => ({}))),
+  }),
+}));
+vi.mock('../../api/websocket', () => ({
+  ws: {
+    sendMessage: vi.fn(() => 'sent'), switchSession: vi.fn(), send: vi.fn(), connect: vi.fn(),
+    subscribeAgent: vi.fn(() => 'sent'), unsubscribeAgent: vi.fn(() => 'sent'), onOpen: vi.fn(() => () => {}),
+    takePendingMessages: vi.fn(() => []),
+  },
+}));
+
+const { api } = await import('../../api/client');
+const { useAgentStore } = await import('../../stores/agentStore');
+const { useChatStore } = await import('../../stores/chatStore');
+const { useContextPanelStore } = await import('../../stores/contextPanelStore');
+const { useStarredModels } = await import('../../stores/starredModelsStore');
+const { FX_COMPLETED, FX_SESSION_ID, FX_WAVE, makeAgentStoreSeed } = await import('../../test/agentFixtures');
+const { ChatInput } = await import('./ChatInput');
+
+const NOW = '2026-11-05T12:00:00Z';
+const VIRTUAL_ID = 'virtual-chat';
+const onSend = vi.fn();
+
+async function renderComposer(isStreaming = false) {
+  render(<ChatInput onSend={onSend} onStop={vi.fn(async () => {})} isStreaming={isStreaming} />);
+  await act(async () => {});
+  const user = userEvent.setup();
+  await user.click(box());
+  return user;
+}
+
+const box = () => screen.getByPlaceholderText(/message|this turn|add context/i) as HTMLTextAreaElement;
+const menu = () => screen.queryByRole('listbox', { name: /Commands|Choices/ });
+const rows = () => within(menu()!).getAllByRole('option').map(r => r.textContent);
+const row = (name: RegExp) => within(menu()!).getByRole('option', { name });
+const selected = () => within(menu()!).getByRole('option', { selected: true });
+
+function newChat() {
+  useChatStore.setState({
+    virtualSession: { id: VIRTUAL_ID, title: '', source: 'web', status: 'created', updated_at: NOW, is_running: false },
+    activeSession: VIRTUAL_ID, messages: [], contextUsage: null,
+  });
+}
+
+function chatOn(backend: string, model: string) {
+  useChatStore.setState({
+    sessions: [{ id: FX_SESSION_ID, title: 'Wave', source: 'web', updated_at: NOW, backend, model }],
+  });
+}
+
+beforeEach(() => {
+  onSend.mockClear();
+  vi.mocked(api.updateSession).mockClear();
+  useStarredModels.setState({ starred: [] });
+  useContextPanelStore.setState({ request: null });
+  useChatStore.setState({
+    activeSession: FX_SESSION_ID, virtualSession: null,
+    drafts: {}, quoteDrafts: {}, archivedSessions: null, systemSessions: null,
+    messages: [{ role: 'user', blocks: [{ type: 'text', content: 'an earlier prompt' }] }],
+    contextUsage: {
+      input_tokens: 0, output_tokens: 0, cache_creation_input_tokens: 0, cache_read_input_tokens: 0,
+      max_context_tokens: 200_000, num_turns: 1, context_tokens: 84_000,
+    },
+    availableModels: [
+      { id: 'claude-opus-5-6', provider: 'anthropic', backend: 'claude' },
+      { id: 'claude-sonnet-5-6', provider: 'anthropic', backend: 'claude' },
+      { id: 'gpt-6-sol', provider: 'openai', backend: 'codex' },
+      { id: 'gpt-6-luna', provider: 'openai', backend: 'codex' },
+    ],
+    backendOptions: [
+      { id: 'claude', label: 'Claude', model: 'claude-opus-5-6', available: true, compact: true },
+      { id: 'codex', label: 'Codex', model: 'gpt-6-sol', available: true, compact: false },
+    ],
+    backendDefault: 'claude', newChatBackend: null, newChatModels: {}, newChatEffort: null,
+    modelDefaults: { claude: 'claude-opus-5-6', codex: 'gpt-6-sol' },
+    effortDefault: 'high', effortLevels: { 'claude-sonnet-5-6': ['low', 'medium', 'high'] },
+    loadModels: vi.fn(async () => {}),
+  });
+  chatOn('claude', 'claude-opus-5-6');
+  useAgentStore.setState(makeAgentStoreSeed([FX_COMPLETED]));
+});
+
+describe('the command list', () => {
+  it('opens on a slash, with the value now of each setting', async () => {
+    const user = await renderComposer();
+    expect(menu()).toBeNull();
+    await user.keyboard('/');
+    expect(rows()).toEqual([
+      '/modelChange the model of this chatOpus 5.6',
+      '/effortChange how hard the model thinksDefault (high)',
+      '/contextSee what fills the context window42% used',
+      '/compactSummarize the chat to free up context',
+    ]);
+    expect(box()).toHaveAttribute('aria-activedescendant', selected().id);
+  });
+
+  it('hides a command that the backend can never run', async () => {
+    chatOn('codex', 'gpt-6-sol');
+    const user = await renderComposer();
+    await user.keyboard('/');
+    expect(within(menu()!).queryByRole('option', { name: /compact/ })).toBeNull();
+  });
+
+  it('greys out what needs an earlier reply', async () => {
+    newChat();
+    const user = await renderComposer();
+    await user.keyboard('/con');
+    expect(row(/context/)).toHaveAttribute('aria-disabled', 'true');
+    expect(row(/context/)).toHaveTextContent('After the first reply');
+    await user.keyboard('{Enter}');
+    expect(useContextPanelStore.getState().request).toBeNull();
+    expect(onSend).not.toHaveBeenCalled();
+    expect(box()).toHaveValue('/con');
+  });
+
+  it('sends a text that is no command as a message', async () => {
+    const user = await renderComposer();
+    await user.keyboard('/etc/hosts');
+    expect(menu()).toBeNull();
+    await user.keyboard(' is wrong{Enter}');
+    expect(onSend).toHaveBeenCalledWith('/etc/hosts is wrong', undefined, undefined, { queue: false });
+  });
+
+  it('closes on Escape without stopping the turn, and the text is then a message', async () => {
+    const stop = vi.fn();
+    document.addEventListener('keydown', stop);
+    const user = await renderComposer();
+    await user.keyboard('/compact{Escape}');
+    document.removeEventListener('keydown', stop);
+    expect(stop.mock.calls.map(([e]) => (e as KeyboardEvent).key)).not.toContain('Escape');
+    expect(menu()).toBeNull();
+    await user.keyboard('{Enter}');
+    expect(onSend).toHaveBeenCalledWith('/compact', undefined, undefined, { queue: false });
+    // The next slash opens the menu again.
+    await user.keyboard('/');
+    expect(menu()).not.toBeNull();
+  });
+
+  it('does not send a command with text that it does not take', async () => {
+    const user = await renderComposer();
+    await user.keyboard('/compact keep the names{Enter}');
+    expect(row(/compact/)).toHaveTextContent('Takes no text');
+    expect(onSend).not.toHaveBeenCalled();
+    expect(useContextPanelStore.getState().request).toBeNull();
+    // The person can still send it as a message, also without an Escape key.
+    await user.click(screen.getByRole('button', { name: /close/i }));
+    await user.click(screen.getByRole('button', { name: 'Send' }));
+    expect(onSend).toHaveBeenCalledWith('/compact keep the names', undefined, undefined, { queue: false });
+  });
+
+  it('takes the arrow keys before the prompt history', async () => {
+    const user = await renderComposer();
+    await user.keyboard('/');
+    expect(selected()).toHaveTextContent('/model');
+    await user.keyboard('{ArrowDown}');
+    expect(selected()).toHaveTextContent('/effort');
+    await user.keyboard('{ArrowUp}{ArrowUp}');
+    expect(selected()).toHaveTextContent('/compact');
+    expect(box()).toHaveValue('/');
+  });
+
+  it('leaves the arrow keys to the history on a recalled prompt', async () => {
+    useChatStore.setState({
+      messages: [
+        { role: 'user', blocks: [{ type: 'text', content: 'the first prompt' }] },
+        { role: 'user', blocks: [{ type: 'text', content: '/compact' }] },
+      ],
+    });
+    const user = await renderComposer();
+    await user.keyboard('{ArrowUp}');
+    expect(box()).toHaveValue('/compact');
+    expect(menu()).toBeNull();
+    await user.keyboard('{ArrowUp}');
+    expect(box()).toHaveValue('the first prompt');
+  });
+
+  it('runs a command by click and by the Send button, and keeps the quote cards', async () => {
+    const quote = { id: 'q-1', text: 'quoted', action: 'note' as const, instruction: '' };
+    useChatStore.setState({ quoteDrafts: { [FX_SESSION_ID]: [quote] } });
+    const user = await renderComposer();
+    await user.type(box(), '/con');
+    await user.click(row(/context/));
+    expect(useContextPanelStore.getState().request).toMatchObject({ sessionId: FX_SESSION_ID, action: 'open' });
+    expect(box()).toHaveValue('');
+    await user.type(box(), '/compact');
+    await user.click(screen.getByRole('button', { name: 'Send' }));
+    expect(useContextPanelStore.getState().request).toMatchObject({ action: 'compact' });
+    expect(onSend).not.toHaveBeenCalled();
+    expect(useChatStore.getState().quoteDrafts[FX_SESSION_ID]).toEqual([quote]);
+  });
+});
+
+describe('/model', () => {
+  it('offers a started chat the models of its backend and switches its row', async () => {
+    const user = await renderComposer();
+    await user.keyboard('/mod{Enter}');
+    expect(box()).toHaveValue('/model ');
+    expect(rows()).toEqual(['Opus 5.6current', 'Sonnet 5.6']);
+    expect(selected()).toHaveTextContent('Opus 5.6');
+    expect(screen.getByText('ChatGPT models need a new chat')).toBeInTheDocument();
+    await user.keyboard('{ArrowDown}{Enter}');
+    expect(api.updateSession).toHaveBeenCalledWith(FX_SESSION_ID, { model: 'claude-sonnet-5-6' });
+    expect(box()).toHaveValue('');
+    expect(onSend).not.toHaveBeenCalled();
+  });
+
+  it('offers a new chat the models of every backend, filters them, and binds the backend', async () => {
+    newChat();
+    const user = await renderComposer();
+    await user.keyboard('/model so');
+    expect(rows()).toEqual(['Sonnet 5.6', 'GPT-6 Sol']);
+    await user.keyboard('l{Enter}');
+    expect(useChatStore.getState().newChatBackend).toBe('codex');
+    expect(box()).toHaveValue('');
+  });
+
+  it('puts starred models first, once', async () => {
+    useStarredModels.setState({ starred: ['claude/claude-sonnet-5-6'] });
+    const user = await renderComposer();
+    await user.keyboard('/model ');
+    expect(rows()).toEqual(['Sonnet 5.6', 'Opus 5.6current']);
+  });
+
+  it('never sends a filter that matches nothing', async () => {
+    const user = await renderComposer();
+    await user.keyboard('/model zzz{Enter}');
+    expect(screen.getByText(/Nothing matches/)).toBeInTheDocument();
+    expect(onSend).not.toHaveBeenCalled();
+    expect(box()).toHaveValue('/model zzz');
+  });
+
+  it.each([
+    ['a turn runs', true, 'Available when the agent is idle'],
+    ['agents run', false, 'Would stop'],
+  ])('does not switch and does not send while %s', async (_, streaming, reason) => {
+    if (!streaming) useAgentStore.setState(makeAgentStoreSeed(FX_WAVE));
+    const user = await renderComposer(streaming);
+    await user.keyboard('/model sonnet');
+    expect(rows()).toHaveLength(1);
+    expect(row(/model/)).toHaveTextContent(reason);
+    await user.keyboard('{Enter}');
+    expect(api.updateSession).not.toHaveBeenCalled();
+    expect(onSend).not.toHaveBeenCalled();
+  });
+});
+
+describe('/effort', () => {
+  it('greys out the levels that the model does not take', async () => {
+    chatOn('claude', 'claude-sonnet-5-6');
+    const user = await renderComposer();
+    await user.keyboard('/effort ');
+    expect(row(/^max/)).toHaveAttribute('aria-disabled', 'true');
+    await user.keyboard('med{Enter}');
+    expect(api.updateSession).toHaveBeenCalledWith(FX_SESSION_ID, { effort: 'medium' });
+  });
+});

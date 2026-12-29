@@ -47,6 +47,13 @@ def _can_fork(deps, backend: str) -> bool:
     return bool(getattr(caps, "supports_fork", True))
 
 
+def _can_compact(deps, backend: str) -> bool:
+    """Whether a chat on *backend* can be compacted on request (its
+    ``supports_compact``)."""
+    caps = getattr(deps.engine._backends.get(backend), "capabilities", None)
+    return bool(getattr(caps, "supports_compact", False))
+
+
 def _takes_window(deps, backend: str) -> bool:
     """Whether a chat on *backend* can get its own context window."""
     return takes_context_window(deps.engine._backends.get(backend))
@@ -72,6 +79,9 @@ async def list_models():
     level. ``effort_default`` is what a chat left on Default runs at. The
     Codex option of ``backends`` lists in ``persistent_models`` the models
     that also take the effort ``persistent`` (Persistent mode).
+
+    ``compact`` of a ``backends`` option says whether a chat on that backend
+    can be compacted on request: the composer offers ``/compact`` only there.
 
     ``context_window`` of a ``backends`` option says whether a chat on that
     backend can get its own context window: the composer offers the choice
@@ -109,6 +119,7 @@ async def list_models():
             "models": claude_models, "available": True,
             "fork": _can_fork(deps, "claude"),
             "context_window": _takes_window(deps, "claude"),
+            "compact": _can_compact(deps, "claude"),
         },
     ]
     codex_models = codex_preflight.get("models") or [config.codex.model]
@@ -121,6 +132,7 @@ async def list_models():
         "reason": codex_preflight.get("reason"),
         "fork": _can_fork(deps, "codex"),
         "context_window": _takes_window(deps, "codex"),
+        "compact": _can_compact(deps, "codex"),
         # Model id → Daybreak program, for the offered models that the
         # signed-in Codex account may run with it. The composer shows its
         # Daybreak switch only when there is one.
@@ -155,6 +167,7 @@ async def list_models():
             "reason": antigravity_preflight.get("reason"),
             "fork": _can_fork(deps, "antigravity"),
             "context_window": _takes_window(deps, "antigravity"),
+            "compact": _can_compact(deps, "antigravity"),
         })
     backends = {
         "default": (

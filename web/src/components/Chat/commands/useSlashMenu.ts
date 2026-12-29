@@ -1,0 +1,140 @@
+import { useCallback, useMemo, useState, type KeyboardEvent } from 'react';
+import {
+  findCommand, matchCommands, matchOptions, parseSlash, type SlashCommand, type SlashOption,
+} from './slashCommands';
+
+/** What the menu shows for the text of the message box. */
+export type SlashView =
+  | { kind: 'commands'; query: string; rows: SlashCommand[] }
+  | { kind: 'options'; query: string; rows: SlashOption[]; note?: string };
+
+function viewOf(text: string, commands: SlashCommand[]): SlashView | null {
+  const query = parseSlash(text);
+  if (!query) return null;
+  if (query.kind === 'name') {
+    const rows = matchCommands(commands, query.name);
+    return rows.length > 0 ? { kind: 'commands', query: query.name, rows } : null;
+  }
+  const command = findCommand(commands, query.name);
+  if (!command) return null;
+  if (command.blocked || command.kind === 'action') {
+    const blocked = command.blocked ?? (query.args.trim() ? 'Takes no text' : null);
+    return { kind: 'commands', query: query.name, rows: [{ ...command, blocked }] };
+  }
+  if (query.args.includes('\n')) return null;
+  const filter = query.args.trim();
+  return { kind: 'options', query: filter, rows: matchOptions(command.options, filter), note: command.note };
+}
+
+/** The row that is selected before the person moves: the choice in effect while
+ *  nothing is typed, else the first row that can be picked. */
+function firstRow(view: SlashView): number {
+  if (view.kind === 'options' && !view.query) {
+    const current = view.rows.findIndex(o => o.current);
+    if (current >= 0) return current;
+  }
+  return Math.max(0, view.rows.findIndex((r: SlashCommand | SlashOption) => !r.blocked));
+}
+
+/**
+ * The state of the composer's slash menu. The text of the message box decides
+ * what the menu shows; the hook holds the selected row and whether the person
+ * closed the menu.
+ */
+export function useSlashMenu({ text, commands, focused, setText }: {
+  text: string;
+  commands: SlashCommand[];
+  /** The message box has the focus. The menu shows only then. */
+  focused: boolean;
+  /** Replace the text of the message box, with the caret at its end. */
+  setText: (text: string) => void;
+}) {
+  // `esc`: the person closed the menu, so the text is a message and not a
+  // command, until it no longer starts with a slash. `recall`: the text came
+  // from the prompt history, whose arrow keys the menu must not take.
+  const [closed, setClosed] = useState<'esc' | 'recall' | null>(null);
+  // The row that the person moved to, and the text it was for.
+  const [moved, setMoved] = useState<{ text: string; index: number } | null>(null);
+
+  const view = useMemo(() => viewOf(text, commands), [text, commands]);
+  const count = view?.rows.length ?? 0;
+  const active = !view ? 0
+    : moved?.text === text ? Math.min(moved.index, Math.max(0, count - 1))
+    : firstRow(view);
+  const open = focused && closed === null && view !== null;
+
+  const setActive = (index: number) => setMoved({ text, index });
+
+  /** Pick a row. A command with a second list opens it; anything else runs,
+   *  and its text leaves the message box. */
+  const choose = (index: number) => {
+    if (!view) return;
+    if (view.kind === 'options') {
+      const option = view.rows[index];
+      if (!option || option.blocked) return;
+      setText('');
+      option.pick();
+      return;
+    }
+    const command = view.rows[index];
+    if (!command || command.blocked) return;
+    if (command.kind === 'options') {
+      setText(`/${command.name} `);
+      return;
+    }
+    setText('');
+    command.run();
+  };
+
+  const reset = useCallback(() => setClosed(null), []);
+
+  return {
+    open,
+    view,
+    active,
+    setActive,
+    choose,
+    /** Close the menu: the text is a message. */
+    close: () => setClosed('esc'),
+
+    /** Run what the text asks for. False when the text is a message. */
+    submit: (): boolean => {
+      if (closed === 'esc' || !view) return false;
+      choose(active);
+      return true;
+    },
+
+    /** Take a key of the message box while the menu is open. False when the
+     *  key is not for the menu. */
+    onKeyDown: (e: KeyboardEvent): boolean => {
+      if (!open || e.altKey || e.shiftKey) return false;
+      const plain = !e.metaKey && !e.ctrlKey;
+      if (e.key === 'Enter' || (e.key === 'Tab' && plain)) {
+        choose(active);
+      } else if (e.key === 'ArrowDown' && plain) {
+        if (count > 0) setActive((active + 1) % count);
+      } else if (e.key === 'ArrowUp' && plain) {
+        if (count > 0) setActive((active - 1 + count) % count);
+      } else if (e.key === 'Escape') {
+        setClosed('esc');
+      } else {
+        return false;
+      }
+      e.preventDefault();
+      // Escape must not also stop the running turn.
+      e.stopPropagation();
+      return true;
+    },
+
+    /** The person changed the text by typing. */
+    onTyped: () => {
+      if (closed === 'recall' || (closed === 'esc' && !text.startsWith('/'))) setClosed(null);
+    },
+    /** The text was replaced from the prompt history. */
+    onRecalled: () => setClosed('recall'),
+    /** The message box shows another chat, or its message was sent. */
+    reset,
+  };
+}
+
+export type SlashMenuState = ReturnType<typeof useSlashMenu>;
