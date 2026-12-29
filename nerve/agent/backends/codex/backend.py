@@ -477,6 +477,7 @@ class CodexBackend:
         reports_context_window=True,
         supports_task_stop=True,
         supports_agent_transcripts=True,
+        supports_compact=True,
         supports_steer=True,
     )
 
@@ -1330,6 +1331,10 @@ class CodexClient(AgentClient):
         self._turn_response_count: int = 0
         # Input tokens of the turn's latest model response.
         self._turn_context_tokens: int | None = None
+        # The current turn is a compact (start_compact).
+        self._compacting = False
+        # A stop came before the id of the compact's turn.
+        self._interrupt_when_started = False
         self._context_window: int | None = None
         self._ultracode_usage: dict[str, int] | None = None
         self._ultracode_estimated_cost: float = 0.0
@@ -1676,7 +1681,52 @@ class CodexClient(AgentClient):
         if refusal:
             raise TurnRefusedError(refusal)
         program = self._turn_program()
+        self._begin_turn()
+
+        params: dict[str, Any] = {
+            "threadId": self._thread_id,
+            "input": self._build_input_items(turn),
+        }
+        effort = self.turn_effort()
+        if effort:
+            params["effort"] = effort
+        if program:
+            params["cyberAccessProgram"] = program
+
+        response = await self._transport.request("turn/start", params)
+        if program:
+            logger.info(
+                "Codex session %s: turn sent on %s with cyber access program %s",
+                self._spec.session_id[:8], self._thread_model, program,
+            )
+        turn_obj = response.get("turn") if isinstance(response, dict) else None
+        self._turn_id = (
+            str(turn_obj["id"])
+            if isinstance(turn_obj, dict) and turn_obj.get("id")
+            else None
+        )
+
+    async def start_compact(self) -> None:
+        """``thread/compact/start``: Codex runs the compact as a turn with
+        one ``contextCompaction`` item. The answer names no turn: its id
+        comes with ``turn/started``."""
+        if not self._thread_id:
+            raise BackendError("codex client has no thread")
+        refusal = await self.turn_refusal()
+        if refusal:
+            raise TurnRefusedError(refusal)
+        self._begin_turn()
+        self._compacting = True
+        self._turn_id = None
+        await self._transport.request(
+            "thread/compact/start", {"threadId": self._thread_id},
+        )
+
+    def _begin_turn(self) -> None:
+        """Clear what the last turn left, before a turn is sent."""
         self._reset_turn_usage_accounting()
+        self._compacting = False
+        self._interrupt_when_started = False
         self._last_error = None
         self._cyber_refusal = False
         self._items.clear()
@@ -1707,29 +1757,6 @@ class CodexClient(AgentClient):
                 self._held_notes.append(note)
             else:
                 self._take_usage_baseline(note)
-
-        params: dict[str, Any] = {
-            "threadId": self._thread_id,
-            "input": self._build_input_items(turn),
-        }
-        effort = self.turn_effort()
-        if effort:
-            params["effort"] = effort
-        if program:
-            params["cyberAccessProgram"] = program
-
-        response = await self._transport.request("turn/start", params)
-        if program:
-            logger.info(
-                "Codex session %s: turn sent on %s with cyber access program %s",
-                self._spec.session_id[:8], self._thread_model, program,
-            )
-        turn_obj = response.get("turn") if isinstance(response, dict) else None
-        self._turn_id = (
-            str(turn_obj["id"])
-            if isinstance(turn_obj, dict) and turn_obj.get("id")
-            else None
-        )
 
     def _build_input_items(self, turn: TurnInput) -> list[dict[str, Any]]:
         items: list[dict[str, Any]] = []
@@ -1882,12 +1909,21 @@ class CodexClient(AgentClient):
                 logger.debug("codex: dropping %s of unknown thread", method)
                 return []
             return await self._map_subagent_note(agent, method, params)
-        note_turn = params.get("turnId")
-        if not in_turn or (note_turn and self._turn_id and note_turn != self._turn_id):
+        if not in_turn or self._is_other_turn(params.get("turnId")):
             logger.debug("codex: dropping stale notification %s", method)
             self._take_usage_baseline(note)
             return []
         return await self._map_notification(method, params)
+
+    def _is_other_turn(self, turn_id: Any) -> bool:
+        """``turn_id`` names a turn that is not the current one. A compact
+        gets its id with ``turn/started``: before that, any id is another
+        turn's."""
+        if not turn_id:
+            return False
+        if self._turn_id is None:
+            return self._compacting
+        return str(turn_id) != self._turn_id
 
     async def _map_subagent_note(
         self, agent: _SubAgent, method: str, params: dict,
@@ -2111,9 +2147,16 @@ class CodexClient(AgentClient):
                 "method": method, **params,
             }))
 
+        elif method == "turn/started" and self._compacting:
+            turn_id = (params.get("turn") or {}).get("id")
+            if turn_id and not self._turn_id:
+                self._turn_id = str(turn_id)
+                if self._interrupt_when_started:
+                    await self.interrupt()
+
         elif method == "turn/completed":
             turn_id = ((params.get("turn") or {}).get("id"))
-            if turn_id and self._turn_id and str(turn_id) != self._turn_id:
+            if self._is_other_turn(turn_id):
                 logger.debug(
                     "codex: dropping stale turn/completed for %s", turn_id,
                 )
@@ -2381,6 +2424,9 @@ class CodexClient(AgentClient):
                 # writes to the person while the turn stays open. It comes
                 # whole, with no deltas.
                 out.append(ev.TextDelta(text=self._paragraph(item_id) + text))
+        elif item_type == "contextCompaction":
+            if owner is None:
+                out.append(ev.SystemEvent(subtype=ev.COMPACT_BOUNDARY))
         elif item_type == "sleep":
             self._sleeps.pop(item_id, None)
             note = params or {}
@@ -2727,7 +2773,8 @@ class CodexClient(AgentClient):
         increases in ``total`` (:func:`_usage_increase`). A notification
         that does not increase ``total`` is not a model response: codex also
         sends one after a failed request, on a usage limit and after a
-        compaction.
+        compaction. In a compact, its ``last.totalTokens`` is how full the
+        context is: Codex's estimate until the next model response.
         """
         total = usage.get("total")
         if not isinstance(total, dict):
@@ -2738,6 +2785,8 @@ class CodexClient(AgentClient):
         counts = self._turn_counts or dict.fromkeys(_USAGE_KEYS, 0)
         self._turn_counts = {key: counts[key] + increase[key] for key in _USAGE_KEYS}
         if not any(increase.values()):
+            if self._compacting and last.get("totalTokens"):
+                self._turn_context_tokens = int(last["totalTokens"])
             return False
         self._turn_response_count += 1
         self._turn_context_tokens = int(last.get("inputTokens") or 0)
@@ -3185,6 +3234,8 @@ class CodexClient(AgentClient):
         # ``cancel_queued`` is accepted for the protocol and ignored: Codex
         # queues no turn of its own between turns. An interrupt ends this
         # thread's turn; sub-agents run on, on their own threads.
+        if self._compacting and not self._turn_id:
+            self._interrupt_when_started = True
         if self._thread_id and self._turn_id:
             try:
                 await self._transport.request("turn/interrupt", {

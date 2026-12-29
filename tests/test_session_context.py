@@ -14,7 +14,7 @@ import pytest_asyncio
 from fastapi import FastAPI
 
 from nerve.agent.backends import events as ev
-from nerve.agent.backends.base import SessionSpec, TransportDiedError
+from nerve.agent.backends.base import SessionSpec, TransportDiedError, TurnRefusedError
 from nerve.agent.backends.claude import ClaudeClient, context_breakdown
 from nerve.agent.engine import AgentEngine, _TurnState
 from nerve.agent.streaming import broadcaster
@@ -460,7 +460,7 @@ async def test_context_of_a_codex_session_has_the_totals(api):
     api.engine.sessions.set_client(SID, _Client())
     api.engine._session_backends[SID] = "codex"
     body = (await api.client.get(f"/api/sessions/{SID}/context")).json()
-    assert (body["live"], body["can_compact"], body["categories"]) == (False, False, [])
+    assert (body["live"], body["can_compact"], body["categories"]) == (False, True, [])
     assert body["total_tokens"] == 33005
 
 
@@ -485,7 +485,7 @@ async def test_a_stopped_session_with_a_conversation_can_compact(api):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("fields", [{"backend": "codex"}, {"status": "archived"}])
+@pytest.mark.parametrize("fields", [{"backend": "antigravity"}, {"status": "archived"}])
 async def test_a_stopped_session_that_cannot_compact(api, fields):
     await api.db.update_session_fields(SID, {"sdk_session_id": "native-1", **fields})
     body = (await api.client.get(f"/api/sessions/{SID}/context")).json()
@@ -596,6 +596,23 @@ async def test_a_failed_compact_is_502_and_shows_no_reply(api):
 
 
 @pytest.mark.asyncio
+async def test_a_compact_that_the_runtime_refuses_keeps_the_runtime(api):
+    client = _Client()
+
+    async def refuse():
+        raise TurnRefusedError("Daybreak is not available on this model.")
+
+    client.start_compact = refuse
+    api.engine.sessions.set_client(SID, client)
+    response = await api.client.post(f"/api/sessions/{SID}/compact")
+    assert response.status_code == 502
+    assert _detail(response) == {
+        "code": "failed", "message": "Compact failed: Daybreak is not available on this model.",
+    }
+    assert api.engine.sessions.get_client(SID) is client
+
+
+@pytest.mark.asyncio
 async def test_compact_without_a_live_client_starts_one(api, monkeypatch):
     await api.db.update_session_fields(SID, {"sdk_session_id": "native-1"})
     client = _Client(_compact_frames())
@@ -637,14 +654,38 @@ async def test_a_runtime_that_does_not_start_fails_the_compact(api, monkeypatch)
 
 
 @pytest.mark.asyncio
-async def test_compact_without_a_conversation_or_on_codex_is_409(api):
+async def test_compact_on_codex_takes_the_context_of_the_turn(api):
+    client = _Client([
+        ev.SystemEvent(ev.COMPACT_BOUNDARY),
+        ev.TurnCompleted(
+            native_session_id="native-1", native_turn_id="turn-9",
+            usage=ev.NormalizedUsage(input_tokens=3000, cache_read_tokens=131_000),
+            context_tokens=11_000, context_window=272_000,
+        ),
+    ])
+    api.engine.sessions.set_client(SID, client)
+    api.engine._session_backends[SID] = "codex"
+    response = await api.client.post(f"/api/sessions/{SID}/compact")
+    assert response.status_code == 200
+    body = response.json()
+    assert (body["live"], body["can_compact"]) == (False, True)
+    assert (body["total_tokens"], body["max_tokens"]) == (11_000, 272_000)
+    assert client.calls == ["start_compact"]
+    (done,) = [m for m in api.sent if m["type"] == "done"]
+    assert (done["context_tokens"], done["max_context_tokens"]) == (11_000, 272_000)
+    assert await api.db.get_messages(SID) == []
+    assert len(await _compacted_events(api.db)) == 1
+
+
+@pytest.mark.asyncio
+async def test_compact_without_a_conversation_or_on_antigravity_is_409(api):
     response = await api.client.post(f"/api/sessions/{SID}/compact")
     assert response.status_code == 409
     assert _detail(response)["code"] == "unavailable"
 
     client = _Client(_compact_frames())
     api.engine.sessions.set_client(SID, client)
-    api.engine._session_backends[SID] = "codex"
+    api.engine._session_backends[SID] = "antigravity"
     response = await api.client.post(f"/api/sessions/{SID}/compact")
     assert _detail(response)["code"] == "unavailable"
     assert client.calls == []
@@ -660,6 +701,32 @@ async def test_compact_while_a_turn_holds_the_run_lock_is_busy(api):
     assert response.status_code == 409
     assert _detail(response)["code"] == "busy"
     assert client.calls == []
+
+
+@pytest.mark.asyncio
+async def test_a_stopped_claude_compact_says_stopped(api):
+    """The CLI ends it with a normal result, as when there is nothing to
+    compact. The client knows that a Stop came."""
+    sent: list[str] = []
+
+    async def _query(text):
+        sent.append(text)
+
+    claude = ClaudeClient.__new__(ClaudeClient)
+    claude._sdk = SimpleNamespace(query=_query)
+    claude._steer_state().stopped = True  # of an earlier turn
+    await claude.start_compact()
+    assert sent == ["/compact"] and claude.turn_stopped is False
+
+    client = _Client([
+        ev.TextDelta(text="Compaction canceled."),
+        ev.TurnCompleted(native_session_id="native-1", usage=ev.NormalizedUsage()),
+    ])
+    client.turn_stopped = True
+    api.engine.sessions.set_client(SID, client)
+    response = await api.client.post(f"/api/sessions/{SID}/compact")
+    assert response.status_code == 409 and _detail(response)["code"] == "stopped"
+    assert api.engine.sessions.get_client(SID) is client
 
 
 @pytest.mark.asyncio

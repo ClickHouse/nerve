@@ -114,6 +114,17 @@ describe('ContextBar', () => {
       .toHaveTextContent('~33.0k of 200.0k tokens');
   });
 
+  it('offers Compact for a Codex chat, and shows the totals after it', async () => {
+    getContext.mockResolvedValue({ ...TOTALS, can_compact: true });
+    compactSession.mockResolvedValue({ ...TOTALS, can_compact: true, total_tokens: 11_000 });
+    const user = renderBar({ backend: 'codex' });
+    await user.click(trigger());
+    await user.click(await within(popover()).findByRole('button', { name: 'Compact…' }));
+    await user.click(within(popover()).getByRole('button', { name: 'Compact' }));
+    expect(await screen.findByText('Freed 22.0k tokens.')).toBeInTheDocument();
+    expect(screen.getByText('Codex does not report a breakdown.')).toBeInTheDocument();
+  });
+
   it('offers Compact for a Claude chat whose runtime is not running', async () => {
     getContext.mockResolvedValue({ ...TOTALS, can_compact: true });
     compactSession.mockResolvedValue({ ...LIVE, total_tokens: 17862 });

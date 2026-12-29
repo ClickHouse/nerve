@@ -168,7 +168,9 @@ class BackendCapabilities:
     # Sub-agents stream their own transcript (sidechain events) to the host.
     supports_agent_transcripts: bool = False
     # The live client tells its context use by category
-    # (AgentClient.context_usage) and can compact the conversation
+    # (AgentClient.context_usage).
+    supports_context_usage: bool = False
+    # The live client can compact the conversation on request
     # (AgentClient.start_compact).
     supports_compact: bool = False
     # A message can go into the running turn (AgentClient.steer).

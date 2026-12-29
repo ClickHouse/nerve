@@ -734,6 +734,7 @@ class ClaudeBackend:
         supports_task_stop=True,
         supports_task_background=True,
         supports_agent_transcripts=True,
+        supports_context_usage=True,
         supports_compact=True,
         supports_steer=True,
     )
@@ -2050,10 +2051,17 @@ class ClaudeClient(AgentClient):
         # The CLI's own slash command, so not through _escape_slash. It ends
         # with one result. A ``compact_boundary`` system frame comes before
         # the result only when the CLI compacted something.
+        self._steer_state().stopped = False
         try:
             await self._sdk.query(COMPACT_COMMAND)
         except CLIConnectionError as e:
             raise TransportDiedError(str(e)) from e
+
+    @property
+    def turn_stopped(self) -> bool:
+        """A Stop reached the current or last turn. The CLI's result of a
+        compact that a Stop ended does not say so."""
+        return self._steer_state().stopped
 
     @staticmethod
     def _escape_slash(text: str) -> str:

@@ -195,6 +195,11 @@ class ModelObserved:
     model: str
 
 
+# The SystemEvent subtype that marks a compacted conversation (the name of
+# Claude's own frame).
+COMPACT_BOUNDARY = "compact_boundary"
+
+
 @dataclass
 class SystemEvent:
     """Backend system/meta message passthrough.
