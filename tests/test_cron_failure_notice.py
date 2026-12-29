@@ -289,7 +289,7 @@ async def test_a_run_ends_while_its_notice_waits(waiting, db):
     assert not svc._job_locks["digest"].locked()
     assert not svc._runs.running("digest")
     assert [row["status"] for row in await _logs(db, "digest")] == ["error"]
-    assert svc.notification_service.send_notification.call_args.kwargs["stream_wait"] == 10
+    assert svc.notification_service.send_notification.call_args.kwargs["stream_wait"] == 60
     # The machine stays up until the notice is out.
     assert LEASE_NOTICE in held_leases()
     svc.stream.set()

@@ -1402,7 +1402,7 @@ its own notices, and a source has
 A notice does not hold up the run or the next one. The web UI, Telegram and
 Slack in Socket Mode get it at once. Hosted Slack and, in external mode, Web
 Push need a stream of the channel gateway. A machine that just woke for the run
-can have none yet, so the notice waits up to 10 seconds for one. After that it
+can have none yet, so the notice waits up to 60 seconds for one. After that it
 is only in the other channels. A notice whose delivery had an unclear result is
 not sent again. The notices about a gate check and about a source go out in the
 same way.

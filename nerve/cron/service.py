@@ -114,8 +114,9 @@ _FAILURE_NOTICE_CHARS = 600
 
 # How long the delivery of a notice about a job or a source may wait for a
 # stream to Slack and to browser push. A machine that wakes for a run has none
-# until the gateway connects, and the run can fail before that.
-_NOTICE_STREAM_WAIT_SECONDS = 10.0
+# until the gateway connects, which can take 50 seconds, and the run can fail
+# before that.
+_NOTICE_STREAM_WAIT_SECONDS = 60.0
 
 # Why the Cron page cannot switch a job on or off. ``{file}`` is the name of
 # the job's YAML file. The keys are CronTogglePlan problems (setup_writer).

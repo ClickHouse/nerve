@@ -1619,6 +1619,10 @@ most two notifications for a series of failed runs:
 - **Source `<name>` works again**, priority `low`, after the first run that
   succeeds. It comes only when at least two runs in a row failed.
 
+Gmail, Telegram, `github_events` and the polled `github` source write a fetch
+error, such as an expired login, only to the log. Such a run counts as a
+success without records, so it sends no notification.
+
 Notification silences and channel levels apply to each of the two on its own. A
 silence rule that matches `Source <name>` mutes both. A rule that matches only
 the first, for example by its error, does not mute the second.

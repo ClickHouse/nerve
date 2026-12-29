@@ -112,7 +112,7 @@ async def test_a_streak_sends_one_notice_at_its_second_failure_and_one_at_its_en
     assert instance.told() == [FAILED]
     [notice] = instance.notices
     assert "2 runs in a row failed" in notice["body"] and "refused twice" in notice["body"]
-    assert notice["stream_wait"] == 10
+    assert notice["stream_wait"] == 60
 
     await instance.run("refused", "refused", "refused")
     assert instance.runner.health.state == "open"  # for the health page

@@ -535,6 +535,17 @@ class TestStreamWait:
         await asyncio.sleep(0.1)
         assert hosted.gateway.operations == []
 
+    async def test_slack_that_is_switched_off_is_not_waited_for(self, hosted_external):
+        hosted = hosted_external
+        hosted.config.slack.enabled = False
+        await platform_stream(hosted)
+
+        notification_id = await asyncio.wait_for(
+            hosted.notifications.send_notification("s1", "Job failed", stream_wait=5), 1,
+        )
+
+        assert sorted(await delivered(hosted, notification_id)) == ["web", webpush.PUSH_CHANNEL]
+
     async def test_a_channel_with_a_stream_does_not_wait_for_the_other(self, hosted_external):
         hosted = hosted_external
         stream = await hosted.stream(advertise=False)

@@ -1626,7 +1626,7 @@ class NotificationService:
         """
         post_options: dict[str, Any] = {}
         hosted = self.engine.get_channel_runtime("hosted") if stream_wait else None
-        if hosted is not None and "slack" in hosted.channels:
+        if hosted is not None and "slack" in hosted.channels and self.config.slack.enabled:
             loop = asyncio.get_running_loop()
             deadline = loop.time() + stream_wait
             await hosted.operations.connections("notify", "slack", stream_wait=stream_wait)
