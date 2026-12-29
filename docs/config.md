@@ -1401,11 +1401,12 @@ no global setting, and the switch is off unless a person turns it on.
   see no toggle. On a model without a program the toggle is greyed out and
   names the models that have one.
 - **Off.** Nerve sends to Codex what it sent before the switch existed.
-- **On.** Each turn of the chat asks for the program of the chat's model
-  (`cyberAccessProgram` on `turn/start`: `daybreakBlue`, or `daybreakRed` for
-  a model that lists only that one). A change applies from the chat's next
-  message, without a new runtime. Nerve logs one line per turn that it sends
-  with a program: the session, the model and the program.
+- **On.** Each turn of the chat and each `/btw` question asks for the program
+  of the chat's model (`cyberAccessProgram` on `turn/start`: `daybreakBlue`,
+  or `daybreakRed` for a model that lists only that one). A change applies
+  from the chat's next message, without a new runtime. Nerve logs one line
+  per turn that it sends with a program: the session, the model and the
+  program.
 - **No program.** When the switch is on and the model has no program at that
   time (the access ended, another account is signed in), Nerve does not send
   the turn. The turn ends as failed: the error names the model and says to
@@ -1454,6 +1455,9 @@ Codex versions:
 
 Known limits:
 
+- Compact is refused while the switch is on: Codex takes no program for a
+  compact on request. Codex still compacts by itself during a turn, with the
+  turn's program.
 - A model named for one message (`model` on a WebSocket `message`) does not
   turn the switch off. When that model has no program, the turn is refused,
   as under "No program".

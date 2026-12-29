@@ -16,6 +16,7 @@ import json
 import logging
 from contextlib import asynccontextmanager
 from pathlib import Path
+from unittest.mock import patch
 from urllib.parse import parse_qs
 
 import httpx
@@ -736,6 +737,36 @@ class TestEngine:
             await engine._get_or_create_client("chat", "web", None)
             assert len(backend.specs) == 2
             assert "`@nerve/deck`" in backend.specs[-1].system_prompt
+        finally:
+            await engine.shutdown()
+
+    @pytest.mark.asyncio
+    async def test_a_person_starts_a_skill_that_came_during_the_conversation(
+        self, tmp_path, db, gateway, external, unlocked,
+    ):
+        """The message with the skill is the turn that gives the conversation
+        the skill. A message for the running turn does not get it."""
+        from nerve.agent.skill_command import SkillCommandError
+        from tests.test_skill_library import _RebuildBackend
+
+        engine, _ = _engine(tmp_path, db, gateway)
+        backend = engine._backends["codex"] = _RebuildBackend(engine)
+        await _initialize(engine)
+        try:
+            await _session(engine, db, "chat")
+            gateway.publish("deck", installed_by="required")
+            await engine._refresh_library()
+            with (
+                patch.object(engine.sessions, "is_running", return_value=True),
+                pytest.raises(SkillCommandError, match="Try again on the next turn"),
+            ):
+                await engine.skill_command_note("chat", DECK)
+            assert "Use deck 1." in await engine.skill_command_note("chat", DECK)
+
+            await engine._get_or_create_client("chat", "web", None)
+            assert len(backend.specs) == 2
+            assert engine.session_skill_set("chat").get(DECK) is not None
+            assert "Use deck 1." in await engine.skill_command_note("chat", DECK)
         finally:
             await engine.shutdown()
 

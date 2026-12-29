@@ -31,7 +31,7 @@ import sys
 import time
 import uuid
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, AsyncIterator
@@ -1714,12 +1714,15 @@ class CodexClient(AgentClient):
     async def start_compact(self) -> None:
         """``thread/compact/start``: Codex runs the compact as a turn with
         one ``contextCompaction`` item. The answer names no turn: its id
-        comes with ``turn/started``."""
+        comes with ``turn/started``. The request takes no access program, so
+        a chat with Daybreak on gets no compact on request."""
         if not self._thread_id:
             raise BackendError("codex client has no thread")
-        refusal = await self.turn_refusal()
-        if refusal:
-            raise TurnRefusedError(refusal)
+        if self._daybreak:
+            raise TurnRefusedError(
+                "Codex cannot compact on request while Daybreak is on. Turn "
+                "Daybreak off for this chat first."
+            )
         self._begin_turn()
         self._compacting = True
         self._turn_id = None
@@ -1735,7 +1738,9 @@ class CodexClient(AgentClient):
 
         if not self._thread_id:
             raise BackendError("codex client has no thread")
-        return await ask(self._backend, self._spec, self._thread_id, question, history)
+        # The switch as it is now: the spec has the one of the client's start.
+        spec = replace(self._spec, extra={**self._spec.extra, "daybreak": self._daybreak})
+        return await ask(self._backend, spec, self._thread_id, question, history)
 
     def _begin_turn(self) -> None:
         """Clear what the last turn left, before a turn is sent."""
