@@ -5,9 +5,9 @@ These read consumer cursors and source-run logs from ctx.db; they don't
 trigger any actual sync work (that's the cron-driven source runners).
 
 The three tools that return records are ``composed``: a hosting platform
-builds the records of a hosted source and can write notes into them
-(:mod:`nerve.notes`), so those stay as they are. The records of every other
-source are defused here.
+builds the records of a hosted source and, when it gave the key, can write
+notes into them (:func:`nerve.notes.from_platform`). The records of every
+other source are defused here.
 """
 
 from __future__ import annotations
@@ -77,15 +77,19 @@ def _hosted_sources(ctx: ToolContext) -> frozenset[str]:
     """The names of the sources whose records come from the channel gateway.
 
     A stored record does not say how it came. Its source does: a hosted source
-    has the name of its provider, and the settings say which providers are
-    hosted. Without settings no source is, so every record is defused.
+    has the name of its provider, the messages that a hosted channel collects
+    are the source ``<provider>:observed``, and the settings say which
+    providers are hosted. Without settings no source is, so every record is
+    defused.
     """
     if ctx.config is None:
         return frozenset()
     # Imported here: nerve.channels imports the engine.
+    from nerve.channels.hosted.runtime import hosted_channel_providers
     from nerve.channels.hosted.sources import hosted_sources
 
-    return frozenset(hosted_sources(ctx.config))
+    observed = (f"{provider}:observed" for provider in hosted_channel_providers(ctx.config))
+    return frozenset([*hosted_sources(ctx.config), *observed])
 
 
 def _format_source_batch(
@@ -93,8 +97,9 @@ def _format_source_batch(
 ) -> str:
     """Format a batch of source messages for agent consumption.
 
-    ``hosted``: the hosted sources (:func:`_hosted_sources`). Their records
-    stay as they came. Every other record is defused, all of its fields.
+    ``hosted``: the hosted sources (:func:`_hosted_sources`). Of their
+    records stays what :func:`nerve.notes.from_platform` leaves. Every other
+    record is defused, all of its fields.
     """
     count = len(messages)
     header = f"## {count} message(s)"
@@ -123,7 +128,8 @@ def _format_source_batch(
             data_text = json.dumps(data, ensure_ascii=False, separators=(",", ":"))
             record.append(f"**Schema:** {schema}")
             # Defused as JSON, which the defusing of the whole record then leaves.
-            record.append(f"**Data:** {data_text if src in hosted else defuse_text(data_text)}")
+            how = notes.from_platform if src in hosted else notes.defuse
+            record.append(f"**Data:** {defuse_text(data_text, how)}")
         elif metadata and isinstance(metadata, dict):
             interesting = {k: v for k, v in metadata.items() if v and k not in ("message_id",)}
             if interesting:
@@ -133,7 +139,7 @@ def _format_source_batch(
         record.append("")
         record.append(m.get("content", ""))
         text = "\n".join(record)
-        parts.append(text if src in hosted else notes.defuse(text))
+        parts.append(notes.from_platform(text) if src in hosted else notes.defuse(text))
         parts.append("")
         parts.append("---")
         parts.append("")

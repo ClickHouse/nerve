@@ -127,7 +127,7 @@ The section is small on purpose: it is in the prompt of every session. A kind ge
 The key is 8 hexadecimal characters.
 
 - Nerve computes it from the ID of the instance's system actor. Every instance has that ID and a backup keeps it, so the key is the same after a restart and after a restore, and nothing is stored for it. One key serves the whole instance: every session, every backend.
-- A hosting platform can give the key in the environment variable `NERVE_NOTES_KEY` (8 characters `0-9a-f`). Its own components then write notes with the same key as Nerve.
+- A hosting platform can give the key in the environment variable `NERVE_NOTES_KEY` (8 characters `0-9a-f`). Its own components then write notes with the same key as Nerve. A platform that gives the key takes over a duty with it: it defuses the words of people in what it delivers, because Nerve then takes that text as it is (see below).
 
 The key is not a secret: whoever has seen a note of the agent knows it. It does two things. A text that only describes notes (this page writes the word `KEY`) is never a note by chance, and a text that was prepared in advance for any instance does not carry the right key. What keeps a forged note out is the next section.
 
@@ -153,9 +153,11 @@ The engine defuses the text of a turn whole, unless the writer of the text says 
 | The agent's own files in the system prompt (`SOUL.md` to `MEMORY.md`), the names and descriptions of its skills. | Nerve, when it builds the system prompt. So no file of the workspace can carry the mark of the platform or a note. |
 | The text of the platform in the system prompt. | Its block: nothing in it ends the block. |
 | The result of one of Nerve's own tools: a recalled memory, the answer of another session, the content of a task, a record of a source that Nerve reads itself. | `for_model` in `nerve/agent/tools/registry.py`, which every adapter calls before a model reads a result. A result that is a JSON document stays one: its strings are defused, not its text. |
-| The result of a tool that hands on text of a hosting platform's gateway (`ToolSpec.composed`: `poll_source`, `poll_all_sources`, `read_source`, `read_channel_messages`, `read_channel_file`). | The handler: the records of a hosted source and the bodies of a hosted channel's messages stay as they are, and everything else in the result is defused. |
+| The result of a tool that hands on text of a hosting platform's gateway (`ToolSpec.composed`: `poll_source`, `poll_all_sources`, `read_source`, `read_channel_messages`, `read_channel_file`). | The handler: the records of a hosted source and the bodies of a hosted channel's messages get what `notes.from_platform` leaves (see below), and everything else in the result is defused. |
 
-Not defused by Nerve: what a hosting platform's gateway builds, which is the body of a message of a hosted channel and the record of a hosted source. The gateway can write notes with the key of the instance into them, so Nerve takes them as they are, and the platform defuses the words of people in them. The result of a tool of the agent's harness (a shell command, a file, a web page) and of another MCP server is not Nerve's to change in this version.
+**What a hosting platform delivers** (`notes.from_platform`): the body of a message of a hosted channel, a record of a hosted source, the messages that a hosted channel collected. On a platform that gave the key, this text can hold notes of the platform, so Nerve takes it as it is, and the platform has to defuse the words of people in it before it delivers it. Only the tag of the harness is broken there, which no platform writes. Without a given key no such text holds a note of the instance, and Nerve defuses it like any other text. So does a record that names its author once: its `written` note counts only with a given key.
+
+Not defused in this version: the result of a tool of the agent's harness (a shell command, a file, a web page) and of another MCP server.
 
 Texts are defused one by one and then joined with line breaks: the parts of a message, the messages of one turn. Neither the opening of a note nor the tag of the harness reaches over a line break, so the joined text needs no second pass.
 

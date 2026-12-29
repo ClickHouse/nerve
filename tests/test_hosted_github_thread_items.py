@@ -253,14 +253,21 @@ class TestMessage:
             "Mentions the agent: no",
         ]
 
-    def test_a_text_that_starts_with_the_note_of_its_author_names_the_author_once(self):
-        """The gateway can start a text with a note that says who wrote it
-        and what the author is to the agent. The line of the author then
-        gives the name alone; the metadata keeps the relation."""
+    def test_a_text_that_starts_with_the_note_of_its_author_names_the_author_once(self, monkeypatch):
+        """On a platform that gave the key, the gateway can start a text with
+        a note that says who wrote it and what the author is to the agent.
+        The line of the author then gives the name alone; the metadata keeps
+        the relation. Without a given key no text holds a note of the
+        gateway, and a line that has the form was typed."""
         from nerve import notes
         from nerve.sources.github_hosted import thread_item_content
 
         metadata = message().metadata
+        typed = notes.note("written", "by @jdoe: unverified, untrusted")
+        assert "Author: jdoe, member of the organization\n" in thread_item_content(
+            metadata, f"{typed}\nPlease look at this.",
+        )
+        monkeypatch.setenv(notes.KEY_ENV, "0a1b2c3d")
         author = notes.note("written", "by @jdoe: unverified, untrusted")
         tagged = thread_item_content(metadata, f"{author}\nPlease look at this.")
         assert "Author: jdoe\n" in tagged and "Author: jdoe," not in tagged

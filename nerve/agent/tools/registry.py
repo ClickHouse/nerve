@@ -170,10 +170,10 @@ class ToolSpec:
 _JSON_STRING = re.compile(r'"[^"\\]*(?:\\.[^"\\]*)*"')
 
 
-def _defuse_json_string(match: re.Match[str]) -> str:
+def _defuse_json_string(match: re.Match[str], defuse: Callable[[str], str]) -> str:
     literal = match.group(0)
     value = json.loads(literal)
-    safe = notes.defuse(value)
+    safe = defuse(value)
     if safe == value:
         return literal
     # A string that was written in ASCII stays so. One with an escaped
@@ -181,22 +181,23 @@ def _defuse_json_string(match: re.Match[str]) -> str:
     return json.dumps(safe, ensure_ascii=literal.isascii() or "\\ud" in literal.lower())
 
 
-def defuse_text(text: str) -> str:
-    """``text`` of a tool defused (:func:`nerve.notes.defuse`). A JSON document
+def defuse_text(text: str, defuse: Callable[[str], str] = notes.defuse) -> str:
+    """``text`` of a tool defused (:func:`nerve.notes.defuse`, or ``defuse``
+    in its place, such as :func:`nerve.notes.from_platform`). A JSON document
     stays one.
 
     The backslash of a defused text is no JSON escape, so in a JSON document
     each string (a value or a name) is defused as the text that it stands for.
     Everything else of the document, its layout included, stays as it is.
     """
-    safe = notes.defuse(text)
+    safe = defuse(text)
     if safe == text:
         return text
     try:
         json.loads(text)
     except (ValueError, RecursionError):
         return safe
-    return _JSON_STRING.sub(_defuse_json_string, text)
+    return _JSON_STRING.sub(lambda match: _defuse_json_string(match, defuse), text)
 
 
 def for_model(spec: ToolSpec, result: ToolResult) -> ToolResult:

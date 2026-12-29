@@ -130,11 +130,14 @@ def thread_item_content(metadata: dict[str, Any], text: str) -> str:
     whether the item mentions the agent, and the links. A thread whose title
     the gateway withheld says so.
 
-    The gateway can start the *text* with a note that says who wrote it and
-    what that author is to the agent (a ``written`` note, :mod:`nerve.notes`).
-    The record then says it once: the line of the author gives the name
-    alone, and the note under the lines says the rest. The relation stays in
-    the metadata (``author_relation``) for code that reads it.
+    On a platform that gave the key of the notes
+    (:func:`nerve.notes.key_given`), the gateway can start the *text* with a
+    note that says who wrote it and what that author is to the agent (a
+    ``written`` note). The record then says it once: the line of the author
+    gives the name alone, and the note under the lines says the rest. The
+    relation stays in the metadata (``author_relation``) for code that reads
+    it. Without a given key no text holds such a note of the gateway, and
+    the line keeps the relation.
     """
     subject = _SUBJECT_WORDS.get(metadata.get("subject_type", ""), "thread")
     kind = _ITEM_WORDS.get(metadata.get("item_kind", ""), "item")
@@ -144,7 +147,7 @@ def thread_item_content(metadata: dict[str, Any], text: str) -> str:
     if metadata.get("author_kind") == "bot":
         author = f"{author} (bot)"
     relation = _RELATION_WORDS.get(metadata.get("author_relation", ""))
-    if notes.kind_of(text.split("\n", 1)[0]) == "written":
+    if notes.key_given() and notes.kind_of(text.split("\n", 1)[0]) == "written":
         relation = None
     title = metadata.get("title", "")
     lines = [

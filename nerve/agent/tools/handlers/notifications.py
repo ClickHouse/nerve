@@ -730,14 +730,14 @@ def _read_message(event) -> str:
     the first is indented, so that no line of a message reads as the first
     line of another message or as a line of Nerve.
 
-    The gateway of a hosted channel builds the text and can write notes into
-    it (:mod:`nerve.notes`), so the text stays as it is. The ID, the author
-    and the files are defused.
+    The gateway of a hosted channel builds the text and, on a platform that
+    gave the key, can write notes into it: :func:`nerve.notes.from_platform`
+    says what stays of it. The ID, the author and the files are defused.
     """
     from nerve.channels.hosted.channel import describe_author, render_content
     from nerve.channels.uploads import label_text
 
-    text = render_content(event.content)
+    text = notes.from_platform(render_content(event.content))
     if len(text) > MESSAGE_TEXT_MAX:
         text = f"{text[:MESSAGE_TEXT_MAX]} …[cut: the message has {len(text):,} characters]"
     files = notes.defuse(_history_attachments(event))

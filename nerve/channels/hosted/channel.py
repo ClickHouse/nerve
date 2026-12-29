@@ -521,9 +521,11 @@ class HostedChannel(BaseChannel):
     that each conversation arrived on, which is where a reply must go.
     """
 
-    # The gateway builds the text of a message. It can write notes with the
-    # key of the instance into it (:data:`nerve.notes.KEY_ENV`), so the
-    # engine takes the text as it is.
+    # The channel builds the text of a turn from notes and from the body of
+    # the message, which the gateway built. On a platform that gave the key
+    # (:data:`nerve.notes.KEY_ENV`) the body can hold notes of the platform;
+    # :func:`nerve.notes.from_platform` says what stays of it. So the engine
+    # takes the text as it is.
     composes_notes = True
 
     def __init__(
@@ -1742,7 +1744,9 @@ class HostedChannel(BaseChannel):
         when a tool can read it (:meth:`_thread_to_read`): its turn names
         that target when the message is the first one of its session.
         """
-        body = render_content(event.content)
+        # The gateway built the body: its notes stay on a platform that gave
+        # the key, and without one the body is defused (notes.from_platform).
+        body = notes.from_platform(render_content(event.content))
         attachments = describe_attachments(event)
         text = f"{attachments}\n\n{body}" if attachments and body else attachments or body
         if not text:

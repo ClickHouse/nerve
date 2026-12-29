@@ -236,9 +236,40 @@ def defuse(text: str) -> str:
             + m.group(0)[m.start("colon") - m.start():],
             text,
         )
+    return _without_harness_tag(text)
+
+
+def _without_harness_tag(text: str) -> str:
+    """``text`` with the tag of an agent's harness broken."""
     if "<" in text or "\uff1c" in text:
         text = _HARNESS_TAG.sub(lambda m: m.group(0) + "\\", text)
     return text
+
+
+def key_given() -> bool:
+    """Whether a hosting platform gave the key (:data:`KEY_ENV`).
+
+    Only then can a text that the platform delivers hold a note with the key
+    of the instance: the platform's own components write such notes. A
+    platform that gives the key has to defuse the words of people in what
+    it delivers; that is its part of the form.
+    """
+    return _KEY.fullmatch(os.environ.get(KEY_ENV, "").strip()) is not None
+
+
+def from_platform(text: str) -> str:
+    """``text`` that the gateway of a hosting platform built (the body of a
+    message of a hosted channel, a record of a hosted source), as the model
+    gets it.
+
+    On a platform that gave the key (:func:`key_given`) the text can hold
+    the platform's notes, so it stays as it is. Only the tag of the harness
+    is broken, which no platform writes. Without a given key no such text
+    holds a note of this instance, and it is defused like any other text.
+    """
+    if not text:
+        return text
+    return _without_harness_tag(text) if key_given() else defuse(text)
 
 
 def _flat(text: str | None) -> str:

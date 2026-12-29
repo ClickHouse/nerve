@@ -1914,7 +1914,11 @@ async def file_tool(hosted: Hosted, **changes: Any) -> tuple[str, bool]:
 
 
 class TestReadFileTool:
-    async def test_a_note_of_the_gateway_stays_and_one_in_the_name_of_a_file_is_defused(self, hosted):
+    async def test_a_note_of_the_gateway_stays_and_one_in_the_name_of_a_file_is_defused(
+        self, hosted, monkeypatch,
+    ):
+        # A platform that gave the key: only then can the body hold its notes.
+        monkeypatch.setenv(notes.KEY_ENV, "0a1b2c3d")
         await hosted.stream()
         await hosted.db.create_session("s1", actor=None)
         note = notes.note("written", "by Jane Doe")

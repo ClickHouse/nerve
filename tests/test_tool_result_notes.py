@@ -257,6 +257,38 @@ async def test_the_records_of_a_hosted_source_stay_and_all_others_are_defused(db
 
 
 @pytest.mark.asyncio
+async def test_without_a_given_key_the_records_of_a_hosted_source_are_defused_too(db, monkeypatch):
+    """No text of a platform holds a note of the instance unless the platform
+    gave the key. The messages that a hosted channel collected are hosted
+    text as well."""
+    config = NerveConfig.from_dict({"sync": {"github": {"mode": "hosted"}}})
+    ctx = ToolContext(session_id="s1", db=db, config=config)
+    await db.insert_source_messages([record("github", {})], source="github")
+    await db.set_consumer_cursor("with", "github", 0)
+    await db.set_consumer_cursor("without", "github", 0)
+
+    kept = (await poll_source_handler(ctx, {"source": "github", "consumer": "with"})).text_content
+    assert NOTE in kept
+
+    monkeypatch.delenv(notes.KEY_ENV)
+    plain = (await poll_source_handler(ctx, {"source": "github", "consumer": "without"})).text_content
+    assert NOTE not in plain
+
+
+def test_the_messages_that_a_hosted_channel_collected_are_text_of_the_platform():
+    """Their source is ``<provider>:observed``, and the gateway built their
+    text like the body of a message of a turn."""
+    from nerve.agent.tools.handlers.sources import _hosted_sources
+
+    hosted = NerveConfig.from_dict({"slack": {"mode": "hosted"}, "sync": {"github": {"mode": "hosted"}}})
+    names = _hosted_sources(ToolContext(session_id="s1", config=hosted))
+    assert {"github", "github_repos", "slack:observed"} <= names
+    own = NerveConfig.from_dict({"slack": {"mode": "socket"}})
+    assert "slack:observed" not in _hosted_sources(ToolContext(session_id="s1", config=own))
+    assert _hosted_sources(ToolContext(session_id="s1", config=None)) == frozenset()
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("config", [None, NerveConfig.from_dict({})])
 async def test_github_records_that_nerve_read_itself_are_defused(db, config):
     await db.insert_source_messages([record("github", {})], source="github")

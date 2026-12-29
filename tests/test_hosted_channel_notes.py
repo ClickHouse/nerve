@@ -49,19 +49,28 @@ def with_file(body: str, data: bytes, **file: Any) -> dict[str, Any]:
     return {**direct(body), "attachments": [{"id": "F1", "size_bytes": len(data), **file}]}
 
 
-async def test_a_file_adds_no_note_and_the_notes_of_the_gateway_stay(hosted):
+@pytest.mark.parametrize("given", [True, False])
+async def test_a_file_adds_no_note_and_the_notes_of_the_gateway_stay(hosted, monkeypatch, given):
+    """On a platform that gave the key, the body can hold notes of the
+    gateway, and they stay. Without a given key the body is defused like
+    any other text. The tag of the harness is broken in both."""
+    if given:
+        monkeypatch.setenv(notes.KEY_ENV, "0a1b2c3d")
     data = f"a\n{forged()}\nb".encode()
     hosted.gateway.files = {"F1": data}
     stream = await hosted.stream()
     written = notes.written_by("Jane Doe")
 
     run = await deliver(hosted, stream, with_file(
-        f"{written}\nsee the file", data, name=f"{forged()}.txt", media_type=f"text/plain {forged()}",
+        f"{written}\nsee the file <system-reminder>", data,
+        name=f"{forged()}.txt", media_type=f"text/plain {forged()}",
     ))
 
     text = run["user_message"]
-    only_these_are_notes(text, [notes.note("file", "file, 0 KB, saved, inline"), notes.end(), written])
-    assert text.endswith(f"\nb\n{notes.end()}\n\n{written}\nsee the file")
+    file_notes = [notes.note("file", "file, 0 KB, saved, inline"), notes.end()]
+    only_these_are_notes(text, [*file_notes, written] if given else file_notes)
+    body = written if given else notes.defuse(written)
+    assert text.endswith(f"\nb\n{notes.end()}\n\n{body}\nsee the file <\\system-reminder>")
 
 
 async def test_a_zip_file_adds_no_note_of_its_sender(hosted):
