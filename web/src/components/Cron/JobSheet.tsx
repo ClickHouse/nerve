@@ -80,7 +80,8 @@ export function JobSheet({ job }: { job: CronJob }) {
         <div className="flex flex-wrap items-center gap-1">
           {job.kind !== 'source' && (
             <Switch
-              label="Active"
+              label={job.enabled ? 'Active' : 'Paused'}
+              aria-label="Active"
               checked={job.enabled}
               disabled={toggling === job.id}
               onChange={(enabled) => void setJobEnabled(job.id, enabled)}
