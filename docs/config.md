@@ -2560,10 +2560,11 @@ messages that most often need no answer. The text of such a message does not
 show that the mention is missing, because the bot's own mention is left out
 of every message. So when no message of a turn is a direct message, mentions
 the bot, or is a reply to a notification card that goes to the session of
-the card, Nerve adds a note to what the model gets for the turn: "[Nerve:
-nothing in this turn is a direct message to you or mentions you. Answer what
-is meant for you. If nothing needs an answer from you, call the no_reply
-tool, and the turn posts nothing.]" The note is not a part of the message:
+the card, Nerve adds a note to what the model gets for the turn:
+`[nerve:KEY unaddressed]` ([notes.md](notes.md)). The list of kinds in the
+system prompt tells the model what it means: answer what is meant for you,
+and if nothing is, call the `no_reply` tool, and the turn posts nothing. The
+note is not a part of the message:
 it is not stored, and the web UI does not show it. A turn that joins several
 messages has it once, and only when none of them is written to the bot. The
 answer of such a turn is not streamed, also with `stream_mode: partial`: no

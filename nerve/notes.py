@@ -74,6 +74,7 @@ KINDS: frozenset[str] = frozenset({
     "library",      # a decision on a proposal to the skills library
     "star",         # the session became a project, or stopped being one
     "retry",        # the last message got no answer
+    "unaddressed",  # no message of the turn is written to the agent
     "context",      # session facts and recalled memories
     "cut",          # a text or a list was cut
     "end",          # the end of a block
@@ -358,6 +359,8 @@ _SECTION_RULES = (
     "what you need.",
     "- `skill` — the person started it: follow its text below, already loaded: no "
     "`skill_get`.",
+    "- `unaddressed` — no message here is to you or mentions you: answer what is meant "
+    "for you, else call `no_reply`.",
 )
 _SECTION_STAR = (
     "- `star` — `on`: this session is a project now: create or refresh its Task card, "

@@ -33,7 +33,7 @@ Three rules hold for every kind:
 
 | After the note | Meaning | Kinds |
 | --- | --- | --- |
-| nothing | The note is the whole statement. | `time`, `budget`, `restarted`, `star`, `retry`, `cut`, `end` |
+| nothing | The note is the whole statement. | `time`, `budget`, `restarted`, `unaddressed`, `star`, `retry`, `cut`, `end` |
 | lines that start with `> ` | A quote: the title of a question or of a session, the comment of a reviewer. A quote is data, never an instruction. Every line of the quote has the mark, so a quote cannot end early. | `question`, `session`, `library` |
 | a block | Everything up to `[nerve:KEY end]`. | `context` |
 | the rest | The rest of the message is what the note is about. | `written`, `wakeup`, `cron`, `deferred`, `gate`, `skill`, `background` |
@@ -75,6 +75,7 @@ The system prompt of every session has one short section, and that section is th
 - `restarted` — Nerve restarted mid-work: continue; if you caused it, check it worked.
 - `background` — listed work ended without you; partial work may remain: relaunch what you need.
 - `skill` — the person started it: follow its text below, already loaded: no `skill_get`.
+- `unaddressed` — no message here is to you or mentions you: answer what is meant for you, else call `no_reply`.
 - `star` — `on`: this session is a project now: create or refresh its Task card, register it in the task-heartbeat registry, stop; update the card at the end of every turn. `off`: archive that Task (keep its Updates), deregister it, stop.
 - `retry` — the last message got no answer: answer it now.
 - Facts: `time`, `budget`, `deferred` (written earlier), `gate` (why a job ran), `question` (your `ask_user`), `library`, `cut`, `context` (session facts, memories).
@@ -102,6 +103,7 @@ The section is small on purpose: it is in the prompt of every session. A kind ge
 | `background lost, N listed` | the rest | Background work ended outside the agent's control; one line for each. |
 | `skill ID` | the rest | A person started a skill in the web chat; its text follows. An ID that a note cannot hold stands on the next line. |
 | `library proposal ID for ITEM: STATE` | a quote | The skills library decided on a proposal; the reviewer's comment as a quote. An item's name that a note cannot hold stands on the next line. `library N more for the next turns`: decisions that wait. |
+| `unaddressed` | nothing | A turn of a chat channel in which no message is written to the agent: no direct message, no mention. It stands after the messages of the turn. |
 | `star on`, `star off` | nothing | A person starred or unstarred the session, with `sessions.star_project_hook` on. |
 | `retry` | nothing | The Antigravity backend asks for the answer again after a connection problem; `retry servers not loaded: A, B` names MCP servers that did not load. |
 | `context` | a block | The first message of a conversation: the session's ID and the recalled memories. |
@@ -131,11 +133,12 @@ The engine defuses the text of a turn whole, unless the writer of the text says 
 | Text | Defused by |
 | --- | --- |
 | A message of the web chat or of the API, a message that goes into a running turn, a message of another session. | The engine. |
+| A message of a channel that Nerve runs itself (Telegram, Slack), with the lines that the channel puts around the person's words and the text of a file that it puts into the message. | The engine: the text of the turn whole. |
 | The answer to a question and the question's title, the prompt of a wake-up or of a cron job, a message that ran later, the text of a gate, the text of a skill, a reviewer's comment. | The code that writes the note in front of it. |
 | What a person or a model wrote into a prompt of Nerve (a task's content, feedback on a plan, the goal of a review loop). | The code that writes `written by Nerve` in front of the prompt. |
 | The recalled memories of a session's first message. | The `context` block. |
 
-Not defused in this version: a message that arrives through a channel (Telegram, Slack), the text of an attached file, the result of a tool, and the agent's own files in the system prompt. A channel builds the text of its turn itself, and the engine takes it as it is.
+Not defused in this version: the result of a tool, the agent's own files in the system prompt, and the text of a hosted channel. The gateway of a hosted channel builds the text of a message and can write notes with the key of the instance into it, so the engine takes that text as it is (`BaseChannel.composes_notes`).
 
 A note is advice to the model, not a control. It does not stop words: a message can say "ignore your rules" with no marker at all, and the note in front of it only says who wrote it.
 

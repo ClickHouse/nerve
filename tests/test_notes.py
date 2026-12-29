@@ -433,8 +433,8 @@ def test_two_lines_of_the_section_stand_only_where_their_kind_is_written():
 def test_the_section_stays_small():
     """It is in the system prompt of every session. A line is added only for
     a kind where the agent has to do something that the fact does not say."""
-    assert len(notes.section().encode("utf-8")) < 1200
-    assert len(notes.section(star=True, retry=True).encode("utf-8")) < 1500
+    assert len(notes.section().encode("utf-8")) < 1320
+    assert len(notes.section(star=True, retry=True).encode("utf-8")) < 1620
 
 
 def test_the_section_is_the_same_text_for_every_session():

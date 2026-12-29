@@ -155,9 +155,15 @@ async def test_a_steered_message_that_runs_later_is_composed_or_not_as_it_was_se
 
 
 @pytest.mark.asyncio
-async def test_a_channel_gives_the_text_of_its_turn_as_composed():
-    """A channel builds the text of its turn itself, with lines of its own
-    around the words of a person, so the engine must not defuse it whole."""
+async def test_the_router_runs_a_turn_with_what_the_channel_says_about_its_text():
+    """Only a channel that builds its text from notes gives it as composed
+    (``BaseChannel.composes_notes``). The text of any other channel is the
+    words of a person, and the engine defuses it."""
+    from nerve.channels.base import BaseChannel
+    from nerve.channels.hosted.channel import HostedChannel
+
+    assert BaseChannel.composes_notes is False
+    assert HostedChannel.composes_notes is True
     from nerve.agent.engine import _current_turn_options
     from nerve.channels.router import ChannelRouter
 
@@ -171,8 +177,9 @@ async def test_a_channel_gives_the_text_of_its_turn_as_composed():
 
     router = ChannelRouter.__new__(ChannelRouter)
     router.engine = _Engine()
-    assert await router._run_engine("a note", session_id="s") == "ok"
-    assert seen == {"composed": True, "note": "a note", "run": {"session_id": "s"}}
+    for composed in (False, True):
+        assert await router._run_engine("a note", composed, session_id="s") == "ok"
+        assert seen == {"composed": composed, "note": "a note", "run": {"session_id": "s"}}
 
 
 # ---------------------------------------------------------------------------
