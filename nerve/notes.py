@@ -53,6 +53,7 @@ _INLINE_NAME = re.compile(r"@?[A-Za-z0-9 .\-_()]{1,100}")
 _OWN_OPENINGS = (
     "nerve ", "the platform ", "theplatform ", "agent ",
     "the person named ", "the agent named ", "an unknown ",
+    "your ", "a message ",
 )
 MAX_WORDS = 160
 
@@ -75,6 +76,13 @@ KINDS: frozenset[str] = frozenset({
     "star",         # the session became a project, or stopped being one
     "retry",        # the last message got no answer
     "unaddressed",  # no message of the turn is written to the agent
+    "unsent",       # the answer of the turn reaches nobody
+    "thread",       # earlier messages of a thread are not shown
+    "reply",        # the message replies to another one
+    "reaction",     # a reaction on a message
+    "forwarded",    # the text below was forwarded
+    "file",         # a file of a message
+    "transcript",   # the words of a voice message
     "context",      # session facts and recalled memories
     "cut",          # a text or a list was cut
     "end",          # the end of a block
@@ -112,8 +120,11 @@ _LOOKALIKE = re.compile(
     + ("(?:" + _GAP + "[0-9a-fA-F\uff10-\uff19\uff21-\uff26\uff41-\uff46]){8}"),
 )
 # The tag that an agent's harness uses for notes of its own, in the same
-# disguises, with spaces and the slash of a closing tag after its "<".
-_BLANK = f"[\\s{_INVISIBLE}]*"
+# disguises, with spaces and the slash of a closing tag after its "<". A
+# line break is no blank here: texts that are defused one by one and then
+# joined with line breaks (the messages of one turn, the parts of a message)
+# cannot make the tag together.
+_BLANK = f"[ \\t{_INVISIBLE}]*"
 _HARNESS_TAG = re.compile(
     # The second run of blanks stands only after a slash: two runs side by
     # side would take quadratic time on a long row of spaces.
@@ -291,6 +302,138 @@ def written_by_nerve(topic: str) -> str:
     return note("written", f"by Nerve: {topic}")
 
 
+def _shown_name(name: str | None) -> str:
+    """``name`` as it can stand on a line of its own: one line, no brackets.
+    Empty for a name with nothing to see."""
+    if not one_line(name):
+        return ""
+    return _flat(name).replace("[", "(").replace("]", ")")
+
+
+def reply_to(
+    name: str | None, text: str | None = None, *, own: bool = False, part: bool = False,
+) -> str:
+    """The note of a message that replies to another one, then the text of
+    that one as a quote.
+
+    ``own``: the other message is the agent's own. ``name``: the name of its
+    author. It stands in the note when it is made of the characters of a
+    note, else on the next line (as in :func:`written_by`); without a name
+    the note names nobody. ``part``: the quote is the part of the message
+    that the person selected. Without ``text`` there is no quote.
+    """
+    tail = ", part" if part else ""
+    shown = _shown_name(name)
+    if own:
+        head = note("reply", f"to your message{tail}")
+    elif not shown:
+        head = note("reply", f"to a message{tail}")
+    elif _INLINE_NAME.fullmatch(shown) and not _own_name(shown):
+        head = note("reply", f"to {shown}{tail}")
+    else:
+        head = note("reply", f"to the person named on the next line{tail}") + "\n" + defuse(shown)
+    return f"{head}\n{quote(text)}" if text else head
+
+
+#: What a forwarded text can come from.
+FORWARD_ORIGINS = frozenset({"a person", "a hidden user", "a chat", "a channel"})
+
+
+def forwarded(origin: str = "", name: str | None = None) -> str:
+    """The note in front of a text that was forwarded: the sender of the
+    message did not write it. ``origin`` is one of :data:`FORWARD_ORIGINS`,
+    or empty when it is not known. The name of the origin, which its owner
+    chose, follows as a quote. The forwarded text is the rest of the
+    message; the caller defuses it."""
+    if origin and origin not in FORWARD_ORIGINS:
+        raise ValueError(f"not an origin of a forwarded text: {origin!r}")
+    head = note("forwarded", f"from {origin}" if origin else "")
+    label = one_line(name)
+    return f"{head}\n{quote(label)}" if label else head
+
+
+def reaction(emoji: str | None, text: str | None = None, *, cut: bool = False) -> str:
+    """A reaction: the note, the emoji (or its name) on the next line, and
+    the message that has the reaction as a quote. ``cut``: the quote is only
+    the start of that message, and a ``cut`` note says so. Without ``text``
+    the message is not known and there is no quote."""
+    lines = [note("reaction"), defuse(one_line(emoji)) or "unknown"]
+    if text:
+        lines.append(quote(text))
+        if cut:
+            lines.append(note("cut"))
+    return "\n".join(lines)
+
+
+def file(
+    kind: str, *facts: str, name: str | None = None, media_type: str | None = None,
+    saved: str | None = None, inline: str | None = None, left_out: str = "",
+) -> str:
+    """A file of a message.
+
+    The note is ``file KIND[, FACT ...][, saved][, inline][, left out: WHY]``.
+    ``kind`` says what the file is (``photo``, ``document``, ``voice
+    message``), and ``facts`` are short values that Nerve knows: a size, a
+    length, an ID. After the note stand, in this order: the name of the file
+    and its media type, which the sender gave, as a quote; with ``saved``,
+    the path where Nerve saved the file, on a line of its own; with
+    ``inline``, the text of the file, defused, up to the note that ends it.
+    ``left_out`` says why the content of the file is not there.
+    """
+    words_ = [kind, *(fact for fact in facts if fact)]
+    if saved:
+        words_.append("saved")
+    if inline is not None:
+        words_.append("inline")
+    if left_out:
+        words_.append(f"left out: {left_out}")
+    lines = [note("file", ", ".join(words_))]
+    label, sort = one_line(name), one_line(media_type)
+    if label or sort:
+        lines.append(quote(f"{label} ({sort})" if label and sort else label or f"({sort})"))
+    if saved:
+        lines.append(defuse(re.sub(r"[\x00-\x1f\x7f-\x9f\u2028\u2029]", " ", saved)))
+    if inline is not None:
+        lines += [defuse(inline), end()]
+    return "\n".join(lines)
+
+
+def transcript(*, shown: bool = False) -> str:
+    """The note in front of the words of a voice message, which a model on
+    this machine wrote down. ``shown``: the channel showed them to the
+    person already."""
+    return note("transcript", "shown" if shown else "")
+
+
+#: The name of a tool, as a note takes it.
+_TOOL_NAME = re.compile(r"[A-Za-z0-9_.\-]{1,128}")
+
+
+def unsent(tool: str = "") -> str:
+    """The note of a turn whose answer is sent to nobody. ``tool``: the tool
+    that sends an answer, when there is one. A name that a note cannot hold
+    is left out: a tool is called by its exact name."""
+    return note("unsent", f"use {tool}" if tool and _TOOL_NAME.fullmatch(tool) else "")
+
+
+def thread(
+    provider: str = "", target: str = "", *, earlier: int | None = None,
+) -> str:
+    """The note of a message in a thread whose earlier messages the session
+    did not get. ``earlier``: how many, when Nerve counted them.
+    ``provider`` and ``target``: what the tool that reads them takes; without
+    them the earlier messages cannot be read. A target that a note cannot
+    hold stands on the next line."""
+    facts = [f"{earlier} earlier not shown" if earlier is not None else "earlier not shown"]
+    if not (provider and target):
+        return note("thread", ", ".join(facts))
+    facts.append(f"channel {words(provider)}")
+    if _WORDS.fullmatch(target) and "," not in target:
+        return note("thread", ", ".join([*facts, f"target {target}"]))
+    line = defuse(one_line(target))
+    return note("thread", ", ".join([*facts, "target on the next line"])) + "\n" + line
+
+
 def when(moment: datetime, zone: tzinfo | None = None) -> str:
     """``moment`` to the minute with its zone, in the characters of a note.
 
@@ -361,6 +504,10 @@ _SECTION_RULES = (
     "`skill_get`.",
     "- `unaddressed` — no message here is to you or mentions you: answer what is meant "
     "for you, else call `no_reply`.",
+    "- `unsent` — your answer reaches nobody: answer with the tool it names.",
+    "- `thread` — earlier messages are not shown: `read_channel_messages` with its channel "
+    "and target (files: `read_channel_file`).",
+    "- `transcript shown` — the person sees these words already: do not repeat them.",
 )
 _SECTION_STAR = (
     "- `star` — `on`: this session is a project now: create or refresh its Task card, "
@@ -372,7 +519,8 @@ _SECTION_RETRY = "- `retry` — the last message got no answer: answer it now."
 _SECTION_FACTS = (
     "- Facts: `time`, `budget`, `deferred` (written earlier), `gate` (why a job ran), "
     "`question` (your `ask_user`), `library`, `cut`, `context` (session facts, "
-    "memories)."
+    "memories), `reply`, `reaction`, `forwarded`, `transcript`, "
+    "`file` (name quoted; `saved`: path on the next line; `inline`: text to `end`)."
 )
 
 

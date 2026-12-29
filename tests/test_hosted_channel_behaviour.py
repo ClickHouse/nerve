@@ -31,6 +31,7 @@ import pytest
 import pytest_asyncio
 
 import nerve.config as config_module
+from nerve import notes
 from nerve.agent.backends import claude as claude_backend
 from nerve.agent.engine import AgentEngine
 from nerve.agent.sessions import SessionManager
@@ -42,7 +43,6 @@ from nerve.channels.base import (
     InboundMessage,
     OutboundMessage,
 )
-from nerve.channels.hosted.channel import answer_note, thread_note
 from nerve.channels.hosted.operations import OperationFailed
 from nerve.channels.hosted import providers as providers_module
 from nerve.channels.hosted.providers import (
@@ -426,22 +426,18 @@ class TestToolAnswer:
         run = await turn_of(two, stream, chat_event(text="Please check the report."), turns)
 
         assert kinds(two) == []
-        assert run["user_message"] == (
-            "This message came through fixture_chat. Your answer in this session is not sent to anyone. "
-            "To answer, use the send_reply tool.\n\nPlease check the report."
-        )
+        assert run["user_message"] == f"{notes.note('unsent', 'use send_reply')}\n\nPlease check the report."
         mapping = await two.db.get_channel_session(f"{CHAT}:room-1")
         assert run["session_id"] == mapping["session_id"]
 
-    async def test_without_a_reply_tool_the_note_says_that_nothing_answers(self, two):
+    async def test_without_a_reply_tool_the_note_names_none(self, two):
         stream = await two.stream(advertise=False)
         await announce(stream, CHAT, CHAT_CONNECTION, answer="tool")
 
         run = await turn_of(two, stream, chat_event(text="FYI"), StreamingTurns())
 
         assert kinds(two) == []
-        assert run["user_message"] == f"{answer_note(CHAT)}\n\nFYI"
-        assert answer_note(CHAT).endswith("This channel does not send answers.")
+        assert run["user_message"] == f"{notes.note('unsent')}\n\nFYI"
 
     async def test_the_line_of_a_thread_comes_before_the_note_and_only_where_the_tool_reads(self, two):
         stream = await two.stream(advertise=False)
@@ -456,9 +452,9 @@ class TestToolAnswer:
         slack = await turn_of(two, stream, slack_event(text="FYI", thread="1700000000.000100"), turns)
 
         # The read tool reads no message of the test provider, so no line names it.
-        assert chat["user_message"] == f"{answer_note(CHAT)}\n\nFYI"
-        line = thread_note("slack", "D0DIRECT:1700000000.000100")
-        assert slack["user_message"] == f"{line}\n\n{answer_note('slack')}\n\n{FROM_MEMBER}\nFYI"
+        assert chat["user_message"] == f"{notes.unsent()}\n\nFYI"
+        line = notes.thread("slack", "D0DIRECT:1700000000.000100")
+        assert slack["user_message"] == f"{line}\n\n{notes.unsent()}\n\n{FROM_MEMBER}\nFYI"
 
     async def test_an_error_of_the_turn_is_not_posted(self, two):
         stream = await two.stream(advertise=False)
@@ -781,7 +777,7 @@ class TestToolAnswerInTheSession:
         assert (await hosted.acknowledged(inbox_id))[inbox_id] == "accepted"
         said = await transcript(hosted.db, f"{CHAT}:room-1", 2)
         assert said == [
-            ("user", f"{answer_note(CHAT, 'send_reply')}\n\nPlease check the report."),
+            ("user", f"{notes.unsent('send_reply')}\n\nPlease check the report."),
             ("assistant", "ok"),
         ]
         await asyncio.sleep(0.3)
@@ -803,7 +799,7 @@ class TestToolAnswerInTheSession:
             # As after a restart: the channel no longer knows that it asked for the session.
             hosted.runtime.channels["slack"]._thread_checked.clear()
 
-        note = thread_note("slack", "C_FIXTURE_CHANNEL:1700000500.000100")
+        note = notes.thread("slack", "C_FIXTURE_CHANNEL:1700000500.000100")
         assert said == [
             ("user", f"{note}\n\n{FROM_MEMBER}\nis it done?"), ("assistant", "ok"),
             ("user", f"{FROM_MEMBER}\nand now?"), ("assistant", "ok"),

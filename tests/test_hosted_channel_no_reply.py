@@ -36,7 +36,6 @@ from nerve import notes
 from nerve.agent.engine import SessionClosedError, _current_turn_options
 from nerve.agent.streaming import broadcaster
 from nerve.agent.tools.handlers import build_default_registry
-from nerve.channels.hosted.channel import answer_note
 
 from tests.fake_channel_gateway import CONNECTION_ID, FROM_MEMBER, message_event
 from tests.run_listener import run_listener
@@ -184,7 +183,7 @@ class TestTheNote:
         run = await deliver(hosted, stream, reaction_to(direct("good morning")))
 
         assert turns.notes == [None, _unaddressed()]
-        assert run["user_message"] == f'{FROM_MEMBER}\n[Reaction: thumbsup on message: "good morning"]'
+        assert run["user_message"] == f"{FROM_MEMBER}\n{notes.reaction('thumbsup', 'good morning')}"
 
     async def test_a_reply_under_a_notification_card_does_not_have_it(self, notifying):
         """The reply answers the agent's own notification: it is written to the agent without a mention.
@@ -229,7 +228,7 @@ class TestTheNote:
         run = await deliver(hosted, stream, reply())
 
         assert turns.notes == [None]
-        assert run["user_message"] == f"{answer_note('slack')}\n\n{FROM_MEMBER}\nis it done?"
+        assert run["user_message"] == f"{notes.unsent()}\n\n{FROM_MEMBER}\nis it done?"
 
 
 class TestWhatTheTurnPosts:

@@ -29,10 +29,10 @@ from websockets.asyncio.client import connect
 from websockets.exceptions import ConnectionClosed, InvalidStatus
 
 import nerve.config as config_module
+from nerve import notes
 from nerve.agent.sessions import SessionManager
 from nerve.channels.base import OutboundRefused
 from nerve.channels.hosted.attachments import MAX_FILE_BYTES, identify_file
-from nerve.channels.hosted.channel import thread_note
 from nerve.channels.hosted.contract.model import MAX_TRANSFER_BYTES
 from nerve.channels.hosted.intake import ReaderSettings
 from nerve.channels.hosted.operations import OperationTiming
@@ -520,7 +520,7 @@ class TestInvoke:
         assert (await hosted.acknowledged(inbox_id))[inbox_id] == "accepted"
         await hosted.turns.wait_for(1)
         assert await hosted.db.get_channel_session("slack:C_FIXTURE_CHANNEL:1700000500.000100")
-        note = thread_note("slack", "C_FIXTURE_CHANNEL:1700000500.000100")
+        note = notes.thread("slack", "C_FIXTURE_CHANNEL:1700000500.000100")
         assert hosted.turns.runs[0]["user_message"] == f"{note}\n\n{FROM_MEMBER}\nis it done?"
 
     async def test_a_reply_in_a_thread_with_a_session_continues_it(self, hosted):
@@ -687,7 +687,9 @@ class TestThreadNote:
     """
 
     THREAD = "1700000500.000100"
-    NOTE = thread_note("slack", f"C_FIXTURE_CHANNEL:{THREAD}")
+    @property
+    def note(self) -> str:
+        return notes.thread("slack", f"C_FIXTURE_CHANNEL:{self.THREAD}")
 
     @staticmethod
     async def turn(hosted: Hosted, stream: FakeStream, **event: Any) -> dict[str, Any]:
@@ -704,12 +706,10 @@ class TestThreadNote:
 
         run = await self.turn(hosted, stream, text="is it done?", message_id="1700000500.000200", thread=self.THREAD)
 
-        assert self.NOTE == (
-            "This message is a reply in a thread, and the earlier messages of the thread are not included. "
-            'To read them, call read_channel_messages with channel "slack" and target '
-            '"C_FIXTURE_CHANNEL:1700000500.000100". Their files can be read with read_channel_file.'
+        assert self.note == notes.note(
+            "thread", "earlier not shown, channel slack, target C_FIXTURE_CHANNEL:1700000500.000100",
         )
-        assert run["user_message"] == f"{self.NOTE}\n\n{FROM_MEMBER}\nis it done?"
+        assert run["user_message"] == f"{self.note}\n\n{FROM_MEMBER}\nis it done?"
         mapping = await hosted.db.get_channel_session(f"slack:C_FIXTURE_CHANNEL:{self.THREAD}")
         assert run["session_id"] == mapping["session_id"]
 
@@ -727,7 +727,7 @@ class TestThreadNote:
         await hosted.turns.wait_for(1)
         await asyncio.sleep(0.2)
         assert "\n\n".join(run["user_message"] for run in hosted.turns.runs) == (
-            f"{self.NOTE}\n\n{FROM_MEMBER}\nfirst\n\n{FROM_MEMBER}\nsecond"
+            f"{self.note}\n\n{FROM_MEMBER}\nfirst\n\n{FROM_MEMBER}\nsecond"
         )
 
     async def test_the_root_of_a_thread_has_no_line(self, hosted):
@@ -756,7 +756,7 @@ class TestThreadNote:
             message_id="1700000500.000200", thread=self.THREAD,
         )
 
-        assert run["user_message"] == f"{thread_note('slack', f'D0DIRECT:{self.THREAD}')}\n\n{FROM_MEMBER}\nand this?"
+        assert run["user_message"] == f"{notes.thread('slack', f'D0DIRECT:{self.THREAD}')}\n\n{FROM_MEMBER}\nand this?"
         mapping = await hosted.db.get_channel_session(f"slack:D0DIRECT:{self.THREAD}")
         assert mapping["session_id"] == run["session_id"]
 

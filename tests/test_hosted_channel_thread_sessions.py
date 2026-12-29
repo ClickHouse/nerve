@@ -11,7 +11,7 @@ agent turn.
 Covered here: a message and a reaction in a thread whose session is idle
 past the sticky period, on a connection that reads messages and on one that
 does not; the session that starts after the old one is archived, with the
-line that names the call that reads the thread; a session that is archived
+note that names the target that reads the thread; a session that is archived
 just before a turn of its thread; a top-level direct message with its
 answer, the next one, and a reply in a thread; and a reaction on a top-level
 post of the agent. A direct conversation without threads is in
@@ -25,9 +25,9 @@ from typing import Any
 import pytest
 import pytest_asyncio
 
+from nerve import notes
 from nerve.agent.engine import SessionClosedError
 from nerve.channels.base import OutboundMessage
-from nerve.channels.hosted.channel import thread_note
 
 from tests.fake_channel_gateway import FROM_MEMBER, message_event
 from tests.test_hosted_channel import Hosted, Turns, start_hosted, stop_hosted
@@ -42,7 +42,6 @@ pytestmark = pytest.mark.asyncio
 CHANNEL = "C0123ABCD"
 THREAD = "1700000000.000100"
 KEY = f"slack:{CHANNEL}:{THREAD}"
-REACTION = f'{FROM_MEMBER}\n[Reaction: thumbsup on message: "is it done?"]'
 DIRECT = "D0123ABCD"
 
 
@@ -64,6 +63,11 @@ async def open_stream(hosted: Hosted, *, reads: bool):
     return stream
 
 
+def reaction_text() -> str:
+    """The text of the turn of a reaction on that reply."""
+    return f"{FROM_MEMBER}\n{notes.reaction('thumbsup', 'is it done?')}"
+
+
 def reply(text: str = "is it done?", message_id: str = "1700000000.000200") -> dict[str, Any]:
     """A message in the thread."""
     return message_event(text=text, conversation=CHANNEL, message_id=message_id, thread=THREAD)
@@ -72,7 +76,7 @@ def reply(text: str = "is it done?", message_id: str = "1700000000.000200") -> d
 def following(kind: str) -> tuple[dict[str, Any], str]:
     """The event that follows the first reply, a message or a reaction on that reply, and the text of its turn."""
     if kind == "reaction":
-        return reaction_to(reply()), REACTION
+        return reaction_to(reply()), reaction_text()
     return reply("and now?", "1700000000.000300"), f"{FROM_MEMBER}\nand now?"
 
 
@@ -99,11 +103,9 @@ class TestThreadKeepsItsSession:
         run = await deliver(hosted, stream, event)
 
         assert run["session_id"] == await session_of(hosted, KEY) != first["session_id"]
-        # A turn that starts a session in the middle of a thread names the call that reads the thread,
-        # and the line of a reaction says that the reaction is on a message of the thread.
-        note = thread_note("slack", f"{CHANNEL}:{THREAD}", reaction=kind == "reaction")
+        # A turn that starts a session in the middle of a thread names the target that reads the thread.
+        note = notes.thread("slack", f"{CHANNEL}:{THREAD}")
         assert run["user_message"] == (f"{note}\n\n{text}" if reads else text)
-        assert note.startswith("This reaction is on" if kind == "reaction" else "This message is a reply")
 
 
 class ClosingTurns(Turns):
@@ -130,7 +132,7 @@ class TestSessionClosesBeforeTheTurn:
         run = await deliver(hosted, stream, reaction_to(reply()))
 
         assert run["session_id"] == await session_of(hosted, KEY) != first["session_id"]
-        assert run["user_message"] == REACTION
+        assert run["user_message"] == reaction_text()
         # The message that the reaction is on roots no thread.
         assert await session_of(hosted, f"slack:{CHANNEL}:{reply()['message']['id']}") is None
 
@@ -191,7 +193,6 @@ class TestDirectConversationInThreads:
         assert post["destination"] == {"conversation": {"id": DIRECT}}
         assert run["session_id"] == await session_of(hosted, f"slack:{DIRECT}:{FIRST_MESSAGE_ID}")
         assert await session_of(hosted, f"slack:{DIRECT}") is None
-        line = thread_note("slack", f"{DIRECT}:{FIRST_MESSAGE_ID}", reaction=True)
-        assert run["user_message"] == (
-            f'{line}\n\n{FROM_MEMBER}\n[Reaction: thumbsup on message: "The report is ready."]'
-        )
+        line = notes.thread("slack", f"{DIRECT}:{FIRST_MESSAGE_ID}")
+        reaction = notes.reaction("thumbsup", "The report is ready.")
+        assert run["user_message"] == f"{line}\n\n{FROM_MEMBER}\n{reaction}"

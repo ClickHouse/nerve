@@ -23,9 +23,9 @@ from typing import Any
 import pytest
 import pytest_asyncio
 
+from nerve import notes
 from nerve.agent.engine import SessionClosedError
 from nerve.channels.hosted import providers as providers_module
-from nerve.channels.hosted.channel import thread_note
 from nerve.channels.hosted.providers import EMAIL, SLACK
 from nerve.gateway.auth import AUTH_MODE_ENV, AUTH_MODE_EXTERNAL, pin_auth_mode
 
@@ -213,9 +213,10 @@ class TestReplyUnderACard:
         uploads = (hosted.config.workspace / ".uploads" / RAISED).resolve()
         [saved] = list(uploads.iterdir())
         assert run["session_id"] == RAISED
-        assert run["user_message"].startswith(
-            f"{FROM_MEMBER}\n[File: rollback.log (0 KB, text/plain)]\n[Saved to {saved}]\n```\nrollback log\n```",
+        log = notes.file(
+            "file", "0 KB", name="rollback.log", media_type="text/plain", saved=str(saved), inline="rollback log",
         )
+        assert run["user_message"].startswith(f"{FROM_MEMBER}\n{log}")
         assert saved.read_bytes() == b"rollback log"
 
     async def test_the_turn_runs_as_the_person_who_replied(self, external, hosted):
@@ -254,7 +255,7 @@ class TestReplyUnderACard:
         run = await deliver(hosted, stream, thread_reply(conversation, card_id))
 
         # The reply starts a session in the middle of its thread, as a reply under any other message does.
-        note = thread_note("slack", f"{conversation}:{card_id}")
+        note = notes.thread("slack", f"{conversation}:{card_id}")
         assert run["user_message"] == f"{note}\n\n{FROM_MEMBER}\nroll it back"
         assert run["session_id"] == await session_of(hosted, f"slack:{conversation}:{card_id}") != RAISED
 
@@ -437,7 +438,7 @@ class TestSessionClosesBeforeTheTurn:
         # A reaction to the reply goes where the reply went.
         reaction = await deliver(hosted, stream, reaction_to(reply))
         assert reaction["session_id"] == conversation_session
-        assert reaction["user_message"] == f'{FROM_MEMBER}\n[Reaction: thumbsup on message: "roll it back"]'
+        assert reaction["user_message"] == f"{FROM_MEMBER}\n{notes.reaction('thumbsup', 'roll it back')}"
 
     async def test_a_session_deleted_while_the_turn_starts_does_not_lose_the_reply(self, hosted, monkeypatch):
         stream = await notify_stream(hosted)
@@ -477,7 +478,7 @@ class TestSessionClosesBeforeTheTurn:
         assert run["session_id"] == await session_of(hosted, f"slack:{MEMBER_DM}:{COPY_THREAD}") != RAISED
         assert await saved_files(hosted, run["session_id"]) == {"rollback.log": b"rollback log"}
         [saved] = list((hosted.config.workspace / ".uploads" / run["session_id"]).resolve().iterdir())
-        assert f"[Saved to {saved}]" in run["user_message"]
+        assert f"\n{saved}\n" in run["user_message"]
         assert await saved_files(hosted, RAISED) == {}
         assert not (hosted.config.workspace / ".uploads" / RAISED).exists()
 

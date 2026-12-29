@@ -26,7 +26,7 @@ from typing import Any
 import pytest
 import pytest_asyncio
 
-from nerve.channels.hosted.channel import answer_note, thread_note
+from nerve import notes
 from nerve.gateway.auth import AUTH_MODE_ENV, AUTH_MODE_EXTERNAL, pin_auth_mode
 
 from tests.fake_channel_gateway import CONNECTION_ID, FROM_MEMBER, MESSAGE_EVENT, from_member_in, message_event
@@ -90,7 +90,7 @@ class TestAuthorLine:
         reaction = await deliver(hosted, stream, by_jane(reaction_to(reply())))
 
         assert message["user_message"] == f"{FROM_MEMBER}\nis it done?"
-        assert reaction["user_message"] == f'{FROM_JANE}\n[Reaction: thumbsup on message: "is it done?"]'
+        assert reaction["user_message"] == f"{FROM_JANE}\n{notes.reaction('thumbsup', 'is it done?')}"
 
     async def test_each_turn_of_two_people_in_one_thread_names_its_own_author(self, hosted):
         stream = await open_stream(hosted, reads=False)
@@ -113,7 +113,7 @@ class TestWhatComesBeforeTheLine:
 
         run = await deliver(hosted, stream, reply())
 
-        assert run["user_message"] == f"{thread_note('slack', f'{CHANNEL}:{THREAD}')}\n\n{FROM_MEMBER}\nis it done?"
+        assert run["user_message"] == f"{notes.thread('slack', f'{CHANNEL}:{THREAD}')}\n\n{FROM_MEMBER}\nis it done?"
 
     async def test_the_note_of_the_tool_answer_mode_comes_before_it(self, hosted):
         stream = await hosted.stream(advertise=False)
@@ -121,7 +121,7 @@ class TestWhatComesBeforeTheLine:
 
         run = await deliver(hosted, stream, direct("what is on today?"))
 
-        assert run["user_message"] == f"{answer_note('slack')}\n\n{FROM_MEMBER}\nwhat is on today?"
+        assert run["user_message"] == f"{notes.unsent()}\n\n{FROM_MEMBER}\nwhat is on today?"
 
     @pytest.mark.parametrize(("said", "end"), [
         ("see the log", "\n\nsee the log"), ("", ""),
@@ -132,10 +132,11 @@ class TestWhatComesBeforeTheLine:
 
         text = (await deliver(hosted, stream, {**direct(said), "attachments": [LOG]}))["user_message"]
 
-        assert text == (
-            f"{FROM_MEMBER}\n[File: rollback.log (0 KB, text/plain)]\n"
-            f"[Saved to {saved_line(text, 'rollback.log')}]\n```\nrollback log\n```{end}"
+        log = notes.file(
+            "file", "0 KB", name="rollback.log", media_type="text/plain",
+            saved=str(saved_line(text, "rollback.log (text/plain)")), inline="rollback log",
         )
+        assert text == f"{FROM_MEMBER}\n{log}{end}"
 
 
 class TestNameInTheLine:
@@ -207,7 +208,7 @@ class TestTargetInTheLine:
 
         line = from_member_in(f"{CHANNEL}:{THREAD}")
         assert message["user_message"] == f"{line}\nis it done?"
-        assert reaction["user_message"] == f'{line}\n[Reaction: thumbsup on message: "is it done?"]'
+        assert reaction["user_message"] == f"{line}\n{notes.reaction('thumbsup', 'is it done?')}"
 
     async def test_a_top_level_direct_message_names_the_thread_that_it_roots(self, posting):
         stream = await open_stream(posting, reads=False)
@@ -222,7 +223,7 @@ class TestTargetInTheLine:
         run = await deliver(posting, stream, reply())
 
         target = f"{CHANNEL}:{THREAD}"
-        assert run["user_message"] == f"{thread_note('slack', target)}\n\n{from_member_in(target)}\nis it done?"
+        assert run["user_message"] == f"{notes.thread('slack', target)}\n\n{from_member_in(target)}\nis it done?"
 
     async def test_the_switch_is_read_for_each_turn(self, posting):
         stream = await open_stream(posting, reads=False)

@@ -1759,7 +1759,7 @@ carry text. A `.png` or `.ico` has to be committed by a human.
 | `telegram.allowed_users` | list[int] | `[]` | User IDs allowed to use the bot in private and group chats |
 | `telegram.stream_mode` | string | `partial` | `partial` (edit msgs) or `full` |
 | `telegram.reply_routes_to_origin_session` | bool | `true` | A reply routes to the session that produced the replied-to message (and makes it active); a reply that cannot be tied to a live session is refused with a hint. `/new <message>` is the escape hatch: it starts a fresh session with that message, reply or not. `false` restores the old behaviour: a reply is context-only and lands in the active session. The message→session map is stored in the database (`channel_reply_routes`, kept 90 days) whether the flag is on or off, so it survives a restart and turning the flag back on covers earlier messages. Either way, a reply to a pending `ask_user` card answers the question, like `/reply` |
-| `telegram.save_attachments` | bool | `true` | Save each file the user sends the bot — a photo, a document of any type, a voice message, audio, a video, a video note or a GIF, on the message, on the message it replies to or on any part of an album — in the landing session's upload directory, `<workspace>/.uploads/<session id>/`, and name the saved path in the turn (`[Saved to …]`), so the agent can open it with its tools. A file the session already has is not fetched again; a file over the Bot API's 20 MB download limit is named but not saved. Saved files are recorded like web UI uploads: deleting the session in the web UI or the API deletes them, archiving it does not, and nothing else prunes them, so they take disk space until then. The documents of an album are saved and named but not read inline. A PDF that would take the message over 50 pages of PDF, the most that one message sends to the model, is not attached either: the turn gives a note instead, with the saved path when the file was saved. `false` writes nothing to disk: the turn names the attachment and carries only what is read inline (photos, images, PDFs, text files, ZIP contents). Voice messages, audio, video and video notes reach the agent with either value |
+| `telegram.save_attachments` | bool | `true` | Save each file the user sends the bot — a photo, a document of any type, a voice message, audio, a video, a video note or a GIF, on the message, on the message it replies to or on any part of an album — in the landing session's upload directory, `<workspace>/.uploads/<session id>/`, and give the saved path in the turn (the `file` note of the file says `saved`, and the path is on the line after its name; see [notes.md](notes.md)), so the agent can open it with its tools. A file the session already has is not fetched again; a file over the Bot API's 20 MB download limit is named but not saved. Saved files are recorded like web UI uploads: deleting the session in the web UI or the API deletes them, archiving it does not, and nothing else prunes them, so they take disk space until then. The documents of an album are saved and named but not read inline. A PDF that would take the message over 50 pages of PDF, the most that one message sends to the model, is not attached either: the turn gives a note instead, with the saved path when the file was saved. `false` writes nothing to disk: the turn names the attachment and carries only what is read inline (photos, images, PDFs, text files, ZIP contents). Voice messages, audio, video and video notes reach the agent with either value |
 
 ### Notification sink
 
@@ -1876,7 +1876,8 @@ What the agent gets:
   the transcript (`🎙 …`), sent by the channel rather than the agent, and the
   transcript is the message the agent acts on.
 - One with a caption, a forwarded one (someone else's speech), or the one a
-  message replies to: a `[Transcript: …]` line beside the file, and no echo.
+  message replies to: a `transcript` note with the transcript as a quote,
+  below the note of the file, and no echo.
 - Audio over 20 minutes is not transcribed. The timeout grows with the
   audio, to three times its length.
 
@@ -2010,11 +2011,12 @@ The session of a thread does not see such a post, and a person's next
 message in the thread may answer it. The same holds for the messages of bots
 and apps, and of people who cannot address the agent: the agent is given
 only the messages of its members. In hosted mode, a turn in a thread that
-got such messages since its last turn starts with one line, the same for
-every kind of message:
+got such messages since its last turn starts with one note
+([notes.md](notes.md)), the same for every kind of message. It gives their
+number, and the channel and the target that `read_channel_messages` takes:
 
 ```
-Before the message below, 3 more messages were posted in this thread and not given to you. To read them, call read_channel_messages with channel "slack" and target "C0123ABCD:1700000000.000100".
+[nerve:KEY thread 3 earlier not shown, channel slack, target C0123ABCD:1700000000.000100]
 ```
 
 Nerve counts the posts that other sessions of the agent make in the thread,
@@ -2201,12 +2203,12 @@ message.
 A message that the gateway admits as a reply in a thread starts its turn
 without the earlier messages of the thread. When the message is the first
 one of its session and its connection advertises `history_read`, the text
-of the turn starts with one line: "This message is a reply in a thread, and
-the earlier messages of the thread are not included. To read them, call
-read_channel_messages with channel "slack" and target "*conversation
-ID*:*thread*". Their files can be read with read_channel_file." A reaction
-that is the first message of its session, for
-example after the session of its thread was archived, gets the same line,
+of the turn starts with one note: `[nerve:KEY thread earlier not shown,
+channel slack, target CONVERSATION:THREAD]`. The list of kinds in the
+system prompt tells the agent that `read_channel_messages` reads the
+earlier messages with that channel and target, and `read_channel_file`
+their files. A reaction that is the first message of its session, for
+example after the session of its thread was archived, gets the same note,
 with the thread of the message that it is on. A later message of the
 session, the message that roots a thread, and a reply to a notification
 card, which goes to the session that raised the notification, get no such
@@ -2236,10 +2238,10 @@ Thus the files stay on disk until their session is deleted, and an email
 conversation keeps one session. A saved file's name on disk is a random ID
 and the extension of its name, so that tool logs do not show the sender's
 file name; the turn gives the name, and the upload record keeps it. The
-turn names each saved path (`[Saved to …]`), so the agent can open the file
+`file` note of each file gives its saved path, so the agent can open the file
 with its tools. The Socket Mode rules then apply: text files go into the
 prompt, images and PDFs are attached, ZIP files are unpacked one level, and
-any other file is a line with its name, size and type. What the files of
+any other file is a note with its size, and its name and type quoted. What the files of
 one message put into the prompt is at most 16 MiB together: inline text as
 UTF-8, the bytes of images and PDFs, and what a ZIP file shows, its listing
 and its content. A text file over 512 KB, an image over the model's 5 MB
@@ -2327,11 +2329,11 @@ Slack connections post, and every turn of Slack has a thread, which keeps
 its session in either mode, so a gateway that sends no behaviour changes
 nothing. The email connection answers with `tool`, names the reply
 tool, and keeps its sessions. A connection whose capabilities Nerve does not
-have has the defaults. In `tool` mode, Nerve puts one line before the
-text of the turn: "This message came through *provider*. Your answer in this
-session is not sent to anyone. To answer, use the *reply tool* tool."
-Without a reply tool, the line ends with "This channel does not send
-answers."
+have has the defaults. In `tool` mode, Nerve puts one note before the
+text of the turn: `[nerve:KEY unsent use REPLY_TOOL]`, or `[nerve:KEY
+unsent]` without a reply tool. The list of kinds in the system prompt says
+what it means: the answer of the turn reaches nobody, and the tool that the
+note names sends one.
 
 Each hosted chat provider has its own switch. While a provider is switched
 off, Nerve rejects its events and continues to read the events of the other

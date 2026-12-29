@@ -9,6 +9,9 @@ Every limit here is checked against the archive's own directory before any
 entry is read, and the read itself is bounded as well, because a ZIP header
 can under-report an entry's size. An entry past a limit is refused with a
 line saying so; nothing is silently cut short.
+
+What the archive holds is told in notes (:mod:`nerve.notes`). The names and
+the texts of its entries are the sender's, so they are defused here.
 """
 
 from __future__ import annotations
@@ -18,6 +21,7 @@ import io
 import logging
 import zipfile
 
+from nerve import notes
 from nerve.channels.uploads import label_text
 
 logger = logging.getLogger(__name__)
@@ -75,8 +79,15 @@ def _read_bounded(zf: zipfile.ZipFile, info: zipfile.ZipInfo, limit: int) -> byt
     return raw
 
 
-def _refusal(info: zipfile.ZipInfo, reason: str) -> str:
-    return f"- {label_text(info.filename)} ({info.file_size} bytes) [{reason}]"
+def _listed(info: zipfile.ZipInfo, remark: str = "") -> str:
+    """The line of an entry in the listing. ``remark``: what it is, or why
+    it was not read."""
+    line = f"- {label_text(info.filename)} ({info.file_size} bytes)"
+    return f"{line} {remark}" if remark else line
+
+
+def _invalid(meta_line: str) -> str:
+    return f"{meta_line}\n{notes.file('archive', left_out='invalid or corrupted')}"
 
 
 def extract_zip(
@@ -85,20 +96,25 @@ def extract_zip(
     """Unpack a ZIP one level — text inline, images and PDFs as blocks.
 
     Returns ``(content_blocks, context_text)``. ``meta_line`` is the caller's
-    one-line description of the archive and heads the context text. The
-    entries read are at most *budget* bytes together, and never more than
-    :data:`MAX_TOTAL_SIZE`. Entry names are the sender's text: the listing
-    shows each one on one line (:func:`label_text`), and the logs give sizes
-    only.
+    note of the archive and heads the context text as it is: the caller has
+    defused what the sender wrote in it. A note with the number of entries
+    and the listing as one quote follow, then each inlined text entry with a
+    note of its own. The entries read are at most *budget* bytes together,
+    and never more than :data:`MAX_TOTAL_SIZE`. Entry names are the sender's
+    text: the listing shows each one on one line (:func:`label_text`), and
+    the logs give sizes only.
     """
     budget = min(budget, MAX_TOTAL_SIZE)
     buf = io.BytesIO(data)
     if not zipfile.is_zipfile(buf):
-        return [], f"{meta_line}\n(Invalid or corrupted ZIP archive)"
+        return [], _invalid(meta_line)
     buf.seek(0)
 
     blocks: list[dict[str, str]] = []
-    parts: list[str] = [meta_line]
+    # The entries that are not inlined, one line each, and the notes of the
+    # inlined ones.
+    listing: list[str] = []
+    inlined: list[str] = []
     try:
         with zipfile.ZipFile(buf) as zf:
             entries = [
@@ -106,17 +122,16 @@ def extract_zip(
                 if not i.is_dir() and not i.filename.startswith("__MACOSX/")
             ]
             if len(entries) > MAX_ENTRIES:
-                return [], (
-                    f"{meta_line}\n(Archive holds {len(entries)} files; "
-                    f"the limit is {MAX_ENTRIES})"
+                refused = notes.file(
+                    "archive", f"{len(entries)} entries",
+                    left_out=f"more than {MAX_ENTRIES} entries",
                 )
+                return [], f"{meta_line}\n{refused}"
 
-            parts.append(f"Archive contains {len(entries)} file(s):")
             total_text = 0
             total_read = 0
             for info in entries:
                 name = info.filename
-                shown = label_text(name)
                 size = info.file_size
                 ext = ""
                 if "." in name.rsplit("/", 1)[-1]:
@@ -124,13 +139,13 @@ def extract_zip(
                 wanted = ext in TEXT_EXTENSIONS or ext in IMAGE_EXT_TO_MIME or ext == ".pdf"
 
                 if not wanted:
-                    parts.append(f"- {shown} ({size} bytes)")
+                    listing.append(_listed(info))
                     continue
 
                 # Every bound below is read off the central directory, so a
                 # refusal costs nothing but the listing itself.
                 if size > MAX_ENTRY_SIZE:
-                    parts.append(_refusal(info, "too large to read"))
+                    listing.append(_listed(info, "too large to read"))
                     continue
                 if (
                     size > RATIO_FLOOR
@@ -141,15 +156,15 @@ def extract_zip(
                         "Refusing a ZIP entry: %d bytes from %d compressed",
                         size, info.compress_size,
                     )
-                    parts.append(_refusal(info, "compression ratio too high"))
+                    listing.append(_listed(info, "compression ratio too high"))
                     continue
                 # The type-specific budget is checked first so a refusal names
                 # the limit the entry actually hit.
                 if ext in TEXT_EXTENSIONS and total_text + size > MAX_TEXT_SIZE:
-                    parts.append(_refusal(info, "text, too large to inline"))
+                    listing.append(_listed(info, "text, too large to inline"))
                     continue
                 if total_read + size > budget:
-                    parts.append(_refusal(info, "archive size budget spent"))
+                    listing.append(_listed(info, "archive size budget spent"))
                     continue
 
                 try:
@@ -159,23 +174,23 @@ def extract_zip(
                         "Refusing a ZIP entry: it expands past the %d bytes "
                         "its header declares", size,
                     )
-                    parts.append(_refusal(info, "larger than it declares"))
+                    listing.append(_listed(info, "larger than it declares"))
                     continue
                 except RuntimeError:
                     # A password-protected archive fails the same way on
                     # every entry, so it is reported once, below.
                     raise
                 except Exception:
-                    parts.append(_refusal(info, "read error"))
+                    listing.append(_listed(info, "read error"))
                     continue
                 total_read += len(raw)
 
                 if ext in TEXT_EXTENSIONS:
                     total_text += len(raw)
-                    parts.append(
-                        f"--- {shown} ({size} bytes) ---\n"
-                        f"```\n{raw.decode('utf-8', errors='replace')}\n```"
-                    )
+                    inlined.append(notes.file(
+                        "archive entry", f"{size} bytes", name=name,
+                        inline=raw.decode("utf-8", errors="replace"),
+                    ))
                 else:
                     is_pdf = ext == ".pdf"
                     blocks.append({
@@ -185,13 +200,16 @@ def extract_zip(
                         ),
                         "data": base64.b64encode(raw).decode("utf-8"),
                     })
-                    parts.append(
-                        f"- {shown} ({size} bytes) [{'PDF' if is_pdf else 'image'}]"
-                    )
+                    listing.append(_listed(info, "PDF" if is_pdf else "image"))
     except zipfile.BadZipFile:
-        return [], f"{meta_line}\n(Invalid or corrupted ZIP archive)"
+        return [], _invalid(meta_line)
     except RuntimeError as e:
         # Password-protected archives.
-        return [], f"{meta_line}\n(Cannot extract: {e})"
+        # The error names an entry.
+        failed = notes.file("archive", left_out="cannot extract")
+        return [], f"{meta_line}\n{failed}\n{notes.quote(str(e))}"
 
-    return blocks, "\n".join(parts)
+    parts = [meta_line, notes.note("file", f"archive, {len(entries)} entries")]
+    if listing:
+        parts.append(notes.quote("\n".join(listing)))
+    return blocks, "\n".join([*parts, *inlined])

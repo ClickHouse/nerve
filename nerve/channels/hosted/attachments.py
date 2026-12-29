@@ -1,14 +1,15 @@
 """Attachments of hosted events: read them, save them, and turn them into prompt input.
 
 Nerve reads each file of up to :data:`MAX_FILE_BYTES` and saves it in the
-workspace, and the file's line in the prompt names the saved path. The
-prompt rules follow the self-hosted Slack channel. Text files are put in the
-prompt text, images and PDFs become base64 blocks, ZIP files are unpacked
-one level by :func:`extract_zip`, and any other file gets a metadata line
-only. A file that is too large for the prompt keeps its line and its path,
-and the agent can open the saved file with its tools. Nerve never reads more
-than the limits below, also when the event does not give the size. File
-names and media types are the sender's text: each shows on one line.
+workspace, and a note in the prompt (:func:`nerve.notes.file`) describes the
+file and gives the saved path. The prompt rules follow the self-hosted Slack
+channel. Text files are put in the prompt text, images and PDFs become base64
+blocks, ZIP files are unpacked one level by :func:`extract_zip`, and any other
+file gets its note only. A file that is too large for the prompt keeps its
+note and its path, and the agent can open the saved file with its tools. Nerve
+never reads more than the limits below, also when the event does not give the
+size. The name, the media type and the text of a file are the sender's: they
+stand after the note, defused.
 """
 
 from __future__ import annotations
@@ -18,6 +19,7 @@ import codecs
 from pathlib import Path
 from typing import Awaitable, Callable
 
+from nerve import notes
 from nerve.agent.backends.images import MAX_IMAGE_BYTES
 from nerve.channels.archives import IMAGE_EXT_TO_MIME, MAX_TEXT_SIZE, TEXT_EXTENSIONS, extract_zip
 from nerve.channels.hosted.contract.model import AttachmentReference
@@ -34,8 +36,8 @@ MAX_MESSAGE_BYTES = 48_000_000
 # file shows. The base64 text of the blocks is 4/3 of the bytes, so one
 # message gives at most about 22.4 MB, below the model's request limit of
 # 32 MB. A turn that joins several messages, and the earlier turns of the
-# session, add to the request. A file that does not fit keeps its metadata
-# line and its saved path.
+# session, add to the request. A file that does not fit keeps its note and
+# its saved path.
 MAX_INLINE_BYTES = 16 * 1024 * 1024
 # What a ZIP file shows besides the bytes of its entries: its listing, and
 # the text of entries that are not UTF-8. The entries get the rest of the
@@ -52,6 +54,19 @@ Saver = Callable[[AttachmentReference, bytes], Awaitable[Path | None]]
 
 def _size_text(size: int) -> str:
     return f"{size / 1024:.0f} KB" if size < 1_000_000 else f"{size / 1_000_000:.1f} MB"
+
+
+def _file_note(
+    attachment: AttachmentReference, size: int | None, *,
+    saved: Path | None = None, inline: str | None = None, left_out: str = "",
+) -> str:
+    """The note of a file of a message, with what follows it. *size* is
+    ``None`` while Nerve does not know it: the note then gives no size."""
+    return notes.file(
+        "file", "" if size is None else _size_text(size),
+        name=label_text(attachment.name), media_type=label_text(attachment.media_type),
+        saved=None if saved is None else str(saved), inline=inline, left_out=left_out,
+    )
 
 
 def file_label(attachment: AttachmentReference) -> str:
@@ -115,8 +130,8 @@ async def extract_attachments(
     Each file is read up to :data:`MAX_FILE_BYTES`, or up to one byte past
     it when the event does not give the size, so a file that is too large is
     refused, not cut. A file that ends before the size that the event gives
-    is not complete. Each complete file is saved, and its line names the
-    saved path. When a read fails, the file gets its metadata line only.
+    is not complete. Each complete file is saved, and its note gives the
+    saved path. When a read fails, the file gets its note only.
 
     Two budgets bound one message. The reads take at most
     :data:`MAX_MESSAGE_BYTES`: a read takes its whole length before it starts
@@ -130,33 +145,36 @@ async def extract_attachments(
     budget = MAX_MESSAGE_BYTES
     inline = MAX_INLINE_BYTES
     for attachment in attachments:
-        name = label_text(attachment.name) or "unnamed"
+        name = label_text(attachment.name)
         media_type = label_text(attachment.media_type)
         size = attachment.size_bytes
-        meta = f"[File: {name} ({_size_text(size)}, {media_type or 'unknown type'})]"
+        # The size as the event gives it; 0 is a size that it does not give.
+        given = size or None
         if size > MAX_FILE_BYTES:
-            parts.append(f"{meta}\n(Too large or not downloadable)")
+            parts.append(_file_note(attachment, given, left_out="too large or not downloadable"))
             continue
         # One byte more than the limit tells a file of unknown size that is
         # too large from one that fits.
         length = size or MAX_FILE_BYTES + 1
         if length > budget:
-            parts.append(f"{meta}\n(Skipped: the message's files are too large together)")
+            parts.append(_file_note(
+                attachment, given, left_out="the files of the message are too large together",
+            ))
             continue
         budget -= length
         data = await read(attachment, length)
         if data is not None:
             budget += length - len(data)
         if data is None or (size and len(data) != size):
-            parts.append(meta)
+            parts.append(_file_note(attachment, given))
             continue
         if len(data) > MAX_FILE_BYTES:
-            parts.append(f"{meta}\n(Too large or not downloadable)")
+            parts.append(_file_note(attachment, given, left_out="too large or not downloadable"))
             continue
         saved = await save(attachment, data)
-        head = f"{meta}\n[Saved to {saved}]" if saved is not None else meta
+        head = _file_note(attachment, len(data), saved=saved)
         kind = _kind(name, media_type)
-        too_large = f"{head}\n(Too large to inline: {_size_text(len(data))})"
+        too_large = _file_note(attachment, len(data), saved=saved, left_out="too large to inline")
         if kind == "zip":
             zip_blocks, zip_text = extract_zip(data, head, inline - ZIP_LISTING_ROOM)
             cost = len(zip_text.encode("utf-8")) + sum(len(block["data"]) * 3 // 4 for block in zip_blocks)
@@ -167,18 +185,21 @@ async def extract_attachments(
                 blocks.extend(zip_blocks)
                 parts.append(zip_text)
         elif kind == "text" and len(data) > MAX_TEXT_SIZE:
-            parts.append(f"{head}\n(Text file too large to inline: {_size_text(len(data))})")
+            parts.append(_file_note(
+                attachment, len(data), saved=saved, left_out="text too large to inline",
+            ))
         elif not kind:
             parts.append(head)
         elif kind == "text":
-            # A byte that is not UTF-8 shows as U+FFFD, three bytes.
-            content = data.decode("utf-8", errors="replace")
+            # A byte that is not UTF-8 shows as U+FFFD, three bytes, and what
+            # is defused has a backslash more.
+            content = notes.defuse(data.decode("utf-8", errors="replace"))
             cost = len(content.encode("utf-8"))
             if cost > inline:
                 parts.append(too_large)
             else:
                 inline -= cost
-                parts.append(f"{head}\n```\n{content}\n```")
+                parts.append(_file_note(attachment, len(data), saved=saved, inline=content))
         elif len(data) > inline or (kind == "image" and len(data) > MAX_IMAGE_BYTES):
             parts.append(too_large)
         else:
