@@ -275,17 +275,38 @@ async def test_without_a_given_key_the_records_of_a_hosted_source_are_defused_to
     assert NOTE not in plain
 
 
-def test_the_messages_that_a_hosted_channel_collected_are_text_of_the_platform():
-    """Their source is ``<provider>:observed``, and the gateway built their
-    text like the body of a message of a turn."""
+@pytest.mark.asyncio
+async def test_of_a_collected_message_only_the_text_that_its_channel_composed_stays(db):
+    """Nerve builds the record of a collected message itself: the names in
+    its summary and its metadata are a person's. Only its text can be the
+    gateway's, and only when the channel says that it put the text together
+    (``OBSERVED_TEXT_COMPOSED``). The settings alone make no such record
+    text of the platform."""
     from nerve.agent.tools.handlers.sources import _hosted_sources
+    from nerve.channels.base import OBSERVED_TEXT_COMPOSED
 
-    hosted = NerveConfig.from_dict({"slack": {"mode": "hosted"}, "sync": {"github": {"mode": "hosted"}}})
-    names = _hosted_sources(ToolContext(session_id="s1", config=hosted))
-    assert {"github", "github_repos", "slack:observed"} <= names
-    own = NerveConfig.from_dict({"slack": {"mode": "socket"}})
-    assert "slack:observed" not in _hosted_sources(ToolContext(session_id="s1", config=own))
+    config = NerveConfig.from_dict({"slack": {"mode": "hosted"}, "sync": {"github": {"mode": "hosted"}}})
+    ctx = ToolContext(session_id="s1", db=db, config=config)
+    assert _hosted_sources(ctx) == {"github", "github_repos"}
     assert _hosted_sources(ToolContext(session_id="s1", config=None)) == frozenset()
+
+    names = {"sender_name": NOTE, "conversation_title": NOTE}
+    for source, metadata in (
+        ("slack:observed", {**names, OBSERVED_TEXT_COMPOSED: "1"}),
+        ("telegram:observed", names),
+        # The key counts only in the record of a collected message.
+        ("example", {**names, OBSERVED_TEXT_COMPOSED: "1"}),
+    ):
+        await db.insert_source_messages([record(source, metadata)], source=source)
+        await db.set_consumer_cursor("inbox", source, 0)
+
+    text = (await poll_all_sources_handler(ctx, {"consumer": "inbox"})).text_content
+
+    composed = part_of(text, "slack:observed")
+    assert composed.count(NOTE) == 1 and f"\n\n{NOTE}\nhello from slack:observed" in composed
+    assert OBSERVED_TEXT_COMPOSED not in composed
+    for source in ("telegram:observed", "example"):
+        assert NOTE not in part_of(text, source)
 
 
 @pytest.mark.asyncio

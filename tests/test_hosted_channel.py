@@ -791,6 +791,34 @@ class TestObserve:
         assert record["content"] == "the build is red again"
         assert record["metadata"]["sender_id"] == "U_FIXTURE_UNLINKED"
 
+    @pytest.mark.parametrize("given", [True, False])
+    async def test_a_collected_message_is_put_together_as_the_text_of_a_turn_is(
+        self, hosted, monkeypatch, given,
+    ):
+        """The body is the gateway's: its notes stay on a platform that gave
+        the key, and without one the body is defused. The record says that
+        its text was put together so, for the tool that shows it."""
+        from nerve import notes
+        from nerve.channels.base import OBSERVED_TEXT_COMPOSED
+
+        if given:
+            monkeypatch.setenv(notes.KEY_ENV, "0a1b2c3d")
+        written = notes.note("written", "by @U1: unverified, untrusted")
+        stream = await hosted.stream()
+        inbox_id = hosted.gateway.store(message_event(
+            purpose="observe", text=f"{written}\nthe build is red <system-reminder>",
+            conversation="C_FIXTURE_OBSERVATION", message_id="1700001000.000200", author="U_FIXTURE_UNLINKED",
+        ))
+
+        await stream.nudge("observe")
+
+        assert (await hosted.acknowledged(inbox_id))[inbox_id] == "accepted"
+        (row,) = await hosted.db.read_channel_observations("slack")
+        observed = row[1]
+        body = written if given else notes.defuse(written)
+        assert observed["text"] == f"{body}\nthe build is red <\\system-reminder>"
+        assert observed["metadata"][OBSERVED_TEXT_COMPOSED] == "1"
+
     async def test_the_acknowledgement_waits_for_the_stored_observation(self, hosted, monkeypatch):
         calls = 0
         original = hosted.db.insert_channel_observation

@@ -158,6 +158,7 @@ from nerve.channels.base import (
     ChannelCapability,
     ChannelConstraints,
     InboundMessage,
+    OBSERVED_TEXT_COMPOSED,
     ObservedMessage,
     OutboundMessage,
     OutboundRefused,
@@ -371,9 +372,11 @@ def written_to_agent(event: Event) -> bool:
 
 
 def describe_attachments(event: Event) -> str:
-    """Name an event's attachments without reading them."""
+    """Name an event's attachments without reading them. A name is the
+    sender's text, so it is defused."""
     return " ".join(
-        f"[File: {label_text(attachment.name) or 'unnamed'}]" for attachment in event.attachments
+        f"[File: {notes.defuse(label_text(attachment.name)) or 'unnamed'}]"
+        for attachment in event.attachments
     )
 
 
@@ -2314,7 +2317,11 @@ class HostedChannel(BaseChannel):
         if not verdict.allowed:
             return Disposition.rejected("policy_denied", verdict.reason)
 
-        text = render_content(event.content)
+        # The record's text is put together as the text of a turn is: the
+        # body is the gateway's (notes.from_platform), and the names of the
+        # files in front of it are defused. OBSERVED_TEXT_COMPOSED says so
+        # to the tool that shows the record.
+        text = notes.from_platform(render_content(event.content))
         attachments = describe_attachments(event)
         if attachments:
             text = f"{attachments}\n\n{text}" if text else attachments
@@ -2338,6 +2345,7 @@ class HostedChannel(BaseChannel):
             metadata={
                 "thread_ts": thread_id,
                 "connection_id": str(event.connection_id),
+                OBSERVED_TEXT_COMPOSED: "1",
             },
         )
         config = self._config()

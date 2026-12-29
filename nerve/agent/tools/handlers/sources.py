@@ -77,19 +77,20 @@ def _hosted_sources(ctx: ToolContext) -> frozenset[str]:
     """The names of the sources whose records come from the channel gateway.
 
     A stored record does not say how it came. Its source does: a hosted source
-    has the name of its provider, the messages that a hosted channel collects
-    are the source ``<provider>:observed``, and the settings say which
-    providers are hosted. Without settings no source is, so every record is
-    defused.
+    has the name of its provider, and the settings say which providers are
+    hosted. Without settings no source is, so every record is defused.
+
+    The messages that a channel collected (``<channel>:observed``) are not
+    among them: Nerve builds such a record itself, around the text of the
+    message. The record says when its text was put together from defused
+    pieces (:data:`~nerve.channels.base.OBSERVED_TEXT_COMPOSED`).
     """
     if ctx.config is None:
         return frozenset()
     # Imported here: nerve.channels imports the engine.
-    from nerve.channels.hosted.runtime import hosted_channel_providers
     from nerve.channels.hosted.sources import hosted_sources
 
-    observed = (f"{provider}:observed" for provider in hosted_channel_providers(ctx.config))
-    return frozenset([*hosted_sources(ctx.config), *observed])
+    return frozenset(hosted_sources(ctx.config))
 
 
 def _format_source_batch(
@@ -99,8 +100,13 @@ def _format_source_batch(
 
     ``hosted``: the hosted sources (:func:`_hosted_sources`). Of their
     records stays what :func:`nerve.notes.from_platform` leaves. Every other
-    record is defused, all of its fields.
+    record is defused, all of its fields. Only the text of a collected
+    message that its channel composed stays as the channel made it
+    (:data:`~nerve.channels.base.OBSERVED_TEXT_COMPOSED`): its other fields,
+    such as the names in its summary, are defused.
     """
+    # Imported here: nerve.channels imports the engine.
+    from nerve.channels.base import OBSERVED_TEXT_COMPOSED
     count = len(messages)
     header = f"## {count} message(s)"
     if source:
@@ -131,15 +137,25 @@ def _format_source_batch(
             how = notes.from_platform if src in hosted else notes.defuse
             record.append(f"**Data:** {defuse_text(data_text, how)}")
         elif metadata and isinstance(metadata, dict):
-            interesting = {k: v for k, v in metadata.items() if v and k not in ("message_id",)}
+            interesting = {
+                k: v for k, v in metadata.items()
+                if v and k not in ("message_id", OBSERVED_TEXT_COMPOSED)
+            }
             if interesting:
                 meta_str = ", ".join(f"{k}={v}" for k, v in interesting.items())
                 record.append(f"**Metadata:** {meta_str}")
 
-        record.append("")
-        record.append(m.get("content", ""))
-        text = "\n".join(record)
-        parts.append(notes.from_platform(text) if src in hosted else notes.defuse(text))
+        head, content = "\n".join(record), m.get("content", "")
+        composed = (
+            str(src).endswith(":observed") and isinstance(metadata, dict)
+            and metadata.get(OBSERVED_TEXT_COMPOSED) == "1"
+        )
+        if src in hosted:
+            parts.append(notes.from_platform(f"{head}\n\n{content}"))
+        elif composed:
+            parts.append(f"{notes.defuse(head)}\n\n{content}")
+        else:
+            parts.append(notes.defuse(f"{head}\n\n{content}"))
         parts.append("")
         parts.append("---")
         parts.append("")
