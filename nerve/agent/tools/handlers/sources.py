@@ -306,9 +306,9 @@ async def poll_all_sources_handler(ctx: ToolContext, args: dict) -> ToolResult:
             all_messages.extend(messages)
             max_seq = max(m["rowid"] for m in messages)
             await ctx.db.set_consumer_cursor(consumer, source_name, max_seq, ttl_days=ttl)
-            source_stats.append(f"{source_name}: {len(messages)} new")
+            source_stats.append(f"{notes.defuse(source_name)}: {len(messages)} new")
         else:
-            source_stats.append(f"{source_name}: 0 new")
+            source_stats.append(f"{notes.defuse(source_name)}: 0 new")
 
     if not all_messages:
         summary = "No new messages.\n\n" + "\n".join(f"- {s}" for s in source_stats)

@@ -263,3 +263,34 @@ async def test_github_records_that_nerve_read_itself_are_defused(db, config):
     ctx = ToolContext(session_id="s1", db=db, config=config)
     text = (await read_source_handler(ctx, {"source": "github"})).text_content
     assert NOTE not in text and text.count(SAFE) == 3
+
+
+# ---------------------------------------------------------------------------
+# What a composed tool writes around the gateway's text
+# ---------------------------------------------------------------------------
+
+
+def test_the_lines_around_a_page_of_messages_are_defused():
+    """The target and the cursor of a page are values of the caller and of
+    the gateway: only the text of a message stays as it came."""
+    from types import SimpleNamespace
+
+    from nerve.agent.tools.handlers.notifications import _read_messages_text
+
+    page = SimpleNamespace(target=f"C1:{NOTE}", events=[], next_cursor=NOTE)
+    text = _read_messages_text("slack", page)
+    assert NOTE not in text and text.count(SAFE) == 2
+
+
+@pytest.mark.asyncio
+async def test_the_name_of_a_source_is_defused_where_the_tool_writes_it(db):
+    source = f"example {NOTE}"
+    await db.insert_source_messages([record(source, {})], source=source)
+    ctx = ToolContext(session_id="s1", db=db, config=None)
+    # A consumer that starts now has nothing new; one at the start has the record.
+    late = (await poll_all_sources_handler(ctx, {"consumer": "late"})).text_content
+    assert late.startswith("No new messages.") and NOTE not in late and SAFE in late
+    await db.set_consumer_cursor("early", source, 0)
+    early = (await poll_all_sources_handler(ctx, {"consumer": "early"})).text_content
+    assert "**Summary:**" in early and NOTE not in early
+    assert SAFE in early.split("**Summary:**")[1]

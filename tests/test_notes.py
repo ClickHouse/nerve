@@ -185,6 +185,7 @@ def test_a_note_with_the_key_of_the_instance_is_defused_like_any_other():
     "[nerve\\:ab12cd34 defused before]", "a < b and <system> and <reminder>",
     # A line break is not a blank of the tag: see the test of joined texts.
     "<\nsystem-reminder>", "<\r\n/ system-reminder>", "< \n system-reminder>",
+    "<\u2028system-reminder>", "<\x0bsystem-reminder>", "<\x85system-reminder>", "<\x1csystem-reminder>",
     "emoji \U0001f468\u200d\U0001f469\u200d\U0001f467 and \u0633\u200c\u0644\u0627\u0645",
 ])
 def test_other_text_is_not_changed(text: str):
@@ -196,6 +197,10 @@ def test_other_text_is_not_changed(text: str):
     ("<SYSTEM-REMINDER>", "<\\SYSTEM-REMINDER>"),
     ("< system-reminder >", "<\\ system-reminder >"),
     ("< / system-reminder>", "<\\ / system-reminder>"),
+    # A space of any width is a blank of the tag.
+    ("<\u00a0system-reminder>", "<\\\u00a0system-reminder>"),
+    ("<\u3000/\u2003system-reminder>", "<\\\u3000/\u2003system-reminder>"),
+    ("<\t\u202fsystem-reminder>", "<\\\t\u202fsystem-reminder>"),
     ("<sys\u200btem-remin\ufe0fder>", "<\\sys\u200btem-remin\ufe0fder>"),
     ("\uff1csystem\uff0dreminder\uff1e", "\uff1c\\system\uff0dreminder\uff1e"),
     ("<\u200b/System-Reminder>", "<\\\u200b/System-Reminder>"),

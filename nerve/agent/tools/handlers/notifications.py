@@ -757,9 +757,13 @@ def _read_messages_text(name: str, page) -> str:
     first (:func:`_read_message`). When the page is not the last one, a last
     line gives the cursor of the next call: it leads to the later messages
     of a thread, and to the earlier messages of a conversation.
+
+    The tool is ``composed``: only the text of a message, which the gateway
+    built, stays as it is. The name, the target and the cursor are values of
+    the caller and of the gateway, so the lines that hold them are defused.
     """
     thread = ":" in page.target
-    where = f"{name} {'thread' if thread else 'conversation'} {page.target}"
+    where = notes.defuse(f"{name} {'thread' if thread else 'conversation'} {page.target}")
     count = len(page.events)
     if count:
         lines = [f"{count} message{'s' if count > 1 else ''} of {where}, oldest first.", READ_MESSAGES_NOTE, ""]
@@ -768,7 +772,7 @@ def _read_messages_text(name: str, page) -> str:
         lines = [f"No messages of {where}."]
     if page.next_cursor:
         more = "later messages of the thread" if thread else "earlier messages of the conversation"
-        lines += ["", (
+        lines += ["", notes.defuse(
             "There are more messages. Call read_channel_messages with the same channel and "
             f"target and with cursor {json.dumps(page.next_cursor)} for the {more}."
         )]
@@ -799,11 +803,11 @@ async def read_channel_messages_handler(ctx: ToolContext, args: dict) -> ToolRes
         return ToolResult.text("Error: target is required.", is_error=True)
     channel = ctx.engine.router.get_channel(name)
     if channel is None:
-        return ToolResult.text(f"Unknown channel {name!r}.")
+        return ToolResult.text(notes.defuse(f"Unknown channel {name!r}."))
     config = ctx.config if ctx.config is not None else get_config()
     reader = getattr(channel, "read_messages", None)
     if name not in config.listing_channels or reader is None:
-        return ToolResult.text(f"The {name} channel cannot read its messages.")
+        return ToolResult.text(notes.defuse(f"The {name} channel cannot read its messages."))
     limit = args.get("limit", READ_MESSAGES_DEFAULT)
     if isinstance(limit, bool) or not isinstance(limit, int):
         limit = READ_MESSAGES_DEFAULT
@@ -835,11 +839,13 @@ async def read_channel_file_handler(ctx: ToolContext, args: dict) -> ToolResult:
     name = args["channel"].strip()
     channel = ctx.engine.router.get_channel(name)
     if channel is None:
-        return ToolResult.text(f"Unknown channel {name!r}.")
+        return ToolResult.text(notes.defuse(f"Unknown channel {name!r}."))
     config = ctx.config if ctx.config is not None else get_config()
     reader = getattr(channel, "read_file", None)
     if name not in config.listing_channels or reader is None:
-        return ToolResult.text(f"The {name} channel cannot read files from message history.")
+        return ToolResult.text(
+            notes.defuse(f"The {name} channel cannot read files from message history."),
+        )
     try:
         path, attachment = await reader(
             args["target"].strip(), args["message_id"].strip(), args["file_id"].strip(), ctx.session_id,
@@ -848,7 +854,9 @@ async def read_channel_file_handler(ctx: ToolContext, args: dict) -> ToolResult:
         return ToolResult.text(notes.defuse(f"Cannot read the {name} file: {refusal.reason}"))
     except Exception as error:
         logger.error("read_channel_file failed: %s", type(error).__name__)
-        return ToolResult.text(f"Failed to read or save the {name} file.", is_error=True)
+        return ToolResult.text(
+            notes.defuse(f"Failed to read or save the {name} file."), is_error=True,
+        )
     return ToolResult.text(
         notes.defuse(f"Saved {file_label(attachment)} to {path}. Open it with your file tools.")
         + f"\n{READ_MESSAGES_NOTE}"

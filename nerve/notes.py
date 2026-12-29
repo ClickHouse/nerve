@@ -120,11 +120,13 @@ _LOOKALIKE = re.compile(
     + ("(?:" + _GAP + "[0-9a-fA-F\uff10-\uff19\uff21-\uff26\uff41-\uff46]){8}"),
 )
 # The tag that an agent's harness uses for notes of its own, in the same
-# disguises, with spaces and the slash of a closing tag after its "<". A
-# line break is no blank here: texts that are defused one by one and then
-# joined with line breaks (the messages of one turn, the parts of a message)
-# cannot make the tag together.
-_BLANK = f"[ \\t{_INVISIBLE}]*"
+# disguises, with blanks and the slash of a closing tag after its "<". A
+# blank is a tab, a space of any width (the no-break and the ideographic one
+# too) or an invisible character. A line break is none: texts that are
+# defused one by one and then joined with line breaks (the messages of one
+# turn, the parts of a message) cannot make the tag together.
+_SPACES = " \\t\u00a0\u1680\u2000-\u200a\u202f\u205f\u3000"
+_BLANK = f"[{_SPACES}{_INVISIBLE}]*"
 _HARNESS_TAG = re.compile(
     # The second run of blanks stands only after a slash: two runs side by
     # side would take quadratic time on a long row of spaces.
