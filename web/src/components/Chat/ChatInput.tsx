@@ -7,6 +7,7 @@ import type { QuoteAction, QuoteEntry } from '../../stores/chatStore';
 import { useAgentStore } from '../../stores/agentStore';
 import { useContextPanelStore } from '../../stores/contextPanelStore';
 import { useSideQuestionStore } from '../../stores/sideQuestionStore';
+import { useSkillsStore } from '../../stores/skillsStore';
 import { useStarredModels } from '../../stores/starredModelsStore';
 import { useIsTouch } from '../../hooks/useMediaQuery';
 import { dockLine } from '../../stores/helpers/agentSelectors';
@@ -20,6 +21,7 @@ import { DaybreakToggle } from './DaybreakToggle';
 import { ModelSelector } from './ModelSelector';
 import { contextTokens, sizeLabel, windowSizes } from './contextUsage';
 import { modelOptions, otherModelsNote } from './commands/modelOptions';
+import { skillCommands } from './commands/skillCommands';
 import { SLASH_MENU_ID, SlashMenu, slashRowId } from './commands/SlashMenu';
 import type { SlashCommand } from './commands/slashCommands';
 import { useSlashMenu } from './commands/useSlashMenu';
@@ -89,6 +91,11 @@ type RewriteFlowState =
   | { status: 'ready'; original: string; rewritten: string; model: string }
   | { status: 'error'; original: string; message: string };
 
+interface SendOptions {
+  queue?: boolean;
+  skill?: string;
+}
+
 interface AttachmentFile {
   id: string;
   file: File;
@@ -101,8 +108,9 @@ interface AttachmentFile {
 
 export function ChatInput({ onSend, onStop, isStreaming, disabled, seed = null }: {
   /** `opts.queue`: the message waits for the running turn to end, also on a
-   *  runtime that can take it into the turn. */
-  onSend: (message: string, fileIds?: string[], imageBlocks?: Array<{ url: string; filename: string; media_type: string }>, opts?: { queue?: boolean }) => void;
+   *  runtime that can take it into the turn. `opts.skill`: the id of the
+   *  skill that the message starts. */
+  onSend: (message: string, fileIds?: string[], imageBlocks?: Array<{ url: string; filename: string; media_type: string }>, opts?: SendOptions) => void;
   /** Stop the turn; the store's stop is async (it answers with what happened). */
   onStop: () => void | Promise<void>;
   /** A turn is running. Typing and sending stay possible. On a runtime that
@@ -346,6 +354,9 @@ export function ChatInput({ onSend, onStop, isStreaming, disabled, seed = null }
   // the header's context popover offer, under the same conditions.
   const contextUsage = useChatStore(s => s.contextUsage);
   const starredModels = useStarredModels(s => s.starred);
+  const skills = useSkillsStore(s => s.skills);
+  // A new `/btw` gets a card of its own, without the follow-up text of the last.
+  const [sideCardId, setSideCardId] = useState(0);
   const buildCommands = (): SlashCommand[] => {
     const backendOrder = backendOptions.map(o => o.id);
     // A change of the model or the effort restarts the runtime.
@@ -353,6 +364,7 @@ export function ChatInput({ onSend, onStop, isStreaming, disabled, seed = null }
       : liveAgents > 0 ? `Would stop ${liveAgents} running agent${liveAgents === 1 ? '' : 's'}`
       : null;
     const noContext = contextUsage ? null : 'After the first reply';
+    const archived = activeSessionRow?.status === 'archived' ? 'Unarchive the chat first' : null;
     const used = contextUsage && contextUsage.max_context_tokens > 0
       ? Math.min(100, Math.round((contextTokens(contextUsage).tokens / contextUsage.max_context_tokens) * 100))
       : null;
@@ -392,7 +404,7 @@ export function ChatInput({ onSend, onStop, isStreaming, disabled, seed = null }
     if (backendCanCompact(backendOptions, activeBackend)) {
       commands.push({
         kind: 'action', name: 'compact', description: 'Summarize the chat to free up context',
-        blocked: noContext ?? (isStreaming ? 'Available when the agent is idle' : null),
+        blocked: archived ?? noContext ?? (isStreaming ? 'Available when the agent is idle' : null),
         run: () => useContextPanelStore.getState().ask(activeSession, 'compact'),
       });
     }
@@ -400,16 +412,28 @@ export function ChatInput({ onSend, onStop, isStreaming, disabled, seed = null }
       commands.push({
         kind: 'text', name: 'btw', argument: '<question>',
         description: 'Ask about this chat without adding to it',
-        blocked: isVirtualChat || isNewChat ? 'After the first message' : null,
-        run: question => useSideQuestionStore.getState().start(activeSession, question),
+        blocked: archived ?? (isVirtualChat || isNewChat ? 'After the first message' : null),
+        run: question => {
+          useSideQuestionStore.getState().start(activeSession, question);
+          setSideCardId(id => id + 1);
+        },
       });
     }
-    return commands;
+    return [...commands, ...skillCommands(skills, commands)];
   };
   // Built only while the text is a command: the lists are of no use otherwise.
-  const commands = input.startsWith('/') ? buildCommands() : NO_COMMANDS;
-  /** Replace the text, with the caret at its end. */
+  const isCommand = input.startsWith('/');
+  const commands = isCommand ? buildCommands() : NO_COMMANDS;
+  // Loaded before the first command, so that a name typed fast is known. The
+  // skills can change at any time, so each new command reads them again.
+  useEffect(() => {
+    const store = useSkillsStore.getState();
+    if (isCommand || store.skills.length === 0) void store.loadSkills();
+  }, [isCommand]);
+  /** Replace the text, with the caret at its end. A text that is left to
+   *  complete needs the focus, which a click on Send took. */
   const replaceText = (text: string) => {
+    if (text) textareaRef.current?.focus();
     setInput(text);
     historyIndexRef.current = -1;
     scheduleDraft(activeSession, text);
@@ -653,9 +677,11 @@ export function ChatInput({ onSend, onStop, isStreaming, disabled, seed = null }
       parts.push(instr ? `${blockquote}\n${label}: ${instr}` : blockquote);
     }
 
-    if (input.trim()) {
-      parts.push(input.trim());
-    }
+    const text = input.trim();
+    // The text of a skill comes first, so that a message that comes back into
+    // the composer (edited, refused, recalled) still starts the skill.
+    if (text && slash.skillId) parts.unshift(text);
+    else if (text) parts.push(text);
 
     return parts.join('\n\n');
   };
@@ -672,7 +698,7 @@ export function ChatInput({ onSend, onStop, isStreaming, disabled, seed = null }
   const enterSends = !useIsTouch();
 
   /** Actually dispatch a message (with current attachments) and reset the composer. */
-  const dispatchSend = (message: string, opts?: { queue?: boolean }) => {
+  const dispatchSend = (message: string, opts?: SendOptions) => {
     const fileIds = attachments.filter(a => a.uploadedId).map(a => a.uploadedId!);
     const imageBlocks = attachments
       .filter(a => a.uploadedId && a.uploadedMeta?.file_type === 'image')
@@ -737,8 +763,10 @@ export function ChatInput({ onSend, onStop, isStreaming, disabled, seed = null }
     const message = composeMessage();
     if (!message && attachments.length === 0) return;
 
+    // The text of a skill is its input, so it stays as it is.
+    const skill = slash.skillId ?? undefined;
     // First message of a new chat with rewrite on → preview instead of send.
-    const shouldRewrite =
+    const shouldRewrite = !skill &&
       rewriteAvailable && rewriteEnabled && isNewChat && rewrite.status === 'idle' &&
       message.trim().length >= REWRITE_MIN_CHARS && message.length <= REWRITE_MAX_CHARS;
     if (shouldRewrite) {
@@ -746,7 +774,7 @@ export function ChatInput({ onSend, onStop, isStreaming, disabled, seed = null }
       return;
     }
 
-    dispatchSend(message, { queue });
+    dispatchSend(message, { queue, skill });
   };
 
   /** "Stop turn and send": the message queues behind the stopping turn and runs next. */
@@ -1015,7 +1043,7 @@ export function ChatInput({ onSend, onStop, isStreaming, disabled, seed = null }
         {/* Messages waiting for the running turn, and this tab's unconfirmed sends. */}
         <QueuedMessages />
         {sideCard && (
-          <SideQuestionCard key={activeSession} sessionId={activeSession} card={sideCard} onClose={closeSideCard} />
+          <SideQuestionCard key={`${activeSession}:${sideCardId}`} sessionId={activeSession} card={sideCard} onClose={closeSideCard} />
         )}
         {/* `relative` is the anchor for the run-later popup. The popup aligns
             to the right edge of the box and opens above it, so it stays in

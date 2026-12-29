@@ -182,7 +182,7 @@ export const useSkillsStore = create<SkillsState>((set, get) => ({
   loadSkills: async () => {
     try {
       const { skills, library } = await api.listSkills();
-      set({ skills, library: library ?? null, loading: false });
+      set({ skills: skills ?? [], library: library ?? null, loading: false });
     } catch (e) {
       console.error('Failed to load skills:', e);
       set({ loading: false });

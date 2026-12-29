@@ -297,7 +297,7 @@ export class NerveWebSocket {
     return 'dropped';
   }
 
-  sendMessage(content: string, sessionId: string, fileIds?: string[], clientMsgId?: string, mode?: SendMode): SendStatus {
+  sendMessage(content: string, sessionId: string, fileIds?: string[], clientMsgId?: string, mode?: SendMode, skill?: string): SendStatus {
     const msg: Record<string, unknown> = { type: 'message', content, session_id: sessionId };
     // Without a mode the server queues a message sent while a turn runs. A
     // steer that has to wait for the socket is queued: the turn that the
@@ -311,6 +311,8 @@ export class NerveWebSocket {
     if (clientMsgId) {
       msg.client_msg_id = clientMsgId;
     }
+    // The skill that the message starts: the server adds its instructions.
+    if (skill) msg.skill = skill;
     // No model field: the server resolves the session row's model each
     // turn (sessions.model, set at creation or via PATCH), so the pick is
     // per-chat rather than a client-global override.

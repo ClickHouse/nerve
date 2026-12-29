@@ -20,19 +20,24 @@ from nerve.skills.manager import (
     ACTION_CREATE,
     ACTION_UPDATE,
     SOURCE_WORKSPACE,
+    SessionSkillSet,
+    SkillContent,
     SkillContentError,
     SkillExistsError,
     SkillFileList,
+    SkillManager,
     SkillNotInSessionError,
 )
 
 logger = logging.getLogger(__name__)
 
 
+def skill_off_message(skill_id: str) -> str:
+    return f"Skill {skill_id} is turned off. A person can turn it on in the Skills page."
+
+
 def _skill_off(skill_id: str) -> ToolResult:
-    return ToolResult.text(
-        f"Skill {skill_id} is turned off. A person can turn it on in the Skills page."
-    )
+    return ToolResult.text(skill_off_message(skill_id))
 
 
 def _read_only_mark(source: str | None) -> str:
@@ -85,6 +90,39 @@ async def skill_list_handler(ctx: ToolContext, args: dict) -> ToolResult:
         return ToolResult.text(f"Error listing skills: {e}")
 
 
+async def skill_text(
+    manager: SkillManager, skill: SkillContent, skill_set: SessionSkillSet | None,
+) -> str:
+    """The instructions of ``skill`` for the model, and the files and scripts
+    of its folder."""
+    parts = [f"# Skill: {skill.name} (v{skill.version})\n"]
+    source = (
+        f"{skill.source} (read only)" if _read_only_mark(skill.source) else skill.source
+    )
+    parts.append(f"Source: {source}\n")
+    parts.append(skill.content)
+
+    listing = await manager.list_files(skill.id, skill_set)
+    more = _more_files(listing)
+    if listing.paths or more:
+        parts.append(
+            "\n**Files of the skill** (paths relative to the skill folder; use "
+            "`skill_read_reference` to load one):"
+        )
+        for f in listing.paths:
+            parts.append(f"  - `{f}`")
+        if more:
+            parts.append(more)
+
+    if skill.has_scripts:
+        scripts = await manager.list_scripts(skill.id, skill_set)
+        if scripts:
+            parts.append("\n**Scripts available** (use `skill_run_script` to execute):")
+            for s in scripts:
+                parts.append(f"  - `{s}`")
+    return "\n".join(parts)
+
+
 async def skill_get_handler(ctx: ToolContext, args: dict) -> ToolResult:
     skill_id = args["name"]
 
@@ -107,33 +145,7 @@ async def skill_get_handler(ctx: ToolContext, args: dict) -> ToolResult:
             source=skill.source, version=skill.version, digest=skill.digest,
         )
 
-        parts = [f"# Skill: {skill.name} (v{skill.version})\n"]
-        source = (
-            f"{skill.source} (read only)" if _read_only_mark(skill.source) else skill.source
-        )
-        parts.append(f"Source: {source}\n")
-        parts.append(skill.content)
-
-        listing = await ctx.skill_manager.list_files(skill_id, ctx.skill_set)
-        more = _more_files(listing)
-        if listing.paths or more:
-            parts.append(
-                "\n**Files of the skill** (paths relative to the skill folder; use "
-                "`skill_read_reference` to load one):"
-            )
-            for f in listing.paths:
-                parts.append(f"  - `{f}`")
-            if more:
-                parts.append(more)
-
-        if skill.has_scripts:
-            scripts = await ctx.skill_manager.list_scripts(skill_id, ctx.skill_set)
-            if scripts:
-                parts.append("\n**Scripts available** (use `skill_run_script` to execute):")
-                for s in scripts:
-                    parts.append(f"  - `{s}`")
-
-        return ToolResult.text("\n".join(parts))
+        return ToolResult.text(await skill_text(ctx.skill_manager, skill, ctx.skill_set))
     except SkillNotInSessionError as e:
         return ToolResult.text(str(e))
     except Exception as e:

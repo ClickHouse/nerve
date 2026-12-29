@@ -95,6 +95,7 @@ from nerve.agent.prompts import (
     surface_excluded_tools,
     web_sender_name,
 )
+from nerve.agent.skill_command import skill_command_note
 from nerve.agent.session_titles import REPLACEABLE_SOURCES, STYLE_EXAMPLES, outcome_title
 from nerve.agent.spawn_policy import (
     SPAWNED_SOURCE,
@@ -487,6 +488,8 @@ class _Steer:
     delivered: bool = False
     # Its turn (or the attempt it went to) ended before it was delivered.
     turn_over: bool = False
+    # The note of its sender (TurnOptions.note).
+    note: str | None = None
     # The client it went to.
     client: Any = None
 
@@ -1059,6 +1062,14 @@ class AgentEngine:
         restart, a resumed session gets a new set when its prompt is built
         again."""
         return self._session_skill_sets.get(session_id)
+
+    async def skill_command_note(self, session_id: str, skill_id: Any) -> str:
+        """The note for a message that starts a skill, for
+        :func:`turn_options`. Raises ``SkillCommandError`` when the skill
+        cannot be used in the session."""
+        return await skill_command_note(
+            self._skill_manager, skill_id, self.session_skill_set(session_id), session_id,
+        )
 
     def _gateway_port(self) -> int | None:
         """The port on 127.0.0.1 where Codex sessions reach the MCP endpoint
@@ -4045,16 +4056,20 @@ class AgentEngine:
                 "Session %s: a steered message was not read in its turn; queued",
                 session_id,
             )
-            task = asyncio.create_task(self._run_turn(
-                session_id, steer.content, steer.source, steer.channel,
-                steer.model, images=steer.images, image_refs=steer.image_refs,
-                actor=steer.actor, client_msg_id=steer.client_msg_id,
-                origin=steer.origin, requeued=True,
-            ))
+            task = asyncio.create_task(self._run_requeued(session_id, steer))
             tasks.add(task)
             task.add_done_callback(self._requeue_done)
         if not listed:
             pending.pop(session_id, None)
+
+    async def _run_requeued(self, session_id: str, steer: _Steer) -> TurnResult:
+        with turn_options(note=steer.note):
+            return await self._run_turn(
+                session_id, steer.content, steer.source, steer.channel,
+                steer.model, images=steer.images, image_refs=steer.image_refs,
+                actor=steer.actor, client_msg_id=steer.client_msg_id,
+                origin=steer.origin, requeued=True,
+            )
 
     def _requeue_done(self, task: asyncio.Task) -> None:
         self.__dict__.get("_requeue_tasks", set()).discard(task)
@@ -4105,15 +4120,16 @@ class AgentEngine:
             actor=actor,
             created_at=_iso_now(),
             client=client,
+            note=_current_turn_options().note,
         )
         # Listed before the request: the runtime can deliver it before the
         # request returns.
         pending.setdefault(session_id, []).append(steer)
+        text = self._with_time_note(
+            user_message, images, sender=web_sender_name(actor, channel),
+        )
         turn = TurnInput(
-            text=self._with_time_note(
-                user_message, images, sender=web_sender_name(actor, channel),
-            ),
-            images=images,
+            text="\n\n".join(part for part in (text, steer.note) if part), images=images,
         )
         try:
             taken = await client.steer(turn, steer.client_msg_id)
@@ -6636,7 +6652,7 @@ class AgentEngine:
             sender = "" if internal else web_sender_name(actor, channel)
             query_text = self._with_time_note(user_message, images, clock, sender=sender)
             # A note of the sender of the turn (spawned sessions: the spend
-            # so far), not stored either.
+            # so far; a skill that the person started), not stored either.
             turn_note = _current_turn_options().note
             if turn_note:
                 query_text = f"{query_text}\n\n{turn_note}" if query_text else turn_note

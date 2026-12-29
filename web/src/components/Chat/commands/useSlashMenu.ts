@@ -1,6 +1,7 @@
 import { useCallback, useMemo, useState, type KeyboardEvent } from 'react';
 import {
-  findCommand, matchCommands, matchOptions, parseSlash, type SlashCommand, type SlashOption, type TextCommand,
+  findCommand, matchCommands, matchOptions, nameRank, parseSlash,
+  type SkillCommand, type SlashCommand, type SlashOption, type TextCommand,
 } from './slashCommands';
 
 /** What the menu shows for the text of the message box. */
@@ -37,12 +38,25 @@ function textFor(text: string, commands: SlashCommand[]): { command: TextCommand
   return args ? { command, args } : null;
 }
 
+/** The skill that `text` starts with, by its full name. */
+function skillOf(text: string, commands: SlashCommand[]): SkillCommand | null {
+  const query = parseSlash(text);
+  const command = query ? findCommand(commands, query.name) : undefined;
+  return command?.kind === 'skill' ? command : null;
+}
+
 /** The row that is selected before the person moves: the choice in effect while
- *  nothing is typed, else the first row that can be picked. */
+ *  nothing is typed, the row that the text names best, else the first row that
+ *  can be picked. */
 function firstRow(view: SlashView): number {
   if (view.kind === 'options' && !view.query) {
     const current = view.rows.findIndex(o => o.current);
     if (current >= 0) return current;
+  }
+  for (const rank of [0, 1]) {
+    const best = view.rows.findIndex((r: SlashCommand | SlashOption) =>
+      nameRank('name' in r ? r.name : r.label, view.query) === rank && (rank === 0 || !r.blocked));
+    if (best >= 0) return best;
   }
   return Math.max(0, view.rows.findIndex((r: SlashCommand | SlashOption) => !r.blocked));
 }
@@ -73,12 +87,15 @@ export function useSlashMenu({ text, commands, focused, setText }: {
     : moved?.text === text ? Math.min(moved.index, Math.max(0, count - 1))
     : firstRow(view);
   const open = focused && closed === null && view !== null;
+  const skill = closed === 'esc' ? null : skillOf(text, commands);
+  // The text has the full name of the skill on the selected row: Enter sends it.
+  const complete = skill !== null && view?.kind === 'commands' && view.rows[active] === skill;
 
   const setActive = (index: number) => setMoved({ text, index });
 
-  /** Pick a row. A command with a second list opens it, and one that takes
-   *  text gets its name completed; anything else runs, and its text leaves the
-   *  message box. */
+  /** Pick a row. A command with a second list opens it, and a skill or a
+   *  command that takes text gets its name completed; anything else runs, and
+   *  its text leaves the message box. */
   const choose = (index: number) => {
     if (!view) return;
     if (view.kind === 'options') {
@@ -108,17 +125,21 @@ export function useSlashMenu({ text, commands, focused, setText }: {
     choose,
     /** Close the menu: the text is a message. */
     close: () => setClosed('esc'),
+    /** The id of the skill that the text starts, when it goes out as a message. */
+    skillId: skill?.skillId ?? null,
 
-    /** Run what the text asks for. False when the text is a message. */
+    /** Run what the text asks for. False when the text is a message, which the
+     *  text of a skill is too. */
     submit: (): boolean => {
-      if (closed === 'esc') return false;
+      // A recalled text went out as a message, so it is one again.
+      if (closed !== null) return false;
       const typed = textFor(text, commands);
       if (typed) {
         setText('');
         typed.command.run(typed.args);
         return true;
       }
-      if (!view) return false;
+      if (!view || complete) return false;
       choose(active);
       return true;
     },
@@ -128,6 +149,7 @@ export function useSlashMenu({ text, commands, focused, setText }: {
     onKeyDown: (e: KeyboardEvent): boolean => {
       if (!open || e.altKey || e.shiftKey) return false;
       const plain = !e.metaKey && !e.ctrlKey;
+      if (e.key === 'Enter' && complete) return false;
       if (e.key === 'Enter' || (e.key === 'Tab' && plain)) {
         choose(active);
       } else if (e.key === 'ArrowDown' && plain) {
@@ -147,6 +169,7 @@ export function useSlashMenu({ text, commands, focused, setText }: {
 
     /** The person changed the text by typing. */
     onTyped: () => {
+      setMoved(null);
       if (closed === 'recall' || (closed === 'esc' && !text.startsWith('/'))) setClosed(null);
     },
     /** The text was replaced from the prompt history. */
