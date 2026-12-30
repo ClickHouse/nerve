@@ -815,6 +815,26 @@ Sessions survive the restart: the signing secret is pinned and persisted, and
 nothing in the wizard rotates it. Allowed under lockdown, because a restart
 writes no configuration.
 
+### Tour
+
+Whether the web panel offers its [tour](web-ui.md#tour) to the person who
+asks. Each person has one state on each Nerve. Both routes need a signed-in
+person: `403` for a system or MCP token.
+
+#### `GET /api/tour`
+
+```json
+{"seen": false}
+```
+
+`seen` is `true` when the person started or skipped the tour, or was known to
+this Nerve before it had the tour.
+
+#### `POST /api/tour/seen`
+
+Stores that the person has seen the tour. It takes no parameters, and a second
+call changes nothing. Answers `{"seen": true}`.
+
 ### Settings
 
 The Settings page of the panel. Each section is a set of configuration

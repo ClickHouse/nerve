@@ -12,6 +12,7 @@ import { clearAllReads } from './helpers/readStorage';
 import { clearAllSeen } from './helpers/agentSeen';
 import { selectViewerStorage } from './helpers/viewerStorage';
 import { useSetupStore } from './setupStore';
+import { useTourStore } from './tourStore';
 import { applyViewerPreview } from './previewStore';
 import { applyViewerArtifacts } from './artifactStore';
 import { applyViewerAgentName } from './titleStore';
@@ -41,9 +42,12 @@ function purgeAccountScopedState(): void {
   useActorStore.getState().reset();
   // Nor the setup checklist: its state, a pending restart wait and its
   // overlay, and any field error belong to the person who was signed in.
-  // (`setupStore` imports this module too; both only touch each other from
-  // inside functions, never while loading, so the cycle is harmless.)
+  // (`setupStore` and `tourStore` import this module too; they only touch each
+  // other from inside functions, never while loading, so the cycles are
+  // harmless.)
   useSetupStore.getState().reset();
+  // Nor what this person has seen of the tour.
+  useTourStore.getState().reset();
 }
 
 /**

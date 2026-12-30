@@ -1,10 +1,14 @@
 import { render, screen } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from 'vitest';
 import { MOBILE_QUERY } from '../hooks/useMediaQuery';
 
 vi.mock('../api/client', () => ({
-  api: { settingsNotifications: vi.fn(() => new Promise(() => {})) },
+  api: {
+    settingsNotifications: vi.fn(() => new Promise(() => {})),
+    markTourSeen: vi.fn(async () => ({ seen: true })),
+  },
   getToken: vi.fn(() => 'session-token'),
   setToken: vi.fn(),
   clearToken: vi.fn(),
@@ -12,6 +16,7 @@ vi.mock('../api/client', () => ({
 }));
 
 const { SettingsPage } = await import('./SettingsPage');
+const { useTourStore } = await import('../stores/tourStore');
 
 function LocationProbe() {
   return <output aria-label="Location">{useLocation().pathname}</output>;
@@ -38,6 +43,13 @@ describe('SettingsPage on a desktop', () => {
     expect(screen.getByRole('heading', { name: 'Notifications' })).toBeInTheDocument();
   });
 
+  it('starts the tour again', async () => {
+    renderAt('/settings');
+    await userEvent.click(screen.getByRole('button', { name: 'Take the tour again' }));
+    expect(useTourStore.getState().step).toBe(0);
+    useTourStore.getState().reset();
+  });
+
   it('goes back to the list for a section that does not exist', () => {
     renderAt('/settings/nothing');
     expect(location()).toHaveTextContent('/settings/notifications');
@@ -58,6 +70,7 @@ describe('SettingsPage on a phone', () => {
     renderAt('/settings');
     expect(location()).toHaveTextContent('/settings');
     expect(screen.getByRole('link', { name: /Notifications/ })).toHaveAttribute('href', '/settings/notifications');
+    expect(screen.queryByRole('button', { name: 'Take the tour again' })).not.toBeInTheDocument();
     expect(screen.getByRole('link', { name: 'Run setup again' })).toHaveAttribute('href', '/setup');
     expect(screen.queryByRole('heading', { name: 'Notifications' })).not.toBeInTheDocument();
   });

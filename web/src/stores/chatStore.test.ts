@@ -1434,6 +1434,34 @@ describe('a new chat from a session that does not exist', () => {
   });
 });
 
+describe('a new chat with a text for its message box', () => {
+  const VIRTUAL = { id: 'v-1', title: '', source: 'web', updated_at: '' };
+  const TEXT = 'What can you do for me?';
+
+  it('has the text as its draft, and leaves the drafts of other chats', async () => {
+    onSession({ drafts: { [SID]: 'half a thought' } });
+    await useChatStore.getState().createSession(TEXT);
+    const { virtualSession, activeSession, drafts } = useChatStore.getState();
+    expect(activeSession).toBe(virtualSession!.id);
+    expect(drafts).toMatchObject({ [virtualSession!.id]: TEXT, [SID]: 'half a thought' });
+  });
+
+  it('puts it after the text that an unsent chat holds already', async () => {
+    onSession({ virtualSession: VIRTUAL, drafts: { 'v-1': 'older unsent prompt' } });
+    await useChatStore.getState().createSession(TEXT);
+    const { activeSession, drafts } = useChatStore.getState();
+    expect(activeSession).toBe('v-1');
+    expect(drafts['v-1']).toBe(`older unsent prompt\n\n${TEXT}`);
+  });
+
+  it('gives it to the open composer when the unsent chat is on screen', async () => {
+    onSession({ activeSession: 'v-1', virtualSession: VIRTUAL, drafts: { 'v-1': 'older unsent prompt' } });
+    await useChatStore.getState().createSession(TEXT);
+    expect(useAgentStore.getState().composerInsert).toMatchObject({ text: TEXT, mode: 'append' });
+    expect(useChatStore.getState().drafts['v-1']).toBe('older unsent prompt');
+  });
+});
+
 describe('per-chat effort', () => {
   const NOW = '2026-11-05T12:00:00Z';
   const row = (id: string, effort: string | null) =>

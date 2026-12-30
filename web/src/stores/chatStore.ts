@@ -539,9 +539,10 @@ interface ChatState {
   /**
    * Open the unsent new chat, or make one. When the session on screen does
    * not exist (`missingSession`), what was typed for it moves into the new
-   * chat, after the text that the unsent chat holds already.
+   * chat, after the text that the unsent chat holds already. `text` goes
+   * into the message box in the same way, and is not sent.
    */
-  createSession: () => Promise<void>;
+  createSession: (text?: string) => Promise<void>;
   /**
    * Materialize the virtual "new chat" in the API and adopt the server-minted
    * id, returning it. No-op (returns the active id unchanged) once the chat is
@@ -1320,7 +1321,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
     }
   },
 
-  createSession: async () => {
+  createSession: async (text = '') => {
     // The + button no longer hits the API: it mints a local "virtual" chat
     // that's created server-side (POST) only on its first message, then adopts
     // the server id. Reuse an existing unsent one rather than stacking empty
@@ -1335,11 +1336,15 @@ export const useChatStore = create<ChatState>((set, get) => ({
     const missing = !!from && get().missingSession === from;
     const typed = missing ? (get().drafts[from] ?? '') : '';
     const quoted = missing ? (get().quoteDrafts[from] ?? []) : [];
+    const addToDraft = (to: string, more: string) => {
+      if (!more.trim()) return;
+      const own = get().drafts[to] ?? '';
+      get().setDraft(to, own.trim() ? `${own}\n\n${more}` : more);
+    };
     const moveTyped = (to: string) => {
       if (to === from) return;
       if (typed.trim()) {
-        const own = get().drafts[to] ?? '';
-        get().setDraft(to, own.trim() ? `${own}\n\n${typed}` : typed);
+        addToDraft(to, typed);
         get().setDraft(from, '');
       }
       if (quoted.length) {
@@ -1353,7 +1358,13 @@ export const useChatStore = create<ChatState>((set, get) => ({
     const existing = get().virtualSession;
     if (existing) {
       moveTyped(existing.id);
-      if (get().activeSession !== existing.id) await get().switchSession(existing.id);
+      if (get().activeSession !== existing.id) {
+        addToDraft(existing.id, text);
+        await get().switchSession(existing.id);
+      } else if (text) {
+        // The composer reads the draft of a chat only when the chat opens.
+        useAgentStore.getState().prefillComposer(text);
+      }
       return;
     }
     const id = randomUUID();
@@ -1368,6 +1379,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
     persistVirtualSession(id, now);
     set({ virtualSession: virtual });
     moveTyped(id);
+    addToDraft(id, text);
     await get().switchSession(id);
   },
 

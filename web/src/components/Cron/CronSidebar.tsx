@@ -30,7 +30,7 @@ export function CronSidebar({ inDrawer = false, onSelect }: {
           (`ChatLink`, `TriggerButton`), which makes each row a container for
           interactive children as much as a control. Selected treatment is
           `subtle active`'s. */}
-      <div className="p-2 space-y-1">
+      <div data-tour="cron-jobs" className="p-2 space-y-1">
         <button onClick={() => { selectJob(null); onSelect?.(); }}
           className={`w-full flex items-center justify-between px-2 py-1.5 rounded text-sm transition-colors cursor-pointer
             ${selectedJobId === null ? 'bg-accent/15 text-accent' : 'text-text-muted hover:text-text-secondary hover:bg-surface-raised'}`}>

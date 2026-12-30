@@ -205,6 +205,11 @@ export function workOf(state: SetupState | null): {
   };
 }
 
+/** The banner asks for the steps left or for a restart, on every page but the setup page. */
+export function setupReminderShows({ state, bannerDismissed }: SetupStoreState): boolean {
+  return !!state && !state.finished && !bannerDismissed && (state.steps_left > 0 || state.restart_pending);
+}
+
 /** Setup is complete and the onboarding conversation can start now. */
 export function onboardingCanStart(state: SetupState | null): boolean {
   const { status, kind } = onboardingOf(state);

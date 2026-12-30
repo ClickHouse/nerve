@@ -1,4 +1,4 @@
-import { render, screen } from '@testing-library/react';
+import { act, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { Link, MemoryRouter, Route, Routes, useParams } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -14,10 +14,9 @@ vi.mock('../../api/client', async () => {
     setUnauthorizedHandler: vi.fn(),
   };
 });
-vi.mock('../../stores/helpers/draftStorage', () => ({ clearAllDrafts: vi.fn() }));
-vi.mock('../../stores/helpers/readStorage', () => ({ clearAllReads: vi.fn() }));
 
 const { api } = await import('../../api/client');
+const { useChatStore } = await import('../../stores/chatStore');
 const { useSetupStore } = await import('../../stores/setupStore');
 const { makeState, step } = await import('../../test/setupFixtures');
 const { SetupBanner } = await import('./SetupBanner');
@@ -168,6 +167,19 @@ describe('SetupBanner while the onboarding conversation waits', () => {
     await userEvent.click(screen.getByRole('link', { name: 'Tasks' }));
     expect(await screen.findByRole('status')).toHaveTextContent('onboarding conversation');
     expect(vi.mocked(api.setupState).mock.calls.length).toBeGreaterThan(reads);
+  });
+
+  it('reads the state again when a turn of the conversation ends', async () => {
+    const turn = (is_running: boolean) => useChatStore.setState({
+      sessions: [{ id: 'onboarding-1', title: 'Onboarding', source: 'web', updated_at: '', is_running }],
+    });
+    turn(true);
+    renderWithLink('/chat/onboarding-1');
+    await act(async () => {});
+    const reads = vi.mocked(api.setupState).mock.calls.length;
+    await act(async () => turn(false));
+    expect(vi.mocked(api.setupState).mock.calls.length).toBe(reads + 1);
+    useChatStore.setState({ sessions: [] });
   });
 
   it('is gone once onboarding is done or skipped', () => {

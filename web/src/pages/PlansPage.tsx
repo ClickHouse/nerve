@@ -24,6 +24,7 @@ function PlanCard({ plan }: { plan: Plan }) {
 
   return (
     <div
+      data-tour="plan"
       onClick={() => navigate(`/plans/${plan.id}`)}
       className="p-4 bg-surface border border-border-subtle rounded-lg hover:border-border transition-colors cursor-pointer"
     >

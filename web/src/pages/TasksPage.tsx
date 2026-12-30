@@ -214,6 +214,7 @@ export function TasksPage() {
               variant="primary"
               size="md"
               onClick={() => setShowCreateDialog(true)}
+              data-tour="new-task"
               // The label collapses to an icon on narrow screens, so the
               // button carries its name explicitly rather than relying on
               // text that is not always rendered.
@@ -243,7 +244,7 @@ export function TasksPage() {
             {searchQuery ? `No tasks matching "${searchQuery}"` : 'No tasks'}
           </div>
         ) : (
-          <div className="max-w-3xl mx-auto space-y-2">
+          <div data-tour="tasks" className="max-w-3xl mx-auto space-y-2">
             {tasks.map(task => (
               <TaskCard key={task.id} task={task} onStatusChange={updateStatus} />
             ))}

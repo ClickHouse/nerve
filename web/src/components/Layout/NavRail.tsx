@@ -10,6 +10,7 @@ import { LogOut, Settings } from '../ui/icons';
 import { useSetupStore } from '../../stores/setupStore';
 import { ThemeToggle } from './ThemeToggle';
 import { AgentIcon } from '../AgentIcon';
+import { navTarget } from '../Tour/stops';
 import { NAV_ITEMS, visibleNavItems } from './navItems';
 
 export function NavRail() {
@@ -59,6 +60,7 @@ export function NavRail() {
             // spelled out, so the two agree on what "current" looks like.
             <button
               key={path}
+              data-tour={navTarget(path)}
               onClick={() => navigate(path)}
               className={`relative w-10 h-10 rounded-lg flex flex-col items-center justify-center gap-0.5 cursor-pointer transition-colors
                 ${active
