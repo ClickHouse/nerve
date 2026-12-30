@@ -38,7 +38,7 @@ import pytest
 import pytest_asyncio
 
 import nerve.config as config_module
-from nerve import cli
+from nerve import cli, notes
 from nerve.agent.backends.images import MAX_IMAGE_BYTES
 from nerve.agent.streaming import broadcaster
 from nerve.agent.tools.handlers.notifications import (
@@ -54,7 +54,6 @@ from nerve.agent.tools.registry import ToolContext
 from nerve.channels.archives import MAX_TEXT_SIZE
 from nerve.channels.base import OutboundMessage, OutboundRefused
 from nerve.channels.hosted import channel as hosted_channel_module
-from nerve.channels.hosted.channel import thread_note
 from nerve.channels.hosted.contract.model import (
     MAX_TRANSFER_BYTES,
     AttachmentReference,
@@ -1898,12 +1897,12 @@ async def saved_files(hosted: Hosted, session_id: str) -> dict[str, bytes]:
 
 
 def saved_line(text: str, name: str) -> Path:
-    """The path that the line after the line of the file *name* names."""
+    """The path of a saved file, which stands on the line after the quote of its *name* (with its
+    media type, when it has one)."""
     lines = text.splitlines()
-    [index] = [n for n, line in enumerate(lines) if line.startswith(f"[File: {name} (")]
-    line = lines[index + 1]
-    assert line.startswith("[Saved to ") and line.endswith("]")
-    return Path(line.removeprefix("[Saved to ").removesuffix("]"))
+    index = lines.index(f"> {name}")
+    assert notes.is_note(lines[index - 1]) and ", saved" in lines[index - 1]
+    return Path(lines[index + 1])
 
 
 async def file_tool(hosted: Hosted, **changes: Any) -> tuple[str, bool]:
@@ -2026,33 +2025,42 @@ class TestReadFileTool:
 class TestAttachments:
     async def test_attachments_are_read_through_the_gateway_into_the_turn_and_saved(self, hosted):
         image = b"\x89PNG\r\n\x1a\n" + bytes(100)
-        notes = b"line one\n" * 400
+        lines = b"line one\n" * 400
         hosted.gateway.chunk_bytes = 1000
-        hosted.gateway.files = {"F_NOTES": notes, "F_IMAGE": image, "F_BINARY": b"\0" * 10}
+        hosted.gateway.files = {"F_NOTES": lines, "F_IMAGE": image, "F_BINARY": b"\0" * 10}
 
         run = await turn_with(hosted, [
-            {"id": "F_NOTES", "name": "notes.txt", "media_type": "text/plain", "size_bytes": len(notes)},
+            {"id": "F_NOTES", "name": "notes.txt", "media_type": "text/plain", "size_bytes": len(lines)},
             {"id": "F_IMAGE", "name": "chart.png", "media_type": "image/png", "size_bytes": len(image)},
             {"id": "F_BINARY", "name": "data.bin", "size_bytes": 10},
         ])
 
         text = run["user_message"]
-        paths = {name: saved_line(text, name) for name in ("notes.txt", "chart.png", "data.bin")}
-        assert f"[File: notes.txt (4 KB, text/plain)]\n[Saved to {paths['notes.txt']}]\n```\n{notes.decode()}\n```" in text
-        assert f"[File: chart.png (0 KB, image/png)]\n[Saved to {paths['chart.png']}]" in text
-        assert f"[File: data.bin (0 KB, unknown type)]\n[Saved to {paths['data.bin']}]" in text
-        assert text.endswith("see the files")
+        paths = {
+            "notes.txt": saved_line(text, "notes.txt (text/plain)"),
+            "chart.png": saved_line(text, "chart.png (image/png)"),
+            "data.bin": saved_line(text, "data.bin"),
+        }
+        files = [
+            notes.file(
+                "file", "4 KB", name="notes.txt", media_type="text/plain",
+                saved=str(paths["notes.txt"]), inline=lines.decode(),
+            ),
+            notes.file("file", "0 KB", name="chart.png", media_type="image/png", saved=str(paths["chart.png"])),
+            notes.file("file", "0 KB", name="data.bin", saved=str(paths["data.bin"])),
+        ]
+        assert text == "\n".join([FROM_MEMBER, *files]) + "\n\nsee the files"
         assert run["images"] == [
             {"type": "base64", "media_type": "image/png", "data": base64.b64encode(image).decode()},
         ]
         assert await saved_files(hosted, run["session_id"]) == {
-            "notes.txt": notes, "chart.png": image, "data.bin": b"\0" * 10,
+            "notes.txt": lines, "chart.png": image, "data.bin": b"\0" * 10,
         }
-        assert {path.read_bytes() for path in paths.values()} == {notes, image, b"\0" * 10}
+        assert {path.read_bytes() for path in paths.values()} == {lines, image, b"\0" * 10}
         reads = hosted.gateway.sent_operations("file_read")
         assert [
             (read["target"]["attachment"]["id"], read["offset_bytes"], read["length_bytes"]) for read in reads
-        ] == [("F_NOTES", 0, len(notes)), ("F_IMAGE", 0, len(image)), ("F_BINARY", 0, 10)]
+        ] == [("F_NOTES", 0, len(lines)), ("F_IMAGE", 0, len(image)), ("F_BINARY", 0, 10)]
         assert reads[0]["target"]["origin"]["message"] == {"id": "1700000400.000300"}
         # A read names the file by its ID only: the sender's text stays in Nerve.
         assert [read["target"]["attachment"] for read in reads] == [
@@ -2069,9 +2077,13 @@ class TestAttachments:
         await hosted.turns.wait_for(1)
 
         text = hosted.turns.runs[0]["user_message"]
-        note = thread_note("slack", "D0DIRECT:1700000400.000100")
+        note = notes.thread("slack", "D0DIRECT:1700000400.000100")
         line = from_member_in("D0DIRECT:1700000400.000100")
-        assert text.startswith(f"{note}\n\n{line}\n[File: rollback.log (0 KB, text/plain)]\n[Saved to ")
+        log = notes.file(
+            "file", "0 KB", name="rollback.log", media_type="text/plain",
+            saved=str(saved_line(text, "rollback.log (text/plain)")), inline="rollback log",
+        )
+        assert text.startswith(f"{note}\n\n{line}\n{log}\n\n")
         assert text.endswith("see the files")
 
     async def test_the_files_are_read_only_after_the_gateway_has_the_acknowledgement(self, hosted):
@@ -2111,10 +2123,10 @@ class TestAttachments:
         assert [(read["offset_bytes"], read["length_bytes"]) for read in reads] == [
             (0, MAX_TRANSFER_BYTES), (MAX_TRANSFER_BYTES, len(archive) - MAX_TRANSFER_BYTES),
         ]
-        assert saved_line(run["user_message"], "logs.tar").read_bytes() == archive
-        assert run["user_message"].startswith(
-            f"{FROM_MEMBER}\n[File: logs.tar (16.8 MB, application/x-tar)]\n[Saved to ",
-        )
+        saved = saved_line(run["user_message"], "logs.tar (application/x-tar)")
+        assert saved.read_bytes() == archive
+        tar = notes.file("file", "16.8 MB", name="logs.tar", media_type="application/x-tar", saved=str(saved))
+        assert run["user_message"] == f"{FROM_MEMBER}\n{tar}\n\nsee the files"
         assert run["images"] is None
 
     async def test_an_image_over_the_model_limit_stays_a_saved_file_and_the_turn_runs(self, hosted):
@@ -2125,11 +2137,11 @@ class TestAttachments:
             {"id": "F_PHOTO", "name": "photo.png", "media_type": "image/png", "size_bytes": len(photo)},
         ])
 
-        path = saved_line(run["user_message"], "photo.png")
-        assert run["user_message"] == (
-            f"{FROM_MEMBER}\n[File: photo.png (5.2 MB, image/png)]\n[Saved to {path}]\n"
-            f"(Too large to inline: 5.2 MB)\n\nsee the files"
+        photo_note = notes.file(
+            "file", "5.2 MB", name="photo.png", media_type="image/png",
+            saved=str(saved_line(run["user_message"], "photo.png (image/png)")), left_out="too large to inline",
         )
+        assert run["user_message"] == f"{FROM_MEMBER}\n{photo_note}\n\nsee the files"
         assert run["images"] is None
         assert await saved_files(hosted, run["session_id"]) == {"photo.png": photo}
 
@@ -2140,10 +2152,14 @@ class TestAttachments:
         run = await turn_with(hosted, [{"id": "F_LOG", "name": "big.log", "media_type": "text/plain"}])
 
         text = run["user_message"]
-        assert "[File: big.log (0 KB, text/plain)]\n[Saved to " in text
-        assert "(Text file too large to inline: 512 KB)" in text
-        assert "```" not in text
-        assert saved_line(text, "big.log").read_bytes() == log
+        saved = saved_line(text, "big.log (text/plain)")
+        # The size is the one that Nerve read.
+        big = notes.file(
+            "file", "512 KB", name="big.log", media_type="text/plain", saved=str(saved),
+            left_out="text too large to inline",
+        )
+        assert text == f"{FROM_MEMBER}\n{big}\n\nsee the files"
+        assert saved.read_bytes() == log
         # The first range asks for the whole limit, and brings less: the end of the file.
         [read] = hosted.gateway.sent_operations("file_read")
         assert (read["offset_bytes"], read["length_bytes"]) == (0, MAX_TRANSFER_BYTES)
@@ -2158,7 +2174,8 @@ class TestAttachments:
             {"id": "F_DATA", "name": "data.bin", "size_bytes": MAX_TRANSFER_BYTES + 5},
         ])
 
-        assert run["user_message"] == f"{FROM_MEMBER}\n[File: data.bin (16.8 MB, unknown type)]\n\nsee the files"
+        file = notes.file("file", "16.8 MB", name="data.bin")
+        assert run["user_message"] == f"{FROM_MEMBER}\n{file}\n\nsee the files"
         assert len(hosted.gateway.sent_operations("file_read")) == (1 if failing == "first" else 2)
         assert await saved_files(hosted, run["session_id"]) == {}
         assert not (hosted.config.workspace / ".uploads").exists()
@@ -2204,7 +2221,8 @@ class TestAttachments:
         with caplog.at_level(logging.INFO):
             run = await turn_with(hosted, [{"id": "F_DATA", "name": "secret-plan.bin", "size_bytes": 10}])
 
-        assert run["user_message"] == f"{FROM_MEMBER}\n[File: secret-plan.bin (0 KB, unknown type)]\n\nsee the files"
+        file = notes.file("file", "0 KB", name="secret-plan.bin")
+        assert run["user_message"] == f"{FROM_MEMBER}\n{file}\n\nsee the files"
         assert await saved_files(hosted, run["session_id"]) == {}
         # The log names the attachment ID and the reason, never the sender's file name.
         assert "attachment F_DATA was not saved: No space left on device" in caplog.text
@@ -2245,7 +2263,8 @@ class TestAttachments:
 
         run = await turn_with(hosted, [{"id": "F_DATA", "name": "data.bin", "size_bytes": 10}])
 
-        assert run["user_message"] == f"{FROM_MEMBER}\n[File: data.bin (0 KB, unknown type)]\n\nsee the files"
+        file = notes.file("file", "0 KB", name="data.bin")
+        assert run["user_message"] == f"{FROM_MEMBER}\n{file}\n\nsee the files"
         assert list((hosted.config.workspace / ".uploads" / run["session_id"]).iterdir()) == []
 
 

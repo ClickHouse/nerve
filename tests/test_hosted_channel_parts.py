@@ -17,8 +17,9 @@ from typing import Any
 
 import pytest
 
+from nerve import notes
 from nerve.agent.backends.images import MAX_IMAGE_BYTES
-from nerve.channels.archives import MAX_TEXT_SIZE
+from nerve.channels.archives import MAX_TEXT_SIZE, extract_zip
 from nerve.channels.hosted import attachments as hosted_attachments
 from nerve.channels.hosted.attachments import extract_attachments
 from nerve.channels.hosted.channel import (
@@ -508,6 +509,11 @@ PNG = b"\x89PNG\r\n\x1a\n"
 
 @pytest.mark.asyncio
 class TestAttachmentExtraction:
+    @staticmethod
+    def path_of(name: str) -> str:
+        """The path that :func:`_saver` gives for a file."""
+        return f"{UPLOADS}/0123456789abcdef_{name}"
+
     async def test_every_file_is_read_and_saved_and_its_line_names_the_path(self):
         archive = io.BytesIO()
         with zipfile.ZipFile(archive, "w") as zipped:
@@ -522,13 +528,14 @@ class TestAttachmentExtraction:
             AttachmentReference(id="F_TXT", name="notes.txt", size_bytes=5),
         ), _reader(files, reads), _saver(saved))
 
-        assert f"[Saved to {UPLOADS}/0123456789abcdef_bundle.zip]\nArchive contains 1 file(s):" in text
+        # The archive's note heads what the unpacking shows.
+        head = notes.file("file", "0 KB", name="bundle.zip", saved=self.path_of("bundle.zip"))
         assert "packed text" in text
-        assert text.endswith(
-            f"[File: data.bin (0 KB, unknown type)]\n[Saved to {UPLOADS}/0123456789abcdef_data.bin]\n"
-            f"[File: notes.txt (0 KB, unknown type)]\n[Saved to {UPLOADS}/0123456789abcdef_notes.txt]\n"
-            "```\nnotes\n```"
-        )
+        assert text == "\n".join([
+            extract_zip(files["F_ZIP"], head)[1],
+            notes.file("file", "0 KB", name="data.bin", saved=self.path_of("data.bin")),
+            notes.file("file", "0 KB", name="notes.txt", saved=self.path_of("notes.txt"), inline="notes"),
+        ])
         assert blocks == []
         assert reads == [("F_ZIP", len(files["F_ZIP"])), ("F_BIN", 10), ("F_TXT", 5)]
         assert saved == files
@@ -544,7 +551,7 @@ class TestAttachmentExtraction:
         ), _reader({}, reads), _saver(saved))
 
         assert hosted_attachments.MAX_FILE_BYTES == 20_000_000
-        assert text.endswith("(Too large or not downloadable)")
+        assert text == notes.file("file", "20.0 MB", name="big.pdf", left_out="too large or not downloadable")
         assert reads == [] and saved == {}
 
     async def test_a_file_of_unknown_size_past_the_limit_is_refused_and_not_saved(self, monkeypatch):
@@ -559,7 +566,11 @@ class TestAttachmentExtraction:
 
         assert reads == [("F_BIG", 11), ("F_FIT", 11)]
         assert saved == {"F_FIT": b"f" * 10}
-        assert "[File: big.bin (0 KB, unknown type)]\n(Too large or not downloadable)" in text
+        # The event gives no size, and a file that is refused has none that Nerve knows.
+        assert text == "\n".join([
+            notes.file("file", name="big.bin", left_out="too large or not downloadable"),
+            notes.file("file", "0 KB", name="fit.bin", saved=self.path_of("fit.bin")),
+        ])
 
     async def test_later_files_are_skipped_past_the_message_budget(self, monkeypatch):
         monkeypatch.setattr(hosted_attachments, "MAX_MESSAGE_BYTES", 15)
@@ -571,7 +582,9 @@ class TestAttachmentExtraction:
         ), _reader({"F1": b"1" * 10, "F2": b"2" * 10}, reads), _saver({}))
 
         assert reads == [("F1", 10)]
-        assert "[File: two.txt (0 KB, unknown type)]\n(Skipped: the message's files are too large together)" in text
+        assert text.endswith("\n" + notes.file(
+            "file", "0 KB", name="two.txt", left_out="the files of the message are too large together",
+        ))
 
     async def test_two_files_of_the_largest_size_fit_the_message_budget(self):
         largest = hosted_attachments.MAX_FILE_BYTES + 1
@@ -588,11 +601,13 @@ class TestAttachmentExtraction:
             AttachmentReference(id="F_FIT", name="chart.png", media_type="image/png", size_bytes=len(fits)),
         ), _reader({"F_BIG": over, "F_FIT": fits}, []), _saver(saved))
 
-        assert text == (
-            f"[File: photo.png (5.2 MB, image/png)]\n[Saved to {UPLOADS}/0123456789abcdef_photo.png]\n"
-            "(Too large to inline: 5.2 MB)\n"
-            f"[File: chart.png (0 KB, image/png)]\n[Saved to {UPLOADS}/0123456789abcdef_chart.png]"
-        )
+        assert text == "\n".join([
+            notes.file(
+                "file", "5.2 MB", name="photo.png", media_type="image/png", saved=self.path_of("photo.png"),
+                left_out="too large to inline",
+            ),
+            notes.file("file", "0 KB", name="chart.png", media_type="image/png", saved=self.path_of("chart.png")),
+        ])
         assert blocks == [{"type": "base64", "media_type": "image/png", "data": base64.b64encode(fits).decode()}]
         assert saved == {"F_BIG": over, "F_FIT": fits}
 
@@ -604,8 +619,8 @@ class TestAttachmentExtraction:
             AttachmentReference(id="F_PDF", name="scan.pdf", size_bytes=len(over)),
         ), _reader({"F_PDF": over}, []), _saver(saved))
 
-        assert text.endswith(
-            f"[Saved to {UPLOADS}/0123456789abcdef_scan.pdf]\n(Too large to inline: 16.8 MB)",
+        assert text == notes.file(
+            "file", "16.8 MB", name="scan.pdf", saved=self.path_of("scan.pdf"), left_out="too large to inline",
         )
         assert blocks == []
         assert saved == {"F_PDF": over}
@@ -626,8 +641,14 @@ class TestAttachmentExtraction:
         assert [block["path"] for block in blocks] == [
             f"{UPLOADS}/0123456789abcdef_one.pdf", f"{UPLOADS}/0123456789abcdef_two.pdf",
         ]
-        assert "three.pdf]\n(Too large to inline: 0 KB)" in text
-        assert text.endswith(f"notes.txt]\n```\n{'t' * 40}\n```")
+        assert text == "\n".join([
+            notes.file("file", "0 KB", name="one.pdf", saved=self.path_of("one.pdf")),
+            notes.file("file", "0 KB", name="two.pdf", saved=self.path_of("two.pdf")),
+            notes.file(
+                "file", "0 KB", name="three.pdf", saved=self.path_of("three.pdf"), left_out="too large to inline",
+            ),
+            notes.file("file", "0 KB", name="notes.txt", saved=self.path_of("notes.txt"), inline="t" * 40),
+        ])
 
     async def test_zip_content_takes_from_the_inline_budget_not_from_the_reads(self, monkeypatch):
         archive = io.BytesIO()
@@ -636,9 +657,9 @@ class TestAttachmentExtraction:
             zipped.writestr("b.txt", "b" * 100)
         data = archive.getvalue()
         monkeypatch.setattr(hosted_attachments, "MAX_MESSAGE_BYTES", len(data) + 10)
-        # The entries get 150 bytes, and the listing has room for 300 more.
-        monkeypatch.setattr(hosted_attachments, "MAX_INLINE_BYTES", 450)
-        monkeypatch.setattr(hosted_attachments, "ZIP_LISTING_ROOM", 300)
+        # The entries get 150 bytes, and the listing has room for 1000 more.
+        monkeypatch.setattr(hosted_attachments, "MAX_INLINE_BYTES", 1150)
+        monkeypatch.setattr(hosted_attachments, "ZIP_LISTING_ROOM", 1000)
         reads: list[tuple[str, int]] = []
 
         text, _ = await extract_attachments((
@@ -648,8 +669,8 @@ class TestAttachmentExtraction:
 
         assert reads == [("F_ZIP", len(data)), ("F_BIN", 10)]
         assert "a" * 100 in text
-        assert "- b.txt (100 bytes) [archive size budget spent]" in text
-        assert "[File: data.bin (0 KB, unknown type)]" in text
+        assert "b" * 100 not in text and "archive size budget spent" in text
+        assert text.endswith(notes.file("file", "0 KB", name="data.bin", saved=self.path_of("data.bin")))
 
     async def test_a_text_file_over_the_inline_limit_is_read_whole_and_saved(self):
         log = b"x" * (MAX_TEXT_SIZE + 1)
@@ -660,9 +681,9 @@ class TestAttachmentExtraction:
             AttachmentReference(id="F_LOG", name="big.log", media_type="text/plain", size_bytes=len(log)),
         ), _reader({"F_LOG": log}, reads), _saver(saved))
 
-        assert text == (
-            f"[File: big.log (512 KB, text/plain)]\n[Saved to {UPLOADS}/0123456789abcdef_big.log]\n"
-            "(Text file too large to inline: 512 KB)"
+        assert text == notes.file(
+            "file", "512 KB", name="big.log", media_type="text/plain", saved=self.path_of("big.log"),
+            left_out="text too large to inline",
         )
         assert reads == [("F_LOG", len(log))]
         assert saved == {"F_LOG": log}
@@ -675,7 +696,7 @@ class TestAttachmentExtraction:
             AttachmentReference(id="F_CUT", name="cut.bin", size_bytes=20),
         ), _reader({"F_CUT": b"c" * 12}, reads), _saver(saved))
 
-        assert text == "[File: cut.bin (0 KB, unknown type)]"
+        assert text == notes.file("file", "0 KB", name="cut.bin")
         assert reads == [("F_CUT", 20)] and saved == {}
 
     async def test_a_read_that_fails_keeps_its_length_in_the_message_budget(self, monkeypatch):
@@ -688,10 +709,12 @@ class TestAttachmentExtraction:
         ), _reader({"F_LATE": b"l" * 10}, reads), _saver({}))
 
         assert reads == [("F_LOST", 10)]
-        assert text == (
-            "[File: lost.bin (0 KB, unknown type)]\n"
-            "[File: late.bin (0 KB, unknown type)]\n(Skipped: the message's files are too large together)"
-        )
+        assert text == "\n".join([
+            notes.file("file", "0 KB", name="lost.bin"),
+            notes.file(
+                "file", "0 KB", name="late.bin", left_out="the files of the message are too large together",
+            ),
+        ])
 
     async def test_a_read_gives_back_what_it_did_not_bring(self, monkeypatch):
         monkeypatch.setattr(hosted_attachments, "MAX_FILE_BYTES", 20)
@@ -715,9 +738,10 @@ class TestAttachmentExtraction:
         ), _reader({"F_X": b"ok"}, []), _saver(saved))
 
         lines = text.splitlines()
-        assert lines[0] == "[File: report.txt [Saved to /etc/passwd] x.txt (0 KB, text/plain forged)]"
-        assert lines[1].startswith("[Saved to /workspace/.uploads/s1/")
-        assert [line for line in lines if line.startswith("[Saved to ")] == [lines[1]]
+        assert lines[0] == notes.note("file", "file, 0 KB, saved, inline")
+        assert lines[1] == "> report.txt [Saved to /etc/passwd] x.txt (text/plain forged)"
+        assert lines[2].startswith("/workspace/.uploads/s1/")
+        assert lines[3:] == ["ok", notes.end()]
 
     async def test_the_names_of_files_that_are_not_read_show_on_one_line(self):
         event = types.SimpleNamespace(attachments=(
@@ -737,9 +761,12 @@ class TestAttachmentExtraction:
             AttachmentReference(id="F_NEXT", name="next.txt", size_bytes=40),
         ), _reader(files, []), _saver({}))
 
-        assert "latin.csv]\n(Too large to inline: 0 KB)" in text
-        assert "\ufffd" not in text
-        assert text.endswith(f"next.txt]\n```\n{'n' * 40}\n```")
+        assert text == "\n".join([
+            notes.file(
+                "file", "0 KB", name="latin.csv", saved=self.path_of("latin.csv"), left_out="too large to inline",
+            ),
+            notes.file("file", "0 KB", name="next.txt", saved=self.path_of("next.txt"), inline="n" * 40),
+        ])
 
     async def test_a_zip_that_shows_more_than_the_inline_budget_keeps_its_line_and_path(self, monkeypatch):
         archive = io.BytesIO()
@@ -755,12 +782,13 @@ class TestAttachmentExtraction:
         ), _reader({"F_ZIP": data, "F_TXT": b"notes"}, []), _saver({}))
 
         # The listing alone is more than 300 bytes: the archive shows nothing of it.
-        assert "entry-" not in text and blocks == []
-        assert text.startswith(
-            f"[File: bundle.zip (2 KB, unknown type)]\n[Saved to {UPLOADS}/0123456789abcdef_bundle.zip]\n"
-            "(Too large to inline: 2 KB)\n"
-        )
-        assert text.endswith("notes.txt]\n```\nnotes\n```")
+        assert blocks == []
+        assert text == "\n".join([
+            notes.file(
+                "file", "2 KB", name="bundle.zip", saved=self.path_of("bundle.zip"), left_out="too large to inline",
+            ),
+            notes.file("file", "0 KB", name="notes.txt", saved=self.path_of("notes.txt"), inline="notes"),
+        ])
 
     async def test_a_file_that_is_not_saved_keeps_its_line_and_the_prompt_rules(self):
         image = PNG + bytes(10)
@@ -770,7 +798,9 @@ class TestAttachmentExtraction:
             AttachmentReference(id="F_IMG", name="chart.png", size_bytes=len(image)),
         ), _reader({"F_BIN": b"0" * 10, "F_IMG": image}, []), _saver({}, works=False))
 
-        assert text == "[File: data.bin (0 KB, unknown type)]\n[File: chart.png (0 KB, unknown type)]"
+        assert text == "\n".join([
+            notes.file("file", "0 KB", name="data.bin"), notes.file("file", "0 KB", name="chart.png"),
+        ])
         assert [block["media_type"] for block in blocks] == ["image/png"]
 
 

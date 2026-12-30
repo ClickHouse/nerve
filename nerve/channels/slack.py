@@ -14,9 +14,11 @@ import logging
 import re
 import time
 from datetime import datetime, timezone
+from functools import partial
 from pathlib import Path
 from typing import Any, TYPE_CHECKING
 
+from nerve import notes
 from nerve.agent.engine import NotAcceptingTurnsError, SessionClosedError
 from nerve.channels.access import (
     Decision,
@@ -105,6 +107,8 @@ _STOP_DRAIN_TIMEOUT = 30.0
 # Bounded caches: event dedupe, message text for reaction context, resolved names.
 _DEDUPE_MAX = 500
 _MESSAGE_CACHE_MAX = 200
+# Characters of a message that a reaction on it quotes.
+_REACTION_QUOTE_MAX = 200
 _NAME_CACHE_MAX = 500
 _INBOUND_TS_MAX = 500
 _EDIT_CLOCK_MAX = 500
@@ -259,6 +263,10 @@ class SlackChannel(BaseChannel):
     Owns the WebSocket transport, event dispatch, and authorization.
     Session management and agent execution belong to the ChannelRouter.
     """
+
+    #: The files and the reactions of a message are notes. So every text of
+    #: somebody else is defused here before it goes into a message's text.
+    composes_notes = True
 
     def __init__(
         self, config: NerveConfig, router: ChannelRouter,
@@ -1262,8 +1270,11 @@ class SlackChannel(BaseChannel):
             target = format_target(channel_id, event["thread_ts"])
             channel_key = f"slack:{target}"
 
-        text = slack_to_plain(event.get("text") or "", self._bot_user_id)
-        self._cache_message(ts, target, text)
+        plain = slack_to_plain(event.get("text") or "", self._bot_user_id)
+        self._cache_message(ts, target, plain)
+        # Defused last: slack_to_plain decodes entities and unwraps links, so
+        # only its result shows what the model will read.
+        text = notes.defuse(plain)
 
         images: list[dict[str, str]] = []
         file_context, file_blocks = await self._extract_files(event.get("files") or [])
@@ -1397,7 +1408,10 @@ class SlackChannel(BaseChannel):
         if not await self._authorize(user_id, channel_id, channel_type):
             return
 
-        text = f'[Reaction: :{reaction}: on message: "{original_text}"]'
+        text = notes.reaction(
+            f":{reaction}:", original_text[:_REACTION_QUOTE_MAX],
+            cut=len(original_text) > _REACTION_QUOTE_MAX,
+        )
         logger.info("Slack reaction from %s in %s: :%s:", user_id, target, reaction)
 
         msg = InboundMessage(
@@ -1449,7 +1463,9 @@ class SlackChannel(BaseChannel):
 
         Returns ``(context_text, blocks)``. Text files are inlined, images and
         PDFs become base64 blocks, ZIPs are unpacked one level, and anything
-        else contributes a metadata line only.
+        else contributes its note only. The names, the types and the texts of
+        the files are the sender's: the helpers of :mod:`nerve.notes` defuse
+        them.
         """
         if not files:
             return "", []
@@ -1467,11 +1483,14 @@ class SlackChannel(BaseChannel):
                 if size < 1_000_000
                 else f"{size / 1_000_000:.1f} MB"
             )
-            meta = f"[File: {name} ({size_str}, {mime or 'unknown type'})]"
+            describe = partial(
+                notes.file, "file", size_str, name=name, media_type=mime,
+            )
+            meta = describe()
             url = f.get("url_private_download") or f.get("url_private") or ""
 
             if size > _MAX_DOWNLOAD_SIZE or not url:
-                parts.append(f"{meta}\n(Too large or not downloadable)")
+                parts.append(describe(left_out="too large or not downloadable"))
                 continue
 
             is_text = (
@@ -1481,16 +1500,14 @@ class SlackChannel(BaseChannel):
             )
             if is_text:
                 if size > _MAX_TEXT_SIZE:
-                    parts.append(
-                        f"{meta}\n(Text file too large to inline — {size_str})"
-                    )
+                    parts.append(describe(left_out="text too large to inline"))
                     continue
                 data = await self._download_file(url)
                 if data is None:
                     parts.append(meta)
                     continue
                 parts.append(
-                    f"{meta}\n```\n{data.decode('utf-8', errors='replace')}\n```",
+                    describe(inline=data.decode("utf-8", errors="replace")),
                 )
                 continue
 
@@ -1969,9 +1986,11 @@ class SlackChannel(BaseChannel):
 
         A Slack ts is unique inside one conversation rather than across the
         workspace, so the key carries the conversation too. The stored
-        target keeps the thread, which the key does not.
+        target keeps the thread, which the key does not. The snippet is one
+        character longer than what a reaction quotes, so that the reaction
+        knows whether the message goes on.
         """
-        snippet = (text or "")[:200]
+        snippet = (text or "")[:_REACTION_QUOTE_MAX + 1]
         if not snippet:
             return
         channel_id, _ = parse_target(target)

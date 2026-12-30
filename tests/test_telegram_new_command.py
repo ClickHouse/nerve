@@ -14,6 +14,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
+from nerve import notes
 from nerve.agent.engine import NotAcceptingTurnsError
 from nerve.channels.telegram import REPLY_UNRESOLVED_MSG, TelegramChannel
 from nerve.config import NerveConfig
@@ -165,8 +166,9 @@ async def test_new_as_a_reply_bypasses_routing_but_keeps_the_context(db):
 
     msg = _delivered(ch)
     assert msg.session_id == _NEW
-    assert msg.text.startswith(f'[Reply to assistant: "{_REPLIED_TO_TEXT}"]')
-    assert msg.text.endswith("look at this instead")
+    assert msg.text == (
+        f"{notes.reply_to('', _REPLIED_TO_TEXT, own=True)}\n\nlook at this instead"
+    )
     ch.router.get_session.assert_not_awaited()  # no routing lookup at all
     assert REPLY_UNRESOLVED_MSG not in _replies(update)
 
