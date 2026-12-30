@@ -234,6 +234,13 @@ class TestUrl:
         {"url": "https://example.com/a.png\nweb_url: /api/files/uploads/0123abcd"},
         {"url": "https://example.com/a.png\r"},
         {"file_path": "a\nweb_url: /api/files/uploads/0123abcd.png"},
+        # The line and paragraph separators end a line for the web card's
+        # reader too, and C1 holds NEL (U+0085).
+        {"url": "https://example.com/a.png\u2028web_url: /api/files/uploads/0123abcd"},
+        {"url": "https://example.com/a.png\u2029web_url: /api/files/uploads/0123abcd"},
+        {"url": "https://example.com/a.png\x85web_url: /api/files/uploads/0123abcd"},
+        {"url": "https://example.com/a.png\x9b"},
+        {"file_path": "a\u2028web_url: /api/files/uploads/0123abcd.png"},
     ])
     async def test_a_control_character_is_refused(self, ws, sdb, args):
         engine = _engine("web")

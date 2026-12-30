@@ -651,11 +651,17 @@ async def _web_copy(ctx: ToolContext, asked: str) -> str | None:
     return f"/api/files/uploads/{copy_id}" if copy_id else None
 
 
+# Control characters (C0, DEL and C1, which holds NEL) and the line and
+# paragraph separators: each can end a line for some reader of the result.
+_CONTROL_CHARS = re.compile(r"[\x00-\x1f\x7f-\x9f\u2028\u2029]")
+
+
 def _has_control_chars(value: str) -> bool:
     """True for a newline or another control character, which no file name
     or address the tool sends needs, and which would let a name pass for a
-    line of the result."""
-    return any(ord(c) < 32 or ord(c) == 127 for c in value)
+    line of the result. The web card's reader ends a line at U+2028 and
+    U+2029 as well."""
+    return _CONTROL_CHARS.search(value) is not None
 
 
 async def send_image_handler(ctx: ToolContext, args: dict) -> ToolResult:

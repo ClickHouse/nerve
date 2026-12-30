@@ -5,8 +5,14 @@ import type { ToolCallBlockData } from '../../../types/chat';
 import { extractResultText } from '../../../utils/extractResultText';
 import { MarkdownContent } from '../MarkdownContent';
 
-/** The handler names its copy of a local image on a line like this one, the last of the result. */
-const WEB_URL = /^web_url: (\/api\/files\/uploads\/[A-Za-z0-9]+)$/gm;
+/**
+ * The handler names its copy of a local image on the last line of the
+ * result, after a newline. With no `m` flag, `$` is only the end of the
+ * text, and only a newline starts the line: the handler refuses a newline
+ * in a name or an address, and a U+2028 or U+2029 in an older result's
+ * address does not start it.
+ */
+const WEB_URL = /\nweb_url: (\/api\/files\/uploads\/[A-Za-z0-9]+)$/;
 /** A refused call: the handler's errors start with this. */
 const ERROR_RESULT = /^Error:\s*/;
 /** What the handler said before its errors started with `Error:`, when nothing was delivered. */
@@ -22,11 +28,9 @@ interface Source {
   name: string;
 }
 
-/** The copy the handler kept. Its line is the last one, so a name or an address earlier in the result can't stand in for it. */
+/** The copy the handler kept. Its line ends the result, so a name or an address earlier in the result can't stand in for it. */
 function copyOf(result: string): string | undefined {
-  let copy: string | undefined;
-  for (const m of result.matchAll(WEB_URL)) copy = m[1];
-  return copy;
+  return WEB_URL.exec(result.trimEnd())?.[1];
 }
 
 /** An image this app serves: the copy, or the local file of an older call while it is there. */
@@ -67,7 +71,7 @@ export function SendImageBlock({ block }: { block: ToolCallBlockData }) {
   const url = typeof block.input?.url === 'string' ? block.input.url : '';
   const failed = Boolean(block.isError) || ERROR_RESULT.test(result) || OLD_UNDELIVERED.test(result);
   // What the handler said, without the line that names the copy.
-  const said = result.replace(WEB_URL, '').replace(ERROR_RESULT, '').trim();
+  const said = result.trimEnd().replace(WEB_URL, '').replace(ERROR_RESULT, '').trim();
   const failure = failed ? (
     <div role="status" className="my-1.5 flex items-start gap-2 px-3 py-2 text-sm text-error">
       <ImageOff size={14} className="shrink-0 mt-0.5" aria-hidden="true" />
