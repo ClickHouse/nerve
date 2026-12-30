@@ -1,4 +1,5 @@
-import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, render as renderAlone, screen, waitFor, within } from '@testing-library/react';
+import type { ReactElement } from 'react';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -30,6 +31,10 @@ const {
 } = await import('../test/agentFixtures');
 const { ChatPage } = await import('./ChatPage');
 const { isMac } = await import('../utils/keyboard');
+const { AppMessageView } = await import('../components/Chat/view/AppMessageView');
+
+// The message components take the environment of the app from its provider.
+const render = (ui: ReactElement) => renderAlone(ui, { wrapper: AppMessageView });
 
 const session = {
   id: FX_SESSION_ID, title: 'Release wave', source: 'web', updated_at: '2026-02-27T02:00:00Z',

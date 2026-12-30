@@ -1,0 +1,32 @@
+{
+  "item": "@org/wide",
+  "baseVersion": null,
+  "name": "Wide",
+  "description": "A skill with a file of each kind.",
+  "files": [
+    {
+      "path": "SKILL.md",
+      "content": "---\nname: wide\ndescription: A skill with a file of each kind.\n---\n\n# Wide\n\nRead guide.md first.\n"
+    },
+    {
+      "path": "assets/dot.png",
+      "content": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg=="
+    },
+    {
+      "path": "assets/logo.svg",
+      "content": "\u003csvg xmlns=\"http://www.w3.org/2000/svg\" width=\"1\" height=\"1\"/\u003e\n"
+    },
+    {
+      "path": "docs/a/b/c/deep.md",
+      "content": "# Deep\n"
+    },
+    {
+      "path": "guide.md",
+      "content": "# Guide\n"
+    }
+  ],
+  "rationale": "A person asked for a skill with a Markdown file, an SVG file, and a PNG image.",
+  "sessions": [],
+  "inputs": [],
+  "requestedBy": null
+}

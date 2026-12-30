@@ -32,6 +32,7 @@ class ChannelCapability(Flag):
     TYPING_INDICATOR = auto()   # Can show "typing…" status
     REACTIONS = auto()          # Can set emoji reactions on messages
     SEND_FILES = auto()         # Can deliver files / documents as attachments
+    ALSO_TO_CHANNEL = auto()    # Can show a reply in a thread in the thread's channel as well
 
 
 @dataclass(frozen=True)
@@ -59,6 +60,17 @@ class InboundMessage:
     is ``False``, the router sends nothing to the channel for the turn: no
     typing indicator, no streamed or final answer, and no error message. The
     answer stays in the session, and the agent can answer with a tool.
+
+    ``written_to_agent`` says that the message is written to the agent: a
+    direct message, a message that mentions it, or a reply to one of its
+    notifications that goes to the session that raised it. A channel can
+    set it to ``False`` for a message that starts a turn without that. The
+    Slack channels do, for a reply in a thread that does not mention the
+    agent, and for a reaction. A turn in which no message is written to the
+    agent often needs no answer. The router does not show the answer of such
+    a turn while the agent writes it, where the channel streams answers: it
+    posts no placeholder, and the answer is one message when the turn ends.
+    It also adds :data:`NO_REPLY_NOTE` to the model's input of the turn.
     """
 
     channel_name: str                               # "telegram", "web", "discord"
@@ -70,6 +82,7 @@ class InboundMessage:
     actor: Actor | None = None
     conversation_title: str = ""                    # "general"; "" when unknown or direct
     post_answer: bool = True
+    written_to_agent: bool = True
 
 
 @dataclass
@@ -80,6 +93,16 @@ class OutboundMessage:
     text: str
     session_id: str = ""
     metadata: dict[str, Any] = field(default_factory=dict)
+    sent_ids: list[str] = field(default_factory=list)  # IDs of the posts, in send order when available
+    # The target that replies in the message's thread use. A channel with
+    # threads sets it when the first part of the message is posted, so it is
+    # known also when a later part fails.
+    thread_target: str | None = None
+    # Show the message, a reply in a thread, in the thread's channel as well.
+    # Only a channel that declares ChannelCapability.ALSO_TO_CHANNEL gets a
+    # message with it, and it refuses a target that names no thread. Of a
+    # message that is posted in several parts, the first part is shown.
+    also_to_channel: bool = False
 
 
 @dataclass
@@ -115,12 +138,34 @@ class ObservedMessage:
     metadata: dict[str, Any] = field(default_factory=dict)
 
 
+# What the router adds to the model's input of a turn in which no message is
+# written to the agent (``InboundMessage.written_to_agent``). The text of
+# such a turn does not show that a mention is missing, because a channel
+# leaves the agent's own mention out of every message. It names the
+# ``no_reply`` tool, which keeps the turn's answer out of the conversation.
+# It is fit for the agent.
+NO_REPLY_NOTE = (
+    "[Nerve: nothing in this turn is a direct message to you or mentions you. "
+    "Answer what is meant for you. If nothing needs an answer from you, call "
+    "the no_reply tool, and the turn posts nothing.]"
+)
+
+
+# Why a message that is also for the channel is refused when its target
+# names no thread. It is fit for the agent.
+ALSO_TO_CHANNEL_NEEDS_THREAD = (
+    "also_to_channel needs a target that names a thread: it shows a thread reply in the channel as well"
+)
+
+
 class OutboundRefused(Exception):
     """The transport refused a message by policy after the channel allowed it.
 
     A channel whose policy is decided outside Nerve, for example by a channel
-    gateway, raises it from :meth:`BaseChannel.send`. The router reports it
-    as a refusal, not as a transport failure. ``reason`` is fit for the agent.
+    gateway, raises it from :meth:`BaseChannel.send`, and from
+    :meth:`BaseChannel.resolve_target` for a target that names nothing that
+    the channel can address. The router reports it as a refusal, not as a
+    transport failure. ``reason`` is fit for the agent.
     """
 
     def __init__(self, reason: str) -> None:
@@ -175,6 +220,16 @@ class BaseChannel(abc.ABC):
         """
         ...
 
+    def how_to_read(self, target: str) -> str:
+        """The tool call that reads the messages of *target*, as words for a turn.
+
+        It completes a sentence such as "To read them, ...". Empty when no
+        tool reads the messages of this channel, which is the default. The
+        posts that other sessions make in a thread are counted for the
+        thread's session only where a tool reads them.
+        """
+        return ""
+
     def format_response(self, text: str) -> str:
         """Format agent response for this channel. Override for channel-specific formatting."""
         return text
@@ -206,6 +261,10 @@ class BaseChannel(abc.ABC):
         constraints.supports_message_edit is True.
         """
 
+    async def remove_message(self, target: str, message_id: str) -> None:
+        """Remove one of the agent's posts or raise a refusal or transport error."""
+        raise OutboundRefused("this channel cannot delete messages")
+
     async def delete_message(self, target: str, message_id: str) -> None:
         """Delete a previously sent message.
 
@@ -224,6 +283,13 @@ class BaseChannel(abc.ABC):
         """Show typing indicator.
 
         Only called if channel declares TYPING_INDICATOR capability.
+        """
+
+    async def send_done(self, target: str, message_id: str) -> None:
+        """Mark *message_id*, the message that a completed turn answered.
+
+        A failed or stopped turn gets no mark. Only called if channel
+        declares TYPING_INDICATOR capability.
         """
 
     # ------------------------------------------------------------------ #
@@ -261,6 +327,17 @@ class BaseChannel(abc.ABC):
     # ------------------------------------------------------------------ #
     #  Optional: addressed delivery                                         #
     # ------------------------------------------------------------------ #
+
+    async def resolve_target(self, target: str) -> str:
+        """The target in the channel's own addressing, for a target that the caller names.
+
+        The router calls it before :meth:`authorize_outbound`, which then
+        checks the target that this returns. A channel that can find a
+        conversation by its name overrides it, and raises
+        :class:`OutboundRefused` when the name does not give exactly one
+        conversation. The default returns *target* as it is.
+        """
+        return target
 
     async def authorize_outbound(self, target: str) -> Decision:
         """Whether an agent may send an unsolicited message to *target*.

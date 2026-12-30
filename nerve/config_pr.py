@@ -128,6 +128,7 @@ _EFFECTFUL_SETTINGS_KEYS = (
     ("proxy",),
     ("houseofagents",),
     ("cron", "gate_plugins_dir"),
+    ("agent", "cli_launcher"),
 )
 
 # Key -> what turning it changes, quoted into the notice so the reviewer does not

@@ -11,6 +11,7 @@ that:
 from __future__ import annotations
 
 import asyncio
+from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -246,6 +247,20 @@ async def test_a_successful_startup_still_stops_everything_at_shutdown(harness):
     assert harness["proxy"].stops == 1
     assert harness["closed"] == ["db"]
     assert harness["engine"].shutdown.await_count == 1
+
+
+@pytest.mark.asyncio
+async def test_the_start_brings_the_workspace_files_up_to_date(harness):
+    """A TOOLS.md that an earlier release wrote has this release's Nerve
+    platform section before the engine starts (nerve.workspace_upgrade)."""
+    from nerve.workspace_upgrade import has_tool_list
+
+    fixture = Path(__file__).parent / "fixtures" / "workspace_upgrade" / "worker-TOOLS.md"
+    tools = harness["config"].workspace / "TOOLS.md"
+    tools.write_text(fixture.read_text(encoding="utf-8"), encoding="utf-8")
+
+    async with harness["server"].lifespan(MagicMock()):
+        assert not has_tool_list(tools.read_text(encoding="utf-8"))
 
 
 @pytest.mark.asyncio

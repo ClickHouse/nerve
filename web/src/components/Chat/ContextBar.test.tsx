@@ -1,20 +1,22 @@
-import { render, screen, within } from '@testing-library/react';
+import { act, render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import type { SessionContext } from '../../api/client';
+import type { ContextWindowSetting, SessionContext } from '../../api/client';
 import { ApiError } from '../../api/hosted';
 import { COMPACT_CONFIRM_TEXT, type ContextUsage } from './contextUsage';
 
 vi.mock('../../api/client', async (orig) => ({
   ...(await orig<typeof import('../../api/client')>()),
-  api: { getSessionContext: vi.fn(), compactSession: vi.fn() },
+  api: { getSessionContext: vi.fn(), compactSession: vi.fn(), updateSession: vi.fn() },
 }));
 
 const { api } = await import('../../api/client');
 const { ContextBar } = await import('./ContextBar');
+const { useContextPanelStore } = await import('../../stores/contextPanelStore');
 
 const getContext = vi.mocked(api.getSessionContext);
 const compactSession = vi.mocked(api.compactSession);
+const updateSession = vi.mocked(api.updateSession);
 
 // 66,010 input tokens over 2 model calls: about 33k in context.
 const USAGE: ContextUsage = {
@@ -28,8 +30,12 @@ const CODEX_USAGE: ContextUsage = {
   cache_creation_input_tokens: 0, max_context_tokens: 272_000, num_turns: 3,
 };
 
+// A backend that takes no size, and one that takes a size with none set.
+const NO_WINDOW: ContextWindowSetting = { supported: false, picked: null, job: null, default: null };
+const WINDOW: ContextWindowSetting = { ...NO_WINDOW, supported: true };
+
 const LIVE: SessionContext = {
-  session_id: 's-1', live: true, can_compact: true,
+  session_id: 's-1', live: true, can_compact: true, window: NO_WINDOW,
   total_tokens: 20237, max_tokens: 200000, auto_compact_threshold: 167000,
   categories: [
     { name: 'System prompt', tokens: 170 },
@@ -39,7 +45,7 @@ const LIVE: SessionContext = {
   ],
 };
 const TOTALS: SessionContext = {
-  session_id: 's-1', live: false, can_compact: false,
+  session_id: 's-1', live: false, can_compact: false, window: NO_WINDOW,
   total_tokens: 33005, max_tokens: 200000, auto_compact_threshold: null, categories: [],
 };
 
@@ -52,10 +58,14 @@ function renderBar(props: Partial<Parameters<typeof ContextBar>[0]> = {}) {
 
 const trigger = () => screen.getByRole('button', { name: /^Context window:/ });
 const popover = () => screen.getByRole('dialog', { name: 'Context window' });
+const windowSize = () => screen.findByRole('combobox', { name: 'Window size' });
+const sizes = (select: HTMLElement) =>
+  within(select).getAllByRole('option').map(o => o.textContent);
 
 beforeEach(() => {
   getContext.mockReset();
   compactSession.mockReset();
+  updateSession.mockReset();
 });
 
 describe('ContextBar', () => {
@@ -90,15 +100,53 @@ describe('ContextBar', () => {
     expect(within(popover()).getByRole('button', { name: 'Compact…' })).toBeEnabled();
   });
 
-  it('shows the totals and no Compact for a Codex session', async () => {
+  it.each([
+    ['codex', 'Codex'],
+    ['antigravity', 'Antigravity'],
+  ])('shows the totals and no Compact for a %s session', async (backend, name) => {
     getContext.mockResolvedValue(TOTALS);
-    const user = renderBar({ backend: 'codex' });
+    const user = renderBar({ backend });
     await user.click(trigger());
-    expect(await screen.findByText('Codex does not report a breakdown.')).toBeInTheDocument();
+    expect(await screen.findByText(`${name} does not report a breakdown.`)).toBeInTheDocument();
     expect(screen.queryByRole('list', { name: 'Context by category' })).toBeNull();
     expect(screen.queryByRole('button', { name: /Compact/ })).toBeNull();
     expect(within(popover()).getByText(/of 200\.0k tokens/).parentElement)
       .toHaveTextContent('~33.0k of 200.0k tokens');
+  });
+
+  it('offers Compact for a Codex chat, and shows the totals after it', async () => {
+    getContext.mockResolvedValue({ ...TOTALS, can_compact: true });
+    compactSession.mockResolvedValue({ ...TOTALS, can_compact: true, total_tokens: 11_000 });
+    const user = renderBar({ backend: 'codex' });
+    await user.click(trigger());
+    await user.click(await within(popover()).findByRole('button', { name: 'Compact…' }));
+    await user.click(within(popover()).getByRole('button', { name: 'Compact' }));
+    expect(await screen.findByText('Freed 22.0k tokens.')).toBeInTheDocument();
+    expect(screen.getByText('Codex does not report a breakdown.')).toBeInTheDocument();
+  });
+
+  it('offers Compact for a Claude chat whose runtime is not running', async () => {
+    getContext.mockResolvedValue({ ...TOTALS, can_compact: true });
+    compactSession.mockResolvedValue({ ...LIVE, total_tokens: 17862 });
+    const user = renderBar();
+    await user.click(trigger());
+    expect(await screen.findByText(
+      'The chat’s runtime is not running. The breakdown shows after the next message or a compact.',
+    )).toBeInTheDocument();
+    expect(screen.queryByRole('list', { name: 'Context by category' })).toBeNull();
+    await user.click(within(popover()).getByRole('button', { name: 'Compact…' }));
+    await user.click(within(popover()).getByRole('button', { name: 'Compact' }));
+    expect(compactSession).toHaveBeenCalledWith('s-1');
+    expect(await screen.findByRole('list', { name: 'Context by category' })).toBeInTheDocument();
+    expect(screen.queryByText(/runtime is not running/)).toBeNull();
+  });
+
+  it('shows no Compact for a Claude chat with no conversation', async () => {
+    getContext.mockResolvedValue(TOTALS);
+    const user = renderBar();
+    await user.click(trigger());
+    expect(await screen.findByText('The breakdown shows after the next message.')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /Compact/ })).toBeNull();
   });
 
   it('compacts after the confirmation and shows what it freed', async () => {
@@ -138,6 +186,84 @@ describe('ContextBar', () => {
     await user.click(trigger());
     expect(await screen.findByRole('button', { name: 'Compact…' })).toBeDisabled();
     expect(screen.getByText('Available when the agent is idle.')).toBeInTheDocument();
+  });
+
+  it('offers the window size of a chat and saves the pick', async () => {
+    getContext.mockResolvedValue({ ...LIVE, window: WINDOW });
+    updateSession.mockResolvedValue({ id: 's-1', context_window: 1_000_000 });
+    const user = renderBar();
+    await user.click(trigger());
+    const select = await windowSize();
+    expect(sizes(select)).toEqual(['Default', '200K', '400K', '600K', '800K', '1M']);
+    expect(select).toHaveValue('');
+    expect(within(popover()).queryByRole('status')).toBeNull();
+
+    await user.selectOptions(select, '1M');
+    expect(updateSession).toHaveBeenCalledWith('s-1', { context_window: 1_000_000 });
+    expect(await within(popover()).findByRole('status'))
+      .toHaveTextContent('Applies from the next message.');
+    expect(select).toHaveValue('1000000');
+    // The runtime still runs with the old size.
+    expect(trigger()).toHaveAccessibleName('Context window: 20.2k of 200.0k tokens');
+  });
+
+  it('names the configured default and goes back to it', async () => {
+    getContext.mockResolvedValue({
+      ...LIVE, window: { ...WINDOW, picked: 600_000, default: 1_000_000 },
+    });
+    updateSession.mockResolvedValue({ id: 's-1', context_window: null });
+    const user = renderBar();
+    await user.click(trigger());
+    const select = await windowSize();
+    expect(sizes(select)[0]).toBe('Default (1M)');
+    expect(select).toHaveValue('600000');
+
+    await user.selectOptions(select, 'Default (1M)');
+    expect(updateSession).toHaveBeenCalledWith('s-1', { context_window: null });
+    await within(popover()).findByRole('status');
+    expect(select).toHaveValue('');
+  });
+
+  it('keeps a size that is not one of the offered sizes', async () => {
+    getContext.mockResolvedValue({ ...LIVE, window: { ...WINDOW, picked: 1_500_000 } });
+    const user = renderBar();
+    await user.click(trigger());
+    const select = await windowSize();
+    expect(sizes(select)).toEqual(['Default', '200K', '400K', '600K', '800K', '1M', '1.5M']);
+    expect(select).toHaveValue('1500000');
+  });
+
+  it('shows a refused change and keeps the size', async () => {
+    getContext.mockResolvedValue({ ...LIVE, window: { ...WINDOW, picked: 400_000 } });
+    updateSession.mockRejectedValue(new ApiError(409, JSON.stringify({
+      detail: { code: 'live_background_agents', message: '2 background agent(s) are still running.' },
+    })));
+    const user = renderBar();
+    await user.click(trigger());
+    const select = await windowSize();
+    await user.selectOptions(select, '800K');
+    expect(await within(popover()).findByRole('status'))
+      .toHaveTextContent('2 background agent(s) are still running.');
+    expect(select).toHaveValue('400000');
+    expect(select).toBeEnabled();
+  });
+
+  it('shows the size of the cron job in place of the choice', async () => {
+    getContext.mockResolvedValue({
+      ...LIVE, window: { ...WINDOW, picked: 400_000, job: 1_000_000 },
+    });
+    const user = renderBar();
+    await user.click(trigger());
+    expect(await screen.findByText('1M, from the cron job')).toBeInTheDocument();
+    expect(screen.queryByRole('combobox')).toBeNull();
+  });
+
+  it('offers no window size where the backend takes none', async () => {
+    getContext.mockResolvedValue(TOTALS);
+    const user = renderBar({ backend: 'codex' });
+    await user.click(trigger());
+    await screen.findByText('Codex does not report a breakdown.');
+    expect(screen.queryByText('Window size')).toBeNull();
   });
 
   it('closes on Escape and gives the focus back', async () => {
@@ -188,5 +314,41 @@ describe('ContextBar live cost', () => {
   it('shows nothing without usage', () => {
     const { container } = render(<ContextBar usage={null} sessionId="s-1" backend="claude" busy={false} />);
     expect(container).toBeEmptyDOMElement();
+  });
+});
+
+describe('a request of the composer', () => {
+  const ask = (action: 'open' | 'compact', sessionId = 's-1') =>
+    act(async () => useContextPanelStore.getState().ask(sessionId, action));
+
+  it('opens the popover, for its own session only', async () => {
+    getContext.mockResolvedValue(LIVE);
+    renderBar();
+    await ask('open', 's-2');
+    expect(screen.queryByRole('dialog')).toBeNull();
+    await ask('open');
+    expect(popover()).toBeInTheDocument();
+    expect(compactSession).not.toHaveBeenCalled();
+  });
+
+  it('compacts without a confirmation and shows what it freed', async () => {
+    getContext.mockResolvedValue(LIVE);
+    compactSession.mockResolvedValue({ ...LIVE, total_tokens: 5237 });
+    renderBar();
+    await ask('compact');
+    expect(compactSession).toHaveBeenCalledExactlyOnceWith('s-1');
+    // Measured before the compact, not the estimate of the last turn's usage.
+    expect(await within(popover()).findByText('Freed 15.0k tokens.')).toBeInTheDocument();
+  });
+
+  it('leaves the focus in the composer when Escape closes the popover', async () => {
+    getContext.mockResolvedValue(LIVE);
+    const user = renderBar();
+    render(<input aria-label="composer" />);
+    await user.click(screen.getByRole('textbox', { name: 'composer' }));
+    await ask('open');
+    await user.keyboard('{Escape}');
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(screen.getByRole('textbox', { name: 'composer' })).toHaveFocus();
   });
 });

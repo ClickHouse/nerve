@@ -219,7 +219,9 @@ A few things worth knowing per step:
   on it; to run them on a cheaper model, set `agent.cron_model` in
   `settings.yaml` afterwards (a later save that picks nothing leaves it
   alone; a switch into or out of Bedrock resets both to the installer's
-  defaults, as before).
+  defaults, as before). Where the operator's
+  [defaults file](config.md#the-defaults-file) names the model or the effort,
+  the step does not offer it: a pick would outrank that file.
 - **About you** prefills the time zone from your browser. Quiet hours are
   optional: on a personal install the switch starts on with 22:00–07:00 while
   the instance still has the defaults; a worker's starts off. The agent's name
@@ -400,6 +402,26 @@ Then:
    from that source rather than by a timer that polls the service; on a
    hosted instance the `nerve-cloud` skill says how each source reaches the
    agent, and the agent reads it first.
+   **With the skills library of the organization** (a hosted agent whose
+   library is on; the same check that gives a session the
+   [library tools](config.md#skills-from-the-mcp-gateway)), the agent also
+   searches the library as soon as it knows the work, while the explorer
+   runs. Before the plan, it offers the skills that fit on one install card
+   (`library_offer_install`): each skill as the library describes it, with a
+   tick box, and **Install** or **Not now**. You install on the card; the
+   agent installs nothing. The plan then lists the library skills you
+   installed, and a new skill only for work that no library skill covers.
+   Without the library, the hidden instruction has no text about it.
+   **With the MCP server of the hosting platform** (a hosted agent whose MCP
+   gateway lists the server `nerve-cloud`), the agent also reads which MCP
+   servers are offered to it and off, need a sign-in, or can be added. Just
+   before the plan it suggests at most three that the work needs, in one
+   message: what each does for the work, which data it opens, what you must
+   do, and the link to the page in the console. You turn them on there and
+   write in the chat; the agent then tests each one and plans the jobs around
+   it. It does not suggest again what you leave off. A server that only an
+   administrator can add goes under what it needs from you. When no server
+   fits, it suggests nothing.
 3. **It proposes the setup as a plan** once the findings and your answers
    are in, in Claude Code's plan mode. The plan has fixed headings: what it
    understood, what it found, the `TASK.md` sections (a worker), the cron
@@ -828,6 +850,7 @@ field).
 | Connection | Setting(s) and layer | Environment-reference example | How the setup page reports it |
 |---|---|---|---|
 | Model provider | `anthropic_api_key` or `claude_oauth_token` in `config.local.yaml`; or `ANTHROPIC_API_KEY` / `CLAUDE_CODE_OAUTH_TOKEN` in the service environment; Bedrock: `provider.type`, `provider.aws_region` in `settings.yaml` | `anthropic_api_key: "${ANTHROPIC_API_KEY}"` in `settings.yaml` from a configuration repository, or `Environment=ANTHROPIC_API_KEY=…` in the service unit | Model: done · "Configured by your operator (environment)"; the model and effort picker stays open |
+| Model and effort | `agent.model`, `agent.effort` (and `agent.cron_model` for scheduled jobs) in `defaults.yaml` in the config directory (see [The defaults file](config.md#the-defaults-file)) | (none: the file states the values) | Model: no picker for what the file names. With the credential provided too, the step is the operator's: listed under **Your operator has configured**, and Continue does not stop at it |
 | Memory (vector search) | `openai_api_key` in `config.local.yaml` | `openai_api_key: "${OPENAI_API_KEY}"` | Memory: done, read-only |
 | Telegram bot | `telegram.bot_token` in `config.local.yaml`; `telegram.enabled` in `config.yaml` | `telegram: {bot_token: "${TELEGRAM_BOT_TOKEN}"}` in `settings.yaml`, or `config.local.yaml` written by provisioning | Channels: done; the Telegram card is read-only, pairing still works |
 | Slack with your own app | `slack.bot_token`, `slack.app_token` in `config.local.yaml`; `slack.enabled` in `config.yaml`; allow-lists in `settings.yaml` | `slack: {bot_token: "${SLACK_BOT_TOKEN}", app_token: "${SLACK_APP_TOKEN}"}` | Channels: done; token fields read-only |
@@ -1208,6 +1231,28 @@ nerve restart
 ```
 
 Subsequent `nerve upgrade` runs install from the lock automatically.
+
+### Workspace files after an upgrade
+
+`nerve init` writes the workspace files once and never overwrites them, so a
+workspace keeps the text of the release that created it. At each start, Nerve
+brings two parts up to date when they are still what an earlier release wrote
+(`nerve/workspace_upgrade.py`):
+
+- In `TOOLS.md`, the `## Nerve platform` section (up to the next `## `
+  heading) gets this release's text. Releases before 2026-12-14 wrote a
+  grouped tool list (`### Tools`) there. Each tool's own description now has
+  those details.
+- In `AGENTS.md`, the sentence "Tools are listed in `TOOLS.md`; ..." becomes
+  "Call Nerve's tools as `mcp__nerve__<name>`." (with Loom: "... and Loom's
+  as `mcp__loom__<name>`.") when `TOOLS.md` has no tool list.
+
+A section that was edited stays as it is, and so does the rest of each file.
+Under [lockdown](config.md#lockdown-remote-only-read-only) and in a workspace
+that is a git repository, Nerve writes neither file. `nerve doctor` warns while
+`TOOLS.md` has a `### Tools` list. To remove one by hand, delete the lines of
+`TOOLS.md` from `### Tools` to the line before `### Features`, then change the
+`AGENTS.md` sentence as above (in a config repository, through a pull request).
 
 ### Going back to an older Nerve
 

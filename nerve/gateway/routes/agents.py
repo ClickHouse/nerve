@@ -242,6 +242,34 @@ async def stop_agent(
     )
 
 
+@router.post("/api/sessions/{session_id}/background")
+async def background_tasks(
+    session_id: str,
+    body: dict | None = Body(default=None),
+    actor: Actor = Depends(require_auth),
+):
+    """Move running foreground work to the background, as Ctrl+B does in
+    Claude Code: the call that ``tool_use_id`` names (a Bash call or a
+    sub-agent of the turn), or all of it without ``tool_use_id``. The call
+    returns at once and the turn goes on. 200 with ``backgrounded: false``
+    when no running call has that id."""
+    deps = get_deps()
+    await _require_session(deps, session_id)
+    req = body if isinstance(body, dict) else {}
+    tool_use_id = req.get("tool_use_id")
+    if tool_use_id is not None and (not isinstance(tool_use_id, str) or not tool_use_id.strip()):
+        raise _error(422, "bad_tool_use_id", "tool_use_id must be a non-empty string")
+    try:
+        moved = await deps.engine.background_tasks(
+            session_id,
+            tool_use_id=tool_use_id.strip() if tool_use_id else None,
+            attribution=attribution_for(actor),
+        )
+    except AgentControlError as e:
+        raise _control_error(e) from None
+    return {"backgrounded": moved}
+
+
 @router.post("/api/sessions/{session_id}/stop")
 async def stop_session(
     session_id: str,
@@ -281,7 +309,10 @@ async def get_queue(session_id: str, actor: Actor = Depends(require_auth)):
     """Messages waiting for the session's current turn to end."""
     deps = get_deps()
     await _require_session(deps, session_id)
-    return {"items": deps.engine.queue_view(session_id)}
+    return {
+        "items": deps.engine.queue_view(session_id),
+        "steering": deps.engine.steering_view(session_id),
+    }
 
 
 @router.delete("/api/sessions/{session_id}/queue/{queue_id}")

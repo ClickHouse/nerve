@@ -7,6 +7,7 @@ const ENGINES: SelectOption[] = [
   { value: '', label: 'default' },
   { value: 'claude-workflow', label: 'Claude (Workflow)' },
   { value: 'codex-ultracode', label: 'Codex (Ultracode)' },
+  { value: 'antigravity-agent', label: 'Gemini (Antigravity)' },
 ];
 
 /**

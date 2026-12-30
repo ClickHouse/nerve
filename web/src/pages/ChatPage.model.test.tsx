@@ -1,4 +1,5 @@
-import { act, render, screen, waitFor } from '@testing-library/react';
+import { act, render as renderAlone, screen, waitFor } from '@testing-library/react';
+import type { ReactElement } from 'react';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -28,6 +29,10 @@ vi.mock('../api/websocket', () => ({
 const { ws } = await import('../api/websocket');
 const { useChatStore } = await import('../stores/chatStore');
 const { ChatPage } = await import('./ChatPage');
+const { AppMessageView } = await import('../components/Chat/view/AppMessageView');
+
+// The message components take the environment of the app from its provider.
+const render = (ui: ReactElement) => renderAlone(ui, { wrapper: AppMessageView });
 
 const SESSION = 'a1b2c3d4';
 const OWN = 'claude-fable-5';
@@ -168,5 +173,38 @@ describe('the model badge in the chat header', () => {
 
     expect(useChatStore.getState().activeSession).toBe('c3d4e5f6');
     expect(useChatStore.getState().servingModel).toBeNull();
+  });
+});
+
+describe('the effort beside the model', () => {
+  /** Open a Codex chat that holds Persistent mode, on this model. Only
+   *  `m-long` takes the mode. */
+  async function openHolding(model: string) {
+    mocks.calls.listSessions = vi.fn(async () => ({
+      sessions: [{ ...row, backend: 'codex', model, effort: 'persistent' }],
+      archived_count: 0, system_count: 0, has_more: false, next_offset: 1,
+    }));
+    useChatStore.setState({
+      backendOptions: [{ id: 'codex', label: 'Codex', model: 'm-long', persistent_models: ['m-long'] }],
+    });
+    render(
+      <MemoryRouter initialEntries={[`/chat/${SESSION}`]}>
+        <Routes><Route path="/chat/:sessionId?" element={<ChatPage />} /></Routes>
+      </MemoryRouter>,
+    );
+    await waitFor(() => expect(useChatStore.getState().loading).toBe(false));
+  }
+
+  it('names Persistent mode on a model that runs it', async () => {
+    await openHolding('m-long');
+
+    expect(await screen.findByText('m-long · persistent')).toBeInTheDocument();
+  });
+
+  it('leaves the mode out on a model without it: the chat runs at the default effort', async () => {
+    await openHolding('m-plain');
+
+    expect(await screen.findByText('m-plain', { selector: 'span' })).toBeInTheDocument();
+    expect(screen.queryByText(/m-plain · /)).toBeNull();
   });
 });

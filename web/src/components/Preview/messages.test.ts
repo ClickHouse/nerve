@@ -19,6 +19,17 @@ describe('readContentMessage', () => {
     expect(readContentMessage({ ...base, type: 'download', file: '../secret' })).toEqual({ type: 'download' });
   });
 
+  it('reads a ready of a chat page', () => {
+    expect(readContentMessage({ ...base, type: 'ready', kind: 'chat', canPrint: true }))
+      .toEqual({ type: 'ready', kind: 'chat', canPrint: true });
+  });
+
+  it('reads an open with the ID of the artifact only', () => {
+    const artifact = '7d1c2b3a-4e5f-4a6b-8c7d-9e0f1a2b3c4d';
+    expect(readContentMessage({ ...base, type: 'open', artifact, url: 'https://example.com', tenant: 'other' }))
+      .toEqual({ type: 'open', artifact });
+  });
+
   it('keeps only the checked values', () => {
     const read = readContentMessage({ ...base, type: 'slide', slide: 2, slides: 5, html: '<img src=x>' });
     expect(read).toEqual({ type: 'slide', slide: 2, slides: 5 });
@@ -40,6 +51,12 @@ describe('readContentMessage', () => {
     ['too many slides', { ...base, type: 'slide', slide: 1, slides: MAX_SLIDES + 1 }],
     ['a slide as text', { ...base, type: 'slide', slide: '1', slides: 5 }],
     ['an endless count', { ...base, type: 'slide', slide: 1, slides: Infinity }],
+    ['an open without an artifact', { ...base, type: 'open' }],
+    ['an open of an upper-case UUID', { ...base, type: 'open', artifact: '7D1C2B3A-4E5F-4A6B-8C7D-9E0F1A2B3C4D' }],
+    ['an open of a UUID with braces', { ...base, type: 'open', artifact: '{7d1c2b3a-4e5f-4a6b-8c7d-9e0f1a2b3c4d}' }],
+    ['an open of something else', { ...base, type: 'open', artifact: '../a/7d1c2b3a-4e5f-4a6b-8c7d-9e0f1a2b3c4d' }],
+    ['an open of an address', { ...base, type: 'open', artifact: 'https://example.com/a/7d1c2b3a-4e5f-4a6b-8c7d-9e0f1a2b3c4d' }],
+    ['an open of a number', { ...base, type: 'open', artifact: 7 }],
   ])('drops %s', (_what, data) => {
     expect(readContentMessage(data)).toBeNull();
   });

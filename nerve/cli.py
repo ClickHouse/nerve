@@ -57,6 +57,9 @@ def setup_logging(verbose: bool = False) -> None:
     logging.getLogger("httpx2").setLevel(logging.WARNING)
     logging.getLogger("httpcore").setLevel(logging.WARNING)
     logging.getLogger("telegram").setLevel(logging.WARNING)
+    # Its debug lines repeat each statement with its values, such as message
+    # text and file names.
+    logging.getLogger("aiosqlite").setLevel(logging.INFO)
 
 
 # --- PID file helpers ---
@@ -461,6 +464,7 @@ def _setup_summary(config) -> dict | None:
             telegram_live=False,
             credential_sources=setup_provenance.credential_sources(config),
             machine_switches=setup_provenance.machine_switches(config),
+            defaults_paths=setup_provenance.defaults_paths(config),
             telegram_session_present=setup_telegram_login.session_present(),
             env_credential=bool(
                 os.environ.get("ANTHROPIC_API_KEY") or os.environ.get("CLAUDE_CODE_OAUTH_TOKEN")
@@ -1753,6 +1757,247 @@ def _github_repos_lines(config, warnings: list[str]) -> list[str]:
     return [line]
 
 
+def _hosted_settings_problems(config) -> list[str]:
+    """What keeps the channel gateway's streams from working: the
+    ``channels.hosted`` settings and a key file that can be read."""
+    from nerve.channels.hosted.auth import KeyFileError, read_key_file
+
+    hosted = config.channels.hosted
+    problems = hosted.problems()
+    if not problems:
+        try:
+            read_key_file(hosted.gateway_jwks_file)
+        except KeyFileError as error:
+            problems = [f"channels.hosted.gateway_jwks_file: {error}"]
+    return problems
+
+
+def _left_out_ruled_sources(config, errors: list[str]) -> set[str]:
+    """The generic sources whose subscriptions the stream leaves out, with one error.
+
+    The stream leaves every subscription with rules out of the frame at once
+    when the frame does not fit with them, rather than send one without
+    them. This measures the frame that the runtime sends: the hosted sources
+    and the hosted chat providers that it names. The error lists each ruled
+    setting with the bytes of its rules in the frame, largest first.
+    """
+    if _hosted_settings_problems(config):
+        return set()
+    import dataclasses
+
+    from nerve.channels.hosted.contract import MAX_FRAME_BYTES
+    from nerve.channels.hosted.contract.model import byte_length
+    from nerve.channels.hosted.contract.wire import dumps
+    from nerve.channels.hosted.providers import hosted_chat_providers
+    from nerve.channels.hosted.runtime import published_subscriptions
+    from nerve.channels.hosted.sources import hosted_sources, rules_setting, subscriptions_frame_bytes
+
+    body = published_subscriptions(config, hosted_sources(config), hosted_chat_providers(config))
+    wide = body.without_filters()
+    ruled = [source for source in wide.sources if source.rules]
+    frame = subscriptions_frame_bytes(wide) if ruled else 0
+    if frame <= MAX_FRAME_BYTES:
+        return set()
+    sizes = sorted(
+        ((byte_length(dumps(source)) - byte_length(dumps(dataclasses.replace(source, rules=()))),
+          rules_setting(source.provider)) for source in ruled),
+        key=lambda size: -size[0],
+    )
+    errors.append(
+        f"[ERR] Hosted sources: the subscriptions with rules do not fit the subscriptions frame "
+        f"together (about {frame} bytes, above the {MAX_FRAME_BYTES} that the channel gateway "
+        f"takes), so Nerve leaves all of them out and the gateway stores no records of "
+        f"{', '.join(source.provider for source in ruled)}. The rules, largest first: "
+        + ", ".join(f"{setting} ({size} bytes)" for size, setting in sizes)
+        + ". Shorten the largest until the frame fits"
+    )
+    return {source.provider for source in ruled}
+
+
+# Why the channel gateway refused a subscription, by the reason it gives.
+_REFUSAL_REASONS = {
+    "settings": "its settings are not valid",
+    "schemas": "it produces none of the record schemas that the entry names",
+}
+
+
+def _subscription_report(config, check_api: bool) -> dict[str, dict] | None:
+    """What the channel gateway decided for each generic source, by provider,
+    or ``None`` when that is not known.
+
+    A process that holds the hosted runtime reads it there. The command line
+    (*check_api*) asks the running daemon with ``GET /api/sources/health``,
+    signed as ``nerve reload`` signs its request; any failure means not known.
+    """
+    from nerve.channels.hosted.sources import hosted_source_entries
+
+    if not (config.sync.linear.enabled or hosted_source_entries(config)):
+        return None
+    server = sys.modules.get("nerve.gateway.server")
+    runtime = getattr(server, "_hosted_channels", None) if server is not None else None
+    try:
+        if runtime is not None:
+            return runtime.subscription_report()
+        if not check_api or not _get_daemon_status()[0] or _hosted_settings_problems(config):
+            return None
+        import httpx
+
+        from nerve.gateway.auth import create_system_token
+
+        secret = _signing_secret(config)
+        if not secret:
+            return None
+        response = httpx.get(
+            _gateway_url(config, "/api/sources/health"),
+            headers={"Authorization": f"Bearer {create_system_token(secret)}"},
+            verify=config.gateway.host not in _WILDCARD_BINDS,
+            timeout=3.0,
+        )
+        response.raise_for_status()
+        return {
+            name: entry["subscription"]
+            for name, entry in response.json()["health"].items()
+            if isinstance(entry, dict) and isinstance(entry.get("subscription"), dict)
+        }
+    except Exception:  # noqa: BLE001 - not known, and the line stays as it was
+        return None
+
+
+def _gateway_subscription_lines(
+    ok_line: str,
+    subject: str,
+    setting: str,
+    entry: dict | None,
+    known: bool,
+    errors: list[str],
+    warnings: list[str],
+    unserved: str = "",
+) -> list[str]:
+    """The doctor lines of a generic source, with what the channel gateway
+    decided for its subscription (*entry*, from :func:`_subscription_report`).
+
+    *known* is false when that is not known: the *ok_line* stays as it is. A
+    refused, unserved or unknown status replaces the *ok_line* with an error,
+    a warning or, for a source that the deployment does not serve, the
+    plain *unserved* line when there is one.
+    """
+    if not known:
+        return [ok_line]
+    if entry is None:
+        return [f"{ok_line}; the channel gateway has not reported on the subscription"]
+    status, reason, detail = (str(entry.get(key) or "") for key in ("status", "reason", "detail"))
+    tail = f": {detail}" if detail else ""
+    if status == "subscribed":
+        return [f"{ok_line}; the channel gateway took the subscription"]
+    if status == "refused":
+        why = _REFUSAL_REASONS.get(reason, reason) or "no reason given"
+        errors.append(
+            f"[ERR] {subject}: the channel gateway refused the subscription, so no records arrive: "
+            f"{why}{tail}. Correct {setting} and run 'nerve reload'"
+        )
+    elif status == "unserved":
+        if unserved:
+            return [unserved]
+        warnings.append(
+            f"[WARN] {subject}: the channel gateway serves no source of this name, so no records "
+            "arrive. Check the name of the entry"
+        )
+    else:
+        warnings.append(
+            f"[WARN] {subject}: the channel gateway reports the status {status}, so records may "
+            f"not arrive{tail}"
+        )
+    return []
+
+
+def _linear_lines(
+    config,
+    errors: list[str],
+    left_out: set[str],
+    warnings: list[str],
+    report: dict[str, dict] | None,
+) -> list[str]:
+    """Doctor lines for the Linear source (``sync.linear``).
+
+    Linear records come only from the channel gateway, so the source needs
+    usable ``channels.hosted`` settings and a key file that can be read.
+    *left_out* names the sources whose rules do not fit the frame. *report*
+    is what the gateway decided for the subscription, ``None`` when that is
+    not known (see :func:`_gateway_subscription_lines`).
+    """
+    linear = config.sync.linear
+    if not linear.enabled:
+        return ["[--] Linear source off (sync.linear.enabled is false)"]
+    from nerve.channels.hosted.sources import LINEAR
+    from nerve.config import LINEAR_EVENTS
+
+    problems = _hosted_settings_problems(config)
+    if problems:
+        errors.extend(f"[ERR] Linear is on but {problem}" for problem in problems)
+        return []
+    if LINEAR in left_out:
+        return []
+    events = "all" if len(linear.events) == len(LINEAR_EVENTS) else ", ".join(linear.events)
+    # Unset and true are the same at the gateway: the Linear server decides.
+    bots = "left out" if linear.include_bots is False else "as the server decides"
+    count = len(linear.rules)
+    ok_line = (
+        "[OK] Linear records come from the channel gateway (the agent's Linear "
+        f"connector): events {events}; inbox {'on' if linear.inbox else 'off'}; bots "
+        f"{bots}; own actions "
+        f"{'dropped' if linear.drop_own_actions else 'kept'}; "
+        f"{count} {'rule' if count == 1 else 'rules'}"
+    )
+    return _gateway_subscription_lines(
+        ok_line, "Linear", "sync.linear", (report or {}).get(LINEAR), report is not None,
+        errors, warnings,
+        unserved=(
+            "[--] Linear: the channel gateway does not serve the Linear source here, so no "
+            "Linear records arrive"
+        ),
+    )
+
+
+def _hosted_source_lines(
+    config,
+    errors: list[str],
+    left_out: set[str],
+    warnings: list[str],
+    report: dict[str, dict] | None,
+) -> list[str]:
+    """Doctor lines for the entries of ``sync.hosted_sources``, one each, by name.
+
+    *report* is what the gateway decided for each subscription, ``None``
+    when that is not known (see :func:`_gateway_subscription_lines`).
+    """
+    lines: list[str] = []
+    problems = None
+    for provider, entry in sorted(config.sync.hosted_sources.items()):
+        where = f"sync.hosted_sources.{provider}"
+        if not entry.enabled:
+            lines.append(f"[--] Hosted source {provider} off ({where}.enabled is false)")
+            continue
+        if problems is None:
+            problems = _hosted_settings_problems(config)
+        if problems:
+            errors.extend(f"[ERR] Hosted source {provider} is on but {problem}" for problem in problems)
+            continue
+        if provider in left_out:
+            continue
+        schemas, rules = len(entry.schemas), len(entry.rules)
+        ok_line = (
+            f"[OK] Hosted source {provider}: records come from the channel gateway; "
+            f"{schemas} {'schema' if schemas == 1 else 'schemas'} ({', '.join(entry.schemas)}); "
+            f"settings {'sent' if entry.settings is not None else 'none'}; "
+            f"{rules} {'rule' if rules == 1 else 'rules'}"
+        )
+        lines.extend(_gateway_subscription_lines(
+            ok_line, f"Hosted source {provider}", where, (report or {}).get(provider),
+            report is not None, errors, warnings,
+        ))
+    return lines
+
+
 def _source_suffix(config, path: str) -> str:
     """`` (environment)`` / `` (config-repo)`` after a configured connection
     line when the value did not come from a file on this machine; ``""`` for
@@ -1924,6 +2169,24 @@ def _transcription_lines(config, warnings: list[str]) -> list[str]:
     ]
 
 
+def _memory_budget_warning(config) -> str | None:
+    """The doctor line for a ``MEMORY.md`` over ``memory.hot_budget_bytes``,
+    which every session loads whole; ``None`` within the budget, with no
+    budget or no file."""
+    budget = int(getattr(getattr(config, "memory", None), "hot_budget_bytes", 0) or 0)
+    try:
+        size = (Path(config.workspace) / "MEMORY.md").stat().st_size
+    except OSError:
+        return None
+    if budget <= 0 or size <= budget:
+        return None
+    return (
+        f"  [WARN] MEMORY.md is {max(1, round(size / 1024))} KB, over its budget of "
+        f"{max(1, round(budget / 1024))} KB (memory.hot_budget_bytes): every session "
+        "loads it whole. The memory-maintenance job trims it; see docs/memory.md"
+    )
+
+
 def doctor_report(config, config_source: str = "", check_api: bool = False) -> str:
     """Run doctor checks and return the report as a plain-text string.
 
@@ -1946,16 +2209,25 @@ def doctor_report(config, config_source: str = "", check_api: bool = False) -> s
         suffix = f" (via {source_label})" if source_label else ""
         has_base = (Path(config_dir) / "config.yaml").exists()
         has_local = (Path(config_dir) / "config.local.yaml").exists()
-        from nerve.config import _path_exists, workspace_settings_file
+        from nerve.config import (
+            DEFAULTS_FILE_NAME,
+            _path_exists,
+            config_defaults_file,
+            workspace_settings_file,
+        )
         # The workspace may be a path this account cannot stat (the container's
         # path, seen from a Docker host): absent, not a crash.
         has_settings = _path_exists(workspace_settings_file(config.workspace))
+        # A locked instance does not read the defaults file, so it is not
+        # named as a source there.
+        has_defaults = not config.lockdown and _path_exists(config_defaults_file(Path(config_dir)))
         if has_base or has_local or has_settings:
             present = " + ".join(
                 n for n, ok in (
                     ("config.yaml", has_base),
                     ("config.local.yaml", has_local),
                     ("workspace/config/settings.yaml", has_settings),
+                    (DEFAULTS_FILE_NAME, has_defaults),
                 ) if ok
             )
             lines.append(f"[OK] Config: {config_dir} ({present}){suffix}")
@@ -2015,6 +2287,14 @@ def doctor_report(config, config_source: str = "", check_api: bool = False) -> s
                     lines.append(f"  [OK] {f}")
                 else:
                     warnings.append(f"  [WARN] {f} not found")
+        budget_warning = _memory_budget_warning(config)
+        if budget_warning:
+            warnings.append(budget_warning)
+        from nerve.workspace_upgrade import tool_list_warning
+
+        tool_list = tool_list_warning(config.workspace)
+        if tool_list:
+            warnings.append(tool_list)
     elif _is_docker_mode(config):
         # The host side of a Docker deployment: config names the container's
         # path, which this host may not even stat. The files live at the mount.
@@ -2180,9 +2460,29 @@ def doctor_report(config, config_source: str = "", check_api: bool = False) -> s
             lines.append(f"[OK] Memory backend: Loom, through the MCP gateway at {config.mcp_gateway_url}")
         else:
             errors.append("[ERR] Memory backend: Loom, but mcp_gateway_url is not set, so Loom cannot be reached")
-    elif config.openai_api_key:
+    elif config.memory.embed_api_key:
         lines.append(
-            f"[OK] OpenAI API key: ...{config.openai_api_key[-4:]}"
+            f"[OK] Embeddings: {config.embedding_base_url}, memory.embed_api_key "
+            f"...{config.memory.embed_api_key[-4:]} (vector embeddings enabled)"
+        )
+        if not config.memory.embed_base_url:
+            warnings.append(
+                "[WARN] memory.embed_api_key is set without memory.embed_base_url: "
+                "it is sent to api.openai.com"
+            )
+    elif config.memory.embed_base_url and config.openai_api_key:
+        lines.append(
+            f"[OK] Embeddings: {config.memory.embed_base_url}, openai_api_key "
+            f"...{config.openai_api_key[-4:]} (vector embeddings enabled)"
+        )
+    elif config.memory.embed_base_url:
+        warnings.append(
+            "[WARN] memory.embed_base_url is set but no embeddings key "
+            "(memory.embed_api_key or openai_api_key): using LLM-based memory recall"
+        )
+    elif config.embedding_api_key:
+        lines.append(
+            f"[OK] OpenAI API key: ...{config.embedding_api_key[-4:]}"
             f"{_source_suffix(config, 'openai_api_key')} (vector embeddings enabled)"
         )
     else:
@@ -2287,6 +2587,10 @@ def doctor_report(config, config_source: str = "", check_api: bool = False) -> s
         lines.append("[--] Slack disabled")
     lines.extend(_hosted_github_lines(config, errors, warnings))
     lines.extend(_github_repos_lines(config, warnings))
+    left_out = _left_out_ruled_sources(config, errors)
+    report = _subscription_report(config, check_api)
+    lines.extend(_linear_lines(config, errors, left_out, warnings, report))
+    lines.extend(_hosted_source_lines(config, errors, left_out, warnings, report))
     lines.extend(_email_lines(config, errors, warnings))
 
     # Check SSL
@@ -2499,6 +2803,23 @@ def doctor_report(config, config_source: str = "", check_api: bool = False) -> s
                     "records (sync.github.pr_watch)"
                 )
 
+        from nerve.channels.hosted.sources import subscribed_sources
+        from nerve.cron.gates import waits_for_source
+
+        unread = [
+            source for source in subscribed_sources(config)
+            if not any(j.enabled and waits_for_source(j.gates, source) for j in all_jobs)
+        ]
+        if unread:
+            lines.append(
+                "[--] Hosted sources whose records need not wake this machine: "
+                f"{', '.join(unread)}. No enabled cron job has a gate that reads them (a "
+                "messages gate that names the source or names no source, or a gate plugin), "
+                "so nothing here acts on a record, and the channel gateway is told so. The "
+                "records arrive when Nerve next runs; a job with such a messages gate runs "
+                "when one arrives"
+            )
+
         if all_jobs:
             detail = f"{enabled}/{len(all_jobs)} enabled"
             if overridden:
@@ -2669,8 +2990,9 @@ def _gateway_url(config, path: str) -> str:
 def reload(ctx: click.Context) -> None:
     """Apply config edits to the running daemon without restarting it.
 
-    Re-reads config.yaml, config.local.yaml and the workspace settings, then
-    reloads cron jobs, cron sources, MCP servers and skills. Anything that needs
+    Re-reads config.yaml, config.local.yaml, the workspace settings and
+    defaults.yaml where there is one, then reloads cron jobs, cron sources,
+    MCP servers and skills. Anything that needs
     a restart instead is listed rather than silently skipped; `docs/config.md`
     has the full table.
     """
@@ -4149,7 +4471,7 @@ def workflow_status(ctx: click.Context, run_id: str) -> None:
 @workflow_group.command("start")
 @click.option(
     "--engine", "engine_kind", required=True,
-    type=click.Choice(["claude-workflow", "codex-ultracode"]),
+    type=click.Choice(["claude-workflow", "codex-ultracode", "antigravity-agent"]),
     help="Execution engine for the run.",
 )
 @click.option("--prompt", required=True, help="Task prompt for the orchestrating agent.")
@@ -4162,6 +4484,12 @@ def workflow_status(ctx: click.Context, run_id: str) -> None:
 @click.option("--model", default="", help="Model override (backend default otherwise).")
 @click.option("--effort", default="", help="Reasoning effort override.")
 @click.option("--cwd", default="", help="Working directory for the run's session.")
+@click.option(
+    "--sandbox", default="",
+    type=click.Choice(["", "read-only", "workspace-write", "danger-full-access"]),
+    help="codex-ultracode only: the run's Codex sandbox, equal to or "
+         "stricter than codex.sandbox (default: codex.sandbox).",
+)
 @click.pass_context
 def workflow_start(
     ctx: click.Context,
@@ -4172,6 +4500,7 @@ def workflow_start(
     model: str,
     effort: str,
     cwd: str,
+    sandbox: str,
 ) -> None:
     """Start a workflow run in the running daemon."""
     config = ctx.obj["config"]
@@ -4183,6 +4512,7 @@ def workflow_start(
         "model": model,
         "effort": effort,
         "cwd": cwd,
+        "sandbox": sandbox,
     })
     budget = run.get("budget_usd")
     budget_txt = f"${budget:.2f}" if budget else "UNBUDGETED"

@@ -36,6 +36,7 @@ def _engine() -> AgentEngine:
     engine._workflows = {}
     engine._live_usage = {}
     engine._agents_cost_base = {}
+    engine._backends = {}
     return engine
 
 

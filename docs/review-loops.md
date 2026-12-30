@@ -144,7 +144,9 @@ blind spots and no self-preference toward the implementer's work; the
 loop falls back to same-vendor when Codex isn't configured), 3 iterations
 (hard ceiling 8), $10 budget. Codex verifier legs run with a
 `workspace-write` sandbox override and require a `codex.pricing` entry
-(fail-closed metering).
+(fail-closed metering). A leg may also be `antigravity-agent` (Gemini); it
+needs a working Antigravity backend and an `antigravity.pricing` entry, and
+never falls back.
 
 ## Internals (for the curious)
 

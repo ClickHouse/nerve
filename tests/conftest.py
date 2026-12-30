@@ -1,18 +1,55 @@
 """Shared test fixtures for Nerve tests."""
 
 import asyncio
+import atexit
 import os
+import shutil
+import sqlite3
 import sys
 import tempfile
+import uuid
+from contextlib import closing
 from dataclasses import dataclass
 from pathlib import Path
 
+import bcrypt
 import pytest
 import pytest_asyncio
+
+# The suite takes nothing from the shell that changes what Nerve does, and it
+# writes nothing into the home directory of the person who runs it. This runs
+# before nerve is imported, because a module can read both at import. A hosted
+# agent's VM sets about twenty NERVE_* variables and an egress proxy in every
+# shell: with them, setup tests act as on a hosted agent and requests to local
+# fakes go to the proxy, and some tests wait forever. A GitHub token gives a
+# credential that no test set. Tests start the Claude Code and GitHub command
+# lines, which write into HOME. A test about one of these variables sets it.
+# The inputs of the live tests (docs/testing-slack.md) stay.
+_AMBIENT_VARIABLES = frozenset({
+    "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY",
+    "http_proxy", "https_proxy", "all_proxy", "no_proxy",
+    "GH_TOKEN", "GITHUB_TOKEN",
+})
+_LIVE_TEST_INPUTS = ("NERVE_SLACK_TEST_",)
+
+
+def _ambient(name: str) -> bool:
+    if name.startswith("NERVE_"):
+        return not name.startswith(_LIVE_TEST_INPUTS)
+    return name in _AMBIENT_VARIABLES
+
+
+for _name in [name for name in os.environ if _ambient(name)]:
+    del os.environ[_name]
+_SUITE_HOME = tempfile.mkdtemp(prefix="nerve-test-home-")
+os.environ["HOME"] = _SUITE_HOME
+atexit.register(shutil.rmtree, _SUITE_HOME, ignore_errors=True)
 
 import nerve.config  # imported so its constants can be re-pointed
 from nerve import paths
 from nerve.db import Database
+from nerve.db import base as db_base
+from nerve.db.accounts import SYSTEM_ACTOR_ID_TRIGGER, SYSTEM_ACTOR_ID_TRIGGER_SQL
 from nerve.identity import Actor
 
 # Machine-local paths that are already materialized by the time a fixture runs,
@@ -78,9 +115,6 @@ def _isolate_nerve_state_files(tmp_path, monkeypatch):
     """
     state_dir = tmp_path / "_nerve_state"
     monkeypatch.setenv("NERVE_HOME", str(state_dir))
-    # A hosted VM seeds the agent's display name into the environment; the
-    # suite must not inherit it as the profile step's prefill.
-    monkeypatch.delenv("NERVE_DISPLAY_NAME", raising=False)
     _repoint_import_time_state_paths(monkeypatch)
 
 
@@ -195,28 +229,6 @@ def _unpin_auth_mode(monkeypatch):
     yield
     unpin_auth_mode()
     unpin_publish_settings()
-
-
-@pytest.fixture(autouse=True)
-def _no_ambient_system_principal(monkeypatch):
-    """Strip ``NERVE_SYSTEM_PRINCIPAL_ID`` from the developer shell.
-
-    In external mode, the identity bootstrap gives the system actor the ID in
-    that variable. Tests about it set the variable themselves.
-    """
-    from nerve.identity import SYSTEM_PRINCIPAL_ENV
-
-    monkeypatch.delenv(SYSTEM_PRINCIPAL_ENV, raising=False)
-
-
-@pytest.fixture(autouse=True)
-def _no_ambient_timezone(monkeypatch):
-    """Strip ``NERVE_TIMEZONE`` from the developer shell.
-
-    Nerve uses it as the default time zone when no settings layer names one.
-    Tests about it set the variable themselves.
-    """
-    monkeypatch.delenv(nerve.config.TIMEZONE_ENV, raising=False)
 
 
 @pytest.fixture(scope="session", autouse=True)
@@ -356,3 +368,109 @@ async def db(tmp_path):
     await database.connect()
     yield database
     await database.close()
+
+
+def pytest_configure(config):
+    config.addinivalue_line(
+        "markers",
+        "real_migrations: open each new database by running every migration, "
+        "not by copying the migrated template",
+    )
+    config.addinivalue_line(
+        "markers", "real_bcrypt_cost: hash passwords at the production bcrypt cost",
+    )
+
+
+# Database.connect as Nerve defines it, before the fixture below wraps it.
+_CONNECT_WITH_MIGRATIONS = db_base.Database.connect
+
+
+@pytest.fixture(scope="session")
+def _migrated_template(tmp_path_factory):
+    """A database file that has all migrations, made once for each process.
+
+    Running all migrations on a new file takes about 80 ms, and the suite opens
+    some thousands of new databases.
+    """
+    path = tmp_path_factory.mktemp("migrated-template") / "nerve.db"
+
+    async def _build():
+        database = Database(path)
+        await _CONNECT_WITH_MIGRATIONS(database)
+        await database.close()
+
+    asyncio.run(_build())
+    return path
+
+
+def _copy_template(template: Path, target: Path) -> None:
+    """Copy the template to ``target`` and give it its own system actor ID.
+
+    Migration v047 gives each new database a random system actor ID, and in a
+    new database only ``actor_refs`` holds it. A trigger refuses the change, so
+    it is dropped and made again in the same transaction, as
+    ``AccountStore._rekey_system_actor`` does.
+    """
+    target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    shutil.copyfile(template, target)
+    os.chmod(target, 0o600)
+    with closing(sqlite3.connect(target, isolation_level=None)) as connection:
+        connection.execute("BEGIN IMMEDIATE")
+        connection.execute(f"DROP TRIGGER {SYSTEM_ACTOR_ID_TRIGGER}")
+        connection.execute(
+            "UPDATE actor_refs SET id = ? WHERE kind = 'system'", (str(uuid.uuid4()),),
+        )
+        connection.execute(SYSTEM_ACTOR_ID_TRIGGER_SQL)
+        connection.execute("COMMIT")
+
+
+@pytest.fixture(autouse=True)
+def _new_databases_from_template(_migrated_template, monkeypatch, request):
+    """Open a database file that does not exist yet from the migrated template.
+
+    A file that exists is opened as usual, so a test that makes an old schema
+    gets its migrations. A test that must run all migrations on a new file
+    uses the ``real_migrations`` marker.
+    """
+    if request.node.get_closest_marker("real_migrations"):
+        return
+
+    async def connect(self):
+        if not self.db_path.exists():
+            _copy_template(_migrated_template, self.db_path)
+        await _CONNECT_WITH_MIGRATIONS(self)
+
+    monkeypatch.setattr(db_base.Database, "connect", connect)
+
+
+# A bcrypt hash at the production cost takes about 0.25 s. Tests that are not
+# about the cost hash at the lowest cost that bcrypt accepts.
+_TEST_BCRYPT_COST = 4
+_TEST_DECOY_HASH = bcrypt.hashpw(b"decoy", bcrypt.gensalt(rounds=_TEST_BCRYPT_COST)).decode()
+_GENSALT = bcrypt.gensalt
+
+
+@pytest.fixture(autouse=True)
+def _cheap_bcrypt_cost(monkeypatch, request):
+    """Set the policy bcrypt cost to 4, with a decoy hash at the same cost.
+
+    The login failure budget compares the stored costs with the policy cost
+    and measures the decoy, so the three values change together, and no
+    budget measured at another cost stays in force.
+    ``bcrypt.gensalt()`` without ``rounds`` gives the cost too. Tests about the
+    cost use the ``real_bcrypt_cost`` marker.
+    """
+    if request.node.get_closest_marker("real_bcrypt_cost"):
+        return
+    from nerve.gateway import auth as auth_module
+    from nerve.gateway.routes import auth as auth_routes
+
+    monkeypatch.setattr(auth_module, "BCRYPT_COST", _TEST_BCRYPT_COST)
+    monkeypatch.setattr(auth_routes, "BCRYPT_COST", _TEST_BCRYPT_COST)
+    monkeypatch.setattr(auth_routes, "_DECOY_HASH", _TEST_DECOY_HASH)
+    for measured in ("_policy_comparison_seconds", "_calibrated_budget", "_failure_budget"):
+        monkeypatch.setattr(auth_routes, measured, None)
+    monkeypatch.setattr(
+        bcrypt, "gensalt",
+        lambda rounds=_TEST_BCRYPT_COST, prefix=b"2b": _GENSALT(rounds=rounds, prefix=prefix),
+    )

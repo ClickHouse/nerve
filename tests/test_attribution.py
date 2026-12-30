@@ -372,7 +372,6 @@ async def test_unidentified_channel_human_stays_unattributed(
     router = install.engine.router
     router._channels[channel_name] = channel
     monkeypatch.setattr(router, "_setup_streaming", _noop)
-    monkeypatch.setattr(router, "_teardown_streaming", _noop)
     monkeypatch.setattr(type(router), "BATCH_DEBOUNCE", 0)
 
     key = f"{channel_name}:1"
@@ -595,6 +594,7 @@ async def test_fork_records_the_forker_and_preserves_senders(install):
         await install.db.update_session_fields(
             session_id, {"sdk_session_id": "native-1"},
         )
+        install.engine._backends["claude"].validate_resume_target = lambda *_: True
         fork = await client.post(
             "/api/sessions/fork",
             headers=install.bob,

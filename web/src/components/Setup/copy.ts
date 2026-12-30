@@ -227,6 +227,15 @@ export const MODEL_FAMILY_GUIDANCE: Record<string, string> = {
 export const MODEL_DEFAULT_LINE = (defaultLabel: string, currentLabel: string) =>
   `Nerve's default is ${defaultLabel}; this instance is set to ${currentLabel}.`;
 
+/**
+ * Where the picker would be, when the operator's defaults file names the
+ * model or the effort: what runs, and that it is not chosen here.
+ */
+export const MODEL_MANAGED_LINE = (model: string, effort: string | null) =>
+  `This instance runs ${model}${effort ? ` at effort ${effort}` : ''}. Your operator provides the default, so it is not chosen here.`;
+export const EFFORT_MANAGED_LINE = (effort: string) =>
+  `This instance runs at effort ${effort}. Your operator provides the default, so it is not chosen here.`;
+
 /** Under the picker: the pick is written as the cron model as well. */
 export const MODEL_CRON_LINE = 'Scheduled jobs run on this model too.';
 

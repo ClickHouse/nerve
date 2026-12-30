@@ -56,6 +56,7 @@ Consumers read from the inbox using the `poll_source` agent tool with a named co
 - Consumer cursors are independent — multiple consumers can read the same source at different positions
 - New consumer cursors initialize to the latest message (no backlog flooding)
 - Before a source's first run, each consumer that reads every source gets a live cursor on the new source at its newest message (a live cursor that is already there stays as it is), so the first records of the new source are unread for that consumer and its `messages` gates see them. Such a consumer has a cursor on each other source that has messages, as `poll_all_sources` leaves it. A consumer that reads only some sources with `poll_source` gets no cursor on the new source
+- A cron job on the schedule whose `messages` gate names its sources has a live cursor on each of them before the source stores records: a missing or expired one starts at the source's newest message, so what the source stores next is unread for the job (see [cron.md](cron.md#messages))
 - Consumer cursors expire after N days of inactivity (configurable, default: 2 days); a `messages` gate that checks the consumer renews the cursors it reads (see [cron.md](cron.md#messages))
 - Cross-source deduplication happens naturally because one agent session sees messages from all sources
 
@@ -283,6 +284,27 @@ running. Nerve reads them over the hosted channel streams.
   [Runs on delivery](cron.md#runs-on-delivery). Gate a pull request
   monitor on `messages` with `sources: [github]` rather than on
   `github_pr_activity`, which always passes in hosted mode.
+- **Records that no job waits for wake nobody.** A job waits for the records
+  of `github` when one of its gates reads them: a `messages` gate that names
+  `github` or names no source, or a
+  [gate plugin](cron.md#custom-gate-plugins-drop-in), which counts as reading
+  every source unless it says otherwise. While no enabled job on the schedule
+  has such a gate, nothing here acts on a record when it arrives. Nerve then
+  adds a
+  `{"provider": "github_no_wake", "filters": {}}` entry to its subscriptions,
+  and a gateway that knows the entry keeps the records without asking the
+  platform to wake a parked machine for them. They are delivered the next
+  time the machine runs, for a request, a message or a scheduled task, so a
+  job that reads `github` at its scheduled time finds them. The entry follows
+  the jobs: Nerve sends its subscriptions again when the answer changes,
+  which it checks after the scheduler starts, after a reload, and after a job
+  is switched on or off. Until the scheduler has started, and with a gateway
+  that does not know the entry, the records wake the machine. The entry is
+  added only while the subscriptions have room for it. Every hosted source
+  has such an entry of its own, `<source>_no_wake`, by the same rule: the
+  repository watch (`github_repos_no_wake`), Linear (`linear_no_wake`) and
+  each generic hosted source. `nerve doctor` names the sources that it is
+  sent for.
 - **The events source stays off.** `github_events` reads your own activity
   with `gh` on this machine, which hosted GitHub does not set up. While the
   mode is `hosted`, the GitHub switch of the setup page's Sources step and
@@ -316,8 +338,9 @@ sync:
     deny_reasons: ["subscribed"]   # applied by the gateway and again here
 ```
 
-`nerve doctor` checks the hosted settings and names the jobs that still rely
-on the `github_pr_activity` gate.
+`nerve doctor` checks the hosted settings, names the jobs that still rely
+on the `github_pr_activity` gate, and names the hosted sources that no job
+waits for, so that their records need not wake the machine.
 
 ### GitHub Events
 - **Adapter:** `nerve/sources/github_events.py` — uses `gh api /users/{username}/events` CLI
@@ -663,6 +686,242 @@ machine for them.
   platform that parks the machine does not wake it for that run. The mode
   follows `sync.github.mode`, which is restart-only.
 
+### Linear (hosted)
+- **Adapter:** `nerve/sources/hosted.py` (`HostedSource`). It drains the records that the channel gateway delivered. This process makes no Linear calls and needs no Linear key.
+
+With `sync.linear.enabled: true`, the shared channel gateway (the one of
+[hosted Slack](config.md#hosted-mode) and the
+[hosted GitHub source](#hosted-github-source), set up with the same
+`channels.hosted` settings) polls Linear for the agent and streams the records
+to Nerve. It uses the agent's Linear connector in the MCP catalog: its
+credential, its project scope, and its GitHub filter. A record holds only what
+the connector would show the agent. The gateway keeps the records until Nerve
+reads them, also while Nerve is not running.
+
+- **The connector is the switch.** The gateway polls Linear for an agent only
+  while the agent has a Linear connector in the MCP catalog and Nerve
+  subscribes, which it does while `enabled` is true. An agent with more than
+  one Linear connector gets the records of each one.
+- **What arrives:** `linear_issue_event` records, one for each event:
+  `issue_created`, `assigned`, `unassigned`, `delegated`, `state_changed`,
+  `priority_changed`, `moved_in` (moved into a project of the scope),
+  `commented` and `mentioned`. The summary is one line, such as
+  `[ENG-12] Alice assigned you: Fix the login page`, and the content is
+  Markdown for the agent. Assignments, comments and the other changes come
+  from the issues of the scope. `mentioned` comes from the Linear inbox of
+  the credential's Linear user: only a credential that belongs to the agent
+  (an agent API key, or the agent's sign-in) has one, and the gateway reads
+  only the mentions from it. An item that is too large for the gateway to
+  read is left out, with no record.
+- **The record keeps its schema and its data.** The gateway sends the data of
+  a record as a JSON object of the record schema `linear.issue_event/1`, and
+  Nerve stores both as the record's metadata, `{"schema": ..., "data": ...}`,
+  with every member of the data, also the members that this release does not
+  know. The poll tools show them to the agent as a `Schema:` line and a
+  `Data:` line of JSON. The members of the data (optional members are left
+  out, never `null`):
+  - `event`, and `via`: `watch` for an issue of the scope, `inbox` for a
+    mention from the Linear inbox (only with `mentioned`);
+  - `server`: the `id` of the Linear server in the MCP catalog (its catalog
+    server ID, such as `linear`) and its `name`;
+  - `issue`: `id`, `identifier`, `title`, `url`, `team` (`key`), `project`
+    (`id`, `name`), `state` (`name`, `type`), `priority` (0 to 4),
+    `assignee` and `delegate` (`id`, `name`), and `github`;
+  - `comment`: `id`, `url`, `body` (at most 4,000 characters; `truncated` is
+    true when it was cut), `parent_id`, and `github`;
+  - `actor`: `id`, `name`, `kind` (`user`, `app`, `bot`, `integration`,
+    `external`, `system` for a change without an actor, or `unknown` for a
+    change soon after the creation of the issue, for which Linear names
+    nobody), `credential_user`, and `guest` (a guest of the workspace);
+  - `changes`: a list of `{field, from, to}`, where `from` and `to` are a
+    name or a priority.
+
+  `github` says whether the issue came from GitHub or is synced with it, and
+  whether the comment is synced with GitHub or a GitHub bot wrote it: items
+  that the connector's GitHub filter hides. A record without it says nothing
+  either way.
+- **One record for each event.** The record ID is
+  `<server>:<event>:<entity>`. A changed event, such as a comment that was
+  edited, keeps it, so the new version replaces the stored one and is unread
+  again.
+- **Act on a record with the Linear tools of the server that it names**
+  (`server.id`). That MCP catalog server reaches the same issues, with the
+  same scope.
+- **The settings go to the gateway.** `events`, `inbox`, `include_bots` and
+  `drop_own_actions` go in the subscription as the provider settings. Only the
+  values that differ from the defaults are sent, so with the default `events`
+  an event that a later gateway adds arrives too. `inbox` switches the
+  mentions of the credential's Linear user on or off; it has an effect only
+  with a credential that belongs to the agent. `include_bots` is sent only
+  when it is set: without it the Linear server in the MCP catalog decides
+  whether the events of bots, integrations, people outside the workspace and
+  changes without an actor arrive; `false` leaves them out, and `true` adds
+  none that the server leaves out. `drop_own_actions` drops the
+  events of the credential's Linear user. A change of the kind `unknown`
+  arrives whatever `include_bots` and `drop_own_actions` say. A tenant API key belongs to a
+  person, so the events of that person are kept and marked with
+  `actor.credential_user: true`, whatever the setting is. To drop them, add the
+  rule `{path: /actor/credential_user, deny: ["true"]}`.
+- **The rules go to the gateway too.** The gateway applies `rules` before it
+  stores a record, and the guardrail here applies them again; see
+  [Rules of generic hosted sources](#rules-of-generic-hosted-sources). A rule
+  that the gateway would refuse refuses to load. The subscription is never
+  sent without its rules: if the subscriptions frame with the rules is larger
+  than the gateway takes, Nerve leaves the Linear subscription out, logs an
+  error, and the gateway stores no Linear records until the rules are shorter.
+  `nerve doctor` reports this as an error.
+- **The gateway must know generic sources.** A gateway that predates them
+  closes a stream whose subscriptions carry `settings`, `schemas` or `rules`,
+  hosted Slack traffic included. Update the gateway before you switch Linear on.
+- **Same runner model as hosted GitHub.** The records go to a local buffer,
+  and the `source:linear` runner drains it as soon as records are delivered.
+  Its scheduled run is a fallback that is not the instance's next scheduled
+  task while nothing waits. Consumer cursors, `messages` gates, `condense` and
+  the Sources page work as for the other sources; the Sources page shows each
+  record with a Linear card.
+- **Hosted only.** `mode` is `hosted`, also when it is not set. `mode: poll`
+  refuses to load: this release has no Linear source that polls from this
+  process.
+- **Switching it on needs a restart.** The consumer of the gateway's Linear
+  records is built at startup, so `enabled: true` takes effect at the next
+  restart. A reload that switches it on says so under `restart_required`.
+  Switching it off follows a reload: Nerve tells the gateway that it takes no
+  Linear records. The other settings follow a reload.
+
+```yaml
+sync:
+  linear:
+    enabled: true
+    events: [assigned, commented, mentioned]   # default: every event
+    rules:
+      - path: /issue/team/key
+        allow: ["ENG*"]                         # applied by the gateway and again here
+```
+
+`nerve doctor` reports the source and checks the hosted settings.
+
+Linear has a block of its own, with typed settings and a card on the Sources
+page; any other generic source of the gateway is configured with
+[`sync.hosted_sources`](#generic-hosted-sources).
+
+### Generic hosted sources
+- **Adapter:** `nerve/sources/hosted.py` (`HostedSource`), as for Linear. This process makes no calls to the provider.
+
+A deployment's channel gateway can serve generic sources of the channel
+contract besides Linear: providers whose records carry a record `schema` and
+`data`, a JSON object that the provider defines. An entry of
+`sync.hosted_sources`, named by the provider, subscribes the agent to one of
+them, with nothing of that provider in Nerve. The deployment's documentation
+names the providers that its gateway serves, with their record schemas, their
+settings and the members of their data; the examples here use the contract's
+test provider `example` and its schema `example.note/1`.
+
+```yaml
+sync:
+  hosted_sources:
+    example:                      # the provider's name on the channel gateway
+      enabled: true
+      schemas: [example.note/1]   # the record schemas that the agent reads
+      settings:                   # the provider's own settings, sent as they are
+        projects: [alpha]
+      rules:                      # as sync.linear.rules
+        - path: /event
+          allow: [created]
+      schedule: "*/15 * * * *"    # fallback cadence of the drain
+      condense: false
+      batch_size: 50
+```
+
+- **The name** is the provider's name on the gateway, and the source's name
+  here: the runner is `source:example`, and the records are stored, polled
+  and gated as `example`. It cannot be a closed provider of the contract,
+  `linear` (use `sync.linear`), a hosted chat provider, or the name of one of
+  Nerve's own sources; see [config.md](config.md#sources-sync). At
+  most 8 entries.
+- **`schemas`** are the versions of the data that the agent reads, 1 to 16,
+  each `<provider>.<name>/<major>`. For each record type the gateway sends the
+  highest major version that the list names and that it produces.
+- **`settings`** go to the gateway as a JSON object, as they are written.
+  Nerve gives them no meaning: the deployment's documentation says what the
+  provider takes. Without them the subscription carries none, and the
+  provider's defaults apply.
+- **The gateway answers a subscription** (see
+  [What the gateway decided](#what-the-gateway-decided)): an entry whose
+  provider the gateway does not serve, or whose settings the provider
+  refuses, loads and delivers nothing, and `nerve doctor` says why. Take the
+  name, the schemas and the settings from the deployment's documentation.
+- **`rules`** are the [rules of generic hosted sources](#rules-of-generic-hosted-sources),
+  as for Linear: the gateway applies them before it stores a record and the
+  guardrail here applies them again. The subscription is never sent without
+  them: if the frame does not fit with them, Nerve leaves the entry out, logs
+  an error that names `sync.hosted_sources.example.rules`, and `nerve doctor`
+  reports it.
+- **A record** is stored with its metadata `{"schema": ..., "data": ...}`,
+  every member of the data kept. The poll tools show it to the agent as a
+  `Schema:` line and a `Data:` line of JSON after its summary, and the Sources
+  page shows its content with the record data.
+- **Runs on delivery** work as for the other hosted sources: the runner drains
+  the buffer as records are delivered, and a job gated on the provider's
+  messages runs then. While no enabled job waits for the source's records,
+  they need not wake a parked machine, as for
+  [hosted GitHub](#hosted-github-source):
+
+  ```yaml
+  jobs:
+    - id: note-triage
+      schedule: "0 * * * *"
+      prompt: "Read the new example notes and act on them"
+      run_if:
+        - type: messages
+          sources: [example]
+  ```
+- **Switching an entry on needs a restart**, as for Linear: the consumer of
+  the gateway's records is built at startup. A reload that switches an entry
+  on, or adds one, says so under `restart_required`, and until the restart
+  Nerve sends no subscription for it. Switching it off follows a reload, and
+  so do the schemas, the settings and the rules.
+- **`nerve config validate`** checks an entry as it checks the other
+  sources, its `schedule` included.
+- **The order of the frame:** the GitHub subscriptions, then Linear, then the
+  entries by name, then the hosted chat providers, then the
+  `subscriptions_result` entry (see below), then the no-wake entry of each
+  source that no job waits for, in the order of the sources. Without an entry
+  that is on, and without Linear, the frame is the same as without the block
+  but for those.
+
+`nerve doctor` reports each entry: on with its schemas, settings and rules,
+off, or missing hosted settings.
+
+#### What the gateway decided
+
+A frame with a generic subscription (Linear or an entry of
+`sync.hosted_sources`) ends with the entry `subscriptions_result`, while the
+frame has room for it: Nerve adds the entry to the frame that goes out
+anyway, and only when the frame still fits with it, so the entry never takes
+the place of a subscription or of a filter pattern. The gateway then answers
+the frame with what it decided for each generic source:
+
+- **`subscribed`**: the gateway serves the provider and took the
+  subscription.
+- **`refused`**: the gateway serves the provider, and the subscription
+  subscribes to nothing: the provider refuses the settings (reason
+  `settings`), or produces none of the record schemas that the entry names
+  (reason `schemas`). A detail names the member and the rule, never a value
+  of the settings. Nerve logs a warning.
+- **`unserved`**: the gateway serves no generic source of that name.
+
+A status that Nerve does not know is shown as it is, and the source counts
+as not subscribed. Nerve keeps the answer to its newest frame, and none when
+that frame carries no entry. `nerve doctor` adds it to
+the line of the source (an error for `refused`, a warning for `unserved`,
+and a plain line for a Linear source that the deployment does not serve);
+`GET /api/sources/health` gives it as the member `subscription` of the
+source, with `status`, `reason`, `detail` and `reported_at`; and the
+`sync_status` tool adds `channel gateway: <status>` to a source that the
+gateway did not take. A gateway that does not send the answer ignores the
+entry, and these places show the source as before; `nerve doctor` only adds
+to its line that the gateway has not reported on the subscription.
+
 ### Telegram account sync
 - **Adapter:** `nerve/sources/telegram.py` — uses Telethon (user account API).
   This is the pull sync for your own Telegram account, and is separate from the
@@ -904,6 +1163,18 @@ sync:
     deny_authors: []              # Globs on the author's login; never reported
     batch_size: 50
     condense: false
+
+  linear:
+    enabled: false                # The channel gateway polls Linear with the agent's Linear connector
+    mode: hosted                  # The only mode; poll refuses to load
+    events: [issue_created, assigned, unassigned, delegated, state_changed, priority_changed, moved_in, commented, mentioned]
+    inbox: true                   # Also the mentions of the credential's Linear user (agent credentials only)
+    # include_bots: false         # Not set: the Linear server decides; false: no bots or integrations
+    drop_own_actions: true        # Drop the events of the credential's Linear user (not with a tenant API key)
+    rules: []                     # Allow/deny globs on JSON Pointers into the data. See "Rules of generic hosted sources"
+    schedule: "*/15 * * * *"      # Fallback cadence of the drain
+    batch_size: 50
+    condense: false
 ```
 
 ### Config Fields
@@ -1125,11 +1396,13 @@ drop them; `deny_repos` and an `allow_repos` list that the repo does not match d
 ### Debugging drops
 
 Dropped records are never persisted, so the run summary count is backed by per-record log
-lines naming the rule that fired:
+lines naming the rule that fired. They name the record ID, the rule's field and the list
+that dropped it, and never a value or the summary of the dropped record, so what the
+guardrail keeps from the inbox does not reach the log either:
 
 ```
-Source github: guardrail dropped 3/5 records (e.g. '[owner/repo] CI workflow run failed …')
-Source github: dropped 19542… on ci_branch='main' — [owner/repo] CI workflow run failed …
+Source github: guardrail dropped 3/5 records
+Source github: dropped 19542… by the deny list of the rule on ci_branch
 ```
 
 ### Drop hook
@@ -1211,6 +1484,49 @@ Rules a hook can rely on:
 |-------|------|---------|-------------|
 | `github.drop_hook` | list | `[]` | argv of a command that gets each dropped record as a JSON line on stdin. Passed as is: no shell, nothing stripped. Empty = off |
 
+### Rules of generic hosted sources
+
+A generic hosted source, such as [Linear](#linear-hosted), stores the data of
+each record (a JSON object) as the record's metadata. Its rules
+(`sync.linear.rules`) name a value in that data with a JSON Pointer (RFC 6901)
+and match it with an `allow` or a `deny` list of glob patterns. The channel
+gateway applies the same rules before it stores a record, so the two sides
+drop the same records, and the guardrail here (`DataRule` in
+`nerve/sources/filters.py`) applies them again.
+
+```yaml
+sync:
+  linear:
+    rules:
+      - path: /issue/team/key
+        allow: ["ENG*", "OPS"]
+      - path: /actor/kind
+        deny: [bot, integration]
+```
+
+- **The path** starts with `/`, has 1 to 8 parts and at most 256 bytes, and
+  writes `~` as `~0` and `/` as `~1`. A part names the member of an object, or
+  the element of an array at its index (`/changes/0/field`).
+- **The values at the path:** a string as it is; a number as its shortest
+  JSON text (`2` for `2.0`, `1.5`); `true`, `false` and `null` as those words;
+  and each such element of an array. An object, an array or an object in an
+  array, an empty array, and a path that names nothing give no value.
+- **Each rule has exactly one non-empty list**, `allow` or `deny`, of at most
+  64 patterns of at most 256 bytes without control characters. Patterns match
+  as the other guardrail patterns do: case-insensitive shell globs on the
+  stripped value. A `deny` rule drops a record when one of its values matches.
+  An `allow` rule drops a record when none of its values matches, also a record
+  without a value at its path. A record stays only when every rule keeps it.
+- **At most 16 rules.** A rule outside these bounds, or with unknown keys,
+  refuses to load, so the gateway never closes the stream over one. A
+  subscription is never sent without its rules (see [Linear](#linear-hosted)).
+- **The paths are into the data.** The record's schema, which Nerve keeps next
+  to the data, is not part of it.
+
+The runner's drop log names the record ID, the path of the rule that dropped
+it, and whether its `allow` or its `deny` list did, and nothing of the record's
+data.
+
 ### Extending to other sources
 
 Adding a guardrail to another source is a config field plus one registry line. In
@@ -1266,6 +1582,8 @@ read_source(source="github", after_seq=1000, limit=10)    # paginate forwards
 
 ### `sync_status` (legacy)
 Check the status of sync source fetch cursors. Kept for backward compatibility.
+A hosted generic source that the channel gateway did not take shows its
+status (see [What the gateway decided](#what-the-gateway-decided)).
 
 ## CLI Usage
 
@@ -1289,6 +1607,36 @@ Running sync: all
 
 ## Monitoring
 
+### When a source fails
+
+A run of a source fails when Nerve cannot read the source or cannot store its
+records. The next run goes on from the last cursor that was stored. You get at
+most two notifications for a series of failed runs:
+
+- **Source `<name>` failed**, priority `high`, after the second failed run in a
+  row, with the first lines of the error. One failed run sends nothing, and
+  neither do the runs that fail after the second one.
+- **Source `<name>` works again**, priority `low`, after the first run that
+  succeeds. It comes only when at least two runs in a row failed.
+
+Gmail, Telegram, `github_events` and the polled `github` source write a fetch
+error, such as an expired login, only to the log. Such a run counts as a
+success without records, so it sends no notification.
+
+Notification silences and channel levels apply to each of the two on its own. A
+silence rule that matches `Source <name>` mutes both. A rule that matches only
+the first, for example by its error, does not mute the second.
+
+While a source fails, Nerve skips its scheduled runs for a time that doubles
+with each failure, from 30 seconds up to one hour. The state on the Sources
+page is `degraded` after two failed runs in a row and `open` after five.
+
+A restart does not end the series: the count, its start and whether the first
+notification was made are kept in the database. A restart and a reload of the
+sources end the wait, so the next run goes out as scheduled. A source that you
+remove from the config starts from zero when you add it again. `nerve sync` in
+a terminal sends no notification and does not change the count.
+
 ### Web UI
 The Sources page (`/sources`) has three tabs:
 - **Inbox** — Messages sorted by timestamp, with source-specific renderers (HTML for email, GitHub cards, markdown)
@@ -1300,6 +1648,7 @@ The Sources page (`/sources`) has three tabs:
 - `consumer_cursors` — Per (consumer, source) read position with TTL and session linking
 - `source_messages` — Inbox messages with `raw_content` (original HTML), `processed_content` (LLM-condensed), TTL-based expiry
 - `source_run_log` — Per-run diagnostics (records ingested, errors, timestamps)
+- `source_failures`: one row per source whose latest run failed: failed runs in a row, the time of the first and the latest, and whether the notification was made. No error text
 - `channel_observations` — Push buffer for chat messages a channel collected for the inbox, drained by `ChannelSource`, and for the records of the hosted GitHub sources, drained by the `github` and `github_repos` runners. Trimmed toward a per-transport row target and TTL-swept by daily cleanup
 - `cron_logs` — Job execution history (source jobs use `source:<name>` as job ID)
 
@@ -1310,6 +1659,7 @@ The Sources page (`/sources`) has three tabs:
 - `GET /api/sources/consumers` — Active consumer cursors with unread counts
 - `POST /api/sources/{source}/sync` — Trigger source sync manually
 - `POST /api/sources/sync-all` — Trigger all sources
+- `GET /api/sources/health` — Per-source circuit breaker state, and for a hosted generic source what the channel gateway decided for its subscription (`subscription`)
 
 ## Adding a New Source
 
@@ -1423,7 +1773,11 @@ web/src/components/Sources/
     ├── index.ts                    ← Registry: source name → renderer type mapping
     ├── MarkdownRenderer.tsx        ← Default: ReactMarkdown with prose styles
     ├── EmailRenderer.tsx           ← Gmail: sandboxed iframe for HTML + text toggle
-    └── GitHubRenderer.tsx          ← GitHub: repo/PR header card + markdown body
+    ├── GitHubRenderer.tsx          ← GitHub: repo/PR header card + markdown body
+    ├── LinearRenderer.tsx          ← Records of schema linear.issue_event/1: issue card + markdown body + the record data
+    ├── DataRenderer.tsx            ← A record of another schema: markdown body + the record data
+    ├── RecordData.tsx              ← The record data as an expandable JSON view, with its schema
+    └── storedRecord.ts             ← The schema and the data of a stored generic record (metadata {schema, data})
 ```
 
 ### Steps
@@ -1462,7 +1816,9 @@ export function MyRenderer({ content, metadata, summary }: Props) {
 | `nerve/sources/models.py` | `SourceRecord`, `FetchResult`, `IngestResult` dataclasses |
 | `nerve/sources/base.py` | `Source` abstract base class |
 | `nerve/sources/runner.py` | `SourceRunner` — pure ingestion pipeline (fetch → preprocess → guardrail → persist → condense → drop hook → advance) |
-| `nerve/sources/filters.py` | `InboxFilter` / `FieldRule` — declarative allow/deny guardrails applied before persist |
+| `nerve/sources/filters.py` | `InboxFilter` / `FieldRule` / `DataRule`: declarative allow/deny guardrails applied before persist |
+| `nerve/sources/source_json.py` | The JSON data of generic hosted sources: checks, canonical form (RFC 8785), JSON Pointers |
+| `nerve/sources/hosted.py` | `HostedSource`: drain the records of a generic hosted source (Linear) that the channel gateway delivered |
 | `nerve/sources/processor.py` | Legacy agent prompt building (unused by runner, may be used by tools) |
 | `nerve/sources/registry.py` | Config → `list[SourceRunner]` factory |
 | `nerve/sources/telegram.py` | Telegram adapter (Telethon) |
@@ -1472,7 +1828,7 @@ export function MyRenderer({ content, metadata, summary }: Props) {
 | `nerve/sources/github_events.py` | GitHub user events adapter (gh CLI) |
 | `nerve/sources/github_repos.py` | GitHub repository watch adapter (gh CLI), record builder, its guardrail |
 | `nerve/agent/tools.py` | Consumer tools: `list_sources`, `poll_source`, `read_source` |
-| `web/src/components/Sources/` | Source message renderers (email, GitHub, default markdown) |
+| `web/src/components/Sources/` | Source message renderers (email, GitHub, Linear, record data, default markdown) |
 
 ### Cursor Design
 

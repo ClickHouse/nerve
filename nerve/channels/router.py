@@ -1,8 +1,8 @@
 """Channel router — centralized session management and message dispatch.
 
 Sits between channels and the agent engine. Channels send InboundMessages
-to the router; the router resolves sessions, sets up streaming, runs the
-agent, and tears down after completion.
+to the router; the router resolves sessions, sets up streaming and runs
+the agent. The engine gives the stream the events of the message's own run.
 
 Replaces the duplicated session management logic that was previously
 spread across TelegramChannel and the WebSocket handler in gateway/server.py.
@@ -18,11 +18,12 @@ import uuid
 from dataclasses import asdict, replace
 from typing import Any, TYPE_CHECKING
 
-from nerve.agent.engine import SessionClosedError
+from nerve.agent.engine import SessionClosedError, turn_options
 from nerve.agent.interactive import get_handler
-from nerve.agent.streaming import broadcaster
+from nerve.agent.streaming import TurnListener
 from nerve.channels.access import Decision
 from nerve.channels.base import (
+    NO_REPLY_NOTE,
     BaseChannel,
     ChannelCapability,
     InboundMessage,
@@ -31,6 +32,7 @@ from nerve.channels.base import (
     OutboundRefused,
 )
 from nerve.channels.stream_adapter import StreamAdapter
+from nerve.db.accounts import ActorKindConflict
 from nerve.db.observations import DEFAULT_MAX_ROWS
 from nerve.gateway.auth import is_external_mode
 from nerve.identity import ACTOR_KIND_HUMAN, UNATTRIBUTED, Actor, actor_id_of
@@ -67,15 +69,35 @@ def turn_stop_note(result: dict[str, Any], session_id: str) -> str | None:
     return None
 
 
-def _turns_by_actor(
+def _turns_by_conversation(
     pending: list[tuple[InboundMessage, asyncio.Future[str]]],
 ) -> list[list[tuple[InboundMessage, asyncio.Future[str]]]]:
-    """Split pending messages into consecutive runs from one actor, in order.
+    """Split pending messages into consecutive runs from one actor in one
+    conversation, in arrival order.
 
-    Messages without an actor count as one actor.
+    A conversation is the channel of a message and its reply target
+    (``sender_id``). Messages without an actor count as one actor.
     """
-    runs = itertools.groupby(pending, key=lambda item: actor_id_of(item[0].actor))
+    runs = itertools.groupby(
+        pending,
+        key=lambda item: (
+            actor_id_of(item[0].actor), item[0].channel_name, item[0].sender_id,
+        ),
+    )
     return [list(run) for _, run in runs]
+
+
+def _message_id(msg: InboundMessage) -> str | None:
+    """The provider message ID of *msg*, or ``None`` (a reaction event has none)."""
+    message_id = msg.metadata.get("message_id") if msg.metadata else None
+    return None if message_id is None else str(message_id)
+
+
+def _turn_note(post_answer: bool, written_to_agent: bool) -> str | None:
+    """The note for the model's input of a turn: how to keep the turn's
+    answer out of the conversation. A turn has it when it posts its answer
+    and none of its messages is written to the agent."""
+    return NO_REPLY_NOTE if post_answer and not written_to_agent else None
 
 
 class ChannelRouter:
@@ -84,8 +106,8 @@ class ChannelRouter:
     Responsibilities:
     - Channel registry (replaces engine._channels)
     - Session resolution for inbound messages
-    - Broadcaster listener management per channel/target
-    - StreamAdapter creation per channel capability
+    - StreamAdapter creation per channel capability, as the listener of
+      the turn's run
     - Interactive tool answer routing
     - Cron output delivery
     """
@@ -93,8 +115,6 @@ class ChannelRouter:
     def __init__(self, engine: AgentEngine):
         self.engine = engine
         self._channels: dict[str, BaseChannel] = {}
-        # Active stream adapters: (channel_name, target) -> StreamAdapter
-        self._adapters: dict[tuple[str, str], StreamAdapter] = {}
         # Per-session inbound message context (for reaction support)
         # Maps session_id -> {channel_name, target, message_id}
         self._message_context: dict[str, dict[str, Any]] = {}
@@ -157,8 +177,9 @@ class ChannelRouter:
         the turn writes anything that refers to it, and keeps the display name
         that a web request stored. *display_name*, the name that the event
         gives the person, is written only when the row has no name. The nil
-        UUID, the system actor's ID, and a failed write give ``None``: the
-        event then has no actor.
+        UUID, the system actor's ID, the ID of an actor that is not a person
+        (another agent), and a failed write give ``None``: the event then has
+        no actor.
         """
         if not is_external_mode():
             return None
@@ -172,6 +193,12 @@ class ChannelRouter:
             # A schema trigger refuses the system actor's ID.
             logger.warning(
                 "A channel event names the system actor as its person, so it has no actor",
+            )
+            return None
+        except ActorKindConflict:
+            # Another agent's ID never acts as a person.
+            logger.warning(
+                "A channel event names an actor that is not a person, so it has no actor",
             )
             return None
         except Exception as e:
@@ -199,13 +226,21 @@ class ChannelRouter:
         batched turn.  Messages that arrive while the engine is busy are
         queued for the next batch.
 
-        A turn runs as one actor. When a batch holds messages from more than
-        one actor, each consecutive run of messages from one actor is a
-        separate turn, in arrival order.
+        A turn runs as one actor in one conversation (a channel and a reply
+        target). When a batch holds messages from more than one actor or
+        conversation, each consecutive run of messages from one actor in one
+        conversation is a separate turn, in arrival order. Each turn runs
+        with the channel of its own messages and answers in its own
+        conversation. A turn whose channel was unregistered while its
+        messages waited fails, and the other turns run.
 
         A turn whose messages do not ask to post their answer
         (``post_answer``) sends nothing to the channel: no typing
         indicator, no streamed or final answer, and no error message.
+        A turn in which no message is written to the agent
+        (``written_to_agent``) posts its answer as one message when the
+        turn ends, and the model's input of the turn has
+        :data:`~nerve.channels.base.NO_REPLY_NOTE` after the message.
 
         The messages of one channel key resolve their session one at a
         time, in arrival order. Simultaneous first messages of a
@@ -230,8 +265,7 @@ class ChannelRouter:
 
     async def _handle_message(self, msg: InboundMessage) -> str:
         """:meth:`handle_message` for one session resolution."""
-        channel = self._channels.get(msg.channel_name)
-        if not channel:
+        if not self._channels.get(msg.channel_name):
             raise ValueError(f"Unknown channel: {msg.channel_name}")
 
         future: asyncio.Future[str] = asyncio.get_running_loop().create_future()
@@ -243,13 +277,7 @@ class ChannelRouter:
                     msg.channel_key, session_id,
                 )
             else:
-                session_id = await self.engine.sessions.get_active_session(
-                    msg.channel_key, source=msg.channel_name, actor=msg.actor,
-                    conversation_title=msg.conversation_title,
-                )
-
-            # Store message context for reaction support
-            self._note_message_context(session_id, msg)
+                session_id = await self._active_session(msg)
 
             # Queue the message; a Future carries the result back to the caller.
             self._pending_batches.setdefault(session_id, []).append(
@@ -268,8 +296,14 @@ class ChannelRouter:
             await asyncio.sleep(self.BATCH_DEBOUNCE)
 
             while pending := self._pending_batches.pop(session_id, None):
-                for turn in _turns_by_actor(pending):
+                for turn in _turns_by_conversation(pending):
                     try:
+                        # The channel of the turn's own messages, as
+                        # registered when the turn starts.
+                        channel_name = turn[0][0].channel_name
+                        channel = self._channels.get(channel_name)
+                        if not channel:
+                            raise ValueError(f"Unknown channel: {channel_name}")
                         if len(turn) == 1:
                             response = await self._run_single(
                                 channel, turn[0][0], session_id,
@@ -295,6 +329,29 @@ class ChannelRouter:
 
         return await future
 
+    async def session_for_message(self, msg: InboundMessage) -> str:
+        """The session that :meth:`handle_message` gives *msg* now.
+
+        It is the message's own session, else the channel's active session.
+        When the channel has no session in its sticky period, this call
+        creates one with the message's actor and conversation title, as
+        :meth:`handle_message` does, under the same lock. A message of the
+        channel then gets that session while it stays in its sticky period.
+        A channel uses it to save files in the session's upload directory
+        before the message is handled.
+        """
+        if msg.session_id:
+            return msg.session_id
+        async with self._resolution_locks.setdefault(msg.channel_key, asyncio.Lock()):
+            return await self._active_session(msg)
+
+    async def _active_session(self, msg: InboundMessage) -> str:
+        """The channel's session for *msg*, created when none is in its sticky period."""
+        return await self.engine.sessions.get_active_session(
+            msg.channel_key, source=msg.channel_name, actor=msg.actor,
+            conversation_title=msg.conversation_title,
+        )
+
     # ------------------------------------------------------------------ #
     #  Internal run helpers                                                #
     # ------------------------------------------------------------------ #
@@ -308,13 +365,18 @@ class ChannelRouter:
         """Run the engine for a single message with streaming."""
         self._note_message_context(session_id, msg)
 
+        listener: TurnListener | None = None
         if msg.post_answer:
             await self._show_typing(channel, msg.sender_id, msg.channel_name)
-            await self._setup_streaming(channel, msg.sender_id, session_id)
+            listener = await self._setup_streaming(
+                channel, msg.sender_id, session_id, _message_id(msg),
+                stream=msg.written_to_agent,
+            )
         images = msg.metadata.get("images") if msg.metadata else None
 
         task = asyncio.create_task(
-            self.engine.run(
+            self._run_engine(
+                _turn_note(msg.post_answer, msg.written_to_agent),
                 session_id=session_id,
                 user_message=msg.text,
                 source=msg.channel_name,
@@ -325,6 +387,7 @@ class ChannelRouter:
                 # channel sets the person that the channel gateway resolved.
                 actor=msg.actor,
                 origin=msg.channel_name,
+                listener=listener,
             )
         )
         self.engine.register_task(session_id, task)
@@ -334,11 +397,6 @@ class ChannelRouter:
             if task.done() and not task.cancelled():
                 return task.result()
             return ""
-        finally:
-            if msg.post_answer:
-                await self._teardown_streaming(
-                    channel.name, msg.sender_id, session_id,
-                )
 
     async def _run_batch(
         self,
@@ -348,12 +406,16 @@ class ChannelRouter:
     ) -> str:
         """Combine pending messages into one turn and run.
 
-        Every message in *pending* has the same actor. The turn posts its
-        answer only when every message asks for it.
+        Every message in *pending* has the same actor, channel and reply
+        target. The turn posts its answer only when every message asks for
+        it. One message that is written to the agent makes the turn one
+        that is: its answer streams, and the turn has no note about the
+        ``no_reply`` tool.
         """
         last_msg = pending[-1][0]
         sender_id = last_msg.sender_id
         post_answer = all(m.post_answer for m, _ in pending)
+        written_to_agent = any(m.written_to_agent for m, _ in pending)
 
         # Combine texts (each message on its own line)
         combined_text = "\n\n".join(m.text for m, _ in pending)
@@ -365,15 +427,26 @@ class ChannelRouter:
             if imgs:
                 all_images.extend(imgs)
 
-        # Update reaction context to the last message in the batch
-        self._note_message_context(session_id, last_msg)
+        # The last message of the batch that has a message ID (a reaction
+        # event has none) is the target of the turn's reactions and files.
+        for m, _ in pending:
+            self._note_message_context(session_id, m)
 
+        listener: TurnListener | None = None
         if post_answer:
             await self._show_typing(channel, sender_id, last_msg.channel_name)
-            await self._setup_streaming(channel, sender_id, session_id)
+            message_id = next(
+                (i for i in (_message_id(m) for m, _ in reversed(pending)) if i is not None),
+                None,
+            )
+            listener = await self._setup_streaming(
+                channel, sender_id, session_id, message_id,
+                stream=written_to_agent,
+            )
 
         task = asyncio.create_task(
-            self.engine.run(
+            self._run_engine(
+                _turn_note(post_answer, written_to_agent),
                 session_id=session_id,
                 user_message=combined_text,
                 source=last_msg.channel_name,
@@ -381,6 +454,7 @@ class ChannelRouter:
                 images=all_images or None,
                 actor=last_msg.actor,
                 origin=last_msg.channel_name,
+                listener=listener,
             )
         )
         self.engine.register_task(session_id, task)
@@ -390,11 +464,15 @@ class ChannelRouter:
             if task.done() and not task.cancelled():
                 return task.result()
             return ""
-        finally:
-            if post_answer:
-                await self._teardown_streaming(
-                    channel.name, sender_id, session_id,
-                )
+
+    async def _run_engine(self, note: str | None, **run: Any) -> str:
+        """Run the engine for a turn, with *note* added to the model's input
+        of the turn. The note is not stored (see
+        :func:`~nerve.agent.engine.turn_options`). The options are those of
+        the task that makes the run, so this is the body of the turn's task.
+        """
+        with turn_options(note=note):
+            return await self.engine.run(**run)
 
     async def _show_typing(
         self, channel: BaseChannel, target: str, channel_name: str,
@@ -410,7 +488,9 @@ class ChannelRouter:
             )
 
     def _note_message_context(self, session_id: str, msg: InboundMessage) -> None:
-        """Make *msg* the message that the session's reactions go to."""
+        """Make *msg* the message that the session's reactions, stickers and
+        files go to. Called when the turn of *msg* runs, not when it arrives:
+        a message that waits does not take the replies of the running turn."""
         msg_id = msg.metadata.get("message_id") if msg.metadata else None
         if msg_id is not None:
             self._message_context[session_id] = {
@@ -429,14 +509,21 @@ class ChannelRouter:
     #  Reactions                                                            #
     # ------------------------------------------------------------------ #
 
-    async def set_reaction(self, session_id: str, emoji: str) -> bool:
+    async def set_reaction(
+        self, session_id: str, emoji: str, channel: str | None = None,
+    ) -> bool:
         """Set a reaction on the last inbound message for a session.
+
+        ``channel`` is the channel of the turn that asks (see
+        :meth:`send_file`). The reaction is set only when the last inbound
+        message came from that channel: a turn of another channel, or of
+        no channel, does not react on it.
 
         Returns True if the reaction was set, False if no context or
         the channel does not support reactions.
         """
         ctx = self._message_context.get(session_id)
-        if not ctx:
+        if not ctx or channel is None or ctx["channel_name"] != channel:
             return False
 
         channel = self._channels.get(ctx["channel_name"])
@@ -450,14 +537,19 @@ class ChannelRouter:
     #  Stickers                                                             #
     # ------------------------------------------------------------------ #
 
-    async def send_sticker(self, session_id: str, sticker: str) -> bool:
+    async def send_sticker(
+        self, session_id: str, sticker: str, channel: str | None = None,
+    ) -> bool:
         """Send a sticker to the chat associated with a session.
+
+        ``channel`` is the channel of the turn that asks, as for
+        :meth:`set_reaction`.
 
         Returns True if the sticker was sent, False if no context or
         the channel does not support stickers.
         """
         ctx = self._message_context.get(session_id)
-        if not ctx:
+        if not ctx or channel is None or ctx["channel_name"] != channel:
             return False
 
         channel = self._channels.get(ctx["channel_name"])
@@ -552,8 +644,12 @@ class ChannelRouter:
         result: dict[str, Any] | None = None,
         denied: bool = False,
         deny_message: str = "",
+        actor: Actor | None = None,
     ) -> bool:
         """Route an interactive tool response to the correct handler.
+
+        ``actor`` is the person of the connection that answered; the outcome
+        of an answer carries it.
 
         Returns True if the response was delivered, False if no handler found.
         """
@@ -565,7 +661,7 @@ class ChannelRouter:
         if denied:
             handler.deny(interaction_id, deny_message)
         else:
-            handler.resolve(interaction_id, result)
+            handler.resolve(interaction_id, result, answered_by=actor)
         return True
 
     # ------------------------------------------------------------------ #
@@ -710,6 +806,8 @@ class ChannelRouter:
         target: str,
         message: str,
         session_id: str | None = None,
+        *,
+        also_to_channel: bool = False,
     ) -> Decision:
         """Deliver to a target the caller names, reporting why if refused.
 
@@ -717,41 +815,121 @@ class ChannelRouter:
         ``_message_context``, so a cron run cannot spill into whatever chat
         last touched the session — the same reasoning as :meth:`send_file`.
 
-        The channel authorizes the destination first, because only it knows
-        what a target means; see :meth:`BaseChannel.authorize_outbound`.
-        Returning the :class:`~nerve.channels.access.Decision` lets a caller
-        say why nothing was sent instead of only that nothing was.
+        The channel first resolves the target, for example a channel name to
+        its conversation ID (:meth:`BaseChannel.resolve_target`). Then it
+        authorizes the resolved destination, because only it knows what a
+        target means; see :meth:`BaseChannel.authorize_outbound`. Returning
+        the :class:`~nerve.channels.access.Decision` lets a caller say why
+        nothing was sent instead of only that nothing was. Every decision
+        after the resolution names the resolved target.
 
         A transport failure propagates rather than becoming a refusal: "the
         policy said no" and "Slack was down" are different answers. A channel
         whose policy is checked at delivery raises
         :class:`~nerve.channels.base.OutboundRefused`, which becomes a refusal.
+
+        With *also_to_channel*, the message is a reply in a thread that the
+        thread's channel shows as well. A channel that does not declare
+        :attr:`ChannelCapability.ALSO_TO_CHANNEL` is refused before anything
+        is sent, and a channel that declares it refuses a target without a
+        thread.
         """
         channel = self._channels.get(channel_name)
         if not channel:
             logger.warning("Cannot deliver to unknown channel: %s", channel_name)
             return Decision(False, f"unknown channel {channel_name!r}")
+        if also_to_channel and ChannelCapability.ALSO_TO_CHANNEL not in channel.capabilities:
+            return Decision(False, f"{channel_name} cannot show a reply in the channel as well")
 
-        verdict = await channel.authorize_outbound(target)
+        try:
+            resolved = await channel.resolve_target(target)
+        except OutboundRefused as refusal:
+            # The reason names the target, which can hold a channel name.
+            logger.info(
+                "Refused addressed delivery to %s: the target names no single conversation",
+                channel_name,
+            )
+            return Decision(False, refusal.reason)
+
+        verdict = await channel.authorize_outbound(resolved)
         if not verdict.allowed:
             logger.info(
                 "Refused addressed delivery to %s: %s", channel_name, verdict.reason,
             )
-            return verdict
+            return replace(verdict, resolved_target=resolved)
 
-        formatted = channel.format_response(message)
+        outbound = OutboundMessage(
+            target=resolved,
+            text=channel.format_response(message),
+            session_id=session_id or "",
+            also_to_channel=also_to_channel,
+        )
         try:
-            thread_target = await channel.send(OutboundMessage(
-                target=target,
-                text=formatted,
-                session_id=session_id or "",
-            ))
+            thread_target = await channel.send(outbound)
         except OutboundRefused as refusal:
             logger.info(
                 "Refused addressed delivery to %s at delivery: %s", channel_name, refusal.reason,
             )
-            return Decision(False, refusal.reason)
-        return replace(verdict, thread_target=thread_target)
+            return Decision(False, refusal.reason, resolved_target=resolved)
+        except Exception:
+            # A message of several parts can fail after its first parts are
+            # posted. The channel has named the thread by then.
+            await self._count_unseen_posts(channel, outbound.thread_target, session_id, len(outbound.sent_ids))
+            raise
+        await self._count_unseen_posts(channel, thread_target, session_id, len(outbound.sent_ids))
+        return replace(
+            verdict, thread_target=thread_target, resolved_target=resolved, sent_ids=tuple(outbound.sent_ids),
+        )
+
+    async def _count_unseen_posts(
+        self,
+        channel: BaseChannel,
+        thread_target: str | None,
+        session_id: str | None,
+        posts: int,
+    ) -> None:
+        """Count the posts of a session in a thread that is not its own.
+
+        *thread_target* is the target that replies in the posts' thread use,
+        which a channel with threads returns from its send. The session key
+        of that thread is the channel's name and the target. The session of
+        the thread does not see the posts, so they are counted for the
+        thread, and the channel tells the count to the session that takes
+        the thread's next message (:meth:`take_unseen_posts`). *posts* is
+        the number of messages that the send posted; a send that names its
+        thread posted at least one.
+
+        Nothing is counted for a post of the thread's own session, for a
+        channel that returns no thread target, or where no tool reads the
+        thread (:meth:`BaseChannel.how_to_read`): the count would point at
+        messages that the session cannot read.
+
+        The posts are sent by now, so a failure to count them is logged and
+        not raised.
+        """
+        if not thread_target or not channel.how_to_read(thread_target):
+            return
+        key = f"{channel.name}:{thread_target}"
+        try:
+            if session_id and await self.get_last_session(key) == session_id:
+                return
+            await self.engine.db.count_unseen_posts(key, max(posts, 1))
+        except Exception as error:  # noqa: BLE001 - the message is already sent
+            logger.warning("Could not count a post to %s for the session of its thread: %s", channel.name, error)
+
+    async def take_unseen_posts(self, channel_key: str) -> int:
+        """The number of posts that other sessions made in a thread, counted once.
+
+        It is the count that :meth:`_count_unseen_posts` kept for the thread
+        with the session key *channel_key*, and the count starts again at
+        zero. Zero when the lookup fails: the message then goes on without
+        the count.
+        """
+        try:
+            return await self.engine.db.take_unseen_posts(channel_key)
+        except Exception as error:  # noqa: BLE001 - the message must still reach its session
+            logger.warning("Could not read the unseen posts of %s: %s", channel_key.partition(":")[0], error)
+            return 0
 
     # ------------------------------------------------------------------ #
     #  Streaming adapter lifecycle                                         #
@@ -762,24 +940,17 @@ class ChannelRouter:
         channel: BaseChannel,
         target: str,
         session_id: str,
-    ) -> StreamAdapter:
-        """Create and register a streaming adapter for a channel response."""
-        adapter = StreamAdapter(channel, target, session_id)
+        message_id: str | None = None,
+        *,
+        stream: bool = True,
+    ) -> TurnListener:
+        """Create the streaming adapter of a channel response, as the
+        listener of the turn's run. The engine puts it on the session's
+        channel only while that run holds the session's run lock: a run that
+        waits in the turn queue gets nothing of the turn before it.
+        *message_id* is the message that the turn answers, for its done mark.
+        With *stream* false, the answer is one message when the turn ends,
+        also in a channel that streams."""
+        adapter = StreamAdapter(channel, target, session_id, message_id, stream=stream)
         await adapter.initialize()
-
-        listener_id = f"{channel.name}:{target}"
-        await broadcaster.register(session_id, listener_id, adapter.on_event)
-
-        self._adapters[(channel.name, target)] = adapter
-        return adapter
-
-    async def _teardown_streaming(
-        self,
-        channel_name: str,
-        target: str,
-        session_id: str,
-    ) -> None:
-        """Unregister a streaming adapter after the agent run completes."""
-        listener_id = f"{channel_name}:{target}"
-        await broadcaster.unregister(session_id, listener_id)
-        self._adapters.pop((channel_name, target), None)
+        return TurnListener(f"{channel.name}:{target}", adapter.on_event)

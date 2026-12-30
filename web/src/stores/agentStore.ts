@@ -12,7 +12,7 @@ import type { MessageBlock } from '../types/chat';
 import {
   DEFAULT_AGENT_CAPABILITIES, EMPTY_AGENT_SUMMARY, LIVE_STATUSES,
   type AgentBrief, type AgentCapabilities, type AgentDetail, type AgentEventItem, type AgentOutput, type AgentSnapshot, type AgentSummary,
-  type AgentTranscriptPage, type AgentView, type AgentWSMessage, type ForceStopResult, type QueueEntryView, type StopAllResult,
+  type AgentTranscriptPage, type AgentView, type AgentWSMessage, type ForceStopResult, type QueueEntryView, type SteeringEntryView, type StopAllResult,
   type StopTurnResult,
 } from '../types/agents';
 import { loadSeen, persistSeen, MAX_SEEN_IDS } from './helpers/agentSeen';
@@ -29,7 +29,8 @@ export interface TranscriptState {
   detail?: AgentDetail;             // prompt + result, lazily loaded
   error?: string;
 }
-export interface PendingSend { clientMsgId: string; content: string; blocks: MessageBlock[]; at: number }
+/** `confirmed`: the server listed it, in the queue or as steering. */
+export interface PendingSend { clientMsgId: string; content: string; blocks: MessageBlock[]; at: number; confirmed?: boolean }
 export type EscalationState =
   | { kind: 'not_stopped'; wouldEnd: AgentBrief[]; shellCount: number }
   | { kind: 'needs_confirmation'; wouldEnd: AgentBrief[]; shellCount: number };
@@ -58,6 +59,12 @@ export interface AgentStoreState {
   summary: AgentSummary;
   capabilities: AgentCapabilities;
   queue: QueueEntryView[];
+  /** Messages in the running turn that the model has not read yet, in send order. */
+  steering: SteeringEntryView[];
+  /** The tool-use ids of the running calls that can be moved to the background (`agent_foreground`). */
+  foreground: string[];
+  /** The server time of `foreground` (the event's or the snapshot's `generated_at`): an older list never replaces it. */
+  foregroundAt: string | null;
   pendingSends: Record<string, PendingSend>;  // by client_msg_id
   transcripts: Record<string, TranscriptState>;
   seen: Record<string, true>;                 // persisted per session (agentSeen.ts)
@@ -74,13 +81,30 @@ export interface AgentStoreState {
   reset(sessionId: string | null): void;
   hydrate(snapshot: AgentSnapshot): void;
   loadSnapshot(sessionId: string): Promise<void>;
+  /** Only the capabilities of the session's snapshot: for a session that the
+   *  view moved to without switchSession, whose live queue events can come
+   *  before the answer. */
+  loadCapabilities(sessionId: string): Promise<void>;
   applyAgentUpdate(msg: Extract<AgentWSMessage, { type: 'agent_update' }>): void;
   applyAgentEvent(msg: Extract<AgentWSMessage, { type: 'agent_event' }>): void;
   applyQueueUpdate(msg: Extract<AgentWSMessage, { type: 'queue_update' }>): { started: PendingSend[]; cancelled: PendingSend[] };
+  applyForeground(msg: Extract<AgentWSMessage, { type: 'agent_foreground' }>): void;
+  /**
+   * Move the running call `toolUseId` (a Bash call or a sub-agent) to the
+   * background. Resolves true when the server moved it.
+   */
+  backgroundTask(toolUseId: string): Promise<boolean>;
   /** Merge records fetched on their own (the detail route) under the rev rule; the summary stays. */
   upsertAgents(views: AgentView[]): void;
   addPendingSend(p: PendingSend): void;
   dropPendingSend(clientMsgId: string): void;
+  /** The model read a steered message: it leaves the steering rows, and this tab's send of it is done. */
+  steerDelivered(clientMsgId: string): void;
+  /** A bind's snapshot lists the session's queue and steering (`listed`):
+   *  a send that it lists is confirmed, and a send that the server listed
+   *  before and that is not in it ran or left while the socket was down.
+   *  Sends it never listed stay: the socket may still hold them. */
+  dropConfirmedSends(listed?: ReadonlySet<string>): void;
   /** Drop a pending send that the server refused and put its text back in the composer. False if this tab has no such send. */
   refusePendingSend(clientMsgId: string): boolean;
   openTranscript(agentId: string): Promise<void>;
@@ -119,7 +143,7 @@ export const GAP_FETCH_LIMIT = 500;
 const MAX_CATCH_UP_ROUNDS = 3;
 
 type AgentData = Pick<AgentStoreState,
-  'sessionId' | 'agents' | 'bySpawn' | 'summary' | 'capabilities' | 'queue' | 'pendingSends' | 'transcripts'
+  'sessionId' | 'agents' | 'bySpawn' | 'summary' | 'capabilities' | 'queue' | 'steering' | 'foreground' | 'foregroundAt' | 'pendingSends' | 'transcripts'
   | 'seen' | 'escalation' | 'stopDialog' | 'stopInFlight' | 'stopError' | 'composerInsert'>;
 
 function emptyData(sessionId: string | null): AgentData {
@@ -130,6 +154,9 @@ function emptyData(sessionId: string | null): AgentData {
     summary: EMPTY_AGENT_SUMMARY,
     capabilities: DEFAULT_AGENT_CAPABILITIES,
     queue: [],
+    steering: [],
+    foreground: [],
+    foregroundAt: null,
     pendingSends: {},
     transcripts: {},
     seen: sessionId ? loadSeen(sessionId) : {},
@@ -178,6 +205,8 @@ const loadingEarlier = new Set<string>();
 const cancelling = new Set<string>();
 /** Queue entries already reported gone; an older snapshot must not bring them back. */
 const removedQueueIds = new Set<string>();
+/** Steered messages already delivered; an older snapshot or update must not bring them back. */
+const deliveredSteers = new Set<string>();
 /** Stop requests in flight in this generation (drives stopInFlight). */
 let stopsInFlight = 0;
 
@@ -433,6 +462,7 @@ export const useAgentStore = create<AgentStoreState>((set, get) => {
       loadingEarlier.clear();
       cancelling.clear();
       removedQueueIds.clear();
+      deliveredSteers.clear();
       stopsInFlight = 0;
       // The focus nonce only ever grows, so a consumer that remembers the last
       // value it handled never mistakes a reset for a new request.
@@ -449,6 +479,10 @@ export const useAgentStore = create<AgentStoreState>((set, get) => {
       // records keep their highest rev, and an older snapshot neither rolls
       // the summary back nor revives a queue entry that already left.
       const behind = snapshotIsBehind(s.agents, snapshot);
+      // A foreground Bash call has no record, so the revs cannot tell an
+      // old list: the server times can.
+      const foregroundBehind = !adopt && !!s.foregroundAt && !!snapshot.generated_at
+        && snapshot.generated_at < s.foregroundAt;
       const agents = mergeViews(s.agents, snapshot.agents, sessionId);
       set({
         ...(adopt ? { sessionId, seen: loadSeen(sessionId) } : {}),
@@ -457,6 +491,11 @@ export const useAgentStore = create<AgentStoreState>((set, get) => {
         summary: behind ? s.summary : snapshot.summary ?? EMPTY_AGENT_SUMMARY,
         capabilities: snapshot.capabilities ?? DEFAULT_AGENT_CAPABILITIES,
         queue: (snapshot.queue ?? []).filter(q => !removedQueueIds.has(q.queue_id)),
+        steering: (snapshot.steering ?? []).filter(e => !deliveredSteers.has(e.client_msg_id)),
+        ...(foregroundBehind ? {} : {
+          foreground: snapshot.foreground ?? [],
+          foregroundAt: snapshot.generated_at ?? null,
+        }),
       });
     },
 
@@ -470,6 +509,17 @@ export const useAgentStore = create<AgentStoreState>((set, get) => {
         get().hydrate(snapshot);
       } catch (e) {
         console.warn('Failed to load the agents of the session:', e);
+      }
+    },
+
+    loadCapabilities: async (sessionId) => {
+      const gen = generation;
+      try {
+        const snapshot = await api.getSessionAgents(sessionId);
+        if (gen !== generation || get().sessionId !== sessionId || snapshot.session_id !== sessionId) return;
+        set({ capabilities: snapshot.capabilities ?? DEFAULT_AGENT_CAPABILITIES });
+      } catch (e) {
+        console.warn('Failed to load the capabilities of the session:', e);
       }
     },
 
@@ -535,7 +585,19 @@ export const useAgentStore = create<AgentStoreState>((set, get) => {
           restore.push(pending.content);
         }
       }
-      set({ queue: msg.queue ?? [], ...(pendingSends !== s.pendingSends ? { pendingSends } : {}) });
+      // A send that the server lists is confirmed.
+      const listed = [...(msg.queue ?? []).map(q => q.client_msg_id), ...(msg.steering ?? []).map(e => e.client_msg_id)];
+      for (const id of listed) {
+        const pending = id ? pendingSends[id] : undefined;
+        if (!pending || pending.confirmed) continue;
+        if (pendingSends === s.pendingSends) pendingSends = { ...s.pendingSends };
+        pendingSends[pending.clientMsgId] = { ...pending, confirmed: true };
+      }
+      set({
+        queue: msg.queue ?? [],
+        steering: (msg.steering ?? []).filter(e => !deliveredSteers.has(e.client_msg_id)),
+        ...(pendingSends !== s.pendingSends ? { pendingSends } : {}),
+      });
       if (restore.length) get().prefillComposer(restore.join('\n\n'), 'append');
       return result;
     },
@@ -552,6 +614,22 @@ export const useAgentStore = create<AgentStoreState>((set, get) => {
       get().dropPendingSend(clientMsgId);
       if (pending.content) get().prefillComposer(pending.content, 'append');
       return true;
+    },
+
+    dropConfirmedSends: (listed) => {
+      const s = get();
+      const left = Object.fromEntries(Object.entries(s.pendingSends)
+        .filter(([id, p]) => !p.confirmed || listed?.has(id))
+        .map(([id, p]) => [id, listed?.has(id) && !p.confirmed ? { ...p, confirmed: true } : p]));
+      const changed = Object.keys(left).length !== Object.keys(s.pendingSends).length
+        || Object.entries(left).some(([id, p]) => p !== s.pendingSends[id]);
+      if (changed) set({ pendingSends: left });
+    },
+
+    steerDelivered: (clientMsgId) => {
+      deliveredSteers.add(clientMsgId);
+      get().dropPendingSend(clientMsgId);
+      set((s) => ({ steering: s.steering.filter(e => e.client_msg_id !== clientMsgId) }));
     },
 
     dropPendingSend: (clientMsgId) => {
@@ -674,6 +752,47 @@ export const useAgentStore = create<AgentStoreState>((set, get) => {
           void catchUp(agentId, token);
         }
         // 'loading': the tail fetch in flight applies what it finds.
+      }
+    },
+
+    applyForeground: (msg) => {
+      const s = get();
+      if (!s.sessionId || msg.session_id !== s.sessionId) return;
+      if (s.foregroundAt && msg.generated_at && msg.generated_at < s.foregroundAt) return;
+      set({ foreground: msg.tool_use_ids ?? [], foregroundAt: msg.generated_at ?? s.foregroundAt });
+    },
+
+    backgroundTask: async (toolUseId) => {
+      const sessionId = get().sessionId;
+      if (!sessionId) return false;
+      const gen = generation;
+      // The line goes away at once, so a second press sends nothing; the
+      // server's agent_foreground has the final list.
+      const listAt = get().foregroundAt;
+      set(s => ({ foreground: s.foreground.filter(id => id !== toolUseId) }));
+      // The call did not move: its line comes back, unless the server sent
+      // a newer list in the meantime. Other lines pressed at the same time
+      // stay as they are.
+      const fail = (reason: string) => {
+        if (gen !== generation) return;
+        set(s => ({
+          stopError: `Couldn't move it to the background: ${reason}.`,
+          ...(s.foregroundAt === listAt && !s.foreground.includes(toolUseId)
+            ? { foreground: [...s.foreground, toolUseId] } : {}),
+        }));
+      };
+      try {
+        const res = await api.backgroundTasks(sessionId, toolUseId);
+        if (res?.backgrounded) return true;
+        fail('it no longer runs in the foreground');
+        return false;
+      } catch (e) {
+        // No runtime: the server settled the session, nothing comes back.
+        if (apiErrorCode(e) !== 'no_runtime') {
+          console.error('Failed to move the call to the background:', e);
+          fail(failureReason(e));
+        }
+        return false;
       }
     },
 

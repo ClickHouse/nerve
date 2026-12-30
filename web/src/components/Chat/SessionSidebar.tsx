@@ -5,7 +5,7 @@ import { Button, IconButton, TextField } from '../ui';
 import type { Session, AgentStatus } from '../../types/chat';
 import { groupByDate, parseTimestamp, loadCollapsedGroups, saveCollapsedGroups, loadExpandedParents, saveExpandedParents } from '../../utils/dateGroups';
 import { useShallow } from 'zustand/react/shallow';
-import { useChatStore } from '../../stores/chatStore';
+import { backendCanFork, hasUnsentDraft, useChatStore } from '../../stores/chatStore';
 import { useVisibleActorIds } from '../../stores/actorStore';
 import { useAuthStore } from '../../stores/authStore';
 import { SessionCreatorMarker } from './ActorLabel';
@@ -16,6 +16,7 @@ import { safeAreaInsets } from '../../utils/safeArea';
 import { forkChat } from '../../utils/forkChat';
 import { ATTENTION_TONE, blockedOnYou, needsYou } from '../../utils/sessionAttention';
 import { AttentionReason, SessionListSummary, WaitingMark } from './SessionAttention';
+import { CronSection } from './CronSection';
 
 /** Strip leading '#' and 'Implement: ' prefixes from generated titles. */
 function cleanTitle(session: Session): string {
@@ -77,12 +78,14 @@ type RowDnd = {
  */
 export type SessionListLayout = 'column' | 'drawer' | 'page';
 
-export function SessionSidebar({ sessions, activeSession, agentStatus, onCreate, onDelete, collapsed, layout = 'column', onRequestClose }: {
+export function SessionSidebar({ sessions, activeSession, agentStatus, onCreate, onDelete, onDiscardNewChat, collapsed, layout = 'column', onRequestClose }: {
   sessions: Session[];
   activeSession: string;
   agentStatus: AgentStatus;
   onCreate: () => void;
   onDelete: (id: string) => void;
+  /** Discards the unsent new chat. Without it the chat is discarded and the address stays as it is. */
+  onDiscardNewChat?: () => void;
   collapsed?: boolean;
   layout?: SessionListLayout;
   /** Drawer mode only — tapping the scrim asks the parent to close. */
@@ -317,6 +320,28 @@ export function SessionSidebar({ sessions, activeSession, agentStatus, onCreate,
     return { childrenByParent: kids, topLevel: top };
   }, [conversations]);
 
+  // The sessions with a nested session that runs (a session that it started,
+  // a workflow leg), at any depth: they count as running, so that work that
+  // runs stays in sight while its parent is collapsed.
+  const runningBelow = useMemo(() => {
+    const byId = new Map(conversations.map(s => [s.id, s]));
+    const ids = new Set<string>();
+    for (const s of conversations) {
+      const isRunning = s.id === activeSession ? activeIsRunning : !!s.is_running;
+      if ((!isRunning && !isParked(s)) || needsYou(s)) continue;
+      const seen = new Set<string>([s.id]);
+      let pid = s.parent_session_id;
+      while (pid && byId.has(pid) && !seen.has(pid)) {
+        ids.add(pid);
+        seen.add(pid);
+        const parent = byId.get(pid)!;
+        if (needsYou(parent)) break;
+        pid = parent.parent_session_id;
+      }
+    }
+    return ids;
+  }, [conversations, activeSession, activeIsRunning]);
+
   // Split TOP-LEVEL conversations into pinned Needs you / Running / Starred /
   // rest. Each session is in one group only, the first that applies. Children
   // never appear here — they ride under their parent wherever it renders,
@@ -331,7 +356,7 @@ export function SessionSidebar({ sessions, activeSession, agentStatus, onCreate,
       if (needsYou(s)) waiting.push(s);
       // Parked sessions count as running: work is still pending, it just
       // isn't executing this second.
-      else if (isRunning || isParked(s)) running.push(s);
+      else if (isRunning || isParked(s) || runningBelow.has(s.id)) running.push(s);
       else if (s.starred) starred.push(s);
       else rest.push(s);
     }
@@ -339,7 +364,7 @@ export function SessionSidebar({ sessions, activeSession, agentStatus, onCreate,
     starred.sort(byUpdatedDesc);
     rest.sort(byUpdatedDesc);
     return { pinnedNeedsYou: waiting, pinnedRunning: running, pinnedStarred: starred, restConversations: rest };
-  }, [topLevel, activeSession, activeIsRunning]);
+  }, [topLevel, activeSession, activeIsRunning, runningBelow]);
 
   const groupedConversations = useMemo(() => groupByDate(restConversations), [restConversations]);
 
@@ -658,7 +683,7 @@ export function SessionSidebar({ sessions, activeSession, agentStatus, onCreate,
                 <IconButton
                   label="Discard new chat"
                   size="xs"
-                  onClick={(e) => { e.preventDefault(); e.stopPropagation(); discardVirtualSession(); }}
+                  onClick={(e) => { e.preventDefault(); e.stopPropagation(); (onDiscardNewChat ?? discardVirtualSession)(); }}
                   className="opacity-0 group-hover:opacity-100 transition-opacity"
                 >
                   <X size={13} />
@@ -748,7 +773,10 @@ export function SessionSidebar({ sessions, activeSession, agentStatus, onCreate,
               </div>
             )}
 
-            {/* System sessions (cron/hook) — lazy: nothing fetched until expanded, dropped on collapse, so the next expand repeats the identical request. */}
+            {/* The cron jobs, one row for a job with its chats under it. */}
+            <CronSection activeSession={activeSession} onSelect={handleSelect} />
+
+            {/* Every system session (cron/hook) as a plain list, for what the cron section does not reach: a hook's chats, the chats of a job that is gone, runs older than the run history. Lazy: nothing fetched until expanded, dropped on collapse, so the next expand repeats the identical request. */}
             {systemCount > 0 && (
               <div className="mt-2 border-t border-border-subtle pt-1">
                 <Button
@@ -770,7 +798,7 @@ export function SessionSidebar({ sessions, activeSession, agentStatus, onCreate,
                   }
                   <Bot size={10} className="text-text-faint" />
                   <span className="text-2xs uppercase tracking-wider text-text-faint font-medium">
-                    System ({systemCount})
+                    System chats ({systemCount})
                   </span>
                 </Button>
 
@@ -949,6 +977,36 @@ function reviewLoopIconTone(status: string): string {
 }
 
 
+/** "1 agent running", "3 agents running". */
+function agentsRunning(agents: number): string {
+  return `${agents} agent${agents === 1 ? '' : 's'} running`;
+}
+
+
+/**
+ * A status mark with the number of the session's live agents after it, in
+ * the mark's own colour. With fewer than `from` agents the mark stands alone.
+ */
+function WithAgentCount({ agents, from, tone, title, children }: {
+  agents: number;
+  /** The fewest agents that get a number. */
+  from: number;
+  /** Text colour class of the number, the hue of the mark it follows. */
+  tone: string;
+  /** Tooltip of the mark and number; "N agents running" when left out. */
+  title?: string;
+  children: React.ReactNode;
+}) {
+  if (agents < from) return <>{children}</>;
+  return (
+    <span className="flex items-center gap-1 shrink-0" title={title ?? agentsRunning(agents)}>
+      {children}
+      <span className={`text-2xs tabular-nums ${tone}`}>{agents}</span>
+    </span>
+  );
+}
+
+
 /**
  * Tooltip for the parked dot: what exactly the session is waiting on.
  * `scheduledBy` names who scheduled the wake-up ("Alice", "Nerve for Bob"),
@@ -957,7 +1015,7 @@ function reviewLoopIconTone(status: string): string {
 function parkedTitle(session: Session, scheduledBy: string | null): string {
   const parts: string[] = [];
   const agents = session.background_count ?? 0;
-  if (agents > 0) parts.push(`${agents} agent${agents === 1 ? '' : 's'} running`);
+  if (agents > 0) parts.push(agentsRunning(agents));
   else if (session.has_background_tasks) parts.push('Background job running');
   if (session.pending_wakeup_at) {
     const at = parseTimestamp(session.pending_wakeup_at);
@@ -979,21 +1037,16 @@ function ParkedIndicator({ session }: { session: Session }) {
     session.pending_wakeup_at ? session.pending_wakeup_created_by_actor_id : null,
     session.pending_wakeup_caused_by_actor_id,
   );
-  const agents = session.background_count ?? 0;
   const title = parkedTitle(session, scheduledBy);
-  const dot = (
-    <span className="relative flex h-2 w-2 shrink-0" title={title}>
-      <span className="motion-safe:animate-ping absolute inline-flex h-full w-full rounded-full bg-hue-violet opacity-75" />
-      <span className="relative inline-flex rounded-full h-2 w-2 bg-hue-violet" />
-    </span>
-  );
-  // How many agents run, once there is more than one to count.
-  if (agents < 2) return dot;
+  // With no turn in flight the dot itself stands for the one agent at work,
+  // so the number only shows once there is more than one to count.
   return (
-    <span className="flex items-center gap-1 shrink-0" title={title}>
-      {dot}
-      <span className="text-2xs tabular-nums text-hue-violet">{agents}</span>
-    </span>
+    <WithAgentCount agents={session.background_count ?? 0} from={2} tone="text-hue-violet" title={title}>
+      <span className="relative flex h-2 w-2 shrink-0" title={title}>
+        <span className="motion-safe:animate-ping absolute inline-flex h-full w-full rounded-full bg-hue-violet opacity-75" />
+        <span className="relative inline-flex rounded-full h-2 w-2 bg-hue-violet" />
+      </span>
+    </WithAgentCount>
   );
 }
 
@@ -1024,18 +1077,28 @@ function StatusIndicator({ session, isActive, isRunning }: {
     );
   }
 
+  // While a turn runs, the spinner or dot stands for the turn itself, so
+  // every agent the session runs besides it gets a number, from one up.
+  const agents = session.background_count ?? 0;
+
   // Active + running: spinner
   if (isActive && isRunning) {
-    return <Loader2 size={12} className="shrink-0 text-accent animate-spin" />;
+    return (
+      <WithAgentCount agents={agents} from={1} tone="text-accent">
+        <Loader2 size={12} className="shrink-0 text-accent animate-spin" />
+      </WithAgentCount>
+    );
   }
 
   // Non-active but running: pulsing green dot
   if (isRunning) {
     return (
-      <span className="relative flex h-2 w-2 shrink-0">
-        <span className="motion-safe:animate-ping absolute inline-flex h-full w-full rounded-full bg-hue-emerald opacity-75" />
-        <span className="relative inline-flex rounded-full h-2 w-2 bg-hue-emerald" />
-      </span>
+      <WithAgentCount agents={agents} from={1} tone="text-hue-emerald">
+        <span className="relative flex h-2 w-2 shrink-0">
+          <span className="motion-safe:animate-ping absolute inline-flex h-full w-full rounded-full bg-hue-emerald opacity-75" />
+          <span className="relative inline-flex rounded-full h-2 w-2 bg-hue-emerald" />
+        </span>
+      </WithAgentCount>
     );
   }
 
@@ -1171,9 +1234,10 @@ function SessionItem({ session, isActive, isRunning, onDelete, onRename, onToggl
   const menuRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const navigate = useNavigate();
-  // Unsent draft for this chat (hidden on the active one — its text is in the box).
-  const hasDraft = useChatStore(s => !!(s.drafts[session.id] || '').trim());
+  // Unsent draft for this chat, text or quote cards (hidden on the active one — it is in the box).
+  const hasDraft = useChatStore(s => hasUnsentDraft(s, session.id));
   const regenerateSessionTitle = useChatStore(s => s.regenerateSessionTitle);
+  const canFork = useChatStore(s => backendCanFork(s.backendOptions, session.backend));
   // Unread = updated since you last opened it (client-only, see readStorage).
   // Never for the open session or a running/parked one; feed-scoped via
   // showUnread.
@@ -1453,9 +1517,9 @@ function SessionItem({ session, isActive, isRunning, onDelete, onRename, onToggl
               </Button>
             )}
             {/* Forkable = has a native conversation to branch (materializes
-                after the first completed turn). Self-contained: fork, then
-                jump into the new chat. */}
-            {session.sdk_session_id && (
+                after the first completed turn), on a backend that can
+                branch it. Self-contained: fork, then jump into the new chat. */}
+            {session.sdk_session_id && canFork && (
               <Button
                 variant="subtle"
                 size="sm"

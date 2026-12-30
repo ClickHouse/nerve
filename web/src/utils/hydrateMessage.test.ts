@@ -8,7 +8,7 @@ describe('hydrateMessage', () => {
     try {
       const decision = hydrateMessage({
         id: 3, role: 'assistant', channel: 'library', created_at: '2024-12-04 10:00:00',
-        blocks: [{ type: 'library_decision', proposal: 'p', item: '@org/x', state: 'approved', version: '1.2.0', comment: '' }],
+        blocks: [{ type: 'library_decision', proposal: 'p', item: '@org/x', state: 'approved', version: 3, comment: '' }],
       });
       expect(decision.created_at).toBe('2024-12-04T10:00:00.000Z');
       expect(new Date(decision.created_at!).getHours()).toBe(5);
@@ -19,6 +19,22 @@ describe('hydrateMessage', () => {
         .toBe('2024-12-04T10:00:00+01:00');
     } finally {
       vi.unstubAllEnvs();
+    }
+  });
+
+  it('keeps the version number of a library decision', () => {
+    const version = (value: unknown) => {
+      const [block] = hydrateMessage({
+        role: 'assistant',
+        blocks: [{ type: 'library_decision', proposal: 'p', item: '@org/x', state: 'approved', version: value, comment: '' }],
+      }).blocks;
+      return block.type === 'library_decision' ? block.version : undefined;
+    };
+    expect(version(3)).toBe(3);
+    expect(version(1)).toBe(1);
+    expect(version(2147483647)).toBe(2147483647);
+    for (const other of ['3', 0, -1, 2147483648, 1.5, true, null, undefined]) {
+      expect(version(other)).toBeNull();
     }
   });
 
