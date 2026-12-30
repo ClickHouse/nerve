@@ -3,6 +3,7 @@ import type { ChatMessage, ImageBlockData, FileBlockData } from '../../types/cha
 import { ChevronDown, ChevronRight, Download, FileText } from '../ui/icons';
 import { formatMessageTime } from '../../utils/messageTime';
 import { useMessageViewEnv } from './view/messageViewEnv';
+import { messageParts } from './noteLines';
 
 /** A message longer than this is folded when its chat folds prompts. */
 const FOLD_FROM_CHARS = 600;
@@ -24,6 +25,10 @@ export function UserMessage({ message, actions, showActor = false, fold }: {
   const { ActorLabel } = env;
   const [unfolded, setUnfolded] = useState(false);
   const text = message.blocks.find(b => b.type === 'text')?.content || '';
+  // A note that Nerve wrote into the text shows as a chip. A text without
+  // one shows as it always did.
+  const parts = messageParts(text);
+  const noted = parts.some(part => part.type === 'note');
   const images = message.blocks.filter(b => b.type === 'image') as ImageBlockData[];
   const files = message.blocks.filter(b => b.type === 'file') as FileBlockData[];
   const folds = !!fold && text.length > FOLD_FROM_CHARS && images.length === 0 && files.length === 0;
@@ -62,7 +67,25 @@ export function UserMessage({ message, actions, showActor = false, fold }: {
                 <ActorLabel actorId={message.actor_id} />
               </div>
             )}
-            {text && <div className="whitespace-pre-wrap text-base leading-relaxed pt-0.5">{text}</div>}
+            {text && !noted && <div className="whitespace-pre-wrap text-base leading-relaxed pt-0.5">{text}</div>}
+            {noted && (
+              <div className="space-y-1.5 pt-0.5">
+                {parts.map((part, idx) => part.type === 'text' ? (
+                  <div key={idx} className="whitespace-pre-wrap text-base leading-relaxed">{part.text}</div>
+                ) : (
+                  <div key={idx}>
+                    <span
+                      data-testid="note-line"
+                      title={part.line}
+                      className="inline-block max-w-full break-words rounded-lg border border-text-faint/40 bg-text-faint/10 px-2 py-0.5 text-xs text-text-muted"
+                    >
+                      <span className="font-medium text-text-secondary">{part.kind}</span>
+                      {part.facts && ` ${part.facts}`}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            )}
 
             {/* Attached images */}
             {images.length > 0 && (

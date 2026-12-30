@@ -170,6 +170,12 @@ A note is advice to the model, not a control. It does not stop words: a message 
 - **The marks in a stored reply**, such as `[Stopped by user]`: they are shown to people in the chat.
 - **The text of the system prompt that Nerve itself writes.** The agent's own files in it are defused, and the text of the platform stands in its block (see the kinds).
 
+## In the web chat
+
+The web chat draws a note line of a message as a chip: the kind and the facts, and the whole line with its key when the pointer is over it. Every other line shows as it is stored.
+
+The chat goes by the form of the line alone. A message that a person typed in the web chat is stored as typed, so a line of this form in it is a chip too; the model gets that line defused.
+
 ## Adding a kind
 
 1. Add the kind to `KINDS` in `nerve/notes.py` and to the section: in the line of facts, or in a line of its own when the agent has to do something that the fact does not say. Such a line costs tokens in every session, and a test holds the section's size.
