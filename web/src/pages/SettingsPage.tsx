@@ -4,7 +4,8 @@ import { useIsMobile } from '../hooks/useMediaQuery';
 import { NotificationsSection } from '../components/Settings/NotificationsSection';
 import { SETTINGS_SECTIONS, type SettingsSection } from '../components/Settings/sections';
 import { PageHeader } from '../components/ui';
-import { ArrowLeft, ChevronRight, RotateCcw, Settings } from '../components/ui/icons';
+import { ArrowLeft, ChevronRight, Compass, RotateCcw, Settings } from '../components/ui/icons';
+import { useTourStore } from '../stores/tourStore';
 
 const SECTION_BODIES: Record<string, ComponentType> = {
   notifications: NotificationsSection,
@@ -61,7 +62,10 @@ export function SettingsPage() {
 }
 
 function SectionList({ current }: { current: SettingsSection | null }) {
+  const isMobile = useIsMobile();
+  const startTour = useTourStore((s) => s.start);
   const rowClass = 'flex min-h-[44px] items-center gap-3 rounded-lg px-3 py-2 transition-colors';
+  const actionClass = `${rowClass} text-text-muted hover:bg-surface-hover hover:text-text`;
   return (
     <nav aria-label="Settings sections" className="flex flex-col gap-3">
       <ul className="flex flex-col gap-0.5">
@@ -87,10 +91,17 @@ function SectionList({ current }: { current: SettingsSection | null }) {
         })}
       </ul>
       <div className="border-t border-border-subtle pt-3">
-        <Link to="/setup" className={`${rowClass} text-text-muted hover:bg-surface-hover hover:text-text`}>
+        <Link to="/setup" className={actionClass}>
           <RotateCcw size={16} className="shrink-0" aria-hidden="true" />
           <span className="text-sm">Run setup again</span>
         </Link>
+        {/* The tour points at the nav rail, which a phone does not have. */}
+        {!isMobile && (
+          <button type="button" onClick={startTour} className={`${actionClass} w-full cursor-pointer text-left`}>
+            <Compass size={16} className="shrink-0" aria-hidden="true" />
+            <span className="text-sm">Take the tour again</span>
+          </button>
+        )}
       </div>
     </nav>
   );

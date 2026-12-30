@@ -1513,6 +1513,10 @@ export const api = {
       method: 'PUT', body: JSON.stringify(body),
     }),
 
+  /** Whether this person started or skipped the tour on this agent. */
+  getTour: () => request<{ seen: boolean }>('/tour'),
+  markTourSeen: () => request<{ seen: boolean }>('/tour/seen', { method: 'POST', body: '{}' }),
+
   setupSkipOnboarding: () =>
     request<SetupState>('/setup/onboarding/skip', { method: 'POST', body: '{}' }),
 

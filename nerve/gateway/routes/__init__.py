@@ -57,6 +57,7 @@ from nerve.gateway.routes import (
     workflow_runs,
     review_loops,
     config,
+    tour,
     widget_state,
 )
 
@@ -90,6 +91,7 @@ def register_all_routes() -> APIRouter:
         router.include_router(setup.claim_router)
     router.include_router(setup.router)
     router.include_router(settings.router)
+    router.include_router(tour.router)
     router.include_router(sessions.router)
     router.include_router(session_context.router)
     router.include_router(side_questions.router)

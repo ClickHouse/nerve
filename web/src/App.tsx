@@ -44,6 +44,8 @@ import { AppMessageView } from './components/Chat/view/AppMessageView';
 import { SetupBanner } from './components/Setup/SetupBanner';
 import { SetupLanding } from './components/Setup/SetupLanding';
 import { ShortcutsModal } from './components/ShortcutsModal';
+import { Tour } from './components/Tour/Tour';
+import { TourOffer } from './components/Tour/TourOffer';
 import { useSetupStore } from './stores/setupStore';
 import { useMcpAppsStore } from './stores/mcpAppsStore';
 import { useDocumentTitle } from './stores/titleStore';
@@ -172,6 +174,9 @@ function App() {
       <ImageViewerHost />
       <SetupLanding />
       <SetupBanner />
+      <TourOffer />
+      {/* Not over the screens that ask to sign in again or to wait. */}
+      {!sessionExpired && !problem && <Tour />}
       <ShortcutsModal />
     </AppMessageView>
   );

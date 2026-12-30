@@ -50,6 +50,7 @@ from nerve.db.skills import SkillStore
 from nerve.db.sources import SourceStore
 from nerve.db.task_statuses import TaskStatusStore
 from nerve.db.tasks import TaskStore
+from nerve.db.tour import TourStore
 from nerve.db.unseen_posts import UnseenPostStore
 from nerve.db.usage import UsageStore
 from nerve.db.wakeups import WakeupStore
@@ -406,6 +407,7 @@ class Database(
     WidgetStateStore,
     LibraryProposalStore,
     ChatShareStore,
+    TourStore,
 ):
     """Async SQLite database wrapper.
 

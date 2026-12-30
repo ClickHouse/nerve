@@ -991,6 +991,7 @@ export function ChatInput({ onSend, onStop, isStreaming, disabled, seed = null }
 
   return (
     <div
+      data-tour="composer"
       className="bg-bg shrink-0 relative"
       onDragEnter={handleDragEnter}
       onDragLeave={handleDragLeave}

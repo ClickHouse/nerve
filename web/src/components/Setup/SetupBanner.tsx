@@ -1,7 +1,8 @@
 import { useEffect, useState, type ReactNode } from 'react';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { useIsMobile } from '../../hooks/useMediaQuery';
-import { onboardingCanStart, onboardingOf, useSetupStore } from '../../stores/setupStore';
+import { useChatStore } from '../../stores/chatStore';
+import { onboardingCanStart, onboardingOf, setupReminderShows, useSetupStore } from '../../stores/setupStore';
 import { IconButton } from '../ui';
 import { AlertTriangle, FileCheck, MessageCircleQuestion, MessageSquare, X, type Icon } from '../ui/icons';
 import {
@@ -39,9 +40,10 @@ const BANNER_TEXT_CLASS = 'flex items-start gap-2 flex-1 min-w-0 text-sm text-te
  * sets itself up without a person, it only links to that session. It is not
  * dismissible for good: the close button hides it until the next page. It
  * shows for everyone who uses the instance, because the conversation sets up
- * the shared agent and anyone can continue or skip it. The setup state is
- * read again on each page change while a session runs, so it goes away soon
- * after the agent marks onboarding done.
+ * the shared agent and anyone can continue or skip it. While the onboarding
+ * runs, the setup state is read again on each page change and at the start
+ * and the end of each turn of the session, so the banner goes away when the
+ * agent marks the onboarding done.
  *
  * **The steps left** (`BANNER_STEPS_LEFT`), for an abandoned wizard.
  * Hidden on `/setup` itself, when the server says setup is finished, while a
@@ -50,12 +52,12 @@ const BANNER_TEXT_CLASS = 'flex items-start gap-2 flex-1 min-w-0 text-sm text-te
  *
  * An overlay rather than a bar in the layout: every page is a full-height
  * flex box and a strip would cost each one its height. Nothing shows while
- * the state is unknown. It depends on the setup store only, so it renders
- * the same inside the hosted adapter as in local mode.
+ * the state is unknown. It depends on stores only, so it renders the same
+ * inside the hosted adapter as in local mode.
  */
 export function SetupBanner() {
   const state = useSetupStore((s) => s.state);
-  const dismissed = useSetupStore((s) => s.bannerDismissed);
+  const remind = useSetupStore(setupReminderShows);
   const reconnecting = useSetupStore((s) => s.reconnecting);
   const dismiss = useSetupStore((s) => s.dismissBanner);
   const load = useSetupStore((s) => s.load);
@@ -69,9 +71,12 @@ export function SetupBanner() {
   const onboarding = onboardingOf(state);
   const waiting = onboarding.status === 'running' && onboarding.sessionId !== null;
   const canStart = onboardingCanStart(state);
+  const turnRuns = useChatStore(
+    (s) => s.sessions.some((x) => x.id === onboarding.sessionId && x.is_running === true),
+  );
   useEffect(() => {
     if (waiting) void load();
-  }, [pathname, waiting, load]);
+  }, [pathname, waiting, turnRuns, load]);
 
   if (!state || reconnecting) return null;
   if (waiting || canStart) {
@@ -95,12 +100,10 @@ export function SetupBanner() {
         text={text} action={action} {...hide} />
     );
   }
-  if (state.finished || dismissed) return null;
-  if (pathname.startsWith('/setup')) return null;
+  if (!remind || pathname.startsWith('/setup')) return null;
 
   const stepsLeft = state.steps_left;
   const restartOnly = stepsLeft === 0;
-  if (restartOnly && !state.restart_pending) return null;
 
   const text = restartOnly
     ? BANNER_RESTART

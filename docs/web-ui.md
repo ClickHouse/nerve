@@ -597,8 +597,9 @@ you" with **Answer** (`question`) or "Your agent proposed a setup" with
 when setup is complete and the conversation has not started, with **Start**,
 which calls `POST /api/setup/finish` and opens the conversation; while a
 worker sets itself up without a person, with **Open**, a link to that
-session. Its close button hides it until the next page, and it reads the
-setup state again on each page change while a session runs.
+session. Its close button hides it until the next page. While the onboarding
+runs, it reads the setup state again on each page change and at the start and
+the end of each turn of the session.
 
 **RestartOverlay** covers the page while the daemon restarts and is never a
 trap: "Restarting Nerve… (12 s)" with **Not now** after ten seconds; for an
@@ -639,6 +640,38 @@ Nerve writes in `USER.md`, the profile step never calls an account endpoint,
 and the reconnect after a restart goes through the hosted adapter's own
 session probe, so no login form can appear.
 
+### Tour
+
+A tour of the desktop layout for a person who is new to the agent: six stops
+(Chat, Notifs, Tasks, Plans, Skills, Cron) and an end card. A phone has no
+tour.
+
+**The offer** (`TourOffer`) is a small card at the bottom left, in the place
+of `SetupBanner`: "Take a one-minute tour?", with **Start** and **Skip
+tutorial**. It shows when the onboarding is `done` or `skipped`, the person
+has not seen the tour on this agent, and `SetupBanner` shows nothing. In the
+onboarding chat it comes when the agent finishes. Start and Skip tutorial both
+store that the person has seen the tour ([api.md](api.md#tour)), so nobody
+gets the offer twice; without either, it comes back at the next visit. People
+who used the agent before the tour existed count as people who have seen it.
+"Take the tour again" in [Settings](#settings) starts it at any time.
+
+**A stop** (`Tour`) opens its page, dims it except for what the stop is about,
+and shows a card with **Back**, **Next** and **Skip tutorial**. The card is a
+dialog, and the page takes no input (`AppShell` is inert). Escape closes the
+tour and does not stop a running turn. After a skip, a message says for a few
+seconds where to find the tour again. The tour also ends when the person
+leaves the page with the browser's Back button, and when the window gets as
+narrow as the phone layout.
+
+The stops are one list, `components/Tour/stops.tsx`: the page, the text and
+the elements to highlight. A page marks such an element with a `data-tour`
+attribute. When a page does not have the element (an agent without plans), the
+stop highlights the entry of the nav rail only.
+
+**The end card**, "You can also just ask", has three example prompts. A click
+puts the prompt in the message box of a new chat and sends nothing.
+
 ### Settings
 
 `/settings/:section?`: the settings that people otherwise change in YAML.
@@ -646,7 +679,8 @@ The gear in the nav rail footer opens it (on a phone: Settings in the More
 menu). A desktop shows the section list on the left and opens the first
 section; a phone shows the list at `/settings` and one section at
 `/settings/<id>`. "Run setup again" under the list opens `/setup`; while setup
-is unfinished, Setup also stays in the rail.
+is unfinished, Setup also stays in the rail. On a desktop, "Take the tour
+again" starts the [tour](#tour).
 
 Each control saves when it changes (a text field on Enter or when it loses
 focus) through `PUT /api/settings/<section>` (see

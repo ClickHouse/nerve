@@ -189,7 +189,7 @@ function ServedSkillCard({ skill, headingLevel }: { skill: Skill; headingLevel: 
 
 function SkillGrid({ skills, headingLevel }: { skills: Skill[]; headingLevel: 3 | 4 }) {
   return (
-    <div className="grid gap-3 grid-cols-1 md:grid-cols-2 xl:grid-cols-3">
+    <div data-tour="skills" className="grid gap-3 grid-cols-1 md:grid-cols-2 xl:grid-cols-3">
       {skills.map(skill => (
         <SkillCard key={skill.id} skill={skill} headingLevel={headingLevel} />
       ))}

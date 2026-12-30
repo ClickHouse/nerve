@@ -91,7 +91,7 @@ function NotificationCard({ notif }: { notif: Notification }) {
   const isApproval = notif.type === 'approval';
 
   return (
-    <div className="p-4 bg-surface border border-border-subtle rounded-lg transition-colors">
+    <div data-tour="notification" className="p-4 bg-surface border border-border-subtle rounded-lg transition-colors">
       {/* The badge column is shrink-0, so beside the text it costs a fixed
           ~127px — over a third of the card on a phone, which left the body
           wrapping at ~190px. Below `sm` the badges take a row of their own
@@ -376,7 +376,7 @@ export function NotificationsPage() {
           </Button>
           {/* Dismiss All */}
           {pendingCount > 0 && (
-            <Button variant="secondary" className="whitespace-nowrap" onClick={dismissAll}>
+            <Button variant="secondary" className="whitespace-nowrap" data-tour="dismiss-all" onClick={dismissAll}>
               <CheckCheck size={13} />
               Dismiss All
             </Button>

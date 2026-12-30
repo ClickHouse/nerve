@@ -2,9 +2,11 @@ import { Outlet } from 'react-router-dom';
 import { NavRail } from './NavRail';
 import { BottomNav } from './BottomNav';
 import { useIsMobile } from '../../hooks/useMediaQuery';
+import { useTourStore } from '../../stores/tourStore';
 
 export function AppShell() {
   const isMobile = useIsMobile();
+  const touring = useTourStore((s) => s.step !== null);
 
   // Phones stack instead of splitting: 56px of permanent chrome is 14% of a
   // 412px viewport, and it is the width the transcript and every table need.
@@ -25,6 +27,9 @@ export function AppShell() {
     // keyboard, so the bar stays put instead of being pushed off the bottom.
     <div
       className={`flex bg-bg ${isMobile ? 'h-dvh flex-col' : 'h-screen'}`}
+      // The tour shows the pages under its card. They take no input: a page
+      // that focuses its message box when it opens would take the keyboard.
+      inert={touring ? true : undefined}
       // `viewport-fit=cover` lets the layout reach under the notch and the
       // rounded corners, which is what makes the background continuous — but it
       // also puts content there unless something pays the inset back. Doing it

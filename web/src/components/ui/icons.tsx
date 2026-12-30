@@ -23,7 +23,7 @@ export {
   ChevronDown, ChevronLeft, ChevronRight, ChevronUp, Circle, CircleCheck, Cloud,
   KeyRound, ListChecks, ListTree, LocateFixed, PartyPopper,
   CircleDashed, CircleDollarSign, CircleHelp, CircleX, Clock, Clock3,
-  Columns3, Copy, CornerDownLeft, Cpu, Database, DollarSign, Download,
+  Columns3, Compass, Copy, CornerDownLeft, Cpu, Database, DollarSign, Download,
   Edit3, ExternalLink, Eye, EyeOff, File, FileCheck, FileDiff, FileEdit,
   FilePlus, FileText, FileX, Files, Filter, Folder, FolderOpen, GitBranch,
   GitMerge, GitPullRequest, GitPullRequestClosed, GitPullRequestDraft,

@@ -51,7 +51,7 @@ export function JobSheet({ job }: { job: CronJob }) {
   ].filter(Boolean).join(', ');
 
   return (
-    <section aria-labelledby={titleId}
+    <section aria-labelledby={titleId} data-tour="cron-job"
       className="p-4 bg-surface border border-border-subtle rounded-lg">
       <div className="flex flex-wrap items-start justify-between gap-x-4 gap-y-3">
         <div className="min-w-0">

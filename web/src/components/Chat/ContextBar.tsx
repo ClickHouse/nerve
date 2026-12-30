@@ -127,7 +127,7 @@ export function ContextBar({ usage, sessionId, backend, busy, sessionCostUsd }: 
   }), [sessionId]);
 
   return (
-    <div ref={wrapRef} className="relative flex">
+    <div ref={wrapRef} data-tour="context-meter" className="relative flex">
       <button
         ref={triggerRef}
         type="button"

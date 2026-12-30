@@ -528,6 +528,7 @@ export function SessionSidebar({ sessions, activeSession, agentStatus, onCreate,
       // of about 44 px and the text size of a page, with no prop through
       // each row.
       data-layout={layout}
+      data-tour="session-list"
       className={drawer
         ? `bg-surface border-r border-border-subtle flex flex-col overflow-hidden fixed inset-y-0 left-0 z-50 w-[85vw] max-w-[320px] transition-transform duration-200 outline-none ${collapsed ? '-translate-x-full' : 'translate-x-0'}`
         : layout === 'page'
