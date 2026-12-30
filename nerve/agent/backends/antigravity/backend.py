@@ -48,6 +48,7 @@ import uuid
 from pathlib import Path
 from typing import Any, AsyncIterator, Collection
 
+from nerve import notes
 from nerve.agent.backends import events as ev
 from nerve.agent.backends.antigravity import pricing, tools
 from nerve.agent.backends.antigravity.mcp_probe import unanswered
@@ -152,13 +153,18 @@ def _backend_notes(memory_backend: str, memory_tools: bool = True) -> str:
 def _continue_note(skipped: set[str]) -> str:
     """The text that continues a turn in a new harness. The conversation has
     the person's message already, from the turn that failed."""
-    note = "The message above got no answer, because of a connection problem. Answer it now."
-    if skipped:
-        note += (
-            " These MCP servers did not load, so their tools are not available: "
-            + ", ".join(sorted(skipped)) + "."
-        )
-    return f"<backend-notes>\n{note}\n</backend-notes>"
+    if not skipped:
+        return notes.note("retry")
+    names = [notes.words(name) for name in sorted(skipped)]
+    # The names that fit the note; the others are counted.
+    for shown in range(len(names), -1, -1):
+        listed = names[:shown]
+        if shown < len(names):
+            listed.append(f"{len(names) - shown} more")
+        facts = "servers not loaded: " + ", ".join(listed)
+        if len(f"retry {facts}") <= notes.MAX_WORDS:
+            break
+    return notes.note("retry", facts)
 
 
 def _sdk() -> Any:

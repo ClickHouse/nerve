@@ -18,6 +18,7 @@ import pytest
 
 pytest.importorskip("google.antigravity")
 
+from nerve import notes
 from nerve.agent.backends import events as ev  # noqa: E402
 from nerve.agent.backends.antigravity import AntigravityBackend  # noqa: E402
 from nerve.agent.backends.antigravity import backend as backend_mod  # noqa: E402
@@ -431,7 +432,7 @@ async def test_a_turn_goes_on_without_the_mcp_servers_that_do_not_load(
         assert _mcp_tools(request) == {"mcp_up_notify"}
         messages = _user_messages(request)
         assert sum("BLUE-7" in m for m in messages) == 1
-        assert "not available: down_a, down_b." in messages[-1]
+        assert notes.note("retry", "servers not loaded: down_a, down_b") in messages[-1]
         assert client.native_session_id == native
         # The time limit of the restart is off: it would kill this harness.
         assert not any(isinstance(t, threading.Timer) for t in threading.enumerate())
@@ -461,7 +462,7 @@ async def test_a_short_mcp_outage_costs_no_tools(tmp_path, fake, mcp, closing_po
         assert not _skipped(events)
         request = fake.model_requests()[-1]
         assert _mcp_tools(request) == {"mcp_flaky_notify"}
-        assert "did not load" not in _user_messages(request)[-1]
+        assert notes.note("retry") in _user_messages(request)[-1]
     finally:
         await client.disconnect()
 

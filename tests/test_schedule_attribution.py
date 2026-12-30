@@ -24,6 +24,7 @@ from types import SimpleNamespace
 import pytest
 from claude_agent_sdk import AssistantMessage, ResultMessage, TextBlock
 
+from nerve import notes
 from nerve.agent.backends import claude as claude_backend
 from nerve.agent.backends.claude import translate_message
 from nerve.cron.jobs import CronJob
@@ -429,7 +430,8 @@ async def test_a_scheduled_cron_run_is_the_systems_for_the_system(install, monke
     assert await _cron_logs(install) == [("nightly", "success", system, system)]
     turn = install.turns[0]
     assert turn["cause"] == system
-    assert await install.user_rows(turn["session_id"]) == [("tidy the board", system)]
+    text = f"{notes.note('cron', 'nightly')}\ntidy the board"
+    assert await install.user_rows(turn["session_id"]) == [(text, system)]
     assert await install.session_cause_of(turn["session_id"]) == system
     assert await install.events(turn["task_id"]) == [
         (None, "pending", turn["session_id"], system, system),
@@ -463,7 +465,8 @@ async def test_run_now_through_rest_runs_as_the_system_for_the_person(
     ]
     turn = install.turns[0]
     assert turn["cause"] == alice
-    assert await install.user_rows(turn["session_id"]) == [("tidy the board", system)]
+    text = f"{notes.note('cron', 'nightly')}\ntidy the board"
+    assert await install.user_rows(turn["session_id"]) == [(text, system)]
     assert await install.events(turn["task_id"]) == [
         (None, "pending", turn["session_id"], system, alice),
     ]

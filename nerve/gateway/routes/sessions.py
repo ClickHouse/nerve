@@ -13,6 +13,7 @@ from typing import Any
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
 
+from nerve import notes
 from nerve.agent.backends.base import BackendError
 from nerve.agent.backends.codex import daybreak
 from nerve.agent.context_window import (
@@ -726,6 +727,16 @@ async def _would_create_cycle(db, child_id: str, new_parent_id: str) -> bool:
     return False
 
 
+async def _run_composed(engine: Any, **run: Any) -> None:
+    """The body of the task of a run whose text is built from notes
+    (:mod:`nerve.notes`): the options of a run belong to the task that makes
+    it."""
+    from nerve.agent.engine import turn_options
+
+    with turn_options(composed=True):
+        await engine.run(**run)
+
+
 @router.patch("/api/sessions/{session_id}")
 async def update_session(session_id: str, req: dict, actor: Actor = Depends(require_auth)):
     """Update session fields (title, starred, model, effort, context_window,
@@ -945,24 +956,14 @@ async def update_session(session_id: str, req: dict, actor: Actor = Depends(requ
     if (get_config().sessions.star_project_hook and "starred" in fields
             and deps.engine and fields["starred"] != old_starred
             and (updated or {}).get("status") != "archived"):
-        promoted = fields["starred"] == 1
-        trigger = (
-            "[system:star-promote] This session was just STARRED, which registers it as a "
-            "PROJECT. Per the multi-session protocol: create or refresh this project's Task card "
-            "(the umbrella for this session and its children), register it in the task-heartbeat "
-            "registry, then stop. Keep that card updated at the end of every future turn."
-            if promoted else
-            "[system:star-unpromote] This session was just UNSTARRED, so it is no longer a "
-            "project. Archive its project Task (keep the ## Updates audit trail) and deregister it "
-            "from the task-heartbeat registry, then stop."
-        )
+        trigger = notes.note("star", "on" if fields["starred"] == 1 else "off")
         try:
             # Nerve generates this trigger, so it uses the system actor. The
             # person's star action is separate, and ``internal`` persists no
             # user message.
             asyncio.create_task(
-                deps.engine.run(
-                    session_id=session_id, user_message=trigger,
+                _run_composed(
+                    deps.engine, session_id=session_id, user_message=trigger,
                     source="web", internal=True, actor=deps.db.system_actor,
                 )
             )

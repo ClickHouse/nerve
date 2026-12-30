@@ -11,8 +11,8 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import click
 import pytest
 
-from nerve import cli, paths
-from nerve.agent.engine import AgentEngine, _RESUME_AFTER_RESTART_PROMPT
+from nerve import cli, notes, paths
+from nerve.agent.engine import AgentEngine, _current_turn_options
 from nerve.agent.sessions import SessionStatus
 from nerve.config import GatewayConfig
 from tests.actor_rows import FAKE_SYSTEM_ACTOR
@@ -62,6 +62,12 @@ async def test_resumes_valid_session_and_drains_file(tmp_path):
     qf = tmp_path / "resume-after-restart"
     qf.write_text("S1\n")
     engine = _engine_with({"S1": _session("S1")})
+    composed: list[bool] = []
+
+    async def _run(**_kwargs):
+        composed.append(_current_turn_options().composed)
+
+    engine.run.side_effect = _run
     with patch("nerve.agent.engine.RESUME_QUEUE_FILE", qf):
         n = await engine.resume_enrolled_sessions()
     assert n == 1
@@ -71,7 +77,8 @@ async def test_resumes_valid_session_and_drains_file(tmp_path):
     assert kwargs["session_id"] == "S1"
     assert kwargs["internal"] is True
     assert kwargs["source"] == "web"
-    assert kwargs["user_message"] == _RESUME_AFTER_RESTART_PROMPT
+    assert kwargs["user_message"] == notes.note("restarted")
+    assert composed == [True]
     # Nobody reads the result of the run: its reply goes to the chat.
     assert kwargs["chat_only"] is True
 

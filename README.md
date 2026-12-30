@@ -311,6 +311,7 @@ See [docs/config.md](docs/config.md) for all options.
 | [Setup](docs/setup.md) | Installation, the browser setup wizard, the setup token, Docker, HTTPS, systemd |
 | [Config](docs/config.md) | All config options with descriptions and defaults |
 | [Accounts](docs/accounts.md) | Local accounts, actor identity, the first-start bootstrap and the signing secret |
+| [Notes](docs/notes.md) | The one form in which Nerve tells the agent something, the list of its kinds, and how other text is kept from passing as a note |
 | [Worker Guide](docs/worker-guide.md) | Worker mode setup, onboarding, plan-approve loop |
 | [Personal Best Practices](docs/personal-best-practices.md) | Running a personal assistant well: brain files, memory tiers, approval classes, turn shape, safety hygiene |
 | [Worker Best Practices](docs/worker-best-practices.md) | Running an autonomous worker well: `TASK.md` anatomy, plan-approve-execute, task state machine, CI results comments, escalation |

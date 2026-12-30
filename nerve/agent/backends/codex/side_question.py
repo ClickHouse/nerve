@@ -14,6 +14,7 @@ from __future__ import annotations
 from dataclasses import replace
 from typing import Any
 
+from nerve import notes
 from nerve.agent.backends import events as ev
 from nerve.agent.backends.base import BackendError, SessionSpec, SideAnswer, TurnInput
 from nerve.agent.backends.codex.appserver import CodexAppServerClient
@@ -53,12 +54,15 @@ interrupted.
 
 
 def _prompt(question: str, history: list[tuple[str, str]]) -> str:
+    """The text of the turn, below the note that says that Nerve wrote it. It
+    does not go through the engine, so the questions are defused here."""
     parts = [_PROMPT]
     if history:
         parts.append("Earlier side questions and your answers:")
         parts += [f"Question: {q}\nAnswer: {a}" for q, a in history]
     parts.append(f"Side question: {question}")
-    return "\n\n".join(parts)
+    text = notes.defuse("\n\n".join(parts))
+    return f"{notes.written_by_nerve('side question')}\n{text}"
 
 
 class _SideClient(CodexClient):

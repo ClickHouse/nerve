@@ -59,7 +59,7 @@ in it, until Loom takes it or one message is left: a message that quotes the
 text is skipped, and one Loom cannot check against it is cut shorter.
 
 Recalled text is data from anyone who writes to the namespaces the agent
-reads. It reaches the session inside the ``<session-context>`` block, so the
+reads. It reaches the session inside the block of its ``context`` note, so the
 startup recall keeps it as Loom escapes it (``<`` and ``>`` as ``&lt;`` and
 ``&gt;``), escapes the fallback search's text the same way, and puts each
 item on one line. The names in a code index's row are data as well, from
@@ -1005,7 +1005,7 @@ class LoomMemory:
         """The items of a pack's memories section, in its order.
 
         Loom escapes ``<`` and ``>`` in recalled text, and the summaries keep
-        them escaped: they go into the session's ``<session-context>`` block.
+        them escaped: they go into the block of the session's ``context`` note.
         An item's continuation lines (indented by two spaces) join its first
         line, so each summary is one line. A section cut to its budget ends
         in a ``...[truncated]`` line; the item the cut went through is left

@@ -15,6 +15,7 @@ import contextlib
 
 import pytest
 
+from nerve import notes
 from nerve.agent.backends import events as ev
 from nerve.agent.engine import AgentEngine
 from nerve.agent.streaming import broadcaster
@@ -83,7 +84,7 @@ class _Client:
         await asyncio.wait_for(_until(), timeout=5)
 
     async def start_turn(self, turn) -> None:
-        self.prompts.append(turn.text.split("\n\n<system-reminder>")[0])
+        self.prompts.append(turn.text.split(f"\n\n[nerve:{notes.key()} time ")[0])
         if self.hold_start is not None:
             await self.hold_start.wait()
 
@@ -188,7 +189,7 @@ async def test_a_steer_goes_into_the_turn_and_splits_the_reply(db, tmp_path):
             assert [s["client_msg_id"] for s in engine.steering_view(SID)] == ["m2"]
             text, msg_id = client.steered[0]
             assert msg_id == "m2"
-            assert text.startswith("also check the logs\n\n<system-reminder>Current time: ")
+            assert text.startswith(f"also check the logs\n\n[nerve:{notes.key()} time ")
             client.push(
                 ev.SteerDelivered(client_msg_id="m2"),
                 ev.TextDelta(text="The logs are clean."),
@@ -881,7 +882,9 @@ async def test_a_steer_goes_only_into_the_window_it_arrived_in(db, tmp_path):
 #  An answer to a question of the agent (ask_user)                    #
 # ------------------------------------------------------------------ #
 
-ANSWER = "[Answer to: Deploy it?]\n\nyes"
+def _answer(nid: str) -> str:
+    """The text of the turn that gives the answer "yes" to the question."""
+    return f"{notes.note('question', f'{nid} answered')}\n{notes.quote('Deploy it?')}\nyes"
 
 
 async def _asked(engine, db, tmp_path) -> tuple[NotificationService, str]:
@@ -933,7 +936,7 @@ async def test_an_answer_to_a_question_goes_into_the_running_turn(db, tmp_path):
             injected = next(m for m in seen if m.get("type") == "answer_injected")
             text, msg_id = client.steered[0]
             assert msg_id == injected["client_msg_id"]
-            assert text.startswith(ANSWER + "\n\n<system-reminder>")
+            assert text.startswith(_answer(nid) + f"\n\n[nerve:{notes.key()} time ")
             assert [s["client_msg_id"] for s in engine.steering_view(SID)] == [msg_id]
             assert engine.queue_view(SID) == []
             client.push(ev.SteerDelivered(client_msg_id=msg_id), ev.TextDelta(text="Deploying."))
@@ -945,7 +948,7 @@ async def test_an_answer_to_a_question_goes_into_the_running_turn(db, tmp_path):
     assert await _rows(db) == [
         ("user", "first"),
         ("assistant", "Working on it. "),
-        ("user", ANSWER),
+        ("user", _answer(nid)),
         ("assistant", "Deploying."),
     ]
     # The answer started no turn of its own.
@@ -980,7 +983,7 @@ async def test_an_answer_waits_for_a_turn_that_takes_no_steered_message(db, tmp_
         finally:
             await _settle(client, first)
             await _finish(engine, client)
-    assert client.prompts == ["first", ANSWER]
+    assert client.prompts == ["first", _answer(nid)]
 
 
 @pytest.mark.asyncio
@@ -998,7 +1001,7 @@ async def test_an_answer_that_must_not_be_steered_waits_for_the_turn(db, tmp_pat
     finally:
         await _settle(client, first)
         await _finish(engine, client)
-    assert client.prompts == ["first", ANSWER]
+    assert client.prompts == ["first", _answer(nid)]
 
 
 @pytest.mark.asyncio
@@ -1018,7 +1021,7 @@ async def test_the_turn_of_an_answer_given_in_the_web_chat_takes_steered_message
             nid, "yes", answered_by, answerer=alice if answered_by == "web" else None,
         )
         await client.wait_turns(1)
-        assert client.prompts == [ANSWER]
+        assert client.prompts == [_answer(nid)]
         if steers:
             await _until(lambda: engine.steer_window(SID) is not None)
         else:

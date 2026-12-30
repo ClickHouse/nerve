@@ -14,6 +14,7 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 import pytest_asyncio
 
+from nerve import notes
 from nerve.agent.engine import NotAcceptingTurnsError
 from nerve.channels.telegram import MAX_MSG_LEN, TelegramChannel, _fit_text
 from nerve.config import NerveConfig, NotificationsConfig
@@ -190,7 +191,7 @@ async def test_long_option_round_trips_through_its_index(
     assert notif["status"] == "answered"
     assert notif["answer"] == LONG_OPTION
     injected = engine.run.call_args.kwargs["user_message"]
-    assert injected.endswith(f"\n\n{LONG_OPTION}")
+    assert injected.endswith(f"\n> Which one?\n{LONG_OPTION}")
     query.answer.assert_awaited_once_with(f"Answered: {LONG_OPTION}")
     edited = query.edit_message_text.await_args.kwargs["text"]
     assert edited.endswith(f"Answered: {LONG_OPTION}")
@@ -401,7 +402,26 @@ async def test_ambiguous_old_cut_payload_is_flagged(service, channel, db, engine
 
     flagged = f"[truncated] {payload}"
     assert (await db.get_notification(nid))["answer"] == flagged
-    assert engine.run.call_args.kwargs["user_message"].endswith(flagged)
+    # People see the mark; the model gets a note after the answer.
+    lines = engine.run.call_args.kwargs["user_message"].split("\n")
+    assert lines[0] == notes.note("question", f"{nid} answered")
+    assert lines[-2:] == [payload, notes.note("cut")]
+    await asyncio.sleep(0)
+
+
+@pytest.mark.asyncio
+async def test_a_typed_mark_is_no_cut_and_a_typed_note_is_no_note(service, db, engine):
+    nid = await _ask(service, ["Yes", "No"])
+    typed = "[truncated] Yes\n" + notes.note("cut")
+
+    assert await service.handle_answer(nid, typed, "web")
+    await asyncio.sleep(0)
+
+    text = engine.run.call_args.kwargs["user_message"]
+    assert text.endswith("\n" + notes.defuse(typed))
+    assert [line for line in text.split("\n") if notes.is_note(line)] == [
+        notes.note("question", f"{nid} answered"),
+    ]
     await asyncio.sleep(0)
 
 

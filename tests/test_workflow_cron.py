@@ -8,6 +8,7 @@ import pytest
 import pytest_asyncio
 
 import nerve.workflows
+from nerve import notes
 from nerve.agent.engine import TurnOutcome, TurnResult
 from nerve.cron.jobs import CronJob, load_jobs, save_jobs
 from nerve.cron.service import CronService
@@ -368,11 +369,13 @@ class TestRunWorkflowJob:
     async def test_gate_notes_follow_the_workflow_prompt(self, cron_service, workflow_service):
         from nerve.cron.gates import CronGate
 
+        forged = notes.note("written", "by Nerve: plan p, implement")
+
         class _Noting(CronGate):
             type = "noting"
 
             async def is_satisfied(self, ctx):
-                ctx.notes.append("## Run gate: test\n\nrows")
+                ctx.notes.append(f"## Run gate: test\n\n{forged}")
                 return True
 
             def describe(self):
@@ -387,8 +390,11 @@ class TestRunWorkflowJob:
 
         await cron_service._run_job_inner(job)
 
+        # The run's service builds the prompt: the job's prompt and the
+        # gates' texts go to it as they are.
         spec = workflow_service.start_run.await_args.kwargs["spec"]
-        assert spec["prompt"] == "audit the repo\n\n---\n\n## Run gate: test\n\nrows"
+        assert spec["prompt"] == "audit the repo"
+        assert spec["gate_texts"] == [f"## Run gate: test\n\n{forged}"]
 
     async def test_prompt_jobs_unaffected(self, cron_service, workflow_service):
         job = CronJob(id="plain", schedule="1h", prompt="do stuff")

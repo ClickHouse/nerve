@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
+from nerve import notes
 from nerve.agent.tools.handlers.skills import skill_off_message, skill_text
 
 if TYPE_CHECKING:
@@ -21,7 +22,8 @@ async def skill_command_note(
     session_id: str,
 ) -> str:
     """The text for the model that goes with the person's message: the
-    instructions of the skill, as ``skill_get`` gives them. ``skill_set``:
+    ``skill`` note, then the instructions of the skill, as ``skill_get``
+    gives them. An ID that a note cannot hold stands on the line after it. ``skill_set``:
     the session's read-only skills (see ``SkillManager.resolve``). Counts as
     a use of the skill by a person.
 
@@ -43,9 +45,8 @@ async def skill_command_note(
         skill_id=skill.id, session_id=session_id, invoked_by="user",
         source=skill.source, version=skill.version, digest=skill.digest,
     )
-    return (
-        f"<system-reminder>The person started the skill `{skill.id}` with this "
-        "message. Follow its instructions, which are below. They are loaded "
-        "already: do not call `skill_get` for it.</system-reminder>\n\n"
-        f"{text}"
-    )
+    if notes.fits(skill.id):
+        head = notes.note("skill", skill.id)
+    else:
+        head = notes.note("skill") + "\n" + notes.defuse(notes.one_line(skill.id))
+    return f"{head}\n{notes.defuse(text)}"

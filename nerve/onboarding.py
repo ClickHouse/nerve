@@ -43,6 +43,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from nerve import notes
 from nerve.identity import ACTOR_KIND_HUMAN, Actor, actor_id_of
 from nerve.session_origin import TRIGGER_CHAT, TRIGGER_SYSTEM, Origin
 from nerve.setup_writer import (
@@ -300,6 +301,7 @@ async def start(
     form (:func:`_form_shown`) stays ``running``: the turn goes on after the
     form's answer, so the person continues in the same chat.
     """
+    from nerve.agent.engine import turn_options
     from nerve.agent.prompts import onboarding_prompt, worker_onboarding_prompt
 
     db = engine.db
@@ -342,10 +344,12 @@ async def start(
         # The description as written: a free-text one from ``nerve init``,
         # or the Mode step's selection (its lines name the work).
         prompt = worker_onboarding_prompt(description, guide, engine.config.memory.backend)
+    # The description, the names and the facts in it are not Nerve's words.
+    prompt = f"{notes.written_by_nerve('onboarding')}\n{notes.defuse(prompt)}"
 
     async def _first_turn() -> None:
         try:
-            with engine.watch_turns(session_id) as turn:
+            with engine.watch_turns(session_id) as turn, turn_options(composed=True):
                 await engine.run(
                     session_id=session_id,
                     user_message=prompt,

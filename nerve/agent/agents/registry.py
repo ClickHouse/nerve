@@ -33,6 +33,7 @@ from dataclasses import dataclass, field
 from types import SimpleNamespace
 from typing import Any, Awaitable, Callable, Iterable
 
+from nerve import notes
 from nerve.agent.agents import model as m
 from nerve.agent.agents.emitter import AgentEmitter, RecordingEmitter
 from nerve.agent.agents.model import AgentRecord
@@ -159,15 +160,6 @@ def _content_text(content: Any) -> str | None:
         text = "\n".join(p for p in parts if p)
         return text or None
     return None
-
-
-def _note_text(value: str | None) -> str:
-    """Agent-controlled text for the orchestrator reminder: one line, with
-    angle brackets replaced so it cannot open or close a tag."""
-    if not value:
-        return ""
-    text = " ".join(str(value).split())
-    return text.replace("<", "‹").replace(">", "›")
 
 
 def _is_foreground_shell(data: dict) -> bool:
@@ -1885,7 +1877,7 @@ class AgentRegistry:
         st.legacy_cutoff = self._now_iso()
 
     async def take_orchestrator_notes(self, sid: str) -> str | None:
-        """A one-off reminder about background work that ended outside the
+        """A one-off note with a list of the background work that ended outside the
         orchestrator's control (restart, runtime end, force stop, model
         switch) since its last turn, or ``None``. Marks them notified."""
         st = await self._state(sid)
@@ -1909,16 +1901,16 @@ class AgentRegistry:
                 ran = f"ran {seconds // 60}m" if seconds >= 60 else f"ran {seconds}s"
             when = (rec.ended_at or "")[11:16]
             what = _NOTE_REASON_TEXT.get(rec.end_reason or "", "ended")
-            # The label and the activity come from the agent's own input and
-            # tool calls: no markup of theirs may close this reminder.
-            activity = _note_text(rec.activity)
+            activity = notes.one_line(rec.activity)
             detail = "; ".join(p for p in (ran, f"last: {activity}" if activity else "") if p)
             ref = rec.task_id or rec.id
-            lines.append(
-                f"- {_note_text(m.label_of(rec))} ({ref}): {what}"
+            # The label and the activity come from the agent's own input and
+            # tool calls: a line of theirs is no note and starts no new line.
+            lines.append(notes.defuse(notes.one_line(
+                f"- {m.label_of(rec)} ({ref}): {what}"
                 + (f" at {when} UTC" if when else "")
                 + (f" ({detail})" if detail else "")
-            )
+            )))
         now = self._now_iso()
         for rec in due:
             rec.orchestrator_notified_at = now
@@ -1928,11 +1920,7 @@ class AgentRegistry:
                 await self._db.mark_agents_notified([r.id for r in due], now)
             except Exception:  # noqa: BLE001
                 logger.debug("agents[%s] notified mark failed", sid[:8], exc_info=True)
-        return (
-            "<system-reminder>Background work ended outside your control since "
-            "your last turn:\n" + "\n".join(lines) + "\nPartial work may remain in "
-            "their working directories. Relaunch them if still needed.</system-reminder>"
-        )
+        return "\n".join([notes.note("background", f"lost, {len(lines)} listed"), *lines])
 
     def capabilities(self, sid: str) -> dict[str, Any]:
         """The session's ``AgentCapabilities``."""

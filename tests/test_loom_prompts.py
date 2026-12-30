@@ -18,6 +18,7 @@ from pathlib import Path
 
 import yaml
 
+from nerve import notes
 from nerve.agent.backends.base import config_excluded_tools
 from nerve.agent.backends.codex.backend import _BACKEND_NOTES, _backend_notes
 from nerve.agent.prompts import (
@@ -59,21 +60,28 @@ def _loom_config() -> NerveConfig:
 # and only `session_context` offered, frozen before the Loom backend: the
 # date and the workspace path are normalized away. The
 # "Rendering" line and the automation offer of web sessions came later and
-# are the same for both backends.
-MAIN_STATIC_PROMPT = (
-    "Be kind.\n\n---\n\n# Session Context\n- **Source:** web\n"
-    f"{RICH_RENDERING_NOTE}\n- **Current date:** <date>\n"
-    "- **Workspace:** <workspace>\n\nPer-session details — this session's id and the memories "
-    "recalled at session start — are in the `<session-context>` block at the top of this "
-    "conversation's first user message. `mcp__nerve__session_context` returns them live if "
-    f"that message is no longer in context.\n\n---\n\n{AUTOMATION_OFFER_SECTION}"
-)
-MAIN_LEGACY_PROMPT = (
-    "Be kind.\n\n---\n\n# Session Context\n- **Session ID:** s1\n- **Source:** web\n"
-    f"{RICH_RENDERING_NOTE}\n- **Current date:** <date>\n- **Workspace:** <workspace>\n\n"
-    f"---\n\n{AUTOMATION_OFFER_SECTION}"
-    "\n\n---\n\n# Recalled Memories\n\n- a fact"
-)
+# are the same for both backends, and so is the section on notes. Built when
+# the test runs: the section holds the key of the instance.
+def _main_static_prompt() -> str:
+    return (
+        f"Be kind.\n\n---\n\n{notes.section()}\n\n---\n\n"
+        "# Session Context\n- **Source:** web\n"
+        f"{RICH_RENDERING_NOTE}\n- **Current date:** <date>\n"
+        "- **Workspace:** <workspace>\n\nPer-session details — this session's id and the "
+        "memories recalled at session start — are in the block of the `context` note at the "
+        "top of this conversation's first user message. `mcp__nerve__session_context` returns "
+        f"them live if that message is no longer in context.\n\n---\n\n{AUTOMATION_OFFER_SECTION}"
+    )
+
+
+def _main_legacy_prompt() -> str:
+    return (
+        f"Be kind.\n\n---\n\n{notes.section()}\n\n---\n\n"
+        "# Session Context\n- **Session ID:** s1\n- **Source:** web\n"
+        f"{RICH_RENDERING_NOTE}\n- **Current date:** <date>\n- **Workspace:** <workspace>\n\n"
+        f"---\n\n{AUTOMATION_OFFER_SECTION}"
+        "\n\n---\n\n# Recalled Memories\n\n- a fact"
+    )
 
 
 def _normalized(prompt: str, workspace: Path) -> str:
@@ -88,7 +96,7 @@ def test_the_memu_prompt_is_mains(tmp_path: Path) -> None:
     (tmp_path / "SOUL.md").write_text("Be kind.\n", encoding="utf-8")
     others = {spec.name for spec in build_default_registry().list(include_hoa=True)}
     others.discard("session_context")
-    for static, expected in ((True, MAIN_STATIC_PROMPT), (False, MAIN_LEGACY_PROMPT)):
+    for static, expected in ((True, _main_static_prompt()), (False, _main_legacy_prompt())):
         prompt = build_system_prompt(
             tmp_path, "s1", "web", ["a fact"], excluded_tools=others, static=static,
         )

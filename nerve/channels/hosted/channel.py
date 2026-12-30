@@ -566,6 +566,11 @@ class HostedChannel(BaseChannel):
     that each conversation arrived on, which is where a reply must go.
     """
 
+    # The gateway builds the text of a message. It can write notes with the
+    # key of the instance into it (:data:`nerve.notes.KEY_ENV`), so the
+    # engine takes the text as it is.
+    composes_notes = True
+
     def __init__(
         self,
         provider: HostedChatProvider,
