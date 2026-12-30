@@ -1688,6 +1688,10 @@ class AgentEngine:
         # import would be circular).
         from nerve.channels.session_events import SESSION_ARCHIVED
 
+        # Only the archive goes through SessionManager. A delete has no hook
+        # here: the delete route (gateway/routes/sessions.py,
+        # _delete_with_engine) awaits session_ending(…, SESSION_DELETED)
+        # itself, before delete_session removes the rows and bindings.
         self.sessions._on_archived = (
             lambda sid: self.session_ending(sid, SESSION_ARCHIVED)
         )
