@@ -27,11 +27,18 @@ from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from apscheduler.triggers.cron import CronTrigger
 from apscheduler.triggers.interval import IntervalTrigger
 
-from nerve import paths
+from nerve import notes, paths
 from nerve.agent.context_window import lenient_context_window
-from nerve.agent.engine import AgentEngine, NotAcceptingTurnsError, SessionClosedError
+from nerve.agent.engine import (
+    AgentEngine,
+    NotAcceptingTurnsError,
+    SessionClosedError,
+    turn_options,
+)
+from nerve.agent.prompts import web_sender_name
 from nerve.agent.sessions import new_cron_run_id
 from nerve.agent.streaming import broadcaster
+from nerve.agent.turn_clock import local_zone
 from nerve.config import ConfigError, NerveConfig, _is_within, workspace_reviewed_paths
 from nerve.cron.jobs import (
     CronJob,
@@ -43,7 +50,7 @@ from nerve.cron.jobs import (
 from nerve.cron.summary import final_text, one_line
 from nerve.db import Database
 from nerve.db.reply_routes import REPLY_ROUTE_RETENTION_DAYS
-from nerve.identity import CAUSE_FROM_ACTOR, Attribution, CauseArg, attribution_for
+from nerve.identity import CAUSE_FROM_ACTOR, Actor, Attribution, CauseArg, attribution_for
 from nerve.session_origin import cron_origin
 from nerve.setup_writer import (
     CRON_FILE_HAND_EDITED,
@@ -146,11 +153,27 @@ def _failure_notice_body(error: str | None) -> str:
     return f"```\n{head}\n```" if head else "The run ended with an error."
 
 
-def _with_gate_notes(prompt: str, notes: list[str]) -> str:
-    """*prompt* with the text that the job's gates gave the run after it."""
-    if not notes:
+def _with_gate_notes(prompt: str, texts: list[str]) -> str:
+    """*prompt* with the text that the job's gates gave the run after it:
+    each text after a ``gate`` note, and defused, because a gate can take it
+    from anywhere (rows of a database). *prompt* is composed already."""
+    if not texts:
         return prompt
-    return prompt.rstrip() + "\n\n---\n\n" + "\n\n".join(note.strip() for note in notes)
+    return "\n\n".join([
+        prompt.rstrip(),
+        *(f"{notes.note('gate')}\n{notes.defuse(text.strip())}" for text in texts),
+    ])
+
+
+def _cron_note(job_id: str, state: str = "") -> str:
+    """The ``cron`` note of a run of *job_id*. ``state``: ``repeat`` or
+    ``persistent``. A job file can give any ID; one that a note cannot hold
+    stands on the line after the note."""
+    tail = f", {state}" if state else ""
+    if notes.fits(job_id):
+        return notes.note("cron", f"{job_id}{tail}")
+    name = notes.defuse(notes.one_line(job_id))
+    return f"{notes.note('cron', f'the job named on the next line{tail}')}\n{name}"
 
 
 class _TrackedRun:
@@ -354,18 +377,33 @@ _PUSH_FED_REASON = (
 )
 
 
-# ScheduleWakeup autonomous-loop sentinels (Claude Code /loop). Nerve has no
-# /loop command, so resolve them to a plain continuation instruction.
+# ScheduleWakeup autonomous-loop sentinels (Claude Code /loop). They are no
+# prompt: the note of the wakeup says ``loop`` and no text follows it.
 _WAKEUP_SENTINELS = {"<<autonomous-loop>>", "<<autonomous-loop-dynamic>>"}
-_WAKEUP_SENTINEL_PROMPT = (
-    "[Scheduled wakeup] Continue the task you were pacing. If there is "
-    "nothing left to do, stop and don't reschedule."
-)
 
 
-def _resolve_wakeup_prompt(prompt: str) -> str:
-    """Map an autonomous-loop sentinel to a usable prompt; pass others through."""
-    return _WAKEUP_SENTINEL_PROMPT if prompt.strip() in _WAKEUP_SENTINELS else prompt
+def _wakeup_text(wakeup: dict, zone: tzinfo | None, author: str = "") -> str:
+    """The text of the turn that a row of ``session_wakeups`` starts: a note
+    that says what it is and when it was written, then its prompt, defused.
+
+    A "run later" row holds a message of a person: ``author`` is their name,
+    or ``""`` when it is not known, and then no note names one.
+    """
+    prompt = wakeup["prompt"]
+    try:
+        written = notes.when(_parse_timestamp(wakeup["created_at"]), zone)
+    except (KeyError, TypeError, ValueError):
+        written = ""
+    if wakeup.get("reason") == "run-later":
+        before = [
+            notes.written_by(author) if author else "",
+            notes.note("deferred", f"written {written}" if written else ""),
+        ]
+        return notes.compose(before=before, text=prompt)
+    facts = f"{wakeup['id']}, set {written}" if written else str(wakeup["id"])
+    if prompt.strip() in _WAKEUP_SENTINELS:
+        return notes.note("wakeup", f"{facts}, loop")
+    return notes.compose(before=[notes.note("wakeup", facts)], text=prompt)
 
 
 def _drop_reserved(jobs: list[CronJob]) -> tuple[list[CronJob], list[str]]:
@@ -2273,7 +2311,8 @@ class CronService:
                 job.context_window, f"Cron job {job.id!r}: context_window", logger,
             )
             rotated = False
-            base_prompt = job.resolve_prompt()
+            base_prompt = notes.defuse(job.resolve_prompt())
+            prompt = f"{_cron_note(job.id)}\n{base_prompt}"
 
             # Determine the session id up front and link the run log to it
             # immediately, so the UI can open the chat of a *running* cron
@@ -2310,8 +2349,7 @@ class CronService:
                 last_before = None
 
             if job.session_mode == "persistent":
-                # Determine prompt: full on first run, short reminder on subsequent
-                prompt = base_prompt
+                # In reminder mode the runs after the first get only the note.
                 if job.reminder_mode:
                     session = await self.db.get_session(session_id)
                     is_resume = (
@@ -2320,46 +2358,39 @@ class CronService:
                         and not rotated
                     )
                     if is_resume:
-                        prompt = (
-                            "Scheduled run — continue with the same "
-                            "task as before."
-                        )
+                        prompt = _cron_note(job.id, "repeat")
                     else:
-                        prompt = base_prompt.rstrip() + (
-                            "\n\n---\n"
-                            "NOTE: This is a persistent cron with reminder "
-                            "mode. On subsequent triggers you will receive "
-                            "a short reminder instead of this full prompt. "
-                            "Continue executing these instructions each time."
-                        )
+                        prompt = f"{_cron_note(job.id, 'persistent')}\n{base_prompt}"
 
                 record_run()
-                result = await self.engine.run_persistent_cron(
-                    job_id=job.id,
-                    prompt=_with_gate_notes(prompt, gate_notes),
-                    model=model,
-                    session_id=session_id,
-                    cache_ttl=job.cache_ttl,
-                    effort=effort,
-                    cause=attribution.caused_by_actor_id,
-                    next_run=lambda: self._scheduled_next_run(job.id),
-                    backend=backend,
-                    context_window=context_window,
-                )
+                with turn_options(composed=True):
+                    result = await self.engine.run_persistent_cron(
+                        job_id=job.id,
+                        prompt=_with_gate_notes(prompt, gate_notes),
+                        model=model,
+                        session_id=session_id,
+                        cache_ttl=job.cache_ttl,
+                        effort=effort,
+                        cause=attribution.caused_by_actor_id,
+                        next_run=lambda: self._scheduled_next_run(job.id),
+                        backend=backend,
+                        context_window=context_window,
+                    )
             else:
                 record_run()
-                result = await self.engine.run_cron(
-                    job_id=job.id,
-                    prompt=_with_gate_notes(base_prompt, gate_notes),
-                    model=model,
-                    run_id=run_id,
-                    cache_ttl=job.cache_ttl,
-                    effort=effort,
-                    cause=attribution.caused_by_actor_id,
-                    next_run=lambda: self._scheduled_next_run(job.id),
-                    backend=backend,
-                    context_window=context_window,
-                )
+                with turn_options(composed=True):
+                    result = await self.engine.run_cron(
+                        job_id=job.id,
+                        prompt=_with_gate_notes(prompt, gate_notes),
+                        model=model,
+                        run_id=run_id,
+                        cache_ttl=job.cache_ttl,
+                        effort=effort,
+                        cause=attribution.caused_by_actor_id,
+                        next_run=lambda: self._scheduled_next_run(job.id),
+                        backend=backend,
+                        context_window=context_window,
+                    )
 
             response = result.text
             # Keep the tail of the response — for multi-message runs the
@@ -2632,7 +2663,10 @@ class CronService:
             run = await service.start_run(
                 engine_kind=w["engine"],
                 spec={
-                    "prompt": _with_gate_notes(w["prompt"], gate_notes or []),
+                    "prompt": w["prompt"],
+                    # The run's service writes them into the run's prompt,
+                    # each after a ``gate`` note.
+                    **({"gate_texts": list(gate_notes)} if gate_notes else {}),
                     "model": w.get("model") or "",
                     "effort": w.get("effort") or "",
                     "cwd": w.get("cwd") or "",
@@ -2793,7 +2827,6 @@ class CronService:
 
     def _dispatch_wakeup(self, session_id: str, wakeup: dict) -> None:
         """Spawn the engine run for a claimed wakeup with error logging."""
-        prompt = _resolve_wakeup_prompt(wakeup["prompt"])
         # "Run later" deferrals are scheduled dispatches — fire them through
         # the cron source so they mirror plan_service/cron-dispatched runs;
         # model-requested ScheduleWakeup rows keep the "wakeup" source.
@@ -2808,23 +2841,7 @@ class CronService:
         # composed it. The turn runs in the wakeup's session, so its cause
         # is the session's cause; the wakeup row keeps who scheduled it and
         # for whom.
-        task = asyncio.create_task(
-            self.engine.run(
-                session_id=session_id,
-                user_message=prompt,
-                source=source,
-                internal=True,
-                actor=self.db.system_actor,
-                # A run-later deferral is a message the user wrote and asked
-                # to be delivered now, so it belongs back at the top of the
-                # sidebar. A model's own ScheduleWakeup tick is the session
-                # continuing its own loop — it keeps its place in the list.
-                bump_updated_at=run_later,
-                # Nobody reads the result of this run: the reply goes to the
-                # session's chat, where a person may write into the turn.
-                chat_only=True,
-            )
-        )
+        task = asyncio.create_task(self._run_wakeup(session_id, wakeup, source))
 
         def _done(t: asyncio.Task) -> None:
             exc = t.exception() if not t.cancelled() else None
@@ -2840,6 +2857,52 @@ class CronService:
                 )
 
         task.add_done_callback(_done)
+
+    async def _run_wakeup(self, session_id: str, wakeup: dict, source: str) -> None:
+        """Run the turn of a claimed wakeup, in the task that
+        :meth:`_dispatch_wakeup` creates: the options of a turn belong to the
+        task that runs it."""
+        run_later = wakeup.get("reason") == "run-later"
+        text = _wakeup_text(
+            wakeup, local_zone(self.config.timezone),
+            await self._wakeup_author(wakeup) if run_later else "",
+        )
+        with turn_options(composed=True):
+            await self.engine.run(
+                session_id=session_id,
+                user_message=text,
+                source=source,
+                internal=True,
+                actor=self.db.system_actor,
+                # A run-later deferral is a message the user wrote and asked
+                # to be delivered now, so it belongs back at the top of the
+                # sidebar. A model's own ScheduleWakeup tick is the session
+                # continuing its own loop — it keeps its place in the list.
+                bump_updated_at=run_later,
+                # Nobody reads the result of this run: the reply goes to the
+                # session's chat, where a person may write into the turn.
+                chat_only=True,
+            )
+
+    async def _wakeup_author(self, wakeup: dict) -> str:
+        """The name of the person who wrote a "run later" message, as a web
+        message of theirs names them; ``""`` when the row or the person's
+        record does not give one."""
+        actor_id = wakeup.get("created_by_actor_id")
+        if not actor_id:
+            return ""
+        try:
+            ref = await self.db.get_actor_ref(actor_id)
+        except Exception:  # noqa: BLE001 (the claimed message still has to run)
+            logger.warning(
+                "Could not read who wrote wakeup %s", wakeup["id"], exc_info=True,
+            )
+            return ""
+        if ref is None:
+            return ""
+        return web_sender_name(
+            Actor(actor_id, ref["kind"], display_name=ref["display_name"]), "web",
+        )
 
     async def run_job(
         self, job_id: str, *, attribution: Attribution | None = None,

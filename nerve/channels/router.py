@@ -18,12 +18,12 @@ import uuid
 from dataclasses import asdict, replace
 from typing import Any, TYPE_CHECKING
 
+from nerve import notes
 from nerve.agent.engine import SessionClosedError, turn_options
 from nerve.agent.interactive import get_handler
 from nerve.agent.streaming import TurnListener
 from nerve.channels.access import Decision
 from nerve.channels.base import (
-    NO_REPLY_NOTE,
     BaseChannel,
     ChannelCapability,
     InboundMessage,
@@ -94,10 +94,20 @@ def _message_id(msg: InboundMessage) -> str | None:
 
 
 def _turn_note(post_answer: bool, written_to_agent: bool) -> str | None:
-    """The note for the model's input of a turn: how to keep the turn's
-    answer out of the conversation. A turn has it when it posts its answer
-    and none of its messages is written to the agent."""
-    return NO_REPLY_NOTE if post_answer and not written_to_agent else None
+    """The note for the model's input of a turn: that none of its messages
+    is written to the agent. The text of such a turn does not show that a
+    mention is missing, because a channel leaves the agent's own mention out
+    of every message. A turn has the note when it posts its answer and none
+    of its messages is written to the agent; the list of kinds in the system
+    prompt names the ``no_reply`` tool for it."""
+    return notes.note("unaddressed") if post_answer and not written_to_agent else None
+
+
+def _composes_notes(channel: Any) -> bool:
+    """Whether *channel* builds the text of its messages from notes
+    (:attr:`~nerve.channels.base.BaseChannel.composes_notes`). A channel
+    that does not say so does not: the engine then defuses its text."""
+    return bool(getattr(channel, "composes_notes", False))
 
 
 class ChannelRouter:
@@ -239,8 +249,8 @@ class ChannelRouter:
         indicator, no streamed or final answer, and no error message.
         A turn in which no message is written to the agent
         (``written_to_agent``) posts its answer as one message when the
-        turn ends, and the model's input of the turn has
-        :data:`~nerve.channels.base.NO_REPLY_NOTE` after the message.
+        turn ends, and the model's input of the turn has an ``unaddressed``
+        note (:mod:`nerve.notes`) after the message.
 
         The messages of one channel key resolve their session one at a
         time, in arrival order. Simultaneous first messages of a
@@ -377,6 +387,7 @@ class ChannelRouter:
         task = asyncio.create_task(
             self._run_engine(
                 _turn_note(msg.post_answer, msg.written_to_agent),
+                _composes_notes(channel),
                 session_id=session_id,
                 user_message=msg.text,
                 source=msg.channel_name,
@@ -447,6 +458,7 @@ class ChannelRouter:
         task = asyncio.create_task(
             self._run_engine(
                 _turn_note(post_answer, written_to_agent),
+                _composes_notes(channel),
                 session_id=session_id,
                 user_message=combined_text,
                 source=last_msg.channel_name,
@@ -465,13 +477,16 @@ class ChannelRouter:
                 return task.result()
             return ""
 
-    async def _run_engine(self, note: str | None, **run: Any) -> str:
+    async def _run_engine(self, note: str | None, composed: bool, **run: Any) -> str:
         """Run the engine for a turn, with *note* added to the model's input
         of the turn. The note is not stored (see
-        :func:`~nerve.agent.engine.turn_options`). The options are those of
-        the task that makes the run, so this is the body of the turn's task.
+        :func:`~nerve.agent.engine.turn_options`). *composed*: the channel
+        built the text of the turn from notes
+        (:attr:`~nerve.channels.base.BaseChannel.composes_notes`); else the
+        engine defuses the text. The options are those of the task that
+        makes the run, so this is the body of the turn's task.
         """
-        with turn_options(note=note):
+        with turn_options(note=note, composed=composed):
             return await self.engine.run(**run)
 
     async def _show_typing(

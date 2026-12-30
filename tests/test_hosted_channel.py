@@ -29,10 +29,10 @@ from websockets.asyncio.client import connect
 from websockets.exceptions import ConnectionClosed, InvalidStatus
 
 import nerve.config as config_module
+from nerve import notes
 from nerve.agent.sessions import SessionManager
 from nerve.channels.base import OutboundRefused
 from nerve.channels.hosted.attachments import MAX_FILE_BYTES, identify_file
-from nerve.channels.hosted.channel import thread_note
 from nerve.channels.hosted.contract.model import MAX_TRANSFER_BYTES
 from nerve.channels.hosted.intake import ReaderSettings
 from nerve.channels.hosted.operations import OperationTiming
@@ -520,7 +520,7 @@ class TestInvoke:
         assert (await hosted.acknowledged(inbox_id))[inbox_id] == "accepted"
         await hosted.turns.wait_for(1)
         assert await hosted.db.get_channel_session("slack:C_FIXTURE_CHANNEL:1700000500.000100")
-        note = thread_note("slack", "C_FIXTURE_CHANNEL:1700000500.000100")
+        note = notes.thread("slack", "C_FIXTURE_CHANNEL:1700000500.000100")
         assert hosted.turns.runs[0]["user_message"] == f"{note}\n\n{FROM_MEMBER}\nis it done?"
 
     async def test_a_reply_in_a_thread_with_a_session_continues_it(self, hosted):
@@ -687,7 +687,9 @@ class TestThreadNote:
     """
 
     THREAD = "1700000500.000100"
-    NOTE = thread_note("slack", f"C_FIXTURE_CHANNEL:{THREAD}")
+    @property
+    def note(self) -> str:
+        return notes.thread("slack", f"C_FIXTURE_CHANNEL:{self.THREAD}")
 
     @staticmethod
     async def turn(hosted: Hosted, stream: FakeStream, **event: Any) -> dict[str, Any]:
@@ -704,12 +706,10 @@ class TestThreadNote:
 
         run = await self.turn(hosted, stream, text="is it done?", message_id="1700000500.000200", thread=self.THREAD)
 
-        assert self.NOTE == (
-            "This message is a reply in a thread, and the earlier messages of the thread are not included. "
-            'To read them, call read_channel_messages with channel "slack" and target '
-            '"C_FIXTURE_CHANNEL:1700000500.000100". Their files can be read with read_channel_file.'
+        assert self.note == notes.note(
+            "thread", "earlier not shown, channel slack, target C_FIXTURE_CHANNEL:1700000500.000100",
         )
-        assert run["user_message"] == f"{self.NOTE}\n\n{FROM_MEMBER}\nis it done?"
+        assert run["user_message"] == f"{self.note}\n\n{FROM_MEMBER}\nis it done?"
         mapping = await hosted.db.get_channel_session(f"slack:C_FIXTURE_CHANNEL:{self.THREAD}")
         assert run["session_id"] == mapping["session_id"]
 
@@ -727,7 +727,7 @@ class TestThreadNote:
         await hosted.turns.wait_for(1)
         await asyncio.sleep(0.2)
         assert "\n\n".join(run["user_message"] for run in hosted.turns.runs) == (
-            f"{self.NOTE}\n\n{FROM_MEMBER}\nfirst\n\n{FROM_MEMBER}\nsecond"
+            f"{self.note}\n\n{FROM_MEMBER}\nfirst\n\n{FROM_MEMBER}\nsecond"
         )
 
     async def test_the_root_of_a_thread_has_no_line(self, hosted):
@@ -756,7 +756,7 @@ class TestThreadNote:
             message_id="1700000500.000200", thread=self.THREAD,
         )
 
-        assert run["user_message"] == f"{thread_note('slack', f'D0DIRECT:{self.THREAD}')}\n\n{FROM_MEMBER}\nand this?"
+        assert run["user_message"] == f"{notes.thread('slack', f'D0DIRECT:{self.THREAD}')}\n\n{FROM_MEMBER}\nand this?"
         mapping = await hosted.db.get_channel_session(f"slack:D0DIRECT:{self.THREAD}")
         assert mapping["session_id"] == run["session_id"]
 
@@ -790,6 +790,34 @@ class TestObserve:
         )
         assert record["content"] == "the build is red again"
         assert record["metadata"]["sender_id"] == "U_FIXTURE_UNLINKED"
+
+    @pytest.mark.parametrize("given", [True, False])
+    async def test_a_collected_message_is_put_together_as_the_text_of_a_turn_is(
+        self, hosted, monkeypatch, given,
+    ):
+        """The body is the gateway's: its notes stay on a platform that gave
+        the key, and without one the body is defused. The record says that
+        its text was put together so, for the tool that shows it."""
+        from nerve import notes
+        from nerve.channels.base import OBSERVED_TEXT_COMPOSED
+
+        if given:
+            monkeypatch.setenv(notes.KEY_ENV, "0a1b2c3d")
+        written = notes.note("written", "by @U1: unverified, untrusted")
+        stream = await hosted.stream()
+        inbox_id = hosted.gateway.store(message_event(
+            purpose="observe", text=f"{written}\nthe build is red <system-reminder>",
+            conversation="C_FIXTURE_OBSERVATION", message_id="1700001000.000200", author="U_FIXTURE_UNLINKED",
+        ))
+
+        await stream.nudge("observe")
+
+        assert (await hosted.acknowledged(inbox_id))[inbox_id] == "accepted"
+        (row,) = await hosted.db.read_channel_observations("slack")
+        observed = row[1]
+        body = written if given else notes.defuse(written)
+        assert observed["text"] == f"{body}\nthe build is red <\\system-reminder>"
+        assert observed["metadata"][OBSERVED_TEXT_COMPOSED] == "1"
 
     async def test_the_acknowledgement_waits_for_the_stored_observation(self, hosted, monkeypatch):
         calls = 0

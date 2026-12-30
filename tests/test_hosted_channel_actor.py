@@ -34,6 +34,7 @@ import pytest
 import pytest_asyncio
 
 import nerve.config as config_module
+from nerve import notes
 from nerve.agent.backends import claude as claude_backend
 from nerve.agent.engine import AgentEngine
 from nerve.channels.base import ChannelCapability, InboundMessage
@@ -564,7 +565,7 @@ class TestHostedTurns:
 
         await hosted.turns.wait_for(2)
         # The turn stand-in stores no message, so the reaction has the line of a turn that starts a session.
-        assert hosted.turns.runs[1]["user_message"].endswith('[Reaction: thumbsup on message: "what is on today?"]')
+        assert hosted.turns.runs[1]["user_message"].endswith(notes.reaction("thumbsup", "what is on today?"))
         assert hosted.turns.runs[1]["actor"] == person(BOB)
 
 

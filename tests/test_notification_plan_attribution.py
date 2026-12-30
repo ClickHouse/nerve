@@ -25,6 +25,7 @@ import pytest
 import pytest_asyncio
 from fastapi import FastAPI
 
+from nerve import notes
 from nerve.agent import streaming
 from nerve.agent.backends import TurnCompleted
 from nerve.agent.engine import AgentEngine
@@ -398,7 +399,7 @@ async def test_a_web_answer_records_the_person_and_relays_it_as_their_message(in
     # The relayed message is Alice's; the agent's work in that turn has the
     # session's cause, Bob.
     assert await install.user_rows("asker") == [
-        ("[Answer to: Pick one]\n\nyes", alice),
+        (f"{notes.note('question', f'{nid} answered')}\n> Pick one\nyes", alice),
     ]
     assert await install.session_cause_of("asker") == bob
     assert install.events_of("notification_answered")[-1]["actor_id"] == alice
@@ -427,7 +428,7 @@ async def test_a_channel_answer_keeps_the_provider_id_and_records_no_actor(insta
     assert '"answered_by_actor": "4242"' in row["metadata"]
     assert install.runs[-1]["actor"] is None
     assert await install.user_rows("asker") == [
-        ("[Answer to: Pick one]\n\nno", None),
+        (f"{notes.note('question', f'{nid} answered')}\n> Pick one\nno", None),
     ]
     assert install.events_of("notification_answered")[-1]["actor_id"] is None
     assert install.events_of("answer_injected")[-1]["actor_id"] is None
@@ -691,7 +692,7 @@ async def test_a_web_dismissal_of_a_question_tells_the_session_as_the_person(ins
     assert (run["session_id"], run["source"], run["internal"]) == (
         "asker", "notification:dismiss", True,
     )
-    assert run["user_message"] == "[Question dismissed without an answer: Pick one]"
+    assert run["user_message"] == notes.note("question", f"{nid} dismissed") + "\n> Pick one"
     assert run["actor"].actor_id == alice
     assert await install.user_rows("asker") == []
     assert await install.session_cause_of("asker") == bob
@@ -1264,7 +1265,7 @@ async def test_external_mode_records_the_principal(external_install):
 
     assert (await install.db.get_notification(nid))["answered_by_actor_id"] == CAROL_PRINCIPAL
     assert await install.user_rows("asker") == [
-        ("[Answer to: Go?]\n\ngo", CAROL_PRINCIPAL),
+        (f"{notes.note('question', f'{nid} answered')}\n> Go?\ngo", CAROL_PRINCIPAL),
     ]
     assert await install.session_cause_of(approved.json()["impl_session_id"]) == CAROL_PRINCIPAL
     assert await install.plan_reviewer(plan_id) == (CAROL_PRINCIPAL, CAROL_PRINCIPAL)

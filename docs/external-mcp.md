@@ -201,8 +201,9 @@ It returns at once, with JSON: `session_id` and `status` (`running`).
   behind it (the queue shows it with the label `mcp`), as in the web chat.
 - When the agent waits for the person, the message answers it:
   - An open `ask_user` question takes the message as its answer, as an
-    answer in the web UI does: the answer goes to the session as
-    `[Answer to: <title>]` and the message. Unlike an answer in the web UI,
+    answer in the web UI does: the answer goes to the session after the
+    [note](notes.md) `question <id> answered` and the question's title as a
+    quote. Unlike an answer in the web UI,
     it never goes into a turn that runs: it waits for that turn to end. The notification records the
     person and `answered_by` `mcp`. In a satellite session (source
     `external`), the client outside runs the conversation and reads the
@@ -412,9 +413,9 @@ as a person's client is, with these rules:
    (one that its `agent_send` started, or its satellite session): any other
    ID gets `No session '<id>'`, as an ID that does not exist. A session that
    its `agent_send` starts has the agent as its creator and cause. A message
-   that runs as a turn starts with the line `From agent <display_name>:` and
-   an empty line, then the message, so that the model can tell another agent
-   from its own people. Another agent never answers or closes what a
+   that runs as a turn starts with the [note](notes.md)
+   `written by agent <display_name>`, then the message, so that the model can
+   tell another agent from its own people. Another agent never answers or closes what a
    session waits on for the agent's people (an open `ask_user` question, a
    form, a plan, an approval): its message goes in as an ordinary message,
    behind a turn that waits as behind any running turn, the question stays

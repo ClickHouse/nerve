@@ -6,6 +6,7 @@ import { useChatStore } from '../../stores/chatStore';
 import { usePreviewStore } from '../../stores/previewStore';
 import type { PanelTab } from '../../types/chat';
 import type { PreviewBundle } from '../../types/preview';
+import { matchesCombo, type ShortcutCombo } from '../../utils/keyboard';
 import { Button, IconButton } from '../ui';
 import { ChevronLeft, ChevronRight, CodeXml, Loader2, Lock, Play, RefreshCw, X } from '../ui/icons';
 import { buildPreviewDocument, type PreviewDocument } from './document';
@@ -46,6 +47,27 @@ function Updated({ at }: { at: number }) {
 const NO_FULL_SCREEN = 'Present needs full screen, and this browser did not allow it.';
 
 const KEEPS_CHANGING = 'The files change while the preview is read. The tab tries again in a moment.';
+
+const SELECT_ALL: ShortcutCombo = { mod: true, key: 'a' };
+
+/** The source as text. It takes focus, so that Cmd/Ctrl+A selects the source and not the page. */
+function SourceView({ source }: { source: string }) {
+  const onKeyDown = (event: React.KeyboardEvent<HTMLPreElement>) => {
+    if (!matchesCombo(event.nativeEvent, SELECT_ALL)) return;
+    event.preventDefault();
+    window.getSelection()?.selectAllChildren(event.currentTarget);
+  };
+  return (
+    <pre
+      aria-label="Source"
+      tabIndex={0}
+      onKeyDown={onKeyDown}
+      className="absolute inset-0 overflow-auto p-4 text-xs font-mono text-text-muted whitespace-pre-wrap break-words outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent/60"
+    >
+      {source}
+    </pre>
+  );
+}
 
 /** The sandbox frame of the preview. A new key starts a new frame. */
 function PreviewFrame({ html, id, onContent, onFail, onShown, onHandOver, hostRef }: {
@@ -441,14 +463,7 @@ export function PreviewTab({ tab }: { tab: PanelTab }) {
         )}
         {doc && !problem && !frameError && (
           <>
-            {showSource && doc.source !== null && (
-              <pre
-                aria-label="Source"
-                className="absolute inset-0 overflow-auto p-4 text-xs font-mono text-text-muted whitespace-pre-wrap break-words"
-              >
-                {doc.source}
-              </pre>
-            )}
+            {showSource && doc.source !== null && <SourceView source={doc.source} />}
             <div
               ref={stageRef}
               hidden={showSource}

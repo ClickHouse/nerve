@@ -32,11 +32,10 @@ from typing import Any
 import pytest
 import pytest_asyncio
 
+from nerve import notes
 from nerve.agent.engine import SessionClosedError, _current_turn_options
 from nerve.agent.streaming import broadcaster
 from nerve.agent.tools.handlers import build_default_registry
-from nerve.channels.base import NO_REPLY_NOTE
-from nerve.channels.hosted.channel import answer_note
 
 from tests.fake_channel_gateway import CONNECTION_ID, FROM_MEMBER, message_event
 from tests.run_listener import run_listener
@@ -137,13 +136,20 @@ class SilentTurns(StreamingTurns):
         return "They talk to each other. No reply needed."
 
 
+def _unaddressed() -> str:
+    """The note of a turn in which no message is written to the agent."""
+    return notes.note("unaddressed")
+
+
 class TestTheNote:
     async def test_its_words(self):
-        assert NO_REPLY_NOTE == (
-            "[Nerve: nothing in this turn is a direct message to you or mentions you. "
-            "Answer what is meant for you. If nothing needs an answer from you, call the "
-            "no_reply tool, and the turn posts nothing.]"
-        )
+        """The note states the fact. What the agent does about it stands
+        once, in the list of kinds in the system prompt."""
+        assert _unaddressed() == f"[nerve:{notes.key()} unaddressed]"
+        assert (
+            "- `unaddressed` — no message here is to you or mentions you: answer what is meant "
+            "for you, else call `no_reply`."
+        ) in notes.section().split("\n")
 
     async def test_the_tool_that_it_names_is_registered(self):
         assert "no_reply" in {spec.name for spec in build_default_registry().list()}
@@ -155,7 +161,7 @@ class TestTheNote:
         plain = await deliver(hosted, stream, reply())
         mentioned = await deliver(hosted, stream, mention("and now?", "1700000000.000300"))
 
-        assert turns.notes == [NO_REPLY_NOTE, None]
+        assert turns.notes == [_unaddressed(), None]
         # The note is not a part of the message.
         assert plain["user_message"] == f"{FROM_MEMBER}\nis it done?"
         assert mentioned["user_message"] == f"{FROM_MEMBER}\nand now?"
@@ -176,8 +182,8 @@ class TestTheNote:
 
         run = await deliver(hosted, stream, reaction_to(direct("good morning")))
 
-        assert turns.notes == [None, NO_REPLY_NOTE]
-        assert run["user_message"] == f'{FROM_MEMBER}\n[Reaction: thumbsup on message: "good morning"]'
+        assert turns.notes == [None, _unaddressed()]
+        assert run["user_message"] == f"{FROM_MEMBER}\n{notes.reaction('thumbsup', 'good morning')}"
 
     async def test_a_reply_under_a_notification_card_does_not_have_it(self, notifying):
         """The reply answers the agent's own notification: it is written to the agent without a mention.
@@ -200,7 +206,7 @@ class TestTheNote:
         run = await deliver(notifying, stream, thread_reply(conversation, card_id))
 
         assert run["session_id"] != RAISED
-        assert turns.notes == [NO_REPLY_NOTE]
+        assert turns.notes == [_unaddressed()]
 
     async def test_a_reply_whose_card_session_closes_before_its_turn_has_it_in_the_turn_that_runs(self, notifying):
         stream = await notify_stream(notifying)
@@ -211,7 +217,7 @@ class TestTheNote:
 
         assert run["session_id"] != RAISED
         # The session of the card refused the reply, which then went on without the card.
-        assert turns.notes == [None, NO_REPLY_NOTE]
+        assert turns.notes == [None, _unaddressed()]
 
     async def test_a_turn_whose_answer_is_not_posted_does_not_have_it(self, hosted):
         """Nothing is posted for such a turn, so there is nothing to hold back."""
@@ -222,7 +228,7 @@ class TestTheNote:
         run = await deliver(hosted, stream, reply())
 
         assert turns.notes == [None]
-        assert run["user_message"] == f"{answer_note('slack')}\n\n{FROM_MEMBER}\nis it done?"
+        assert run["user_message"] == f"{notes.unsent()}\n\n{FROM_MEMBER}\nis it done?"
 
 
 class TestWhatTheTurnPosts:

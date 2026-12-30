@@ -30,7 +30,7 @@ from unittest.mock import AsyncMock
 import pytest
 import pytest_asyncio
 
-from nerve import config_reload
+from nerve import config_reload, notes
 from nerve.channels.hosted.contract import (
     Envelope,
     Event,
@@ -82,13 +82,13 @@ EMAIL_CONNECTION = uuid.UUID(ANNOUNCEMENT["connection_id"])
 CONVERSATION = EVENT["conversation"]["id"]
 CHANNEL_KEY = f"email:{CONVERSATION}"
 MAIL_TEXT = EVENT["content"][0]["text"]["body"]
-# The line that Nerve puts before the mail, from the announced behaviour.
-NOTE = (
-    "This message came through email. Your answer in this session is not sent to anyone. "
-    "To answer, use the mcp__email__send tool."
-)
 # Long before any sticky period.
 LONG_AGO = "2020-01-01T00:00:00+00:00"
+
+
+def unsent() -> str:
+    """The note that Nerve puts before the mail, from the announced behaviour."""
+    return notes.note("unsent", "use mcp__email__send")
 
 
 def mail(number: int = 1, *, conversation: str = CONVERSATION) -> dict[str, Any]:
@@ -302,7 +302,7 @@ class TestMemberMail:
 
         mapping = await hosted.db.get_channel_session(CHANNEL_KEY)
         assert (run["session_id"], run["channel"], run["source"]) == (mapping["session_id"], "email", "email")
-        assert run["user_message"] == f"{NOTE}\n\n{MAIL_TEXT}"
+        assert run["user_message"] == f"{unsent()}\n\n{MAIL_TEXT}"
         assert run["actor"] is None
         assert kinds(hosted) == []
         assert hosted.gateway.acks[-1][0]["outcome"] == "accepted"
@@ -382,17 +382,17 @@ class TestMemberMail:
         assert run["session_id"] == old
         uploads = (hosted.config.workspace / ".uploads" / old).resolve()
         lines = run["user_message"].split("\n")
-        report_path, figures_path = (
-            Path(line.removeprefix("[Saved to ").removesuffix("]")) for line in (lines[3], lines[6])
+        report_path, figures_path = Path(lines[4]), Path(lines[7])
+        report_note = notes.file(
+            "file", "18.9 MB", name="report-q3.pdf", media_type="application/pdf", saved=str(report_path),
+            left_out="too large to inline",
         )
-        assert lines[:7] == [
-            NOTE, "",
-            "[File: report-q3.pdf (18.9 MB, application/pdf)]", f"[Saved to {report_path}]",
-            "(Too large to inline: 18.9 MB)",
-            "[File: figures.csv (2 KB, text/csv)]", f"[Saved to {figures_path}]",
-        ]
-        assert f"```\n{figures.decode()}\n```" in run["user_message"]
-        assert run["user_message"].endswith(FILES_EVENT["content"][0]["text"]["body"])
+        figures_note = notes.file(
+            "file", "2 KB", name="figures.csv", media_type="text/csv", saved=str(figures_path),
+            inline=figures.decode(),
+        )
+        body = FILES_EVENT["content"][0]["text"]["body"]
+        assert run["user_message"] == f"{unsent()}\n\n{report_note}\n{figures_note}\n\n{body}"
         # The disk name keeps the extension of the sender's name, nothing else of it.
         assert (report_path.parent, report_path.suffix, len(report_path.stem)) == (uploads, ".pdf", 16)
         assert (figures_path.parent, figures_path.suffix, len(figures_path.stem)) == (uploads, ".csv", 16)

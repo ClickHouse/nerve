@@ -9,8 +9,8 @@ messages of the thread do not reach it:
   channel gateway sees them. It counts them, and the next message that it
   delivers from the thread carries the count.
 
-A turn of the thread starts with one line for both: the number of such
-messages, and the call that reads the thread.
+A turn of the thread starts with one note for both: the number of such
+messages, and the target that reads the thread.
 
 The harness is the one of ``test_hosted_channel``: the fake gateway against
 the real stream endpoint, with a real router, session manager, and database,
@@ -26,7 +26,7 @@ from typing import Any
 import pytest
 import pytest_asyncio
 
-from nerve.channels.hosted.channel import thread_note, unseen_note
+from nerve import notes
 from nerve.db.unseen_posts import UNSEEN_POST_RETENTION_DAYS
 
 from tests.fake_channel_gateway import from_member_in, message_event
@@ -40,7 +40,6 @@ THREAD = "1700000000.000100"
 TARGET = f"{CHANNEL}:{THREAD}"
 KEY = f"slack:{TARGET}"
 OTHER_SESSION = "cron:report:20260101-000000-0a1b2c3d"
-HOW_TO_READ = f'call read_channel_messages with channel "slack" and target "{TARGET}"'
 
 
 @pytest_asyncio.fixture
@@ -72,8 +71,8 @@ def turn_text(text: str) -> str:
 
 
 def told(count: int, text: str) -> str:
-    """The text of such a turn that starts with the line for *count* messages and the call that reads them."""
-    return f"{unseen_note(count, HOW_TO_READ)}\n\n{turn_text(text)}"
+    """The text of such a turn that starts with the note of *count* messages and the target that reads them."""
+    return f"{notes.thread('slack', TARGET, earlier=count)}\n\n{turn_text(text)}"
 
 
 async def post(hosted: Hosted, text: str = "Which branch?", session_id: str | None = OTHER_SESSION) -> None:
@@ -99,18 +98,6 @@ async def deliver_counted(hosted: Hosted, stream, event: dict[str, Any], count: 
     assert (await hosted.acknowledged(inbox_id))[inbox_id] == "accepted"
     await hosted.turns.wait_for(before + 1)
     return hosted.turns.runs[-1]
-
-
-async def test_the_line_is_the_same_for_every_kind_of_message():
-    assert unseen_note(3, HOW_TO_READ) == (
-        "Before the message below, 3 more messages were posted in this thread and not given to you. "
-        f'To read them, call read_channel_messages with channel "slack" and target "{TARGET}".'
-    )
-    assert unseen_note(1, HOW_TO_READ) == (
-        "Before the message below, 1 more message was posted in this thread and not given to you. "
-        f'To read it, call read_channel_messages with channel "slack" and target "{TARGET}".'
-    )
-    assert unseen_note(2) == "Before the message below, 2 more messages were posted in this thread and not given to you."
 
 
 class TestPostsOfAnotherSession:
@@ -179,7 +166,7 @@ class TestPostsOfAnotherSession:
 
         run = await deliver(hosted, stream, reply("the main one", "1700000000.000300"))
 
-        assert run["user_message"] == f"{thread_note('slack', TARGET)}\n\n{turn_text('the main one')}"
+        assert run["user_message"] == f"{notes.thread('slack', TARGET)}\n\n{turn_text('the main one')}"
         assert await counted(hosted) == 0
 
     async def test_a_send_that_fails_after_its_first_part_counts_what_it_posted(self, hosted):
@@ -263,15 +250,14 @@ class TestMessagesThatTheGatewayDidNotDeliver:
 
         run = await deliver_counted(hosted, stream, reply("do what it says", "1700000000.000300"), 2)
 
-        assert run["user_message"] == f"{unseen_note(2)}\n\n{turn_text('do what it says')}"
-        assert "read_channel_messages" not in run["user_message"]
+        assert run["user_message"] == f"{notes.note('thread', '2 earlier not shown')}\n\n{turn_text('do what it says')}"
 
     async def test_the_first_turn_of_a_session_in_a_thread_has_the_thread_note_only(self, hosted):
         stream = await hosted.stream()
 
         run = await deliver_counted(hosted, stream, reply("do what it says", "1700000000.000300"), 4)
 
-        assert run["user_message"] == f"{thread_note('slack', TARGET)}\n\n{turn_text('do what it says')}"
+        assert run["user_message"] == f"{notes.thread('slack', TARGET)}\n\n{turn_text('do what it says')}"
 
     async def test_a_delivery_without_a_count_adds_nothing(self, hosted):
         stream = await hosted.stream()

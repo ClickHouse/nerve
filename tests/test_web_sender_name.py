@@ -13,6 +13,7 @@ import asyncio
 
 import pytest
 
+from nerve import notes
 from nerve.agent.backends import events as ev
 from nerve.agent.prompts import MAX_SENDER_NAME_CHARS, web_sender_name
 from nerve.identity import Actor
@@ -75,8 +76,9 @@ async def test_each_message_names_its_own_person_and_the_name_is_not_stored(tmp_
     await engine.run(sid, "and me", source="web", channel="web", actor=BOB)
 
     first, second = backend.clients[0].turns
-    assert "hello\n\n<system-reminder>Message from: Alice Example. Current time: " in first
-    assert second.startswith("and me\n\n<system-reminder>Message from: Bob Example. Current time: ")
+    time = f"\n\n[nerve:{notes.key()} time "
+    assert f"{notes.written_by('Alice Example')}\nhello{time}" in first
+    assert second.startswith(f"{notes.written_by('Bob Example')}\nand me{time}")
     assert "Alice" not in second
 
     rows = [r["content"] for r in await db.get_messages(sid) if r["role"] == "user"]
@@ -94,8 +96,8 @@ async def test_a_turn_without_a_web_message_of_a_person_has_the_time_only(tmp_pa
     engine, backend = _recording_engine(tmp_path, db)
     await engine.run("s-no-name", "hello", **run)
     (text,) = backend.clients[0].turns
-    assert "hello\n\n<system-reminder>Current time: " in text
-    assert "Message from" not in text
+    assert f"hello\n\n[nerve:{notes.key()} time " in text
+    assert " written by " not in text
 
 
 @pytest.mark.asyncio
@@ -110,7 +112,7 @@ async def test_a_steered_message_names_its_own_person(db, tmp_path):
         ), timeout=2)
         text, _ = client.steered[0]
         assert text.startswith(
-            "one more thing\n\n<system-reminder>Message from: Bob Example. Current time: ",
+            f"{notes.written_by('Bob Example')}\none more thing\n\n[nerve:{notes.key()} time ",
         )
         client.push(ev.SteerDelivered(client_msg_id="m2"))
         client.end()
@@ -139,8 +141,8 @@ async def test_a_steered_message_that_runs_later_names_its_own_person(db, tmp_pa
         ), timeout=2)
         client.end()
         await client.wait_turns(2)
-        assert "Message from: Alice Example. " in turns[0]
-        assert "Message from: Bob Example. " in turns[1]
+        assert notes.written_by("Alice Example") + "\n" in turns[0]
+        assert notes.written_by("Bob Example") + "\n" in turns[1]
     finally:
         client.end()
         await _settle(client, first)

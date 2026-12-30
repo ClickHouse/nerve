@@ -1057,7 +1057,7 @@ SEND_STICKER_SCHEMA = {
     "properties": {
         "sticker": {
             "type": "string",
-            "description": "Telegram sticker file_id. Included in [Sticker: ..., file_id: ...] when users send stickers.",
+            "description": "Telegram sticker file_id: the id of a file sticker note.",
         },
     },
     "required": ["sticker"],

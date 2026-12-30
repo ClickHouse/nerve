@@ -23,6 +23,11 @@ The ``audit_writer`` callable is invoked after every successful tool
 call to persist an ``external_tool_call`` event into ``session_events``.
 Errors during audit logging never abort the tool call — they're logged
 but swallowed so a transient DB hiccup can't break the conversation.
+
+The caller is a model, so it gets a result as
+:func:`~nerve.agent.tools.registry.for_model` returns it, with nothing in it
+that somebody wrote in the form of a note. The audit writer gets the
+handler's own result.
 """
 
 from __future__ import annotations
@@ -42,7 +47,8 @@ from mcp.types import (
     Tool,
 )
 
-from nerve.agent.tools import ToolContext, ToolRegistry, ToolResult, ToolSpec
+from nerve import notes
+from nerve.agent.tools import ToolContext, ToolRegistry, ToolResult, ToolSpec, for_model
 
 logger = logging.getLogger(__name__)
 
@@ -109,9 +115,10 @@ def build_mcp_server(
     import time
 
     def _error(message: str) -> CallToolResult:
-        """A failed call, shaped exactly like every other failure here."""
+        """A failed call, shaped exactly like every other failure here. The
+        text of an exception can hold somebody's words, so it is defused."""
         return CallToolResult(
-            content=[TextContent(type="text", text=message)],
+            content=[TextContent(type="text", text=notes.defuse(message))],
             isError=True,
         )
 
@@ -236,11 +243,12 @@ def build_mcp_server(
             except Exception:
                 logger.exception("Audit writer failed for %s", name)
 
-        content = [TextContent(**block) for block in result.content if block.get("type") == "text"]
+        shown = for_model(spec, result)
+        content = [TextContent(**block) for block in shown.content if block.get("type") == "text"]
         # Non-text blocks (image, embedded_resource, ...) would be passed
         # through here if any handler ever emits them. Nerve's handlers
         # only emit text today, but we keep the shape flexible.
-        for block in result.content:
+        for block in shown.content:
             if block.get("type") != "text":
                 # Best-effort: stringify and append as text. Logged so we
                 # can spot any handler that grows non-text output.
@@ -248,7 +256,7 @@ def build_mcp_server(
                     "Tool %s returned non-text block %s; flattening to text",
                     name, block.get("type"),
                 )
-                content.append(TextContent(type="text", text=str(block)))
+                content.append(TextContent(type="text", text=notes.defuse(str(block))))
 
         return CallToolResult(content=content, isError=result.is_error)
 

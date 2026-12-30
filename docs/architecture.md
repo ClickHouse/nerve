@@ -477,11 +477,14 @@ idle-stream support, cache-TTL policy) gate engine behavior — never
 The system prompt in step 4 also takes `platform.md` from the config directory
 (next to `config.yaml`) when that file exists and is not empty. In it, whoever
 runs the instance, an operator or a hosting platform, tells the agent about the
-instance. Nerve never writes the file. Its content goes in as written, after
-`TOOLS.md` and before `MEMORY.md`, and at most 16 KiB of it is used: a longer
-file is cut there and ends with `[platform notes truncated at 16 KiB]`. The
-file is read whenever a session's prompt is built, so a change applies to new
-sessions.
+instance. Nerve never writes the file. Its content goes in after `TOOLS.md`
+and before `MEMORY.md`, in a block that starts with the note
+`[nerve:KEY written by the platform]` and ends with `[nerve:KEY end]`
+([notes.md](notes.md)): the agent can tell this text from its own files, and
+only this text can name kinds of notes beyond Nerve's own. At most 16 KiB of
+the file is used: a longer file is cut there and ends with
+`[platform notes truncated at 16 KiB]`. The file is read whenever a session's
+prompt is built, so a change applies to new sessions.
 
 A second file of the same kind can be kept outside the config directory: the
 environment variable `NERVE_PLATFORM_NOTES_FILE` names it by its path (a
@@ -489,7 +492,8 @@ leading `~` is the home directory). It is for a text that does not belong to
 one instance, for example what a hosting platform tells every instance that it
 runs, which it keeps in one file of its own and not in each config directory.
 The file goes in after `platform.md`, as its own section and under the same
-rules: as written, at most 16 KiB, read whenever a session's prompt is built.
+rules: in a block of its own after the same note, at most 16 KiB, read
+whenever a session's prompt is built.
 Neither file needs the other. When the variable is unset or blank, or the file
 it names is missing, empty or unreadable, the prompt is what it is without the
 variable. Nerve never writes the file.

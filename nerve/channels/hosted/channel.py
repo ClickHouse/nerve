@@ -35,8 +35,8 @@ The capabilities of the event's connection can give a behaviour (see
 :class:`~nerve.channels.hosted.contract.model.ConnectionBehaviour`). With the
 ``tool`` answer mode, the router sends nothing to the conversation for the
 turn, and the answer stays in the session. The turn's text then starts with
-a line that says so and names the reply tool, when the connection gives one
-(:func:`answer_note`). The session mode decides for a conversation that is
+a note that says so and names the reply tool, when the connection gives one
+(:func:`nerve.notes.unsent`). The session mode decides for a conversation that is
 one target. With ``keep``, it continues its last session however long it
 was idle, while that session is not archived or deleted, as a thread always
 does. A connection without a behaviour, or whose capabilities Nerve does not
@@ -104,11 +104,11 @@ provider that does. The gateway decides what the agent may read: a
 ``forbidden`` result is a refusal with the gateway's reason code. A message
 that replies in a thread and is the first message of its session does not
 bring the earlier messages of the thread. When its connection advertises
-``history_read``, the turn's text starts with a line that says so and names
-the tool call that reads them (:func:`thread_note`); an answer note follows
-that line. A reaction that starts a session gets the line too, with the
+``history_read``, the turn's text starts with a note that says so and gives
+the target that reads them (:func:`nerve.notes.thread`); an ``unsent`` note
+follows it. A reaction that starts a session gets the note too, with the
 thread of the message that it is on. A reply to a notification gets no such
-line.
+note.
 
 Files go out through ``file_send``. The attachments of a message that starts
 a turn are read through ``file_read`` before the turn and after the reader
@@ -148,6 +148,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Awaitable, Callable, Coroutine, Mapping
 
+from nerve import notes
 from nerve.agent.engine import NotAcceptingTurnsError, SessionClosedError
 from nerve.channels.access import Decision, Identity, PatternGate, needs_name_resolution
 from nerve.channels.archives import IMAGE_EXT_TO_MIME
@@ -157,6 +158,7 @@ from nerve.channels.base import (
     ChannelCapability,
     ChannelConstraints,
     InboundMessage,
+    OBSERVED_TEXT_COMPOSED,
     ObservedMessage,
     OutboundMessage,
     OutboundRefused,
@@ -302,11 +304,13 @@ def _mention_text(reference: ContentReference) -> str:
     without a name. The agent can write that form in an answer, and the
     gateway posts it as a mention. Angle brackets leave the name, so that it
     cannot end the form. A broadcast mention becomes ``@here`` and similar.
+    The name is somebody's text (a person chooses a display name), so it is
+    defused: the line of an author is written with this function too.
     """
     sign = _MENTION_SIGNS.get(reference.mention_kind)
     if sign is None:
-        return "@" + (reference.label or reference.id).lstrip("@#")
-    name = _name_text(reference.label)
+        return "@" + notes.defuse((reference.label or reference.id).lstrip("@#"))
+    name = notes.defuse(_name_text(reference.label))
     return f"<{sign}{reference.id}|{name}>" if name else f"<{sign}{reference.id}>"
 
 
@@ -368,9 +372,11 @@ def written_to_agent(event: Event) -> bool:
 
 
 def describe_attachments(event: Event) -> str:
-    """Name an event's attachments without reading them."""
+    """Name an event's attachments without reading them. A name is the
+    sender's text, so it is defused."""
     return " ".join(
-        f"[File: {label_text(attachment.name) or 'unnamed'}]" for attachment in event.attachments
+        f"[File: {notes.defuse(label_text(attachment.name)) or 'unnamed'}]"
+        for attachment in event.attachments
     )
 
 
@@ -423,54 +429,6 @@ def target_words(provider: str, target: str) -> str:
     made fit for one line as an author's ID is.
     """
     return f'{provider} target "{label_text(target)}"'
-
-
-def answer_note(provider: str, reply_tool: str = "") -> str:
-    """The line before the text of a turn whose answer Nerve does not post.
-
-    It names the provider, says that the answer in the session goes to no
-    one, and names the tool that can answer, when the connection gives one.
-    """
-    how = f"To answer, use the {reply_tool} tool." if reply_tool else "This channel does not send answers."
-    return f"This message came through {provider}. Your answer in this session is not sent to anyone. {how}"
-
-
-def thread_note(provider: str, target: str, *, reaction: bool = False) -> str:
-    """The line before the text of a turn that starts in the middle of a thread.
-
-    It says that the turn does not hold the earlier messages of the thread,
-    and names the tool call that reads them, with *target*, the target of
-    the thread. For a *reaction* it says that the reaction is on a message
-    of a thread, because the turn's text is the reaction and not a reply.
-    """
-    opening = (
-        "This reaction is on a message in a thread, and the messages of the thread are not included. "
-        if reaction else
-        "This message is a reply in a thread, and the earlier messages of the thread are not included. "
-    )
-    return (
-        opening + f'To read them, call read_channel_messages with channel "{provider}" and target "{target}". '
-        "Their files can be read with read_channel_file."
-    )
-
-
-def unseen_note(count: int, how_to_read: str = "") -> str:
-    """The line before the text of a turn in a thread that got messages the agent was not given.
-
-    A thread's session gets the messages of the agent's members. It does not
-    get what another session of the agent posts in the thread, nor the
-    messages of bots and of people who cannot address the agent. *count* is
-    how many such messages came since the thread's last turn: the posts of
-    other sessions, which the router counts, and the others, which the
-    channel gateway counts. It is for the agent's attention and not an
-    exact number. The line is the same for every kind of message, and it
-    says nothing about an earlier turn, so it is right for any session that
-    gets it. *how_to_read* is the tool call that reads the thread, or empty
-    when no tool reads it.
-    """
-    what = "1 more message was" if count == 1 else f"{count:,} more messages were"
-    note = f"Before the message below, {what} posted in this thread and not given to you."
-    return f"{note} To read {'it' if count == 1 else 'them'}, {how_to_read}." if how_to_read else note
 
 
 @dataclass(frozen=True)
@@ -566,6 +524,13 @@ class HostedChannel(BaseChannel):
     that each conversation arrived on, which is where a reply must go.
     """
 
+    # The channel builds the text of a turn from notes and from the body of
+    # the message, which the gateway built. On a platform that gave the key
+    # (:data:`nerve.notes.KEY_ENV`) the body can hold notes of the platform;
+    # :func:`nerve.notes.from_platform` says what stays of it. So the engine
+    # takes the text as it is.
+    composes_notes = True
+
     def __init__(
         self,
         provider: HostedChatProvider,
@@ -600,8 +565,9 @@ class HostedChannel(BaseChannel):
         # conversation -> the connection it last arrived on.
         self._connections: collections.OrderedDict[str, uuid.UUID] = collections.OrderedDict()
         self._inflight: set[asyncio.Task] = set()
-        # (conversation, message) -> (target, text snippet), for reactions.
-        self._message_cache: collections.OrderedDict[tuple[str, str], tuple[str, str]] = (
+        # (conversation, message) -> (target, text snippet, whether the text
+        # is longer than the snippet), for reactions.
+        self._message_cache: collections.OrderedDict[tuple[str, str], tuple[str, str, bool]] = (
             collections.OrderedDict()
         )
         # Message identities accepted for a turn, so the observe copy of the
@@ -1671,7 +1637,7 @@ class HostedChannel(BaseChannel):
         if not snippet:
             return
         key = (conversation_id, message_id)
-        self._message_cache[key] = (target, snippet)
+        self._message_cache[key] = (target, snippet, len(text) > _SNIPPET_CHARS)
         self._message_cache.move_to_end(key)
         while len(self._message_cache) > _MESSAGE_CACHE_MAX:
             self._message_cache.popitem(last=False)
@@ -1781,7 +1747,9 @@ class HostedChannel(BaseChannel):
         when a tool can read it (:meth:`_thread_to_read`): its turn names
         that target when the message is the first one of its session.
         """
-        body = render_content(event.content)
+        # The gateway built the body: its notes stay on a platform that gave
+        # the key, and without one the body is defused (notes.from_platform).
+        body = notes.from_platform(render_content(event.content))
         attachments = describe_attachments(event)
         text = f"{attachments}\n\n{body}" if attachments and body else attachments or body
         if not text:
@@ -2102,7 +2070,7 @@ class HostedChannel(BaseChannel):
         cached = self._message_cache.get((event.conversation.id, event.message.id))
         if cached is None:
             return Disposition.rejected("not_found", "the reaction is on a message without context")
-        target, snippet = cached
+        target, snippet, cut = cached
         if ":" not in target:
             if event.conversation.kind != "direct":
                 return Disposition.rejected("admission_rejected", "the reacted message has no thread")
@@ -2114,7 +2082,7 @@ class HostedChannel(BaseChannel):
             channel_name=self._provider,
             channel_key=f"{self._provider}:{target}",
             sender_id=target,
-            text=f'[Reaction: {label} on message: "{snippet}"]',
+            text=notes.reaction(label, snippet, cut=cut),
             metadata={},
             written_to_agent=False,
         ), event, thread=target if ":" in target and self._reads_threads(event) else None)
@@ -2166,18 +2134,20 @@ class HostedChannel(BaseChannel):
         files of each stand under its author. While the agent may post to a
         conversation that it names (``allow_outbound`` of the settings), the
         line also names the target of the message (:func:`target_words`).
-        When the connection does not post answers, :func:`answer_note` comes
-        before the attachments that were read and the text. A reply
-        to a notification goes to the session that raised it. A message with
+        When the connection does not post answers, an ``unsent`` note
+        (:func:`nerve.notes.unsent`) comes before the attachments that were
+        read and the text. A reply to a notification goes to the session that raised it. A message with
         attachments (*acknowledged* is given) waits until the reader has the
         acknowledgement of the event's row, then gets its session once
         (:meth:`_landing_session`), and its files are saved for that session.
         A reply or a reaction in a thread that a tool can read (*thread* is
         its target) gets its session in the same way, and when it is the
-        first message of that session, :func:`thread_note` comes first of
-        all, before the answer note. Any other turn of a thread that got
-        messages which its session was not given gets :func:`unseen_note` in
-        that place: the count of the gateway's delivery
+        first message of that session, a ``thread`` note
+        (:func:`nerve.notes.thread`) comes first of all, before the
+        ``unsent`` note. Any other turn of a thread that got messages which
+        its session was not given gets the note with their number in that
+        place. The number is for the agent's attention and not exact: the
+        count of the gateway's delivery
         (``undelivered_thread_messages``) and the posts that other sessions
         made in the thread (:meth:`ChannelRouter.take_unseen_posts`).
         A message that has no session by then goes to the session that it
@@ -2206,7 +2176,7 @@ class HostedChannel(BaseChannel):
                 if who:
                     message.text = f"{who}\n{message.text}" if message.text else who
             if not behaviour.posts_answer:
-                note = answer_note(self._provider, behaviour.reply_tool)
+                note = notes.unsent(behaviour.reply_tool)
                 message.text = f"{note}\n\n{message.text}" if message.text else note
             # What the thread got since its last turn and its session was
             # not given: the messages that the gateway counted, and the
@@ -2216,10 +2186,13 @@ class HostedChannel(BaseChannel):
             if thread is not None and await self._starts_session(message, event, behaviour):
                 # This note says that the turn lacks the earlier messages of
                 # the thread, so it stands alone.
-                note = thread_note(self._provider, thread, reaction=event.kind == "reaction_added")
+                note = notes.thread(self._provider, thread)
                 message.text = f"{note}\n\n{message.text}" if message.text else note
             elif unseen > 0:
-                note = unseen_note(unseen, self.how_to_read(message.sender_id))
+                # Without a tool that reads the thread, the note gives the
+                # number alone.
+                target = message.sender_id if self.how_to_read(message.sender_id) else ""
+                note = notes.thread(self._provider, target, earlier=unseen)
                 message.text = f"{note}\n\n{message.text}" if message.text else note
             if message.session_id is None:
                 message.session_id = await self._kept_session(message, behaviour)
@@ -2276,7 +2249,7 @@ class HostedChannel(BaseChannel):
         key = (event.conversation.id, event.message.id)
         message.channel_key, message.sender_id, message.session_id = f"{self._provider}:{target}", target, None
         if key in self._message_cache:
-            self._message_cache[key] = (target, self._message_cache[key][1])
+            self._message_cache[key] = (target, *self._message_cache[key][1:])
         self._note_turn_message(event, target)
 
     def _note_handled(self, event: Event) -> None:
@@ -2344,7 +2317,11 @@ class HostedChannel(BaseChannel):
         if not verdict.allowed:
             return Disposition.rejected("policy_denied", verdict.reason)
 
-        text = render_content(event.content)
+        # The record's text is put together as the text of a turn is: the
+        # body is the gateway's (notes.from_platform), and the names of the
+        # files in front of it are defused. OBSERVED_TEXT_COMPOSED says so
+        # to the tool that shows the record.
+        text = notes.from_platform(render_content(event.content))
         attachments = describe_attachments(event)
         if attachments:
             text = f"{attachments}\n\n{text}" if text else attachments
@@ -2368,6 +2345,7 @@ class HostedChannel(BaseChannel):
             metadata={
                 "thread_ts": thread_id,
                 "connection_id": str(event.connection_id),
+                OBSERVED_TEXT_COMPOSED: "1",
             },
         )
         config = self._config()
@@ -2384,11 +2362,9 @@ class HostedChannel(BaseChannel):
 __all__ = [
     "HostedChannel",
     "MessagesRead",
-    "answer_note",
     "author_note",
     "describe_attachments",
     "describe_author",
     "render_content",
-    "thread_note",
     "written_to_agent",
 ]

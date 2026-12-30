@@ -328,12 +328,18 @@ the system actor with a person as cause as "Nerve for <person>".
 ### Who wrote a message
 
 Several people can write in one session, so the agent gets the name of the
-person with each message of the web chat. The name is in the note with the
-current time that Nerve adds after the text of the message:
+person with each message of the web chat. The name is in a [note](notes.md)
+that Nerve puts in front of the text of the message:
 
 ```
-<system-reminder>Message from: Alice Example. Current time: 2026-03-02 10:00 CET</system-reminder>
+[nerve:KEY written by Alice Example]
+hello
+
+[nerve:KEY time 2026-03-02 10:00 CET]
 ```
+
+A name that is not made of the characters of a note stands on the line after
+the note, as the person wrote it.
 
 - A message that goes into a running turn has the note too, and so has a
   message that a person sends with `POST /api/chat` or `agent_send`. An

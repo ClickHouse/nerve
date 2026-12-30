@@ -3,6 +3,11 @@ poll_all_sources, read_source.
 
 These read consumer cursors and source-run logs from ctx.db; they don't
 trigger any actual sync work (that's the cron-driven source runners).
+
+The three tools that return records are ``composed``: a hosting platform
+builds the records of a hosted source and, when it gave the key, can write
+notes into them (:func:`nerve.notes.from_platform`). The records of every
+other source are defused here.
 """
 
 from __future__ import annotations
@@ -12,7 +17,8 @@ import logging
 import sys
 from datetime import datetime, timezone
 
-from nerve.agent.tools.registry import ToolContext, ToolResult, ToolSpec
+from nerve import notes
+from nerve.agent.tools.registry import ToolContext, ToolResult, ToolSpec, defuse_text
 from nerve.agent.tools.schemas import (
     LIST_SOURCES_SCHEMA,
     POLL_ALL_SOURCES_SCHEMA,
@@ -67,12 +73,44 @@ def _format_relative_time(iso_ts: str) -> str:
         return iso_ts
 
 
-def _format_source_batch(messages: list[dict], source: str | None = None) -> str:
-    """Format a batch of source messages for agent consumption."""
+def _hosted_sources(ctx: ToolContext) -> frozenset[str]:
+    """The names of the sources whose records come from the channel gateway.
+
+    A stored record does not say how it came. Its source does: a hosted source
+    has the name of its provider, and the settings say which providers are
+    hosted. Without settings no source is, so every record is defused.
+
+    The messages that a channel collected (``<channel>:observed``) are not
+    among them: Nerve builds such a record itself, around the text of the
+    message. The record says when its text was put together from defused
+    pieces (:data:`~nerve.channels.base.OBSERVED_TEXT_COMPOSED`).
+    """
+    if ctx.config is None:
+        return frozenset()
+    # Imported here: nerve.channels imports the engine.
+    from nerve.channels.hosted.sources import hosted_sources
+
+    return frozenset(hosted_sources(ctx.config))
+
+
+def _format_source_batch(
+    messages: list[dict], source: str | None = None, *, hosted: frozenset[str] = frozenset(),
+) -> str:
+    """Format a batch of source messages for agent consumption.
+
+    ``hosted``: the hosted sources (:func:`_hosted_sources`). Of their
+    records stays what :func:`nerve.notes.from_platform` leaves. Every other
+    record is defused, all of its fields. Only the text of a collected
+    message that its channel composed stays as the channel made it
+    (:data:`~nerve.channels.base.OBSERVED_TEXT_COMPOSED`): its other fields,
+    such as the names in its summary, are defused.
+    """
+    # Imported here: nerve.channels imports the engine.
+    from nerve.channels.base import OBSERVED_TEXT_COMPOSED
     count = len(messages)
     header = f"## {count} message(s)"
     if source:
-        header += f" from **{source}**"
+        header += f" from **{notes.defuse(source)}**"
 
     parts = [header, "", _UNTRUSTED_DATA_WARNING, ""]
     if any(m.get("source") == _LINEAR_SOURCE for m in messages):
@@ -85,24 +123,39 @@ def _format_source_batch(messages: list[dict], source: str | None = None) -> str
         relative = _format_relative_time(timestamp)
         rowid = m.get("rowid", "?")
 
-        parts.append(f"### [{i}/{count}] {src}: {summary}")
-        parts.append(f"**Type:** {record_type} | **Time:** {timestamp} ({relative}) | **seq:** {rowid}")
+        record = [f"### [{i}/{count}] {src}: {summary}"]
+        record.append(f"**Type:** {record_type} | **Time:** {timestamp} ({relative}) | **seq:** {rowid}")
 
         metadata = m.get("metadata")
         generic = record_data(metadata)
         if generic is not None:
             # The data of a generic hosted source, every member as it came.
             schema, data = generic
-            parts.append(f"**Schema:** {schema}")
-            parts.append(f"**Data:** {json.dumps(data, ensure_ascii=False, separators=(',', ':'))}")
+            data_text = json.dumps(data, ensure_ascii=False, separators=(",", ":"))
+            record.append(f"**Schema:** {schema}")
+            # Defused as JSON, which the defusing of the whole record then leaves.
+            how = notes.from_platform if src in hosted else notes.defuse
+            record.append(f"**Data:** {defuse_text(data_text, how)}")
         elif metadata and isinstance(metadata, dict):
-            interesting = {k: v for k, v in metadata.items() if v and k not in ("message_id",)}
+            interesting = {
+                k: v for k, v in metadata.items()
+                if v and k not in ("message_id", OBSERVED_TEXT_COMPOSED)
+            }
             if interesting:
                 meta_str = ", ".join(f"{k}={v}" for k, v in interesting.items())
-                parts.append(f"**Metadata:** {meta_str}")
+                record.append(f"**Metadata:** {meta_str}")
 
-        parts.append("")
-        parts.append(m.get("content", ""))
+        head, content = "\n".join(record), m.get("content", "")
+        composed = (
+            str(src).endswith(":observed") and isinstance(metadata, dict)
+            and metadata.get(OBSERVED_TEXT_COMPOSED) == "1"
+        )
+        if src in hosted:
+            parts.append(notes.from_platform(f"{head}\n\n{content}"))
+        elif composed:
+            parts.append(f"{notes.defuse(head)}\n\n{content}")
+        else:
+            parts.append(notes.defuse(f"{head}\n\n{content}"))
         parts.append("")
         parts.append("---")
         parts.append("")
@@ -238,9 +291,9 @@ async def poll_source_handler(ctx: ToolContext, args: dict) -> ToolResult:
     )
 
     if not messages:
-        return ToolResult.text(f"No new messages from {source}.")
+        return ToolResult.text(f"No new messages from {notes.defuse(source)}.")
 
-    output = _format_source_batch(messages, source)
+    output = _format_source_batch(messages, source, hosted=_hosted_sources(ctx))
 
     max_seq = max(m["rowid"] for m in messages)
     ttl = ctx.config.sync.consumer_cursor_ttl_days if ctx.config else 2
@@ -255,6 +308,7 @@ async def poll_all_sources_handler(ctx: ToolContext, args: dict) -> ToolResult:
 
     consumer = args["consumer"]
     limit = int(args.get("limit", 50))
+    hosted = _hosted_sources(ctx)
     ttl = ctx.config.sync.consumer_cursor_ttl_days if ctx.config else 2
 
     counts = await ctx.db.get_source_message_counts()
@@ -274,9 +328,9 @@ async def poll_all_sources_handler(ctx: ToolContext, args: dict) -> ToolResult:
             all_messages.extend(messages)
             max_seq = max(m["rowid"] for m in messages)
             await ctx.db.set_consumer_cursor(consumer, source_name, max_seq, ttl_days=ttl)
-            source_stats.append(f"{source_name}: {len(messages)} new")
+            source_stats.append(f"{notes.defuse(source_name)}: {len(messages)} new")
         else:
-            source_stats.append(f"{source_name}: 0 new")
+            source_stats.append(f"{notes.defuse(source_name)}: 0 new")
 
     if not all_messages:
         summary = "No new messages.\n\n" + "\n".join(f"- {s}" for s in source_stats)
@@ -284,7 +338,7 @@ async def poll_all_sources_handler(ctx: ToolContext, args: dict) -> ToolResult:
 
     all_messages.sort(key=lambda m: m.get("rowid", 0))
 
-    output = _format_source_batch(all_messages)
+    output = _format_source_batch(all_messages, hosted=hosted)
     output += f"\n**Summary:** {', '.join(source_stats)}"
 
     return ToolResult.text(output)
@@ -306,9 +360,9 @@ async def read_source_handler(ctx: ToolContext, args: dict) -> ToolResult:
     )
 
     if not messages:
-        return ToolResult.text(f"No messages found in {source}.")
+        return ToolResult.text(f"No messages found in {notes.defuse(source)}.")
 
-    output = _format_source_batch(messages, source)
+    output = _format_source_batch(messages, source, hosted=_hosted_sources(ctx))
 
     if messages:
         oldest_seq = min(m["rowid"] for m in messages)
@@ -337,6 +391,7 @@ POLL_SOURCE_SPEC = ToolSpec(
     description="Poll new messages from a sync source using a persistent consumer cursor. Advances the cursor.",
     input_schema=POLL_SOURCE_SCHEMA,
     handler=poll_source_handler,
+    composed=True,
 )
 
 POLL_ALL_SOURCES_SPEC = ToolSpec(
@@ -344,6 +399,7 @@ POLL_ALL_SOURCES_SPEC = ToolSpec(
     description="Poll new messages from ALL sync sources at once using a persistent consumer cursor. Returns combined batch.",
     input_schema=POLL_ALL_SOURCES_SCHEMA,
     handler=poll_all_sources_handler,
+    composed=True,
 )
 
 READ_SOURCE_SPEC = ToolSpec(
@@ -351,6 +407,7 @@ READ_SOURCE_SPEC = ToolSpec(
     description="Browse historical messages from a sync source (no cursor advancement). For debugging or review.",
     input_schema=READ_SOURCE_SCHEMA,
     handler=read_source_handler,
+    composed=True,
 )
 
 

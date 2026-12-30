@@ -31,6 +31,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from nerve import __version__ as nerve_version
+from nerve import notes
 from nerve.agent.agents import AgentRegistry
 from nerve.agent.agents.errors import (
     AgentNotFound,
@@ -88,7 +89,6 @@ from nerve.agent.plan_summary import summarize_plan
 from nerve.agent.prompts import (
     build_session_preamble,
     build_system_prompt,
-    current_time_str,
     memory_unavailable_note,
     prepend_session_preamble,
     set_skill_manager,
@@ -108,9 +108,8 @@ from nerve.agent.streaming import TurnListener, broadcaster
 from nerve.agent.turn_clock import (
     NextRunFn,
     TurnClock,
-    format_time,
     local_zone,
-    next_run_sentence,
+    next_run_fact,
 )
 from nerve.agent.tools import (
     ToolContext,
@@ -185,15 +184,6 @@ _SURROGATE_RE = re.compile(r"[\ud800-\udfff]")
 #: client, another ASGI server), a session starts after this wait.
 CODEX_MCP_SERVING_WAIT_SECONDS = 30.0
 
-# Injected as an internal turn when a session is resumed after a
-# ``nerve restart --resume`` (see AgentEngine.resume_enrolled_sessions).
-_RESUME_AFTER_RESTART_PROMPT = (
-    "The Nerve daemon was restarted while you were in the middle of a task. "
-    "Continue from where you left off — pick up the work you were doing before "
-    "the restart. If you triggered the restart yourself, confirm it succeeded "
-    "and carry on."
-)
-
 # Sent to the session's clients when run() refuses a turn during a drain.
 _NOT_ACCEPTING_TURNS_MESSAGE = (
     "Nerve is shutting down and did not run this message. "
@@ -260,14 +250,19 @@ class TurnOptions:
     native conversation. When it cannot, the turn fails with
     :class:`~nerve.agent.backends.base.ContextLostError`, and no new
     conversation starts. ``note``: text added to the model's input of the
-    turn, not stored, as the time note is. ``delivery``: the delivery event
-    of the message, written into the turn's records.
+    turn, not stored, as the time note is. Its writer builds it from notes
+    (:mod:`nerve.notes`). ``delivery``: the delivery event of the message,
+    written into the turn's records. ``composed``: the writer of the turn's
+    text built it from notes and defused the text of other people in it
+    (a channel, a prompt of Nerve itself). Without it the text is somebody's
+    message, and the engine defuses it whole before the model reads it.
     """
 
     strict_resume: bool = False
     note: str | None = None
     delivery: int | None = None
     task: asyncio.Task | None = None
+    composed: bool = False
 
 
 _TURN_OPTIONS: contextvars.ContextVar[TurnOptions | None] = contextvars.ContextVar(
@@ -278,11 +273,12 @@ _TURN_OPTIONS: contextvars.ContextVar[TurnOptions | None] = contextvars.ContextV
 @contextlib.contextmanager
 def turn_options(
     *, strict_resume: bool = False, note: str | None = None, delivery: int | None = None,
+    composed: bool = False,
 ) -> Iterator[None]:
     """Give the runs that the current task makes in the block these options.
     A task that the run starts (a title, the idle watcher) does not get them."""
     token = _TURN_OPTIONS.set(
-        TurnOptions(strict_resume, note, delivery, asyncio.current_task()),
+        TurnOptions(strict_resume, note, delivery, asyncio.current_task(), composed),
     )
     try:
         yield
@@ -490,6 +486,8 @@ class _Steer:
     turn_over: bool = False
     # The note of its sender (TurnOptions.note).
     note: str | None = None
+    # Its sender composed its text (TurnOptions.composed).
+    composed: bool = False
     # The client it went to.
     client: Any = None
 
@@ -2712,6 +2710,10 @@ class AgentEngine:
                 memory_budget_bytes=self.config.memory.hot_budget_bytes,
                 # Hosted Slack posts <@ID> as a mention; self-hosted does not.
                 slack_mentions=bool(self.config.slack_hosted),
+                # The lines of the two kinds of notes that only some
+                # instances and backends write.
+                notes_star=bool(self.config.sessions.star_project_hook),
+                notes_retry=backend.name == "antigravity",
             )
 
             # Observer sessions of a review loop get a context block so the
@@ -4071,7 +4073,7 @@ class AgentEngine:
             pending.pop(session_id, None)
 
     async def _run_requeued(self, session_id: str, steer: _Steer) -> TurnResult:
-        with turn_options(note=steer.note):
+        with turn_options(note=steer.note, composed=steer.composed):
             return await self._run_turn(
                 session_id, steer.content, steer.source, steer.channel,
                 steer.model, images=steer.images, image_refs=steer.image_refs,
@@ -4129,12 +4131,14 @@ class AgentEngine:
             created_at=_iso_now(),
             client=client,
             note=_current_turn_options().note,
+            composed=_current_turn_options().composed,
         )
         # Listed before the request: the runtime can deliver it before the
         # request returns.
         pending.setdefault(session_id, []).append(steer)
         text = self._with_time_note(
             user_message, images, sender=web_sender_name(actor, channel),
+            composed=steer.composed,
         )
         turn = TurnInput(
             text="\n\n".join(part for part in (text, steer.note) if part), images=images,
@@ -4181,26 +4185,30 @@ class AgentEngine:
         clock: TurnClock | None = None,
         *,
         sender: str = "",
+        composed: bool = False,
     ) -> str:
-        """``text`` with the wall-clock reminder of a turn's input: of the
-        message that starts a turn (``_run_inner``) and of a steered one.
-        ``clock``: the clock of the turn that the message starts; the note
-        then gives its start time and the next run of its cron job.
-        ``sender``: the name of the person who wrote the message (see
-        :func:`~nerve.agent.prompts.web_sender_name`), which the note then
-        gives first."""
+        """``text`` with the notes of a turn's input: of the message that
+        starts a turn (``_run_inner``) and of a steered one. The ``time``
+        note stands after the message. ``clock``: the clock of the turn
+        that the message starts; the note then gives its start time and the
+        next run of its cron job. ``sender``: the name of the person who
+        wrote the message (see :func:`~nerve.agent.prompts.web_sender_name`),
+        in a ``written by`` note in front of it. ``composed``: the writer of
+        ``text`` built it from notes; else it is somebody's message, and it
+        is defused here (:func:`nerve.notes.defuse`)."""
         if not (text or images):
             return text
         if clock is None:
-            now = current_time_str(self.config.timezone)
+            now = notes.when(datetime.now(timezone.utc), local_zone(self.config.timezone))
             next_run = ""
         else:
-            now = format_time(clock.started, clock.zone)
-            sentence = next_run_sentence(clock.next_run_time(), clock.zone, clock.started)
-            next_run = f".{sentence}" if sentence else ""
-        who = f"Message from: {sender}. " if sender else ""
-        note = f"<system-reminder>{who}Current time: {now}{next_run}</system-reminder>"
-        return f"{text}\n\n{note}" if text else note
+            now = notes.when(clock.started, clock.zone)
+            next_run = next_run_fact(clock.next_run_time(), clock.zone, clock.started)
+        return notes.compose(
+            before=[notes.written_by(sender)] if sender else [],
+            text=text, composed=composed,
+            after=[notes.note("time", f"{now}{next_run}")],
+        )
 
     async def _deliver_steer(
         self, session_id: str, event: SteerDelivered, st: _TurnState,
@@ -4922,19 +4930,20 @@ class AgentEngine:
                 continue
             try:
                 logger.info("Resume-after-restart: continuing session %s", sid)
-                await self.run(
-                    session_id=sid,
-                    user_message=_RESUME_AFTER_RESTART_PROMPT,
-                    source=session.get("source") or "web",
-                    internal=True,
-                    # The trigger is the instance's own, and `internal` keeps
-                    # it out of the transcript anyway. Whoever was talking to
-                    # the session keeps their messages; the continuation is
-                    # the assistant's.
-                    actor=self.db.system_actor,
-                    # Its reply goes to the session's chat only.
-                    chat_only=True,
-                )
+                with turn_options(composed=True):
+                    await self.run(
+                        session_id=sid,
+                        user_message=notes.note("restarted"),
+                        source=session.get("source") or "web",
+                        internal=True,
+                        # The trigger is the instance's own, and `internal` keeps
+                        # it out of the transcript anyway. Whoever was talking to
+                        # the session keeps their messages; the continuation is
+                        # the assistant's.
+                        actor=self.db.system_actor,
+                        # Its reply goes to the session's chat only.
+                        chat_only=True,
+                    )
                 resumed += 1
             except Exception as e:
                 logger.warning(
@@ -6658,7 +6667,10 @@ class AgentEngine:
             # In the web chat the reminder also names the person who wrote the
             # message. An internal trigger is no one's message.
             sender = "" if internal else web_sender_name(actor, channel)
-            query_text = self._with_time_note(user_message, images, clock, sender=sender)
+            query_text = self._with_time_note(
+                user_message, images, clock, sender=sender,
+                composed=_current_turn_options().composed,
+            )
             # A note of the sender of the turn (spawned sessions: the spend
             # so far; a skill that the person started), not stored either.
             turn_note = _current_turn_options().note
@@ -6697,7 +6709,7 @@ class AgentEngine:
             turn_input = TurnInput(text=query_text, images=images)
 
             def _with_session_preamble(base: TurnInput) -> TurnInput:
-                # Leading session-context block (static-prompt mode): the
+                # Leading block of the `context` note (static-prompt mode): the
                 # session id and the frozen recall that the shared system
                 # prompt leaves out. Rendered at client build; popped here
                 # so it ships exactly once — with the FIRST user message of

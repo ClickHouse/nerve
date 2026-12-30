@@ -30,6 +30,7 @@ from telegram import ForceReply, InlineKeyboardButton, InlineKeyboardMarkup, Upd
 from telegram.constants import ChatAction, ParseMode
 from telegram.ext import Application, CallbackQueryHandler, CommandHandler, MessageHandler, MessageReactionHandler, filters
 
+from nerve import notes
 from nerve.agent.engine import NotAcceptingTurnsError
 from nerve.channels.archives import (
     IMAGE_EXT_TO_MIME,
@@ -159,15 +160,8 @@ def _md_to_tg_html(text: str) -> str:
 
 
 def _format_forward_context(message: Any) -> str:
-    """Extract forward origin info from a Telegram message.
-
-    Returns a prefix string like:
-        [Forwarded from Иван Иванов]
-        [Forwarded from Новости]
-        [Forwarded from hidden user "Аноним"]
-
-    Returns empty string if the message is not forwarded.
-    """
+    """The note of a forwarded message, with the name of its origin (see
+    :func:`nerve.notes.forwarded`), or "" when the message is not forwarded."""
     origin = getattr(message, "forward_origin", None)
     if not origin:
         return ""
@@ -179,75 +173,60 @@ def _format_forward_context(message: Any) -> str:
         if user:
             name = getattr(user, "first_name", "") or ""
             last = getattr(user, "last_name", "") or ""
-            full = f"{name} {last}".strip() or "unknown"
+            full = f"{name} {last}".strip()
             username = getattr(user, "username", None)
             if username:
-                return f'[Forwarded from {full} (@{username})]'
-            return f'[Forwarded from {full}]'
+                full = f"{full} (@{username})".strip()
+            return notes.forwarded("a person", full)
 
     elif origin_type == "hidden_user":
-        name = getattr(origin, "sender_user_name", None) or "unknown"
-        return f'[Forwarded from hidden user "{name}"]'
+        return notes.forwarded("a hidden user", getattr(origin, "sender_user_name", None))
 
     elif origin_type == "chat":
         chat = getattr(origin, "sender_chat", None)
         if chat:
-            title = getattr(chat, "title", None) or "unknown chat"
-            return f'[Forwarded from chat "{title}"]'
+            return notes.forwarded("a chat", getattr(chat, "title", None))
 
     elif origin_type == "channel":
         chat = getattr(origin, "chat", None)
         if chat:
-            title = getattr(chat, "title", None) or "unknown channel"
-            return f'[Forwarded from channel "{title}"]'
+            return notes.forwarded("a channel", getattr(chat, "title", None))
 
-    return "[Forwarded message]"
+    return notes.forwarded()
 
 
-def _format_reply_context(message: Any) -> str:
-    """Extract reply-to context and quote from a Telegram message.
+# How much of the replied-to message, and of a message with a reaction, the
+# turn quotes.
+_MAX_REPLY_QUOTE = 500
+_MAX_REACTION_QUOTE = 200
 
-    Returns a prefix string like:
-        [Reply to assistant: "original text here"]
-        [Quoted: "selected portion"]
 
-    Returns empty string if the message is not a reply.
+def _format_reply_context(message: Any, *, own: bool = False) -> str:
+    """The note of a reply, with the replied-to text as a quote (see
+    :func:`nerve.notes.reply_to`), or "" when the message is not a reply.
+
+    *own*: the bot wrote the replied-to message. The part of it that the
+    person selected, when there is one, follows in a note of its own: the
+    session may never have seen the message that the part is from.
     """
     reply = getattr(message, "reply_to_message", None)
     if not reply:
         return ""
 
-    parts: list[str] = []
+    name = getattr(getattr(reply, "from_user", None), "first_name", None)
 
-    # Determine sender label
-    from_user = getattr(reply, "from_user", None)
-    if from_user and getattr(from_user, "is_bot", False):
-        sender = "assistant"
-    elif from_user:
-        sender = getattr(from_user, "first_name", None) or "user"
-    else:
-        sender = "user"
-
-    # Original message text
     original = getattr(reply, "text", None) or getattr(reply, "caption", None) or ""
-    if original:
-        display = original if len(original) <= 500 else original[:500] + "…"
-        parts.append(f'[Reply to {sender}: "{display}"]')
-    else:
-        parts.append(f"[Reply to {sender}'s message]")
-
-    # Quote (manually selected text)
-    quote = getattr(message, "quote", None)
-    if quote:
-        quote_text = getattr(quote, "text", None)
-        if quote_text:
-            parts.append(f'[Quoted: "{quote_text}"]')
-
-    return "\n".join(parts)
+    context = notes.reply_to(name, original[:_MAX_REPLY_QUOTE], own=own)
+    if len(original) > _MAX_REPLY_QUOTE:
+        context += "\n" + notes.note("cut")
+    selected = getattr(getattr(message, "quote", None), "text", None)
+    if selected:
+        context += "\n" + notes.reply_to(name, selected, own=own, part=True)
+    return context
 
 
 # Media that is not a photo, a sticker or a document, as (message attribute,
-# label in the turn), and the file name each is saved under when Telegram
+# label; the turn has it in lower case), and the file name each is saved under when Telegram
 # gives none. A GIF is left out: Telegram sets ``document`` on it as well,
 # so it is read as a document.
 _MEDIA_LABELS: tuple[tuple[str, str], ...] = (
@@ -284,16 +263,14 @@ def _describe_telegram_attachment(message: Any) -> str:
     return ""
 
 
-# Put before the transcript of a voice message sent alone, which the channel
-# has already shown the person (see TelegramChannel._echo_transcript).
-_TRANSCRIPT_NOTE = (
-    "[Voice message transcript, made on this machine. The person already sees "
-    "it above your reply, so do not repeat it]"
-)
-
 def _format_size(size: int) -> str:
     """A file size as the attachment lines show it: KB below 1 MB, MB above."""
     return f"{size / 1024:.0f} KB" if size < 1_000_000 else f"{size / 1_000_000:.1f} MB"
+
+
+def _shown_path(saved: Path | None) -> str | None:
+    """The path of a saved file as its note takes it."""
+    return str(saved) if saved is not None else None
 
 
 def _media_duration(media: Any) -> str:
@@ -915,6 +892,11 @@ class TelegramChannel(BaseChannel):
     Delegates session management and agent execution to the ChannelRouter.
     """
 
+    # The text of a message is put together here from notes, so every piece
+    # of it that somebody else wrote is defused here too: the engine takes
+    # the text as it is.
+    composes_notes = True
+
     def __init__(
         self, config: Callable[[], NerveConfig], router: ChannelRouter,
     ):
@@ -937,8 +919,9 @@ class TelegramChannel(BaseChannel):
         # Media group (album) collection: group_id -> list of updates
         self._media_groups: dict[str, list[Update]] = {}
         self._media_group_tasks: dict[str, asyncio.Task] = {}
-        # Message cache for reaction context: message_id -> (chat_id, text_snippet)
-        self._message_cache: collections.OrderedDict[int, tuple[int, str]] = (
+        # Message cache for reaction context: message_id -> (chat_id,
+        # text_snippet, whether the snippet is only the start of the text)
+        self._message_cache: collections.OrderedDict[int, tuple[int, str, bool]] = (
             collections.OrderedDict()
         )
         self._message_cache_max = 200
@@ -1557,10 +1540,10 @@ class TelegramChannel(BaseChannel):
 
     def _cache_message(self, message_id: int, chat_id: int, text: str) -> None:
         """Store a message snippet in the LRU cache for reaction lookups."""
-        snippet = text[:200] if text else ""
+        snippet = text[:_MAX_REACTION_QUOTE] if text else ""
         if not snippet:
             return
-        self._message_cache[message_id] = (chat_id, snippet)
+        self._message_cache[message_id] = (chat_id, snippet, len(text) > len(snippet))
         # Move to end (most recent) and evict oldest if over limit
         self._message_cache.move_to_end(message_id)
         while len(self._message_cache) > self._message_cache_max:
@@ -2420,37 +2403,31 @@ class TelegramChannel(BaseChannel):
             return None
         return path
 
-    def _describe_media(self, message: Any) -> str:
-        """The line naming a voice message, audio, video or video note, else "".
+    def _describe_media(self, message: Any, saved: Path | None = None) -> str:
+        """The note of a voice message, audio, video or video note, else "".
 
-        Read without a download, so it is the same whether or not the file
-        was saved.
+        Read without a download. *saved* is the path of the saved copy.
         """
         for attribute, label in _MEDIA_LABELS:
             media = getattr(message, attribute, None)
             if not media:
                 continue
-            parts: list[str] = []
+            name = ""
             if attribute == "audio":
-                title = " – ".join(
+                name = " – ".join(
                     p for p in (
                         _label_text(getattr(media, "performer", None)),
                         _label_text(getattr(media, "title", None)),
                     ) if p
                 )
-                parts.append(title or _label_text(getattr(media, "file_name", None)))
-            elif attribute == "video":
-                parts.append(_label_text(getattr(media, "file_name", None)))
-            parts.append(_media_duration(media))
+            if attribute in ("audio", "video"):
+                name = name or _label_text(getattr(media, "file_name", None))
             size = getattr(media, "file_size", None) or 0
-            if size:
-                parts.append(_format_size(size))
-            parts.append(getattr(media, "mime_type", None) or "")
-            details = ", ".join(p for p in parts if p)
-            line = f"[{label}: {details}]" if details else f"[{label}]"
-            if size > self._MAX_DOWNLOAD_SIZE:
-                line += "\n(File too large to download)"
-            return line
+            return notes.file(
+                label.lower(), _media_duration(media), _format_size(size) if size else "",
+                name=name, media_type=getattr(media, "mime_type", None), saved=_shown_path(saved),
+                left_out="too large to download" if size > self._MAX_DOWNLOAD_SIZE else "",
+            )
         return ""
 
     async def _transcribe(self, message: Any, session_id: str | None) -> str:
@@ -2550,7 +2527,7 @@ class TelegramChannel(BaseChannel):
         block, a PDF as a document block, text and ZIP contents in the text,
         a sticker as its image. Voice messages, audio and video are named.
         With ``telegram.save_attachments`` on, the file is also saved for
-        *session_id* (see ``_save_attachment``) and the text gives its path,
+        *session_id* (see ``_save_attachment``) and its note gives the path,
         so the agent can open what cannot be read inline. *sticker* is off
         for a replied-to message, whose sticker was never read.
         *inline_documents* off names a document without reading it inline:
@@ -2575,14 +2552,11 @@ class TelegramChannel(BaseChannel):
         if doc_context:
             lines.append(doc_context)
         blocks.extend(doc_blocks)
-        media_line = self._describe_media(message)
+        media_line = self._describe_media(message, saved)
         if media_line:
             lines.append(media_line)
-
-        if saved is not None:
-            if getattr(message, "photo", None):
-                lines.append("[Photo]")
-            lines.append(f"[Saved to {saved}]")
+        if saved is not None and getattr(message, "photo", None):
+            lines.append(notes.file("photo", saved=str(saved)))
         return blocks, "\n".join(lines)
 
     async def _extract_image(
@@ -2620,13 +2594,16 @@ class TelegramChannel(BaseChannel):
         set_name = sticker.set_name or ""
         file_id = sticker.file_id
 
-        # Build human-readable context
+        # The ID is what the send_sticker tool takes
         parts = []
         if emoji:
             parts.append(emoji)
         if set_name:
             parts.append(f'set "{set_name}"')
-        context = f'[Sticker: {", ".join(parts)}, file_id: {file_id}]'
+        fact = f"id {file_id}" if notes.fits(file_id) else ""
+        if not fact:
+            parts.append(f"id {file_id}")
+        context = notes.file("sticker", fact, name=", ".join(parts))
 
         # Download image — static stickers are WEBP; animated/video use thumbnail
         image: dict[str, str] | None = None
@@ -2697,7 +2674,7 @@ class TelegramChannel(BaseChannel):
         - Other: blocks=[], context has metadata only.
 
         *saved* is the document's saved copy, read instead of a second download.
-        *inline* off returns the metadata line alone, without a download.
+        *inline* off returns the note of the file alone, without a download.
         """
         doc = getattr(message, "document", None)
         if not doc:
@@ -2711,11 +2688,18 @@ class TelegramChannel(BaseChannel):
             ext = "." + file_name.rsplit(".", 1)[-1].lower()
 
         size_str = _format_size(size)
-        meta_line = f"[Document: {file_name} ({size_str}, {mime or 'unknown type'})]"
+
+        def describe(**content: str) -> str:
+            return notes.file(
+                "document", size_str, name=file_name, media_type=mime, saved=_shown_path(saved),
+                **content,
+            )
+
+        meta_line = describe()
 
         # -- Too large to download via Bot API --
         if size > self._MAX_DOWNLOAD_SIZE:
-            return [], f"{meta_line}\n(File too large to download)"
+            return [], describe(left_out="too large to download")
 
         if not inline:
             return [], meta_line
@@ -2728,11 +2712,11 @@ class TelegramChannel(BaseChannel):
         )
         if is_text:
             if size > self._MAX_TEXT_SIZE:
-                return [], f"{meta_line}\n(Text file too large to display — {size_str})"
+                return [], describe(left_out="text too large to inline")
             try:
                 data = await self._file_bytes(doc, saved)
                 content = data.decode("utf-8", errors="replace")
-                return [], f"{meta_line}\n```\n{content}\n```"
+                return [], describe(inline=content)
             except Exception as e:
                 logger.warning("Failed to download text document %s: %s", file_name, e)
                 return [], meta_line
@@ -3004,6 +2988,21 @@ class TelegramChannel(BaseChannel):
             update, update.message.text or update.message.caption or "", turn=turn,
         )
 
+    def _replies_to_bot(self, message: Any) -> bool:
+        """Whether *message* replies to a message of this bot.
+
+        Another bot's message is not the agent's own. While the bot's ID is
+        not known, any bot counts as this one.
+        """
+        author = getattr(getattr(message, "reply_to_message", None), "from_user", None)
+        if not getattr(author, "is_bot", False):
+            return False
+        try:
+            bot_id = self._app.bot.id if self._app is not None else None
+        except Exception:  # noqa: BLE001 - python-telegram-bot raises before initialize()
+            bot_id = None
+        return not isinstance(bot_id, int) or getattr(author, "id", None) == bot_id
+
     async def _deliver_message(
         self, update: Update, text: str, *, session_id: str | None = None,
         turn: _Turn | None = None,
@@ -3027,13 +3026,20 @@ class TelegramChannel(BaseChannel):
         # Cache for reaction lookups (raw text, before reply-context prefix)
         self._cache_message(update.message.message_id, chat_id, text)
 
+        # The words of the person, or of who wrote the forwarded message.
+        # What goes around them below is made of notes, and each helper
+        # defuses what it quotes (see composes_notes).
+        text = notes.defuse(text)
+
         # Prepend forward origin (if forwarded message)
         forward_context = _format_forward_context(update.message)
         if forward_context:
             text = f"{forward_context}\n\n{text}" if text else forward_context
 
         # Prepend reply-to context and quote (if replying to a message)
-        reply_context = _format_reply_context(update.message)
+        reply_context = _format_reply_context(
+            update.message, own=self._replies_to_bot(update.message),
+        )
         if reply_context:
             text = f"{reply_context}\n\n{text}" if text else reply_context
         reply_msg = getattr(update.message, "reply_to_message", None)
@@ -3084,10 +3090,10 @@ class TelegramChannel(BaseChannel):
         if transcript and spoken:
             self._cache_message(update.message.message_id, chat_id, transcript)
             await self._echo_transcript(update.message, transcript, chat_id, landing_session)
-            heard = f"{_TRANSCRIPT_NOTE}\n{transcript}"
+            heard = f"{notes.transcript(shown=True)}\n{notes.defuse(transcript)}"
             text = f"{text}\n\n{heard}" if text else heard
         elif transcript:
-            attachment_context += f"\n[Transcript: {_label_text(transcript)}]"
+            attachment_context += f"\n{notes.transcript()}\n{notes.quote(transcript)}"
         if attachment_context:
             text = f"{attachment_context}\n\n{text}" if text else attachment_context
         if reply_msg:
@@ -3096,7 +3102,7 @@ class TelegramChannel(BaseChannel):
             )
             reply_transcript = await self._transcribe(reply_msg, landing_session)
             if reply_transcript:
-                line = f"[Transcript: {_label_text(reply_transcript)}]"
+                line = f"{notes.transcript()}\n{notes.quote(reply_transcript)}"
                 reply_attachment_context = (
                     f"{reply_attachment_context}\n{line}" if reply_attachment_context else line
                 )
@@ -3200,10 +3206,10 @@ class TelegramChannel(BaseChannel):
             try:
                 stickers = await self._app.bot.get_custom_emoji_stickers(custom_ids)
                 for sticker in stickers:
-                    emojis.append(sticker.emoji or f"[premium:{sticker.custom_emoji_id}]")
+                    emojis.append(sticker.emoji or f"premium emoji {sticker.custom_emoji_id}")
             except Exception as e:
                 logger.warning("Failed to resolve custom emoji: %s", e)
-                emojis.extend(f"[premium:{cid}]" for cid in custom_ids)
+                emojis.extend(f"premium emoji {cid}" for cid in custom_ids)
 
         if not emojis:
             # Reaction removed — ignore for now
@@ -3214,10 +3220,10 @@ class TelegramChannel(BaseChannel):
         # Look up original message text from cache
         cached = self._message_cache.get(message_id)
         if cached:
-            _, original_text = cached
-            text = f'[Reaction: {emoji_str} on message: "{original_text}"]'
+            _, original_text, cut = cached
+            text = notes.reaction(emoji_str, original_text, cut=cut)
         else:
-            text = f"[Reaction: {emoji_str}]"
+            text = notes.reaction(emoji_str)
 
         logger.info("Telegram reaction from %s: %s (msg %d)", chat_id, emoji_str, message_id)
 
@@ -3292,13 +3298,18 @@ class TelegramChannel(BaseChannel):
                 text = caption
                 break
 
+        # As in _deliver_message: only notes and defused text from here on
+        text = notes.defuse(text)
+
         # Prepend forward origin (album forward info is on the first message)
         forward_context = _format_forward_context(updates[0].message)
         if forward_context:
             text = f"{forward_context}\n\n{text}" if text else forward_context
 
         # Prepend reply-to context (album reply info is on the first message)
-        reply_context = _format_reply_context(updates[0].message)
+        reply_context = _format_reply_context(
+            updates[0].message, own=self._replies_to_bot(updates[0].message),
+        )
         if reply_context:
             text = f"{reply_context}\n\n{text}" if text else reply_context
         reply_msg = getattr(updates[0].message, "reply_to_message", None)
@@ -3352,7 +3363,7 @@ class TelegramChannel(BaseChannel):
             )
             reply_transcript = await self._transcribe(reply_msg, landing_session)
             if reply_transcript:
-                line = f"[Transcript: {_label_text(reply_transcript)}]"
+                line = f"{notes.transcript()}\n{notes.quote(reply_transcript)}"
                 reply_attachment_context = (
                     f"{reply_attachment_context}\n{line}" if reply_attachment_context else line
                 )

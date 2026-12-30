@@ -29,6 +29,7 @@ from nerve.agent.tools.registry import (
     ToolRegistry,
     ToolResult,
     ToolSpec,
+    for_model,
 )
 from nerve.agent.tools.claude_sdk_adapter import (
     _shim_schema,
@@ -233,7 +234,7 @@ def _wrap_legacy(spec: ToolSpec) -> SdkMcpTool:
     async def _sdk_handler(args: dict) -> dict:
         ctx = _legacy_ctx()
         result = await spec.handler(ctx, args)
-        return result.to_dict()
+        return for_model(spec, result).to_dict()
 
     return _sdk_handler
 
@@ -258,6 +259,7 @@ __all__ = [
     "build_default_registry",
     "build_session_mcp_server",
     "build_nerve_mcp_server",
+    "for_model",
     "tool",
     # Legacy back-compat
     "init_tools",

@@ -22,6 +22,7 @@ import pytest_asyncio
 from apscheduler.schedulers.base import STATE_PAUSED, STATE_STOPPED
 from apscheduler.triggers.cron import CronTrigger
 
+from nerve import notes
 from nerve.agent.engine import TurnOutcome, TurnResult
 from nerve.cron import service as cron_service
 from nerve.cron.gates import CronGate
@@ -916,7 +917,7 @@ async def test_a_queued_catch_up_runs_each_job_as_it_is_now(held_service, caplog
         await catch_up
 
     ran = [(c.kwargs["job_id"], c.kwargs["prompt"]) for c in svc.engine.run_cron.await_args_list]
-    assert ran == [("edited", "new prompt")]
+    assert ran == [("edited", f"{notes.note('cron', 'edited')}\nnew prompt")]
     assert "Not catching up removed: it is no longer scheduled" in caplog.text
 
 

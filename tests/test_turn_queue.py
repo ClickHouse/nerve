@@ -13,6 +13,7 @@ import contextlib
 
 import pytest
 
+from nerve import notes
 from nerve.agent.agents.errors import AlreadyStarted, NotOwner, QueueEntryNotFound
 from nerve.agent.backends import events as ev
 from nerve.agent.engine import AgentEngine
@@ -62,7 +63,7 @@ class _Client:
         await asyncio.wait_for(_until(), timeout=5)
 
     async def start_turn(self, turn) -> None:
-        self.prompts.append(turn.text.split("\n\n<system-reminder>")[0])
+        self.prompts.append(turn.text.split(f"\n\n[nerve:{notes.key()} time ")[0])
 
     async def receive_turn(self):
         end = self._turn_end = asyncio.Event()

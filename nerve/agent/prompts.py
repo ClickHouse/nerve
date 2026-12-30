@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
 
+from nerve import notes
 from nerve.agent.sessions import INTERACTIVE_SOURCES
 from nerve.identity import Actor
 from nerve.memory import loom_prompts
@@ -1071,15 +1072,6 @@ def onboarding_prompt(
     return prompt
 
 
-def current_time_str(timezone_name: str = "America/New_York") -> str:
-    """Minute-resolution local time, for the per-turn message reminder."""
-    try:
-        tz = ZoneInfo(timezone_name)
-        return datetime.now(tz).strftime("%Y-%m-%d %H:%M %Z")
-    except Exception:
-        return datetime.now().strftime("%Y-%m-%d %H:%M")
-
-
 # The most characters of a name in the note of a message.
 MAX_SENDER_NAME_CHARS = 100
 
@@ -1198,10 +1190,6 @@ def _format_skills_list(skill_summaries: list[dict] | None = None) -> str | None
         lines.append(f"- **{s['name']}** (`{s['id']}`): {desc}")
     return "\n".join(lines)
 
-
-# Wrapper tag for the per-session preamble prepended to a conversation's
-# first user message (see ``prepend_session_preamble``).
-SESSION_CONTEXT_TAG = "session-context"
 
 # The Session Context's "Rendering" line: what the surface a session is read
 # on draws. The web chat renders these fenced-code languages inline
@@ -1408,6 +1396,8 @@ def build_system_prompt(
     code_indexes: list[str] | None = None,
     memory_budget_bytes: int = 0,
     slack_mentions: bool = False,
+    notes_star: bool = False,
+    notes_retry: bool = False,
 ) -> str:
     """Build the system prompt for the agent.
 
@@ -1434,6 +1424,11 @@ def build_system_prompt(
     (:func:`rendering_note`), and ``previews`` the sentences of a sent page.
     ``slack_mentions`` adds the "Mentions" line after it for a session read
     on Slack (:func:`mention_note`).
+
+    The section "Nerve notes" (:func:`nerve.notes.section`) stands in front
+    of the session context: the form in which Nerve tells the agent
+    something, and the list of the kinds. ``notes_star`` and ``notes_retry``
+    add the line of a kind that only some instances and backends write.
 
     ``static=True`` (default) renders a prompt that is byte-identical for
     every session of the same workspace, source and tool set: the
@@ -1477,20 +1472,27 @@ def build_system_prompt(
     excluded_tools = set(excluded_tools or ()) | surface_excluded_tools(rendering_source or source)
     parts: list[str] = []
 
-    # Load identity/soul files
+    # Load identity/soul files. They are the agent's own files, which the
+    # agent and its people write: nothing in them is a note of Nerve or of
+    # the platform, so they are defused (nerve.notes).
     for filename in PROMPT_FILES:
         content = _read_if_exists(workspace / filename)
         if content:
-            parts.append(content)
+            parts.append(notes.defuse(content))
 
-    parts.extend(_read_platform_notes(config_dir))
+    # What whoever runs the instance tells the agent. Each text stands in a
+    # block after a note that says so: only such a text can name kinds of
+    # notes beyond those of the section below, and no file of the workspace
+    # can carry the mark.
+    platform_texts = _read_platform_notes(config_dir)
+    parts.extend(notes.block(notes.written_by_platform(), text) for text in platform_texts)
 
     # MEMORY.md is loaded whole, like the other workspace files: a cut by
     # line count keeps the rules at the end of the file out of every session.
     # A file over its budget gets a line that says so (memory_budget_note).
     memory_content = _read_if_exists(workspace / "MEMORY.md")
     if memory_content:
-        parts.append(memory_content)
+        parts.append(notes.defuse(memory_content))
         over = memory_budget_note(len(memory_content.encode("utf-8")), memory_budget_bytes)
         if over:
             parts.append(over)
@@ -1506,6 +1508,10 @@ def build_system_prompt(
         today = datetime.now(tz).strftime("%Y-%m-%d %Z")
     except Exception:
         today = datetime.now().strftime("%Y-%m-%d")
+
+    parts.append(notes.section(
+        star=notes_star, retry=notes_retry, platform=bool(platform_texts),
+    ))
 
     mentions = mention_note(rendering_source or source, slack_mentions)
     links = f"\n{SLACK_LINK_NOTE}" if (rendering_source or source) == SLACK_MENTION_SOURCE else ""
@@ -1525,7 +1531,7 @@ def build_system_prompt(
 - **Workspace:** {workspace}
 
 Per-session details — this session's id and the memories recalled at \
-session start — are in the `<{SESSION_CONTEXT_TAG}>` block at the top of \
+session start — are in the block of the `context` note at the top of \
 this conversation's first user message.{live}"""
     else:
         context = f"""# Session Context
@@ -1547,7 +1553,8 @@ this conversation's first user message.{live}"""
     # Skills summary (progressive disclosure level 1: name + description only)
     skills_section = _format_skills_list(skill_summaries)
     if skills_section:
-        parts.append(skills_section)
+        # The names and the descriptions come from the files of the skills.
+        parts.append(notes.defuse(skills_section))
 
     if not LIBRARY_TOOLS & excluded_tools:
         parts.append(LIBRARY_GUIDANCE)
@@ -1555,9 +1562,9 @@ this conversation's first user message.{live}"""
     # Recalled memories — legacy (non-static) shape only; the static prompt
     # delivers them via build_session_preamble.
     if not static and (recalled_memories or memory_note):
-        parts.append(_format_recalled_memories(recalled_memories, memory_note))
+        parts.append(notes.defuse(_format_recalled_memories(recalled_memories, memory_note)))
     if not static and code_indexes:
-        parts.append(_format_code_indexes(code_indexes))
+        parts.append(notes.defuse(_format_code_indexes(code_indexes)))
 
     return "\n\n---\n\n".join(parts)
 
@@ -1620,7 +1627,9 @@ def build_session_preamble(
 
 
 def prepend_session_preamble(text: str, preamble: str) -> str:
-    """Prepend ``preamble`` to a user message inside a ``<session-context>``
-    wrapper so the model can tell the injected context from the prompt."""
-    block = f"<{SESSION_CONTEXT_TAG}>\n{preamble}\n</{SESSION_CONTEXT_TAG}>"
+    """Prepend ``preamble`` to a user message as the block of a ``context``
+    note, so the model can tell the context that Nerve gives from the
+    message. The recalled memories in it are words of people, so the block
+    is defused: nothing in it can end the block or pass as a note."""
+    block = notes.block(notes.note("context"), preamble)
     return f"{block}\n\n{text}" if text else block

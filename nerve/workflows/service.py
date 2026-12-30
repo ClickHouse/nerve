@@ -58,6 +58,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from nerve import notes
 from nerve.agent.streaming import broadcaster
 from nerve.db.usage import estimate_turn_cost
 from nerve.db.workflow_runs import ACTIVE_STATUSES
@@ -85,8 +86,9 @@ ENGINE_BACKENDS = {
 # models. A budgeted run of such a kind needs a priced model.
 PRICED_ENGINES = {ENGINE_CODEX: "codex", ENGINE_ANTIGRAVITY: "antigravity"}
 
-# Spec keys accepted by start_run; everything else is dropped.
-_SPEC_KEYS = {"prompt", "model", "effort", "cwd", "sandbox"}
+# Spec keys accepted by start_run; everything else is dropped. ``gate_texts``:
+# the texts that the gates of a cron job gave the run (a list of strings).
+_SPEC_KEYS = {"prompt", "model", "effort", "cwd", "sandbox", "gate_texts"}
 
 # Valid per-run sandbox overrides (codex-ultracode runs only; refused for
 # claude-workflow), from the most to the least restrictive. The cap of
@@ -293,6 +295,8 @@ class WorkflowRunService:
         if not prompt:
             raise WorkflowRunError("spec.prompt is required and must be non-empty")
         spec["prompt"] = prompt
+        if spec.get("gate_texts"):
+            spec["gate_texts"] = [str(text) for text in spec["gate_texts"]]
         if spec.get("cwd"):
             cwd = Path(str(spec["cwd"])).expanduser()
             try:
@@ -530,6 +534,11 @@ class WorkflowRunService:
         return str(run["spec"].get("cwd") or self.config.workspace)
 
     def _build_prompt(self, run: dict) -> str:
+        """The run's prompt below the note that says that Nerve wrote it. The
+        title and the task are the caller's words, so the prompt is defused;
+        the run needs ``turn_options(composed=True)``. What the gates of a
+        cron job gave the run follows the prompt, each text after a ``gate``
+        note and defused too."""
         spec = run["spec"]
         budget = run.get("budget_usd")
         interval = self.config.workflows.poll_interval_seconds
@@ -565,7 +574,7 @@ class WorkflowRunService:
                 "- Orchestrate with the Workflow tool when the task benefits "
                 "from parallel agents (you are pre-authorized to use it)."
             )
-        return (
+        prompt = (
             f"[Workflow run {run['id']}] {run.get('title') or ''}\n"
             "You are executing a tracked, budget-capped workflow run.\n"
             f"{budget_line}\n"
@@ -577,9 +586,18 @@ class WorkflowRunService:
             "TASK:\n"
             f"{spec['prompt']}"
         )
+        topic = f"workflow run {notes.words(run['id'])}"
+        parts = [f"{notes.written_by_nerve(topic)}\n{notes.defuse(prompt)}"]
+        parts += [
+            f"{notes.note('gate')}\n{notes.defuse(str(text).strip())}"
+            for text in spec.get("gate_texts") or ()
+        ]
+        return "\n\n".join(parts)
 
     async def _execute(self, run_id: str) -> None:
         """Drive one run: session, prompt, terminal transition, journal."""
+        from nerve.agent.engine import turn_options
+
         session_id = self._session_id(run_id)
         current = asyncio.current_task()
         if current is not None:
@@ -644,14 +662,15 @@ class WorkflowRunService:
             await self._broadcast(run)
 
             turns = watches.enter_context(self.engine.watch_turns(session_id))
-            response = await self.engine.run(
-                session_id=session_id,
-                user_message=self._build_prompt(run),
-                source="workflow",
-                model=model,
-                effort_override=str(spec.get("effort") or "") or None,
-                actor=leg_actor,
-            )
+            with turn_options(composed=True):
+                response = await self.engine.run(
+                    session_id=session_id,
+                    user_message=self._build_prompt(run),
+                    source="workflow",
+                    model=model,
+                    effort_override=str(spec.get("effort") or "") or None,
+                    actor=leg_actor,
+                )
 
             # engine.run returns normally even for interrupted, cancelled,
             # or errored turns — classify the outcome before recording it.

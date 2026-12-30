@@ -1,4 +1,4 @@
-import { act, render, screen, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from 'vitest';
 import type { PreviewBundle } from '../../types/preview';
@@ -131,6 +131,24 @@ describe('the Preview tab', () => {
     expect(source.textContent).toBe(entry);
     expect(source.querySelector('img')).toBeNull();
     expect(screen.getByRole('button', { name: 'Show the preview' })).toHaveAttribute('aria-pressed', 'true');
+  });
+
+  it('selects only the source with the select-all keys after a click in it', async () => {
+    await openTab();
+    await userEvent.click(screen.getByRole('button', { name: 'Show the source' }));
+    const source = screen.getByLabelText('Source');
+    await userEvent.click(source);
+    expect(source).toHaveFocus();
+
+    // false: the browser's own select-all does not run.
+    expect(fireEvent.keyDown(source, { key: 'a', ctrlKey: true })).toBe(false);
+    const selection = window.getSelection()!;
+    expect(selection.toString()).toBe(entry);
+    expect(source).toContainElement(selection.anchorNode as HTMLElement);
+
+    // Another key keeps its own action.
+    expect(fireEvent.keyDown(source, { key: 'c', ctrlKey: true })).toBe(true);
+    expect(fireEvent.keyDown(source, { key: 'a' })).toBe(true);
   });
 
   it('reads the description each poll and builds again only when the fingerprint changed', async () => {

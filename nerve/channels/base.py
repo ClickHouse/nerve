@@ -70,7 +70,8 @@ class InboundMessage:
     agent often needs no answer. The router does not show the answer of such
     a turn while the agent writes it, where the channel streams answers: it
     posts no placeholder, and the answer is one message when the turn ends.
-    It also adds :data:`NO_REPLY_NOTE` to the model's input of the turn.
+    It also adds an ``unaddressed`` note (:mod:`nerve.notes`) to the model's
+    input of the turn.
     """
 
     channel_name: str                               # "telegram", "web", "discord"
@@ -103,6 +104,15 @@ class OutboundMessage:
     # message with it, and it refuses a target that names no thread. Of a
     # message that is posted in several parts, the first part is shown.
     also_to_channel: bool = False
+
+
+#: A key of :attr:`ObservedMessage.metadata`. A channel sets it to ``"1"``
+#: when it put ``text`` together as it puts the text of a turn together:
+#: what somebody else wrote is defused, and what the gateway of a hosting
+#: platform built is as :func:`nerve.notes.from_platform` leaves it. A tool
+#: that shows the record then takes its text as it is and defuses its other
+#: fields. Without the key the whole record is defused.
+OBSERVED_TEXT_COMPOSED = "text_composed"
 
 
 @dataclass
@@ -138,19 +148,6 @@ class ObservedMessage:
     metadata: dict[str, Any] = field(default_factory=dict)
 
 
-# What the router adds to the model's input of a turn in which no message is
-# written to the agent (``InboundMessage.written_to_agent``). The text of
-# such a turn does not show that a mention is missing, because a channel
-# leaves the agent's own mention out of every message. It names the
-# ``no_reply`` tool, which keeps the turn's answer out of the conversation.
-# It is fit for the agent.
-NO_REPLY_NOTE = (
-    "[Nerve: nothing in this turn is a direct message to you or mentions you. "
-    "Answer what is meant for you. If nothing needs an answer from you, call "
-    "the no_reply tool, and the turn posts nothing.]"
-)
-
-
 # Why a message that is also for the channel is refused when its target
 # names no thread. It is fit for the agent.
 ALSO_TO_CHANNEL_NEEDS_THREAD = (
@@ -183,6 +180,12 @@ class BaseChannel(abc.ABC):
     ChannelRouter. Channels should never call engine.run() or engine.sessions.*
     directly.
     """
+
+    #: Whether the text of the channel's messages is built from notes
+    #: (:mod:`nerve.notes`), with the words of people in it defused already.
+    #: ``False``: the text is the words of a person with plain lines of the
+    #: channel around them, and the engine defuses it whole.
+    composes_notes: bool = False
 
     @property
     @abc.abstractmethod
