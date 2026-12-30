@@ -934,7 +934,7 @@ Each row has all of these fields. Times are ISO 8601 in UTC. `options`,
 | `priority` | `low`, `normal`, `high` or `urgent` |
 | `status` | One of the `status` values above. A snoozed approval is `pending` |
 | `options` | JSON text of a list of strings: the options of a question, or the option values of an approval. `null` for a `notify` and for a question without options |
-| `answer` | The answer as text, or `null` |
+| `answer` | The answer as text, or `null`. On a card that a review loop closed: `decided:` and the decision, such as `decided:accept`, or `superseded` when a new card took its place |
 | `answered_by` | Where the answer came from: `web`, `telegram`, `slack`, `mcp`, or `review-loop` when a review loop closed its own card. `null` without an answer |
 | `answered_at` | The time of the answer, or `null`. On a `pending` approval: an answer is running |
 | `answered_by_actor_id` | Who answered, an actor id for [`GET /api/actors`](#actors). On a `pending` approval: who snoozed it last. `null` without an answer, and for an answer from a chat channel that names no person |
@@ -965,6 +965,10 @@ or `expires_at`: read the row for them. A silenced row has `silenced: true`,
 and an approval that comes back after a snooze has `redelivered: true` and
 `redelivery_count`.
 
+The event comes before the list has the row: the list has it after the delivery
+to all channels, which can take some seconds with Slack or Telegram.
+`GET /api/notifications/{id}` has it at once.
+
 #### `GET /api/notifications/{id}`
 
 One row, with the same fields and types as in the list, also `session_title`.
@@ -993,6 +997,11 @@ can have its own: a review loop uses, for example, `accept`, `iterate:2`,
 `abandon` and `remind_4h`. The row becomes `answered` also when the action
 fails or does not know the value. The response is then the same, and the
 `notification_answered` event has `dispatch_ok: false`.
+
+A review loop closes its card while the action runs. After the answer `accept`,
+the row has `answer: "decided:accept"` and `answered_by: "review-loop"`, and two
+`notification_answered` events go out: the first with these two values and
+without `dispatch_ok`, the second with `accept`, `web` and `dispatch_ok: true`.
 
 `snooze_24h`, and `remind_4h` for a review loop, keep the approval `pending`,
 with `answer` `null`. `redeliver_at` is the time when it comes back, and
