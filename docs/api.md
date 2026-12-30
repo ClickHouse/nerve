@@ -985,10 +985,11 @@ Response: { "notification_id": "…", "answered": true }
 ```
 
 **A question** takes any text, also text that is not in `options`. The row
-becomes `answered`, and the session that asked gets the message
-`[Answer to: <title>]`, an empty line and the answer. It goes into the running
-turn when that turn takes messages, else it runs as a turn of its own. For an
-external, archived or missing session, the answer is only stored.
+becomes `answered`, and the session that asked gets a message: the
+[note](notes.md) `question <id> answered`, the question's title as a quote, and
+the answer. It goes into the running turn when that turn takes messages, else
+it runs as a turn of its own. For an external, archived or missing session, the
+answer is only stored.
 
 **An approval** takes one of the values in `options`, not a label. The server
 runs the action on the target before it responds, and the session gets no
