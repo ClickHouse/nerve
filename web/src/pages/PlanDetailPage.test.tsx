@@ -129,6 +129,38 @@ describe('PlanDetailPage summary', () => {
   });
 });
 
+describe('PlanDetailPage notes', () => {
+  it('shows what the agent changed above the plan of a new version', async () => {
+    getPlan.mockResolvedValue(plan({
+      version: 2, parent_plan_id: 'plan-0', content: 'Ship it in two PRs', change_note: 'Split the PR.',
+    }));
+    renderPage();
+    const note = await screen.findByText('Split the PR.');
+    expect(note.parentElement).toHaveTextContent('What changedSplit the PR.');
+    // The summary repeats the first lines of the plan above both.
+    const [, content] = screen.getAllByText('Ship it in two PRs');
+    expect(note.compareDocumentPosition(content)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+    expect(screen.queryByText('Revision feedback')).not.toBeInTheDocument();
+  });
+
+  it('keeps the words of the reviewer apart from the note of the agent', async () => {
+    getPlan.mockResolvedValue(plan({
+      version: 2, change_note: 'Split the PR.', feedback: 'Add tests.',
+    }));
+    renderPage();
+    const request = await screen.findByText('Add tests.');
+    expect(request.parentElement).toHaveTextContent('Revision feedbackAdd tests.');
+    expect(screen.getByText('Split the PR.').parentElement).toHaveTextContent('What changedSplit the PR.');
+  });
+
+  it('shows no note on a first proposal', async () => {
+    getPlan.mockResolvedValue(plan({ change_note: null }));
+    renderPage();
+    await screen.findByTestId('plan-summary');
+    expect(screen.queryByText('What changed')).not.toBeInTheDocument();
+  });
+});
+
 describe('PlanDetailPage reviewer', () => {
   it('names the person who reviewed the plan', async () => {
     getPlan.mockResolvedValue(plan({
