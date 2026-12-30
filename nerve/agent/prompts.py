@@ -1409,6 +1409,7 @@ def build_system_prompt(
     slack_mentions: bool = False,
     notes_star: bool = False,
     notes_retry: bool = False,
+    library_offers: str | None = None,
 ) -> str:
     """Build the system prompt for the agent.
 
@@ -1478,7 +1479,9 @@ def build_system_prompt(
     (:data:`LIBRARY_GUIDANCE`), which follows the skills summary only while
     the session has the tools of the library. ``excluded_tools`` of the
     engine leaves them out while Nerve has no library document, and then
-    the prompt has no text of the library.
+    the prompt has no text of the library. ``library_offers`` is the list of
+    the library skills that are not on the agent
+    (:func:`nerve.skills.library_offers.offers_list`): it ends the guidance.
     """
     excluded_tools = set(excluded_tools or ()) | surface_excluded_tools(rendering_source or source)
     parts: list[str] = []
@@ -1568,7 +1571,11 @@ this conversation's first user message.{live}"""
         parts.append(notes.defuse(skills_section))
 
     if not LIBRARY_TOOLS & excluded_tools:
-        parts.append(LIBRARY_GUIDANCE)
+        library = LIBRARY_GUIDANCE
+        if library_offers:
+            # The descriptions are text of the people who wrote the skills.
+            library += "\n\n" + notes.defuse(library_offers)
+        parts.append(library)
 
     # Recalled memories — legacy (non-static) shape only; the static prompt
     # delivers them via build_session_preamble.

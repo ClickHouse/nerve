@@ -129,11 +129,19 @@ LIBRARY_TOOLS = frozenset({SEARCH_TOOL, PROPOSE_TOOL, LIST_TOOL, OFFER_INSTALL_T
 #: it only while its tool list has the tools of :data:`LIBRARY_TOOLS`
 #: (:func:`~nerve.agent.prompts.build_system_prompt`). The descriptions of
 #: the tools hold the steps of a proposal; this text does not repeat them.
+#: The skills of the library that are not on the agent follow it
+#: (``nerve/skills/library_offers.py``).
 LIBRARY_GUIDANCE = f"""\
 # Skills library of the organization
 
 Your organization shares skills in a library. Obey these rules:
 
+- Before you start work that no skill on this agent covers, search the \
+library once with `{SEARCH_TOOL}`: another team can have a skill for it. If \
+one fits, offer it with `{OFFER_INSTALL_TOOL}`. When the person installs it, \
+load it with `skill_get` and do the work with it. When the person does not \
+install it, or no card can show (Slack, a scheduled run), do the work without \
+it. Do not search for a quick question or a small edit.
 - Before you create a skill, or suggest a new skill to a person, use \
 `{SEARCH_TOOL}` to find a skill that does the same work. If the organization \
 has one, do not make a copy.

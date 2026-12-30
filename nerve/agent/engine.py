@@ -163,6 +163,7 @@ from nerve.skills.library import (
     LibraryWriteError,
 )
 from nerve.skills.library_browse import LibraryBrowser
+from nerve.skills.library_offers import LibraryOffers, offers_list
 from nerve.skills.library_proposals import (
     DECISION_CHANNEL,
     MAX_NOTED_DECISIONS,
@@ -842,6 +843,7 @@ class AgentEngine:
         # skill set is taken.
         self._library: GatewayLibrary | None = None
         self._library_browser: LibraryBrowser | None = None
+        self._library_offers: LibraryOffers | None = None
         if self._managed_mcp and config.mcp_gateway_url:
             self._library = GatewayLibrary(
                 config.mcp_gateway_url, library_dir(),
@@ -849,6 +851,7 @@ class AgentEngine:
                 scanned=self._library_scanned,
             )
             self._library_browser = LibraryBrowser(self._library)
+            self._library_offers = LibraryOffers(self._library_browser)
         # The report of the applied library skills; only the gateway process
         # sends it (initialize).
         self._library_reporter: LibraryReporter | None = None
@@ -1203,10 +1206,27 @@ class AgentEngine:
         """External mode: read the gateway's library and fetch the content
         that the cache does not have. A change of the items runs a skill
         scan (:meth:`_library_changed`). A failed read keeps the last good
-        catalog."""
+        catalog. When the list of the library skills that are not on this
+        agent is due, its read starts in the background."""
         if self._library is not None:
             await self._library.refresh()
             self._library_report_due()
+            if self._library_offers is not None and library_tools_offered(self.config, self._library):
+                self._library_offers.refresh_soon()
+
+    async def _library_offers_list(self) -> str | None:
+        """The library skills that are not on this agent, for the system
+        prompt, from the last background read. Without each skill that the
+        library document has (installed, on or off, or suspended), and each
+        one that a person turned off here before its removal."""
+        catalog = self._library.catalog if self._library is not None else None
+        skills = self._library_offers.skills if self._library_offers is not None else ()
+        if catalog is None or not skills:
+            return None
+        left_out = {item.id for item in (*catalog.items, *catalog.suspended)}
+        preferences = await self.db.get_skill_preferences()
+        left_out.update(skill_id for skill_id, on in preferences.items() if not on)
+        return offers_list(skills, left_out)
 
     async def install_library_item(self, item_id: str, principal: str) -> None:
         """Install a library item on this agent through the MCP gateway, in
@@ -1807,6 +1827,8 @@ class AgentEngine:
         if self._library_reporter is not None:
             await self._library_reporter.stop()
             self._library_reporter = None
+        if self._library_offers is not None:
+            await self._library_offers.close()
         if self._library is not None:
             await self._library.close()
 
@@ -2705,6 +2727,7 @@ class AgentEngine:
             # MCP server does not serve). In static mode the id and the
             # frozen recall are ignored here and go into the preamble below.
             skill_summaries = self._collect_skill_summaries()
+            library_offers = await self._library_offers_list()
             system_prompt = build_system_prompt(
                 workspace=self.config.workspace,
                 session_id=session_id,
@@ -2735,6 +2758,7 @@ class AgentEngine:
                 # instances and backends write.
                 notes_star=bool(self.config.sessions.star_project_hook),
                 notes_retry=backend.name == "antigravity",
+                library_offers=library_offers,
             )
 
             # Observer sessions of a review loop get a context block so the
