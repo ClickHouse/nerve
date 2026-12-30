@@ -2374,6 +2374,10 @@ class MemUBridge:
             user_data={},
             reinforce=True,
         )
+        if item.resource_id != resource.id:
+            # An existing item was reinforced: it keeps its own resource,
+            # and the one made for this call would stay behind unlinked.
+            db.resource_repo.clear_resources(where={"id": resource.id})
         reinforced = item.summary != content or int((item.extra or {}).get("reinforcement_count", 1) or 1) > 1
         if reinforced:
             logger.info("Memorize: reinforced %s instead of storing a near-identical fact", item.id)

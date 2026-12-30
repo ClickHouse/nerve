@@ -117,9 +117,17 @@ async def _checks(bridge, db_path, ctx, refused) -> None:
     )
     assert linked == [("work",)]
 
-    # The same fact again is reinforced, not stored twice.
+    # The same fact again is reinforced, not stored twice, and leaves no
+    # resource row behind for the copy it did not store.
+    resources = _rows(db_path, "SELECT count(*) FROM memu_resources")[0][0]
     assert await bridge.memorize_fact("On November 2, 2026, the user merged PR 4100 after code review", "event")
     assert len(_rows(db_path, "SELECT id FROM memu_memory_items WHERE memory_type = 'event'")) == 1
+    assert _rows(db_path, "SELECT count(*) FROM memu_resources")[0][0] == resources
+    assert _rows(
+        db_path,
+        "SELECT count(*) FROM memu_resources r WHERE NOT EXISTS "
+        "(SELECT 1 FROM memu_memory_items i WHERE i.resource_id = r.id)",
+    ) == [(0,)]
 
     # An explicit date wins over the text; a bad type or date is refused.
     assert await bridge.memorize_fact("Release notes went out", "event", date="2026-10-31")
@@ -176,7 +184,9 @@ async def _checks(bridge, db_path, ctx, refused) -> None:
     out = await bridge.recall("parser fix PR 4242 status", limit=5, category_limit=0)
     labelled = [m["summary"] for m in out if m["type"] == "conversation"]
     assert labelled and labelled[0].startswith("(2026-11-03 14:19, session 3f9a1c07)"), labelled
+    resources = _rows(db_path, "SELECT count(*) FROM memu_resources")[0][0]
     assert await bridge.memorize_fact("On November 2, 2026, the user merged PR 4100 after code review", "event")
+    assert _rows(db_path, "SELECT count(*) FROM memu_resources")[0][0] == resources
     extra = json.loads(_rows(db_path, "SELECT extra FROM memu_memory_items WHERE id = ?", (item_id,))[0][0])
     assert extra.get("content_hash") and extra.get("reinforcement_count") == 3, extra
 
