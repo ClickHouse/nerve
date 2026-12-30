@@ -1245,6 +1245,7 @@ SEND_IMAGE_SPEC = ToolSpec(
         "Send an image to the user displayed inline in the chat. "
         "On Telegram the image is delivered as a photo (not a document attachment). "
         "Provide either a local file_path or a remote url, plus an optional caption. "
+        "Where the channel cannot show an image inline, a local image goes as a file instead. "
         "Use this when you want to share a picture, screenshot, chart, or any visual content."
     ),
     input_schema=SEND_IMAGE_SCHEMA,
