@@ -60,7 +60,7 @@ from nerve.config import (
     SlackConfig,
     validate_config_keys,
 )
-from tests.fake_channel_gateway import CONNECTION_ID, FakeChannelGateway, message_event
+from tests.fake_channel_gateway import CONNECTION_ID, NO_SOURCES, NON_MEMBER_ENTRY, FakeChannelGateway, message_event
 from tests.test_hosted_channel import Hosted, start_hosted, stop_hosted
 from tests.test_hosted_channel_behaviour import StreamingTurns, kinds, turn_of
 from tests.test_hosted_channel_config import HOSTED
@@ -421,44 +421,51 @@ class TestMemberMail:
 # ---------------------------------------------------------------------- #
 
 
+# The subscriptions of a runtime without a hosted source while email is on: the contract's sample
+# and the entry for messages of people who are not members of the agent.
+WITH_EMAIL = {"version": "1", "sources": [*FRAME["payload"]["subscriptions"]["sources"], NON_MEMBER_ENTRY]}
+
+
 @pytest.mark.asyncio
 class TestSubscriptionsFrame:
-    async def test_without_a_hosted_source_the_frame_is_the_contract_sample(self, hosted):
+    async def test_without_a_hosted_source_the_frame_is_the_contract_sample_and_the_entry_for_non_members(
+        self, hosted,
+    ):
         assert hosted.runtime.sources == {}
         await hosted.stream()
 
         subscriptions = await self.first(hosted)
 
-        assert subscriptions == FRAME["payload"]["subscriptions"]
+        assert subscriptions == WITH_EMAIL
         envelope = Envelope(
             version="1", kind="subscriptions", request_id=FRAME["request_id"],
             payload=Payload(subscriptions=hosted.runtime.subscriptions()),
         )
-        assert json.loads(encode_envelope(envelope)) == FRAME
+        assert json.loads(encode_envelope(envelope)) == {**FRAME, "payload": {"subscriptions": WITH_EMAIL}}
 
     async def test_while_email_is_off_the_frame_leaves_it_out(self, hosted):
         hosted.config.email.enabled = False
         await hosted.stream()
 
-        assert await self.first(hosted) == {"version": "1"}
+        assert await self.first(hosted) == NO_SOURCES
 
     async def test_a_reload_switches_email_on_and_off_at_the_gateway(self, hosted):
         hosted.config.email.enabled = False
         stream = await hosted.stream(advertise=False)
         await announce(hosted, stream)
-        assert await self.first(hosted) == {"version": "1"}
+        assert await self.first(hosted) == NO_SOURCES
         engine = republisher(hosted.runtime)
 
         hosted.config.email.enabled = True
         assert await config_reload._republish_hosted_subscriptions(engine) == "published on 1 stream(s)"
         await hosted.gateway.wait_for(lambda: len(hosted.gateway.subscriptions) == 2)
-        assert hosted.gateway.subscriptions[-1] == FRAME["payload"]["subscriptions"]
+        assert hosted.gateway.subscriptions[-1] == WITH_EMAIL
         await turn_of(hosted, stream, mail(1), StreamingTurns())
 
         hosted.config.email.enabled = False
         assert await config_reload._republish_hosted_subscriptions(engine) == "published on 1 stream(s)"
         await hosted.gateway.wait_for(lambda: len(hosted.gateway.subscriptions) == 3)
-        assert hosted.gateway.subscriptions[-1] == {"version": "1"}
+        assert hosted.gateway.subscriptions[-1] == NO_SOURCES
         refused = hosted.gateway.store(mail(2))
         await stream.nudge("invoke")
         assert (await hosted.acknowledged(refused))[refused] == "rejected"
@@ -468,7 +475,7 @@ class TestSubscriptionsFrame:
         so the mail that it stores in the gap is rejected when Nerve reads it,
         as the switch asks."""
         first = await hosted.stream(advertise=False)
-        assert await self.first(hosted) == FRAME["payload"]["subscriptions"]
+        assert await self.first(hosted) == WITH_EMAIL
         await first.close()
         await hosted.gateway.wait_for(lambda: not any(s.ready for s in hosted.runtime.streams.streams))
         hosted.config.email.enabled = False
@@ -482,8 +489,8 @@ class TestSubscriptionsFrame:
         await announce(hosted, stream)
         await stream.nudge("invoke")
         assert (await hosted.acknowledged(stored))[stored] == "rejected"
-        assert hosted.gateway.subscriptions[-1] == {"version": "1"}
-        assert sent_first(stream) == {"version": "1"}
+        assert hosted.gateway.subscriptions[-1] == NO_SOURCES
+        assert sent_first(stream) == NO_SOURCES
 
     async def test_a_switch_on_without_a_stream_is_not_sent_yet_and_reaches_the_next_stream(self, hosted):
         hosted.config.email.enabled = False
@@ -495,7 +502,7 @@ class TestSubscriptionsFrame:
         stream = await hosted.stream(advertise=False)
         await announce(hosted, stream)
         await turn_of(hosted, stream, mail(), StreamingTurns())
-        assert sent_first(stream) == FRAME["payload"]["subscriptions"]
+        assert sent_first(stream) == WITH_EMAIL
 
     async def test_the_email_entry_follows_the_github_sources(self, tmp_path, db, monkeypatch):
         harness = await start(tmp_path, db, monkeypatch)
@@ -506,8 +513,10 @@ class TestSubscriptionsFrame:
 
             [subscriptions] = await harness.subscriptions()
 
-            assert [source["provider"] for source in subscriptions["sources"]] == ["github", "github_thread_items", "email"]
-            assert subscriptions["sources"][-1] == {"provider": "email", "filters": {}}
+            assert [source["provider"] for source in subscriptions["sources"]] == [
+                "github", "github_thread_items", "email", "non_member_messages",
+            ]
+            assert subscriptions["sources"][-2] == {"provider": "email", "filters": {}}
         finally:
             await stop(harness)
 

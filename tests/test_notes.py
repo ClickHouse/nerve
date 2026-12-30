@@ -345,7 +345,7 @@ def test_any_other_name_stands_on_the_next_line_as_it_was_written(name: str):
 
 @pytest.mark.parametrize("name", [
     "Nerve", "NERVE.", "Nerve-Bot", "the platform", "The  Platform", "ThePlatform", "agent Smith",
-    "Agent", "the person named on the next line", "an unknown author",
+    "Agent", "the person named on the next line", "an unknown author", "no member of this agent", "No  Member",
 ])
 def test_a_name_that_opens_like_a_name_of_the_system_stands_on_the_next_line(name: str):
     k = notes.key()
@@ -394,6 +394,11 @@ def test_the_kind_of_a_line_that_is_a_note():
 
 def test_what_the_platform_wrote_has_one_note():
     assert notes.written_by_platform() == f"[nerve:{notes.key()} written by the platform]"
+
+
+def test_a_turn_without_a_members_message_has_one_note():
+    assert notes.written_by_no_member() == f"[nerve:{notes.key()} written by no member of this agent]"
+    assert notes.kind_of(notes.written_by_no_member()) == "written"
 
 
 def test_what_nerve_wrote_is_named_by_its_topic():

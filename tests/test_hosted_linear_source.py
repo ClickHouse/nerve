@@ -47,7 +47,7 @@ from nerve.channels.hosted.contract.model import (
     MAX_SUBSCRIPTION_PATTERN_BYTES,
 )
 from nerve.channels.hosted.contract.wire import dumps
-from nerve.channels.hosted.runtime import HostedChannelRuntime, hosted_providers
+from nerve.channels.hosted.runtime import HostedChannelRuntime, hosted_providers, published_subscriptions
 from nerve.channels.hosted.sources import (
     LINEAR,
     LINEAR_SCHEMAS,
@@ -77,7 +77,15 @@ from nerve.sources.github_hosted import HostedGitHubSource
 from nerve.sources.hosted import HostedSource, record_from_buffer
 from nerve.sources.registry import build_source_runners
 from nerve.sources.source_json import record_metadata
-from tests.fake_channel_gateway import TENANT_ID, FakeChannelGateway, FakeStream, NerveServer, source_record_event
+from tests.fake_channel_gateway import (
+    NO_SOURCES,
+    NON_MEMBER_ENTRY,
+    TENANT_ID,
+    FakeChannelGateway,
+    FakeStream,
+    NerveServer,
+    source_record_event,
+)
 from tests.test_hosted_channel import FAST_READER, FAST_STREAM
 from tests.test_hosted_channel import hosted_config as slack_hosted_config
 from tests.test_hosted_channel_config import HOSTED
@@ -546,7 +554,7 @@ class TestStreams:
             "filters": {},
             "schemas": ["linear.issue_event/1"],
             "rules": [{"path": "/actor/kind", "deny": ["bot"]}],
-        }, RESULT_ENTRY]}
+        }, NON_MEMBER_ENTRY, RESULT_ENTRY]}
 
     async def test_a_record_is_buffered_then_drained_into_the_inbox_with_its_data(self, hosted):
         stream = await hosted.stream()
@@ -640,7 +648,7 @@ class TestStreams:
         await hosted.runtime.republish_subscriptions()
         on = (await hosted.subscriptions(3))[-1]
 
-        assert off == {"version": "1"}
+        assert off == NO_SOURCES
         assert on["sources"][0]["settings"] == {"include_bots": True}
 
 
@@ -661,7 +669,7 @@ FRAME_LIMIT = 16384
 
 def frame_bytes(config: NerveConfig) -> int:
     """The bytes of the subscriptions frame that the Linear-only runtime sends for *config*."""
-    return subscriptions_frame_bytes(subscriptions_for(config, ["linear"]))
+    return subscriptions_frame_bytes(published_subscriptions(config, ["linear"], ()))
 
 
 def rules_of_frame(config: NerveConfig, target: int) -> list[SourceRuleConfig]:
@@ -679,7 +687,8 @@ def rules_of_frame(config: NerveConfig, target: int) -> list[SourceRuleConfig]:
         elif gap <= room:
             patterns[-1] += "p" * gap
         elif len(patterns) < SOURCE_RULE_PATTERNS_MAX:
-            patterns[-1] += "p" * room
+            # What is left has room for the next pattern or rule.
+            patterns[-1] += "p" * max(0, min(room, gap - 100))
             patterns.append("p")
         else:
             rules.append(SourceRuleConfig(path="/issue/team/key", deny=["p"]))
@@ -701,7 +710,8 @@ class TestFrameLimit:
         text = nerve_side._subscriptions_frame("o-9")
 
         assert len(text.encode("utf-8")) == FRAME_LIMIT
-        [source] = json.loads(text)["payload"]["subscriptions"]["sources"]
+        source, entry = json.loads(text)["payload"]["subscriptions"]["sources"]
+        assert entry == NON_MEMBER_ENTRY
         assert source["rules"] == [{"path": rule.path, "deny": rule.deny} for rule in rules]
 
     @pytest.mark.parametrize("room, asks", [(ENTRY_BYTES, True), (ENTRY_BYTES - 1, False)])
@@ -715,7 +725,7 @@ class TestFrameLimit:
 
         sources = json.loads(text)["payload"]["subscriptions"]["sources"]
         assert sources[0]["rules"] == [{"path": rule.path, "deny": rule.deny} for rule in rules]
-        assert sources[1:] == ([RESULT_ENTRY] if asks else [])
+        assert sources[1:] == ([NON_MEMBER_ENTRY, RESULT_ENTRY] if asks else [NON_MEMBER_ENTRY])
         assert len(text.encode("utf-8")) == (FRAME_LIMIT if asks else FRAME_LIMIT - room)
 
     async def test_one_byte_more_leaves_linear_out_and_says_what_to_shorten(self, hosted, caplog):
@@ -725,7 +735,7 @@ class TestFrameLimit:
 
         text = nerve_side._subscriptions_frame("o-9")
 
-        assert json.loads(text)["payload"]["subscriptions"] == {"version": "1"}
+        assert json.loads(text)["payload"]["subscriptions"] == NO_SOURCES
         [record] = [r for r in caplog.records if r.levelno == logging.ERROR]
         assert "the subscriptions of linear are not sent" in record.getMessage()
         assert "sync.linear.rules are shorter" in record.getMessage()
@@ -740,7 +750,7 @@ class TestFrameLimit:
         try:
             stream, _ = await self.nerve_side(harness)
 
-            assert harness.gateway.subscriptions == [{"version": "1"}]
+            assert harness.gateway.subscriptions == [NO_SOURCES]
             assert stream.close_code is None
         finally:
             await stop(harness)
@@ -754,8 +764,8 @@ class TestFrameLimit:
             await self.nerve_side(harness)
 
             [subscriptions] = harness.gateway.subscriptions
-            github, thread_items, linear, entry = subscriptions["sources"]
-            assert entry == RESULT_ENTRY
+            github, thread_items, linear, *entries = subscriptions["sources"]
+            assert entries == [NON_MEMBER_ENTRY, RESULT_ENTRY]
             assert github == {"provider": "github", "filters": {}, "pr_watch": True}
             assert thread_items == {"provider": "github_thread_items", "filters": {}}
             assert linear["rules"] == [{"path": "/actor/kind", "deny": ["bot"]}]

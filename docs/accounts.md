@@ -176,10 +176,21 @@ provider user. Nerve adds the `actor_refs` row of that person when it is
 absent. When the event also gives the display name of that person, Nerve
 writes it only to a row that has no name, so it keeps the display name that a
 web request stored. A message or a reaction runs its turn as that person, and
-a button press answers its notification as that person. An event that names no
-person, the system actor or another agent (an actor of kind `agent`) has no
-actor. In local mode, hosted channel events
-have no actor.
+a button press answers its notification as that person. A message that names no
+person, and an event that names the system actor or another agent (an actor of
+kind `agent`), has no actor. In local mode, hosted channel events have no
+actor.
+
+A message names no person when its author is not a member of the agent and the
+platform lets such people write to it. Nerve adds no account and no
+`actor_refs` row for them. The turn has the same access as a member's turn,
+and in hosted Slack the line that names the author says that the person is not
+a member (see [Hosted mode](config.md#hosted-mode)). A turn that holds only
+messages of such people also starts with the note
+`written by no member of this agent` ([notes.md](notes.md)), because a person
+can type a line that looks like the line of another author. Both are
+information for the agent and not an access control. Nerve rejects a reaction
+or a button press that names no person.
 
 A hosted channel observation can name the person that the channel gateway
 linked to the provider user. Nerve shows that person in the inbox record only.
@@ -371,7 +382,7 @@ never changes it:
 | A plan implementation session after the agent approved the plan | The cause of the session in which the agent approved it |
 | A planner session that a revision request creates | The person who asked for the revision |
 | A workflow run's session, and each leg session of a review loop | The cause of the run or the loop: its creator, or the cause of the session whose tool call started it. A loop leg keeps the loop's cause, also after a decision by another person |
-| A session that a hosted channel message or reaction starts, in external mode | The person that the channel gateway resolved |
+| A session that a hosted channel message or reaction starts, in external mode | The person that the channel gateway resolved. None when a person who is not a member of the agent wrote the message |
 | Another Telegram, Slack or other channel session, or an imported Codex session | None until a local identity mapping exists |
 | An external MCP client's session | None |
 | The session of a person's MCP client, in external mode | That person |
@@ -388,7 +399,7 @@ This is an approximation in three places:
 
 - In a session that several people use, the agent's work in every turn is
   attributed to the person who started the session, also in turns that
-  another person sent.
+  another person sent, or a person who is not a member of the agent.
 - A deferred message ("run later") or a wakeup that runs in an existing session
   is attributed to that session's cause, also when another person deferred
   the message.
@@ -417,6 +428,7 @@ in the same way, so the same approximation applies to model usage. See
 | A person defers a message with "Run later" | The person on the wakeup row | The person |
 | The agent schedules a wakeup (`schedule_wakeup`) | The system actor | The session's cause |
 | A message or a reaction through a hosted channel, in external mode | The person that the channel gateway resolved | The person |
+| A message through a hosted channel from a person who is not a member of the agent | None | None for a session that it starts; an existing session keeps its cause |
 | An answer through a hosted channel (also a decision on a review-loop card), in external mode | The person that the channel gateway resolved | The person |
 | Other Telegram, Slack, or imported Codex input, and channel commands (`/new`, `/stop`, `/star`) | None until a local identity mapping exists | None |
 | Another answer through Telegram, Slack, or a hosted channel (also a decision on a review-loop card), and the message that relays it | None | None |

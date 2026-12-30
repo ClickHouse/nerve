@@ -37,10 +37,12 @@ from nerve.channels.hosted.contract import (
 from nerve.channels.hosted.contract.model import MAX_SUBSCRIPTION_DETAIL_BYTES, RECORDLESS_PROVIDERS
 from nerve.channels.hosted.contract.wire import decode_record, encode_record
 from nerve.channels.hosted.runtime import published_subscriptions
+from nerve.channels.hosted.sources import subscriptions_for
 from nerve.cli import doctor_report
 from nerve.config import HostedSourceConfig, NerveConfig
 from nerve.gateway import server as gateway_server
 from nerve.gateway.routes.sources import get_source_health
+from tests.fake_channel_gateway import NON_MEMBER_ENTRY
 from tests.test_hosted_generic_sources import EXAMPLE, start
 from tests.test_hosted_generic_sources import doctor_config as hosted_doctor_config
 from tests.test_hosted_linear_source import doctor_config as linear_doctor_config
@@ -109,7 +111,8 @@ class TestContract:
         config = NerveConfig.from_dict({"sync": {"hosted_sources": {
             "example": {"enabled": True, "schemas": ["example.note/1"]},
         }}})
-        body = published_subscriptions(config, ["example"], ()).asking_for_result()
+        # The sample is older than the non_member_messages entry, which every frame has.
+        body = subscriptions_for(config, ["example"]).asking_for_result()
         body.validate()
         envelope = Envelope(
             version="1", kind="subscriptions", request_id="n-28", payload=Payload(subscriptions=body),
@@ -147,8 +150,9 @@ class TestContract:
         {"pr_watch": True},
         {"settings": {}},
     ])
-    def test_the_entry_with_another_member_is_refused(self, member):
-        entry = decode_record(SourceSubscription, {**RESULT_ENTRY, **member})
+    @pytest.mark.parametrize("bare", [RESULT_ENTRY, NON_MEMBER_ENTRY], ids=["result", "non_members"])
+    def test_the_entry_with_another_member_is_refused(self, bare, member):
+        entry = decode_record(SourceSubscription, {**bare, **member})
 
         with pytest.raises(Rejected) as error:
             Subscriptions(version="1", sources=(entry,)).validate()
@@ -172,11 +176,13 @@ class TestFrame:
             "hosted_sources": {"example": EXAMPLE},
         }})
         body = published_subscriptions(config, ["linear", "example"], ())
-        assert [source.provider for source in body.sources] == ["linear", "example"]
+        assert [source.provider for source in body.sources] == ["linear", "example", "non_member_messages"]
 
         asking = body.asking_for_result()
 
-        assert [source.provider for source in asking.sources] == ["linear", "example", "subscriptions_result"]
+        assert [source.provider for source in asking.sources] == [
+            "linear", "example", "non_member_messages", "subscriptions_result",
+        ]
         assert encode_record(asking.sources[-1]) == RESULT_ENTRY
         assert asking.asking_for_result() is asking
 
@@ -223,6 +229,28 @@ class TestStream:
             assert provider == "example"
             assert (entry["status"], entry["reason"], entry["detail"]) == ("subscribed", "", "")
             assert entry["reported_at"].endswith("Z")
+        finally:
+            await stop(harness)
+
+    async def test_an_answer_for_the_entry_for_non_members_changes_nothing(self, tmp_path, db, monkeypatch, caplog):
+        """A gateway that does not know the entry can answer it as a provider that it does not serve."""
+        caplog.set_level(logging.INFO, logger="nerve.channels.hosted.runtime")
+        harness = await start(tmp_path, db, monkeypatch)
+        try:
+            stream = await harness.stream()
+            await harness.subscriptions()
+            [frame] = stream.sent("subscriptions")
+
+            await stream.respond(frame["request_id"], "subscriptions_result", result(
+                {"provider": "non_member_messages", "status": "refused"},
+                {"provider": "example", "status": "subscribed"},
+            ))
+
+            await eventually(lambda: harness.runtime.subscription_report())
+            assert list(harness.runtime.subscription_report()) == ["example"]
+            assert "non_member_messages" not in caplog.text
+            assert not [r for r in caplog.records if r.levelno >= logging.WARNING]
+            assert stream.close_code is None
         finally:
             await stop(harness)
 

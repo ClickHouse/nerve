@@ -138,6 +138,13 @@ THREAD_ITEMS_PROVIDER = "github_thread_items"
 # provider, with empty filters, as for github_thread_items, and a gateway that
 # does not know it ignores the entry.
 SUBSCRIPTIONS_RESULT_PROVIDER = "subscriptions_result"
+# The provider that says the runtime tells a message of a person who is not a
+# member of the agent (an invoke event with the nil principal) from a member's
+# message. A gateway that admits such messages gives them only to a runtime
+# whose subscriptions have the entry. It names only its provider, with empty
+# filters, and a gateway that knows the subscriptions but not this entry
+# ignores it.
+NON_MEMBER_MESSAGES_PROVIDER = "non_member_messages"
 # What ends the provider of a no-wake entry. The entry of ``<source>_no_wake``
 # says that the records of the source ``<source>`` need not wake the agent:
 # nothing here starts for one, so the gateway keeps them until the agent runs.
@@ -195,16 +202,20 @@ GITHUB_PROVIDER = "github"
 # record schemas, and rules (see SourceSubscription).
 CLOSED_PROVIDERS = frozenset({
     GITHUB_PROVIDER, REPO_WATCH_PROVIDER, EMAIL_PROVIDER, THREAD_ITEMS_PROVIDER, PLATFORM_PROVIDER,
-    SUBSCRIPTIONS_RESULT_PROVIDER,
+    SUBSCRIPTIONS_RESULT_PROVIDER, NON_MEMBER_MESSAGES_PROVIDER,
 })
-# The closed providers that produce no record: github_thread_items and
-# subscriptions_result name no source of their own (thread items arrive from
-# github), and platform is the platform's connection, which has no events.
+# The closed providers that produce no record: github_thread_items,
+# subscriptions_result and non_member_messages name no source of their own
+# (thread items arrive from github), and platform is the platform's connection, which has no events.
 # The provider of a no-wake entry (:func:`no_wake_of`) produces none either.
-RECORDLESS_PROVIDERS = frozenset({THREAD_ITEMS_PROVIDER, PLATFORM_PROVIDER, SUBSCRIPTIONS_RESULT_PROVIDER})
+RECORDLESS_PROVIDERS = frozenset({
+    THREAD_ITEMS_PROVIDER, PLATFORM_PROVIDER, SUBSCRIPTIONS_RESULT_PROVIDER, NON_MEMBER_MESSAGES_PROVIDER,
+})
 # The providers whose subscription carries nothing but its provider, with the
 # provider of every no-wake entry.
-_BARE_PROVIDERS = (EMAIL_PROVIDER, THREAD_ITEMS_PROVIDER, SUBSCRIPTIONS_RESULT_PROVIDER)
+_BARE_PROVIDERS = (
+    EMAIL_PROVIDER, THREAD_ITEMS_PROVIDER, SUBSCRIPTIONS_RESULT_PROVIDER, NON_MEMBER_MESSAGES_PROVIDER,
+)
 # The conversation kind of a tracked item, such as an issue.
 CONVERSATION_KIND_ITEM = "item"
 # Bounds of generic sources. The data of a record and the settings of a
@@ -1473,8 +1484,9 @@ class SourceSubscription:
     ``pr_watch`` or ``inbox``. Nerve sends it only while the repository watch
     is switched on, so every other frame is unchanged.
 
-    The ``email``, ``github_thread_items`` and ``subscriptions_result``
-    subscriptions carry only their provider and empty filters.
+    The ``email``, ``github_thread_items``, ``subscriptions_result`` and
+    ``non_member_messages`` subscriptions carry only their provider and empty
+    filters.
 
     A subscription of a generic source names its record ``schemas``: the
     versions of the data that Nerve reads, at least one. For each record
@@ -1515,10 +1527,10 @@ class Subscriptions:
         provider appears twice, each inbox, the bounds of every filter list,
         the watched repositories (see :func:`_validate_repo_entries`), which
         ``github``, ``email``, ``github_thread_items``,
-        ``subscriptions_result`` and a no-wake entry do not name and
-        ``github_repos`` must name, that an ``email``, a
-        ``github_thread_items`` or a ``subscriptions_result`` subscription
-        and a no-wake entry (:func:`no_wake_of`) carry nothing but their
+        ``subscriptions_result``, ``non_member_messages`` and a no-wake entry
+        do not name and ``github_repos`` must name, that an ``email``, a
+        ``github_thread_items``, a ``subscriptions_result`` or a
+        ``non_member_messages`` subscription and a no-wake entry (:func:`no_wake_of`) carry nothing but their
         provider, and the members of a generic source (see
         :func:`_validate_generic_members`).
         """

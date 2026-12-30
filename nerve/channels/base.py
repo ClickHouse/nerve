@@ -72,6 +72,15 @@ class InboundMessage:
     posts no placeholder, and the answer is one message when the turn ends.
     It also adds an ``unaddressed`` note (:mod:`nerve.notes`) to the model's
     input of the turn.
+
+    ``from_member`` is ``False`` for a message of a person who is not a
+    member of the agent. Only a hosted channel knows that. The text of a turn
+    in which every message is from such a person starts with the note
+    ``written by no member of this agent``
+    (:func:`nerve.notes.written_by_no_member`). The field has no effect for a
+    channel that does not build its text from notes
+    (:attr:`BaseChannel.composes_notes`): the engine would defuse the note
+    with the text.
     """
 
     channel_name: str                               # "telegram", "web", "discord"
@@ -84,6 +93,7 @@ class InboundMessage:
     conversation_title: str = ""                    # "general"; "" when unknown or direct
     post_answer: bool = True
     written_to_agent: bool = True
+    from_member: bool = True
 
 
 @dataclass

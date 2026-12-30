@@ -110,6 +110,22 @@ def _composes_notes(channel: Any) -> bool:
     return bool(getattr(channel, "composes_notes", False))
 
 
+def _turn_text(messages: list[InboundMessage], composed: bool) -> str:
+    """The text of the turn of *messages*, with a blank line between two of them.
+
+    The note :func:`nerve.notes.written_by_no_member` stands directly above
+    the first message when no message is from a member of the agent. A
+    member's message can be without an actor, and then share a turn with
+    those of other people: such a turn has no note. Neither has a turn of a
+    channel that does not build its text from notes (*composed*, see
+    :func:`_composes_notes`): the engine defuses that text whole.
+    """
+    text = "\n\n".join(message.text for message in messages)
+    if not composed or any(message.from_member for message in messages):
+        return text
+    return f"{notes.written_by_no_member()}\n{text}"
+
+
 class ChannelRouter:
     """Central message router between channels and the agent engine.
 
@@ -187,14 +203,14 @@ class ChannelRouter:
         the turn writes anything that refers to it, and keeps the display name
         that a web request stored. *display_name*, the name that the event
         gives the person, is written only when the row has no name. The nil
-        UUID, the system actor's ID, the ID of an actor that is not a person
-        (another agent), and a failed write give ``None``: the event then has
-        no actor.
+        UUID (a person who is not a member of the agent), the system actor's
+        ID, the ID of an actor that is not a person (another agent), and a
+        failed write give ``None``: the event then has no actor.
         """
         if not is_external_mode():
             return None
         if principal_id.int == 0:
-            logger.warning("A channel event names no person, so it has no actor")
+            logger.debug("A channel event names no person, so it has no actor")
             return None
         actor_id = str(principal_id)
         try:
@@ -251,6 +267,8 @@ class ChannelRouter:
         (``written_to_agent``) posts its answer as one message when the
         turn ends, and the model's input of the turn has an ``unaddressed``
         note (:mod:`nerve.notes`) after the message.
+        A turn in which no message is from a member of the agent
+        (``from_member``) starts with a ``written`` note that says so.
 
         The messages of one channel key resolve their session one at a
         time, in arrival order. Simultaneous first messages of a
@@ -389,7 +407,7 @@ class ChannelRouter:
                 _turn_note(msg.post_answer, msg.written_to_agent),
                 _composes_notes(channel),
                 session_id=session_id,
-                user_message=msg.text,
+                user_message=_turn_text([msg], _composes_notes(channel)),
                 source=msg.channel_name,
                 channel=msg.channel_name,
                 images=images,
@@ -428,8 +446,7 @@ class ChannelRouter:
         post_answer = all(m.post_answer for m, _ in pending)
         written_to_agent = any(m.written_to_agent for m, _ in pending)
 
-        # Combine texts (each message on its own line)
-        combined_text = "\n\n".join(m.text for m, _ in pending)
+        combined_text = _turn_text([m for m, _ in pending], _composes_notes(channel))
 
         # Combine images from all messages
         all_images: list[dict[str, Any]] = []
@@ -710,12 +727,13 @@ class ChannelRouter:
         channel_key: str,
         title: str | None = None,
         source: str = "web",
+        conversation_title: str = "",
     ) -> str:
         """Create a new session and map it to a channel."""
         session_id = str(uuid.uuid4())[:8]
         await self.engine.sessions.get_or_create(
             session_id, title=title, source=source,
-            actor=None, origin=channel_origin(source, channel_key),
+            actor=None, origin=channel_origin(source, channel_key, conversation_title),
         )
         await self.engine.sessions.set_active_session(
             channel_key, session_id,

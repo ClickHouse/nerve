@@ -8,7 +8,8 @@ turn creates and the stored message carry it. The session's cause is then
 the principal that its model requests name. A turn in an existing session
 keeps the session's cause. An interaction answers its notification as that
 person. In local mode, a nil principal, or the system actor's ID, the turn
-runs without an actor. Self-hosted channels set no actor.
+runs without an actor. A reaction or an interaction with a nil principal, a
+person who is not a member of the agent, is rejected. Self-hosted channels set no actor.
 
 A batch of messages for one session runs as one turn for each consecutive run
 of messages from one actor in one conversation. Each turn runs with the
@@ -24,6 +25,7 @@ that person.
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import logging
 import uuid
 from types import SimpleNamespace
@@ -114,15 +116,15 @@ class TestActorForPrincipal:
         assert actor == person(ADA, "Ada")
         assert (await db.get_actor_ref(ADA))["display_name"] == "Ada"
 
-    async def test_a_nil_principal_has_no_actor(self, db, external, caplog):
+    async def test_a_nil_principal_has_no_actor_and_no_warning(self, db, external, caplog):
         before = await humans(db)
 
-        with caplog.at_level(logging.WARNING, logger="nerve.channels.router"):
+        with caplog.at_level(logging.DEBUG, logger="nerve.channels.router"):
             actor = await bare_router(db).actor_for_principal(uuid.UUID(NIL))
 
         assert actor is None
         assert await humans(db) == before
-        assert "names no person" in caplog.text
+        assert [(r.levelno, "names no person" in r.getMessage()) for r in caplog.records] == [(logging.DEBUG, True)]
 
     async def test_the_system_actor_has_no_actor_and_its_id_is_not_logged(self, db, external, caplog):
         with caplog.at_level(logging.WARNING, logger="nerve.channels.router"):
@@ -329,6 +331,35 @@ async def queued(router: ChannelRouter, count: int) -> None:
 THREAD = [
     ("a1", ADA), ("a2", ADA), ("b1", BOB), ("n1", None), ("n2", None), ("a3", ADA),
 ]
+
+
+class TestNoteOfATurnWithoutAMember:
+    """The note about a turn in which no message is from a member of the agent."""
+
+    @staticmethod
+    async def turns(channel: Any, *messages: InboundMessage) -> list[str]:
+        recorder = Recorder()
+        router = batching_router(recorder, channel)
+        await asyncio.gather(*(router.handle_message(message) for message in messages))
+        return [text for text, _ in recorder.turns]
+
+    @staticmethod
+    def by_another(text: str) -> InboundMessage:
+        return dataclasses.replace(said(text, None), from_member=False)
+
+    async def test_a_channel_that_composes_its_notes_gets_it_above_the_first_message(self):
+        channel = SimpleNamespace(name="slack", capabilities=set(), composes_notes=True)
+
+        assert await self.turns(channel, self.by_another("x")) == [f"{notes.written_by_no_member()}\nx"]
+        assert await self.turns(channel, self.by_another("x"), self.by_another("y")) == [
+            f"{notes.written_by_no_member()}\nx\n\ny",
+        ]
+        assert await self.turns(channel, self.by_another("x"), said("y", None)) == ["x\n\ny"]
+
+    async def test_a_channel_that_does_not_compose_notes_does_not_get_it(self):
+        """The engine defuses the whole text of such a channel, and the note with it."""
+        assert await self.turns(plain_channel("slack"), self.by_another("x")) == ["x"]
+        assert await self.turns(plain_channel("slack"), self.by_another("x"), self.by_another("y")) == ["x\n\ny"]
 
 
 class TestBatchesSplitByActor:
@@ -568,6 +599,27 @@ class TestHostedTurns:
         assert hosted.turns.runs[1]["user_message"].endswith(notes.reaction("thumbsup", "what is on today?"))
         assert hosted.turns.runs[1]["actor"] == person(BOB)
 
+    async def test_a_reaction_without_a_person_is_rejected(self, hosted_external):
+        hosted = hosted_external
+        await deliver(hosted, direct(ADA, message_id="1700000300.000100"))
+        await hosted.turns.wait_for(1)
+        reaction = invoked_by(message_event(
+            kind="reaction_added", conversation="D0DIRECT", conversation_kind="direct",
+            message_id="1700000300.000100",
+        ), NIL)
+        reaction["reaction"] = {"action": "add", "name": "thumbsup"}
+
+        stream = await hosted.stream()
+        inbox_id = hosted.gateway.store(reaction)
+
+        await stream.nudge("invoke")
+
+        assert (await hosted.acknowledged(inbox_id))[inbox_id] == "rejected"
+        [item] = [item for ack in hosted.gateway.acks for item in ack if item["inbox_id"] == inbox_id]
+        assert item["reason_code"] == "admission_rejected"
+        assert not hosted.runtime.channels["slack"]._inflight
+        assert len(hosted.turns.runs) == 1
+
 
 @pytest_asyncio.fixture
 async def noticed_external(tmp_path, db, monkeypatch, external):
@@ -596,6 +648,31 @@ class TestHostedAnswers:
         assert (notification["status"], notification["answered_by_actor_id"]) == ("answered", ADA)
         await hosted.turns.wait_for(1)
         assert hosted.turns.runs[0]["actor"] == person(ADA)
+
+    async def test_a_press_without_a_person_is_rejected_and_the_card_stays(self, noticed_external):
+        hosted = noticed_external
+        stream = await notify_stream(hosted)
+        notification_id, message_id = await question_card(hosted)
+        action = f"notif:{notification_id}:yes"
+        refused = invoked_by(interaction_event(action, message_id=message_id), NIL)
+        inbox_id = hosted.gateway.store(refused)
+
+        await stream.nudge("invoke")
+
+        assert (await hosted.acknowledged(inbox_id))[inbox_id] == "rejected"
+        notification = await hosted.db.get_notification(notification_id)
+        assert (notification["status"], notification["answered_by_actor_id"]) == ("pending", None)
+        assert not hosted.runtime.channels["slack"]._background
+        assert hosted.gateway.sent_operations("interaction") == []
+        assert hosted.turns.runs == []
+
+        # A member can still answer the card.
+        press = invoked_by(interaction_event(action, message_id=message_id), ADA)
+        press["event_id"] = "ev-press-of-a-member"
+        inbox_id = hosted.gateway.store(press)
+        await stream.nudge("invoke")
+        assert (await hosted.acknowledged(inbox_id))[inbox_id] == "accepted"
+        assert (await hosted.db.get_notification(notification_id))["answered_by_actor_id"] == ADA
 
     async def test_a_press_in_local_mode_answers_without_an_actor(self, tmp_path, db, monkeypatch):
         hosted = await start_hosted(tmp_path, db, monkeypatch, notifications=True)

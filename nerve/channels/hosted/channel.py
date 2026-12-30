@@ -48,7 +48,10 @@ In external mode, a message or reaction turn runs as that person, and an
 interaction answers its notification as that person. In local mode, the
 person is not a local actor, so the turn and the answer have no actor. When
 the author's linked person is the resolved person, its display name fills a
-missing name of that actor.
+missing name of that actor. A platform can let people who are not members of
+the agent write to it: their messages have the nil principal
+(:func:`_from_member`). Such a message starts a turn without an actor, and a
+reaction or an interaction with the nil principal is rejected.
 When the provider's entry says that its messages do not name their author
 (``names_authors``), as Slack's does, a line before the files and the text
 of the message, or before the reaction, names the author,
@@ -58,7 +61,10 @@ an identity. While the agent may post to a conversation that it names
 (``allow_outbound`` of the settings), the line also names the target of the
 message's thread, ``From <@ID|name> in slack target "<target>":``
 (:func:`target_words`), so that the agent can give the thread to another
-session, which then posts there.
+session, which then posts there. After the name of a person who is not a
+member of the agent, the line says so, and a turn that holds only messages
+of such people starts with the note ``written by no member of this agent``
+(:func:`nerve.notes.written_by_no_member`), which the router adds.
 
 Observe events go to the source inbox through ``router.observe`` under the
 provider's local source grant (for Slack, ``slack.source``). With
@@ -129,7 +135,9 @@ notification is the one that the event's ``reply_to`` names, or else the one
 delivered as the root of the message's thread. The message has the session
 key and the target of its own thread, also in a direct conversation that is
 one target otherwise: the answer goes to that thread, and the conversation
-keeps its own session.
+keeps its own session. A message of a person who is not a member of the
+agent never goes to that session: it is a message of its thread or
+conversation.
 """
 
 from __future__ import annotations
@@ -178,6 +186,7 @@ from nerve.channels.hosted.contract.model import (
     MAX_DISPLAY_NAME_BYTES,
     MAX_HISTORY_EVENTS,
     MAX_TRANSFER_BYTES,
+    NIL_UUID,
     SEND_ALSO_IN_CONVERSATION,
     AttachmentReference,
     AttachmentTarget,
@@ -397,7 +406,9 @@ def describe_author(author: AuthorReference) -> str:
     return who if author.kind == "human" else f"{who} ({label_text(author.kind) or 'unknown'})"
 
 
-def author_note(author: AuthorReference | None, name: str | None = None, where: str = "") -> str:
+def author_note(
+    author: AuthorReference | None, name: str | None = None, where: str = "", *, member: bool = True,
+) -> str:
     """The line before the text of a turn, which says who wrote the message.
 
     The text of a message does not name its author, so without this line
@@ -408,14 +419,17 @@ def author_note(author: AuthorReference | None, name: str | None = None, where: 
     author to; without it the provider's name of the author stands, and
     without both the ID alone. *where* is the place of the message as
     :func:`target_words` writes it: the line then also says where the
-    message is. An event without an author gives no line.
+    message is. Without *member*, the line says after the name that the
+    author is not a member of the agent. An event without an author gives no
+    line.
     """
     if author is None or not author.id:
         return ""
     # The first name that still is one after it is made fit for the line.
     shown = next((label for label in (name, author.display_name) if label and _name_text(label_text(label))), "")
     named = AuthorReference(id=author.id, kind=author.kind, display_name=shown)
-    return f"From {describe_author(named)}{f' in {where}' if where else ''}:"
+    mark = "" if member else " (not a member of this agent)"
+    return f"From {describe_author(named)}{mark}{f' in {where}' if where else ''}:"
 
 
 def target_words(provider: str, target: str) -> str:
@@ -503,6 +517,16 @@ def _invoke_person_name(event: Event) -> str | None:
     if person is None or person.id != event.admission.invoke.resolved_principal_id:
         return None
     return person.display_name or None
+
+
+def _from_member(event: Event) -> bool:
+    """Whether the gateway resolved the author of an invoke event to a person.
+
+    The nil principal is a person who is not a member of the agent, whom the
+    platform lets write to it. A missing actor does not say that: a member
+    has none in local mode and after a failed write.
+    """
+    return event.admission.invoke.resolved_principal_id != NIL_UUID
 
 
 def _snoozed_until(notification: dict[str, Any]) -> str | None:
@@ -1668,7 +1692,9 @@ class HostedChannel(BaseChannel):
         gateway removes it: a reload that switches the provider on does not
         bring it back. So is an event on a connection whose capabilities
         name another provider: it is not remembered, and its connection's
-        behaviour does not apply.
+        behaviour does not apply. A reaction or an interaction of a person
+        who is not a member of the agent is rejected too: such a person can
+        only write messages.
         """
         if not self._switched_on():
             return Disposition.rejected("configuration_invalid", f"{self._provider} is switched off")
@@ -1679,6 +1705,8 @@ class HostedChannel(BaseChannel):
         purpose = event.admission.purpose
         if purpose == "invoke" and event.kind == "message":
             disposition = await self._invoke_message(event)
+        elif purpose == "invoke" and event.kind in ("reaction_added", "interaction") and not _from_member(event):
+            return Disposition.rejected("admission_rejected", f"the {event.kind} names no member of the agent")
         elif purpose == "invoke" and event.kind == "reaction_added":
             disposition = await self._invoke_reaction(event)
         elif purpose == "invoke" and event.kind == "interaction":
@@ -1734,6 +1762,27 @@ class HostedChannel(BaseChannel):
             channel=self._provider, message_id=event.thread.id, target=event.conversation.id,
         )
 
+    async def _session_beside(self, event: Event, raised: str) -> str | None:
+        """The session of a message under a notification card whose author is not a member.
+
+        A member's reply under the card gives the thread's session key to
+        *raised*, the session that raised the notification. The message goes
+        on with the last session of its thread when that is another one, else
+        with a new one. ``None`` leaves the choice to the turn: a
+        conversation that is one target has no session of a card.
+        """
+        target = self._target(event)
+        if ":" not in target:
+            return None
+        key = f"{self._provider}:{target}"
+        last = await self.router.get_last_session(key)
+        if last is not None and last != raised:
+            return last
+        return await self.router.create_session(
+            key, source=self._provider,
+            conversation_title=event.conversation.display_name if event.conversation.kind != "direct" else "",
+        )
+
     async def _invoke_message(self, event: Event) -> Disposition:
         """Start a turn for a message that addresses the agent.
 
@@ -1743,6 +1792,8 @@ class HostedChannel(BaseChannel):
         :meth:`_notification_session`). Its target is its own thread, in a
         direct conversation too, so the answer goes to that thread, and the
         session gets the session key of the thread, not of the conversation.
+        The reply of a person who is not a member of the agent does not go to
+        that session (:meth:`_session_beside`).
         Any other reply in a thread goes on with the target of its thread,
         when a tool can read it (:meth:`_thread_to_read`): its turn names
         that target when the message is the first one of its session.
@@ -1756,6 +1807,9 @@ class HostedChannel(BaseChannel):
             return Disposition.rejected("admission_rejected", "the message carries no text")
 
         session_id = await self._notification_session(event)
+        beside: str | None = None
+        if session_id is not None and not _from_member(event):
+            beside, session_id = await self._session_beside(event, session_id), None
         target = self._target(event, in_thread=session_id is not None)
         self.remember_message(event.conversation.id, event.message.id, target, text)
         self._note_turn_message(event, target)
@@ -1783,7 +1837,7 @@ class HostedChannel(BaseChannel):
             channel_key=f"{self._provider}:{target}",
             sender_id=target,
             text=body if event.attachments else text,
-            session_id=session_id,
+            session_id=session_id or beside,
             metadata=metadata,
             # Untrusted presentation text, for the origin of a new session.
             conversation_title=(
@@ -1793,6 +1847,7 @@ class HostedChannel(BaseChannel):
             # A reply that goes to the session of the agent's own
             # notification is written to the agent too.
             written_to_agent=written_to_agent(event) or session_id is not None,
+            from_member=_from_member(event),
         ), event, attachments=bool(event.attachments), thread=(
             self._thread_to_read(event) if session_id is None else None
         ))
@@ -2146,16 +2201,18 @@ class HostedChannel(BaseChannel):
         (:func:`nerve.notes.thread`) comes first of all, before the
         ``unsent`` note. Any other turn of a thread that got messages which
         its session was not given gets the note with their number in that
-        place. The number is for the agent's attention and not exact: the
-        count of the gateway's delivery
+        place. The session gets the messages of the people who can address the
+        agent: its members, and other people when the platform lets them write.
+        It does not get what another session of the agent posts in the thread,
+        nor the messages of bots and of everyone else. The number is for the
+        agent's attention and not exact: the count of the gateway's delivery
         (``undelivered_thread_messages``) and the posts that other sessions
-        made in the thread (:meth:`ChannelRouter.take_unseen_posts`).
-        A message that has no session by then goes to the session that it
-        continues however long it was idle (:meth:`_kept_session`), if it
-        has one.
-        When the session of the message closed after the check, the message
-        goes once more, without it (:meth:`_retarget`): to the session that
-        it then continues, else to the one that the router gives it.
+        made in the thread (:meth:`ChannelRouter.take_unseen_posts`). A message
+        that has no session by then goes to the session that it continues
+        however long it was idle (:meth:`_kept_session`), if it has one. When
+        the session of the message closed after the check, the message goes
+        once more, without it (:meth:`_retarget`): to the session that it then
+        continues, else to the one that the router gives it.
         """
         try:
             person_name = _invoke_person_name(event)
@@ -2172,6 +2229,7 @@ class HostedChannel(BaseChannel):
                     event.author, (message.actor.display_name if message.actor else None) or person_name,
                     # The target is of use while the agent may post to a conversation that it names.
                     target_words(self._provider, message.sender_id) if self._settings().allow_outbound else "",
+                    member=_from_member(event),
                 )
                 if who:
                     message.text = f"{who}\n{message.text}" if message.text else who
