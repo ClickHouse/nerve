@@ -124,7 +124,14 @@ _GH_GROUPS: dict[str, dict[str, str]] = {
 _GH_VALUE_OPTS = frozenset({"-R", "--repo", "--hostname", "-X", "--method", "-H", "--header",
                             "-f", "--raw-field", "-F", "--field", "--input", "-q", "--jq",
                             "-t", "--template", "--cache", "-p", "--preview"})
-_GH_FIELD_OPTS = frozenset({"-f", "--raw-field", "-F", "--field"})
+# gh api's own flags (`gh api --help`, gh 2.88): short letter -> long name.
+# The ones that take a value, and the switches. A flag not listed makes the
+# call one the gate can't read, so it asks.
+_GH_API_VALUE_SHORT = {"F": "field", "H": "header", "X": "method", "f": "raw-field",
+                       "p": "preview", "q": "jq", "t": "template"}
+_GH_API_VALUE_LONG = frozenset(_GH_API_VALUE_SHORT.values()) | {"input", "cache", "hostname"}
+_GH_API_SWITCH_SHORT = {"i": "include", "h": "help"}
+_GH_API_SWITCH_LONG = frozenset({"include", "paginate", "silent", "slurp", "verbose", "help"})
 _RERUN_ENDPOINT = re.compile(
     r"^/?repos/[^/]+/[^/]+/actions/(?:runs/\d+/(?:rerun|rerun-failed-jobs)|jobs/\d+/rerun)/?$",
 )
@@ -408,6 +415,67 @@ def _forces(field: str) -> bool:
     return key.strip() == "force" and value.strip().lower() not in ("false", "0")
 
 
+def _gh_api_args(args: list[str]) -> tuple[list[tuple[str, str]], list[str]] | None:
+    """gh api's options as (long name, value) pairs in order, and its
+    arguments, read the way gh's flag parser (spf13/pflag) reads them:
+    ``--field=k=v``, ``--field k=v``, ``-Fk=v``, ``-F=k=v``, ``-F k=v``,
+    switch letters run together before a value letter (``-iXPOST``,
+    ``-iX POST``), and ``--`` ending the options. None for a flag it doesn't
+    know or a value flag with no value: gh refuses those, and the gate can't
+    tell what they would do, so the call asks (as it does for more than one
+    endpoint)."""
+    options: list[tuple[str, str]] = []
+    positional: list[str] = []
+    i = 0
+    while i < len(args):
+        arg = args[i]
+        i += 1
+        if len(arg) < 2 or not arg.startswith("-"):
+            positional.append(arg)
+        elif arg == "--":
+            positional.extend(args[i:])
+            break
+        elif arg.startswith("--"):
+            name, eq, value = arg[2:].partition("=")
+            if name in _GH_API_SWITCH_LONG:
+                options.append((name, value if eq else "true"))
+            elif name in _GH_API_VALUE_LONG:
+                if not eq:
+                    if i >= len(args):
+                        return None
+                    value = args[i]
+                    i += 1
+                options.append((name, value))
+            else:
+                return None
+        else:
+            letters = arg[1:]
+            while letters:
+                letter = letters[0]
+                if letter in _GH_API_SWITCH_SHORT:
+                    if len(letters) > 2 and letters[1] == "=":
+                        options.append((_GH_API_SWITCH_SHORT[letter], letters[2:]))
+                        letters = ""
+                    else:
+                        options.append((_GH_API_SWITCH_SHORT[letter], "true"))
+                        letters = letters[1:]
+                elif letter in _GH_API_VALUE_SHORT:
+                    if len(letters) > 2 and letters[1] == "=":
+                        value = letters[2:]
+                    elif len(letters) > 1:
+                        value = letters[1:]
+                    elif i < len(args):
+                        value = args[i]
+                        i += 1
+                    else:
+                        return None
+                    options.append((_GH_API_VALUE_SHORT[letter], value))
+                    letters = ""
+                else:
+                    return None
+    return options, positional
+
+
 def _classify_gh_api(
     args: list[str], load: Callable[[str], str | None] | None = None,
 ) -> Write | None:
@@ -415,41 +483,23 @@ def _classify_gh_api(
     ``--input path``; ``-`` is stdin) and returns None when it can't. The
     command-level check has no loader: a GraphQL query in a file passes
     there, and the gh wrapper, which runs where the file is, reads it."""
+    parsed = _gh_api_args(args)
+    if parsed is None or len(parsed[1]) > 1:
+        return Write(DESTRUCTIVE, ("gh api " + " ".join(args))[:180] + " (options the gate can't read)")
+    options, positional = parsed
     method: str | None = None
-    endpoint: str | None = None
     fields: list[str] = []
     has_input = False
     input_path: str | None = None
-    i = 0
-    while i < len(args):
-        arg = args[i]
-        value = args[i + 1] if i + 1 < len(args) else ""
-        if arg in ("-X", "--method"):
+    for name, value in options:
+        if name == "method":
             method = value.upper()
-            i += 2
-            continue
-        if arg.startswith("-X") and len(arg) > 2:
-            method = arg[2:].upper()
-        elif arg.startswith("--method="):
-            method = arg.split("=", 1)[1].upper()
-        elif arg in _GH_FIELD_OPTS:
+        elif name in ("field", "raw-field"):
             fields.append(value)
-            i += 2
-            continue
-        elif arg.startswith(("--field=", "--raw-field=")):
-            fields.append(arg.split("=", 1)[1])
-        elif arg in ("--input",) or arg.startswith("--input="):
+        elif name == "input":
             has_input = True
-            input_path = value if arg == "--input" else arg.split("=", 1)[1]
-            if arg == "--input":
-                i += 2
-                continue
-        elif arg in _GH_VALUE_OPTS:
-            i += 2
-            continue
-        elif not arg.startswith("-") and endpoint is None:
-            endpoint = arg
-        i += 1
+            input_path = value
+    endpoint = positional[0] if positional else None
     if endpoint is None:
         return None
     if method is None:

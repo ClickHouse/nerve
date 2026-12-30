@@ -226,7 +226,9 @@ Force pushes, branch and ref deletions, merges, closes, repository and
 settings changes always ask. So does a push with git config set for it
 (`-c`, `--config-env`, or `GIT_CONFIG` anywhere in the command, an export
 included), since config can make it a forced one, and an API ref update
-whose body or `force` value comes from a file or stdin. Sessions without a person (cron, hooks,
+whose body or `force` value comes from a file or stdin. The gate reads `gh api`
+options the way gh does (`-F k=v`, `-Fk=v`, `-F=k=v`, `-iXPOST`), and a call
+with an option it doesn't know asks. Sessions without a person (cron, hooks,
 workflow runs) are refused; background sub-agents too, since the CLI never
 asks for them.
 

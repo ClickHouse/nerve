@@ -147,6 +147,36 @@ def kinds(command: str) -> list[str]:
     ("gh api graphql -f query='# a mutation would need a card\nquery { viewer { login } }'", []),
     ("gh api graphql -f query='query { search(query:\"mutation\") { issueCount } }'", []),
     ("gh api graphql -F query=@q.graphql -f note=mutation", []),
+    # gh reads its options the way pflag does: a value glued to its letter,
+    # after "=", or after switch letters. Each of these is still a write.
+    ("gh api repos/a/b/issues/1/comments -Fbody=hi", ["post"]),
+    ("gh api repos/a/b/issues/1/comments -F=body=hi", ["post"]),
+    ("gh api repos/a/b/issues/1/comments -fbody=hi", ["post"]),
+    ("gh api repos/a/b/issues/1/comments -f=body=hi", ["post"]),
+    ("gh api -iFbody=hi repos/a/b/issues/1/comments", ["post"]),
+    ("gh api -if body=hi repos/a/b/issues/1/comments", ["post"]),
+    ("gh api repos/a/b/issues/1/comments --raw-field body=hi", ["post"]),
+    ("gh api graphql -Fquery='mutation { mergePullRequest(input:{}) { x } }'", ["destructive"]),
+    ("gh api graphql -F=query='mutation { mergePullRequest(input:{}) { x } }'", ["destructive"]),
+    ("gh api graphql -iFquery='mutation { closeIssue(input:{}) { x } }'", ["destructive"]),
+    ("gh api -X=DELETE repos/a/b/git/refs/heads/x", ["destructive"]),
+    ("gh api -iX DELETE repos/a/b/git/refs/heads/x", ["destructive"]),
+    ("gh api -iXDELETE repos/a/b/git/refs/heads/x", ["destructive"]),
+    ("gh api -i -X=PATCH repos/a/b -fvisibility=public", ["destructive"]),
+    ("gh api -X PATCH repos/a/b/git/refs/heads/x -fsha=abc -Fforce=true", ["destructive"]),
+    ("gh api -iXPOST repos/a/b/actions/runs/1/rerun", ["rerun"]),
+    # Reads stay reads in every form.
+    ("gh api -i -q .x repos/a/b/pulls/1", []),
+    ("gh api -iq.x repos/a/b/pulls/1", []),
+    ("gh api -XGET search/issues -fq=x", []),
+    ("gh api -X=GET search/issues -f=q=x", []),
+    ("gh api --paginate --slurp -H Accept:x repos/a/b/pulls", []),
+    # An option gh doesn't have, a value flag with no value, or a second
+    # endpoint: the gate can't tell what the call does, so it asks.
+    ("gh api --body hi repos/a/b/issues/1/comments", ["destructive"]),
+    ("gh api -Zbody=hi repos/a/b/issues/1/comments", ["destructive"]),
+    ("gh api repos/a/b/issues/1/comments -F", ["destructive"]),
+    ("gh api -- repos/a/b/issues/1/comments -fbody=hi", ["destructive"]),
     ("NERVE_GITHUB_WRITE=1 python3 -I push.py", ["declared"]),
     ("python3 -I push.py --dry-run", []),
     ("git push origin x && gh pr comment 1 -b done", ["push", "post"]),
@@ -314,6 +344,22 @@ def test_wrappers_read_a_graphql_query_from_its_file(wrappers, tmp_path):
     assert wrappers("gh", "api", "graphql", "-F", "query=@q/star.graphql", cwd=work, approval=nonce).returncode == 0
     missing = wrappers("gh", "api", "graphql", "-F", "query=@q/nope.graphql", cwd=work)
     assert missing.returncode == gg.REFUSED_EXIT
+
+
+def test_wrappers_read_options_glued_to_their_letter(wrappers, tmp_path):
+    """The gh wrapper reads ``-Fk=v``, ``-F=k=v`` and ``-iXDELETE`` as gh does."""
+    (tmp_path / "star.graphql").write_text(MUTATION)
+    for args in (
+        ("api", "repos/a/b/issues/1/comments", "-Fbody=hi"),
+        ("api", "repos/a/b/issues/1/comments", "-F=body=hi"),
+        ("api", "-iXDELETE", "repos/a/b/git/refs/heads/x"),
+        ("api", "graphql", "-Fquery=@star.graphql"),
+    ):
+        refused = wrappers("gh", *args, cwd=tmp_path)
+        assert refused.returncode == gg.REFUSED_EXIT, args
+        assert "REAL-gh" not in refused.stdout
+    read = wrappers("gh", "api", "-iq.x", "repos/a/b/pulls/1")
+    assert read.returncode == 0 and read.stdout.strip() == "REAL-gh api -iq.x repos/a/b/pulls/1"
 
 
 def test_wrappers_check_a_query_on_stdin_and_pass_it_on(wrappers):
