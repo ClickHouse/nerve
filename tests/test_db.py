@@ -1077,17 +1077,18 @@ class TestPlanUpdate:
         result = await plan_update.handler({
             "plan_id": "plan-v1",
             "content": "v2 content with refinements",
-            "feedback": "too vague on edge cases",
+            "feedback": "added the edge cases",
         })
 
         # Tool result mentions the new plan
         text = result["content"][0]["text"]
         assert "superseded" in text
 
-        # Old plan: superseded, feedback recorded
+        # Old plan: superseded, with no words of a reviewer
         old = await db.get_plan("plan-v1")
         assert old["status"] == "superseded"
-        assert old["feedback"] == "too vague on edge cases"
+        assert old["feedback"] is None
+        assert old["change_note"] is None
 
         # New plan: linked, v=2, fresh content, pending
         new_plans = [p for p in await db.get_plans_for_task(task_id) if p["id"] != "plan-v1"]
@@ -1098,12 +1099,14 @@ class TestPlanUpdate:
         assert new["content"] == "v2 content with refinements"
         assert new["status"] == "pending"
         assert new["plan_type"] == "generic"
+        assert new["change_note"] == "added the edge cases"
+        assert new["feedback"] is None
 
         # Task note was appended to the markdown file
         body = task_md.read_text(encoding="utf-8")
         assert "Plan updated: [plan-v1](/plans/plan-v1) → [" in body
         assert "v2" in body
-        assert "too vague on edge cases" in body
+        assert "added the edge cases" in body
 
     async def test_update_refuses_non_pending_plan(self, db: Database, tmp_path):
         from nerve.agent.tools import plan_update
@@ -1123,23 +1126,27 @@ class TestPlanUpdate:
         plans = await db.get_plans_for_task("t-update-flow")
         assert len(plans) == 1
 
-    async def test_update_without_feedback_leaves_old_feedback_alone(self, db: Database, tmp_path):
-        """If no feedback is supplied, the old plan's feedback field is untouched."""
+    @pytest.mark.parametrize("args, note", [
+        ({"feedback": "  split into two steps  "}, "split into two steps"),
+        ({"feedback": "  "}, None),
+        ({}, None),
+    ])
+    async def test_update_keeps_the_request_of_the_reviewer(
+        self, db: Database, tmp_path, args, note,
+    ):
+        """The agent's note goes to the new version; the request stays on the old one."""
         from nerve.agent.tools import plan_update
 
-        await self._setup_pending_plan(db, tmp_path)
-        # Pre-existing feedback on plan-v1
-        await db.update_plan("plan-v1", feedback="prior feedback")
+        task_id, _ = await self._setup_pending_plan(db, tmp_path)
+        await db.update_plan("plan-v1", feedback="make it smaller")
 
-        await plan_update.handler({
-            "plan_id": "plan-v1",
-            "content": "v2 content",
-        })
+        await plan_update.handler({"plan_id": "plan-v1", "content": "v2 content", **args})
 
-        old = await db.get_plan("plan-v1")
-        assert old["status"] == "superseded"
-        # The original feedback survives because we only write feedback when supplied
-        assert old["feedback"] == "prior feedback"
+        new, old = await db.get_plans_for_task(task_id)
+        assert (old["status"], old["feedback"], old["change_note"]) == (
+            "superseded", "make it smaller", None,
+        )
+        assert (new["status"], new["feedback"], new["change_note"]) == ("pending", None, note)
 
 
 # --- Diagnostics helpers ---

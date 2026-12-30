@@ -828,6 +828,8 @@ def build_plan_detail_view(
             header += f"\n<i>proposed {day} {hm}</i>"
     if plan.get("impl_session_id"):
         header += f"\nimpl: <code>{_html.escape(str(plan['impl_session_id']))}</code>"
+    if plan.get("change_note"):
+        header += f"\n<b>What changed:</b> {_clip(str(plan['change_note']), 300)}"
     if plan.get("feedback"):
         header += f"\n<b>Revision feedback:</b> {_clip(str(plan['feedback']), 300)}"
 

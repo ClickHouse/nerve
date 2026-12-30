@@ -1,11 +1,13 @@
-"""The data of the plan page: the plan summary and the implementation session.
+"""The data of the plan page: the plan summary, the change note and the
+implementation session.
 
 ``plan_propose`` and ``plan_update`` take an optional ``summary`` and store it
 in ``plans.summary``. ``plan_update`` does not copy the summary of the version
-it replaces. ``GET /api/plans/{id}`` returns the summary and, for an approved
-plan, the implementation session's title and live state. A failed
-implementation turn marks the plan ``failed``; a later ``task_done`` from the
-same session marks it ``done``.
+it replaces. It stores what the agent changed in ``plans.change_note`` of the
+new version. Each plan route returns both, and ``GET /api/plans/{id}`` also
+returns the implementation session's title and live state for an approved
+plan. A failed implementation turn marks the plan ``failed``; a later
+``task_done`` from the same session marks it ``done``.
 """
 
 from __future__ import annotations
@@ -35,7 +37,7 @@ from nerve.agent.tools.schemas import (
     PLAN_SUMMARY_MAX_CHARS,
     PLAN_UPDATE_SCHEMA,
 )
-from nerve.db.migrations import v062_plan_summary
+from nerve.db.migrations import v062_plan_summary, v085_plan_change_note
 from nerve.gateway.routes import plans as plans_routes
 from nerve.gateway.routes._deps import init_deps
 from nerve.mcp_server.server import build_mcp_server
@@ -89,6 +91,19 @@ async def test_the_migration_adds_the_column_and_reruns(db):
 
 
 @pytest.mark.asyncio
+async def test_the_change_note_migration_keeps_the_rows_and_reruns(db, ctx):
+    await db.db.execute("ALTER TABLE plans DROP COLUMN change_note")
+    await db.db.execute(
+        "INSERT INTO plans (id, task_id, content, status, feedback) VALUES (?, ?, ?, ?, ?)",
+        ("plan-old", TASK_ID, "Step one.", "superseded", "Split step one."),
+    )
+    await v085_plan_change_note.up(db.db)
+    await v085_plan_change_note.up(db.db)
+    plan = await db.get_plan("plan-old")
+    assert (plan["feedback"], plan["change_note"]) == ("Split step one.", None)
+
+
+@pytest.mark.asyncio
 class TestTools:
     async def test_propose_stores_the_summary(self, db, ctx):
         result = await plan_propose_handler(ctx, {
@@ -134,6 +149,25 @@ class TestTools:
         await plan_update_handler(ctx, {"plan_id": second["id"], "content": "v3", "summary": "Now two PRs."})
         assert (await _pending(db))["summary"] == "Now two PRs."
 
+    async def test_read_names_the_request_and_the_change_note(self, db, ctx):
+        await plan_propose_handler(ctx, {"task_id": TASK_ID, "content": "v1"})
+        first = await _pending(db)
+        assert first["change_note"] is None
+        await db.update_plan(first["id"], feedback="Split the PR.")
+        await plan_update_handler(ctx, {
+            "plan_id": first["id"], "content": "v2", "feedback": "Now two PRs.",
+        })
+
+        async def read(plan_id: str) -> str:
+            result = await plan_read_handler(ctx, {"plan_id": plan_id})
+            return result.content[0]["text"].split("\n\n---\n\n")[0]
+
+        old, new = await read(first["id"]), await read((await _pending(db))["id"])
+        assert "\nFeedback: Split the PR." in old
+        assert "What changed" not in old
+        assert "\nWhat changed: Now two PRs." in new
+        assert "Feedback" not in new
+
 
 class _Engine:
     """The engine reads of the route: running turns, wake-ups, background work."""
@@ -167,7 +201,7 @@ async def page(db, ctx, bypass_auth, monkeypatch):
     client = TestClient(app)
     return SimpleNamespace(
         db=db, engine=engine, awaiting=awaiting, plan_id=plan["id"],
-        get=lambda: client.get(f"/api/plans/{plan['id']}").json(),
+        get=lambda: client.get(f"/api/plans/{plan['id']}").json(), client=client,
     )
 
 
@@ -177,6 +211,22 @@ class TestPlanRoute:
         body = page.get()
         assert body["summary"] == SUMMARY
         assert body["impl_session"] is None
+
+    async def test_each_route_has_the_request_and_the_change_note(self, page, ctx):
+        await page.db.update_plan(page.plan_id, feedback="Split the PR.")
+        await plan_update_handler(ctx, {
+            "plan_id": page.plan_id, "content": "Step two.", "feedback": "Now two PRs.",
+        })
+        new_id = (await _pending(page.db))["id"]
+        expected = {page.plan_id: ("Split the PR.", None), new_id: (None, "Now two PRs.")}
+
+        def notes(rows: list[dict]) -> dict:
+            return {p["id"]: (p["feedback"], p["change_note"]) for p in rows}
+
+        get = page.client.get
+        assert notes(get("/api/plans").json()["plans"]) == expected
+        assert notes(get(f"/api/tasks/{TASK_ID}/plans").json()["plans"]) == expected
+        assert notes([get(f"/api/plans/{plan_id}").json() for plan_id in expected]) == expected
 
     async def test_an_approved_plan_has_the_session_state(self, page):
         await page.db.create_session("impl-1", title="Implement: Add dark mode", actor=None)
