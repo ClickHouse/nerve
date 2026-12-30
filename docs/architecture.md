@@ -169,7 +169,7 @@ Filesystem-based skill system (Claude SDK compatible):
 - Progressive disclosure: name+description in system prompt, full content loaded on demand via `skill_get` tool
 - Agent can create/update skills dynamically via `skill_create`/`skill_update` MCP tools
 - Automated extraction: `skill-extractor` cron identifies repeated workflows and proposes at most one new skill per run via task+plan system; the plan states the evidence and the direction, and the session that implements the approved plan writes the skill. The job does not run while three or more of its proposals wait for review
-- Automated revision: `skill-reviser` cron reviews existing skills for accuracy, completeness, and quality
+- Automated revision: `skill-reviser` cron reviews existing skills for accuracy, completeness, and quality. With a hosted skills library, it also proposes to replace a copy of a library skill, to share a skill that is used often, and to correct a library skill. It only proposes plans; the session that implements an approved plan does the steps (see [cron.md](cron.md#built-in-system-crons))
 - An approved skill plan (`skill-create` / `skill-update`) is implemented by an `impl-<id>` session, like any plan, which creates or updates the skill with `skill_create`/`skill_update`
 - `skill_create` and `POST /api/skills` refuse an id that already has a folder in
   `workspace/skills/`, also a folder with no `SKILL.md`. They never write into

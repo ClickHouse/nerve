@@ -248,14 +248,64 @@ PRODUCTIVITY_CRONS = [
         "session_mode": "persistent",
         "context_rotate_hours": 168,
         "reminder_mode": False,
+        # Only an install with a hosted library has the library tools, and the
+        # prompt is the same for every install: step 5 names its condition.
+        # The run proposes, and the session that implements the approved plan
+        # acts: a person agrees before the library gets a proposal
+        # (LIBRARY_GUIDANCE in nerve.skills.library_proposals), and a cron run
+        # cannot show the install card. The plan type is what briefs that
+        # session (nerve.agent.plan_service): "skill-update" tells it to call
+        # skill_update, which refuses a library skill.
+        # All skills in full can be more text than one run should read. The
+        # context of the job rotates after a week, so a run can start without
+        # the last one. The log of the job keeps the last 2,000 characters of
+        # each report: the skills that a run read are named at its end.
         "prompt": (
             "You are a skill revision agent. Review existing skills and propose improvements.\n\n"
-            "1. Load all skills and their content\n"
-            "2. Check accuracy (outdated paths, commands, URLs)\n"
+            "1. List the skills: nerve_api(\"skills\") gives the full description, the source and the "
+            "all-time loads of each. Steps 2 to 4 are only for the source \"workspace\". Read in full "
+            "the most used skills and those that the last runs did not read (their reports: "
+            "nerve_api(\"cron/logs?job_id=skill-reviser&limit=3\")). Look through the rest for old "
+            "paths, commands and tools\n"
+            "2. Check accuracy (outdated paths, commands, tools, URLs)\n"
             "3. Check completeness (missing steps, known gotchas)\n"
-            "4. Check quality (clear descriptions, good trigger phrases)\n"
-            "5. For skills needing changes (max 3): create task + propose plan with updated SKILL.md\n\n"
-            "If all skills look good, say so and stop.\n"
+            "4. Check quality. A description says first when to use the skill (\"Use when ...\", "
+            "\"Use before ...\"), names the real tasks, and has at most 500 characters. The wording "
+            "alone is an item only above that length, or when sessions needed the skill and did not "
+            "load it\n"
+            "5. Only if you have the tool library_search, compare the skills with the library of the "
+            "organization. Without that tool, skip this step and do not mention it. "
+            "Read library_proposals first: do not repeat a proposal that was rejected or that waits "
+            "for a decision. To see how much a skill is used, count the different sessions of the last "
+            "weeks in nerve_api(\"skills/<id>/usage\"), without this job (cron:skill-reviser). "
+            "Look for these items:\n"
+            "   - Duplicates: a skill of this agent that does the same work as a library skill (before "
+            "the install you can read only its description). A local skill that is different on purpose "
+            "stays. Steps: the person installs the library skill (library_offer_install); compare the "
+            "two texts; propose what only the local skill has (library_propose_change); remove the "
+            "local copy only when the library skill has everything that this agent needs from the local "
+            "one. If it has that already, removal is the only step\n"
+            "   - Skills to share: a skill of this agent that many sessions use, that other people of "
+            "the organization would use, and that no library skill covers. Steps: write a general "
+            "version with no secret, credential, customer detail, personal data or detail only for "
+            "this agent; propose it (library_propose_change); then the steps of a duplicate\n"
+            "   - Library skills (@org/...) that caused trouble in recent sessions: wrong, missing or "
+            "out-of-date instructions. Look in your memory and in the sessions that loaded the skill: "
+            "nerve_api(\"sessions/<session id>/messages?max_blocks=20\"), &before=<message id> for "
+            "older ones. Step: propose the correction (library_propose_change)\n"
+            "6. Choose at most 3 items, the most useful first. Leave out what is in progress (plan_list, "
+            "and task_search with the name of the skill). Do not repeat a plan that was declined with a "
+            "reason (plan_list with status \"declined\", then plan_read) unless you have new facts\n"
+            "7. For each item, create a task and call plan_propose(task_id, content, summary, plan_type):\n"
+            "   - A revision of a skill of this agent: plan_type=\"skill-update\", with the updated "
+            "SKILL.md, made from the field raw of nerve_api(\"skills/<id>\") (skill_get leaves out the "
+            "frontmatter)\n"
+            "   - An item of step 5: plan_type=\"generic\", with the evidence, the text to change or "
+            "to share, and the steps in order, each with its tool\n\n"
+            "This run only proposes: do not change, install or remove a skill, and do not call "
+            "library_propose_change. The session that implements the approved plan does the steps.\n\n"
+            "If you find nothing to propose, say so. End your report with the skills that you read in "
+            "full, for the next run.\n"
             "plan_propose notifies the user with a link to each plan. "
             "Do not send another notification about it.\n"
         ),
@@ -1613,7 +1663,7 @@ _SKILL_EXTRACTOR_STEPS_BEFORE_DAILY = (
     "4. For each candidate (max 2): create a task and propose a plan with the full SKILL.md\n\n"
     "If no candidates found, say so and stop.\n"
 )
-# The reviser's earlier prompt up to its last sentence.
+# What the reviser's two earlier prompts share: all but the last sentence.
 _EARLIER_SKILL_REVISER_STEPS = (
     "You are a skill revision agent. Review existing skills and propose improvements.\n\n"
     "1. Load all skills and their content\n"
@@ -1708,9 +1758,14 @@ _SUPERSEDED_CRON_VALUES: dict[str, dict[str, tuple[str, ...]]] = {
     # The schedule and the description of the two jobs below never changed.
     "skill-reviser": {
         "prompt": (
-            # Until plan_propose began to notify.
+            # The first form: a notification of its own.
             _EARLIER_SKILL_REVISER_STEPS
             + "After proposing, use `notify` to alert the user.\n",
+            # The second: plan_propose had begun to notify. It did not name
+            # the library, the length of a description or the plan type yet.
+            _EARLIER_SKILL_REVISER_STEPS
+            + "plan_propose notifies the user with a link to each plan. "
+            "Do not send another notification about it.\n",
         ),
     },
     "task-planner": {
