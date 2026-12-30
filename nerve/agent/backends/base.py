@@ -438,6 +438,7 @@ def config_excluded_tools(config: Any, library: Any = None) -> set[str]:
     has a library document; with no ``library`` they are left out. The
     session tools (``session_create`` and the others) are left out while
     ``sessions.spawn.enabled`` is off.
+    The topic tools need a Telegram bot with ``telegram.topics.enabled`` on.
     """
     excluded: set[str] = set()
     if not config.outbound_channels:
@@ -448,6 +449,11 @@ def config_excluded_tools(config: Any, library: Any = None) -> set[str]:
         ))
     if not widgets_drawn(config):
         excluded.add(WIDGET_STATE_TOOL)
+    telegram = config.telegram
+    if not (telegram.enabled and telegram.bot_token and telegram.topics.enabled):
+        from nerve.agent.tools.handlers.session_topics import SESSION_TOPIC_SPECS
+
+        excluded.update(spec.name for spec in SESSION_TOPIC_SPECS)
     if config.memory.backend == "loom":
         from nerve.agent.tools.handlers.memory import MEMORY_SPECS
 
