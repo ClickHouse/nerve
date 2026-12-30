@@ -378,7 +378,11 @@ folder `<NERVE_HOME>/library/cache/<digest>/`.
   `library_offer_install` pauses through the session's interaction hub
   (interaction type `library_install`) and, on Install, calls
   `AgentEngine.install_library_item` with the actor of the WebSocket
-  connection that answered (`InteractionOutcome.answered_by`).
+  connection that answered (`InteractionOutcome.answered_by`). Then
+  `AgentEngine.add_session_skills` adds each skill that is on, from the last
+  scan, to the skills of the session, so that `skill_get` gives it in the same
+  turn. A skill that the session has keeps its release, and the next turn
+  builds the client again as after each change of the library.
 - **Make own copy** (`SkillManager.make_own_copy`) is local: it writes the
   files of the served release into a hidden folder beside `skills/`, with a
   frontmatter that Nerve builds from the document, renames it to

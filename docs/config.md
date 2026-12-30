@@ -3629,7 +3629,9 @@ gives the content of one version: an uncompressed POSIX tar archive.
   plane keeps the installs, and each version passed the review of the
   organization.
 - When the library skills that Nerve serves change, the current turn keeps
-  the releases its prompt and tools started with. On the next turn, the same
+  the releases its prompt and tools started with. A skill that a person
+  installs on the card of `library_offer_install` is the one addition: the
+  tools of that session get it at once. On the next turn, the same
   conversation picks up the change, including a yank or a release with the
   same archive and new text. A change is an item that comes or goes, a new
   id, version, digest, name or description of an item, or an item that
@@ -3903,7 +3905,10 @@ chat's connection), with the same write as the Skills page; the control
 plane checks that person's rights. It never uses the session's cause. The
 result says, for each skill, installed, installed but not on (Nerve could
 not turn it on), not ticked, failed (with a sentence) or left out, and ends
-with one line of JSON that the card reads. The tool
+with one line of JSON that the card reads. The agent can load a skill that is
+installed and on with `skill_get` in the same turn. When its files are not in
+the cache yet, the result says that it reaches the session at a later turn.
+The tool
 refuses (`no_card`) in a session without the web chat (Telegram, a cron job,
 the autonomous onboarding), and on a locked instance (`locked`), where the
 Skills page refuses an install too. In those cases the agent gives the

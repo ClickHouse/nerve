@@ -466,12 +466,14 @@ def _left_out_text(left_out: list[dict]) -> list[str]:
 def _offer_result(
     outcome: str, offered: list[dict], left_out: list[dict], *,
     installed: tuple[str, ...] | list[str] = (),
+    loadable: tuple[str, ...] | list[str] = (),
     not_on: tuple[dict, ...] | list[dict] = (),
     failed: tuple[dict, ...] | list[dict] = (),
     not_chosen: tuple[str, ...] | list[str] = (),
 ) -> ToolResult:
     """The result of a call that showed the card, or found nothing to show:
-    lines for the agent, then the same as one line of JSON for the card."""
+    lines for the agent, then the same as one line of JSON for the card.
+    ``loadable`` are the skills of ``installed`` that the session has now."""
     payload = {
         "outcome": outcome,
         "items": offered,
@@ -491,10 +493,14 @@ def _offer_result(
     else:
         lines = ["The person answered the card."]
         if installed:
-            lines.append(
-                f"Installed and on, in the name of the person: {', '.join(installed)}. They reach this "
-                "session at a later turn, and every new session."
-            )
+            lines.append(f"Installed and on, in the name of the person: {', '.join(installed)}.")
+            if loadable:
+                lines.append(f"You can load these now with `skill_get`: {', '.join(loadable)}.")
+            later = [item_id for item_id in installed if item_id not in loadable]
+            if later:
+                lines.append(
+                    f"These reach this session at a later turn, and every new session: {', '.join(later)}."
+                )
         if not_on:
             lines.append(
                 f"Installed, but not on: {', '.join(entry['id'] for entry in not_on)}. Nerve could not "
@@ -602,9 +608,15 @@ async def library_offer_install_handler(ctx: ToolContext, args: dict) -> ToolRes
         ctx.session_id, installed, [entry["id"] for entry in not_on],
         [entry["id"] for entry in failed], not_chosen,
     )
+    held = engine.add_session_skills(ctx.session_id, installed)
+    if held is not None:
+        # The tools of a Claude client share this context while the client
+        # lives. Codex gets a context with the session's skills at each call.
+        ctx.skill_set = held
     return _offer_result(
         OUTCOME_INSTALLED, offered, left_out,
-        installed=installed, not_on=not_on, failed=failed, not_chosen=not_chosen,
+        installed=installed, loadable=[i for i in installed if held is not None and held.get(i) is not None],
+        not_on=not_on, failed=failed, not_chosen=not_chosen,
     )
 
 

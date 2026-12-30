@@ -25,9 +25,10 @@ import signal
 import time
 import weakref
 from collections import OrderedDict
-from collections.abc import Awaitable, Callable, Iterator
+from collections.abc import Awaitable, Callable, Iterable, Iterator
 from dataclasses import dataclass, field, replace as dc_replace
 from datetime import datetime, timedelta, timezone
+from types import MappingProxyType
 from typing import Any
 
 from nerve import __version__ as nerve_version
@@ -1056,11 +1057,29 @@ class AgentEngine:
 
     def session_skill_set(self, session_id: str) -> SessionSkillSet | None:
         """The read-only skills of a session: the ones that the skill index
-        of its system prompt was built from. ``None`` when no prompt was
-        built for the session in this process. Kept in memory only: after a
-        restart, a resumed session gets a new set when its prompt is built
-        again."""
+        of its system prompt was built from, and the ones that a person
+        installed in it since (:meth:`add_session_skills`). ``None`` when no
+        prompt was built for the session in this process. Kept in memory
+        only: after a restart, a resumed session gets a new set when its
+        prompt is built again."""
         return self._session_skill_sets.get(session_id)
+
+    def add_session_skills(self, session_id: str, skill_ids: Iterable[str]) -> SessionSkillSet | None:
+        """Add read-only skills of the last scan to a session, so that its
+        current turn can load a skill that a person installed in it. A skill
+        that the session has already keeps its release. The system prompt and
+        the client stay as they are: the next turn takes the change as it
+        takes each change of the library. Gives the skills of the session
+        (:meth:`session_skill_set`)."""
+        held = self._session_skill_sets.get(session_id)
+        if held is None or self._skill_manager is None:
+            return held
+        scanned = self._skill_manager.session_skill_set().skills
+        added = {i: scanned[i] for i in skill_ids if i in scanned and i not in held.skills}
+        if added:
+            held = SessionSkillSet(MappingProxyType({**held.skills, **added}))
+            self._session_skill_sets[session_id] = held
+        return held
 
     async def skill_command_note(self, session_id: str, skill_id: Any) -> str:
         """The note for a message that starts a skill, for

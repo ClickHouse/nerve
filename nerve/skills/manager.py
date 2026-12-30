@@ -148,7 +148,7 @@ class SkillFile:
 @dataclass(frozen=True)
 class SessionSkill:
     """One read-only skill of a session, as it was when the session's system
-    prompt was built."""
+    prompt was built, or when a person installed it from the session."""
     id: str
     source: str
     path: Path
@@ -164,10 +164,12 @@ class SessionSkillSet:
     """The read-only skills of one session.
 
     The engine takes it when it builds the session's system prompt, from
-    the same scan as the prompt's skill index, and keeps it in memory. The
-    skill tools resolve a read-only skill through it: a skill that is not
-    in it is refused, and a skill that is in it uses the folder that it
-    names. Workspace skills are not in it; they are read live.
+    the same scan as the prompt's skill index, and keeps it in memory. A
+    skill that a person installs from the session joins it at once
+    (``AgentEngine.add_session_skills``). The skill tools resolve a read-only
+    skill through it: a skill that is not in it is refused, and a skill that
+    is in it uses the folder that it names. Workspace skills are not in it;
+    they are read live.
     """
     skills: Mapping[str, SessionSkill]
 
