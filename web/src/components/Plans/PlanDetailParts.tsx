@@ -114,9 +114,9 @@ function PlanQuote({ label, text, className }: { label: string; text: string; cl
   return (
     <div className={`flex gap-0 ${className}`}>
       <div className="w-1 bg-accent/40 rounded-full shrink-0" />
-      <div className="pl-3 py-2">
+      <div className="pl-3 py-2 min-w-0">
         <div className="text-xs text-accent/60 font-medium mb-1">{label}</div>
-        <div className="text-sm text-text-muted leading-relaxed whitespace-pre-wrap">{text}</div>
+        <div className="text-sm text-text-muted leading-relaxed whitespace-pre-wrap wrap-anywhere">{text}</div>
       </div>
     </div>
   );
