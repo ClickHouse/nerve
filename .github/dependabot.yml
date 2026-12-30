@@ -37,6 +37,9 @@ updates:
     #   becomes a range.
     # - claude-agent-sdk: the wheel bundles the Claude CLI that runs every
     #   agent turn, and CI does not run the real CLI.
+    # - google-antigravity: the wheel bundles the localharness binary of the
+    #   Antigravity backend, and the backend reaches some SDK internals; the
+    #   SDK is at 0.1.x and its pyproject bound is <0.2.
     groups:
       python-minor-patch:
         update-types:
@@ -45,6 +48,7 @@ updates:
         exclude-patterns:
           - "memu-py"
           - "claude-agent-sdk"
+          - "google-antigravity"
 
   - package-ecosystem: "npm"
     directory: "/web"

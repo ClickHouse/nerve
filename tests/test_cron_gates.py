@@ -1010,9 +1010,14 @@ async def _stored_message(db, session_id: str, *, minutes_ago: float = 0, **kwar
         await db.db.commit()
 
 
-async def _ran(db, job_id: str, *, minutes_ago: float = 0, status: str = "success") -> None:
-    """A finished run of ``job_id`` that started that long ago."""
-    log_id = await db.log_cron_start(job_id)
+async def _ran(
+    db, job_id: str, *, minutes_ago: float = 0, status: str = "success",
+    as_of_minutes_ago: float | None = None,
+) -> None:
+    """A finished run of ``job_id`` that started that long ago: a catch-up
+    for the moment ``as_of_minutes_ago`` when that is given."""
+    as_of = _ago(as_of_minutes_ago) if as_of_minutes_ago is not None else None
+    log_id = await db.log_cron_start(job_id, as_of=as_of)
     await db.log_cron_finish(log_id, status)
     await db.db.execute(
         "UPDATE cron_logs SET started_at = ? WHERE id = ?",
@@ -1285,12 +1290,28 @@ class TestAgentActivityGate:
         assert await open_as_of(60) is True
         assert await open_as_of(301) is False
 
+    @WORK
+    async def test_after_a_catch_up_the_window_starts_at_the_moment_it_stood_in_for(self, db, work):
+        """The message that woke the machine came after the run came due and
+        before the catch-up started (it waits for the network). It did not
+        start the catch-up, so it counts for the next run. A run that is no
+        catch-up starts the window at its own start."""
+        await work(db, "chat-1", minutes_ago=30)
+
+        await _ran(db, "tidy", minutes_ago=1, as_of_minutes_ago=60)
+        assert await self._open(db) is True
+
+        await _ran(db, "tidy", minutes_ago=0.5)
+        assert await self._open(db) is False
+
     async def test_the_time_a_catch_up_asks_about_names_its_zone(self, db):
         """A time without a zone would be read as the machine's local time."""
         naive = datetime.now(UTC).replace(tzinfo=None)
 
         with pytest.raises(ValueError, match="timezone-aware"):
             await db.has_activity_since_cron_run("tidy", until=naive)
+        with pytest.raises(ValueError, match="timezone-aware"):
+            await db.log_cron_start("tidy", as_of=naive)
 
     async def test_the_legs_of_a_review_loop_the_job_started_are_its_own_run(self, db):
         """The legs run in workflow sessions that name the loop, and the loop

@@ -385,7 +385,10 @@ class AgentRecord:
     pending_interaction: bool = False
     stop_unconfirmed: bool = False
     has_progress_meter: bool = False         # task_progress usage seen: tokens/tool_uses come from the CLI meter
-    usage_by_msg: "OrderedDict[str, tuple[str | None, dict]]" = field(default_factory=OrderedDict)
+    # message id -> (model, usage, the backend's cost of the call or None).
+    usage_by_msg: "OrderedDict[str, tuple[str | None, dict, float | None]]" = field(
+        default_factory=OrderedDict,
+    )
     last_text: str = ""
     recent_tool_calls: "deque[dict]" = field(
         default_factory=lambda: deque(maxlen=RECENT_TOOL_CALLS),
@@ -471,9 +474,15 @@ def controls_of(
     live_client_gen: int | None,
 ) -> dict[str, bool]:
     resumable = resumable_of(rec, live_client_gen)
+    # A Codex agent with a task is a sub-agent thread: it streams its work
+    # and stops on its own. A collab agent of an older CLI has neither.
+    codex_thread = rec.backend == "codex" and rec.task_id is not None
     return {
-        "stop": bool(rec.live and stop_supported and not rec.ambient),
-        "transcript": rec.backend == "claude"
+        "stop": bool(
+            rec.live and stop_supported and not rec.ambient
+            and (rec.backend != "codex" or codex_thread)
+        ),
+        "transcript": (rec.backend == "claude" or codex_thread)
         and rec.kind in ("agent", "teammate", "remote_agent"),
         "output": rec.kind in ("shell", "monitor") and bool(rec.output_file),
         "message": bool(

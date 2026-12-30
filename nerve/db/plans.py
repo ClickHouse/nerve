@@ -70,7 +70,7 @@ class PlanStore:
             params.append(task_id)
         where = f"WHERE {' AND '.join(conditions)}" if conditions else ""
         params.append(limit)
-        async with self.db.execute(
+        async with self._read(
             f"""SELECT p.*, t.title AS task_title
                 FROM plans p LEFT JOIN tasks t ON p.task_id = t.id
                 {where}

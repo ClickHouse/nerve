@@ -15,7 +15,7 @@ dependencies = [
     # nerve/gateway/server.py passes to each app.
     "fastapi>=0.142.0",
     "uvicorn[standard]>=0.34.0",
-    "aiosqlite>=0.21.0",
+    "aiosqlite>=0.22.1",
     "pyyaml>=6.0",
     "python-telegram-bot>=21.0",
     "slack-sdk>=3.33.0",
@@ -41,7 +41,16 @@ dependencies = [
     # prices the turn at Opus 5.5 rates, which is what Nerve records as the
     # turn's cost. 0.2.177..0.2.180 change no Python API (one optional hook
     # option added).
-    "claude-agent-sdk>=0.2.180",
+    # Floor raised to 0.2.201 (bundles 2.1.354) for Claude Opus 5.6 and
+    # Sonnet 5.6: 2.1.354 is the first CLI that lists them. 0.2.189's 2.1.332
+    # runs both ids with the right window and prices, but as an
+    # "unrecognized_model" (logged once per session). 2.1.354 also resolves
+    # an unset `opus` or `sonnet` alias to the 5.6 model, where 2.1.332
+    # resolved it to 5.5. The floor is also a requirement of the code:
+    # 0.2.201 moved the private helper that the Claude transport imports to
+    # `claude_agent_sdk._internal.permissions.configure_can_use_tool`, so an
+    # older SDK loses the transport (see nerve/agent/backends/claude_transport.py).
+    "claude-agent-sdk>=0.2.201",
     # Declared explicitly because nerve/mcp_server/ imports `mcp` directly
     # rather than only through claude-agent-sdk. Both bounds are load-bearing:
     # nerve/mcp_server/ is written against the 2.x lowlevel API (constructor
@@ -97,6 +106,15 @@ dependencies = [
 test = [
     "pytest>=8,<10",
     "pytest-asyncio>=0.24,<2",
+    "pytest-xdist>=3.6,<4",
+]
+# The Antigravity agent backend (agent.backend: antigravity). Optional because
+# the wheel carries the localharness binary (about 45 MB download, 137 MB on
+# disk). Install with: uv sync --extra antigravity. The SDK is at 0.1.x and
+# changes its protocol between minor releases, so the upper bound stays until
+# a new minor is tested (nerve/agent/backends/antigravity/).
+antigravity = [
+    "google-antigravity>=0.1.24,<0.2",
 ]
 
 [project.scripts]

@@ -27,6 +27,11 @@ A switch the page writes to the workspace's ``settings.yaml`` has a second
 question: whether a machine layer (``config.yaml`` / ``config.local.yaml``)
 states it too. Those files outrank ``settings.yaml``, so the page's write
 would change nothing the loader reads (:func:`machine_switches`).
+
+A setting has a third question: whether the instance's defaults file states
+it (:func:`defaults_paths`). That file belongs to whoever runs the instance,
+so setup writes no default of its own for such a setting and does not ask
+for it.
 """
 
 from __future__ import annotations
@@ -38,7 +43,12 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from nerve.config import NerveConfig, _read_yaml_mapping, workspace_settings_file
+from nerve.config import (
+    NerveConfig,
+    _read_yaml_mapping,
+    defaults_layer_paths,
+    workspace_settings_file,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -225,6 +235,19 @@ def machine_switches(config: NerveConfig) -> dict[str, str]:
     return found
 
 
+def defaults_paths(config: NerveConfig) -> frozenset[str]:
+    """The dotted paths of the settings that this instance's defaults file
+    states (:func:`nerve.config.defaults_layer_paths`).
+
+    Empty on a locked instance, which does not read the file, and where the
+    configuration has no directory.
+    """
+    config_dir = str(getattr(config, "config_dir", "") or "")
+    if not config_dir or config.lockdown:
+        return frozenset()
+    return defaults_layer_paths(Path(config_dir))
+
+
 def describe(source: str | None) -> str:
     """A short operator-facing label: ``environment`` → ``(environment)``."""
     if not source or source == SOURCE_FILE:
@@ -246,6 +269,7 @@ __all__ = [
     "SOURCES",
     "RawLayers",
     "credential_sources",
+    "defaults_paths",
     "describe",
     "machine_layer_of",
     "machine_switches",

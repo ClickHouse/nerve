@@ -1,12 +1,13 @@
 import type { WSMessage } from '../../api/websocket';
-import type { PanelTab, Session } from '../../types/chat';
-import { applyStreamEvent, rebuildPanelTabsFromBuffer, deriveStatus, extractTodosFromBuffer, extractCCTasksFromBuffer } from '../helpers/bufferReplay';
+import type { ChatMessage, PanelTab, Session } from '../../types/chat';
+import { rebuildPanelTabsFromBuffer, deriveStatus, extractTodosFromBuffer, extractCCTasksFromBuffer, replayTurn } from '../helpers/bufferReplay';
 import { hydrateMessage } from '../../utils/hydrateMessage';
 import { reloadSessionsSoon } from '../helpers/sessionsReload';
 import { useAgentStore } from '../agentStore';
 import type { ChatState } from '../chatStore';
 import { planOpensPanel } from './panelHandlers';
-import { discardStreamDeltas, finalizeRunningPanels } from './streamingHandlers';
+import { discardStreamDeltas, finalizeRunningPanels, placeWaiting } from './streamingHandlers';
+import { withLiveContext } from '../../components/Chat/contextUsage';
 import type { Get, Set } from './types';
 
 /** Tabs the person opened that a replayed buffer knows nothing about. */
@@ -18,8 +19,10 @@ const KEPT_ON_REPLAY: ReadonlySet<PanelTab['type']> = new Set(['agents', 'agent'
  */
 export function emptyChatView(): Partial<ChatState> {
   return {
-    messages: [], streamingBlocks: [], isStreaming: false,
-    agentStatus: { state: 'idle' }, contextUsage: null, backendStatus: null,
+    messages: [], messagesHasMore: false, loadingEarlier: false,
+    streamingBlocks: [], isStreaming: false,
+    agentStatus: { state: 'idle' }, contextUsage: null, backendStatus: null, servingModel: null,
+    historyExpired: false,
     currentTodos: [], currentCCTasks: [], pendingInteraction: null,
     planSummaries: {}, planEditRequest: null,
     panels: [], activePanelId: null, panelVisible: false,
@@ -31,7 +34,8 @@ export function emptyChatView(): Partial<ChatState> {
 /**
  * Leave streaming mode: running tool calls complete and the streamed blocks
  * become an assistant message. For a turn the server says is over although
- * its done/stopped never reached this tab.
+ * its done/stopped never reached this tab. A message that waited for its
+ * place in that turn waits no more.
  */
 export function exitStreaming(s: ChatState): Partial<ChatState> {
   const finalBlocks = s.streamingBlocks.map(b =>
@@ -40,13 +44,14 @@ export function exitStreaming(s: ChatState): Partial<ChatState> {
       : b,
   );
   const keep = finalBlocks.length > 0 && !(finalBlocks.length === 1 && finalBlocks[0].type === 'auto');
+  const messages = placeWaiting(s.messages);
   return {
     ...(keep ? {
       messages: [
-        ...s.messages,
+        ...messages,
         { role: 'assistant' as const, blocks: finalBlocks, created_at: new Date().toISOString() },
       ],
-    } : {}),
+    } : messages !== s.messages ? { messages } : {}),
     streamingBlocks: [],
     isStreaming: false,
     agentStatus: { state: 'idle' },
@@ -123,6 +128,11 @@ export function handleSessionStatus(
   // The server bound the socket to this session, so it has it: a session
   // that was missing a connect ago exists now.
   if (get().missingSession === msg.session_id) set({ missingSession: null });
+  // The model that answers in place of the session's own, for the header's
+  // badge. Its change events reach a session only while it is on screen, so
+  // every bind says where the session is now.
+  if (msg.serving_model !== undefined) set({ servingModel: msg.serving_model });
+  if (msg.history_expired !== undefined) set({ historyExpired: msg.history_expired });
   // The roster snapshot rides on every bind and switch, idle sessions included.
   if (msg.agents) {
     useAgentStore.getState().hydrate(msg.agents);
@@ -136,18 +146,28 @@ export function handleSessionStatus(
       set((s) => ({ sessions: s.sessions.map(patch), searchResults: s.searchResults?.map(patch) ?? null }));
     }
   }
+  // The bind's snapshot is the server's queue and steering now: a send of
+  // this tab that it listed before and lists no more ran or left.
+  if (msg.agents) {
+    const listed = [...(msg.agents.queue ?? []).map(q => q.client_msg_id), ...(msg.agents.steering ?? []).map(e => e.client_msg_id)];
+    useAgentStore.getState().dropConfirmedSends(new Set(listed.filter((id): id is string => !!id)));
+  } else if (!msg.is_running) {
+    useAgentStore.getState().dropConfirmedSends();
+  }
   if (!msg.is_running) {
     // The turn on screen ended while the socket was down (a phone that slept,
     // a dropped network), so its done never came. Leave streaming mode and
     // read the stored reply, which replaces the part that streamed. A
-    // question of that turn has no turn to answer any more.
+    // question of that turn has no turn to answer any more, and a message
+    // that waited for its place in it waits no more.
     if (get().isStreaming) {
-      set({
+      set(s => ({
+        messages: placeWaiting(s.messages),
         streamingBlocks: [],
         isStreaming: false,
         agentStatus: { state: 'idle' },
         pendingInteraction: null,
-      });
+      }));
       finalizeRunningPanels(get);
       void get().catchUp();
     }
@@ -160,13 +180,21 @@ export function handleSessionStatus(
     // Only rebuild from scratch if we're not already streaming
     blocks = [];
   }
+  // The bind has the server's queue and steering as they are now: a message
+  // that waited for its place is listed there, or it started or left while
+  // the socket was down. No bubble waits any more.
+  const placed = placeWaiting(get().messages);
   const bufferedEvents = msg.buffered_events;
   if (bufferedEvents) {
-    // Reset blocks and rebuild from buffer
-    blocks = [];
-    for (const event of bufferedEvents) {
-      blocks = applyStreamEvent(blocks, event);
-    }
+    // Reset blocks and rebuild from buffer. The rows that steered messages
+    // made in this turn are made again: the replay holds the whole turn.
+    const replayed = replayTurn(bufferedEvents);
+    blocks = replayed.blocks;
+    const messages = [
+      ...placed.filter(m => !m.livePart && !(m.role === 'user' && m.client_msg_id && replayed.steered.has(m.client_msg_id))),
+      ...replayed.parts,
+    ];
+    for (const id of replayed.steered) useAgentStore.getState().steerDelivered(id);
     // Rebuild panel tabs from buffered events
     const restored = rebuildPanelTabsFromBuffer(bufferedEvents);
 
@@ -200,6 +228,15 @@ export function handleSessionStatus(
         const ps = event as Extract<WSMessage, { type: 'plan_summary' }>;
         planSummaries[ps.interaction_id] = { bullets: Array.isArray(ps.bullets) ? ps.bullets : [], status: ps.status };
       }
+    }
+
+    // The context meter of the running turn (last context_usage wins).
+    let liveContext: Extract<WSMessage, { type: 'context_usage' }> | null = null;
+    for (const event of bufferedEvents) {
+      if (event.type === 'context_usage') liveContext = event as Extract<WSMessage, { type: 'context_usage' }>;
+    }
+    if (liveContext) {
+      set({ contextUsage: withLiveContext(get().contextUsage, liveContext.context_tokens, liveContext.max_context_tokens) });
     }
 
     // Restore plan content from buffer (last plan_update event wins)
@@ -258,6 +295,7 @@ export function handleSessionStatus(
     const shown = restored.panels.filter(p => p.id !== quietPlanId);
     const update: Record<string, unknown> = {
       isStreaming: true,
+      messages,
       streamingBlocks: blocks,
       agentStatus: deriveStatus(blocks),
       panels,
@@ -274,7 +312,7 @@ export function handleSessionStatus(
     }
     set(update);
   } else {
-    set({ isStreaming: true, streamingBlocks: blocks, agentStatus: deriveStatus(blocks) });
+    set({ messages: placed, isStreaming: true, streamingBlocks: blocks, agentStatus: deriveStatus(blocks) });
   }
 }
 
@@ -452,17 +490,48 @@ export function handleAnswerInjected(
   set: Set,
 ): void {
   // Show the injected answer as a user message in the chat, labelled with
-  // the person who answered, as the stored row is.
-  if (msg.session_id === get().activeSession) {
-    set(s => ({
-      messages: [...s.messages, {
-        role: 'user' as const,
-        blocks: [{ type: 'text' as const, content: msg.content }],
-        created_at: new Date().toISOString(),
-        actor_id: msg.actor_id ?? null,
-      }],
-    }));
-  }
+  // the person who answered, as the stored row is. The server's id for the
+  // message: while the answer waits for the running turn (in the turn queue,
+  // or steered into the turn and not read yet) it shows as a row above the
+  // composer, and the bubble comes where the agent gets it (MessageList).
+  if (msg.session_id !== get().activeSession) return;
+  const clientMsgId = msg.client_msg_id ?? null;
+  if (clientMsgId && get().messages.some(m => m.client_msg_id === clientMsgId)) return;
+  const bubble: ChatMessage = {
+    role: 'user',
+    blocks: [{ type: 'text', content: msg.content }],
+    created_at: new Date().toISOString(),
+    actor_id: msg.actor_id ?? null,
+    client_msg_id: clientMsgId,
+  };
+  set(s => ({ messages: [...s.messages, arriving(bubble, get)] }));
+}
+
+/**
+ * The bubble of a message that another sender wrote (an answer to a question
+ * of the agent, another tab's send), as it goes into the open chat. While a
+ * turn runs, the server lists the message only a moment after this event (in
+ * the turn queue, or steered into the turn). The bubble waits for that
+ * (`awaitsPlace`), so that it does not show in the transcript first and then
+ * become a row above the composer.
+ */
+function arriving(bubble: ChatMessage, get: Get): ChatMessage {
+  return bubble.client_msg_id && get().isStreaming ? { ...bubble, awaitsPlace: true } : bubble;
+}
+
+export function handleLibraryDecision(
+  msg: Extract<WSMessage, { type: 'library_decision' }>,
+  get: Get,
+  set: Set,
+): void {
+  // Nerve wrote a decision of the skills library into the transcript of this
+  // session. The event carries the stored row with its id, so a history read
+  // that has it already keeps one card.
+  if (msg.session_id !== get().activeSession) return;
+  const id = msg.message?.id;
+  if (typeof id !== 'number' || get().messages.some(m => m.id === id)) return;
+  const hydrated = hydrateMessage(msg.message);
+  set(s => ({ messages: [...s.messages, hydrated] }));
 }
 
 export function handleUserMessage(
@@ -483,5 +552,5 @@ export function handleUserMessage(
   const hydrated = hydrateMessage({ role: 'user', content: msg.content, blocks: msg.blocks ?? undefined, created_at: new Date().toISOString(), actor_id: msg.actor_id ?? null });
   // The sending tab's id: while the message waits in the server queue, this
   // tab shows it as a queue row and hides the bubble (MessageList).
-  set(s => ({ messages: [...s.messages, { ...hydrated, client_msg_id: clientMsgId }] }));
+  set(s => ({ messages: [...s.messages, arriving({ ...hydrated, client_msg_id: clientMsgId }, get)] }));
 }

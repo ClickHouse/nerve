@@ -3,8 +3,9 @@
 Exposes the selectable Claude models (``agent.models``, or the live Anthropic
 catalog when ``agent.model_discovery`` is on, or the built-in list of the
 newest model of each tier; see :meth:`NerveConfig.selectable_claude_models`),
-the Codex models (``codex.models`` that the app-server's catalog serves), and
-any locally-installed Ollama models (auto-discovered from the running Ollama
+the Codex models (``codex.models`` that the app-server's catalog serves), the
+Gemini models of the Antigravity backend (``antigravity.models``, narrowed to
+what its endpoint lists), and any locally-installed Ollama models (auto-discovered from the running Ollama
 server). The web composer's model menu calls GET /api/models to populate its
 options. Each list keeps its configured order.
 
@@ -28,6 +29,8 @@ import logging
 from fastapi import APIRouter, Depends
 
 from nerve import models_catalog
+from nerve.agent.backends.claude import ClaudeBackend
+from nerve.agent.context_window import takes_context_window
 from nerve.config import get_config
 from nerve.gateway.auth import require_auth
 from nerve.gateway.routes._deps import get_deps
@@ -38,6 +41,23 @@ logger = logging.getLogger(__name__)
 router = APIRouter(dependencies=[Depends(require_auth)])
 
 
+def _can_fork(deps, backend: str) -> bool:
+    """Whether a chat on *backend* can be forked (its ``supports_fork``)."""
+    caps = getattr(deps.engine._backends.get(backend), "capabilities", None)
+    return bool(getattr(caps, "supports_fork", True))
+
+
+def _supports(deps, backend: str, capability: str) -> bool:
+    """Whether *backend* is there and has ``capability``."""
+    caps = getattr(deps.engine._backends.get(backend), "capabilities", None)
+    return bool(getattr(caps, capability, False))
+
+
+def _takes_window(deps, backend: str) -> bool:
+    """Whether a chat on *backend* can get its own context window."""
+    return takes_context_window(deps.engine._backends.get(backend))
+
+
 @router.get("/api/models")
 async def list_models():
     """List selectable chat models for the composer's model picker.
@@ -46,10 +66,29 @@ async def list_models():
         {
           "default": "<anthropic model id>",
           "models": [{"id", "provider"}...],
-          "ollama": {"enabled", "routable", "available"}
+          "ollama": {"enabled", "routable", "available"},
+          "effort_default": "<agent.effort>",
+          "effort_levels": {"<model id>": ["low", ...]},
+          "context_window_default": <agent.context_window in tokens> | null
         }
 
-    ``provider`` is ``"anthropic"``, ``"openai"`` or ``"ollama"``; the
+    ``effort_levels`` feeds the composer's effort picker: the levels each
+    Claude model accepts, weakest first, and ``[]`` for an Ollama model
+    (effort doesn't apply to it). A model it doesn't list (Codex) takes every
+    level. ``effort_default`` is what a chat left on Default runs at. The
+    Codex option of ``backends`` lists in ``persistent_models`` the models
+    that also take the effort ``persistent`` (Persistent mode).
+
+    ``compact`` of a ``backends`` option says whether a chat on that backend
+    can be compacted on request: the composer offers ``/compact`` only there.
+    ``side_question`` says the same of a side question (``/btw``).
+
+    ``context_window`` of a ``backends`` option says whether a chat on that
+    backend can get its own context window: the composer offers the choice
+    only there. ``context_window_default`` is what a chat left on Default
+    gets, in tokens; ``null`` leaves the size to the runtime.
+
+    ``provider`` is ``"anthropic"``, ``"openai"``, ``"google"`` or ``"ollama"``; the
     frontend formats display labels. Discovery is best-effort — if the
     Ollama server is unreachable the list simply contains no Ollama entries.
     """
@@ -73,10 +112,15 @@ async def list_models():
 
     # Advertise unavailable backends as disabled options with diagnostics, so
     # configuration problems are visible before the user's first turn.
+    # ``fork`` says whether a chat on the backend can be forked.
     options = [
         {
             "id": "claude", "label": "Claude", "model": config.agent.model,
             "models": claude_models, "available": True,
+            "fork": _can_fork(deps, "claude"),
+            "context_window": _takes_window(deps, "claude"),
+            "compact": _supports(deps, "claude", "supports_compact"),
+            "side_question": _supports(deps, "claude", "supports_side_question"),
         },
     ]
     codex_models = codex_preflight.get("models") or [config.codex.model]
@@ -87,6 +131,10 @@ async def list_models():
         "models": codex_models,
         "available": bool(codex_preflight.get("available")),
         "reason": codex_preflight.get("reason"),
+        "fork": _can_fork(deps, "codex"),
+        "context_window": _takes_window(deps, "codex"),
+        "compact": _supports(deps, "codex", "supports_compact"),
+        "side_question": _supports(deps, "codex", "supports_side_question"),
         # Model id → Daybreak program, for the offered models that the
         # signed-in Codex account may run with it. The composer shows its
         # Daybreak switch only when there is one.
@@ -95,7 +143,35 @@ async def list_models():
             for model, program in (codex_preflight.get("daybreak_programs") or {}).items()
             if model in codex_models
         },
+        # The models that the signed-in Codex account may run in Persistent
+        # mode. The composer's effort picker offers the mode on these.
+        "persistent_models": list(codex_preflight.get("persistent_models") or []),
     })
+    antigravity_backend = deps.engine._backends.get("antigravity")
+    antigravity_preflight = (
+        await antigravity_backend.preflight() if antigravity_backend is not None
+        else {"available": False, "reason": "Antigravity backend is not registered"}
+    )
+    antigravity_models = antigravity_preflight.get("models") or [config.antigravity.model]
+    # The SDK is an optional extra. Without it the backend is not listed,
+    # unless the config selects it: then the option shows the reason.
+    antigravity_listed = antigravity_backend is not None and (
+        antigravity_preflight.get("installed") is not False
+        or "antigravity" in (config.agent.backend, config.agent.resolved_cron_backend)
+    )
+    if antigravity_listed:
+        options.append({
+            "id": "antigravity",
+            "label": "Antigravity",
+            "model": config.antigravity.model,
+            "models": antigravity_models,
+            "available": bool(antigravity_preflight.get("available")),
+            "reason": antigravity_preflight.get("reason"),
+            "fork": _can_fork(deps, "antigravity"),
+            "context_window": _takes_window(deps, "antigravity"),
+            "compact": _supports(deps, "antigravity", "supports_compact"),
+            "side_question": _supports(deps, "antigravity", "supports_side_question"),
+        })
     backends = {
         "default": (
             config.agent.backend
@@ -106,7 +182,7 @@ async def list_models():
             else "claude"
         ),
         "options": options,
-        "diagnostics": {"codex": codex_preflight},
+        "diagnostics": {"codex": codex_preflight, "antigravity": antigravity_preflight},
     }
 
     models: list[dict[str, str]] = [
@@ -118,6 +194,11 @@ async def list_models():
             "id": model_id, "provider": "openai", "backend": "codex",
         } for model_id in codex_preflight.get("models") or [config.codex.model])
 
+    if antigravity_listed and antigravity_preflight.get("available"):
+        models.extend({
+            "id": model_id, "provider": "google", "backend": "antigravity",
+        } for model_id in antigravity_models)
+
     ollama_available = False
     if config.ollama_routable:
         # Discovery does blocking I/O (stdlib urllib) — keep the event loop free.
@@ -127,11 +208,24 @@ async def list_models():
             "id": name, "provider": "ollama", "backend": "claude",
         } for name in names)
 
+    effort_levels: dict[str, list[str]] = {}
+    for item in models:
+        if item["provider"] == "anthropic":
+            effort_levels[item["id"]] = list(
+                ClaudeBackend.supported_efforts(item["id"]),
+            )
+        elif item["provider"] == "ollama":
+            effort_levels[item["id"]] = []
+
     return {
         "default": default_model,
+        "effort_default": config.agent.effort,
+        "effort_levels": effort_levels,
+        "context_window_default": config.agent.context_window_tokens(),
         "defaults": {
             "claude": default_model,
             "codex": config.codex.model,
+            "antigravity": config.antigravity.model,
         },
         "backends": backends,
         "models": models,

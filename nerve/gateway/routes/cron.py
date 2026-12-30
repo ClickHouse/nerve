@@ -127,22 +127,77 @@ async def rotate_cron_session(job_id: str):
         raise HTTPException(status_code=404, detail=str(e))
 
 
+def _in_progress() -> frozenset[int]:
+    """The rows of the run log whose runs the cron service has in progress."""
+    from nerve.gateway.server import _cron_service
+
+    return _cron_service.runs_in_progress() if _cron_service else frozenset()
+
+
+def _mark_runs(runs: list[dict], before: frozenset[int]) -> list[dict]:
+    """Each run of the run log with what the cron service knows of it.
+
+    ``going``: the run is in progress. A row without a result does not tell
+    by itself: a process that stopped during a run left its row behind.
+    ``interrupted``: it is such a row (opened before the cron service
+    started). A row without a result that is neither can be a run of
+    another process (``nerve cron <job>``): it only has no result yet.
+
+    ``before`` is :func:`_in_progress` from before the rows were read. A run
+    that ended while they were read is in it and no longer in progress now;
+    its row was read without a result, so it counts as going, and the event
+    of its end makes the client read again.
+    """
+    from nerve.gateway.server import _cron_service
+
+    live = before | _in_progress()
+    for run in runs:
+        open_row = run.get("status") is None
+        run["going"] = open_row and run.get("id") in live
+        run["interrupted"] = bool(
+            open_row and not run["going"] and _cron_service
+            and _cron_service.left_behind(run.get("started_at"))
+        )
+    return runs
+
+
+@router.get("/api/cron/jobs/{job_id}/chats")
+async def get_cron_chats(job_id: str, limit: int = 5):
+    """The chats of a job, newest first: one for each session that its runs
+    ran in, with the latest run in it and the number of runs
+    (see ``CronStore.get_cron_chats``). ``going`` tells whether that run is
+    in progress, ``interrupted`` whether it was left without a result."""
+    deps = get_deps()
+    before = _in_progress()
+    chats = await deps.db.get_cron_chats(job_id, limit=max(1, min(limit, 50)))
+    return {"job_id": job_id, "chats": _mark_runs(chats, before)}
+
+
 @router.get("/api/cron/logs")
 async def get_cron_logs(
     job_id: str = "",
     limit: int = 50,
     offset: int = 0,
     hide_empty: bool = False,
+    session_id: str = "",
 ):
     """Runs newest first. ``hide_empty`` leaves out the source runs that found
-    nothing new; ``empty`` is their number, whether hidden or not."""
+    nothing new; ``empty`` is their number, whether hidden or not.
+    ``session_id`` keeps the runs in that session. ``going`` tells of each
+    run whether it is in progress, ``interrupted`` whether it was left
+    without a result."""
     deps = get_deps()
+    before = _in_progress()
     limit = max(1, min(limit, 200))
     offset = max(0, offset)
     job = job_id or None
+    # Named only when asked for: a list of all runs reads as before.
+    only = {"session_id": session_id} if session_id else {}
     logs = await deps.db.get_cron_logs(
-        job_id=job, limit=limit, offset=offset, hide_empty=hide_empty,
+        job_id=job, limit=limit, offset=offset, hide_empty=hide_empty, **only,
     )
-    total = await deps.db.count_cron_logs(job_id=job, hide_empty=hide_empty)
-    empty = await deps.db.count_empty_cron_logs(job_id=job)
-    return {"logs": logs, "total": total, "empty": empty, "limit": limit, "offset": offset}
+    total = await deps.db.count_cron_logs(job_id=job, hide_empty=hide_empty, **only)
+    empty = await deps.db.count_empty_cron_logs(job_id=job, **only)
+    return {
+        "logs": _mark_runs(logs, before), "total": total, "empty": empty, "limit": limit, "offset": offset,
+    }

@@ -75,11 +75,16 @@ export interface ImageBlockData {
   media_type: string;
 }
 
+/** Why a shared chat has no copy of a file. */
+export type FileNote = 'not_included' | 'missing' | 'outside';
+
 export interface FileBlockData {
   type: 'file';
   url: string;
   filename: string;
   size?: number;
+  /** Only in a shared chat, which has no copy of the file: why. */
+  note?: FileNote;
 }
 
 /** Leading marker on a turn that fired from a self-scheduled ScheduleWakeup. */
@@ -107,7 +112,22 @@ export interface ModelChangeBlockData {
   downgrade?: boolean;
 }
 
-export type MessageBlock = ThinkingBlockData | TextBlockData | ToolCallBlockData | ImageBlockData | FileBlockData | WakeupBlockData | AutoTurnBlockData | ModelChangeBlockData;
+/** A decision of the organization's skills library on a proposal of this
+ *  session, written into the transcript by Nerve. Every field is plain text:
+ *  the comment comes from a person who reviewed the proposal. */
+export interface LibraryDecisionBlockData {
+  type: 'library_decision';
+  proposal: string;
+  item: string;
+  /** approved | rejected | changes_requested | drafted */
+  state: string;
+  /** The version number that an approval made. */
+  version?: number | null;
+  comment: string;
+  decided_at?: string;
+}
+
+export type MessageBlock = ThinkingBlockData | TextBlockData | ToolCallBlockData | ImageBlockData | FileBlockData | WakeupBlockData | AutoTurnBlockData | ModelChangeBlockData | LibraryDecisionBlockData;
 
 export interface ChatMessage {
   id?: number;
@@ -129,6 +149,18 @@ export interface ChatMessage {
   /** The id this tab generated when it sent the message (live rows only; the
       server does not persist it). Matches `QueueEntryView.client_msg_id`. */
   client_msg_id?: string | null;
+  /** A row of the running turn that a steered message made: the reply up to
+      the message, or the message itself (live rows only). The turn's replay
+      after a reconnect makes these rows again; the end of the turn clears
+      the flag. */
+  livePart?: boolean;
+  /** A message of another sender that arrived while a turn ran, and that the
+      server has not placed yet: it lists the message a moment later (in the
+      turn queue, or steered into the turn), and the bubble comes where the
+      agent gets it. Until the turn ends the bubble does not show (live rows
+      only; the start of the message's own turn and the end of the running
+      one clear the flag). */
+  awaitsPlace?: boolean;
 }
 
 /** The kind of event that started a session: a closed vocabulary that the
@@ -150,6 +182,10 @@ export interface SessionOriginDetail {
   workflow_run?: string;
   client?: string;
   hook?: string;
+  /** The tool that started the session (agent_send, session_create). */
+  tool?: string;
+  /** The session that started this one with session_create. */
+  spawned_by?: string;
 }
 
 export interface Session {
@@ -176,11 +212,20 @@ export interface Session {
   message_count?: number;
   total_cost_usd?: number;
   model?: string;
+  /** Reasoning effort picked for this chat (`low` … `max`); null/absent =
+      the server's default. Subagents the chat spawns inherit it. */
+  effort?: string | null;
+  /** The context window picked for this chat, in tokens; null/absent = the
+      default. Only a chat on a backend that takes a size carries one. */
+  context_window?: number | null;
   backend?: string;
   cwd?: string;
   /** The Daybreak switch of a Codex chat (the composer's toggle sets it).
       Only Codex sessions carry it; absent is off. */
   codex_daybreak?: boolean;
+  /** The Langfuse tracing switch (`langfuse.sessions: opt_in`). Codex
+      sessions do not carry it: Langfuse traces Claude sessions only. */
+  langfuse_trace?: boolean;
   // Real-time running status (set by backend + WS updates)
   is_running?: boolean;
   // Paused mid-turn waiting for user input (AskUserQuestion / plan mode).

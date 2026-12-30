@@ -170,3 +170,18 @@ async def test_images_and_pdfs_do_not_count_against_the_text_limit(tmp_path):
     assert images[0]["media_type"] == "image/png"
     assert refs[0]["type"] == "image"
     assert images[1]["content"] == "n" * MAX_TEXT_SIZE
+
+
+@pytest.mark.asyncio
+async def test_a_pdf_carries_the_path_of_its_upload(tmp_path):
+    # A backend that cannot send the PDF names this path to the agent.
+    pdf = _upload(tmp_path, "p1", "book.pdf", b"%PDF-1.7\n", file_type="pdf",
+                  media_type="application/pdf")
+    image = _upload(tmp_path, "i1", "shot.png", b"\x89PNG", file_type="image",
+                    media_type="image/png")
+
+    images, _ = await _load([pdf, image])
+
+    assert images[0]["media_type"] == "application/pdf"
+    assert images[0]["path"] == str(Path(pdf["disk_path"]).resolve())
+    assert "path" not in images[1]

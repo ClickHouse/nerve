@@ -225,6 +225,33 @@ class TestValidateBundle:
         result = validate_config_bundle(_cfg(tmp_path, workspace=ws), workspace_override=ws)
         assert not result.ok
 
+    def test_unknown_job_backend_is_error(self, tmp_path):
+        ws = tmp_path / "ws"
+        cron = ws / "config" / "cron"
+        cron.mkdir(parents=True)
+        (cron / "jobs.yaml").write_text(
+            yaml.safe_dump({"jobs": [
+                {"id": "bad", "schedule": "1h", "prompt": "hi", "backend": "gpt"},
+            ]}),
+            encoding="utf-8",
+        )
+        result = validate_config_bundle(_cfg(tmp_path, workspace=ws), workspace_override=ws)
+        assert not result.ok
+        assert any("'backend' must be one of" in e for e in result.errors)
+
+    def test_job_backend_is_accepted(self, tmp_path):
+        ws = tmp_path / "ws"
+        cron = ws / "config" / "cron"
+        cron.mkdir(parents=True)
+        (cron / "jobs.yaml").write_text(
+            yaml.safe_dump({"jobs": [
+                {"id": "ok", "schedule": "1h", "prompt": "hi", "backend": "codex"},
+            ]}),
+            encoding="utf-8",
+        )
+        result = validate_config_bundle(_cfg(tmp_path, workspace=ws), workspace_override=ws)
+        assert result.ok, result.errors
+
     def test_valid_cron_reported(self, tmp_path):
         ws = tmp_path / "ws"
         cron = ws / "config" / "cron"
@@ -612,6 +639,30 @@ class TestScheduleChecking:
     def test_valid_source_schedule_passes(self, tmp_path):
         result = self._run(
             tmp_path, "1h", "sync:\n  telegram:\n    schedule: '*/5 * * * *'\n",
+        )
+
+        assert result.ok, result.errors
+
+    @pytest.mark.parametrize("enabled", [True, False])
+    def test_bad_schedule_of_a_hosted_source_entry_is_an_error(self, tmp_path, enabled):
+        """An entry of sync.hosted_sources is not a field of sync, and its
+        schedule is the trigger of its runner all the same."""
+        result = self._run(
+            tmp_path, "1h",
+            "sync:\n  hosted_sources:\n    example:\n"
+            f"      enabled: {str(enabled).lower()}\n"
+            "      schemas: [example.note/1]\n      schedule: '99 * * * *'\n",
+        )
+
+        assert not result.ok
+        assert any(
+            e.startswith("sync.hosted_sources.example.schedule: ") and "99 * * * *" in e for e in result.errors
+        )
+
+    def test_valid_schedule_of_a_hosted_source_entry_passes(self, tmp_path):
+        result = self._run(
+            tmp_path, "1h",
+            "sync:\n  hosted_sources:\n    example:\n      schemas: [example.note/1]\n      schedule: 30m\n",
         )
 
         assert result.ok, result.errors

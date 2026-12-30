@@ -5,7 +5,9 @@ import { resetArtifactConfig, useArtifactStore } from '../../../stores/artifactS
 import type { ToolCallBlockData } from '../../../types/chat';
 import { isPinnedCall } from '../toolBursts';
 import { PublishArtifactBlock, VIEWER_ALLOW, VIEWER_FRAME_HEIGHT, VIEWER_SANDBOX } from './PublishArtifactBlock';
-import { isPublishArtifactTool, readPublished, viewerFrameUrl } from './publishedArtifact';
+import {
+  artifactIdOf, isPublishArtifactTool, readPublished, readPublishedTitle, viewerFrameUrl,
+} from './publishedArtifact';
 
 const VIEWER = 'https://artifacts.example.test';
 const ADDRESS = `${VIEWER}/t/0b9d6c1e-5c3f-4e43-9f0a-1d2c3b4a5f60/a/7d1c2b3a-4e5f-4a6b-8c7d-9e0f1a2b3c4d`;
@@ -38,6 +40,28 @@ function hosted(viewerOrigin: string | null = VIEWER) {
 afterEach(() => {
   resetArtifactConfig();
   useHostedStore.setState({ mode: 'local' });
+});
+
+describe('the title and the artifact of a result', () => {
+  it('reads the title of the first line, a JSON string', () => {
+    expect(readPublishedTitle(resultText())).toBe('Q3 review');
+    expect(readPublishedTitle('Published "Plan \\"B\\" \\u00e9t\u00e9" as version 1.\nViewer address: x')).toBe('Plan "B" été');
+    expect(readPublishedTitle('Published Q3 as version 1.')).toBeNull();
+    expect(readPublishedTitle('Published "  " as version 1.')).toBeNull();
+    expect(readPublishedTitle('Published "\\x" as version 1.')).toBeNull();
+    expect(readPublishedTitle('Not published: something')).toBeNull();
+  });
+
+  it('reads the ID of the artifact from the viewer address, as a lower-case UUID', () => {
+    const id = (address: string) => artifactIdOf({ address, version: 1 });
+    expect(id(ADDRESS)).toBe('7d1c2b3a-4e5f-4a6b-8c7d-9e0f1a2b3c4d');
+    expect(id(`${VIEWER}/t/x/a/7D1C2B3A-4E5F-4A6B-8C7D-9E0F1A2B3C4D/`)).toBe('7d1c2b3a-4e5f-4a6b-8c7d-9e0f1a2b3c4d');
+    expect(id(`${VIEWER}/t/x/a/7d1c2b3a-4e5f-4a6b-8c7d-9e0f1a2b3c4d?v=2#top`)).toBe('7d1c2b3a-4e5f-4a6b-8c7d-9e0f1a2b3c4d');
+    expect(id(`${VIEWER}/t/x/a/7d1c2b3a-4e5f-4a6b-8c7d-9e0f1a2b3c4d/more`)).toBeNull();
+    expect(id(`${VIEWER}/t/x/a/not-a-uuid`)).toBeNull();
+    expect(id('javascript:/a/7d1c2b3a-4e5f-4a6b-8c7d-9e0f1a2b3c4d')).toBeNull();
+    expect(id('/t/x/a/7d1c2b3a-4e5f-4a6b-8c7d-9e0f1a2b3c4d')).toBeNull();
+  });
 });
 
 describe('the viewer address of a result', () => {

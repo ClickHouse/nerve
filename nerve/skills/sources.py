@@ -109,6 +109,12 @@ class SkillSource(ABC):
         cannot serve the skill now. Blocking."""
         return False
 
+    def withheld(self, skill_id: str) -> str | None:
+        """A sentence for the model when the source holds ``skill_id`` back
+        now, also from a session whose skill set has it; ``None`` when it
+        does not. Blocking."""
+        return None
+
     @abstractmethod
     def accepts(self, skill_id: str) -> bool:
         """Whether ``skill_id`` has a shape that this source can serve."""

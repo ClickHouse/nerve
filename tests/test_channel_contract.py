@@ -24,6 +24,8 @@ from nerve.channels.hosted.contract import (
     Drain,
     Envelope,
     Heartbeat,
+    HistoryPage,
+    HistoryReadOperation,
     InboxAck,
     InboxAckItem,
     InboxRead,
@@ -39,6 +41,7 @@ from nerve.channels.hosted.contract import (
     SourceSubscription,
     Subscriptions,
     decode_envelope,
+    decode_history_page,
     encode_envelope,
     validate_inbox_read_result,
     validate_operation_result,
@@ -50,6 +53,8 @@ from nerve.channels.hosted.contract.model import (
     AttachmentTarget,
     ContentPart,
     ContentReference,
+    ConversationListOperation,
+    ConversationLookupOperation,
     ConversationReference,
     DeleteOperation,
     EditOperation,
@@ -70,13 +75,21 @@ from nerve.channels.hosted.contract.model import (
     TransferChunk,
     TypingOperation,
 )
-from nerve.channels.hosted.contract.model import MAX_TEXT_BYTES
-from nerve.channels.hosted.contract.wire import dumps
+from nerve.channels.hosted.contract.model import (
+    MAX_LIST_RESULTS,
+    MAX_LOOKUP_RESULTS,
+    MAX_TEXT_BYTES,
+    RETRY_SAFE_OPERATIONS,
+    SEND_ALSO_IN_CONVERSATION,
+)
+from nerve.channels.hosted.contract.wire import decode_record, dumps, encode_record
 from nerve.channels.hosted.runtime import RECEIVE_LIMITS
 from tests.fake_channel_gateway import (
     CONNECTION_ID,
     capabilities,
     gateway_negotiation,
+    history_event,
+    history_page,
     message_event,
     source_record_event,
 )
@@ -423,6 +436,10 @@ class TestOperationResults:
 BEHAVIOUR_SAMPLE = Path(__file__).parent / "fixtures" / "channel_contract" / "capabilities_behaviour.json"
 # The SHA-256 of the contract's sample, which the copy must match.
 BEHAVIOUR_SAMPLE_SHA256 = "62b4e7b2549cbe19e41bf44699f621db0db8685b35c612f6387b0b28a61f83ed"
+# A copy of the contract's sample of the email connection that reads the
+# files of a mail: ``testdata/frames/gateway/capabilities_email.json``.
+EMAIL_SAMPLE = Path(__file__).parent / "fixtures" / "channel_contract" / "capabilities_email.json"
+EMAIL_SAMPLE_SHA256 = "37c05d0aaff8d7a28fb9d1481e35a54caf38f6fea96bcb8869044c0b28d8e50b"
 
 
 def behaviour_frame(**behaviour: Any) -> dict[str, Any]:
@@ -444,6 +461,20 @@ class TestConnectionBehaviour:
         assert (body.provider, body.operations, body.limits.text_characters) == ("email", (), 4000)
         assert body.behaviour == ConnectionBehaviour(answer="tool", reply_tool="mcp__email__send", session="keep")
         assert (body.behaviour.posts_answer, body.behaviour.keeps_session) == (False, True)
+        assert body.serves("email") and not body.serves("slack")
+
+    def test_the_copy_of_the_email_sample_has_its_exact_bytes(self):
+        assert hashlib.sha256(EMAIL_SAMPLE.read_bytes()).hexdigest() == EMAIL_SAMPLE_SHA256
+
+    def test_the_email_sample_with_its_self_decodes_into_file_read_and_its_behaviour(self):
+        """Nerve reads no ``self``: the member is ignored, as in a Slack frame."""
+        envelope = decode(EMAIL_SAMPLE.read_text(encoding="utf-8"))
+        body = envelope.body
+
+        assert json.loads(EMAIL_SAMPLE.read_text(encoding="utf-8"))["payload"]["capabilities"]["self"]["kind"] == "app"
+        assert envelope.connection_id == uuid.UUID("8c82bd61-913c-40f2-b7cb-c50ba5c56a07")
+        assert (body.provider, body.operations, body.limits.file_bytes) == ("email", ("file_read",), 16777216)
+        assert body.behaviour == ConnectionBehaviour(answer="tool", reply_tool="mcp__email__send", session="keep")
         assert body.serves("email") and not body.serves("slack")
 
     def test_without_provider_and_behaviour_the_defaults_apply(self):
@@ -501,6 +532,392 @@ class TestConnectionBehaviour:
         value["payload"]["capabilities"]["behaviour"] = "tool"
 
         assert reason(value) == "malformed_frame"
+
+
+FIXTURES = Path(__file__).parent / "fixtures" / "channel_contract"
+# Copies of the contract's samples of a channel list and a lookup by name:
+# ``testdata/frames/nerve/operation_conversation_list.json``,
+# ``testdata/frames/nerve/operation_conversation_lookup_name.json`` and
+# ``testdata/frames/gateway/operation_result_conversation_list.json``. Each
+# copy must match the SHA-256 of its sample.
+CHANNEL_LIST_SAMPLES = {
+    "operation_conversation_list.json": "99d7d59045a974ee7d489c17170153e24a6fcc4278a1ac3dc89156e7fe25ee73",
+    "operation_conversation_lookup_name.json": "56f83b27a437cc9539b6311dc47436665c5ced0dcd986c9006508c75acc28cc1",
+    "operation_result_conversation_list.json": "9e7ccc0e4a3e0252d76c623b36194dc74eb1ad98fd59cdbfbea0320c8a07c744",
+}
+LIST = Operation(kind="conversation_list", deadline_millis=10000, conversation_list=ConversationListOperation())
+LOOKUP = Operation(
+    kind="conversation_lookup", deadline_millis=10000,
+    conversation_lookup=ConversationLookupOperation(name="deploys"),
+)
+
+
+def sample(name: str) -> dict[str, Any]:
+    return json.loads((FIXTURES / name).read_text(encoding="utf-8"))
+
+
+def channel(number: int, **members: Any) -> dict[str, Any]:
+    return {"id": f"C_FIXTURE_{number:04d}", "kind": "channel", "display_name": f"room-{number:04d}", **members}
+
+
+def listed(operation: Operation, *conversations: dict[str, Any]) -> OperationResult:
+    """A successful result of *operation* with *conversations*, decoded and checked as a frame."""
+    body: dict[str, Any] = {"kind": operation.kind, "outcome": "succeeded"}
+    if conversations:
+        body["conversations"] = list(conversations)
+    value = frame("operation_result", body, connection_id=CONNECTION_ID)
+    del value["request_id"]
+    value["correlation_id"] = "n-29"
+    return decode(value).body
+
+
+# Copies of the contract's samples of a connection that accepts a send into
+# a thread that the conversation shows as well, and of such a send:
+# ``testdata/frames/gateway/capabilities_operation_options.json`` and
+# ``testdata/frames/nerve/operation_send_also_in_conversation.json``. Each
+# copy must match the SHA-256 of its sample.
+OPERATION_OPTION_SAMPLES = {
+    "capabilities_operation_options.json": "110505e17e667839a5225906efcd159ba27989806331f2393c38e731fd986c4e",
+    "operation_send_also_in_conversation.json": "87926514db31d851482b6ecab184fd34695bff9ab3ae785bbe321fdcd5eea518",
+}
+ALSO_IN_CONVERSATION = Operation(kind="send", deadline_millis=30000, send=SendOperation(
+    destination=MessageContainer(
+        conversation=ConversationReference(id="C_FIXTURE_CHANNEL"),
+        thread=ThreadReference(id="1700000000.000100"),
+    ),
+    content=(ContentPart(kind="text", text=TextContent(format="markdown", body="The deployment is done.")),),
+    also_in_conversation=True,
+))
+
+
+class TestOperationOptions:
+    @pytest.mark.parametrize("name", sorted(OPERATION_OPTION_SAMPLES))
+    def test_the_copy_of_the_contract_sample_has_its_exact_bytes(self, name):
+        assert hashlib.sha256((FIXTURES / name).read_bytes()).hexdigest() == OPERATION_OPTION_SAMPLES[name]
+
+    def test_the_capabilities_sample_decodes_into_its_operation_option(self):
+        body = decode(json.dumps(sample("capabilities_operation_options.json"))).body
+
+        assert body.operation_options == (SEND_ALSO_IN_CONVERSATION,)
+        assert "send" in body.operations and body.serves("slack")
+
+    def test_capabilities_without_the_member_have_no_option(self):
+        body = decode(frame("capabilities", capabilities(), connection_id=CONNECTION_ID)).body
+
+        assert body.operation_options == ()
+
+    def test_nerve_sends_the_operation_of_the_sample(self):
+        value = sample("operation_send_also_in_conversation.json")["payload"]["operation"]
+
+        assert encode_record(ALSO_IN_CONVERSATION) == value
+        assert decode_record(Operation, value) == ALSO_IN_CONVERSATION
+
+    def test_a_send_without_the_option_has_no_such_member(self):
+        plain = dataclasses.replace(ALSO_IN_CONVERSATION.send, also_in_conversation=False)
+
+        assert "also_in_conversation" not in encode_record(plain)
+
+
+class TestChannelLists:
+    @pytest.mark.parametrize("name", sorted(CHANNEL_LIST_SAMPLES))
+    def test_the_copy_of_the_contract_sample_has_its_exact_bytes(self, name):
+        assert hashlib.sha256((FIXTURES / name).read_bytes()).hexdigest() == CHANNEL_LIST_SAMPLES[name]
+
+    @pytest.mark.parametrize(("name", "operation"), [
+        ("operation_conversation_list.json", LIST),
+        ("operation_conversation_lookup_name.json", LOOKUP),
+    ])
+    def test_nerve_sends_the_operation_of_the_sample(self, name, operation):
+        value = sample(name)["payload"]["operation"]
+
+        assert encode_record(operation) == value
+        assert decode_record(Operation, value) == operation
+
+    def test_the_result_sample_decodes_into_its_channels_and_passes_the_checks(self):
+        envelope = decode(json.dumps(sample("operation_result_conversation_list.json")))
+        result = envelope.body
+
+        validate_operation_result(LIST, result)
+        assert result.conversations == (
+            ConversationReference(id="C_FIXTURE_DEPLOYS", kind="channel", display_name="deploys"),
+        )
+        assert encode_record(result) == sample("operation_result_conversation_list.json")["payload"][
+            "operation_result"
+        ]
+
+    def test_both_operations_are_sent_again_when_their_result_is_lost(self):
+        assert {"conversation_list", "conversation_lookup"} <= RETRY_SAFE_OPERATIONS
+
+    def test_an_empty_answer_has_no_conversations_member(self):
+        result = listed(LIST)
+
+        validate_operation_result(LIST, result)
+        assert result.conversations == ()
+        assert "conversations" not in encode_record(result)
+
+    @pytest.mark.parametrize(("operation", "maximum"), [(LIST, MAX_LIST_RESULTS), (LOOKUP, MAX_LOOKUP_RESULTS)])
+    def test_each_kind_has_its_own_bound(self, operation, maximum):
+        assert (MAX_LIST_RESULTS, MAX_LOOKUP_RESULTS) == (1000, 10)
+        validate_operation_result(operation, listed(operation, *(channel(n) for n in range(maximum))))
+
+        with pytest.raises(Rejected) as error:
+            validate_operation_result(operation, listed(operation, *(channel(n) for n in range(maximum + 1))))
+        assert error.value.reason == "limit_exceeded"
+
+    @pytest.mark.parametrize("operation", [LIST, LOOKUP], ids=["list", "lookup"])
+    @pytest.mark.parametrize("change", [
+        {"kind": "direct"},
+        {"kind": ""},
+        {"display_name": ""},
+        {"display_name": "   "},
+        {"display_name": "deploys\x07"},
+        {"display_name": "é" * 128 + "a"},
+        {"id": ""},
+        {"id": "C1\n"},
+        {"id": "C" * 257},
+    ], ids=[
+        "direct", "no_kind", "no_name", "blank_name", "control_character_in_name", "long_name",
+        "no_id", "control_character_in_id", "long_id",
+    ])
+    def test_an_entry_that_is_not_a_named_channel_is_malformed(self, operation, change):
+        with pytest.raises(Rejected) as error:
+            validate_operation_result(operation, listed(operation, channel(1), channel(2, **change)))
+        assert error.value.reason == "malformed_frame"
+
+    def test_a_display_name_at_the_limit_is_taken(self):
+        validate_operation_result(LOOKUP, listed(LOOKUP, channel(1, display_name="é" * 128)))
+
+    def test_a_failed_result_without_channels_is_taken(self):
+        value = frame("operation_result", {
+            "kind": "conversation_list", "outcome": "unavailable", "reason_code": "content_too_large",
+        }, connection_id=CONNECTION_ID)
+
+        validate_operation_result(LIST, decode(value).body)
+
+    @pytest.mark.parametrize("outcome", ["unavailable", "unsupported", "forbidden", "rate_limited"])
+    def test_a_failed_result_with_channels_is_malformed(self, outcome):
+        value = frame("operation_result", {
+            "kind": "conversation_lookup", "outcome": outcome, "conversations": [channel(1)],
+        }, connection_id=CONNECTION_ID)
+
+        with pytest.raises(Rejected) as error:
+            validate_operation_result(LOOKUP, decode(value).body)
+        assert error.value.reason == "malformed_frame"
+
+    @pytest.mark.parametrize("operation", [LIST, LOOKUP], ids=["list", "lookup"])
+    @pytest.mark.parametrize("output", [
+        {"target": {"conversation": {"id": "C1"}, "message": {"id": "1.2"}}},
+        {"author": {"id": "U_FIXTURE_MEMBER", "kind": "human"}},
+        {"transfer": {"transfer_id": "t", "total_bytes": 4}},
+    ], ids=["target", "author", "transfer"])
+    def test_a_successful_list_or_lookup_with_other_output_is_malformed(self, operation, output):
+        value = frame("operation_result", {
+            "kind": operation.kind, "outcome": "succeeded", "conversations": [channel(1)], **output,
+        }, connection_id=CONNECTION_ID)
+
+        with pytest.raises(Rejected) as error:
+            validate_operation_result(operation, decode(value).body)
+        assert error.value.reason == "malformed_frame"
+
+
+# The contract's example of a read of one thread, with small bounds.
+HISTORY = Operation(kind="history_read", deadline_millis=30000, history_read=HistoryReadOperation(
+    conversation=ConversationReference(id="C0123ABCD"), thread=ThreadReference(id="1700000000.000100"),
+    maximum_events=2, maximum_bytes=4096,
+))
+PAGE_TRANSFER = {
+    "transfer_id": "t-1", "kind": "history_page", "serialization": "history_page_json_v1", "total_bytes": 1234,
+}
+
+
+def thread_message(message_id: str = "1700000001.000200", **changes: Any) -> dict[str, Any]:
+    """A reply in the thread that ``HISTORY`` reads."""
+    values = {"conversation": "C0123ABCD", "thread": "1700000000.000100", "message_id": message_id, **changes}
+    return history_event(**values)
+
+
+def read_page(value: dict[str, Any] | bytes, read: HistoryReadOperation = HISTORY.history_read) -> HistoryPage:
+    data = value if isinstance(value, bytes) else json.dumps(value).encode()
+    return decode_history_page(data, read, uuid.UUID(CONNECTION_ID))
+
+
+def page_reason(value: dict[str, Any] | bytes) -> str:
+    with pytest.raises(Rejected) as error:
+        read_page(value)
+    return error.value.reason
+
+
+def history_result(**members: Any) -> OperationResult:
+    value = frame("operation_result", {"kind": "history_read", **members}, connection_id=CONNECTION_ID)
+    del value["request_id"]
+    value["correlation_id"] = "n-7"
+    return decode(value).body
+
+
+class TestHistoryPages:
+    def test_a_page_decodes_into_its_events_and_its_next_cursor(self):
+        root = history_event(conversation="C0123ABCD", message_id="1700000000.000100", author_kind="bot")
+
+        page = read_page(history_page(root, thread_message(), next_cursor="next-1"))
+
+        assert [event.message.id for event in page.events] == ["1700000000.000100", "1700000001.000200"]
+        # The root of the thread carries no thread, and no event has an admission or a delivery.
+        assert (page.events[0].thread, page.events[0].author.kind) == (None, "bot")
+        assert not page.events[0].author.self
+        assert (page.events[1].admission, page.events[1].delivery) == (None, None)
+        assert (page.next_cursor, page.complete) == ("next-1", False)
+        assert read_page(history_page()) == HistoryPage(version="1", complete=True)
+
+    def test_a_read_of_a_conversation_names_no_thread_and_takes_every_message_of_it(self):
+        read = dataclasses.replace(HISTORY.history_read, thread=None)
+
+        assert encode_record(read) == {"conversation": {"id": "C0123ABCD"}, "maximum_events": 2, "maximum_bytes": 4096}
+        assert len(read_page(history_page(thread_message(), history_event(conversation="C0123ABCD")), read).events) == 2
+
+    def test_another_version_is_refused(self):
+        assert page_reason({**history_page(), "version": "2"}) == "version_unsupported"
+
+    @pytest.mark.parametrize("member", [{"admission": {"purpose": "observe"}}, {"delivery": {"inbox_id": "1000"}}])
+    def test_an_event_with_an_admission_or_a_delivery_is_refused(self, member):
+        assert page_reason(history_page({**thread_message(), **member})) == "malformed_frame"
+
+    @pytest.mark.parametrize("change", [
+        {"conversation": "C0OTHER"},
+        {"thread": "1700000000.000999"},
+        {"thread": None},
+        {"connection_id": str(uuid.uuid4())},
+    ], ids=["another_conversation", "another_thread", "outside_the_thread", "another_connection"])
+    def test_an_event_outside_the_read_refuses_the_whole_page(self, change):
+        outside = thread_message("1700000002.000300", **change)
+
+        assert page_reason(history_page(thread_message(), outside)) == "scope_mismatch"
+
+    @pytest.mark.parametrize("change", [
+        {"complete": True, "next_cursor": "next-1"},
+        {"complete": False},
+        {"complete": False, "next_cursor": ""},
+        {"complete": False, "next_cursor": "x" * 257},
+        {"complete": None},
+        {"events": None},
+    ], ids=["complete_with_a_cursor", "no_cursor", "empty_cursor", "long_cursor", "no_complete", "no_events"])
+    def test_a_page_has_its_events_and_a_next_cursor_exactly_while_it_is_not_complete(self, change):
+        value = {**history_page(), **change}
+
+        assert page_reason({name: member for name, member in value.items() if member is not None}) == "malformed_frame"
+
+    def test_a_page_beyond_the_bounds_of_its_read_is_refused(self):
+        too_many = history_page(*(thread_message(f"170000000{n}.000200") for n in range(1, 4)))
+
+        assert page_reason(too_many) == "limit_exceeded"
+        assert page_reason(history_page(thread_message(text="x" * 5000))) == "limit_exceeded"
+
+    @pytest.mark.parametrize("data", [b"\xff", b"[]", b'{"version": "1", "events": [{}], "complete": true}'])
+    def test_a_transfer_that_is_not_a_page_of_events_is_malformed(self, data):
+        assert page_reason(data) == "malformed_frame"
+
+    def test_an_event_is_a_message_whose_author_has_a_known_kind(self):
+        reaction = {**thread_message(), "kind": "reaction_added", "reaction": {"action": "add", "name": "eyes"}}
+
+        assert page_reason(history_page(reaction)) == "kind_unsupported"
+        assert page_reason(history_page(thread_message(author_kind="robot"))) == "kind_unsupported"
+        for kind in ("human", "bot", "app", "system", "unknown"):
+            read_page(history_page(thread_message(author_kind=kind)))
+
+    @pytest.mark.parametrize("kind", ["human", "app", "system", "unknown"])
+    def test_only_a_bot_can_be_the_connection_user(self, kind):
+        event = thread_message(author_kind=kind)
+        event["author"]["self"] = True
+        assert page_reason(history_page(event)) == "malformed_frame"
+
+    def test_a_successful_read_declares_the_transfer_of_a_page(self):
+        result = history_result(outcome="succeeded", transfer=PAGE_TRANSFER)
+
+        validate_operation_result(HISTORY, result)
+        assert (result.transfer.kind, result.transfer.serialization) == ("history_page", "history_page_json_v1")
+        validate_operation_result(HISTORY, history_result(outcome="forbidden", reason_code="policy_denied"))
+        # A read that is lost is sent again, as a file read is.
+        assert {"history_read", "file_read"} <= RETRY_SAFE_OPERATIONS
+
+    @pytest.mark.parametrize(("transfer", "expected"), [
+        (None, "malformed_frame"),
+        ({**PAGE_TRANSFER, "kind": "file_bytes", "serialization": "raw"}, "kind_unsupported"),
+        ({**PAGE_TRANSFER, "serialization": "history_page_json_v2"}, "kind_unsupported"),
+    ], ids=["no_transfer", "file_bytes", "another_serialization"])
+    def test_a_successful_read_with_another_transfer_is_refused(self, transfer, expected):
+        members = {"outcome": "succeeded", **({"transfer": transfer} if transfer else {})}
+
+        with pytest.raises(Rejected) as error:
+            validate_operation_result(HISTORY, history_result(**members))
+        assert error.value.reason == expected
+
+
+# Copies of the contract's samples of a history read. A read of one thread
+# (``testdata/frames/nerve/operation_history_read.json``) and the result that
+# refuses it (``testdata/frames/gateway/operation_result_history_read.json``).
+# A read that succeeds (``testdata/frames/nerve/operation_history_read_page.json``),
+# its result with the transfer of a page
+# (``testdata/frames/gateway/operation_result_history_read_page.json``), and the
+# transfer chunk that carries the page
+# (``testdata/frames/gateway/transfer_history_read.json``). Each copy must match
+# the SHA-256 of its sample.
+HISTORY_SAMPLES = {
+    "operation_history_read.json": "84edc082f5eb5b1f4cfefa054017122eb359ad3684adc9c472d45ed56cbdc5c1",
+    "operation_result_history_read.json": "4da234c5b7465f2a49c5cb6955de7e308a135aac9be738129cf409bf0e7dc8f6",
+    "operation_history_read_page.json": "d3ced41444512cb0213d94700640e401cda1547f0ce5c9f777f1e994c23cfff6",
+    "operation_result_history_read_page.json": "36c03189ba5e7b6f3b7989210bd8d734b4b7700e48c6add15a9270db6b81bca3",
+    "transfer_history_read.json": "ee533995deffecdf6bcbf6f68c992ebcb0f164967a6c6405c511e9ab61d42861",
+}
+
+
+def sample_read(maximum_events: int, maximum_bytes: int) -> Operation:
+    """The read of the samples' thread, with the bounds of one of the two operation samples."""
+    return Operation(kind="history_read", deadline_millis=30000, history_read=HistoryReadOperation(
+        conversation=ConversationReference(id="C_FIXTURE_CHANNEL"), thread=ThreadReference(id="1700000000.000100"),
+        maximum_events=maximum_events, maximum_bytes=maximum_bytes,
+    ))
+
+
+class TestHistorySamples:
+    @pytest.mark.parametrize("name", sorted(HISTORY_SAMPLES))
+    def test_the_copy_of_the_contract_sample_has_its_exact_bytes(self, name):
+        assert hashlib.sha256((FIXTURES / name).read_bytes()).hexdigest() == HISTORY_SAMPLES[name]
+
+    @pytest.mark.parametrize(("name", "operation"), [
+        ("operation_history_read.json", sample_read(50, 1048576)),
+        ("operation_history_read_page.json", sample_read(2, 65536)),
+    ])
+    def test_nerve_sends_the_operation_of_the_sample(self, name, operation):
+        value = sample(name)["payload"]["operation"]
+
+        assert encode_record(operation) == value
+        assert decode_record(Operation, value) == operation
+
+    def test_the_result_sample_that_refuses_a_read_passes_the_checks(self):
+        result = decode(sample("operation_result_history_read.json")).body
+
+        validate_operation_result(sample_read(50, 1048576), result)
+        assert (result.outcome, result.reason_code, result.transfer) == ("forbidden", "policy_denied", None)
+
+    def test_the_page_of_the_samples_decodes_against_the_read_that_it_answers(self):
+        read = sample_read(2, 65536)
+        result = decode(sample("operation_result_history_read_page.json")).body
+        carried = sample("transfer_history_read.json")
+        chunk = decode(carried).body
+
+        validate_operation_result(read, result)
+        assert (result.transfer.kind, result.transfer.serialization) == ("history_page", "history_page_json_v1")
+        # The one chunk carries the whole transfer that the result declares.
+        assert (chunk.transfer_id, chunk.offset, chunk.final) == (result.transfer.transfer_id, 0, True)
+        assert len(chunk.data) == chunk.total_bytes == result.transfer.total_bytes
+
+        page = decode_history_page(chunk.data, read.history_read, uuid.UUID(carried["connection_id"]))
+
+        assert [event.message.id for event in page.events] == ["1700000000.000100", "1700000001.000200"]
+        # The root of the thread carries no thread; the reply names it.
+        assert (page.events[0].thread, page.events[1].thread) == (None, ThreadReference(id="1700000000.000100"))
+        assert [event.author.self for event in page.events] == [False, True]
+        assert (page.next_cursor, page.complete) == ("fixture-history-cursor-2", False)
+
 
 
 TIME =datetime(2026, 9, 16, 10, 0, 0, 250000, tzinfo=timezone.utc)
@@ -590,6 +1007,20 @@ SENT: list[tuple[str, Any, dict[str, Any]]] = [
     ("operation", Operation(kind="typing", deadline_millis=30000, typing=TypingOperation(
         target=MessageContainer(conversation=ConversationReference(id="C1")),
     )), {"kind": "typing", "deadline_millis": 30000, "typing": {"target": {"conversation": {"id": "C1"}}}}),
+    ("operation", Operation(
+        kind="conversation_list", deadline_millis=10000, conversation_list=ConversationListOperation(),
+    ), {"kind": "conversation_list", "deadline_millis": 10000, "conversation_list": {}}),
+    ("operation", Operation(
+        kind="conversation_lookup", deadline_millis=10000,
+        conversation_lookup=ConversationLookupOperation(name="deploys"),
+    ), {"kind": "conversation_lookup", "deadline_millis": 10000, "conversation_lookup": {"name": "deploys"}}),
+    ("operation", Operation(kind="history_read", deadline_millis=30000, history_read=HistoryReadOperation(
+        conversation=ConversationReference(id="C0123ABCD"), thread=ThreadReference(id="1700000000.000100"),
+        cursor="opaque", maximum_events=50, maximum_bytes=1048576,
+    )), {"kind": "history_read", "deadline_millis": 30000, "history_read": {
+        "conversation": {"id": "C0123ABCD"}, "thread": {"id": "1700000000.000100"}, "cursor": "opaque",
+        "maximum_events": 50, "maximum_bytes": 1048576,
+    }}),
     ("transfer", TransferChunk(transfer_id="upload-1", offset=0, total_bytes=3, data=b"abc", final=True), {
         "transfer_id": "upload-1", "offset": 0, "total_bytes": 3, "data": "YWJj", "final": True,
     }),

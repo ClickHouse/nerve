@@ -48,7 +48,9 @@ User reviews (via /plans UI or chat tools)
 ### `plan_list(status?)`
 
 - Default: returns pending + implementing plans
-- Supports filtering: `pending`, `approved`, `declined`, `implementing`, `superseded`, `closed`
+- Supports filtering by one status: `pending`, `implementing`, `done`, `failed`, `declined`, `superseded`, `closed`, `approved`. `all` returns every plan
+- Shows the newest 100 plans of a status, or of `all`, and says so when it shows 100
+- Refuses another value with the list of the values above. The input schema names them in an `enum`, so the MCP endpoint refuses another value before the handler runs
 
 ### `plan_read(plan_id)`
 
@@ -214,9 +216,13 @@ Plans are stored in the `plans` SQLite table (schema v12):
 | `caused_by_actor_id` | TEXT | On whose behalf this version was written |
 
 A review through the web UI or the REST API records the signed-in person in
-both reviewer columns. A review through a plan tool records the system actor
-and the cause of the session that called the tool, so a plan that the agent
-approves in a session that Alice started shows "Nerve for Alice".
+both reviewer columns. A review through a plan tool records the actor of the
+tool call and the cause of the session that called the tool. When the agent
+calls the tool, the actor is the system actor, so a plan that the agent
+approves in a session that Alice started shows "Nerve for Alice". When a
+person's MCP client calls `plan_approve` or `plan_decline` in external mode
+(see [External MCP](external-mcp.md#calls-from-a-person-in-external-mode)),
+the actor and the cause are the person.
 `plan_propose` and `plan_update` record the system actor and the session's
 cause as the writer of the version they create. The implementation session
 of an approval gets the approver (REST) or the approving session's cause
@@ -266,8 +272,10 @@ of the same plan can both proceed.
 - A decision bar at the bottom of the page for pending plans. It stays in view
   at every scroll position, above the bottom nav on a phone. It uses the
   decision controls of the chat's plan card (`PlanDecisionControls`):
-  - **Approve & implement** starts the implementation session and opens it
-    in Chat
+  - **Approve & implement** starts a session with the default model and
+    opens it in Chat. The arrow beside the button opens the model picker.
+    Selecting a model approves the plan and uses that model and backend
+    for the implementation session only. Press Escape to cancel the choice.
   - **Request revision…** opens a required "What should change?" field in the
     bar; **Send** sends it to the session that proposed the plan
   - **Decline…** opens an optional reason field in the bar; **Decline plan**
@@ -302,9 +310,13 @@ task updates and sessions have no actor or cause.
 | GET | `/api/plans` | List plans (query: `status`, `task_id`) |
 | GET | `/api/plans/:id` | Get plan detail, with `impl_session` (see below) |
 | PATCH | `/api/plans/:id` | Update status/feedback |
-| POST | `/api/plans/:id/approve` | Approve + spawn implementation |
+| POST | `/api/plans/:id/approve` | Approve and start implementation. Optionally send `backend` and `model` together in the JSON body. |
 | POST | `/api/plans/:id/revise` | Send revision feedback to planner |
 | GET | `/api/tasks/:id/plans` | Plans for a specific task |
+
+The approval route checks an explicit choice as it would for a new session.
+An invalid choice (400) or an unavailable backend (503) leaves the plan
+pending. A request without a body uses the session defaults.
 
 `GET /api/plans/:id` adds `impl_session`: `null` without an implementation
 session (or when its row is gone), else `{id, title, updated_at,

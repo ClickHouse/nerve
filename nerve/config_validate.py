@@ -36,6 +36,7 @@ from pathlib import Path
 from typing import Any
 
 from nerve import config as cfg
+from nerve.agent.context_window import parse_context_window
 
 
 @dataclass
@@ -192,7 +193,18 @@ def validate_config_bundle(
     if locked:
         merged = dict(ws_settings)
     else:
-        merged = cfg._deep_merge(cfg._deep_merge(ws_settings, base), local)
+        # The defaults file is a file of the machine, like the two layers
+        # above: read with them, below the tracked settings, as the loader
+        # reads it, and left out of the portable view.
+        defaults: dict[str, Any] = {}
+        if not portable_only:
+            try:
+                defaults = cfg._normalise_layer_auth(
+                    cfg.read_defaults_layer(config_dir), cfg.DEFAULTS_FILE_NAME,
+                )
+            except cfg.ConfigError as e:
+                result.errors.append(str(e))
+        merged = cfg._deep_merge(cfg._deep_merge(cfg._deep_merge(defaults, ws_settings), base), local)
     merged["lockdown"] = locked
     # Judge the same view the instance will run, so a locked bundle is checked on
     # its tracked values alone. Before the pin below overwrites the bundle's own
@@ -331,6 +343,7 @@ def validate_config_bundle(
         _validate_delivery_debounce(config, result)
         _validate_delivery_min_interval(config, result)
         _validate_public_url(merged, config, result)
+    _validate_context_window(merged, result)
     # Files of the bundle that were actually opened, so "it validated" can be
     # told from "it found nothing to validate".
     read = [
@@ -700,6 +713,9 @@ def _validate_cron(
                 # Fatal only without an inline prompt to fall back to.
                 bucket = result.warnings if job.prompt else result.errors
                 bucket.append(f"{where}: {problem}")
+            problem = _context_window_problem(job.context_window)
+            if problem:
+                result.errors.append(f"{where}: context_window: {problem}")
             for spec in _job_gate_specs(job, where, result):
                 problem = _gate_spec_problem(spec)
                 if problem:
@@ -876,6 +892,39 @@ def _validate_source_schedules(config, result: ValidationResult) -> None:
         problem = _schedule_problem(schedule)
         if problem:
             result.errors.append(f"sync.{f.name}.schedule: {problem}")
+    # The generic hosted sources are a mapping of entries, not a field each.
+    # An entry's schedule is the trigger of its runner, as for the sources above.
+    for provider, entry in config.sync.hosted_sources.items():
+        problem = _schedule_problem(entry.schedule)
+        if problem:
+            result.errors.append(f"sync.hosted_sources.{provider}.schedule: {problem}")
+
+
+def _context_window_problem(value: Any) -> str | None:
+    """Why *value* is no context window, or ``None``.
+
+    The daemon reads such a value as no size at all (with a log line) and
+    the session runs with the default window, so the setting would not do
+    what it says: an error here. A ``${VAR}`` that is unset in this
+    environment is not judged.
+    """
+    if _is_unresolved(value):
+        return None
+    try:
+        parse_context_window(value)
+    except ValueError as e:
+        return str(e)
+    return None
+
+
+def _validate_context_window(merged: dict[str, Any], result: ValidationResult) -> None:
+    """``agent.context_window`` must be a size the daemon will use."""
+    agent = merged.get("agent")
+    if not isinstance(agent, dict):
+        return
+    problem = _context_window_problem(agent.get("context_window"))
+    if problem:
+        result.errors.append(f"agent.context_window: {problem}")
 
 
 def _validate_delivery_debounce(config, result: ValidationResult) -> None:

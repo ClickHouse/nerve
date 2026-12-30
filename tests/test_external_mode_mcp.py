@@ -333,10 +333,18 @@ class TestPeriodicRead:
         engine = _engine(tmp_path, db, gateway)
         engine._MCP_CATALOG_REFRESH_SECONDS = 0.01
         await _initialize(engine)
+        # Periodic reads may have run while initialize() finished its work.
+        # The next read does not answer before the test ends.
+        reads = len(gateway.requests)
         gateway.delay = 3.0
-        await _until(lambda: len(gateway.requests) == 2)
-        async with asyncio.timeout(1):
+        await _until(lambda: len(gateway.requests) > reads)
+        task = engine._mcp_catalog_task
+        async with asyncio.timeout(1) as limit:
             await engine.shutdown()
+        # shutdown() suppresses the cancellation of the limit while it waits
+        # for the task, so the limit can pass without a TimeoutError.
+        assert not limit.expired()
+        assert task.cancelled()
         assert engine._mcp_catalog_task is None
 
     @pytest.mark.asyncio

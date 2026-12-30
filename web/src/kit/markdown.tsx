@@ -36,7 +36,11 @@ function textOf(children: ReactNode): string {
   }).join('');
 }
 
-function Anchor({ href, children }: { href?: string; children?: ReactNode }) {
+/**
+ * A link as plain text: its text and then its address in parentheses, or the
+ * address once when the text is the address. A link to `#id` stays a link.
+ */
+export function PlainLink({ href, children }: { href?: string; children?: ReactNode }) {
   if (href?.startsWith('#')) return <a href={href}>{children}</a>;
   if (!href) return <span className="nk-md-link">{children}</span>;
   if (textIsAddress(textOf(children), href)) return <span className="nk-md-link">{children}</span>;
@@ -53,7 +57,7 @@ function Picture({ alt }: { alt?: string }) {
   return <span className="nk-md-image">{alt ? `[${alt}]` : '[image]'}</span>;
 }
 
-const COMPONENTS: Options['components'] = { a: Anchor, img: Picture };
+const COMPONENTS: Options['components'] = { a: PlainLink, img: Picture };
 
 export function MarkdownPage({ source }: { source: PageSource | null }) {
   if (!source) return <p className="nk-empty">This page has no text.</p>;

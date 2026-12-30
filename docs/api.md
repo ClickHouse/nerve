@@ -43,7 +43,8 @@ Unknown and disabled accounts fail with `401`; unavailable startup identity
 state fails with `503`. See [Accounts and identity](accounts.md) for token
 types and legacy-session compatibility. In external mode, the gateway names the
 person in the `X-Nerve-Actor-Context` header and session tokens are refused; see
-[External mode](accounts.md#external-mode).
+[External mode](accounts.md#external-mode). The MCP endpoint (`/mcp/v1`) has
+rules of its own: see [External MCP server](external-mcp.md).
 
 When a session is more than halfway to expiry, the response includes a refreshed
 token in `X-Nerve-Token`. Replace the current token with it. The header also
@@ -109,7 +110,8 @@ member is absent, and the web UI shows no preview.
 In external mode with `artifacts.publish` or `artifacts.viewer_origin`
 set, the answer also has
 `"artifacts": { "publish": true, "viewer_origin": "https://artifacts.example.test" }`:
-whether the Preview tab has the **Publish** button (`artifacts.publish`), and
+whether the Preview tab has the **Publish** button and the chat has **Share
+chat** and **Share this answer** (`artifacts.publish`), and
 the origin of the artifact viewer (`artifacts.viewer_origin`, `null` when it
 is not set). In local mode, and in external mode with neither setting, the
 member is absent. See
@@ -298,13 +300,14 @@ Response: {
                   "work": { "items": [], "custom": "", "rules": "" } } },
     { "id": "provider", "title": "Model", "status": "done", "required": true, "can_skip": false,
       "blocked_reason": null, "read_only": false, "read_only_reason": null, "etag": "…",
-      "summary": "Anthropic API key (…ab12) · claude-opus-5-5 · effort xhigh",
+      "summary": "Anthropic API key (…ab12) · claude-opus-5-6 · effort xhigh",
       "files": ["config.local.yaml", "workspace/config/settings.yaml", "config.yaml"],
       "detail": { "type": "anthropic", "credential": "api_key", "credential_source": "file",
                   "anthropic_api_key": { "configured": true, "last4": "ab12", "source": "file" },
                   "claude_oauth_token": { "configured": false, "last4": null, "source": null },
                   "proxy_enabled": false, "aws_region": "", "aws_profile": "",
-                  "model": "claude-opus-5-5", "effort": "xhigh", "cron_model": "claude-opus-5-5",
+                  "model": "claude-opus-5-6", "effort": "xhigh", "cron_model": "claude-opus-5-6",
+                  "model_managed": false, "effort_managed": false,
                   "warning": null, "last_test": { "ok": true, "code": "ok", "detail": "claude-haiku-5-5 answered", "checked_at": "2026-10-10T09:12:03Z" } } },
     { "id": "profile", "title": "About you", "status": "pending", "required": false, "can_skip": true,
       "blocked_reason": null, "read_only": false, "read_only_reason": null, "etag": "…",
@@ -363,6 +366,21 @@ waiting for Mode read `lockdown` too, because Mode itself cannot be answered
 there). Steps: `claim` (local only), `mode`, `provider`, `profile` (titled
 `Operator` for a worker), `memory`, `channels`, `sources` (personal),
 `automation`, `agents` (personal).
+
+`detail.provider.model_managed` and `effort_managed` say that the instance's
+[defaults file](config.md#the-defaults-file) states `agent.model` and
+`agent.effort`: the page offers no picker for a managed one, since a pick
+would be written into the instance's settings, which outrank that file. When
+both are managed and the credential comes from outside the instance's files
+(`credential_source` is set and is not `file`), the `provider` step is
+`read_only` (`read_only_reason` says that the operator provides the
+defaults): nothing in it is left to decide, and the page lists it with the
+operator's steps. A `model` or an `effort` that a client sends to
+`PUT /api/setup/provider` all the same is written as before: it is then the
+instance's own setting. `PUT /api/setup/mode` and `PUT /api/setup/channels`
+fill in none of their settings defaults for a setting that the defaults file
+states (the mode has one exception, for a model id on Bedrock: see the
+defaults file).
 
 `detail.mode.work_catalog` is what a worker can be set up to do, in display
 order (grouped: `code`, `operations`, `communication`, `knowledge`): each
@@ -466,7 +484,7 @@ mutation runs at a time.
 PUT /api/setup/mode        { "mode": "worker", "work": { "items": ["review-prs", "triage-issues"], "custom": "Also watch the release branch.",
                                                      "rules": "Never merge anything." } }
 PUT /api/setup/mode        { "mode": "worker", "task_description": "Watch the nightly build for example/repo and propose fixes before changing anything." }
-PUT /api/setup/provider    { "type": "anthropic", "anthropic_api_key": "sk-ant-REPLACE", "model": "claude-opus-5-5", "effort": "high" }
+PUT /api/setup/provider    { "type": "anthropic", "anthropic_api_key": "sk-ant-REPLACE", "model": "claude-opus-5-6", "effort": "high" }
 PUT /api/setup/provider    { "type": "oauth", "claude_oauth_token": "sk-ant-oat01-REPLACE" }
 PUT /api/setup/provider    { "type": "host_login" }
 PUT /api/setup/provider    { "type": "bedrock", "aws_region": "eu-central-1", "aws_profile": "nerve" }
@@ -564,13 +582,13 @@ the `reason` names the variable.
 ```json
 Response: {
   "models": [{ "id": "claude-fable-5-2", "label": "Claude Fable 5.2", "family": "fable", "recommended": false },
-             { "id": "claude-opus-5-5", "label": "Claude Opus 5.5", "family": "opus", "recommended": true },
-             { "id": "claude-sonnet-5-5", "label": "Claude Sonnet 5.5", "family": "sonnet", "recommended": false },
+             { "id": "claude-opus-5-6", "label": "Claude Opus 5.6", "family": "opus", "recommended": true },
+             { "id": "claude-sonnet-5-6", "label": "Claude Sonnet 5.6", "family": "sonnet", "recommended": false },
              { "id": "claude-haiku-5-5", "label": "Claude Haiku 5.5", "family": "haiku", "recommended": false }],
-  "current": { "model": "claude-opus-5-5", "effort": "xhigh" },
+  "current": { "model": "claude-opus-5-6", "effort": "xhigh" },
   "efforts": ["max", "xhigh", "high", "medium", "low"],
   "discovered": false,
-  "default_model": "claude-opus-5-5"
+  "default_model": "claude-opus-5-6"
 }
 ```
 
@@ -1007,7 +1025,8 @@ every label and moves no stored row.
 |---|---|
 | `GET /api/actors` | `{ "actors": [...] }`, oldest first. One row per person plus the system principal, so a single call labels a whole list |
 
-`kind` is `human` or `system`.
+`kind` is `human`, `system`, or `agent` for another agent that the gateway
+admits on the MCP endpoint in external mode.
 
 `username` is the login name of the account behind a human actor, or `null` for
 the system principal and for an account that has not been given one. It is here
@@ -1062,7 +1081,7 @@ Response: { "sessions": [{ "id": "a1b2c3d4", "title": "Old chat", "status": "arc
 ```
 
 #### `GET /api/sessions/system?offset=0`
-One page of live (non-archived) system/cron/hook sessions. Fetched only when the sidebar's System group is expanded.
+One page of live (non-archived) system/cron/hook sessions. Fetched only when the sidebar's System chats group is expanded.
 
 ```json
 Response: { "sessions": [{ "id": "cron-1", "title": "task-heartbeat", "source": "system", "updated_at": "..." }], "has_more": false, "next_offset": 3 }
@@ -1079,9 +1098,31 @@ Response: { "unarchived": true }
 Create a new session.
 
 ```json
-Request:  { "title": "My Session" }
-Response: { "id": "a1b2c3d4", "title": "My Session", "source": "web", "created_by_actor_id": "…", "caused_by_actor_id": "…" }
+Request:  { "title": "My Session", "model": "claude-opus-5-6", "effort": "medium" }
+Response: { "id": "a1b2c3d4", "title": "My Session", "source": "web", "effort": "medium", "created_by_actor_id": "…", "caused_by_actor_id": "…" }
 ```
+
+`effort` is the session's reasoning effort: `low`, `medium`, `high`, `xhigh`
+or `max`. Omitted or `null` means Default: `agent.effort`, or
+`agent.cron_effort` for cron and hook turns. An unknown level answers `400`.
+`persistent` asks for Codex's Persistent mode, in which one turn stays open
+for hours. Only a chat of the web UI on a Codex model that lists the mode
+takes it: `400` otherwise, `503` while Codex cannot say which models list it
+(see [Persistent mode](config.md#persistent-mode-per-chat-effort)).
+Every session payload carries `effort` (`null` for Default). The runtime gets
+it when the session's client is built (Claude: `--effort`), and the
+sub-agents and workflow agents it starts inherit it unless a call or an agent
+definition asks for its own level (see
+[Sub-agents](agents.md#effort)). A per-run effort (a workflow run's, a cron
+job's `effort` in jobs.yaml) still wins over the session's.
+
+`context_window` gives a new Claude session its own context window, so that
+its first turn already runs with it: a number of tokens or a size such as
+`"600k"` or `"1M"`, at least 100,000. Omitted or `null` means the default
+(`agent.context_window`, else what the CLI picks). A value that is no size,
+and a size for a backend without the setting, answer `400`. It is the same
+setting as `context_window` of
+[`PATCH /api/sessions/{id}`](#patch-apisessionsid), which changes it later.
 
 `created_by_actor_id` is an actor id for [`GET /api/actors`](#actors), not an
 account id. It is `null` for legacy rows and sessions caused by an unidentified
@@ -1114,7 +1155,9 @@ Session payloads also carry where the session comes from:
   (`/api/chat`, other REST callers, webhooks), `slack`, `telegram`, `email`,
   `cron` (cron jobs and "Run later" with a delay), `plan` (plan implementation and planner
   sessions), `workflow` (workflow runs and review loop legs), `external` (MCP
-  satellite sessions and imported threads), `system` (the autonomous
+  satellite sessions, also the sessions of a person's MCP client in external
+  mode and the sessions that its `agent_send` starts, and imported threads),
+  `system` (the autonomous
   onboarding) and `unknown`. The code path that
   creates the session sets it once; it does not come from `source`. A
   session from before this field gets a value derived from `source`, its id
@@ -1123,7 +1166,17 @@ Session payloads also carry where the session comes from:
   `"Started from Slack #general"` or `"Started by cron job daily-digest"`.
 - `origin_detail`: an object with the details that apply, each optional:
   `channel`, `channel_name`, `thread`, `cron_job`, `run_later`, `plan_id`,
-  `task_id`, `fork_of`, `workflow_run`, `client`, `hook`.
+  `task_id`, `fork_of`, `workflow_run`, `client`, `hook`, `tool` (the tool
+  that started the session: `agent_send`, see
+  [The hand-off tools](external-mcp.md#the-hand-off-tools), or
+  `session_create`, see [agent-sessions.md](agent-sessions.md)),
+  `idempotency_key` (the key of the `agent_send` message or the
+  `session_create` call that started the session, when it had one),
+  `spawned_by` (the session that started this one with `session_create`).
+  A session that `session_create` started has the `source` `agent`, the
+  `trigger` of the session that started it, and the detail of that
+  session's origin tag (for example `cron_job`). Its `origin_label` is
+  "Started by another session".
 
 `POST /api/sessions` gives `chat` when `source` is `web` (the default) and
 `api` for another `source`. `POST /api/chat` with a new `session_id` gives
@@ -1160,6 +1213,31 @@ on assistant/tool output; and on legacy history. `channel` stays transport
 provenance and is never identity. See
 [Accounts and identity](accounts.md) for what is and is not attributed.
 
+**Pages.** With one of the parameters `before`, `max_blocks` or `max_bytes`,
+the response is a page of the newest messages, oldest first. Without them, the
+response stays as above.
+
+| Parameter | Meaning |
+|-----------|---------|
+| `limit` | The maximum number of messages in the page. |
+| `max_blocks` | The maximum number of blocks in the page. A message counts as at least one block. |
+| `max_bytes` | The maximum bytes of stored `content` and `blocks` in the page. |
+| `before` | A message id. The page holds the messages before that message, in the order `(created_at, id)`. An id that is not a message of this session gives an empty page. |
+
+The page stops before the first message that does not fit, but it always holds
+one message if the session has one. The response adds `has_more`: `true` when
+the session has messages before the first message of the page. To read the
+previous page, send the `id` of the first message as `before`. A page without
+`before` also has `history_calls`: the `TodoWrite`, `TaskCreate`,
+`TaskUpdate`, `TaskList` and `TaskGet` tool call blocks of the assistant
+messages before the page, among the last 100 messages of the session, oldest
+first. The web panel rebuilds its todo and task panels from them.
+
+```json
+GET /api/sessions/{id}/messages?limit=30&max_blocks=400&max_bytes=6000000
+Response: { "messages": [...], "last_usage": {...}, "has_more": true, "history_calls": [{ "type": "tool_call", "tool": "TodoWrite", ... }] }
+```
+
 #### `DELETE /api/sessions/{id}`
 Delete a session (cannot delete "main"). Disconnects any active SDK client before deletion.
 The delete removes the session's events, its agent records and
@@ -1174,8 +1252,21 @@ session's pending questions; the notification rows stay. A turn never creates
 a deleted session again: a run in it is refused.
 
 #### `PATCH /api/sessions/{id}`
-Update `title`, `starred`, `model`, `parent_session_id` or `codex_daybreak`.
-A `model` change recreates the session's runtime, which would end its live
+Update `title`, `starred`, `model`, `effort`, `context_window`,
+`parent_session_id` or `codex_daybreak`. `effort` takes a level, or `null` (or `""`) to go back to
+Default; an unknown level answers `400`. It also takes `persistent`, as on
+create, checked against the model that the session has after the update.
+`context_window` is how full this session's context gets before its runtime
+compacts the conversation: a number of tokens from `100000`, also written
+`"400k"` or `"1M"`, or `null` (or `""`, `"auto"`) to go back to the default
+(the configured size, else the runtime's own choice). Anything else
+answers `400`, and so does a size for a session whose backend takes none
+(only Claude sessions take one). The size that a cron job names for its
+session comes before it. Every session payload carries `context_window`, in
+tokens (`null` for the default). A
+`model`, `effort` or `context_window` change
+recreates the session's runtime on its next turn (the conversation resumes),
+which would end its live
 background agents: while any run it answers `409` with
 `{"detail": {"code": "live_background_agents", "message": "…", "live": 2}}`.
 A `title` sets the session's `title_source` to `manual`, so Nerve no longer
@@ -1241,9 +1332,10 @@ What the source's widgets saved (see [Widgets](#widgets)) is not copied:
 the widgets of the fork start as the agent wrote them.
 
 Errors: `404` unknown source; `409` not forkable — the source has no native
-conversation yet (no completed turn), or the anchor message has no native
-turn mapping (sessions predating per-turn recording can only be forked
-whole).
+conversation yet (no completed turn), its backend no longer has that
+conversation (Claude Code deletes transcripts older than its
+`cleanupPeriodDays`), or the anchor message has no native turn mapping
+(sessions predating per-turn recording can only be forked whole).
 
 ```json
 Request:  { "source_session_id": "main", "at_message_id": "42", "title": "My Fork" }
@@ -1313,14 +1405,23 @@ What fills the session's context window. With a live Claude runtime
 with no tokens and tools that load only on demand are not in the list), and
 `auto_compact_threshold` is where the runtime compacts by itself (`null` when
 auto-compact is off). Otherwise (`live: false`: a Codex session, no live
-runtime, or a runtime that did not answer) the totals come from the last
-turn's usage, as the context bar estimates them, and `categories` is empty.
-`can_compact` is `true` when the session has a live Claude runtime. `404`
-for an unknown session.
+runtime, or a runtime that did not answer) the totals are those of the end
+of the last turn, as the context bar shows them (what the runtime measured
+then, else an estimate from the turn's usage), and `categories` is empty.
+`can_compact` is `true` when the session's backend can compact (Claude and
+Codex) and it has a live runtime or a stored conversation (not for archived
+or satellite sessions). `window` is the session's context window setting, sizes in tokens:
+`supported` (its backend takes a size), `picked` (the session's own, set with
+`PATCH /api/sessions/{id}`), `job` (the size its cron job names, which comes
+first) and `default` (the configured size, `agent.context_window`); `null`
+where nothing names a size. A changed size shows in `max_tokens` after the
+session's next turn.
+`404` for an unknown session.
 
 ```json
 Response: {
   "session_id": "a1b2c3d4", "live": true, "can_compact": true,
+  "window": { "supported": true, "picked": null, "job": null, "default": null },
   "total_tokens": 20237, "max_tokens": 200000, "auto_compact_threshold": 167000,
   "categories": [
     { "name": "System prompt", "tokens": 170 },
@@ -1333,20 +1434,53 @@ Response: {
 
 #### `POST /api/sessions/{id}/compact`
 Compact the conversation: the runtime replaces the earlier messages with a
-summary, which frees context. The transcript in Nerve does not change. The
-compact runs as a turn: it takes the session's run lock, the session shows
-as running, and Stop ends it. Its cost and usage are recorded as for any
+summary, which frees context. The transcript in Nerve does not change. When
+the session has no live runtime, the compact starts one that resumes the
+conversation, as a message does. The compact runs as a turn: it takes the
+session's run lock, the session shows as running, and Stop ends it. Its cost and usage are recorded as for any
 turn, with no message. Its usage (the `done` event and the session's last
-usage) has `context_tokens`, the context use measured after the compact.
+usage) has `context_tokens`, the context use after the compact: measured by
+Claude, estimated by Codex until the next message.
 A compact that compacts records the session event `compacted` with the
 person as actor and cause (see [Session changes](accounts.md#session-changes)).
 Responds with the `GET /api/sessions/{id}/context` shape, measured again.
 
 Errors are `{"detail": {"code": "…", "message": "…"}}`: `404`
-`session_not_found`; `409` `unavailable` (no live Claude runtime), `busy` (a
+`session_not_found`; `409` `unavailable` (`can_compact` is `false`), `busy` (a
 turn runs or waits), `nothing_to_compact` (the runtime has no messages yet;
 its answer is not shown in the chat) or `stopped`; `502` `failed` (the
 runtime reported an error); `503` `not_accepting_turns` (Nerve shuts down).
+
+#### `POST /api/sessions/{id}/side-question`
+Ask a question about the conversation without adding to it (`/btw` in the web
+UI). The model answers from the conversation and has no tools. It works while a
+turn runs, and does not disturb it. Question and answer are not stored: a
+client that asks a follow-up sends the earlier ones in `history`.
+
+```json
+Request:  { "question": "Which retry delay did we pick?",
+            "history": [{ "question": "…", "answer": "…" }] }
+Response: { "answer": "It doubles from 0.5 s up to 30 s." }
+```
+
+A question has 1 to 8,000 characters, an answer in `history` at most 40,000,
+and `history` at most 10 items (`422` otherwise). When the client closes the
+request, the question ends. The cost counts in the session's cost: a Codex
+question at once, a Claude question with the next turn. When no turn follows
+before the Claude runtime stops, the cost of its questions is not recorded.
+
+A Claude question runs in the chat's own runtime. A Codex question runs in a
+temporary copy of the thread, in its own process without MCP servers, at
+effort `medium` or lower; it needs Codex CLI 0.177.0 or later. When the chat
+has no live runtime, the question starts one that resumes the conversation, as
+a message does.
+
+Errors are `{"detail": {"code": "…", "message": "…"}}`: `404`
+`session_not_found`; `409` `unavailable` (the session has no conversation, its
+runtime no longer has it, or its backend takes no side question) or `busy`
+(three questions of the session run already); `502` `failed` (the runtime
+reported an error or gave no answer within 2 minutes); `503`
+`not_accepting_turns` (Nerve shuts down).
 
 ### Modified Files
 
@@ -1364,6 +1498,14 @@ Response: {
 
 #### `GET /api/sessions/{id}/file-diff?path=...&context=4`
 Compute a unified diff for a single file against its session baseline snapshot. Returns structured hunks with line numbers for GitHub PR-style rendering. For markdown files (`.md`, `.markdown`) the response also carries `markdown_content` — the post-change file content (original content for deleted files) used by the UI's rendered-preview toggle — plus `markdown_truncated` when it was cut at the diff line limit. Both are `null`/`false` for other file types.
+
+Every diff of Nerve (this route, the counts of `modified-files`, and the
+changes of a library skill) has the same line rules. A line ends at `\n`,
+`\r\n` or `\r`; other characters (U+2028, U+0085, a form feed) stay in
+their line. A file that ends with a line end has no empty line after it. A
+hunk line that starts with `---` or `+++` (a removed `--` line, an added
+`++` line) is a line of the change. `stats` counts the whole change; only
+`hunks` and `patch` stop at 2000 lines, and then `truncated` is true.
 
 ```json
 Response: {
@@ -1446,20 +1588,25 @@ stops mean. Errors are `{"detail": {"code": "<code>", "message": "<text>"}}`
 
 **AgentSummary**: `{"total", "live", "starting", "running", "stopping", "completed", "failed", "stopped", "interrupted", "lost", "attention", "shells_live", "tokens", "cost_usd", "oldest_live_started_at"}` (housekeeping tasks excluded).
 
-**AgentCapabilities**: `{"stop_task", "transcript", "output", "interrupt_spares_background", "quiet_after_minutes"}`. `interrupt_spares_background` is false when Stop would end background agents (the UI then asks first).
+**AgentCapabilities**: `{"stop_task", "transcript", "output", "interrupt_spares_background", "steer", "background_task", "quiet_after_minutes"}`. `interrupt_spares_background` is false when Stop would end background agents (the UI then asks first). `steer` is true when a message can go into the running turn (Codex; see the WebSocket `message` with `mode: "steer"`). `background_task` is true when a running Bash call or sub-agent can be moved to the background (Claude; see `POST /api/sessions/{id}/background`).
 
 **QueueEntryView**: `{"queue_id": "q_9c1d2e3f", "client_msg_id": "4b6f…", "preview": "also run the e2e suite", "source": "web", "internal": false, "actor_id": "…", "created_at": "…"}`. Internal entries (scheduled wakeups and runs) show a fixed label as `preview`.
+
+**SteeringEntryView**: `{"client_msg_id": "4b6f…", "preview": "also check the logs", "source": "web", "actor_id": "…", "created_at": "…"}`. A message that went into the running turn and that the model has not read yet, in send order. It cannot be edited or cancelled.
 
 **AgentBrief**: `{"id", "label", "kind", "status", "started_at", "tokens"}`.
 
 #### `GET /api/sessions/{id}/agents?limit=200`
 The session's **AgentSnapshot**: every live agent plus the most recent ended
 ones up to `limit` (at most 500), oldest first; the summary, the
-capabilities and the turn queue. `404 session_not_found`.
+capabilities, the running calls that can be moved to the background
+(`foreground`, tool-use ids in start order) and the turn queue.
+`404 session_not_found`.
 
 ```json
 Response: { "session_id": "s-1234", "agents": [AgentView], "summary": AgentSummary,
-            "capabilities": AgentCapabilities, "queue": [QueueEntryView],
+            "capabilities": AgentCapabilities, "foreground": ["toolu_01…"],
+            "queue": [QueueEntryView], "steering": [SteeringEntryView],
             "generated_at": "2026-02-27T02:06:01.000Z" }
 ```
 
@@ -1530,6 +1677,24 @@ had ended already. Errors: `404 agent_not_found` (or
 the record is settled as `interrupted`); `501 unsupported` (the runtime
 cannot stop one agent: Codex).
 
+#### `POST /api/sessions/{id}/background`
+Move running foreground work to the background, as Ctrl+B does in Claude
+Code. Records who asked (session event `task_background_requested`).
+
+```json
+Request:  { "tool_use_id": "toolu_01…" }
+Response: { "backgrounded": true }
+```
+
+`tool_use_id` names one running Bash call or sub-agent of the turn (one of
+the snapshot's `foreground` ids). Without it, all foreground work moves. The
+call returns at once with a "moved to the background" result and the turn
+goes on; the work keeps running and gets an agent record (kind `shell` for a
+Bash call). `backgrounded` is false when no running call has that id.
+Errors: `404 session_not_found`; `409 no_runtime`; `422 bad_tool_use_id`;
+`501 unsupported` (Codex and Antigravity, or the CLI refused: for example
+with `CLAUDE_CODE_DISABLE_BACKGROUND_TASKS` set).
+
 #### `POST /api/sessions/{id}/stop`
 Stop by scope. Records who asked.
 
@@ -1562,10 +1727,11 @@ Queued messages are never touched. Errors: `404 session_not_found`;
 
 #### `GET /api/sessions/{id}/queue`
 Messages waiting for the session's current turn to end, in run order (the
-first one runs next).
+first one runs next), and the steered messages that the model has not read
+yet.
 
 ```json
-Response: { "items": [QueueEntryView] }
+Response: { "items": [QueueEntryView], "steering": [SteeringEntryView] }
 ```
 
 `404 session_not_found`.
@@ -1665,6 +1831,10 @@ Response: {
   ...
 }
 ```
+
+The detail also has `created_by_actor_id`: the actor of the event that created
+the task, or `null` when no event names one. Its kind and name come from
+[`GET /api/actors`](#actors).
 
 Every task row (list, search, board, detail, the `task_updated` broadcast) has
 `created_session_id` (`null` when no session created the task) and
@@ -1793,7 +1963,7 @@ person (for example a `/stop` from a chat channel). See
 [accounts.md](accounts.md#attribution).
 
 #### `POST /api/workflow-runs`
-Start a run. `engine` is `claude-workflow` or `codex-ultracode`; `budget_usd` is required unless `workflows.allow_unbudgeted` is set. Optional: `title`, `model`, `effort`, `cwd` (must be an existing directory). Returns the created run immediately (`pending`, or `running` once dispatched); execution happens in the background. The signed-in person is recorded as the run's actor and cause.
+Start a run. `engine` is `claude-workflow`, `codex-ultracode` or `antigravity-agent`; `budget_usd` is required unless `workflows.allow_unbudgeted` is set. Optional: `title`, `model`, `effort`, `cwd` (must be an existing directory), `sandbox` (`codex-ultracode` only: `read-only`, `workspace-write` or `danger-full-access`, equal to or stricter than `codex.sandbox`; see [workflow-runs.md](workflow-runs.md)). Returns the created run immediately (`pending`, or `running` once dispatched); execution happens in the background. The signed-in person is recorded as the run's actor and cause.
 
 ```json
 Request:  { "engine": "claude-workflow", "prompt": "Audit samples/batch-07/ for ...", "budget_usd": 12, "title": "Sample batch audit" }
@@ -1838,7 +2008,8 @@ Response: {
     "version": "1.0.0", "enabled": true, "source": "workspace",
     "total_invocations": 5, "success_count": 5,
     "avg_duration_ms": 12, "last_used": "2026-03-06T21:00:00"
-  }]
+  }],
+  "library": null
 }
 ```
 
@@ -1849,21 +2020,68 @@ has its own name ([sources and ids](architecture.md#sources-and-ids)).
 
 A skill of the source `library`
 ([skills from the MCP gateway](config.md#skills-from-the-mcp-gateway)) has
-three more fields, from the last good library document:
+four more fields, from the last good library document:
 
 ```json
 {
-  "id": "@nerve/release-notes", "source": "library", "version": "2.1.0",
+  "id": "@nerve/release-notes", "source": "library", "version": 3,
   "installed_by": "required", "locked": true,
-  "managed_by": {"name": "Example Corp", "url": "https://console.example.com/tenants/6b0c1d2e-3f40-4a51-8b62-7c83d94ea5f1/library"}
+  "managed_by": {"name": "Example Corp", "url": "https://console.example.com/tenants/6b0c1d2e-3f40-4a51-8b62-7c83d94ea5f1/library"},
+  "failed": false
 }
 ```
 
-`installed_by` is `required` or `default`. `locked` is true for a `required`
-skill: `PATCH /api/skills/{id}/toggle` refuses it with HTTP 409. `managed_by`
-names the organization that manages the library and the page of its console
-(`null` when the document has none). Its `version` is the version of the
-document. `GET /api/skills/{id}` gives the same fields.
+`installed_by` is how the skill got on the agent: `required`, `default`,
+`console` (installed on this agent in the console) or `agent` (added on this
+agent in Nerve). `locked` is true for a `required` skill:
+`PATCH /api/skills/{id}/toggle` refuses it with HTTP 409. `managed_by` names
+the organization that manages the library and the page of its console
+(`null` when the document has none). `version`, `name`, `description` and
+`digest` are of the release that Nerve serves; `version` of a library skill
+is its version number (a JSON integer), and of another skill the text of
+its frontmatter. `failed` is true for an item
+of the document whose archive Nerve could not get: the list has a row for it
+with no usage, and `GET /api/skills/{id}` answers 404. `GET /api/skills/{id}`
+gives the same fields for the other library skills, all of one document, and
+`changes_allowed` (false on a locked instance).
+
+A library skill also has `pin` and `latest`:
+
+```json
+{
+  "pin": {"version": 2, "in_effect": true, "reason": ""},
+  "latest": {"version": 3, "digest": "sha256:...", "name": "Code review", "description": "..."}
+}
+```
+
+`pin` is `null` when the skill follows updates. While the pin is in effect,
+Nerve serves the pinned release. When it is not in effect, `reason` is
+`withdrawn` (the library withdrew the pinned release) or `required` (the
+organization requires the skill now), and Nerve serves the current release.
+The organization keeps the pin until a person follows updates or removes the
+install. `latest` is the current release when the pin is in effect and the
+current release is higher; else `null`. Each `version` is a number.
+
+The answer has `library` only while Nerve has a library document (external
+mode with `mcp_gateway_url`, and a gateway that offers a library):
+
+```json
+"library": {
+  "offered": true,
+  "managed_by": {"name": "Example Corp", "url": "https://console.example.com/tenants/6b0c1d2e-3f40-4a51-8b62-7c83d94ea5f1/library"},
+  "changes_allowed": true,
+  "suspended": [
+    {"id": "@org/escalation-guide", "name": "Escalation guide", "reason": "The on-call contacts are out of date."}
+  ]
+}
+```
+
+`offered` is true. `changes_allowed` is false on a locked instance, which
+refuses an add, a remove, a pin, a follow and an own copy. `suspended` lists
+the skills that the organization suspended, in id order, with the reason of
+the organization: the agent would get them otherwise, and Nerve does not
+serve them. They are not in `skills`. Without a library
+document, the answer is `{"skills": [...]}`, as in local mode.
 
 A skill id in a path is bare (`code-review`) or qualified
 (`@acme/code-review`). The routes take an id with a `/`, as is or encoded
@@ -1873,6 +2091,12 @@ the usage of that skill is at `/api/skills/@<scope>/usage/usage`.
 
 #### `GET /api/skills/{id}`
 Get full skill content, metadata (including `source`), references, and usage stats.
+`references` lists the files under `references/`, as paths relative to it.
+`files` lists the files that `skill_get` names: each file of the skill
+folder other than `SKILL.md` and the files under `scripts/`, as paths
+relative to the skill folder, sorted. Names that start with a dot are left
+out. The list has at most 200 paths, and Nerve looks at no more than 10000
+files and folders of the skill folder.
 
 #### `POST /api/skills`
 Create a new skill.
@@ -1898,6 +2122,15 @@ Response: { "id": "code-review", "name": "code-review", "updated": true }
 A platform skill gets HTTP 403 with
 `{"detail": "This skill is provided by the platform and cannot be changed here."}`.
 
+A frontmatter that Nerve cannot read gets HTTP 400 with a sentence that
+names the problem, and the file does not change: a block with no closing
+`---`, YAML that does not load or is not a mapping, a `name` or
+`description` that is not text, or an empty name. For example:
+`{"detail": "The frontmatter has a name that is not text: YAML reads it as a list. Write the name as text, in quotes if necessary."}`.
+The Skills page shows the sentence and keeps the edits. A text with no
+frontmatter block is written: the name is the id, and the description is
+empty. Nerve skips a byte-order mark at the start of a `SKILL.md`.
+
 #### `DELETE /api/skills/{id}`
 Delete a skill (removes the directory, the index row, the on or off choice and
 the usage records). A platform skill gets HTTP 403, as for `PUT`.
@@ -1922,6 +2155,158 @@ Aggregate usage stats across all skills.
 
 #### `POST /api/skills/sync`
 Re-scan the `workspace/skills/` directory and the platform skills directory, and sync to DB. Discovers new skills and removes the index rows of deleted ones. The on or off choice and the usage records of a removed skill stay, so they apply again when it comes back.
+
+### Skills library
+
+External mode with an MCP gateway that offers a library
+([skills from the MCP gateway](config.md#skills-from-the-mcp-gateway)). The
+routes come before `/api/skills/{id}`. An item id in a path is
+`@nerve/<slug>` (a skill of the platform) or `@org/<slug>` (a skill of the
+organization), as is or encoded. An error has the body
+`{"detail": {"code": "<code>", "message": "<sentence>"}}`, except the
+lockdown refusal (HTTP 403, a string `detail`). Without a library, and while
+Nerve has no current or last good library document (the gateway offers no
+library, or no read succeeded), each route answers 404 `no_library` and
+reads and changes nothing.
+
+#### `GET /api/skills/library/browse?q=&tags=&page=`
+One page of the items that the organization offers. `q` is the search text,
+`tags` a filter of at most 5 tags joined by `,`, and `page` the page, 1 to
+1000. An empty `page`, or any parameter name that is in the request twice,
+is 400 `invalid_request`. Another parameter given once is ignored.
+Nerve passes the query to the gateway and maps each failure of the gateway to
+its own code: 400 `invalid_request`, 404 `no_library`, 429 `rate_limited`
+(with `Retry-After: 1`), 502 `library_unavailable`.
+
+```json
+Response: {
+  "items": [{
+    "id": "@nerve/meeting-notes", "kind": "skill", "name": "Meeting notes",
+    "description": "Write the notes of a meeting from its transcript.",
+    "tags": ["meetings", "writing"], "availability": "available", "version": 1,
+    "digest": "sha256:8282cea4282170c1d0c54fe855e5ccc149f5ab14d9d8d5b1dde1b1a038365bc5",
+    "size": 2048, "agents": 1, "installed_by": "agent"
+  }],
+  "tags": [{"tag": "writing", "count": 2}, {"tag": "meetings", "count": 1}],
+  "total": 2, "page": 1, "pages": 1
+}
+```
+
+`installed_by` says how the item is in this agent's set (`null` when it is
+not). `agents` is the number of agents of the organization whose last
+report has the item on.
+
+#### `GET /api/skills/library/items/{id}`
+One item with its files: `id`, `name`, `description`, `tags`,
+`version`, `digest`, `size`, `agents` (`null` for an item of the set, whose
+detail has no use count), `installed_by`, and `files` (`SKILL.md` first,
+then the other files in byte order of their paths). A text file (`.md`,
+`.svg`) is `{"path": "SKILL.md", "content": "..."}`. An image (`.png`,
+`.jpg`, `.jpeg`, `.gif`, `.webp`) is
+`{"path": "assets/logo.png", "size": 70, "binary": true}`, with its size in
+bytes and no content. For an item that is not in the
+set, Nerve asks the gateway at each request whether the organization offers
+it (`GET /library/browse?id=`), then fetches its archive by digest, checks
+it and keeps it in the cache. The cache holds bytes only: an item that the
+organization stops offering gets 404, also when its files are in the cache. 404 `not_found` when the library does not offer the item, 502
+`library_unavailable` when Nerve could not get or check its archive.
+
+#### `PUT /api/skills/library/installs/{id}`
+Add (install) an item on this agent and turn it on. Nerve sends the write
+through the MCP gateway to the control plane in the name of the person of
+the request, and takes the answer, the new document, before it answers. The
+organization must offer the item as `available`. A `PUT` again keeps the one
+install of the control plane and turns the skill on.
+
+```json
+Response: { "id": "@nerve/meeting-notes", "installed_by": "agent", "enabled": true }
+```
+
+`installed_by` comes from the document after the write, and `enabled`
+(whether the item is on now) from the on or off choice of the skill; both
+are `null` when the item is not in the agent's set. Errors: 400
+`invalid_item_id` for an id that is not `@nerve/<slug>` or `@org/<slug>`; 403 `not_a_person`
+for a system or MCP token; 403 on a locked instance; for a refusal of the
+gateway 403 `not_allowed`, 409 `not_offered`, 409 `too_many_skills`, 429
+`rate_limited` (with the `Retry-After` of the gateway), 404 `no_library`,
+or 502 `library_unavailable`; and 500 `installed_not_on` when the install
+is done and Nerve could not turn the skill on (a `PUT` again turns it on).
+See [adding and removing items](config.md#adding-and-removing-items).
+
+#### `DELETE /api/skills/library/installs/{id}`
+Remove the install of an item from this agent, from the console or from
+Nerve, in the same way. The on or off choice of the item stays. When the
+agent has no install of the item, the remove is done already: Nerve reads
+the document again and answers as for a done remove. Until the gateway reads
+the document of the control plane again (10 seconds by default), that
+document can still show the install. The answer and the errors have the form
+of `PUT`, without `installed_not_on`. The organization removes the pin of the
+item with the install.
+
+#### `PUT /api/skills/library/pins/{id}?version=&digest=`
+Pin an item to its current release ("Pin this version"), or move the pin of
+a pinned item to the current release ("Update"). `version` (the version
+number in decimal digits, without a sign or a leading zero) and `digest`
+name the release that the page showed. Nerve sends the write through the
+MCP gateway in the name of the person of the request, as for an install.
+The answer has the form of the install answer. Errors: as for an install
+(without `installed_not_on`), and 400 `invalid_release` when `version` or
+`digest` is missing or not valid, 409 `release_changed` when the current
+release is another one now (the page loads the skill again), 409
+`item_required` for a Required item.
+
+#### `DELETE /api/skills/library/pins/{id}`
+Remove the pin of an item ("Follow updates"): Nerve serves the current
+release. When the item has no pin, the change is done already: Nerve reads
+the document again. The answer and the errors have the form of the pin.
+
+#### `GET /api/skills/library/offers/{id}`
+The newer version of a pinned item (`latest` of the skill) and its changes:
+
+```json
+Response: {
+  "id": "@nerve/code-review",
+  "served": {"version": 2, "digest": "sha256:...", "name": "Code review", "description": "..."},
+  "latest": {"version": 3, "digest": "sha256:...", "name": "Code review", "description": "..."},
+  "files": [{"path": "SKILL.md", "status": "modified", "stats": {"additions": 3, "deletions": 1}, "hunks": [], "patch": "...", "truncated": false}]
+}
+```
+
+`files` has a diff of each file of the two releases, in the form of
+`file-diff` without `markdown_content`: `SKILL.md` first, then the other
+paths. The diff of an image has `binary` true, its `status` (`unchanged`
+when the bytes are the same), no counts, no hunks and no patch. Nerve fetches and checks the archive of each release when the cache
+does not have it. 404 `no_offer` when the item has no pin in effect with a
+higher current release; 502 `library_unavailable` when Nerve could not get
+an archive.
+
+#### `POST /api/skills/library/copies/{id}?version=&digest=`
+Make an own copy: a skill `<slug>` of this agent in `skills/<slug>/` (the
+slug of the item, for both scopes) with
+the files of the release that Nerve serves, which `version` and `digest`
+name as the page showed it (`version` as for a pin). Then the library skill is off; its install
+stays. The Skills library offers Remove for an install from the console or from this agent
+(`installed_by` is `console` or `agent`), when `changes_allowed` is true. Nerve writes the frontmatter of the copy
+from the name, the description and the version of the release (the number
+as a quoted string, such as `version: "3"`), and takes
+the text of `SKILL.md` after its frontmatter block as it is, with its line
+ends. The copy has no link to
+the library, and the request sends nothing to the gateway.
+
+```json
+Response: { "id": "@nerve/code-review", "installed_by": "console", "enabled": false, "copy_id": "code-review" }
+```
+
+Errors: 400 `invalid_item_id`, 400 `invalid_release`, 403 `not_a_person`,
+403 on a locked instance, 404 `no_library`, 404 `not_on_agent` (the item is
+not on this agent), 409 `item_required` (a Required skill cannot be off),
+409 `release_changed` (Nerve serves another release now), 409 `no_files`
+(the files of the release are not in the cache), 409 `skill_exists`
+(`skills/<slug>/` exists, or a platform skill has the id; Nerve does not
+change it), 422 `copy_not_possible` (the name or the description cannot be
+written as frontmatter, the id is one that another route of
+`/api/skills/` answers, such as `stats`, or `skills/` is on another file
+system than the workspace).
 
 ### MCP Servers
 
@@ -2216,7 +2601,8 @@ With `?inline=1`, a raster image (by extension: `.png`, `.jpg`/`.jpeg`, `.gif`,
 the Files page preview. Any other file ignores the flag and stays an attachment.
 
 #### `GET /api/files/uploads/{id}`
-A file uploaded to a chat. A raster image (PNG, JPEG, GIF, WebP, AVIF, BMP, by
+A file uploaded to a chat, or the copy of an image that `send_file` kept
+(see [web-ui.md](web-ui.md#tool-call-rendering)). A raster image (PNG, JPEG, GIF, WebP, AVIF, BMP, by
 its stored type) is sent inline with the headers above, so it opens in a tab
 instead of downloading. Any other type, SVG and HTML included, is an
 attachment, because opened as a page of the panel's origin a script in it could
@@ -2344,6 +2730,85 @@ is not the described file when it is opened for the upload) or a refusal
 reason of the platform (for example
 `restricted_egress` or `limit_tenant_storage`). No answer holds an upload
 link.
+
+### Chat shares
+
+A person shares a chat, or one answer of it (the assistant message and
+the nearest user message before it), as an artifact. The runtime exports
+the chat as data for the kit page `nerve-kit/chat.js`: the texts, one line
+for each tool call (the name and the state, never the input or the
+output), the images of the uploads and of `send_file`, a line for each
+other file, and SVG pictures of the diagrams and charts that the browser of
+the person drew. Thinking is never in a share. The routes exist only where
+`POST /api/artifacts/publish` exists. Any member of the agent may share any
+chat, and may list the shares. Only a person prepares and makes a share: a
+system or MCP token gets 403 `person_required`. `message_id` is `null` for
+the whole chat. Errors are as for `POST /api/artifacts/publish`, and also
+404 `session_not_found`, 400 `invalid_scope` (the message is not an
+assistant message of this chat), 400 `invalid_arguments` (a body that is
+not JSON, or a title that is empty, longer than 200 characters, or has a
+control character), 413 `too_large` (a share body above 33 MiB or a
+prepare body above 64 KiB: refused by its `Content-Length` before it is
+read, or when a body without a length passes the limit; a request that is
+not of a person gets 403 before its body is read) and 422 `too_large`
+(more than 500 images, where each image of a message counts, more than
+200 MiB of image files together, more than 200 diagrams and charts, pictures
+of more than 32 MiB together, or more than 20 MiB of data).
+
+The images are the images of the uploads of the chat and the images that
+`send_file` sent from below the workspace: the copy that `send_file` kept,
+when its result names one, else the file at its path. An image that `files.exclude`
+hides (see [Files page](config.md#files-page)) is not in a share, as the download route
+refuses it; the uploads are not checked against `files.exclude`, as their
+route does not check them.
+
+#### `GET /api/sessions/{session_id}/shares`
+The shares of a chat, with the last version of each.
+
+```json
+Response: { "shares": [{ "message_id": null, "artifact_id": "7d1c2b3a-...", "version": 2,
+  "viewer_url": "https://artifacts.example.test/t/<tenant>/a/7d1c2b3a-...", "title": "Q3 review",
+  "updated_at": "2026-12-09T10:00:00+00:00" }] }
+```
+
+#### `POST /api/sessions/{session_id}/shares/prepare`
+What a share holds, before the person shares. `existing` is the earlier
+share of the same chat or answer, or `null`. `warnings` counts the texts
+that look like a credential (GitHub, AWS, Anthropic, OpenAI and Slack keys
+and tokens, private keys, JSON Web Tokens); no value is in the answer.
+`pictures` are the diagrams and charts for the browser to draw as SVG.
+
+```json
+Request: { "message_id": null }
+Response: {
+  "title": "Q3 review",
+  "existing": { "artifact_id": "7d1c2b3a-...", "version": 2, "viewer_url": "https://...", "title": "Q3 review" },
+  "counts": { "messages": 12, "images": 3, "pictures": 2, "tool_calls": 40 },
+  "left_out": { "files": 1, "images": 0, "widgets": 1 },
+  "names": ["Alice", "Bob"],
+  "warnings": [{ "kind": "github_token", "label": "GitHub token", "count": 1 }],
+  "pictures": [{ "kind": "mermaid", "source": "graph TD; A-->B" }],
+  "limits": { "max_pictures": 200, "max_picture_bytes": 2097152, "max_picture_total_bytes": 33554432 }
+}
+```
+
+#### `POST /api/sessions/{session_id}/shares`
+Share the chat or the answer. The export runs again, so a message that
+came after the prepare is in the share. A picture goes into the share only
+when its `kind` and `source` are those of a diagram or chart of this
+export, and its `svg` starts with `<svg` (after white space and an XML
+declaration) and has at most 2 MiB; else the diagram shows as code. With an
+earlier share, the share is a new version of that artifact; when the
+platform does not know that artifact any more (unpublished or expired),
+the share is a new artifact and `new_artifact` is `true`. One share of a
+chat or answer runs at a time: a second request waits for the first. The
+person is named to the platform as the publisher.
+
+```json
+Request: { "message_id": null, "title": "Q3 review", "pictures": [{ "kind": "mermaid", "source": "graph TD; A-->B", "svg": "<svg ...>" }] }
+Response: { "message_id": null, "artifact_id": "7d1c2b3a-...", "version": 3, "viewer_url": "https://...",
+  "expires_at": "2026-12-25T10:00:00Z", "title": "Q3 review", "changed_after": false, "new_artifact": false }
+```
 
 ### Memory Files
 
@@ -2527,14 +2992,47 @@ also has:
 | Field | Meaning |
 |---|---|
 | `kind` | `agent`, `workflow` (a workflow-run job) or `source` |
-| `last_run` | `{status, started_at, finished_at}` of the latest run, or `null`. `status` is `null` while the run goes on |
+| `prompt_workspace_path` | The job's `prompt_file` as a path from the workspace root, or `null` when the Files page cannot open it (no prompt file, a missing file, a file outside the workspace, or one that `files.exclude` hides). Not on a source |
+| `last_run` | `{status, started_at, finished_at, session_id}` of the latest run, or `null`. `status` is `null` while the run goes on, and `stopped` when somebody stopped the run (see [Stopped runs](cron.md#stopped-runs)). `session_id` is the chat of the run, or `null` when the run has no chat that still exists |
+| `running` | The run that goes on, or `null`: `{runs, started_at, session_id}`. `runs` is how many runs of the job go on (a run that somebody starts can overlap a scheduled one); `started_at` and `session_id` are of the one that started last. It tells what the cron service has in progress. `last_run` does not tell it: of two runs that overlap, the later one can end first, and a run that a process left without a result when it stopped has `status` `null` for good |
+| `last_finished` | The latest run that has a result (`success` or `error`), or `null`: `{status, started_at, finished_at, summary, error, session_id}`. While a run goes on, this is the run before it; a run that was stopped or missed is not one. `summary` is the result of the run in one line (see [Logging](cron.md#logging)). `session_id` is `null` when the chat of the run was deleted |
+| `failures` | How many runs in a row have failed; `0` when the latest result is a success |
 | `stats_7d` | `{runs, success, error, missed}`: the runs that started in the last 7 days |
 
 ```json
 Response: { "jobs": [ { "id": "daily-digest", "type": "cron", "kind": "agent", "enabled": true,
   "schedule": "0 8 * * *", "next_run": "2026-03-02T08:00:00+00:00",
-  "last_run": { "status": "success", "started_at": "2026-03-01 08:00:00", "finished_at": "2026-03-01T08:00:41+00:00" },
+  "last_run": { "status": "success", "started_at": "2026-03-01 08:00:00", "finished_at": "2026-03-01T08:00:41+00:00",
+    "session_id": "cron:daily-digest:20260301-080000-0a1b2c3d" },
+  "running": null,
+  "last_finished": { "status": "success", "started_at": "2026-03-01 08:00:00", "finished_at": "2026-03-01T08:00:41+00:00",
+    "summary": "Sent the digest with 4 items", "error": null, "session_id": "cron:daily-digest:20260301-080000-0a1b2c3d" },
+  "failures": 0,
   "stats_7d": { "runs": 7, "success": 6, "error": 1, "missed": 0 }, ... } ] }
+```
+
+#### `GET /api/cron/jobs/{job_id}/chats?limit=5`
+The chats of a job, newest first: one for each session that its runs ran in
+and that still exists. `limit` is clamped to 1–50. A chat is its latest run
+(`id`, `status`, `started_at`, `finished_at`, `summary`, `error`, `going`,
+`interrupted`) with `session_id`, `runs` (the runs in the session),
+`first_started_at` (the start of the earliest of them) and `cost_usd` (what
+the session has cost so far). `going` is true while the cron service has
+that run in progress. `interrupted` is true for a run that has no result and
+never will: it was opened before the cron service started, so its process
+stopped during it. A run with `status` `null` that is neither has no result
+yet: another process can be running it (`nerve cron <job>` in a terminal). A
+job with a session per run has one run in each chat. A persistent job has all
+the runs of one generation in one chat. A missed run has no session and is
+left out. The session list shows these chats under the job (see
+[In the session list](cron.md#in-the-session-list)).
+
+```json
+Response: { "job_id": "daily-digest", "chats": [ { "id": 12, "job_id": "daily-digest",
+  "session_id": "cron:daily-digest:20260301-080000-0a1b2c3d", "status": "success",
+  "started_at": "2026-03-01 08:00:00", "finished_at": "2026-03-01T08:00:41+00:00",
+  "summary": "Sent the digest with 4 items", "error": null, "going": false, "interrupted": false,
+  "runs": 1, "first_started_at": "2026-03-01 08:00:00", "cost_usd": 0.12 } ] }
 ```
 
 #### `PUT /api/cron/jobs/{job_id}/enabled`
@@ -2553,7 +3051,7 @@ Request:  { "enabled": false }
 Response: { "job_id": "daily-digest", "enabled": false }
 ```
 
-#### `GET /api/cron/logs?job_id=&limit=50&offset=0&hide_empty=0`
+#### `GET /api/cron/logs?job_id=&limit=50&offset=0&hide_empty=0&session_id=`
 Get cron job execution logs, newest first. `limit` is clamped to 1–200;
 combine with `offset` for pagination. Each log row carries the
 `session_id` of the chat session the run executed in (null for source
@@ -2563,11 +3061,29 @@ that found nothing new (`records = 0`, status `success`); `total` counts
 the rows that the filter keeps. `empty` is the number of those source runs,
 with or without the filter.
 
+`summary` is the result of an agent run that succeeded, in one line (see
+[Logging](cron.md#logging)); it is `null` for every other run. `going` and
+`interrupted` tell of a run with `status` `null` what the cron service knows
+(see the chats of a job above): it has the run in progress, or the run was
+left without a result when its process stopped. With neither, the run has no
+result yet.
+
+`session_id=<id>` keeps the runs in that session: the runs of one chat of a
+persistent job. `total` and `empty` then count the runs of that session.
+Each log row has `session_cost_usd`: what the session of the run has cost so
+far, or `null` when the run has no session that still exists. For a job with
+a session per run, that is the cost of the run. The runs of a persistent job
+share a session, and so its cost.
+
 Each log row also carries `actor_id` (who started the run) and
 `caused_by_actor_id` (on whose behalf). Both are the system actor for a
 scheduled run, and the person for a run that a person started with
 `POST /api/cron/jobs/{job_id}/trigger`. Both are `null` on older rows. See
 [Attribution](accounts.md#attribution).
+
+`as_of` is set on the catch-up of an agent or workflow job: the moment, in
+UTC, that its gates were asked about (see
+[`agent_activity`](cron.md#agent_activity)). It is `null` for every other run.
 
 ```json
 Response: {
@@ -2657,7 +3173,26 @@ fresh.
 ```typescript
 // Send a chat message. client_msg_id (optional) identifies it: a resend
 // with the same id runs once, and the queue entry and started turn carry it.
-{ type: "message", content: "Hello", session_id: "main", file_ids?: [], model?: "…", client_msg_id?: "4b6f…" }
+// mode "steer": while a turn that a message of this WebSocket started runs
+// on a runtime that can steer (AgentCapabilities.steer), the message goes
+// into that turn. The model reads it at its next step. It is listed in
+// queue_update.steering until then, and steer_delivered marks where it went
+// in. A turn that the instance starts itself in a chat of the web UI takes
+// the message in the same way: a scheduled wakeup, a "Run later" message,
+// the continuation after a restart, the wake-up when a session that the
+// chat started ends a turn. Where the turn cannot take it (a turn from a
+// channel, POST /api/chat or a cron job, whose reply goes to its own
+// sender; a turn that the instance starts in a session that is not a chat
+// of the web UI; a compact; a stop that started; a refusal), it is queued,
+// as with mode "queue" (the default). A steered message that its turn
+// did not read (the turn was interrupted first) is queued when the turn
+// ends. A steer without client_msg_id gets one from the server ("srv_…"),
+// in its echo and its delivery.
+// skill (optional): the id of a skill that the message starts. The model gets
+// the skill's instructions with the message, as skill_get gives them; the
+// stored message is content alone. A skill that is off, or that the session
+// does not have, gets an error event, and the message does not run.
+{ type: "message", content: "Hello", session_id: "main", file_ids?: [], model?: "…", client_msg_id?: "4b6f…", mode?: "steer" | "queue", skill?: "release-notes" }
 
 // Stop the session's turn; background agents keep running (records a
 // stop_requested session event for the connection's person). The web UI
@@ -2729,9 +3264,27 @@ those for another session. Events marked *global* go to every socket.
 // Live output of a running command (Codex)
 { type: "tool_output", session_id: "main", tool_use_id: "toolu_...", content: "..." }
 
-// Turn complete (context usage). After a compact, usage also has
-// context_tokens: the measured context use, which the context bar shows.
-{ type: "done", session_id: "main", usage?: { input_tokens: 1234, output_tokens: 567, cache_read_input_tokens: 890, cache_creation_input_tokens: 0, context_tokens?: 20662 }, max_context_tokens?: 1048576, num_turns?: 1 }
+// The model read a steered message (mode "steer"). The reply before this
+// point is one assistant message, then this user message, then the rest of
+// the turn: the stored rows are in the same order. retracted_text is reply
+// text that was streamed just before and that is not in the conversation
+// (the runtime stopped that answer): remove it from the end of the reply.
+{ type: "steer_delivered", session_id: "main", client_msg_id: "4b6f…", content: "also check the logs", blocks: null, actor_id: "…", retracted_text: "" }
+
+// The context use after one model call of the running turn (Codex): the
+// context bar shows it before the turn ends. max_context_tokens is null when
+// the model's window is not known.
+{ type: "context_usage", session_id: "main", context_tokens: 20662, max_context_tokens: 272000 }
+
+// Turn complete (context usage). max_context_tokens is the context window:
+// the one the runtime reports (Claude is asked at the end of the turn and
+// names the window that it compacts at), else the model's window.
+// context_tokens is how full the context is: what the runtime measured at
+// the end of the turn (Claude), or the input tokens of the turn's last model
+// call (Codex). After a compact, Claude's number is in usage, and Codex's is
+// its estimate of the new context. The context bar shows it;
+// without it, the bar shows an estimate from the turn's usage.
+{ type: "done", session_id: "main", usage?: { input_tokens: 1234, output_tokens: 567, cache_read_input_tokens: 890, cache_creation_input_tokens: 0, context_tokens?: 20662 }, max_context_tokens?: 400000, num_turns?: 1, context_tokens?: 20662 }
 
 // Turn stopped by a user / error
 { type: "stopped", session_id: "main" }
@@ -2756,8 +3309,12 @@ those for another session. Events marked *global* go to every socket.
 { type: "user_message", session_id: "main", content: "Hello", blocks: null, actor_id: "…", client_msg_id: "4b6f…" | null }
 
 // Sent on every bind (connect and switch_session): running state, lifecycle
-// status, the agent snapshot, and the turn's buffered events when a turn runs
-{ type: "session_status", session_id: "abc123", is_running: true, status: "active", buffered_events?: [...], agents: AgentSnapshot }
+// status, the model that answers in place of the session's own (null while
+// its own does; the web UI names it in the chat header), whether the agent
+// no longer has the chat's earlier messages (history_expired: the backend
+// deleted the conversation; the web UI says so above the composer and offers
+// no fork), the agent snapshot, and the turn's buffered events when a turn runs
+{ type: "session_status", session_id: "abc123", is_running: true, status: "active", serving_model: null, history_expired: false, buffered_events?: [...], agents: AgentSnapshot }
 { type: "session_switched", session_id: "abc123" }
 // The answer to a switch_session that names a session that does not exist: a
 // link that outlived its session, or a session deleted in another tab. The
@@ -2765,6 +3322,11 @@ those for another session. Events marked *global* go to every socket.
 // every connect, as it does for any session on screen, and a session_status
 // for it ends the notice.
 { type: "session_not_found", session_id: "abc123" }
+
+// A new session that the session list does not have yet (global): a session
+// that another session started with session_create. The web UI reads the
+// list again.
+{ type: "session_created", session_id: "def456", parent_session_id: "abc123" }
 
 // Turn boundary (global): is_running is the orchestrator's turn only;
 // has_background_tasks / background_count are live agents
@@ -2781,8 +3343,13 @@ those for another session. Events marked *global* go to every socket.
 { type: "agent_event", session_id: "s-1234", agent_id: "ag_3f9a1c2b7d4e", item: AgentEventItem }
 // Live-agent counts changed between turns (global, debounced 1 s)
 { type: "session_agents", session_id: "s-1234", background_count: 5, has_background_tasks: true }
-// The turn queue: the full queue, plus what just left it (never buffered)
-{ type: "queue_update", session_id: "s-1234", queue: [QueueEntryView], removed?: [{ queue_id: "q_9c1d2e3f" | null, client_msg_id: "4b6f…" | null, reason: "started" | "cancelled" | "duplicate" | "refused" }] }
+// The running calls that can be moved to the background changed (the full
+// list, as the snapshot's foreground; 50 ms after the change, never buffered).
+// Keep the list with the newer generated_at (this event's or the snapshot's).
+{ type: "agent_foreground", session_id: "s-1234", tool_use_ids: ["toolu_01…"], generated_at: "2026-02-27T02:06:01.000Z" }
+// The turn queue: the full queue, the steered messages that the model has
+// not read yet, plus what just left the queue (never buffered)
+{ type: "queue_update", session_id: "s-1234", queue: [QueueEntryView], steering: [SteeringEntryView], removed?: [{ queue_id: "q_9c1d2e3f" | null, client_msg_id: "4b6f…" | null, reason: "started" | "cancelled" | "duplicate" | "refused" }] }
 // "refused": Nerve is shutting down and did not run the message (an error event follows)
 // Kept for one release for tabs from before the agent roster (ignored by
 // the current UI): status is running | done | failed
@@ -2804,7 +3371,9 @@ those for another session. Events marked *global* go to every socket.
 // or $CLAUDE_CONFIG_DIR/plans/ — also by a sub-agent)
 { type: "plan_update", session_id: "main", content: "# Plan\n..." }
 
-// The serving model changed (a capacity fallback and back)
+// The serving model changed (a capacity fallback and back). downgrade: true
+// = another model answers in place of the session's own (to_model, what a
+// later session_status carries as serving_model), false = its own again
 { type: "model_changed", session_id: "main", from_model: "…", to_model: "…", downgrade: true }
 
 // Backend status (Codex rate limits, retryable errors)
@@ -2816,6 +3385,12 @@ those for another session. Events marked *global* go to every socket.
 
 // Review loop changed (global)
 { type: "review_loop_update", session_id: "…", loop: { … }, message?: { … } }
+
+// A run of a cron job started or is over (global). Sent once the run log has
+// the fact: at the start with the run's chat, at the end with session_id null.
+// A workflow job's run sends only the end: it is over as soon as the workflow
+// run is started. Source polls send none.
+{ type: "cron_run", session_id: "cron:daily-digest:20260301-080000-0a1b2c3d", job_id: "daily-digest", running: true }
 
 // Task board row changed (global; session_id is null)
 { type: "task_updated", session_id: null, event: "created" | "updated" | "moved" | "done", task: { … } }
@@ -2867,8 +3442,11 @@ those for another session. Events marked *global* go to every socket.
 { type: "notification_expired", notification_id: "…", session_id: "…", notification_type: "question", title: "…" }
 // One row was dismissed. actor_id: the person who dismissed it
 { type: "notification_dismissed", notification_id: "…", session_id: "…", notification_type: "question", title: "…", actor_id: "…" }
-// An answer was relayed into the session as a message
-{ type: "answer_injected", session_id: "…", notification_id: "…", title: "…", answer: "…", answered_by: "…", content: "…", actor_id: "…" }
+// An answer was relayed into the session as a message. client_msg_id: the
+// server's id for that message. While a turn runs, the message is listed by
+// it in queue_update: in steering when it went into the turn (steer_delivered
+// marks where the model read it), else in queue until its own turn starts.
+{ type: "answer_injected", session_id: "…", notification_id: "…", title: "…", answer: "…", answered_by: "…", content: "…", actor_id: "…", client_msg_id: "4b6f…" }
 
 // Keep-alive response
 { type: "pong" }

@@ -22,9 +22,9 @@ import os
 import signal
 import tempfile
 from collections import OrderedDict
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
-from typing import TYPE_CHECKING, Any, Callable
+from typing import TYPE_CHECKING, Any, Awaitable, Callable
 
 from nerve.cron.jobs import RESERVED_JOB_ID_PREFIX
 from nerve.sources.models import IngestResult, SourceRecord, cursor_text
@@ -49,9 +49,11 @@ class SourceHealth:
     state: str = "healthy"  # healthy | degraded | open
     backoff_until: datetime | None = None
     # When the first failure of the current streak happened, or None while
-    # the last run succeeded. Kept in memory like the rest: after a restart
-    # a streak counts from its first failure since the restart.
+    # the last run succeeded.
     failing_since: datetime | None = None
+    # Whether the notice of the current streak was given to the notification
+    # service, which can silence it.
+    notified: bool = False
 
     # Thresholds
     DEGRADED_AFTER: int = 2
@@ -68,6 +70,7 @@ class SourceHealth:
         self.state = "healthy"
         self.backoff_until = None
         self.failing_since = None
+        self.notified = False
         return prev if prev != "healthy" else None
 
     def record_failure(self, error: str) -> str | None:
@@ -79,11 +82,7 @@ class SourceHealth:
         if self.failing_since is None:
             self.failing_since = self.last_error_at
 
-        # State transitions
-        if self.consecutive_failures >= self.OPEN_AFTER:
-            self.state = "open"
-        elif self.consecutive_failures >= self.DEGRADED_AFTER:
-            self.state = "degraded"
+        self._set_failing_state()
 
         # Compute backoff: min(30 * 2^(failures-1), 3600) seconds
         backoff_secs = min(
@@ -93,6 +92,23 @@ class SourceHealth:
         self.backoff_until = datetime.now(timezone.utc) + timedelta(seconds=backoff_secs)
 
         return self.state if self.state != prev else None
+
+    def restore(
+        self, *, failures: int, failing_since: datetime, last_failure_at: datetime, notified: bool,
+    ) -> None:
+        """Go on with a streak of failures from before a restart, without a
+        backoff: the first run goes out as scheduled."""
+        self.consecutive_failures = failures
+        self.failing_since = failing_since
+        self.last_error_at = last_failure_at
+        self.notified = notified
+        self._set_failing_state()
+
+    def _set_failing_state(self) -> None:
+        if self.consecutive_failures >= self.OPEN_AFTER:
+            self.state = "open"
+        elif self.consecutive_failures >= self.DEGRADED_AFTER:
+            self.state = "degraded"
 
     @property
     def is_backed_off(self) -> bool:
@@ -234,11 +250,15 @@ class SourceRunner:
         self._lock = asyncio.Lock()
         self._condense_client: Any | None = None
         self.health = SourceHealth()
-        self._notification_service: Any | None = None
-
-    def set_notification_service(self, service: Any) -> None:
-        """Set the notification service for degradation alerts."""
-        self._notification_service = service
+        # Awaited after a run that failed, or that ended a streak of failures,
+        # with the health as it was before the run. The cron service sets it,
+        # to keep the streak and to tell the user
+        # (CronService._source_health_changed).
+        self.on_health_change: Callable[[SourceHealth], Awaitable[None]] | None = None
+        # Awaited before each batch of records is stored. The cron service
+        # sets it, to make the cursors live that the jobs gated on this source
+        # read (CronService._start_gate_cursors).
+        self.before_store: Callable[[], Awaitable[None]] | None = None
 
     async def wait_until_idle(self) -> None:
         """Return once no run of this runner is in progress; at once when idle.
@@ -250,28 +270,6 @@ class SourceRunner:
         if self._lock.locked():
             async with self._lock:
                 pass
-
-    async def _notify_state_change(self, new_state: str) -> None:
-        """Send a notification when health state transitions."""
-        svc = self._notification_service
-        if not svc:
-            return
-        priority = "urgent" if new_state == "open" else "high"
-        title = f"Source {self.source.source_name}: {new_state}"
-        body = (
-            f"Circuit breaker is now **{new_state}** after "
-            f"{self.health.consecutive_failures} consecutive failures.\n"
-            f"Last error: {self.health.last_error or 'unknown'}"
-        )
-        try:
-            await svc.send_notification(
-                session_id="system",
-                title=title,
-                body=body,
-                priority=priority,
-            )
-        except Exception as e:
-            logger.warning("Failed to send health notification: %s", e)
 
     async def run(self) -> IngestResult:
         """Full ingestion cycle: fetch → preprocess → guardrail → persist → condense → drop hook → advance cursor.
@@ -299,6 +297,7 @@ class SourceRunner:
             result = await self._run_locked()
 
         # Update health state based on result
+        before = replace(self.health)
         if result.error:
             new_state = self.health.record_failure(result.error)
             if new_state:
@@ -306,7 +305,6 @@ class SourceRunner:
                     "Source %s: health transitioned to %s (%d consecutive failures)",
                     self.source.source_name, new_state, self.health.consecutive_failures,
                 )
-                await self._notify_state_change(new_state)
         else:
             prev_state = self.health.record_success()
             if prev_state:
@@ -314,6 +312,8 @@ class SourceRunner:
                     "Source %s: recovered from %s → healthy",
                     self.source.source_name, prev_state,
                 )
+        if self.on_health_change is not None and (result.error or before.consecutive_failures):
+            await self.on_health_change(before)
 
         return result
 
@@ -372,6 +372,26 @@ class SourceRunner:
             records_ingested=total_ingested, records_dropped=total_dropped,
         )
 
+    async def _call_before_store(self) -> str | None:
+        """Await :attr:`before_store`, when it is set.
+
+        Returns the error text of a failure, else ``None``. On a failure the
+        batch is not stored and the source's cursor does not advance, as when
+        storing fails: the next run fetches the batch again, with nothing
+        lost.
+        """
+        if self.before_store is None:
+            return None
+        try:
+            await self.before_store()
+        except Exception as e:  # noqa: BLE001
+            logger.error(
+                "Source %s: the call before records are stored failed: %s",
+                self.source.source_name, e, exc_info=True,
+            )
+            return f"could not prepare to store the records: {e}"
+        return None
+
     async def _seed_consumer_cursors(self) -> str | None:
         """Before a source's first run, start a cursor on it for each consumer
         that reads every source (see :meth:`SourceStore.seed_consumer_cursors`).
@@ -412,7 +432,7 @@ class SourceRunner:
             result = await self.source.fetch(cursor, limit=self.batch_size)
         except Exception as e:
             logger.error("Source %s fetch failed: %s", self.source.source_name, e, exc_info=True)
-            return _BatchResult(records_ingested=0, error=str(e))
+            return _BatchResult(records_ingested=0, error=str(e) or type(e).__name__)
 
         if not result.records:
             # Even with 0 records, advance cursor if it changed
@@ -442,23 +462,29 @@ class SourceRunner:
             kept, dropped = self.inbox_filter.partition(records)
             if dropped:
                 logger.info(
-                    "Source %s: guardrail dropped %d/%d records (e.g. %r)",
+                    "Source %s: guardrail dropped %d/%d records",
                     self.source.source_name, len(dropped), len(records),
-                    dropped[0].summary,
                 )
-                # Name the rule that fired — the summary alone can't tell a
-                # repo drop from an actor or CI-branch drop, and the record
-                # itself is gone after this point. Capped to keep logs sane.
+                # Name the rule that fired, and only the rule: the record is
+                # gone after this point, and what the guardrail kept from the
+                # inbox must not reach the log either (no summary, no value).
+                # Capped to keep logs sane.
                 for record in dropped[:_MAX_DROP_LOG_LINES]:
                     rule = self.inbox_filter.rejects(record)
-                    field = rule.field if rule else "?"
                     logger.info(
-                        "Source %s: dropped %s on %s=%r — %s",
-                        self.source.source_name, record.id, field,
-                        (record.metadata or {}).get(field), record.summary,
+                        "Source %s: dropped %s by the %s list of the rule on %s",
+                        self.source.source_name, record.id,
+                        rule.fired_list(record) if rule else "?", rule.field if rule else "?",
                     )
             records = kept
         dropped_count = len(dropped)
+
+        # 1c. Right before anything of this batch is stored, so that it is
+        # unread for every job on the schedule at this moment, also for one
+        # that came onto the schedule while the run was going.
+        error = await self._call_before_store()
+        if error:
+            return IngestResult(records_ingested=0, records_dropped=dropped_count, error=error)
 
         # 2. Persist to inbox (post-preprocess, pre-condense — human-readable)
         try:
@@ -471,7 +497,7 @@ class SourceRunner:
             return IngestResult(
                 records_ingested=0,
                 records_dropped=dropped_count,
-                error=str(e),
+                error=str(e) or type(e).__name__,
             )
         # Storage skips an unchanged record and keeps the last copy of a repeated id;
         # condense and count only what it stored, once per id.

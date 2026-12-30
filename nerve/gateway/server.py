@@ -11,6 +11,7 @@ import inspect
 import logging
 import os
 import re
+import secrets
 import socket
 import sys
 import uuid
@@ -31,11 +32,12 @@ from fastapi.staticfiles import StaticFiles
 
 from nerve import paths
 from nerve.agent.agents.emitter import agent_channel
-from nerve.agent.engine import AgentEngine, NotAcceptingTurnsError, SessionClosedError
+from nerve.agent.engine import AgentEngine, NotAcceptingTurnsError, SessionClosedError, turn_options
+from nerve.agent.skill_command import SkillCommandError
 from nerve.agent.sessions import SessionNotFoundError
 from nerve.agent.streaming import broadcaster
 from nerve.config import EXTERNAL_VERIFICATION_LOG, NerveConfig, get_config
-from nerve.db import Database, init_db, close_db
+from nerve.db import Database, close_db, connection_settings, init_db
 from nerve.db.base import check_database_file
 from nerve.artifacts.publish import pin_publish_settings
 from nerve.channels.archives import MAX_TEXT_SIZE
@@ -74,10 +76,11 @@ from nerve.gateway.routes import (
     set_preview_serving,
 )
 from nerve.mcp_server import build_manager as _build_mcp_manager, mount_deferred as _mount_mcp_deferred
-from nerve.mcp_server.loopback import McpLoopbackServer
+from nerve.mcp_server.loopback import McpLoopbackServer, codex_uses_main_listener
 from nerve.observability.langfuse import (
     flush as langfuse_flush,
     init_langfuse,
+    load_traced_sessions,
 )
 from nerve.platform.activity import LEASE_BACKUP, keep_awake
 from nerve.setup_checks import scrub_secrets as _scrub
@@ -101,8 +104,8 @@ _engine: AgentEngine | None = None
 _cron_service = None  # CronService
 _workflow_run_service = None  # WorkflowRunService (nerve.workflows)
 _review_loop_service = None  # ReviewLoopService (nerve.workflows.review_loop)
-# StreamableHTTPSessionManager assigned during lifespan when
-# config.mcp_endpoint.enabled. The /mcp/v1 mount handler reads it; until
+# The MCP endpoint's session managers (McpManagers), assigned during lifespan
+# when config.mcp_endpoint.enabled. The /mcp/v1 mount handler reads it; until
 # lifespan finishes building it, the mount returns 503.
 _mcp_manager = None
 # CodexThreadSyncService assigned during lifespan when sync.codex.enabled.
@@ -228,6 +231,14 @@ def _client_msg_id(raw: Any) -> str | None:
     raw = raw.strip()
     return raw if raw and len(raw) <= _MAX_CLIENT_MSG_ID else None
 
+
+async def _run_with_note(engine: AgentEngine, note: str | None, **run: Any) -> str:
+    """The body of a run's task, with ``note`` in the model's input of the
+    turn (see :func:`turn_options`)."""
+    with turn_options(note=note):
+        return await engine.run(**run)
+
+
 WS_ACCOUNT_DISABLED_CODE = 1008
 WS_ACCOUNT_DISABLED_REASON = "Account disabled"
 # What a message for a session that does not exist gets back.
@@ -300,6 +311,24 @@ async def _agent_snapshot(session_id: str) -> dict:
     return empty_snapshot(session_id)
 
 
+def _serving_model(session_record: dict | None) -> str | None:
+    """The model that answers the session in place of its own (None while
+    its own does, and when the engine cannot answer)."""
+    serving = getattr(_engine, "serving_model", None)
+    if session_record is None or serving is None:
+        return None
+    value = serving(session_record)
+    return value if isinstance(value, str) else None
+
+
+def _history_expired(session_record: dict | None) -> bool:
+    """True when the agent no longer has the earlier history of the session."""
+    missing = getattr(_engine, "native_history_missing", None)
+    if session_record is None or missing is None:
+        return False
+    return missing(session_record) is True
+
+
 async def _send_session_status(
     websocket: WebSocket,
     session_id: str,
@@ -315,13 +344,19 @@ async def _send_session_status(
     roster (``agents``, the session's ``AgentSnapshot``) even when no turn
     runs. When the session is running, the accumulated stream buffer is
     attached so the client can rebuild ``streamingBlocks``, panels, todos,
-    and interaction state without waiting for new events.
+    and interaction state without waiting for new events. ``serving_model``
+    is the model that answers in place of the session's own: a client that
+    was not bound when it changed has missed the ``model_changed`` event.
+    ``history_expired`` says that the agent no longer has the chat's earlier
+    messages, so the chat can say so before the person writes.
     """
     status_msg: dict = {
         "type": "session_status",
         "session_id": session_id,
         "is_running": is_running,
         "status": session_record.get("status") if session_record else "unknown",
+        "serving_model": _serving_model(session_record),
+        "history_expired": _history_expired(session_record),
     }
     if is_running:
         status_msg["buffered_events"] = broadcaster.get_buffer(session_id)
@@ -464,6 +499,17 @@ async def lifespan(app: FastAPI):
     except Exception as e:  # noqa: BLE001 — the wizard's scratch file must never stop a boot
         logger.warning("Setup state could not be retired at boot: %s", e)
 
+    # The parts of TOOLS.md and AGENTS.md that are still what an earlier
+    # release wrote get this release's text, before a session reads them.
+    try:
+        from nerve.workspace_upgrade import upgrade_workspace_files
+
+        upgrade_workspace_files(
+            config.workspace, config.memory.backend, lockdown=config.lockdown,
+        )
+    except Exception as e:  # noqa: BLE001 - workspace text must never stop a boot
+        logger.warning("Workspace files could not be brought up to date: %s", e)
+
     # Clear CLAUDECODE env var to prevent nested session detection by claude-agent-sdk
     os.environ.pop("CLAUDECODE", None)
 
@@ -489,7 +535,9 @@ async def lifespan(app: FastAPI):
         # state files, a migration, the identity bootstrap), and it does not
         # need the proxy, so such a failure leaves nothing to clean up.
         db_path = paths.db_path()
-        db = await init_db(db_path, workspace=config.workspace)
+        db = await init_db(
+            db_path, workspace=config.workspace, **connection_settings(config),
+        )
         startup_cleanups.append(("database", close_db))
         logger.info("Database initialized at %s", db_path)
 
@@ -544,6 +592,9 @@ async def lifespan(app: FastAPI):
         # in place when the SDK initializes its OTEL tracer provider. Failures
         # are logged inside init_langfuse() and never propagate.
         init_langfuse(config)
+        # The sessions whose tracing switch is on (langfuse.sessions: opt_in),
+        # before the first turn can end a span.
+        await load_traced_sessions(db)
 
         # Initialize agent engine. Register the shutdown before the await:
         # initialize() starts memU's non-daemon thread before database writes
@@ -585,6 +636,8 @@ async def lifespan(app: FastAPI):
         # Start the external MCP manager and its Codex-facing loopback listener
         # before cron scheduling. The loopback listener serves the ASGI app
         # directly and is independent of the public gateway socket/TLS setup.
+        # When Codex sessions use the main listener (codex_uses_main_listener),
+        # the loopback listener has no user and does not start.
         mcp_run_ctx = None
         mcp_loopback_server = None
         if config.mcp_endpoint.enabled:
@@ -604,7 +657,17 @@ async def lifespan(app: FastAPI):
                 mcp_run_ctx = None
                 _mcp_manager = None
 
-            if _mcp_manager is not None:
+            if _mcp_manager is not None and codex_uses_main_listener(config):
+                # uvicorn binds this port when the lifespan startup ends, so
+                # the port is not serving yet: a Codex session that starts
+                # before that waits until _DrainingServer.startup() reports
+                # the listener (bounded, see CODEX_MCP_SERVING_WAIT_SECONDS).
+                _engine.set_codex_mcp_port(config.gateway.port, serving=False)
+                logger.info(
+                    "Codex sessions reach the MCP endpoint on the main listener, "
+                    "127.0.0.1:%d", config.gateway.port,
+                )
+            elif _mcp_manager is not None:
                 try:
                     from nerve.gateway.routes.codex import router as codex_router
 
@@ -620,7 +683,7 @@ async def lifespan(app: FastAPI):
                     startup_cleanups.append(
                         ("MCP loopback listener", mcp_loopback_server.close),
                     )
-                    _engine.set_mcp_loopback_port(mcp_loopback_server.port)
+                    _engine.set_codex_mcp_port(mcp_loopback_server.port)
                     logger.info(
                         "Codex MCP loopback listener live on 127.0.0.1:%d",
                         mcp_loopback_server.port,
@@ -738,6 +801,12 @@ async def lifespan(app: FastAPI):
                 # A hosted source's records reach the inbox as they arrive, and
                 # the jobs gated on that source run soon after.
                 _hosted_channels.set_delivery_listener(cron.on_source_delivered)
+                # While no job waits for the records of a hosted source, the
+                # gateway is told that they need not wake the machine; the
+                # schedule says when the jobs changed.
+                _hosted_channels.follow_waiting_jobs(cron.waits_for_source)
+                cron.add_schedule_listener(_hosted_channels.waiting_jobs_changed)
+                await _hosted_channels.waiting_jobs_changed()
 
             # Register cron jobs that suppress the session label in notifications
             for job in cron._jobs:
@@ -1079,14 +1148,15 @@ async def lifespan(app: FastAPI):
     _engine.stop_accepting_turns()
 
     # Stop the loopback listener before the manager so no new requests
-    # arrive while the MCP task group is shutting down.
+    # arrive while the MCP task group is shutting down. The main listener
+    # stops before the lifespan shutdown starts.
     if mcp_loopback_server is not None:
         try:
             await mcp_loopback_server.close()
         except Exception as e:
             logger.warning("MCP loopback listener shutdown raised: %s", e)
-        if _engine is not None:
-            _engine.set_mcp_loopback_port(None)
+    if _engine is not None:
+        _engine.set_codex_mcp_port(None)
 
     # Shutdown: stop MCP manager before the engine it depends on.
     if mcp_run_ctx is not None:
@@ -1446,6 +1516,18 @@ def create_app() -> FastAPI:
                     # dropped socket runs once, and every tab matches the
                     # queue entry and the started turn by it.
                     client_msg_id = _client_msg_id(data.get("client_msg_id"))
+                    # "steer": into the running turn where the runtime can
+                    # take it; anything else waits for the turn to end.
+                    send_mode = "steer" if data.get("mode") == "steer" else "queue"
+                    # The steering window open now: the message goes into
+                    # that turn only, not into one that starts while this
+                    # handler waits (for the echo below, for example).
+                    steer_window = _engine.steer_window(session_id) if send_mode == "steer" else None
+                    if send_mode == "steer" and steer_window is None:
+                        send_mode = "queue"
+                    if send_mode == "steer" and client_msg_id is None:
+                        # Other tabs match the echo and the delivery by it.
+                        client_msg_id = "srv_" + secrets.token_hex(8)
 
                     if session_id != active_session:
                         # Switch sessions. The web UI creates a session before
@@ -1478,6 +1560,21 @@ def create_app() -> FastAPI:
                             "client_msg_id": client_msg_id,
                         })
                         continue
+
+                    # ``skill``: the message starts this skill. Its
+                    # instructions go to the model with the message.
+                    skill_note = None
+                    if data.get("skill"):
+                        try:
+                            skill_note = await _engine.skill_command_note(session_id, data["skill"])
+                        except SkillCommandError as e:
+                            await websocket.send_json({
+                                "type": "error",
+                                "session_id": session_id,
+                                "error": str(e),
+                                "client_msg_id": client_msg_id,
+                            })
+                            continue
 
                     # The person's own message into an archived chat opens
                     # it again (an ``unarchived`` event in their name). Every
@@ -1516,7 +1613,8 @@ def create_app() -> FastAPI:
                     # holds the lock. The message is this connection's
                     # person, fixed at accept — never re-read mid-stream.
                     task = asyncio.create_task(
-                        _engine.run(
+                        _run_with_note(
+                            _engine, skill_note,
                             session_id=session_id,
                             user_message=user_text,
                             source="web",
@@ -1527,6 +1625,8 @@ def create_app() -> FastAPI:
                             actor=connection.actor,
                             client_msg_id=client_msg_id,
                             origin="web",
+                            mode=send_mode,
+                            steer_window=steer_window,
                         )
                     )
                     _ws_runs.add(task)
@@ -1663,6 +1763,7 @@ def create_app() -> FastAPI:
                         result=data.get("result"),
                         denied=data.get("denied", False),
                         deny_message=data.get("message", ""),
+                        actor=connection.actor,
                     )
 
                 elif msg_type == "ping":
@@ -1985,11 +2086,15 @@ async def _load_uploaded_files(
             b64 = await asyncio.to_thread(
                 lambda d=data: base64.b64encode(d).decode("utf-8"),
             )
-            images.append({
+            attachment = {
                 "type": "base64",
                 "media_type": media_type,
                 "data": b64,
-            })
+            }
+            if file_type == "pdf":
+                # A backend that cannot take the PDF points the agent here.
+                attachment["path"] = str(disk_path.resolve())
+            images.append(attachment)
             image_refs.append({
                 "type": "image" if file_type == "image" else "file",
                 "url": f"/api/files/uploads/{file_id}",
@@ -2125,11 +2230,22 @@ class _DrainingServer(uvicorn.Server):
         if not self.should_exit:
             super().handle_exit(self._drain_signal, None)
 
+    async def startup(self, sockets: list[socket.socket] | None = None) -> None:
+        await super().startup(sockets)
+        # The listeners accept connections now. Codex sessions that wait for
+        # the main listener (main-listener mode) start.
+        if self.started and _engine is not None:
+            _engine.mark_codex_mcp_serving()
+
     async def shutdown(self, sockets: list[socket.socket] | None = None) -> None:
         if self._drain_task is not None and not self._drain_task.done():
             self._drain_task.cancel()
             with contextlib.suppress(asyncio.CancelledError):
                 await self._drain_task
+        if _engine is not None:
+            # Not left to the lifespan: uvicorn first waits for the open
+            # requests, and a side question keeps its request open.
+            _engine.stop_accepting_turns()
         await super().shutdown(sockets)
 
 

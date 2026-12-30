@@ -98,7 +98,7 @@ class NotificationStore:
             params.append(f'%"{channel}"%')
         where = f"WHERE {' AND '.join(conditions)}" if conditions else ""
         params.append(limit)
-        async with self.db.execute(
+        async with self._read(
             f"""SELECT n.*, s.title AS session_title
                 FROM notifications n
                 LEFT JOIN sessions s ON n.session_id = s.id
@@ -550,7 +550,7 @@ class NotificationStore:
         the sessions and types that have pending rows.
         """
         counts: dict[str, dict[str, int]] = {}
-        async with self.db.execute(
+        async with self._read(
             """SELECT session_id, type, COUNT(*) FROM notifications
                WHERE status = 'pending' AND type IN ('question', 'approval')
                  AND session_id IS NOT NULL
@@ -572,7 +572,7 @@ class NotificationStore:
         if types:
             sql += f" AND type IN ({', '.join('?' for _ in types)})"
             params.extend(types)
-        async with self.db.execute(sql, tuple(params)) as cursor:
+        async with self._read(sql, tuple(params)) as cursor:
             row = await cursor.fetchone()
             return row[0] if row else 0
 

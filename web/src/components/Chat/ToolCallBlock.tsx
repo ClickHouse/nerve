@@ -14,12 +14,15 @@ import { MemoryToolBlock } from './tools/MemoryToolBlock';
 import { TaskToolBlock } from './tools/TaskToolBlock';
 import { CCTaskToolBlock } from './tools/CCTaskToolBlock';
 import { ScheduleWakeupBlock } from './tools/ScheduleWakeupBlock';
+import { SleepBlock } from './tools/SleepBlock';
 import { SourceToolBlock } from './tools/SourceToolBlock';
 import { AgentLine } from './agents/AgentLine';
 import { WorkflowToolBlock } from './tools/WorkflowToolBlock';
 import { QuestionBlock } from './tools/QuestionBlock';
 import { FormBlock } from './tools/FormBlock';
 import { isAskFormTool } from './tools/formQuestions';
+import { LibraryInstallBlock } from './tools/LibraryInstallBlock';
+import { isLibraryOfferTool } from './tools/libraryInstall';
 import { PlanApprovalBlock } from './tools/PlanApprovalBlock';
 import { PlanToolBlock } from './tools/PlanToolBlock';
 import { SkillToolBlock } from './tools/SkillToolBlock';
@@ -88,10 +91,13 @@ export function ToolCallBlock({
     case 'TaskStop':
     case 'TaskOutput':
       return <CCTaskToolBlock block={block} />;
-    // Claude Code 2.1+ self-paced ``/loop`` wakeup. Nerve has no timer
-    // for it, but we render the call so the user sees what was scheduled.
+    // The Claude CLI's own wakeup tool, in older conversations (sessions
+    // now schedule with Nerve's schedule_wakeup, below): the same card.
     case 'ScheduleWakeup':
       return <ScheduleWakeupBlock block={block} />;
+    // The model of a Codex chat waits inside its turn (its sleep tool).
+    case 'Sleep':
+      return <SleepBlock block={block} />;
     case 'AskUserQuestion':
       return <QuestionBlock block={block} />;
     case 'ExitPlanMode':
@@ -104,6 +110,11 @@ export function ToolCallBlock({
   if (isAskFormTool(block.tool)) {
     return <FormBlock block={block} fallback={<GenericToolBlock block={block} />} />;
   }
+  // Nerve's library_offer_install: the card that offers library skills; a
+  // call that shows no card stays a plain tool call.
+  if (isLibraryOfferTool(block.tool)) {
+    return <LibraryInstallBlock block={block} fallback={<GenericToolBlock block={block} />} />;
+  }
 
   // Nerve's send_file (`mcp__nerve__send_file`): the image or a download card, no tool chrome.
   const baseName = toolBaseName(block.tool);
@@ -112,6 +123,9 @@ export function ToolCallBlock({
   if (isPublishArtifactTool(block.tool)) return <PublishArtifactBlock block={block} />;
   // Nerve's send_image: the image in the chat, with its caption.
   if (baseName === 'send_image') return <SendImageBlock block={block} />;
+
+  // Nerve's schedule_wakeup: the wakeup card.
+  if (baseName === 'schedule_wakeup') return <ScheduleWakeupBlock block={block} />;
 
   // Nerve's notification tools (`mcp__nerve__ask_user`, `mcp__nerve__notify`)
   if (baseName === 'ask_user') return <AskUserBlock block={block} />;

@@ -1,6 +1,9 @@
 {
-  "schemaVersion": 1,
-  "revision": "sha256:61c99316be50e626e43c60d00fb462c2d127d63c47be11e2ada03b5d664604ed",
+  "schemaVersion": 2,
+  "generation": 0,
+  "revision": "sha256:b2c7042d20bc2f26c988eba41124ff53a147b7f7abd3f5275e5a4149ad9a0d39",
   "managedBy": null,
-  "items": []
+  "items": [],
+  "suspended": [],
+  "proposals": []
 }

@@ -15,6 +15,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 import pytest_asyncio
+from claude_agent_sdk._errors import ProcessError
 
 from nerve.agent.backends.events import SystemEvent, TextDelta, TurnCompleted
 from nerve.agent.engine import AgentEngine, TurnOutcome, TurnResult, TurnWatch
@@ -241,6 +242,73 @@ async def test_crash_after_content_fails_the_turn_not_the_session(db, tmp_path):
     assert (await db.get_session("e4"))["status"] == "active"
 
 
+def _process_exit(code: int) -> ProcessError:
+    """The error of the Claude SDK when the runtime's process exits with ``code``."""
+    return ProcessError(
+        f"Command failed with exit code {code}", exit_code=code,
+        stderr="Check stderr output for details",
+    )
+
+
+# 143: the process ended itself on SIGTERM. -15: the signal killed it.
+@pytest.mark.parametrize("code", [143, -15])
+async def test_a_runtime_ended_by_sigterm_fails_the_turn_as_terminated(db, tmp_path, code):
+    engine, _ = await _engine(db, tmp_path, [
+        [("text", "half an answer"), ("raise", _process_exit(code))],
+    ])
+    await _session(engine, "t1")
+
+    result = await _turn(engine, "t1")
+
+    assert result.outcome == TurnOutcome(
+        "failed",
+        f"Agent error: the runtime's process was terminated by SIGTERM (exit code {code})",
+        terminated=True,
+    )
+    assert result.outcome.stopped
+    assert (await _last_assistant(db, "t1"))["content"] == result.outcome.error
+    # As after a crash, the session stays resumable.
+    assert (await db.get_session("t1"))["status"] == "active"
+
+
+# 1: its own error. -9 and 137: SIGKILL, as the kernel sends when memory runs out.
+@pytest.mark.parametrize("code", [1, -9, 137])
+async def test_a_runtime_that_ended_in_another_way_was_not_stopped(db, tmp_path, code):
+    engine, _ = await _engine(db, tmp_path, [
+        [("text", "half an answer"), ("raise", _process_exit(code))],
+    ])
+    await _session(engine, "t2")
+
+    result = await _turn(engine, "t2")
+
+    assert result.outcome.status == "failed"
+    assert result.outcome.error.startswith(f"Agent error: Command failed with exit code {code}")
+    assert not result.outcome.terminated
+    assert not result.outcome.stopped
+
+
+async def test_a_runtime_ended_by_sigterm_before_it_answered_is_not_started_again(db, tmp_path):
+    # A crash before any content gets one more try on a new client
+    # (tests.test_engine); a process that was told to end does not.
+    engine, made = await _engine(db, tmp_path, [
+        [("raise", _process_exit(143))],
+        [("text", "an answer nobody asked for"), ("result", "s")],
+    ])
+    await _session(engine, "t3")
+
+    result = await _turn(engine, "t3")
+
+    assert len(made) == 1
+    assert result.outcome.terminated
+    assert "an answer nobody asked for" not in result.text
+
+
+async def test_an_interrupted_turn_was_stopped_and_a_failed_one_was_not():
+    assert TurnOutcome("interrupted", "stopped by user").stopped
+    assert not TurnOutcome("failed", MAX_TURNS_ERROR).stopped
+    assert not TurnOutcome().stopped
+
+
 async def test_hard_cancel_interrupts_the_turn(db, tmp_path):
     engine, _ = await _engine(db, tmp_path, [[("text", "x"), ("hang",)]])
     await _session(engine, "e5")
@@ -438,7 +506,7 @@ async def test_cron_completed_run_is_logged_as_success(db, tmp_path):
     assert log["error"] is None
 
 
-async def test_persistent_cron_interrupted_run_is_logged_as_error(db, tmp_path):
+async def test_persistent_cron_interrupted_run_is_logged_as_stopped(db, tmp_path):
     engine, _ = await _engine(db, tmp_path, [[("text", "partial"), ("result", "s", ABORTED)]])
     svc = CronService(engine.config, engine, db)
     job = CronJob(
@@ -449,7 +517,7 @@ async def test_persistent_cron_interrupted_run_is_logged_as_error(db, tmp_path):
     await svc._run_job_inner(job)
 
     [log] = await _cron_logs(db, "c3")
-    assert log["status"] == "error"
+    assert log["status"] == "stopped"
     assert log["error"] == "turn interrupted: aborted streaming"
 
 
@@ -462,6 +530,22 @@ async def test_cron_crashed_run_is_logged_as_error(db, tmp_path):
     [log] = await _cron_logs(db, "c4")
     assert log["status"] == "error"
     assert log["error"].startswith("turn failed: Agent error:")
+
+
+async def test_cron_run_whose_runtime_got_sigterm_is_logged_as_stopped(db, tmp_path):
+    engine, _ = await _engine(db, tmp_path, [
+        [("text", "half an answer"), ("raise", _process_exit(143))],
+    ])
+    svc = CronService(engine.config, engine, db)
+
+    await svc._run_job_inner(CronJob(id="c5", schedule="1h", prompt="do it"))
+
+    [log] = await _cron_logs(db, "c5")
+    assert log["status"] == "stopped"
+    assert log["error"] == (
+        "turn failed: Agent error: the runtime's process was terminated by "
+        "SIGTERM (exit code 143)"
+    )
 
 
 async def test_overlapping_persistent_runs_each_log_their_own_outcome(db, tmp_path):

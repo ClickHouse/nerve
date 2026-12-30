@@ -2,9 +2,11 @@ import { useEffect, useId, useState } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
 import { ArrowLeft, Save, Trash2, Zap, CheckCircle, XCircle, Clock, FileText } from '../components/ui/icons';
 import { useSkillsStore } from '../stores/skillsStore';
+import { apiErrorSentence } from '../api/client';
 import { Badge, Button, IconButton, Modal, TextArea } from '../components/ui';
-import { isProvided, providedSource, skillSwitchNote } from './skillSources';
+import { isPinned, isProvided, providedOf, showsReleasePanel, skillSwitchNote } from './skillSources';
 import { SkillSwitchNote } from './SkillSwitchNote';
+import { LibraryReleasePanel } from './LibraryReleasePanel';
 
 function UsageBar({ total, success }: { total: number; success: number }) {
   if (total === 0) return null;
@@ -25,8 +27,11 @@ export function SkillDetailPage() {
   const { selectedSkill, detailLoading, actionLoading, loadSkill, updateSkill, deleteSkill, toggleSkill, clearSelectedSkill } = useSkillsStore();
   const [editContent, setEditContent] = useState('');
   const [hasChanges, setHasChanges] = useState(false);
+  // Why the last save did not change the skill. The edits stay unsaved.
+  const [saveError, setSaveError] = useState<string | null>(null);
   const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
   const switchNoteId = useId();
+  const filesHeadingId = useId();
 
   useEffect(() => {
     if (skillId) loadSkill(decodeURIComponent(skillId));
@@ -37,13 +42,19 @@ export function SkillDetailPage() {
     if (selectedSkill) {
       setEditContent(selectedSkill.raw);
       setHasChanges(false);
+      setSaveError(null);
     }
   }, [selectedSkill]);
 
   const handleSave = async () => {
     if (!selectedSkill || !hasChanges) return;
-    await updateSkill(selectedSkill.id, editContent);
-    setHasChanges(false);
+    setSaveError(null);
+    try {
+      await updateSkill(selectedSkill.id, editContent);
+      setHasChanges(false);
+    } catch (e) {
+      setSaveError(apiErrorSentence(e) ?? 'The request failed. Try again.');
+    }
   };
 
   const handleDelete = async () => {
@@ -71,7 +82,7 @@ export function SkillDetailPage() {
   // A skill of any source but the workspace is read only: the server refuses
   // to change or delete it.
   const readOnly = isProvided(selectedSkill.source);
-  const provider = readOnly ? providedSource(selectedSkill.source) : null;
+  const provider = readOnly ? providedOf(selectedSkill) : null;
   // A skill that its source made required: on, and the switch is locked.
   const locked = !!selectedSkill.locked;
   const switchNote = skillSwitchNote(selectedSkill);
@@ -93,6 +104,7 @@ export function SkillDetailPage() {
               <h1 className="text-sm font-medium text-text">{selectedSkill.name}</h1>
               <Badge>v{selectedSkill.version}</Badge>
               {provider && <Badge tone="accent">{provider.badge}</Badge>}
+              {isPinned(selectedSkill) && <Badge>Pinned</Badge>}
             </div>
             <p className="text-2xs text-text-dim mt-0.5">{selectedSkill.id}</p>
             {switchNote && <SkillSwitchNote note={switchNote} skill={selectedSkill} id={switchNoteId} className="mt-1" />}
@@ -142,6 +154,11 @@ export function SkillDetailPage() {
               <span className="text-2xs text-text-dim">{provider.readOnlyNote}</span>
             )}
           </div>
+          {saveError && (
+            <p role="alert" className="px-4 py-2 border-b border-border text-2xs text-error">
+              Not saved: {saveError}
+            </p>
+          )}
           {/* `bare`: a full-bleed editor pane, so no surface, border or radius
               — FIELD_BARE leaves the spacing and colour to this call site. */}
           <TextArea
@@ -162,6 +179,7 @@ export function SkillDetailPage() {
 
         {/* Side Panel */}
         <div className="w-[300px] shrink-0 overflow-y-auto bg-surface">
+          {showsReleasePanel(selectedSkill) && <LibraryReleasePanel skill={selectedSkill} />}
           {/* Stats */}
           <div className="p-4 border-b border-border">
             <h3 className="text-xs font-medium text-text-muted mb-3">Usage Statistics</h3>
@@ -234,16 +252,16 @@ export function SkillDetailPage() {
             </div>
           </div>
 
-          {/* References */}
-          {selectedSkill.references.length > 0 && (
-            <div className="p-4 border-b border-border">
-              <h3 className="text-xs font-medium text-text-muted mb-2">References</h3>
-              <div className="space-y-1">
-                {selectedSkill.references.map(ref => (
-                  <div key={ref} className="text-xs text-accent font-mono truncate">{ref}</div>
+          {/* Files: each file other than SKILL.md and scripts/ */}
+          {selectedSkill.files.length > 0 && (
+            <section aria-labelledby={filesHeadingId} className="p-4 border-b border-border">
+              <h3 id={filesHeadingId} className="text-xs font-medium text-text-muted mb-2">Files</h3>
+              <ul className="space-y-1">
+                {selectedSkill.files.map(path => (
+                  <li key={path} className="text-xs text-accent font-mono truncate">{path}</li>
                 ))}
-              </div>
-            </div>
+              </ul>
+            </section>
           )}
 
           {/* Recent Usage */}

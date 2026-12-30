@@ -19,8 +19,10 @@ channel that took no events would stop the reading for every provider.
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Callable
+from urllib.parse import parse_qs, urlsplit
 
 from nerve.channels.hosted.contract.model import EMAIL_PROVIDER
 
@@ -42,9 +44,14 @@ class HostedChannelSettings:
     agent post to a conversation that it names, which must also pass
     ``allow_channels`` and ``deny_channels`` when they are set. ``source`` is
     the grant of observed messages; without it, observations are rejected.
+    ``typing_reaction`` marks the message that started a turn and
+    ``done_reaction`` that the turn completed, each as an emoji or a short
+    name; an empty one is not sent.
     """
 
     stream_mode: str = STREAM_MODE_PARTIAL
+    typing_reaction: str = "\U0001f440"
+    done_reaction: str = "\u2705"
     allow_outbound: bool = False
     allow_channels: tuple[str, ...] = ()
     deny_channels: tuple[str, ...] = ()
@@ -69,8 +76,9 @@ class HostedChatProvider:
     ``switched_on`` and ``settings`` are read for each use, so they follow a
     reload. ``channel_options`` gives the provider's presentation rules, as
     keyword arguments of :class:`~nerve.channels.hosted.channel.HostedChannel`:
-    ``is_id``, ``reaction_names`` and ``button_style``. A provider without
-    them gets the channel's defaults. ``subscribes`` says that the gateway
+    ``is_id``, ``is_channel_id``, ``reaction_names``, ``button_style`` and
+    ``message_link``. A provider without them gets the channel's defaults.
+    ``subscribes`` says that the gateway
     takes the provider's events only for an agent whose ``subscriptions``
     frame names the provider. While such a provider is switched on, the
     frame carries an entry with its name and no filters; while it is off,
@@ -78,7 +86,18 @@ class HostedChatProvider:
     stores them. ``outbound_setting`` names the config key that lets the
     agent post to a conversation that it names (``allow_outbound`` of the
     settings), for the text of a refusal. It is empty for a provider without
-    such a key, which never allows it.
+    such a key, which never allows it. ``direct_threads`` says that the
+    direct conversations of the provider have threads. A top-level message
+    of a direct conversation then roots its own thread, as in a channel: it
+    has the target and the session key of that thread, and the answer goes
+    into the thread. Without it, a direct conversation is one target with
+    one session key. ``names_authors`` says that the text of a message of
+    the provider does not say who wrote it. The text of each turn then
+    starts with a line that names the author
+    (:func:`~nerve.channels.hosted.channel.author_note`), and the target of
+    the message while the agent may post to a conversation that it names. A
+    provider whose messages name their author in the text, as a mail does,
+    leaves it off.
     """
 
     name: str
@@ -88,6 +107,8 @@ class HostedChatProvider:
     channel_options: Callable[[], dict[str, Any]] = _no_options
     subscribes: bool = False
     outbound_setting: str = ""
+    direct_threads: bool = False
+    names_authors: bool = False
 
 
 # ---------------------------------------------------------------------- #
@@ -107,6 +128,8 @@ def _slack_settings(config: NerveConfig) -> HostedChannelSettings:
     slack = config.slack
     return HostedChannelSettings(
         stream_mode=slack.stream_mode,
+        typing_reaction=slack.typing_reaction,
+        done_reaction=slack.done_reaction,
         allow_outbound=slack.allow_outbound,
         allow_channels=tuple(slack.allow_channels or ()),
         deny_channels=tuple(slack.deny_channels or ()),
@@ -114,8 +137,52 @@ def _slack_settings(config: NerveConfig) -> HostedChannelSettings:
     )
 
 
+# A Slack channel ID as the channel gateway takes it: a public (C) or a
+# private (G) channel, then 1 to 30 capital letters and digits.
+_SLACK_CHANNEL_ID = re.compile(r"[CG][A-Z0-9]{1,30}")
+
+
+def _slack_channel_id(value: str) -> bool:
+    """Whether *value* is the ID of a public or private Slack channel."""
+    return _SLACK_CHANNEL_ID.fullmatch(value) is not None
+
+
+# The path of a link to a Slack message: the conversation, then ``p`` and the
+# digits of the message ID, whose last six follow the dot of the ID.
+_SLACK_MESSAGE_PATH = re.compile(r"/archives/([A-Z0-9]+)/p([0-9]+)([0-9]{6})")
+# The ID of a thread's root message, as the ``thread_ts`` of a link gives it.
+_SLACK_MESSAGE_ID = re.compile(r"[0-9]+\.[0-9]{6}")
+
+
+def _slack_message_link(link: str) -> str | None:
+    """The target ``<conversation>:<thread>`` that a Slack message link names, or ``None``.
+
+    A link is ``https://<workspace>.slack.com/archives/<conversation>/p<digits>``,
+    and the ID of its message is the digits with a dot before the last six.
+    The link of a reply also carries the root of its thread, as
+    ``?thread_ts=<ID>&cid=<conversation>``. The thread is that root, else the
+    linked message itself, which then roots its own thread. Any other text
+    gives ``None``.
+    """
+    try:
+        parts = urlsplit(link)
+    except ValueError:
+        return None
+    path = _SLACK_MESSAGE_PATH.fullmatch(parts.path)
+    if parts.scheme != "https" or not (parts.hostname or "").endswith(".slack.com") or path is None:
+        return None
+    conversation, seconds, fraction = path.groups()
+    roots = parse_qs(parts.query).get("thread_ts")
+    if roots is None:
+        return f"{conversation}:{seconds}.{fraction}"
+    if len(roots) != 1 or _SLACK_MESSAGE_ID.fullmatch(roots[0]) is None:
+        return None
+    return f"{conversation}:{roots[0]}"
+
+
 def _slack_channel_options() -> dict[str, Any]:
-    """Slack IDs, short reaction names, and the button styles of notification cards.
+    """Slack IDs and channel IDs, short reaction names, the button styles of
+    notification cards, and the links of messages.
 
     The config does not choose the conversation of a card: the gateway posts
     it in the agent's notification channel, which an admin sets in the
@@ -126,8 +193,10 @@ def _slack_channel_options() -> dict[str, Any]:
 
     return {
         "is_id": is_slack_id,
+        "is_channel_id": _slack_channel_id,
         "reaction_names": slack_emoji_by_name(),
         "button_style": approval_style,
+        "message_link": _slack_message_link,
     }
 
 
@@ -138,6 +207,8 @@ SLACK = HostedChatProvider(
     settings=_slack_settings,
     channel_options=_slack_channel_options,
     outbound_setting="slack.allow_outbound",
+    direct_threads=True,
+    names_authors=True,
 )
 
 

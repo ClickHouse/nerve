@@ -1,4 +1,4 @@
-import { render, screen, within } from '@testing-library/react';
+import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -10,6 +10,25 @@ vi.mock('../api/client', () => ({
     toggleSkill: vi.fn(),
     syncSkills: vi.fn(),
     createSkill: vi.fn(),
+    removeLibraryItem: vi.fn(),
+    pinLibraryItem: vi.fn(),
+    followLibraryItem: vi.fn(),
+  },
+  apiErrorCode: (e: unknown) => {
+    const raw = e instanceof Error ? e.message : '';
+    try {
+      return JSON.parse(raw.slice(raw.indexOf(':') + 1)).detail?.code ?? null;
+    } catch {
+      return null;
+    }
+  },
+  apiErrorDetail: (e: unknown) => {
+    const raw = e instanceof Error ? e.message : '';
+    try {
+      return JSON.parse(raw.slice(raw.indexOf(':') + 1)).detail ?? null;
+    } catch {
+      return null;
+    }
   },
 }));
 
@@ -19,9 +38,13 @@ const { SkillsPage } = await import('./SkillsPage');
 
 const listSkills = vi.mocked(api.listSkills);
 const toggleSkill = vi.mocked(api.toggleSkill);
+const removeLibraryItem = vi.mocked(api.removeLibraryItem);
+const pinLibraryItem = vi.mocked(api.pinLibraryItem);
+const followLibraryItem = vi.mocked(api.followLibraryItem);
 
 const CONSOLE_URL = 'https://console.example.com/tenants/6b0c1d2e-3f40-4a51-8b62-7c83d94ea5f1/library';
 const LIBRARY: Partial<Skill> = {
+  version: 1,
   installed_by: 'default',
   locked: false,
   managed_by: { name: 'Example Corp', url: CONSOLE_URL },
@@ -48,9 +71,212 @@ function skill(overrides: Partial<Skill>): Skill {
   };
 }
 
+const LIBRARY_STATE = {
+  offered: true,
+  managed_by: { name: 'Example Corp', url: CONSOLE_URL },
+  changes_allowed: true,
+  suspended: [],
+};
+
+function LocationProbe() {
+  const location = useLocation();
+  return <div data-testid="location">{location.pathname}</div>;
+}
+
 beforeEach(() => {
   vi.clearAllMocks();
-  useSkillsStore.setState({ skills: [], loading: true, showCreateDialog: false });
+  useSkillsStore.setState({ skills: [], library: null, loading: true, showCreateDialog: false });
+});
+
+describe('SkillsPage library', () => {
+  it('shows Browse library only when the gateway offers a library', async () => {
+    listSkills.mockResolvedValue({ skills: [skill({})], library: LIBRARY_STATE });
+    render(
+      <MemoryRouter initialEntries={['/skills']}>
+        <Routes><Route path="*" element={<><SkillsPage /><LocationProbe /></>} /></Routes>
+      </MemoryRouter>,
+    );
+    await userEvent.click(await screen.findByRole('button', { name: 'Browse library' }));
+    expect(screen.getByTestId('location')).toHaveTextContent(/^\/library$/);
+  });
+
+  it('has no Browse library without a library', async () => {
+    listSkills.mockResolvedValue({ skills: [skill({})], library: null });
+    render(<MemoryRouter><SkillsPage /></MemoryRouter>);
+    await screen.findByRole('heading', { name: 'alpha' });
+    expect(screen.queryByRole('button', { name: 'Browse library' })).not.toBeInTheDocument();
+  });
+
+  it('shows no origin and no Remove on a library skill card', async () => {
+    listSkills.mockResolvedValue({
+      skills: [
+        skill({ id: '@nerve/a', name: 'Alpha', source: 'library', ...LIBRARY, installed_by: 'default' }),
+        skill({ id: '@nerve/b', name: 'Beta', source: 'library', ...LIBRARY, installed_by: 'console' }),
+        skill({ id: '@nerve/c', name: 'Gamma', source: 'library', ...LIBRARY, installed_by: 'agent' }),
+        skill({ id: '@nerve/r', name: 'Rho', source: 'library', ...LIBRARY, installed_by: 'required', locked: true }),
+      ],
+      library: LIBRARY_STATE,
+    });
+    render(<MemoryRouter><SkillsPage /></MemoryRouter>);
+    await screen.findByRole('heading', { name: 'Gamma' });
+    for (const text of ['Installed by default', 'Installed from the console', 'Added on this agent']) {
+      expect(screen.queryByText(text)).not.toBeInTheDocument();
+    }
+    expect(screen.queryByRole('button', { name: /^Remove/ })).not.toBeInTheDocument();
+    // Only the required skill has a note and a link to the console.
+    expect(screen.getByText('Required by Example Corp')).toBeInTheDocument();
+    expect(screen.getAllByRole('link', { name: /Managed by Example Corp/ })).toHaveLength(1);
+  });
+
+  it('shows a skill whose files failed as failed, with no switch and no link', async () => {
+    listSkills.mockResolvedValue({
+      skills: [skill({ id: '@nerve/a', name: 'Alpha', source: 'library', ...LIBRARY, failed: true })],
+      library: LIBRARY_STATE,
+    });
+    render(<MemoryRouter><SkillsPage /></MemoryRouter>);
+    expect(await screen.findByText('Failed')).toBeInTheDocument();
+    expect(screen.getByText('Published by Nerve')).toBeInTheDocument();
+    expect(screen.getByText(/could not get the files of this skill/)).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Enable Alpha' })).not.toBeInTheDocument();
+  });
+
+  it('shows the organization badge on a failed skill of the organization', async () => {
+    listSkills.mockResolvedValue({
+      skills: [skill({ id: '@org/a', name: 'Alpha', source: 'library', ...LIBRARY, failed: true })],
+      library: LIBRARY_STATE,
+    });
+    render(<MemoryRouter><SkillsPage /></MemoryRouter>);
+    expect(await screen.findByText('Failed')).toBeInTheDocument();
+    expect(screen.getByText('Your organization')).toBeInTheDocument();
+  });
+
+  it('keeps a done remove of the library page in the list also when the reload of the list fails', async () => {
+    listSkills.mockResolvedValueOnce({
+      skills: [
+        skill({ id: '@nerve/c', name: 'Gamma', source: 'library', ...LIBRARY, installed_by: 'agent' }),
+        skill({ id: '@nerve/b', name: 'Beta', source: 'library', ...LIBRARY, installed_by: 'console' }),
+      ],
+      library: LIBRARY_STATE,
+    });
+    listSkills.mockRejectedValue(new Error('503: {"detail": "Skills system not available"}'));
+    removeLibraryItem.mockResolvedValueOnce({ id: '@nerve/c', installed_by: null, enabled: null });
+    render(<MemoryRouter><SkillsPage /></MemoryRouter>);
+    await screen.findByRole('heading', { name: 'Gamma' });
+    await useSkillsStore.getState().removeLibraryItem('@nerve/c');
+    await waitFor(() => expect(screen.queryByRole('heading', { name: 'Gamma' })).not.toBeInTheDocument());
+    expect(screen.getByRole('heading', { name: 'Beta' })).toBeInTheDocument();
+  });
+
+  it('keeps the on or off state of a remove answer when the organization still gives the skill', async () => {
+    listSkills.mockResolvedValueOnce({
+      skills: [skill({ id: '@nerve/b', name: 'Beta', source: 'library', ...LIBRARY, installed_by: 'console', enabled: false })],
+      library: LIBRARY_STATE,
+    });
+    listSkills.mockRejectedValue(new Error('503: {"detail": "Skills system not available"}'));
+    // The organization made the item Installed by default after the page loaded.
+    removeLibraryItem.mockResolvedValue({ id: '@nerve/b', installed_by: 'default', enabled: false });
+    render(<MemoryRouter><SkillsPage /></MemoryRouter>);
+    await screen.findByRole('heading', { name: 'Beta' });
+    await useSkillsStore.getState().removeLibraryItem('@nerve/b');
+    expect(useSkillsStore.getState().skills.find(s => s.id === '@nerve/b')).toMatchObject({ installed_by: 'default', locked: false, enabled: false });
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Enable Beta' })).toHaveAttribute('aria-pressed', 'false'));
+  });
+
+  it('says who requires a skill whose files failed', async () => {
+    listSkills.mockResolvedValue({
+      skills: [skill({ id: '@nerve/a', name: 'Alpha', source: 'library', ...LIBRARY, installed_by: 'required', locked: true, failed: true })],
+      library: LIBRARY_STATE,
+    });
+    render(<MemoryRouter><SkillsPage /></MemoryRouter>);
+    expect(await screen.findByText('Failed')).toBeInTheDocument();
+    expect(screen.getByText('Required by Example Corp')).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: /Managed by Example Corp/ })).toHaveAttribute('href', CONSOLE_URL);
+  });
+});
+
+describe('SkillsPage library pins', () => {
+  const NEW = 'sha256:' + 'b'.repeat(64);
+  const PINNED = { version: 1, in_effect: true, reason: '' as const };
+  const LATEST = { version: 2, digest: NEW, name: 'Alpha', description: 'New text.' };
+
+  it('shows the Pinned badge and the newer version', async () => {
+    listSkills.mockResolvedValue({
+      skills: [
+        skill({ id: '@nerve/a', name: 'Alpha', source: 'library', ...LIBRARY, pin: PINNED, latest: LATEST }),
+        skill({ id: '@nerve/b', name: 'Beta', source: 'library', ...LIBRARY, pin: null, latest: null }),
+      ],
+      library: LIBRARY_STATE,
+    });
+    render(<MemoryRouter><SkillsPage /></MemoryRouter>);
+    expect(await screen.findByRole('heading', { name: 'Beta' })).toBeInTheDocument();
+    // Alpha only.
+    expect(screen.getAllByText('Pinned')).toHaveLength(1);
+    expect(screen.getAllByText(/is available/)).toHaveLength(1);
+    expect(screen.getByText('Version 2 is available.')).toBeInTheDocument();
+  });
+
+  it('says why a pin is not in effect, with no Pinned badge', async () => {
+    listSkills.mockResolvedValue({
+      skills: [
+        skill({
+          id: '@nerve/a', name: 'Alpha', source: 'library', ...LIBRARY, version: 2,
+          pin: { version: 1, in_effect: false, reason: 'withdrawn' },
+        }),
+        skill({
+          id: '@nerve/b', name: 'Beta', source: 'library', ...LIBRARY, installed_by: 'required', locked: true,
+          pin: { version: 1, in_effect: false, reason: 'required' },
+        }),
+      ],
+      library: LIBRARY_STATE,
+    });
+    render(<MemoryRouter><SkillsPage /></MemoryRouter>);
+    expect(await screen.findByText(
+      'Pin not in effect: the library withdrew version 1. This agent has version 2.',
+    )).toBeInTheDocument();
+    expect(screen.getByText(
+      'Pin not in effect: Example Corp requires this skill. It has the current version.',
+    )).toBeInTheDocument();
+    expect(screen.queryByText('Pinned')).not.toBeInTheDocument();
+  });
+
+  it('offers Update and Follow on a pinned skill whose files failed', async () => {
+    const failed = skill({
+      id: '@nerve/a', name: 'Alpha', source: 'library', ...LIBRARY, failed: true, pin: PINNED, latest: LATEST,
+    });
+    listSkills.mockResolvedValue({ skills: [failed], library: LIBRARY_STATE });
+    pinLibraryItem.mockResolvedValue({ id: '@nerve/a', installed_by: 'default', enabled: true });
+    followLibraryItem.mockResolvedValue({ id: '@nerve/a', installed_by: 'default', enabled: true });
+    render(<MemoryRouter><SkillsPage /></MemoryRouter>);
+    await userEvent.click(await screen.findByRole('button', { name: 'Update to 2' }));
+    expect(pinLibraryItem).toHaveBeenCalledWith('@nerve/a', 2, NEW);
+    await userEvent.click(screen.getByRole('button', { name: 'Follow updates' }));
+    expect(followLibraryItem).toHaveBeenCalledWith('@nerve/a');
+  });
+
+  it('shows the message of a refused update on a failed card', async () => {
+    const failed = skill({
+      id: '@nerve/a', name: 'Alpha', source: 'library', ...LIBRARY, failed: true, pin: PINNED, latest: LATEST,
+    });
+    listSkills.mockResolvedValue({ skills: [failed], library: LIBRARY_STATE });
+    pinLibraryItem.mockRejectedValue(new Error(
+      'HTTP 409: {"detail": {"code": "release_changed", "message": "The library has another version of this skill now."}}',
+    ));
+    render(<MemoryRouter><SkillsPage /></MemoryRouter>);
+    await userEvent.click(await screen.findByRole('button', { name: 'Update to 2' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('The library has another version of this skill now.');
+    // The list loads again, so the card shows the release that the library has now.
+    await waitFor(() => expect(listSkills).toHaveBeenCalledTimes(2));
+  });
+
+  it('has no pin actions on a locked instance', async () => {
+    const failed = skill({
+      id: '@nerve/a', name: 'Alpha', source: 'library', ...LIBRARY, failed: true, pin: PINNED, latest: LATEST,
+    });
+    listSkills.mockResolvedValue({ skills: [failed], library: { ...LIBRARY_STATE, changes_allowed: false } });
+    render(<MemoryRouter><SkillsPage /></MemoryRouter>);
+    expect(await screen.findByText('Version 2 is available.')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Follow updates' })).not.toBeInTheDocument();
+  });
 });
 
 describe('SkillsPage', () => {
@@ -150,7 +376,7 @@ describe('SkillsPage', () => {
     listSkills.mockResolvedValue({
       skills: [
         skill({ id: '@acme/gamma', name: 'gamma', source: 'acme' }),
-        skill({ id: '@nerve/deck', name: 'Slide deck', source: 'library', version: '2.1.0', ...LIBRARY }),
+        skill({ id: '@nerve/deck', name: 'Slide deck', source: 'library', ...LIBRARY, version: 3 }),
         skill({ id: 'beta', name: 'beta', source: 'platform' }),
       ],
     });
@@ -163,7 +389,84 @@ describe('SkillsPage', () => {
     const organization = within(provided).getByRole('region', { name: 'From the Nerve skills library' });
     const card = within(organization).getByRole('heading', { name: 'Slide deck', level: 4 }).parentElement!;
     expect(within(card).getByText('Published by Nerve')).toBeInTheDocument();
-    expect(within(card).getByText('v2.1.0')).toBeInTheDocument();
+    expect(within(card).getByText('v3')).toBeInTheDocument();
+  });
+
+  it('groups library skills by scope: the organization, then the platform', async () => {
+    listSkills.mockResolvedValue({
+      skills: [
+        skill({ id: '@acme/gamma', name: 'gamma', source: 'acme' }),
+        skill({ id: '@nerve/deck', name: 'Slide deck', source: 'library', ...LIBRARY }),
+        skill({ id: '@org/deck', name: 'Our deck', source: 'library', ...LIBRARY, version: 2 }),
+        skill({ id: 'beta', name: 'beta', source: 'platform' }),
+      ],
+      library: LIBRARY_STATE,
+    });
+
+    render(<MemoryRouter><SkillsPage /></MemoryRouter>);
+
+    const provided = await screen.findByRole('region', { name: 'Provided' });
+    const groups = within(provided).getAllByRole('region').map(r => within(r).getByRole('heading', { level: 3 }).textContent);
+    expect(groups).toEqual(['From the platform', 'From your organization', 'From the Nerve skills library', 'From acme']);
+    const own = within(provided).getByRole('region', { name: 'From your organization' });
+    const card = within(own).getByRole('heading', { name: 'Our deck', level: 4 }).parentElement!;
+    expect(within(card).getByText('Your organization')).toBeInTheDocument();
+    expect(within(own).queryByText('Slide deck')).not.toBeInTheDocument();
+  });
+
+  it('shows each suspended library skill with the reason as plain text', async () => {
+    listSkills.mockResolvedValue({
+      skills: [skill({ id: '@nerve/notes', name: 'notes', source: 'library', ...LIBRARY })],
+      library: {
+        ...LIBRARY_STATE,
+        suspended: [
+          { id: '@nerve/incident-review', name: 'Incident review', reason: 'The platform team reviews it.' },
+          { id: '@org/escalation-guide', name: 'Escalation **guide**', reason: '<b>Out of date</b> [see](https://example.com)' },
+        ],
+      },
+    });
+
+    render(<MemoryRouter><SkillsPage /></MemoryRouter>);
+
+    const section = await screen.findByRole('region', { name: 'Suspended' });
+    const entries = within(section).getAllByRole('listitem');
+    expect(entries.map(e => within(e).getByRole('heading', { level: 3 }).textContent))
+      .toEqual(['Incident review', 'Escalation **guide**']);
+    expect(within(entries[0]).getByText('Reason: The platform team reviews it.')).toBeInTheDocument();
+    expect(within(entries[0]).getByText('Example Corp suspended this skill. This agent does not use it until it is resumed.'))
+      .toBeInTheDocument();
+    expect(within(entries[1]).getByText('Reason: <b>Out of date</b> [see](https://example.com)')).toBeInTheDocument();
+    expect(within(entries[1]).getByText('@org/escalation-guide')).toBeInTheDocument();
+    expect(within(section).queryByRole('link')).not.toBeInTheDocument();
+    expect(section.querySelector('b, strong')).toBeNull();
+    // A suspended skill has no card and no switch.
+    expect(screen.queryByRole('button', { name: 'Enable Incident review' })).not.toBeInTheDocument();
+  });
+
+  it('shows a suspended skill, and no first-use text, when the agent has no other skill', async () => {
+    listSkills.mockResolvedValue({
+      skills: [],
+      library: { ...LIBRARY_STATE, suspended: [{ id: '@org/deck', name: 'Our deck', reason: 'Under review.' }] },
+    });
+
+    render(<MemoryRouter><SkillsPage /></MemoryRouter>);
+
+    const section = await screen.findByRole('region', { name: 'Suspended' });
+    expect(within(section).getByText('Reason: Under review.')).toBeInTheDocument();
+    expect(screen.queryByText('No skills yet')).not.toBeInTheDocument();
+    expect(screen.getByRole('region', { name: "This agent's skills" })).toBeInTheDocument();
+  });
+
+  it('shows no suspended section without suspended skills', async () => {
+    listSkills.mockResolvedValue({
+      skills: [skill({ id: '@nerve/notes', name: 'notes', source: 'library', ...LIBRARY })],
+      library: LIBRARY_STATE,
+    });
+
+    render(<MemoryRouter><SkillsPage /></MemoryRouter>);
+
+    await screen.findByRole('region', { name: 'Provided' });
+    expect(screen.queryByRole('region', { name: 'Suspended' })).not.toBeInTheDocument();
   });
 
   it('locks the switch of a required library skill and links to the console', async () => {
@@ -208,7 +511,7 @@ describe('SkillsPage', () => {
     // Installed by default: a switch that works, and no note.
     const open = screen.getByRole('button', { name: 'Enable notes' });
     expect(open).toBeEnabled();
-    expect(open).toHaveAccessibleDescription('Turning this skill on or off affects everyone who uses this agent.');
+    expect(open).not.toHaveAttribute('aria-describedby');
     expect(screen.getAllByText('Required by Example Corp')).toHaveLength(1);
     expect(screen.getAllByRole('link')).toHaveLength(1);
   });

@@ -159,6 +159,13 @@ def library_dir() -> Path:
     return nerve_path("library")
 
 
+def chat_shares_dir() -> Path:
+    """The staging folders of chat shares (``~/.nerve/chat-shares``). A share
+    writes its bundle into a folder of its own here, publishes it, and
+    removes the folder."""
+    return nerve_path("chat-shares")
+
+
 def memu_sqlite() -> Path:
     """The memU memory index database (``~/.nerve/memu.sqlite``)."""
     return nerve_path("memu.sqlite")

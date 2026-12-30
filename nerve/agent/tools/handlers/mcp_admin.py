@@ -13,6 +13,7 @@ import logging
 
 import httpx
 
+from nerve.agent.spawn_policy import is_spawned_session
 from nerve.agent.tools.registry import ToolContext, ToolResult, ToolSpec
 from nerve.agent.tools.schemas import (
     MCP_RELOAD_SCHEMA,
@@ -70,6 +71,14 @@ async def nerve_api_handler(ctx: ToolContext, args: dict) -> ToolResult:
 
         method = (args.get("method") or "GET").upper()
         body = args.get("body")
+        if method != "GET" and await is_spawned_session(ctx.db, ctx.session_id):
+            # A write runs as the system actor, past the limits of a session
+            # that another session started.
+            return ToolResult.text(
+                "A session that another session started can only read with "
+                "nerve_api (GET).",
+                is_error=True,
+            )
 
         async with httpx.AsyncClient(
             transport=httpx.ASGITransport(app=app),
@@ -132,7 +141,8 @@ MCP_RELOAD_SPEC = ToolSpec(
     description=(
         "Reload MCP server configuration from config files. "
         "Use after editing config.yaml to pick up new or changed external MCP servers. "
-        "New sessions will use the updated config. This session keeps the server list it started with, "
+        "New sessions will use the updated config, with each server's tools as "
+        "mcp__<server>__<tool>. This session keeps the server list it started with, "
         "but servers that failed to connect at its start are reconnected."
     ),
     input_schema=MCP_RELOAD_SCHEMA,

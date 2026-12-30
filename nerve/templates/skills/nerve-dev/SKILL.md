@@ -177,9 +177,10 @@ spec to that module's `*_SPECS` list — `handlers/__init__.py::build_default_re
 registers every list. Handlers read state only from the `ToolContext` they are
 handed and return a `ToolResult`. The same registry serves the in-process MCP
 server of Claude sessions, the Codex loopback listener and the external
-`/mcp/v1` endpoint, and the system prompt lists every served tool
-automatically. Then document the tool in `docs/` and, if users should know it,
-in the `TOOLS.md` templates under `nerve/templates/`.
+`/mcp/v1` endpoint, and each serves the tool with its description to the
+model, so neither the system prompt nor the `TOOLS.md` templates list tools.
+Put everything the model must know about a call (its side effects, limits and
+what to do next) in the tool's description, then document the tool in `docs/`.
 
 ## Development Workflow
 
@@ -236,8 +237,8 @@ gh pr create --repo https://github.com/ClickHouse/nerve \
 # Install / resync exactly what uv.lock says (what CI does)
 uv sync --locked --extra test
 
-# Run all tests (~1 minute)
-.venv/bin/pytest tests/ -v
+# Run all tests, one pytest-xdist worker for each CPU (about 4 minutes on 4 CPUs)
+.venv/bin/pytest tests/ -n auto -q
 
 # Run one file, one class, or a keyword selection
 .venv/bin/pytest tests/test_sessions.py -v
@@ -256,8 +257,10 @@ python3 scripts/check_migration_numbers.py origin/main
 .venv/bin/nerve doctor
 ```
 
-`tests/conftest.py` points `NERVE_HOME` at a temp directory, so the suite never
-touches a live install. The live Slack tests (`tests/test_slack_live*.py`) skip
+`tests/conftest.py` gives the suite a HOME of its own and each test a temp
+`NERVE_HOME`, and removes the shell's other `NERVE_*`, proxy and GitHub token
+variables, so the suite never touches a live install and runs the same on a
+hosted agent. The live Slack tests (`tests/test_slack_live*.py`) skip
 unless `NERVE_SLACK_TEST_*` variables are set — see `docs/testing-slack.md`.
 
 ### Frontend

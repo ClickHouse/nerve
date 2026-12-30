@@ -38,6 +38,8 @@ class WorkflowRunCreateRequest(BaseModel):
     model: str = ""
     effort: str = ""
     cwd: str = ""
+    # codex-ultracode only; cannot be less restrictive than codex.sandbox.
+    sandbox: str = ""
 
 
 class WorkflowRunKillRequest(BaseModel):
@@ -85,6 +87,7 @@ async def create_workflow_run(
         "model": req.model,
         "effort": req.effort,
         "cwd": req.cwd,
+        "sandbox": req.sandbox,
     }
     try:
         run = await service.start_run(
@@ -94,6 +97,7 @@ async def create_workflow_run(
             title=req.title,
             created_by="api",
             attribution=attribution_for(actor),
+            cap_sandbox=True,
         )
     except WorkflowRunError as e:
         raise HTTPException(status_code=400, detail=str(e))

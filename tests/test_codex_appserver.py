@@ -16,7 +16,6 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-import os
 from pathlib import Path
 
 import pytest
@@ -56,6 +55,7 @@ def _deps(cfg: NerveConfig, *, gateway_port: int = 8900) -> BackendDeps:
         registry=None,
         tool_ctx_factory=lambda sid: None,
         external_mcp_servers=lambda: [],
+        library=lambda: None,
         gateway_port=lambda: gateway_port,
         mint_session_token=lambda sid: f"tok-{sid}",
     )
@@ -79,7 +79,7 @@ def _spec(cfg: NerveConfig, *, interactive: bool = True, **kw) -> SessionSpec:
         session_id="s1", source="web", model=None, effort="high",
         system_prompt="You are Nerve.", cwd=str(cfg.workspace),
         resume_native_id=None, fork=False, interactive=hub,
-        snapshot=None, record_wakeup=None, idle_timeout=15.0,
+        snapshot=None, idle_timeout=15.0,
     )
     defaults.update(kw)
     return SessionSpec(**defaults)
@@ -103,7 +103,8 @@ def _mode(monkeypatch, mode: str) -> None:
     ("0.164.0", True),
     ("0.171.0", True),
     ("0.172.0", True),
-    ("0.173.0", False),
+    ("0.177.4", True),
+    ("0.178.0", False),
 ])
 async def test_default_codex_version_range(tmp_path, monkeypatch, version, accepted):
     monkeypatch.setenv("FAKE_CODEX_VERSION", version)
@@ -111,8 +112,73 @@ async def test_default_codex_version_range(tmp_path, monkeypatch, version, accep
     if accepted:
         assert await backend._check_cli_version() == f"codex-cli {version}"
     else:
-        with pytest.raises(BackendError, match=r">=0\.153\.1, <0\.173\.0"):
+        with pytest.raises(BackendError, match=r">=0\.153\.1, <0\.178\.0"):
             await backend._check_cli_version()
+
+
+@pytest.mark.asyncio
+async def test_a_compact_runs_as_a_turn(tmp_path, monkeypatch):
+    # resume_usage: the client knows the usage of the thread before the
+    # compact, so the turn counts the compact's own call only.
+    _mode(monkeypatch, "resume_usage")
+    cfg = _config(tmp_path)
+    client = await CodexBackend(_deps(cfg)).create_client(
+        _spec(cfg, resume_native_id="th_old"),
+    )
+    try:
+        await client.start_compact()
+        events = await _collect_turn(client)
+        assert [e.subtype for e in events if isinstance(e, ev.SystemEvent)] == [
+            ev.COMPACT_BOUNDARY,
+        ]
+        done = events[-1]
+        assert (done.status, done.native_turn_id) == ("completed", "turn_compact")
+        assert done.usage.input_tokens == 3_000
+        assert done.usage.cache_read_tokens == 131_000
+        assert done.usage.output_tokens == 500
+        assert (done.context_tokens, done.context_window) == (11_000, 272_000)
+
+        # The next message is an ordinary turn.
+        await client.start_turn(TurnInput(text="go on"))
+        done = (await _collect_turn(client))[-1]
+        assert done.context_tokens == 134_000
+    finally:
+        await client.disconnect()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("early", [False, True])
+async def test_stop_interrupts_a_compact(tmp_path, monkeypatch, early):
+    """``early``: the stop comes before Codex names the turn."""
+    _mode(monkeypatch, "resume_usage,interrupt")
+    cfg = _config(tmp_path)
+    client = await CodexBackend(_deps(cfg)).create_client(
+        _spec(cfg, resume_native_id="th_old"),
+    )
+    try:
+        await client.start_compact()
+        assert client._turn_id is None
+        if early:
+            await client.interrupt()
+        stop = asyncio.create_task(asyncio.sleep(0) if early else _interrupt_when_known(client))
+        events = await _collect_turn(client)
+        await stop
+        sent = json.loads((tmp_path / "codex-home" / "last_interrupt.json").read_text())
+        assert sent == {"threadId": "th_old", "turnId": "turn_compact"}
+        assert events[-1].status == "interrupted"
+        # The context is as full as it was, and no model call ended.
+        assert events[-1].context_tokens == 132_040
+        usage = events[-1].usage
+        assert (usage.input_tokens, usage.cache_read_tokens, usage.output_tokens) == (0, 0, 0)
+        assert not [e for e in events if isinstance(e, ev.SystemEvent)]
+    finally:
+        await client.disconnect()
+
+
+async def _interrupt_when_known(client) -> None:
+    while client._turn_id is None:
+        await asyncio.sleep(0.01)
+    await client.interrupt()
 
 
 @pytest.mark.asyncio
@@ -326,28 +392,38 @@ async def test_endpoint_mode_needs_no_codex_login(tmp_path, monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_endpoint_mode_turns_ultracode_off(tmp_path, monkeypatch, caplog):
-    """Ultracode workers do not use the endpoint. With both settings the
-    config loads with a warning, and Ultracode is off: no install, no
-    worker environment."""
+async def test_endpoint_mode_keeps_ultracode_and_routes_workers(tmp_path, monkeypatch):
+    """With codex.base_url, Ultracode stays on and the workers get the same
+    endpoint provider as the parent, with the key only in the environment."""
     _mode(monkeypatch, "basic")
+    installed = []
 
-    async def no_install(config):
-        raise AssertionError("Ultracode must not be installed")
+    async def fake_install(config):
+        installed.append(True)
 
     monkeypatch.setattr(
-        "nerve.agent.backends.codex.backend.ensure_ultracode_installed", no_install,
+        "nerve.agent.backends.codex.backend.ensure_ultracode_installed", fake_install,
     )
-    with caplog.at_level(logging.WARNING, logger="nerve.config"):
-        cfg = _config(tmp_path, base_url=_ENDPOINT, ultracode={"enabled": True})
-    assert "codex.ultracode.enabled is ignored" in caplog.text
-    assert cfg.codex.ultracode.enabled is False
+    cfg = _config(tmp_path, base_url=_ENDPOINT, api_key="endpoint-secret",
+                  ultracode={"enabled": True})
+    assert cfg.codex.ultracode.enabled is True
     backend = CodexBackend(_deps(cfg))
     client = await backend.create_client(_spec(cfg))
     try:
         env = client._transport._env
-        assert "CODEX_CLI_PATH" not in env
-        assert "NERVE_CODEX_CHILD_CONFIG" not in env
+        child = json.loads(env["NERVE_CODEX_CHILD_CONFIG"])
+        assert 'model_provider="nerve-endpoint"' in child
+        assert f'model_providers.nerve-endpoint.base_url="{_ENDPOINT}"' in child
+        assert 'model_providers.nerve-endpoint.env_key="NERVE_CODEX_ENDPOINT_KEY"' in child
+        assert all("endpoint-secret" not in value for value in child)
+        # Only real MCP servers get an approval mode.
+        assert not any(v.startswith("mcp_servers.model_provider") for v in child)
+        assert all(
+            not v.startswith("mcp_servers.") or "=" not in v.split(".", 2)[1]
+            for v in child
+        )
+        assert env["NERVE_CODEX_ENDPOINT_KEY"] == "endpoint-secret"
+        assert installed
     finally:
         await client.disconnect()
 
@@ -852,18 +928,23 @@ async def test_image_inputs_convert_to_data_urls(tmp_path, monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_idle_stream_is_absent(tmp_path, monkeypatch):
+async def test_the_idle_stream_reads_the_buffered_notifications(tmp_path, monkeypatch):
+    """Between turns the idle stream has the sub-agents' work: with nothing
+    buffered there is nothing to read, and a wait for it times out."""
     _mode(monkeypatch, "basic")
     cfg = _config(tmp_path)
     backend = CodexBackend(_deps(cfg))
-    assert backend.capabilities.supports_idle_stream is False
+    assert backend.capabilities.supports_idle_stream is True
     assert backend.capabilities.cost_is_cumulative is False
     assert backend.capabilities.supports_cache_ttl is False
     client = await backend.create_client(_spec(cfg))
     try:
+        while not client._transport.notifications.empty():
+            client._transport.notifications.get_nowait()
         assert client.try_receive_idle_events() is None
-        assert await client.receive_idle_events(0.1) is None
         assert client.buffer_used() == 0
+        with pytest.raises(asyncio.TimeoutError):
+            await client.receive_idle_events(0.1)
     finally:
         await client.disconnect()
 

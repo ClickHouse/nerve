@@ -60,7 +60,8 @@ const SECTIONS: Section[] = [
   {
     title: 'Message input',
     items: [
-      { combo: { key: 'Enter' }, description: 'Send message' },
+      { combo: { key: 'Enter' }, description: 'Send message (into the running turn, where the agent can take it)' },
+      { combo: { mod: true, key: 'Enter' }, description: 'Queue the message for after the running turn' },
       { combo: { shift: true, key: 'Enter' }, description: 'New line' },
     ],
   },

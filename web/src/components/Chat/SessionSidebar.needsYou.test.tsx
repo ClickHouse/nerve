@@ -164,3 +164,16 @@ describe('the summary line', () => {
     expect(screen.getByText('No conversations yet')).toBeInTheDocument();
   });
 });
+
+describe('the Running group', () => {
+  it('keeps a parent whose nested session runs, also when the parent is idle', () => {
+    renderSidebar([
+      session('parent'),
+      session('child', { parent_session_id: 'parent', is_running: true }),
+      session('quiet'),
+    ]);
+
+    expect(groupTitles('Running')).toContain('parent');
+    expect(groupTitles('Running')).not.toContain('quiet');
+  });
+});

@@ -12,6 +12,11 @@ from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException
 
+from nerve.agent.context_window import (
+    context_window_from_metadata,
+    job_context_window,
+    takes_context_window,
+)
 from nerve.agent.engine import CompactError, NotAcceptingTurnsError
 from nerve.gateway.auth import require_auth
 from nerve.gateway.routes._deps import get_deps
@@ -37,10 +42,10 @@ async def _require_session(deps: Any, session_id: str) -> dict:
 
 
 def _last_turn_totals(session: dict) -> dict:
-    """Totals from the session's last usage, as the context bar estimates
-    them: ``context_tokens`` (measured after a compact, or the last model
-    call's input on Codex), else the turn's input tokens divided by its model
-    calls."""
+    """Totals from the session's last usage, as the context bar shows
+    them: ``context_tokens`` (measured at the end of the turn, or the last
+    model call's input on Codex), else the turn's input tokens divided by its
+    model calls."""
     meta = json.loads(session.get("metadata") or "{}")
     usage = meta.get("last_usage") or {}
     total = usage.get("context_tokens")
@@ -55,13 +60,29 @@ def _last_turn_totals(session: dict) -> dict:
     }
 
 
+def _window_setting(deps: Any, session: dict) -> dict:
+    """The session's context window setting: whether its backend takes a
+    size, the session's own pick, the size its cron job names (which comes
+    first) and the configured one. ``None`` = not set."""
+    engine = deps.engine
+    backend_id = session.get("backend") or engine.config.agent.backend
+    metadata = session.get("metadata")
+    return {
+        "supported": takes_context_window(engine._backends.get(backend_id)),
+        "picked": context_window_from_metadata(metadata),
+        "job": job_context_window(metadata),
+        "default": engine.config.agent.context_window_tokens(),
+    }
+
+
 async def _context_view(deps: Any, session_id: str) -> dict:
     session = await _require_session(deps, session_id)
     live = await deps.engine.context_usage(session_id)
     return {
         "session_id": session_id,
         "live": live is not None,
-        "can_compact": deps.engine.can_compact(session_id),
+        "can_compact": await deps.engine.can_compact(session_id),
+        "window": _window_setting(deps, session),
         **(live or _last_turn_totals(session)),
     }
 

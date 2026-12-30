@@ -16,11 +16,16 @@ imported here — this module sits on the engine side of the backend seam.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
+from collections.abc import Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Callable, Coroutine
+from typing import TYPE_CHECKING, Any, Callable, Coroutine
 from uuid import uuid4
+
+if TYPE_CHECKING:
+    from nerve.identity import Actor
 
 logger = logging.getLogger(__name__)
 
@@ -75,6 +80,9 @@ class PendingInteraction:
     #: The ``interaction_type`` the UI was sent (``question``, ``plan_exit``,
     #: one of :data:`APPROVAL_KINDS`, …).
     interaction_type: str = ""
+    #: The actor of the connection that sent the answer, when the channel
+    #: names one (the web chat does).
+    answered_by: "Actor | None" = None
 
 
 @dataclass
@@ -88,6 +96,8 @@ class InteractionOutcome:
     timed_out: bool = False
     message: str = ""
     result: dict[str, Any] | None = None
+    #: The actor who sent the answer, ``None`` when the channel names no one.
+    answered_by: "Actor | None" = None
 
     @property
     def approved(self) -> bool:
@@ -322,7 +332,7 @@ class InteractiveToolHandler:
                     message=pending.deny_message or "Declined by user.",
                 )
 
-            return InteractionOutcome(result=pending.result)
+            return InteractionOutcome(result=pending.result, answered_by=pending.answered_by)
         finally:
             # Always drop the pending entry and refresh the waiting indicator,
             # regardless of how the wait resolved (answered, denied, timeout,
@@ -364,8 +374,17 @@ class InteractiveToolHandler:
                 self.session_id, e,
             )
 
-    def resolve(self, interaction_id: str, result: dict[str, Any] | None = None) -> bool:
+    def resolve(
+        self,
+        interaction_id: str,
+        result: dict[str, Any] | None = None,
+        answered_by: "Actor | None" = None,
+    ) -> bool:
         """Resolve a pending interaction with the user's answer.
+
+        ``answered_by`` is the actor of the connection that sent the answer.
+        The outcome carries it, for a tool that acts in the name of that
+        person (``library_offer_install``).
 
         Returns True if the interaction was found and resolved.
         """
@@ -375,6 +394,7 @@ class InteractiveToolHandler:
             return False
 
         pending.result = result
+        pending.answered_by = answered_by
         pending.denied = False
         pending.event.set()
         return True
@@ -407,10 +427,15 @@ class InteractiveToolHandler:
     def has_pending(self) -> bool:
         return len(self._pending) > 0
 
+    def pending(self) -> list[PendingInteraction]:
+        """The interactions that wait for the person, oldest first."""
+        return list(self._pending.values())
+
     def pending_interaction_types(self) -> list[str]:
         """The ``interaction_type`` of each interaction waiting for the
         person, oldest first: ``question`` (``AskUserQuestion``), ``form``
-        (Nerve's ``ask_form``), ``plan_exit`` (``ExitPlanMode``) or an
+        (Nerve's ``ask_form``), ``library_install`` (Nerve's
+        ``library_offer_install``), ``plan_exit`` (``ExitPlanMode``) or an
         approval kind. Empty when nothing waits."""
         return [pending.interaction_type for pending in list(self._pending.values())]
 
@@ -470,6 +495,26 @@ def get_awaiting_ids() -> set[str]:
     return {sid for sid, handler in _handlers.items() if handler.has_pending}
 
 
+# The Nerve tool calls that wait on purpose (session_wait), by session.
+_waiting_calls: dict[str, int] = {}
+
+
+@contextlib.contextmanager
+def waiting_tool_call(session_id: str) -> Iterator[None]:
+    """Mark a Nerve tool call of *session_id* that waits on purpose, for its
+    whole run: the runtime is silent meanwhile, and not hung (see
+    :func:`defer_idle_timeout`). The call bounds its own wait."""
+    _waiting_calls[session_id] = _waiting_calls.get(session_id, 0) + 1
+    try:
+        yield
+    finally:
+        left = _waiting_calls.get(session_id, 1) - 1
+        if left > 0:
+            _waiting_calls[session_id] = left
+        else:
+            _waiting_calls.pop(session_id, None)
+
+
 def defer_idle_timeout(hub: Any, session_id: str, *, logged: bool) -> bool:
     """True when an idle timeout of *session_id*'s runtime is no hang.
 
@@ -479,16 +524,20 @@ def defer_idle_timeout(hub: Any, session_id: str, *, logged: bool) -> bool:
     interaction pending, the caller keeps waiting instead of treating the
     runtime as hung. The wait stays bounded: the pause has its own timeout
     (:data:`INTERACTION_TIMEOUT`); when it ends the runtime gets its answer,
-    speaks again, and the idle timeout applies as before.
+    speaks again, and the idle timeout applies as before. The same holds
+    while a Nerve tool call of the session waits on purpose
+    (:func:`waiting_tool_call`): the call ends its own wait.
 
     Logs the deferral unless *logged* (callers log once per silent stretch).
     """
-    if hub is None or not hub.has_pending:
+    pending = hub is not None and hub.has_pending
+    if not pending and not _waiting_calls.get(session_id):
         return False
     if not logged:
         logger.info(
-            "idle timeout deferred for session %s: waiting for the person (%s pending)",
-            session_id, ", ".join(hub.pending_interaction_types()),
+            "idle timeout deferred for session %s: %s", session_id,
+            f"waiting for the person ({', '.join(hub.pending_interaction_types())} pending)"
+            if pending else "a tool call waits",
         )
     return True
 
@@ -497,13 +546,14 @@ def _interaction_type(tool_name: str) -> str:
     """Map tool name to a UI-friendly interaction type.
 
     ``EnterPlanMode`` never pauses (see :data:`INTERACTIVE_TOOLS`), so there
-    is no interaction type for it. ``ask_form`` is a Nerve tool, not a CLI
-    built-in: its handler pauses through the hub itself, and the permission
-    adapters never see it as interactive."""
+    is no interaction type for it. ``ask_form`` and ``library_offer_install``
+    are Nerve tools, not CLI built-ins: their handlers pause through the hub
+    themselves, and the permission adapters never see them as interactive."""
     return {
         "AskUserQuestion": "question",
         "ExitPlanMode": "plan_exit",
         "ask_form": "form",
+        "library_offer_install": "library_install",
     }.get(tool_name, "unknown")
 
 
