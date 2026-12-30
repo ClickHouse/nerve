@@ -58,7 +58,7 @@ export const TOUR_STOPS: TourStop[] = [
   {
     path: '/plans',
     label: 'Plans',
-    title: 'Read it, then decide',
+    title: 'Plan it, then decide',
     text: [
       'For bigger work, your agent writes a plan first and waits for you.',
       'Open the plan, then approve it, decline it, or ask for changes.',
