@@ -921,12 +921,99 @@ and approvals among them. While it is more than 0, the tab title starts with
 "!" (see [web-ui.md](web-ui.md#browser-alerts)). The filters and the limit do
 not apply to the two counts.
 
+Each row has all of these fields. Times are ISO 8601 in UTC. `options`,
+`channels_delivered` and `metadata` are JSON as text: parse them.
+
+| Field | Value |
+|---|---|
+| `id` | `ask-…` for a question, `approval-…` for an approval, `notif-…` for a `notify` |
+| `session_id` | The session that sent it. `system` when Nerve sent it for no session |
+| `session_title` | The title of that session, or `null` when it has no title or does not exist |
+| `type` | `notify`, `question` or `approval` |
+| `title`, `body` | Text, can be `""`. `body` is Markdown |
+| `priority` | `low`, `normal`, `high` or `urgent` |
+| `status` | One of the `status` values above. A snoozed approval is `pending` |
+| `options` | JSON text of a list of strings: the options of a question, or the option values of an approval. `null` for a `notify` and for a question without options |
+| `answer` | The answer as text, or `null` |
+| `answered_by` | Where the answer came from: `web`, `telegram`, `slack`, `mcp`, or `review-loop` when a review loop closed its own card. `null` without an answer |
+| `answered_at` | The time of the answer, or `null`. On a `pending` approval: an answer is running |
+| `answered_by_actor_id` | Who answered, an actor id for [`GET /api/actors`](#actors). On a `pending` approval: who snoozed it last. `null` without an answer, and for an answer from a chat channel that names no person |
+| `dismissed_by_actor_id` | Who dismissed it, an actor id, or `null` |
+| `channels_delivered` | JSON text of a list with `web`, `telegram`, `slack` and `webpush`: the channels that got it. `[]` before the delivery |
+| `telegram_message_id`, `telegram_chat_id` | The Telegram card, as text, or `null`. The chat id is set only for a card with option buttons |
+| `created_at` | The time of creation |
+| `expires_at` | When a pending question or approval expires. `null` for a `notify` |
+| `redeliver_at` | When a snoozed approval comes back, or `null`. Use it only while the row is `pending`: an answer or a dismissal does not clear it |
+| `redelivery_count` | Number: how often the approval came back after a snooze |
+| `target_kind`, `target_id` | What an approval acts on: `mechanical-action` or `review-loop`, and the id of that action or loop. `null` for other types |
+| `metadata` | JSON text of an object, `{}` when empty |
+
+Keys of `metadata` (a key that does not apply is absent, and other keys can
+occur):
+
+- `plan_id`, `task_id`: the plan that waits for review and its task, on the
+  notification that `plan_propose` and `plan_update` send.
+- `option_labels`: an object from option value to button label, on an approval.
+- `silenced_by`, `silence_reason`, `silence_pattern`: the rule that matched, on
+  a `silenced` row.
+
+The [`notification` event](#server--client) has other types: `options` is a
+list or `null`, and `metadata` is an object with the keys that the sender gave,
+such as `plan_id` and `task_id`, or absent. The labels of an approval are in
+`option_labels`, beside `options`. The event has no `target_kind`, `target_id`
+or `expires_at`: read the row for them. A silenced row has `silenced: true`,
+and an approval that comes back after a snooze has `redelivered: true` and
+`redelivery_count`.
+
+#### `GET /api/notifications/{id}`
+
+One row, with the same fields and types as in the list, also `session_title`.
+It also gives a row that the web channel did not get, which the list leaves
+out. `404` when there is no such row.
+
+#### `POST /api/notifications/{id}/answer`
+
+Answers a pending question or approval as the signed-in person.
+
+```json
+Request:  { "answer": "approve" }
+Response: { "notification_id": "…", "answered": true }
+```
+
+**A question** takes any text, also text that is not in `options`. The row
+becomes `answered`, and the session that asked gets the message
+`[Answer to: <title>]`, an empty line and the answer. It goes into the running
+turn when that turn takes messages, else it runs as a turn of its own. For an
+external, archived or missing session, the answer is only stored.
+
+**An approval** takes one of the values in `options`, not a label. The server
+runs the action on the target before it responds, and the session gets no
+message. The usual values are `approve`, `decline` and `snooze_24h`. An action
+can have its own: a review loop uses, for example, `accept`, `iterate:2`,
+`abandon` and `remind_4h`. The row becomes `answered` also when the action
+fails or does not know the value. The response is then the same, and the
+`notification_answered` event has `dispatch_ok: false`.
+
+`snooze_24h`, and `remind_4h` for a review loop, keep the approval `pending`,
+with `answer` `null`. `redeliver_at` is the time when it comes back, and
+`expires_at` moves to `notifications.default_expiry_hours` after that. The
+response is the same, and the event has `approval_status: "snoozed"` and
+`snooze_until`. The approval still takes an answer or a dismissal before
+`redeliver_at`. An approval that came back `notifications.max_redeliveries`
+times and is snoozed again expires at `redeliver_at`.
+
+| Status | `detail` | When |
+|---|---|---|
+| `409` | `Notification already answered or not found` | There is no such row, it is not pending, or an answer to the approval is already running |
+| `503` | `Nerve is shutting down and did not run this message. Send it again when Nerve is back.` | The engine drains, and the answer to a question would start a turn. The question stays pending. An approval is not refused |
+
 #### `POST /api/notifications/{id}/dismiss`
 
 Dismisses a pending notification of any type and records the signed-in
 person in `dismissed_by_actor_id`. Answers `{notification_id, dismissed: true}`,
-or `409` when the row is not pending or an answer to an approval is already
-running. Every dismissal sends a `notification_dismissed` event.
+or `409` when there is no such row, it is not pending, or an answer to the
+approval is already running. Every dismissal sends a
+`notification_dismissed` event.
 
 A question or an approval ends without an answer, as at expiry: the Telegram
 and Slack cards get "🔕 Dismissed without an answer" and lose their buttons.
@@ -3437,7 +3524,7 @@ those for another session. Events marked *global* go to every socket.
 
 // Notifications (global). silent: true (else absent) during quiet hours for an item that is not urgent: show it without sound
 { type: "notification", notification_id: "…", notification_type: "notify" | "question" | …, session_id: "…", title: "…", body: "…", priority: "normal", options: [...] | null, silent: true }
-{ type: "notification_answered", notification_id: "…", session_id: "…", answer: "…", answered_by: "…", answered_at: "…" | null, actor_id: "…" }
+{ type: "notification_answered", notification_id: "…", session_id: "…", answer: "…", answered_by: "…", answered_at: "…" | null, actor_id: "…" | null }
 // answered_at: the stored answer time (ISO 8601). A snoozed approval has approval_status: "snoozed" and snooze_until instead.
 { type: "notification_expired", notification_id: "…", session_id: "…", notification_type: "question", title: "…" }
 // One row was dismissed. actor_id: the person who dismissed it
@@ -3446,7 +3533,7 @@ those for another session. Events marked *global* go to every socket.
 // server's id for that message. While a turn runs, the message is listed by
 // it in queue_update: in steering when it went into the turn (steer_delivered
 // marks where the model read it), else in queue until its own turn starts.
-{ type: "answer_injected", session_id: "…", notification_id: "…", title: "…", answer: "…", answered_by: "…", content: "…", actor_id: "…", client_msg_id: "4b6f…" }
+{ type: "answer_injected", session_id: "…", notification_id: "…", title: "…", answer: "…", answered_by: "…", content: "…", actor_id: "…" | null, client_msg_id: "4b6f…" }
 
 // Keep-alive response
 { type: "pong" }
