@@ -353,6 +353,36 @@ async def test_hybrid_recall_reads_the_users_name_as_the_user(tmp_path) -> None:
     assert "f1" in {m["id"] for m in out}
 
 
+def _no_model_credential(bridge: MemUBridge, monkeypatch) -> None:
+    bridge.config.anthropic_api_key = ""
+    for name in ("ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN"):
+        monkeypatch.delenv(name, raising=False)
+    assert not bridge.config.credential_available()
+
+
+@pytest.mark.asyncio
+async def test_hybrid_recall_runs_without_a_model_credential(tmp_path, monkeypatch) -> None:
+    summaries = {"i1": "PR 4242 fixes the parser slowdown", "i2": "The user likes tea"}
+    vectors = {"i1": [1.0, 0, 0], "i2": [0, 1.0, 0]}
+    bridge = _hybrid_bridge(tmp_path, summaries, vectors)
+    bridge._service._get_llm_client.return_value = SimpleNamespace(embed=AsyncMock(return_value=[[1.0, 0, 0]]))
+    _no_model_credential(bridge, monkeypatch)
+
+    out = await bridge.recall("parser slowdown", limit=1, category_limit=0)
+
+    assert [m["id"] for m in out] == ["i1"]
+
+
+@pytest.mark.asyncio
+async def test_memu_recall_still_needs_a_model_credential(tmp_path, monkeypatch) -> None:
+    bridge = _llm_bridge(tmp_path)
+    bridge._service.retrieve = AsyncMock(return_value={"items": [], "categories": []})
+    _no_model_credential(bridge, monkeypatch)
+
+    assert await bridge.recall("anything") == []
+    bridge._service.retrieve.assert_not_called()
+
+
 # --- recall failures -----------------------------------------------------------
 
 

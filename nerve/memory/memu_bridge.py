@@ -4271,9 +4271,10 @@ class MemUBridge:
         """
         if not self._available or not self._service:
             return []
-        if not self.config.credential_available():
+        if not self._hybrid_recall and not self.config.credential_available():
             # Quietly, once per process: a recall with no provider can only
-            # fail, and failing on every turn is noise.
+            # fail, and failing on every turn is noise. Hybrid recall asks
+            # only the embedder, so it runs without one.
             if not getattr(self, "_said_no_credential", False):
                 self._said_no_credential = True
                 logger.info(
