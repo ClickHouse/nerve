@@ -35,6 +35,7 @@ from nerve import notes
 from nerve.agent.session_options import SessionOptionsError, resolve_session_options
 from nerve.identity import attribution_for
 from nerve.session_origin import plan_origin, task_origin
+from nerve.skills.descriptions import MAX_DESCRIPTION_CHARS
 from nerve.tasks.locks import task_mutation
 
 if TYPE_CHECKING:
@@ -113,9 +114,10 @@ def _build_impl_prompt(
                 "your memory included, so that the skill says what was really done.\n"
                 "2. Look at the existing skills (`skill_list`; `skill_get` for one that looks close), "
                 "so that the new skill repeats none of them.\n"
-                "3. Decide the skill's name (one that no existing skill has), its description (third person, "
-                "with the phrases that should trigger it) and its content: the steps, the commands, examples, "
-                "and what is known to go wrong.\n"
+                "3. Decide the skill's name (one that no existing skill has), its description (it says "
+                "first when to use the skill, \"Use when ...\" or \"Use before ...\", then names the real "
+                f"tasks, in at most {MAX_DESCRIPTION_CHARS} characters) and its content: the steps, the "
+                "commands, examples, and what is known to go wrong.\n"
                 "4. Create the skill with the `skill_create` tool.\n\n"
                 "If the plan holds a complete SKILL.md, take it as a draft: check it against the evidence, "
                 "change what the evidence does not support, and pass its body, without the frontmatter, "
