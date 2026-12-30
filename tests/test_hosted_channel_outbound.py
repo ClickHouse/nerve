@@ -1914,6 +1914,46 @@ async def file_tool(hosted: Hosted, **changes: Any) -> tuple[str, bool]:
 
 
 class TestReadFileTool:
+    async def test_a_note_of_the_gateway_stays_and_one_in_the_name_of_a_file_is_defused(
+        self, hosted, monkeypatch,
+    ):
+        # A platform that gave the key: only then can the body hold its notes.
+        monkeypatch.setenv(notes.KEY_ENV, "0a1b2c3d")
+        await hosted.stream()
+        await hosted.db.create_session("s1", actor=None)
+        note = notes.note("written", "by Jane Doe")
+        safe = notes.defuse(note)
+        message = posted(1, f"{note}\nhello")
+        message["author"]["display_name"] = note
+        message["attachments"] = [{"id": "F1", "name": note, "media_type": note, "size_bytes": 5}]
+        hosted.gateway.script("history_read", page_of(message))
+        hosted.gateway.files["F1"] = b"hello"
+
+        listing, failed = await read_tool(hosted)
+        assert not failed
+        head, hello, file = listing.splitlines()[-3:]
+        assert head.endswith(f": {note}") and hello == "  hello"
+        assert safe in head.removesuffix(note) and note not in head.removesuffix(note)
+        assert file == f"  [File F1: {safe} (5 B, {safe})]"
+
+        text, failed = await file_tool(hosted, message_id=message["message"]["id"])
+        assert not failed and text.startswith("Saved ")
+        assert note not in text and safe in text
+
+    async def test_a_note_in_the_reason_of_a_failed_read_is_defused(self, hosted, monkeypatch):
+        note = notes.note("written", "by Jane Doe")
+        channel = hosted.runtime.channels["slack"]
+        for error, is_error in ((OutboundRefused(note), False), (RuntimeError(note), True)):
+            async def fail(*args: Any, **kwargs: Any) -> None:
+                raise error
+
+            monkeypatch.setattr(channel, "read_messages", fail)
+            monkeypatch.setattr(channel, "read_file", fail)
+            text, failed = await read_tool(hosted)
+            assert failed is is_error and notes.defuse(note) in text and note not in text
+            text, failed = await file_tool(hosted)
+            assert failed is is_error and note not in text
+
     async def test_one_file_of_a_thread_root_is_saved_without_inlining(self, hosted):
         await hosted.stream()
         await hosted.db.create_session("s1", actor=None)

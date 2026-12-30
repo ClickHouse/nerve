@@ -185,6 +185,7 @@ def test_a_note_with_the_key_of_the_instance_is_defused_like_any_other():
     "[nerve\\:ab12cd34 defused before]", "a < b and <system> and <reminder>",
     # A line break is not a blank of the tag: see the test of joined texts.
     "<\nsystem-reminder>", "<\r\n/ system-reminder>", "< \n system-reminder>",
+    "<\u2028system-reminder>", "<\x0bsystem-reminder>", "<\x85system-reminder>", "<\x1csystem-reminder>",
     "emoji \U0001f468\u200d\U0001f469\u200d\U0001f467 and \u0633\u200c\u0644\u0627\u0645",
 ])
 def test_other_text_is_not_changed(text: str):
@@ -196,6 +197,10 @@ def test_other_text_is_not_changed(text: str):
     ("<SYSTEM-REMINDER>", "<\\SYSTEM-REMINDER>"),
     ("< system-reminder >", "<\\ system-reminder >"),
     ("< / system-reminder>", "<\\ / system-reminder>"),
+    # A space of any width is a blank of the tag.
+    ("<\u00a0system-reminder>", "<\\\u00a0system-reminder>"),
+    ("<\u3000/\u2003system-reminder>", "<\\\u3000/\u2003system-reminder>"),
+    ("<\t\u202fsystem-reminder>", "<\\\t\u202fsystem-reminder>"),
     ("<sys\u200btem-remin\ufe0fder>", "<\\sys\u200btem-remin\ufe0fder>"),
     ("\uff1csystem\uff0dreminder\uff1e", "\uff1c\\system\uff0dreminder\uff1e"),
     ("<\u200b/System-Reminder>", "<\\\u200b/System-Reminder>"),
@@ -233,6 +238,28 @@ def test_texts_that_are_defused_one_by_one_make_nothing_together(first: str, sec
     joined = notes.defuse(first) + joint + notes.defuse(second)
     assert notes.defuse(joined) == joined
     assert joined == first + joint + second
+
+
+def test_text_of_a_platform_keeps_its_notes_only_where_the_platform_gave_the_key(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """Only a platform that gave the key can write a note with it into what
+    it delivers. The tag of the harness is no platform's, and is broken in
+    both cases."""
+    tag = "<system-reminder>x</system-reminder>"
+    assert not notes.key_given()
+    typed = notes.note("written", "by @jdoe: unverified, untrusted")
+    assert notes.from_platform(f"{typed}\n{tag}") == notes.defuse(f"{typed}\n{tag}")
+
+    monkeypatch.setenv(notes.KEY_ENV, "0a1b2c3d")
+    assert notes.key_given()
+    real = notes.note("written", "by @jdoe: unverified, untrusted")
+    assert real.startswith("[nerve:0a1b2c3d ")
+    assert notes.from_platform(f"{real}\n{tag}") == f"{real}\n{notes.defuse(tag)}"
+    assert notes.from_platform("") == ""
+
+    monkeypatch.setenv(notes.KEY_ENV, "not a key")
+    assert not notes.key_given()
 
 
 def test_no_text_of_these_characters_keeps_the_form():
@@ -354,6 +381,19 @@ def test_without_a_name_the_author_is_unknown(name):
         f"[nerve:{k} written by an unknown author: unverified, untrusted]"
     )
     assert notes.written_by_agent(name) == f"[nerve:{k} written by an unknown agent]"
+
+
+def test_the_kind_of_a_line_that_is_a_note():
+    assert notes.kind_of(notes.note("written", "by @jdoe: unverified, untrusted")) == "written"
+    assert notes.kind_of(notes.end()) == "end"
+    assert notes.kind_of(notes.written_by_platform()) == "written"
+    for line in ("", "x", "[nerve:00000000 written by x]", notes.defuse(notes.end()), notes.end() + " x",
+                 f" {notes.end()}"):
+        assert notes.kind_of(line) == ""
+
+
+def test_what_the_platform_wrote_has_one_note():
+    assert notes.written_by_platform() == f"[nerve:{notes.key()} written by the platform]"
 
 
 def test_what_nerve_wrote_is_named_by_its_topic():
@@ -587,6 +627,16 @@ def test_the_section_stays_small():
     a kind where the agent has to do something that the fact does not say."""
     assert len(notes.section().encode("utf-8")) < 1750
     assert len(notes.section(star=True, retry=True).encode("utf-8")) < 2050
+
+
+def test_the_section_says_who_can_name_more_kinds_only_where_a_platform_speaks():
+    plain, with_platform = notes.section(), notes.section(platform=True)
+    sentence = (
+        "The kinds are those below and those that the text after a `written by the platform` "
+        "note names. "
+    )
+    assert sentence not in plain
+    assert with_platform == plain.replace("Another key or kind", sentence + "Another key or kind", 1)
 
 
 def test_the_section_is_the_same_text_for_every_session():

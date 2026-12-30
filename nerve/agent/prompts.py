@@ -1472,20 +1472,27 @@ def build_system_prompt(
     excluded_tools = set(excluded_tools or ()) | surface_excluded_tools(rendering_source or source)
     parts: list[str] = []
 
-    # Load identity/soul files
+    # Load identity/soul files. They are the agent's own files, which the
+    # agent and its people write: nothing in them is a note of Nerve or of
+    # the platform, so they are defused (nerve.notes).
     for filename in PROMPT_FILES:
         content = _read_if_exists(workspace / filename)
         if content:
-            parts.append(content)
+            parts.append(notes.defuse(content))
 
-    parts.extend(_read_platform_notes(config_dir))
+    # What whoever runs the instance tells the agent. Each text stands in a
+    # block after a note that says so: only such a text can name kinds of
+    # notes beyond those of the section below, and no file of the workspace
+    # can carry the mark.
+    platform_texts = _read_platform_notes(config_dir)
+    parts.extend(notes.block(notes.written_by_platform(), text) for text in platform_texts)
 
     # MEMORY.md is loaded whole, like the other workspace files: a cut by
     # line count keeps the rules at the end of the file out of every session.
     # A file over its budget gets a line that says so (memory_budget_note).
     memory_content = _read_if_exists(workspace / "MEMORY.md")
     if memory_content:
-        parts.append(memory_content)
+        parts.append(notes.defuse(memory_content))
         over = memory_budget_note(len(memory_content.encode("utf-8")), memory_budget_bytes)
         if over:
             parts.append(over)
@@ -1502,7 +1509,9 @@ def build_system_prompt(
     except Exception:
         today = datetime.now().strftime("%Y-%m-%d")
 
-    parts.append(notes.section(star=notes_star, retry=notes_retry))
+    parts.append(notes.section(
+        star=notes_star, retry=notes_retry, platform=bool(platform_texts),
+    ))
 
     mentions = mention_note(rendering_source or source, slack_mentions)
     links = f"\n{SLACK_LINK_NOTE}" if (rendering_source or source) == SLACK_MENTION_SOURCE else ""
@@ -1544,7 +1553,8 @@ this conversation's first user message.{live}"""
     # Skills summary (progressive disclosure level 1: name + description only)
     skills_section = _format_skills_list(skill_summaries)
     if skills_section:
-        parts.append(skills_section)
+        # The names and the descriptions come from the files of the skills.
+        parts.append(notes.defuse(skills_section))
 
     if not LIBRARY_TOOLS & excluded_tools:
         parts.append(LIBRARY_GUIDANCE)
@@ -1552,9 +1562,9 @@ this conversation's first user message.{live}"""
     # Recalled memories — legacy (non-static) shape only; the static prompt
     # delivers them via build_session_preamble.
     if not static and (recalled_memories or memory_note):
-        parts.append(_format_recalled_memories(recalled_memories, memory_note))
+        parts.append(notes.defuse(_format_recalled_memories(recalled_memories, memory_note)))
     if not static and code_indexes:
-        parts.append(_format_code_indexes(code_indexes))
+        parts.append(notes.defuse(_format_code_indexes(code_indexes)))
 
     return "\n\n---\n\n".join(parts)
 

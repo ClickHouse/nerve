@@ -158,6 +158,7 @@ from nerve.channels.base import (
     ChannelCapability,
     ChannelConstraints,
     InboundMessage,
+    OBSERVED_TEXT_COMPOSED,
     ObservedMessage,
     OutboundMessage,
     OutboundRefused,
@@ -371,9 +372,11 @@ def written_to_agent(event: Event) -> bool:
 
 
 def describe_attachments(event: Event) -> str:
-    """Name an event's attachments without reading them."""
+    """Name an event's attachments without reading them. A name is the
+    sender's text, so it is defused."""
     return " ".join(
-        f"[File: {label_text(attachment.name) or 'unnamed'}]" for attachment in event.attachments
+        f"[File: {notes.defuse(label_text(attachment.name)) or 'unnamed'}]"
+        for attachment in event.attachments
     )
 
 
@@ -521,9 +524,11 @@ class HostedChannel(BaseChannel):
     that each conversation arrived on, which is where a reply must go.
     """
 
-    # The gateway builds the text of a message. It can write notes with the
-    # key of the instance into it (:data:`nerve.notes.KEY_ENV`), so the
-    # engine takes the text as it is.
+    # The channel builds the text of a turn from notes and from the body of
+    # the message, which the gateway built. On a platform that gave the key
+    # (:data:`nerve.notes.KEY_ENV`) the body can hold notes of the platform;
+    # :func:`nerve.notes.from_platform` says what stays of it. So the engine
+    # takes the text as it is.
     composes_notes = True
 
     def __init__(
@@ -1742,7 +1747,9 @@ class HostedChannel(BaseChannel):
         when a tool can read it (:meth:`_thread_to_read`): its turn names
         that target when the message is the first one of its session.
         """
-        body = render_content(event.content)
+        # The gateway built the body: its notes stay on a platform that gave
+        # the key, and without one the body is defused (notes.from_platform).
+        body = notes.from_platform(render_content(event.content))
         attachments = describe_attachments(event)
         text = f"{attachments}\n\n{body}" if attachments and body else attachments or body
         if not text:
@@ -2310,7 +2317,11 @@ class HostedChannel(BaseChannel):
         if not verdict.allowed:
             return Disposition.rejected("policy_denied", verdict.reason)
 
-        text = render_content(event.content)
+        # The record's text is put together as the text of a turn is: the
+        # body is the gateway's (notes.from_platform), and the names of the
+        # files in front of it are defused. OBSERVED_TEXT_COMPOSED says so
+        # to the tool that shows the record.
+        text = notes.from_platform(render_content(event.content))
         attachments = describe_attachments(event)
         if attachments:
             text = f"{attachments}\n\n{text}" if text else attachments
@@ -2334,6 +2345,7 @@ class HostedChannel(BaseChannel):
             metadata={
                 "thread_ts": thread_id,
                 "connection_id": str(event.connection_id),
+                OBSERVED_TEXT_COMPOSED: "1",
             },
         )
         config = self._config()

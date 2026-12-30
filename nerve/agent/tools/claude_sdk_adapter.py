@@ -29,12 +29,14 @@ from typing import Any, TYPE_CHECKING
 from claude_agent_sdk import SdkMcpTool, create_sdk_mcp_server
 from claude_agent_sdk import tool as _sdk_tool
 
+from nerve import notes
 from nerve.agent.interactive import INTERACTION_TIMEOUT
 from nerve.agent.tools.registry import (
     ToolContext,
     ToolRegistry,
     ToolResult,
     ToolSpec,
+    for_model,
 )
 
 if TYPE_CHECKING:
@@ -108,13 +110,23 @@ def _wrap_for_sdk(spec: ToolSpec, ctx: ToolContext) -> SdkMcpTool:
 
     The ctx is captured in the closure, so concurrent sessions each get
     their own wrapped tool — no module global, no race.
+
+    The model reads the result as :func:`for_model` returns it. The SDK gives
+    the model the text of an exception too, so that text is defused as well.
     """
     schema = _shim_schema(spec.input_schema)
 
     @_sdk_tool(spec.name, spec.description, schema)
     async def _sdk_handler(args: dict) -> dict:
-        result = await spec.handler(ctx, args)
-        return result.to_dict()
+        try:
+            result = await spec.handler(ctx, args)
+        except Exception as e:
+            message = str(e)
+            safe = notes.defuse(message)
+            if safe == message:
+                raise
+            raise RuntimeError(safe) from e
+        return for_model(spec, result).to_dict()
 
     return _sdk_handler
 

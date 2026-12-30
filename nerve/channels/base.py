@@ -106,6 +106,15 @@ class OutboundMessage:
     also_to_channel: bool = False
 
 
+#: A key of :attr:`ObservedMessage.metadata`. A channel sets it to ``"1"``
+#: when it put ``text`` together as it puts the text of a turn together:
+#: what somebody else wrote is defused, and what the gateway of a hosting
+#: platform built is as :func:`nerve.notes.from_platform` leaves it. A tool
+#: that shows the record then takes its text as it is and defuses its other
+#: fields. Without the key the whole record is defused.
+OBSERVED_TEXT_COMPOSED = "text_composed"
+
+
 @dataclass
 class ObservedMessage:
     """A message a channel collected for the source inbox.

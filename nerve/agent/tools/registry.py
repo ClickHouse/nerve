@@ -14,10 +14,13 @@ and lets the same set of tools be served by multiple runtimes side-by-side.
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+import json
+import re
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Awaitable, Callable, TYPE_CHECKING
 
+from nerve import notes
 from nerve.identity import Actor, ActorOrId, Attribution, actor_id_of
 
 if TYPE_CHECKING:
@@ -148,12 +151,72 @@ class ToolSpec:
     ``input_schema`` is a JSON Schema object stored at module level (not
     rebuilt per call) so we avoid the closure-allocation overhead the old
     decorator suffered from.
+
+    ``composed`` says who defuses the result (:mod:`nerve.notes`). ``False``:
+    the result can hold somebody's words anywhere, and :func:`for_model`
+    defuses it before a model reads it. ``True``: the result can hold real
+    notes, which a hosting platform wrote, so the handler defuses the rest of
+    the text itself.
     """
 
     name: str
     description: str
     input_schema: dict
     handler: ToolHandler
+    composed: bool = False
+
+
+# A string of a JSON document, with its quotes.
+_JSON_STRING = re.compile(r'"[^"\\]*(?:\\.[^"\\]*)*"')
+
+
+def _defuse_json_string(match: re.Match[str], defuse: Callable[[str], str]) -> str:
+    literal = match.group(0)
+    value = json.loads(literal)
+    safe = defuse(value)
+    if safe == value:
+        return literal
+    # A string that was written in ASCII stays so. One with an escaped
+    # surrogate must: alone, it cannot be sent as UTF-8.
+    return json.dumps(safe, ensure_ascii=literal.isascii() or "\\ud" in literal.lower())
+
+
+def defuse_text(text: str, defuse: Callable[[str], str] = notes.defuse) -> str:
+    """``text`` of a tool defused (:func:`nerve.notes.defuse`, or ``defuse``
+    in its place, such as :func:`nerve.notes.from_platform`). A JSON document
+    stays one.
+
+    The backslash of a defused text is no JSON escape, so in a JSON document
+    each string (a value or a name) is defused as the text that it stands for.
+    Everything else of the document, its layout included, stays as it is.
+    """
+    safe = defuse(text)
+    if safe == text:
+        return text
+    try:
+        json.loads(text)
+    except (ValueError, RecursionError):
+        return safe
+    return _JSON_STRING.sub(lambda match: _defuse_json_string(match, defuse), text)
+
+
+def for_model(spec: ToolSpec, result: ToolResult) -> ToolResult:
+    """``result`` of the tool ``spec`` as a model gets it.
+
+    Each text block is defused, unless the handler did that itself
+    (``spec.composed``). A result with nothing to defuse is returned as it is.
+    Every adapter that gives a result to a model calls this function.
+    :meth:`ToolRegistry.invoke` does not: its callers read a result for people
+    or for code.
+    """
+    if spec.composed:
+        return result
+    content = [
+        {**block, "text": defuse_text(block["text"])}
+        if block.get("type") == "text" and isinstance(block.get("text"), str) else block
+        for block in result.content
+    ]
+    return result if content == result.content else replace(result, content=content)
 
 
 class ToolRegistry:

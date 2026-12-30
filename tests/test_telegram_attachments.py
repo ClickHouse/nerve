@@ -456,7 +456,7 @@ def _replied_to(text: str | None, *, bot_id: int | None = None):
 
 
 @pytest.mark.asyncio
-async def test_a_reply_quotes_the_message_or_the_selected_part(db, tmp_path):
+async def test_a_reply_quotes_the_message_and_the_selected_part(db, tmp_path):
     async def turn(original, **fields) -> str:
         ch = _channel(db, tmp_path)
         ch._app = SimpleNamespace(bot=SimpleNamespace(id=1000))
@@ -468,8 +468,14 @@ async def test_a_reply_quotes_the_message_or_the_selected_part(db, tmp_path):
     assert await turn(_replied_to("x" * 501)) == (
         f"{notes.reply_to('Jane', 'x' * 500)}\n{notes.note('cut')}"
     )
+    # The part that the person selected follows the message that it is from:
+    # the session may never have seen that message.
     assert await turn(_replied_to("x" * 501), quote=SimpleNamespace(text="the part")) == (
-        notes.reply_to("Jane", "the part", part=True)
+        f"{notes.reply_to('Jane', 'x' * 500)}\n{notes.note('cut')}\n"
+        f"{notes.reply_to('Jane', 'the part', part=True)}"
+    )
+    assert await turn(_replied_to(None), quote=SimpleNamespace(text="the part")) == (
+        f"{notes.reply_to('Jane')}\n{notes.reply_to('Jane', 'the part', part=True)}"
     )
     assert await turn(_replied_to("hello", bot_id=1000)) == notes.reply_to("", "hello", own=True)
     # Another bot is not the agent.
@@ -551,7 +557,8 @@ async def test_no_text_of_somebody_else_becomes_a_note(db, tmp_path, heard):
     named = "to the person named on the next line"
     await check([note("reply", named)], hostile,
                 reply_to_message=_message(500, text=hostile, from_user=person))
-    await check([note("reply", f"{named}, part")], hostile, quote=SimpleNamespace(text=hostile),
+    await check([note("reply", named), note("reply", f"{named}, part")], hostile,
+                quote=SimpleNamespace(text=hostile),
                 reply_to_message=_message(500, caption=hostile, from_user=person))
     await check(
         [note("file", "voice message, 0:02, 4 KB, saved"), note("transcript"),

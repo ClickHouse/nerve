@@ -206,7 +206,8 @@ def _format_reply_context(message: Any, *, own: bool = False) -> str:
     :func:`nerve.notes.reply_to`), or "" when the message is not a reply.
 
     *own*: the bot wrote the replied-to message. The part of it that the
-    person selected, when there is one, is the quote in place of the text.
+    person selected, when there is one, follows in a note of its own: the
+    session may never have seen the message that the part is from.
     """
     reply = getattr(message, "reply_to_message", None)
     if not reply:
@@ -214,14 +215,13 @@ def _format_reply_context(message: Any, *, own: bool = False) -> str:
 
     name = getattr(getattr(reply, "from_user", None), "first_name", None)
 
-    selected = getattr(getattr(message, "quote", None), "text", None)
-    if selected:
-        return notes.reply_to(name, selected, own=own, part=True)
-
     original = getattr(reply, "text", None) or getattr(reply, "caption", None) or ""
     context = notes.reply_to(name, original[:_MAX_REPLY_QUOTE], own=own)
     if len(original) > _MAX_REPLY_QUOTE:
         context += "\n" + notes.note("cut")
+    selected = getattr(getattr(message, "quote", None), "text", None)
+    if selected:
+        context += "\n" + notes.reply_to(name, selected, own=own, part=True)
     return context
 
 
