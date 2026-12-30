@@ -88,6 +88,7 @@ from nerve.agent.interactive import (
 from nerve.agent.plan_summary import summarize_plan
 from nerve.agent.prompts import (
     build_session_preamble,
+    build_subagent_context,
     build_system_prompt,
     memory_unavailable_note,
     prepend_session_preamble,
@@ -2684,13 +2685,14 @@ class AgentEngine:
             # exclusions, so the prompt never names a tool this session's
             # MCP server does not serve). In static mode the id and the
             # frozen recall are ignored here and go into the preamble below.
+            skill_summaries = self._collect_skill_summaries()
             system_prompt = build_system_prompt(
                 workspace=self.config.workspace,
                 session_id=session_id,
                 source=source,
                 timezone_name=self.config.timezone,
                 recalled_memories=recalled_memories or None,
-                skill_summaries=self._collect_skill_summaries(),
+                skill_summaries=skill_summaries,
                 excluded_tools=backend.excluded_tools(),
                 static=static_prompt,
                 memory_note=memory_note,
@@ -2797,6 +2799,7 @@ class AgentEngine:
                 snapshot=self._save_file_snapshot,
                 observe_effort=_observe_effort_cb,
                 elapsed_note=lambda agent: self._elapsed_note(session_id, agent),
+                subagent_context=build_subagent_context(skill_summaries),
                 cache_ttl=cache_ttl,
                 context_window=context_window,
                 max_turns=self.config.agent.max_turns,

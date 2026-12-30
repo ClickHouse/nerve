@@ -136,6 +136,9 @@ _MODEL_ALIAS_ENV_VARS: dict[str, str] = {
 # server, the "nerve" entry of ``_build_mcp_servers``.
 _WAKEUP_TOOL = "mcp__nerve__schedule_wakeup"
 
+# The ``agent_type`` of a sub-agent that is a fork of the conversation.
+_FORK_AGENT_TYPE = "fork"
+
 # The variable in which a launcher (agent.cli_launcher) finds the CLI it is to
 # start, in the CLI's own environment.
 CLI_PATH_ENV = "NERVE_AGENT_CLI_PATH"
@@ -1345,7 +1348,8 @@ class ClaudeBackend:
         sub-agent runs at, reported once per agent via
         ``spec.observe_effort``. PostToolUse: on every tool, when
         ``spec.elapsed_note`` gives one, a note with the time and how long
-        the turn has run, added to the tool result.
+        the turn has run, added to the tool result. SubagentStart:
+        ``spec.subagent_context``, added to the context of the sub-agent.
         """
         session_id = spec.session_id
         captured_files: set[str] = set()
@@ -1425,6 +1429,15 @@ class ClaudeBackend:
                     }
                 }
             return {"hookSpecificOutput": {"hookEventName": "PreToolUse"}}
+
+        async def _subagent_context_hook(hook_input, tool_use_id, context):
+            """SubagentStart: the text that Nerve gives each sub-agent. A
+            fork has the conversation and the system prompt of the session,
+            so it has the text already."""
+            output: dict = {"hookEventName": "SubagentStart"}
+            if hook_input.get("agent_type") != _FORK_AGENT_TYPE:
+                output["additionalContext"] = spec.subagent_context
+            return {"hookSpecificOutput": output}
 
         async def _elapsed_note_hook(hook_input, tool_use_id, context):
             """PostToolUse: the time and how long the turn has run, when a
@@ -1566,10 +1579,15 @@ class ClaudeBackend:
                 HookMatcher(matcher=None, hooks=[_elapsed_note_hook])
             )
 
-        return {
+        hooks = {
             "PreToolUse": pre_tool_use,
             "PostToolUse": post_tool_use,
         }
+        if spec.subagent_context:
+            hooks["SubagentStart"] = [
+                HookMatcher(matcher=None, hooks=[_subagent_context_hook])
+            ]
+        return hooks
 
     # -- thinking / effort helpers (moved verbatim from engine) ---------- #
 

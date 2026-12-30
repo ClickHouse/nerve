@@ -166,7 +166,13 @@ Filesystem-based skill system (Claude SDK compatible):
 - Skills stored as `workspace/skills/<name>/SKILL.md` with YAML frontmatter
 - Optional `references/`, `scripts/`, `assets/` subdirectories
 - SQLite index for metadata + usage statistics (`skills`, `skill_usage` tables)
-- Progressive disclosure: name+description in system prompt, full content loaded on demand via `skill_get` tool
+- Progressive disclosure: name+description in system prompt, full content loaded on demand via `skill_get` tool. The
+  prompt shows at most 500 characters of a description, and so does `skill_list`
+- A sub-agent of a Claude session gets the same list in its context when it starts (a `SubagentStart` hook), because the
+  runtime gives it a system prompt of its own. A fork has the session's prompt, so it gets no second list
+- A new description has at most 500 characters: `skill_create`, `POST /api/skills`, a `skill_update` or
+  `PUT /api/skills/{id}` that changes the description, and a proposal to the skills library (500 bytes) refuse a longer
+  one. A skill that has a longer one keeps it until the description changes
 - Agent can create/update skills dynamically via `skill_create`/`skill_update` MCP tools
 - Automated extraction: `skill-extractor` cron identifies repeated workflows and proposes at most one new skill per run via task+plan system; the plan states the evidence and the direction, and the session that implements the approved plan writes the skill. The job does not run while three or more of its proposals wait for review
 - Automated revision: `skill-reviser` cron reviews existing skills for accuracy, completeness, and quality. With a hosted skills library, it also proposes to replace a copy of a library skill, to share a skill that is used often, and to correct a library skill. It only proposes plans; the session that implements an approved plan does the steps (see [cron.md](cron.md#built-in-system-crons))

@@ -16,6 +16,7 @@ from nerve.agent.tools.schemas import (
     SKILL_RUN_SCRIPT_SCHEMA,
     SKILL_UPDATE_SCHEMA,
 )
+from nerve.skills.descriptions import description_problem, shown_description
 from nerve.skills.manager import (
     ACTION_CREATE,
     ACTION_UPDATE,
@@ -82,7 +83,7 @@ async def skill_list_handler(ctx: ToolContext, args: dict) -> ToolResult:
         lines = [f"**{len(summaries)} skill(s) available:**\n"]
         for s in summaries:
             mark = _read_only_mark(s.get("source"))
-            lines.append(f"- **{s['name']}** (`{s['id']}`): {mark}{s['description'][:200]}")
+            lines.append(f"- **{s['name']}** (`{s['id']}`): {mark}{shown_description(s['description'])}")
 
         return ToolResult.text("\n".join(lines))
     except Exception as e:
@@ -218,6 +219,9 @@ async def skill_create_handler(ctx: ToolContext, args: dict) -> ToolResult:
 
     if not name or not description:
         return ToolResult.text("Both name and description are required.")
+    problem = description_problem(description)
+    if problem is not None:
+        return ToolResult.text(f"The skill was not created. {problem}", is_error=True)
 
     try:
         meta = await ctx.skill_manager.create_skill(
@@ -317,8 +321,8 @@ SKILL_CREATE_SPEC = ToolSpec(
         "- You've built up domain-specific knowledge that future sessions would need\n"
         "- A complex task would benefit from step-by-step instructions\n\n"
         "The skill is written as a SKILL.md file with YAML frontmatter (name, description) "
-        "and a markdown body containing instructions. Write the description in third person "
-        "with specific trigger phrases. Under lockdown it refuses: use propose_config_change."
+        "and a markdown body containing instructions. The description decides if an agent finds "
+        "the skill: say first when to use it. Under lockdown it refuses: use propose_config_change."
     ),
     input_schema=SKILL_CREATE_SCHEMA,
     handler=skill_create_handler,

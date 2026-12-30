@@ -66,6 +66,7 @@ from typing import Any
 import httpx
 
 from nerve import notes
+from nerve.skills.descriptions import MAX_DESCRIPTION_CHARS
 from nerve.skills.library import (
     GATEWAY_BAD_REQUEST,
     GATEWAY_CONFLICT,
@@ -73,7 +74,6 @@ from nerve.skills.library import (
     GATEWAY_RATE_LIMITED,
     GATEWAY_UNAVAILABLE,
     MAX_ERROR_BYTES,
-    MAX_DESCRIPTION_BYTES,
     MAX_NAME_BYTES,
     PROPOSAL_APPROVED,
     PROPOSAL_CHANGES_REQUESTED,
@@ -162,6 +162,9 @@ the console. Their decision reaches you as a `library` note. After changes \
 requested, you can revise the candidate folder and propose again. Do not \
 propose a rejected change again."""
 
+#: The most bytes of the description of a proposal. The library counts bytes,
+#: so a description of this size also fits the lists of skills.
+MAX_NEW_DESCRIPTION_BYTES = MAX_DESCRIPTION_CHARS
 #: The most bytes of the body of one proposal: the encoded arguments, as
 #: the MCP gateway measures them.
 MAX_PROPOSE_ARGUMENTS_BYTES = 896 * 1024
@@ -627,9 +630,10 @@ def read_candidate(workspace: Path, folder: Any) -> Candidate:
     description = description.strip() if isinstance(description, str) else ""
     if not _stored_text(name, 1, MAX_NAME_BYTES):
         raise _refused(f"The name of the skill must have 1 to {MAX_NAME_BYTES} bytes and no NUL character.")
-    if not _stored_text(description, 0, MAX_DESCRIPTION_BYTES):
+    if not _stored_text(description, 0, MAX_NEW_DESCRIPTION_BYTES):
         raise _refused(
-            f"The description of the skill must have at most {MAX_DESCRIPTION_BYTES} bytes and no NUL character."
+            f"The description of the skill must have at most {MAX_NEW_DESCRIPTION_BYTES} bytes and no "
+            "NUL character. Say when to use the skill first."
         )
     files = sorted(
         ((path, skill_md if path == SKILL_FILE else content) for path, content in scan.files),
