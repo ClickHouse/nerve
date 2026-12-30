@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { ChatState } from '../chatStore';
 import type { Get, Set } from './types';
-import type { PanelTab, Session } from '../../types/chat';
+import type { ChatMessage, PanelTab, Session } from '../../types/chat';
 import type { WSMessage } from '../../api/websocket';
 
 // The handlers reach the agent store, whose modules read localStorage at
@@ -40,6 +40,11 @@ const row = (id: string, extra: Partial<Session> = {}): Session => ({
   id, title: id, source: 'web', updated_at: '2026-01-01T00:00:00Z',
   is_running: true, ...extra,
 });
+
+/** The bubble of a message that arrived while a turn ran, not placed yet. */
+const waiting: ChatMessage = {
+  role: 'user', blocks: [{ type: 'text', content: 'yes' }], client_msg_id: 'a1', awaitsPlace: true,
+};
 
 const running = (
   extra: Partial<Extract<WSMessage, { type: 'session_running' }>> = {},
@@ -180,6 +185,42 @@ describe('handleAnswerInjected: the person who answered', () => {
 
     expect(store.current().messages[0].actor_id).toBeNull();
   });
+
+  it('gives the bubble the id of the message, and shows one bubble for one id', () => {
+    const store = fakeStore([row('s1')], 's1');
+
+    handleAnswerInjected(injected({ client_msg_id: 'a1' }), store.get, store.set);
+    handleAnswerInjected(injected({ client_msg_id: 'a1' }), store.get, store.set);
+
+    expect(store.current().messages.map(m => m.client_msg_id)).toEqual(['a1']);
+  });
+
+  it('shows nothing in another chat', () => {
+    const store = fakeStore([row('s1'), row('s2')], 's2');
+
+    handleAnswerInjected(injected({ client_msg_id: 'a1' }), store.get, store.set);
+
+    expect(store.current().messages).toEqual([]);
+  });
+
+  it('waits for its place while a turn runs: the server lists it a moment later', () => {
+    const store = fakeStore([row('s1')], 's1');
+    store.set({ isStreaming: true });
+
+    handleAnswerInjected(injected({ client_msg_id: 'a1' }), store.get, store.set);
+    // An answer without an id (an older server) is not listed: it shows.
+    handleAnswerInjected(injected(), store.get, store.set);
+
+    expect(store.current().messages.map(m => m.awaitsPlace)).toEqual([true, undefined]);
+  });
+
+  it('shows at once in a chat that runs no turn', () => {
+    const store = fakeStore([row('s1')], 's1');
+
+    handleAnswerInjected(injected({ client_msg_id: 'a1' }), store.get, store.set);
+
+    expect(store.current().messages[0].awaitsPlace).toBeUndefined();
+  });
 });
 
 describe('handleSessionStatus — the agent roster', () => {
@@ -262,6 +303,138 @@ describe('handleSessionStatus — the agent roster', () => {
   });
 });
 
+describe('handleSessionStatus: a running turn with a steered message', () => {
+  const status = (extra: Partial<Extract<WSMessage, { type: 'session_status' }>> = {}): Extract<WSMessage, { type: 'session_status' }> => ({
+    type: 'session_status', session_id: fx.FX_SESSION_ID, is_running: true, ...extra,
+  });
+  const events: WSMessage[] = [
+    { type: 'token', session_id: fx.FX_SESSION_ID, content: 'Working on it.' },
+    {
+      type: 'steer_delivered', session_id: fx.FX_SESSION_ID, client_msg_id: 'm2', content: 'also check the logs',
+      blocks: null, actor_id: null, retracted_text: '',
+    },
+    { type: 'token', session_id: fx.FX_SESSION_ID, content: 'The logs' },
+  ];
+
+  it('makes the parts again on a reconnect, without the ones the tab had', () => {
+    useAgentStore.setState(fx.makeAgentStoreSeed([], {
+      steering: [{ client_msg_id: 'm2', preview: 'also check the logs', source: 'web', actor_id: null, created_at: '' }],
+    }));
+    const store = fakeStore([row(fx.FX_SESSION_ID)], fx.FX_SESSION_ID);
+    store.set({ panels: [], activePanelId: null, panelVisible: false, planSummaries: {}, messages: [
+      { role: 'user', blocks: [{ type: 'text', content: 'first' }] },
+      { role: 'assistant', blocks: [{ type: 'text', content: 'Working' }], livePart: true },
+      { role: 'user', blocks: [{ type: 'text', content: 'also check the logs' }], client_msg_id: 'm2', livePart: true },
+    ] });
+
+    handleSessionStatus(status({ agents: fx.makeSnapshot([]), buffered_events: events }), store.get, store.set);
+
+    const s = store.current();
+    expect(s.messages.map(m => [m.role, m.blocks[0]])).toEqual([
+      ['user', { type: 'text', content: 'first' }],
+      ['assistant', { type: 'text', content: 'Working on it.' }],
+      ['user', { type: 'text', content: 'also check the logs' }],
+    ]);
+    expect(s.streamingBlocks).toEqual([{ type: 'text', content: 'The logs' }]);
+    expect(useAgentStore.getState().steering).toEqual([]);
+  });
+
+  it('sets the context meter of the running turn from its last buffered value', () => {
+    const store = fakeStore([row(fx.FX_SESSION_ID)], fx.FX_SESSION_ID);
+    store.set({ panels: [], activePanelId: null, panelVisible: false, planSummaries: {}, messages: [], contextUsage: null });
+    const buffered: WSMessage[] = [
+      { type: 'context_usage', session_id: fx.FX_SESSION_ID, context_tokens: 9000, max_context_tokens: 272000 },
+      { type: 'token', session_id: fx.FX_SESSION_ID, content: 'Working' },
+      { type: 'context_usage', session_id: fx.FX_SESSION_ID, context_tokens: 15000, max_context_tokens: 272000 },
+    ];
+
+    handleSessionStatus(status({ agents: fx.makeSnapshot([]), buffered_events: buffered }), store.get, store.set);
+
+    expect(store.current().contextUsage).toMatchObject({ context_tokens: 15000, max_context_tokens: 272000 });
+  });
+
+  it('moves the echo of a steered message from another tab', () => {
+    const store = fakeStore([row(fx.FX_SESSION_ID)], fx.FX_SESSION_ID);
+    store.set({ panels: [], activePanelId: null, panelVisible: false, planSummaries: {}, messages: [
+      { role: 'user', blocks: [{ type: 'text', content: 'first' }] },
+      { role: 'user', blocks: [{ type: 'text', content: 'also check the logs' }], client_msg_id: 'm2' },
+    ] });
+
+    handleSessionStatus(status({ agents: fx.makeSnapshot([]), buffered_events: events }), store.get, store.set);
+
+    expect(store.current().messages.map(m => m.role)).toEqual(['user', 'assistant', 'user']);
+  });
+
+  it('lets a message that waited for its place show: the bind has the lists of the server as they are now', () => {
+    // With the buffer of the running turn, and without one.
+    for (const buffered_events of [events, undefined]) {
+      const store = fakeStore([row(fx.FX_SESSION_ID)], fx.FX_SESSION_ID);
+      store.set({ isStreaming: true, panels: [], activePanelId: null, panelVisible: false, planSummaries: {}, messages: [
+        { role: 'user', blocks: [{ type: 'text', content: 'first' }] },
+        waiting,
+      ] });
+
+      handleSessionStatus(status({ agents: fx.makeSnapshot([]), buffered_events }), store.get, store.set);
+
+      const s = store.current();
+      expect(s.isStreaming).toBe(true);
+      const bubble = s.messages.find(m => m.client_msg_id === waiting.client_msg_id);
+      expect(bubble).toMatchObject({ role: 'user', blocks: waiting.blocks });
+      expect(bubble?.awaitsPlace).toBeUndefined();
+    }
+  });
+});
+
+describe('handleSessionStatus: sends that ran while the socket was down', () => {
+  it('drops the confirmed sends of a session with no turn', () => {
+    useAgentStore.setState(fx.makeAgentStoreSeed([], {
+      pendingSends: {
+        done: { clientMsgId: 'done', content: 'x', blocks: [], at: 1, confirmed: true },
+        unsent: { clientMsgId: 'unsent', content: 'y', blocks: [], at: 2 },
+      },
+    }));
+    const store = fakeStore([row(fx.FX_SESSION_ID)], fx.FX_SESSION_ID);
+    handleSessionStatus({ type: 'session_status', session_id: fx.FX_SESSION_ID, is_running: false }, store.get, store.set);
+    expect(Object.keys(useAgentStore.getState().pendingSends)).toEqual(['unsent']);
+  });
+});
+
+describe('handleSessionStatus: sends that the snapshot of a running turn no longer lists', () => {
+  it('drops them and keeps the ones it lists', () => {
+    useAgentStore.setState(fx.makeAgentStoreSeed([], {
+      pendingSends: {
+        ran: { clientMsgId: 'ran', content: 'x', blocks: [], at: 1, confirmed: true },
+        waits: { clientMsgId: 'waits', content: 'y', blocks: [], at: 2, confirmed: true },
+      },
+    }));
+    const store = fakeStore([row(fx.FX_SESSION_ID)], fx.FX_SESSION_ID);
+    store.set({ panels: [], activePanelId: null, panelVisible: false, planSummaries: {} });
+    handleSessionStatus({
+      type: 'session_status', session_id: fx.FX_SESSION_ID, is_running: true,
+      agents: fx.makeSnapshot([], { queue: [fx.makeQueueEntry({ client_msg_id: 'waits' })] }),
+    }, store.get, store.set);
+    expect(Object.keys(useAgentStore.getState().pendingSends)).toEqual(['waits']);
+  });
+});
+
+describe('handleSessionStatus: a send that only a snapshot listed', () => {
+  it('is confirmed by it, and dropped by a later bind that no longer lists it', () => {
+    useAgentStore.setState(fx.makeAgentStoreSeed([], {
+      pendingSends: { waits: { clientMsgId: 'waits', content: 'x', blocks: [], at: 1 } },
+    }));
+    const store = fakeStore([row(fx.FX_SESSION_ID)], fx.FX_SESSION_ID);
+    store.set({ panels: [], activePanelId: null, panelVisible: false, planSummaries: {} });
+    const bind = (queue: ReturnType<typeof fx.makeQueueEntry>[]) => handleSessionStatus({
+      type: 'session_status', session_id: fx.FX_SESSION_ID, is_running: true,
+      agents: fx.makeSnapshot([], { queue }),
+    }, store.get, store.set);
+    bind([fx.makeQueueEntry({ client_msg_id: 'waits' })]);
+    expect(useAgentStore.getState().pendingSends.waits.confirmed).toBe(true);
+    bind([]);
+    expect(useAgentStore.getState().pendingSends).toEqual({});
+  });
+});
+
 describe('handleSessionStatus: a turn that ended while the socket was down', () => {
   const idle: Extract<WSMessage, { type: 'session_status' }> = {
     type: 'session_status', session_id: 's1', is_running: false,
@@ -312,6 +485,30 @@ describe('handleSessionStatus: a turn that ended while the socket was down', () 
     expect(store.current().pendingInteraction).not.toBeNull();
     expect(catchUp).not.toHaveBeenCalled();
   });
+
+  it('lets a message that waited for its place in that turn show', () => {
+    const { store } = streamingStore();
+    store.set({ messages: [waiting] });
+
+    handleSessionStatus(idle, store.get, store.set);
+
+    expect(store.current().messages.map(m => m.awaitsPlace)).toEqual([undefined]);
+  });
+});
+
+describe('handleSessionRunning: a turn that ended without its done reaching the tab', () => {
+  it('lets a message that waited for its place in that turn show, with or without a streamed part', () => {
+    for (const streamingBlocks of [[], [{ type: 'text' as const, content: 'half a rep' }]]) {
+      const store = fakeStore([row('s1')], 's1');
+      store.set({ isStreaming: true, streamingBlocks, messages: [waiting] });
+
+      handleSessionRunning(running(), store.get, store.set);
+
+      const s = store.current();
+      expect(s.isStreaming).toBe(false);
+      expect(s.messages.map(m => m.awaitsPlace)).toEqual(Array(1 + streamingBlocks.length).fill(undefined));
+    }
+  });
 });
 
 describe('handleSessionRunning — the agent count', () => {
@@ -360,6 +557,17 @@ describe('handleUserMessage — queued echoes', () => {
     handleUserMessage({ ...echo, client_msg_id: null }, store.get, store.set);
 
     expect(store.current().messages.map(m => m.client_msg_id)).toEqual(['c-1', null, null]);
+  });
+
+  it('waits for its place while a turn runs, and shows at once in a chat that runs none', () => {
+    const store = fakeStore([row('s1')], 's1');
+    const echo = { type: 'user_message' as const, session_id: 's1', content: 'also run the e2e suite' };
+
+    handleUserMessage({ ...echo, client_msg_id: 'c-1' }, store.get, store.set);
+    store.set({ isStreaming: true });
+    handleUserMessage({ ...echo, client_msg_id: 'c-2' }, store.get, store.set);
+
+    expect(store.current().messages.map(m => m.awaitsPlace)).toEqual([undefined, true]);
   });
 });
 

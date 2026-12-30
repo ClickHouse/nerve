@@ -1,6 +1,6 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter, Outlet } from 'react-router-dom';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AuthStatus } from './api/client';
 
 /** Startup routing waits for auth status even when a stored token exists. */
@@ -35,6 +35,7 @@ vi.mock('./stores/chatStore', () => {
     createSession: vi.fn(),
     stopSession: vi.fn(),
     isStreaming: false,
+    activeSession: 'chat-1',
     sessions: [],
   };
   const hook = ((selector?: (s: typeof state) => unknown) => (selector ? selector(state) : state)) as unknown as {
@@ -66,6 +67,7 @@ import { MOBILE_QUERY } from './hooks/useMediaQuery';
 import { useAuthStore } from './stores/authStore';
 import { useChatStore } from './stores/chatStore';
 import { useSetupStore } from './stores/setupStore';
+import { useSideQuestionStore } from './stores/sideQuestionStore';
 import { makeExternalState, makeFreshState, makeState } from './test/setupFixtures';
 
 const authStatus = api.authStatus as unknown as ReturnType<typeof vi.fn>;
@@ -595,5 +597,33 @@ describe('startup when the status call fails behind the gateway', () => {
 
     expect(await screen.findByLabelText('Password')).toBeInTheDocument();
     expect(useHostedStore.getState().mode).toBe('local');
+  });
+});
+
+describe('Escape with an open side question', () => {
+  afterEach(() => {
+    useChatStore.getState().isStreaming = false;
+    useSideQuestionStore.setState({ cards: {} });
+    window.history.replaceState(null, '', '/');
+  });
+
+  it.each([
+    ['closes the card in the chat, then stops the turn', '/chat/chat-1', 0],
+    ['stops the turn on another page', '/tasks', 1],
+  ])('%s', async (_, path, stops) => {
+    authStatus.mockResolvedValue(status({ login: 'none', auth_required: false }));
+    renderApp();
+    await screen.findByText('the chat page');
+    window.history.replaceState(null, '', path);
+    useChatStore.getState().isStreaming = true;
+    useSideQuestionStore.setState({ cards: { 'chat-1': [{ question: 'why?', answer: 'So.', error: null }] } });
+
+    // Nothing has the focus, as after a click on the text of the card.
+    fireEvent.keyDown(document.body, { key: 'Escape' });
+    expect(useChatStore.getState().stopSession).toHaveBeenCalledTimes(stops);
+    expect(useSideQuestionStore.getState().cards['chat-1'] === undefined).toBe(stops === 0);
+
+    fireEvent.keyDown(document.body, { key: 'Escape' });
+    expect(useChatStore.getState().stopSession).toHaveBeenCalledTimes(stops + 1);
   });
 });

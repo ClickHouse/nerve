@@ -14,12 +14,14 @@ from nerve.agent.backends.codex.ultracode import (
     recoverable_runs,
 )
 from nerve.gateway.auth import (
+    ACTOR_CONTEXT_HEADER,
     MCP_WORKER_CLAIM,
     NO_IDENTITY_DETAIL,
     NO_SECRET_DETAIL,
     create_mcp_session_token,
     effective_jwt_secret,
     identity_store,
+    is_external_mode,
     require_auth,
     resolve_actor_from_claims,
 )
@@ -28,6 +30,7 @@ from nerve.identity import ActorResolutionError
 from nerve.mcp_server.auth import McpAuthError, authenticate_mcp, bound_session_id
 
 router = APIRouter()
+WORKER_TOKEN_HEADER_DETAIL = f"This route does not accept the {ACTOR_CONTEXT_HEADER} header"
 _WORKER_ID_RE = re.compile(r"^ultracode-[a-f0-9]{16}$")
 
 
@@ -43,7 +46,17 @@ def _dashboard_deps():
 
 @router.post("/api/codex/worker-token")
 async def mint_worker_token(request: Request):
-    """Exchange a parent session token for a worker-scoped two-hour token."""
+    """Exchange a parent session token for a worker-scoped two-hour token.
+
+    The only caller is the worker shim of a Codex session
+    (``nerve.agent.backends.codex.worker_wrapper``), which calls the gateway
+    on 127.0.0.1 with the parent token and never sends the actor context
+    header. A request with that header comes through the gateway in front of
+    Nerve, on behalf of a person or another agent: in external mode it never
+    runs as the system actor here, so it is refused.
+    """
+    if is_external_mode() and request.headers.getlist(ACTOR_CONTEXT_HEADER):
+        raise HTTPException(status_code=403, detail=WORKER_TOKEN_HEADER_DETAIL)
     deps = get_deps()
     body = await request.json()
     worker_id = str(body.get("worker_id") or "")

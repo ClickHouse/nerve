@@ -1,0 +1,22 @@
+{
+  "version": "1",
+  "kind": "operation",
+  "request_id": "n-10",
+  "connection_id": "3d9a4f2e-1c7b-4a85-9e60-2f8b7c1d5a43",
+  "payload": {
+    "operation": {
+      "kind": "history_read",
+      "deadline_millis": 30000,
+      "history_read": {
+        "conversation": {
+          "id": "C_FIXTURE_CHANNEL"
+        },
+        "thread": {
+          "id": "1700000000.000100"
+        },
+        "maximum_events": 50,
+        "maximum_bytes": 1048576
+      }
+    }
+  }
+}

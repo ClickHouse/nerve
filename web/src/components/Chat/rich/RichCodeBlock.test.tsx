@@ -1,4 +1,5 @@
-import { act, render, screen, waitFor } from '@testing-library/react';
+import { act, render as renderAlone, screen, waitFor } from '@testing-library/react';
+import type { ComponentProps, ReactElement } from 'react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { useThemeStore } from '../../../stores/themeStore';
@@ -6,6 +7,17 @@ import { MarkdownStreamingContext } from '../streamingContext';
 import { RichCodeBlock } from './RichCodeBlock';
 
 import type { Mount, Mounted } from './types';
+import { AppMessageView } from '../view/AppMessageView';
+
+// The message components take the environment of the app from its provider.
+const render = (ui: ReactElement) => renderAlone(ui, { wrapper: AppMessageView });
+
+/** The block of a fresh page: its module and the provider of the app, loaded again. */
+async function reloadedBlock() {
+  const { RichCodeBlock: Block } = await import('./RichCodeBlock');
+  const { AppMessageView: View } = await import('../view/AppMessageView');
+  return (props: ComponentProps<typeof Block>) => <View><Block {...props} /></View>;
+}
 
 const { mountMermaid } = vi.hoisted(() => ({
   mountMermaid: vi.fn<(...args: Parameters<Mount>) => Promise<Mounted>>(),
@@ -366,7 +378,7 @@ describe('RichCodeBlock', () => {
     vi.doMock('./mermaid', () => new Promise(() => {}));
     vi.resetModules();
     try {
-      const { RichCodeBlock: Stalled } = await import('./RichCodeBlock');
+      const Stalled = await reloadedBlock();
       vi.useFakeTimers();
       const unknown = render(<Stalled kind="mermaid" source="graph never drawn" />);
       await act(async () => {});
@@ -400,7 +412,7 @@ describe('RichCodeBlock', () => {
 
     // A reload: the module, with its in-memory hints, starts over; the session's storage stays.
     vi.resetModules();
-    const { RichCodeBlock: Reloaded } = await import('./RichCodeBlock');
+    const Reloaded = await reloadedBlock();
     const finish = drawLater();
     render(<Reloaded kind="mermaid" source="graph across reloads" />);
     await act(async () => {});

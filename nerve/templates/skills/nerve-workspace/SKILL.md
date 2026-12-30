@@ -121,11 +121,11 @@ the normal thing rather than a workaround.
 
 That's also why changes that alter *what runs* are flagged rather than refused.
 When the tool can tell — a gate plugin, a script replacing an executable file, an
-`mcp_servers`, `external_agents`, `codex`, `proxy` or `cron.gate_plugins_dir`
-entry in `settings.yaml`, or a change to `lockdown` — it puts a notice at the top
-of the PR. It can only recognise what it knows about, so **say it in your
-own words too** whenever your change causes something new to execute. The
-reviewer approving the PR is the only check there is.
+`mcp_servers`, `external_agents`, `codex`, `proxy`, `cron.gate_plugins_dir` or
+`agent.cli_launcher` entry in `settings.yaml`, or a change to `lockdown` — it puts
+a notice at the top of the PR. It can only recognise what it knows about, so
+**say it in your own words too** whenever your change causes something new to
+execute. The reviewer approving the PR is the only check there is.
 
 ### Examples
 

@@ -33,6 +33,7 @@ def _engine() -> AgentEngine:
     engine._session_models = {}
     engine._observed_models = {}
     engine._workflows = {}
+    engine._backends = {}
     return engine
 
 

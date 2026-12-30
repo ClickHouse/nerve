@@ -180,6 +180,20 @@ class TestCronJobWorkflowField:
         assert jobs[0].workflow["budget_usd"] == 2.5
 
 
+@pytest.mark.parametrize(
+    ("decl", "message"),
+    [
+        (_workflow_decl(engine="codex-ultracode", sandbox="workspace_write"),
+         "must be one of"),
+        (_workflow_decl(engine="codex-ultracode", sandbox=True), "must be one of"),
+        (_workflow_decl(sandbox="read-only"), "only supported for codex-ultracode"),
+    ],
+)
+def test_a_wrong_workflow_sandbox_drops_the_job(decl, message):
+    with pytest.raises(ValueError, match=message):
+        _workflow_job(workflow=decl)
+
+
 # ---------------------------------------------------------------------------
 # _run_job_inner — workflow branch
 # ---------------------------------------------------------------------------
@@ -212,6 +226,18 @@ class TestRunWorkflowJob:
                 caused_by_actor_id=FAKE_SYSTEM_ACTOR.actor_id,
             ),
         )
+
+    async def test_passes_a_declared_sandbox(self, cron_service, workflow_service):
+        job = _workflow_job(workflow=_workflow_decl(
+            engine="codex-ultracode", sandbox="workspace-write",
+        ))
+
+        await cron_service._run_job_inner(job)
+
+        spec = workflow_service.start_run.await_args.kwargs["spec"]
+        assert spec["sandbox"] == "workspace-write"
+        # Operator config: not capped by codex.sandbox.
+        assert "cap_sandbox" not in workflow_service.start_run.await_args.kwargs
 
     async def test_a_run_that_a_person_started_runs_for_that_person(
         self, cron_service, workflow_service,

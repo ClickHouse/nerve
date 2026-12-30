@@ -41,7 +41,7 @@ type DecisionResult = void | boolean | Promise<void | boolean>;
  */
 export function PlanDecisionControls({
   layout, labels, disabled = false, onApprove, onRequestChanges, onDecline, onReadPlan, onEdit, plan,
-  onApproveEdited, editRequest,
+  onApproveEdited, editRequest, approveOptions,
 }: {
   /**
    * `card`: the buttons in a row, the feedback field below them.
@@ -56,6 +56,8 @@ export function PlanDecisionControls({
   /** Disables every action, for example while a decision is sent. */
   disabled?: boolean;
   onApprove: () => void;
+  /** The plan review bar can start a new session with a chosen model. */
+  approveOptions?: ReactNode;
   /** Receives the trimmed feedback. Omitted: no Request changes is offered. */
   onRequestChanges?: (feedback: string) => DecisionResult;
   /** Receives the trimmed reason, which can be empty. Omitted: no Decline is offered. */
@@ -171,7 +173,9 @@ export function PlanDecisionControls({
     <Button
       variant={compact ? 'success' : 'primary'}
       size={size}
-      className={card ? 'flex-1' : compact ? 'py-1' : 'col-span-2'}
+      className={approveOptions
+        ? 'flex-1 rounded-r-none max-md:min-h-11'
+        : card ? 'flex-1' : compact ? 'py-1' : 'col-span-2'}
       disabled={disabled}
       onClick={onApprove}
     >
@@ -300,7 +304,12 @@ export function PlanDecisionControls({
             )}
             {decline}
             {requestChanges}
-            {approve}
+            {approveOptions ? (
+              <div className="relative col-span-2 flex">
+                {approve}
+                {approveOptions}
+              </div>
+            ) : approve}
           </>
         )}
       </div>

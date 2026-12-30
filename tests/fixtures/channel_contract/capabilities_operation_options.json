@@ -1,0 +1,36 @@
+{
+  "version": "1",
+  "kind": "capabilities",
+  "request_id": "g-9",
+  "connection_id": "3d9a4f2e-1c7b-4a85-9e60-2f8b7c1d5a43",
+  "payload": {
+    "capabilities": {
+      "self": {
+        "id": "U_FIXTURE_AGENT",
+        "kind": "bot",
+        "display_name": "Nerve"
+      },
+      "operations": [
+        "send",
+        "origin_reply",
+        "edit",
+        "delete"
+      ],
+      "operation_options": [
+        "send_also_in_conversation"
+      ],
+      "limits": {
+        "in_flight_operations": 16,
+        "operation_deadline_millis": 30000,
+        "text_characters": 4000,
+        "edit_interval_millis": 1200,
+        "file_bytes": 16777216
+      },
+      "provider": "slack",
+      "behaviour": {
+        "answer": "post",
+        "session": "rotate"
+      }
+    }
+  }
+}

@@ -176,10 +176,26 @@ class MaintenanceStore:
         Frees the WAL file; does not shrink the main DB (see :meth:`vacuum`).
         Runs under the write lock: an unlocked bare ``commit()`` here could
         prematurely flush another coroutine's in-flight transaction.
+
+        Does not wait for a reader. TRUNCATE waits, for up to ``busy_timeout``,
+        until no read is running on another connection, and every statement
+        of the main connection would wait with it. Without the wait it
+        writes back what it can, and the WAL file is cut by a later write
+        (``journal_size_limit``).
         """
         async with self._write_lock:
             await self._heal_leaked_txn()
-            await self.db.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+            async with self.db.execute("PRAGMA busy_timeout") as cursor:
+                busy_timeout = int((await cursor.fetchone())[0])
+            try:
+                # One call on the connection's thread, so that no statement
+                # of another task runs while the timeout is 0.
+                await self.db.executescript(
+                    "PRAGMA busy_timeout=0; PRAGMA wal_checkpoint(TRUNCATE); "
+                    f"PRAGMA busy_timeout={busy_timeout};"
+                )
+            finally:
+                await self.db.execute(f"PRAGMA busy_timeout={busy_timeout}")
 
     async def vacuum(self) -> None:
         """Rewrite the DB file to reclaim freelist pages (shrinks the file).

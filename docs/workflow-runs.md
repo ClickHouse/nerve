@@ -2,13 +2,17 @@
 
 Budget-capped, tracked, killable multi-agent jobs. A workflow run wraps one
 dedicated agent session — Claude driving the harness's built-in `Workflow`
-tool, or Codex driving Ultracode — in a **hard dollar budget** enforced from
-Nerve's own usage metering, with run-scoped termination and a durable journal
-directory.
+tool, Codex driving Ultracode, or one Antigravity agent on a Gemini model —
+in a **hard dollar budget** enforced from Nerve's own usage metering, with
+run-scoped termination and a durable journal directory.
 
 Use a run whenever an agent should burn real money unattended: large fan-out
 research, dataset audits, adversarial review loops. The run is the unit you
 budget, watch, and kill.
+
+To start plain sessions on any backend and model, send them follow-ups and
+read the answer of each turn yourself, use the session tools instead (see
+[agent-sessions.md](agent-sessions.md)).
 
 ## Anatomy of a Run
 
@@ -21,25 +25,28 @@ Starting a run creates:
   whole life is typically one long agentic turn in that session.
 
 The spec `prompt` is sent wrapped in run framing: the budget and metering
-cadence, the orchestration hint (Workflow tool / Ultracode), a "you run
-autonomously — interactive questions are auto-denied" note, and an instruction
-to end with a concise result summary (recorded as the run's `result`).
+cadence, the orchestration hint (Workflow tool / Ultracode / work in this
+session), a "you run autonomously — interactive questions are auto-denied"
+note, and an instruction to end with a concise result summary (recorded as
+the run's `result`).
 
 Spec fields:
 
 | Field | Required | Description |
 |-------|----------|-------------|
 | `prompt` | yes | Task instructions, written for an autonomous orchestrating agent |
-| `budget_usd` | yes* | Hard dollar cap (finite, > 0). *Pass `0` to explicitly request an unbudgeted run — honored only with `workflows.allow_unbudgeted: true`. NaN/Infinity are rejected. A budgeted `codex-ultracode` run additionally requires its model to have a `codex.pricing` entry (an unpriceable model would meter $0 and never enforce) |
+| `budget_usd` | yes* | Hard dollar cap (finite, > 0). *Pass `0` to explicitly request an unbudgeted run — honored only with `workflows.allow_unbudgeted: true`. NaN/Infinity are rejected. A budgeted `codex-ultracode` or `antigravity-agent` run additionally requires its model to have a `codex.pricing` or `antigravity.pricing` entry (an unpriceable model would meter $0 and never enforce) |
 | `title` | no | Short human-readable label |
-| `model` | no | Model override (default: the backend's configured model — `agent.model` / `codex.model`) |
+| `model` | no | Model override (default: the backend's configured model — `agent.model` / `codex.model` / `antigravity.model`) |
 | `effort` | no | Reasoning effort override (`low`/`medium`/`high`/`xhigh`/`max`) |
 | `cwd` | no | Working directory for the run's session; must exist (default: `workspace`) |
+| `sandbox` | no | `codex-ultracode` only: the Codex sandbox of the run's session (`read-only`, `workspace-write` or `danger-full-access`; default: `codex.sandbox`). Through `workflow_run_start` and `POST /api/workflow-runs` it must be equal to or stricter than `codex.sandbox`, never looser, and it is refused when `codex.sandbox` is not a known mode (checked when the run is requested; a queued run is not checked again). Example: `workspace-write` for a run that reads untrusted input on an instance with `codex.sandbox: danger-full-access`. `workspace-write` and `read-only` block the network only for the commands that Codex runs: web search (`codex.web_search`) and MCP tools, Nerve's included, work outside the sandbox. They also switch off Ultracode for the run: its workers run as commands of the session, so they cannot reach the token broker on loopback or the model endpoint, or write their journal under `codex.home_dir`, and the run's prompt tells the agent not to start them |
 
 Budget containment: a run's own session cannot call `workflow_run_start`
 or `workflow_run_kill` — nested runs would spend outside the parent's cap
 (and kills don't cascade). Use the in-run orchestration primitives
-(Workflow tool / Ultracode) for parallelism instead.
+(Workflow tool / Ultracode) for parallelism instead; an `antigravity-agent`
+run has none and works in its single session.
 
 ## Engines
 
@@ -47,6 +54,7 @@ or `workflow_run_kill` — nested runs would spend outside the parent's cap
 |--------|---------|------------------|
 | `claude-workflow` | claude | The harness's built-in `Workflow` tool — parallel sub-agents inside the run's own Claude session |
 | `codex-ultracode` | codex | Ultracode multi-agent runs — the managed plugin in the isolated Codex home |
+| `antigravity-agent` | antigravity | Nothing: one agent does the work in the run's own session |
 
 **Pick `claude-workflow`** by default: no extra setup beyond a working Claude
 backend, Anthropic models, and the most accurate mid-turn spend signal (live
@@ -62,6 +70,14 @@ Ultracode's own caps (`codex.ultracode.max_concurrency`, token budget,
 spend is metered from API-equivalent estimates rather than billed dollars
 (see below).
 
+**Pick `antigravity-agent`** for Gemini models. It needs the `antigravity`
+extra and a working Antigravity backend (see [config.md](config.md)). The run
+is a single session: Antigravity's own subagents and `run_workflow` are off,
+as in every Antigravity session. A budgeted run needs an
+`antigravity.pricing` entry for its model. The run's session has no
+`search_web`: Google Search grounding is billed per request, outside the
+token cost that the budget meters.
+
 ## Lifecycle
 
 ```
@@ -75,11 +91,14 @@ pending ──▶ running ──▶ done
 - At most `workflows.max_concurrent_runs` execute at once; excess runs queue
   in `pending` (costing nothing) and dispatch oldest-first as slots free.
 - `done` stores the final message (last 4 KB in the DB row, full text in
-  `result.md`) and notifies with spend vs budget. `failed` stores the error
-  and notifies at high priority. A run also ends `failed` when its last agent
-  turn failed or was interrupted (max turns, an API error, an abort, a crashed
-  runtime); for a run that waits on background work, that is the last turn
-  that ended before the run settled.
+  `result.md`) and notifies with spend vs budget. The notification shows the
+  first 300 characters of the final message's last text block (normally the
+  text after the run's last tool call), so the progress messages before it do
+  not fill the preview. Without such a block, it shows the start of the result.
+  `failed` stores the error and notifies at high priority. A run also ends
+  `failed` when its last agent turn failed or was interrupted (max turns, an
+  API error, an abort, a crashed runtime); for a run that waits on background
+  work, that is the last turn that ended before the run settled.
 - Stopping the run's session directly (web Stop button, `stop_session`) lands
   the run in `killed` with reason "session stopped". Killing via the run API
   is idempotent on already-terminal runs.
@@ -90,7 +109,10 @@ pending ──▶ running ──▶ done
 pass marks any orphaned `pending`/`running` run `failed` ("interrupted by
 nerve restart"), journals the interruption, and sends a high-priority
 notification. Nothing resumes on its own — restart runs explicitly if still
-needed. This is deliberate: a paid job can never burn unmetered.
+needed. This is deliberate: a paid job can never burn unmetered. An
+`antigravity-agent` run's harness exits as soon as Nerve does and makes no
+further model request; a command that the agent had started runs on to its
+own end.
 
 ## Attribution
 
@@ -149,13 +171,17 @@ spent = recorded + live
     since the run started, priced per worker. Attribution is heuristic
     (start time + `cwd` match) — concurrent Codex runs sharing one `cwd` may
     cross-attribute mid-turn; the turn-end fold into recorded cost is exact.
+  - *antigravity-agent*: all of the agent's token usage in the open turn so
+    far, priced from `antigravity.pricing`. It updates on each step and can
+    lag about one model call.
 
 **Meter accuracy.** Recorded cost lands only at turn end, and a run's whole
 life can be one long turn — the live estimates bridge that gap but don't see
 everything (e.g. the orchestrator's own tokens on the Claude side). The
 practical overshoot bound is roughly **one turn's cost** beyond what the live
 estimates catch. Treat a budget as a cap with real teeth, not an accounting
-guarantee to the cent.
+guarantee to the cent. A run that fails keeps the highest spend metered while
+it ran: a runtime that dies mid-turn records no cost for that turn.
 
 Enforcement:
 
@@ -193,7 +219,7 @@ survives session deletion — the journal directory keeps the details.
 
 | Tool | Arguments |
 |------|-----------|
-| `workflow_run_start` | `engine`, `prompt`, `budget_usd` (required); `title`, `model`, `effort`, `cwd` |
+| `workflow_run_start` | `engine`, `prompt`, `budget_usd` (required); `title`, `model`, `effort`, `cwd`, `sandbox` |
 | `workflow_run_status` | `run_id` |
 | `workflow_run_kill` | `run_id`, `reason` |
 | `workflow_run_list` | `status` (`active`, exact status, or empty), `limit` |
@@ -221,7 +247,7 @@ only.
 | Endpoint | Description |
 |----------|-------------|
 | `GET /api/workflow-runs?status=&limit=&offset=` | List runs, newest first (`status`: `active`, exact, or empty) |
-| `POST /api/workflow-runs` | Start a run: `{engine, prompt, budget_usd, title?, model?, effort?, cwd?}` |
+| `POST /api/workflow-runs` | Start a run: `{engine, prompt, budget_usd, title?, model?, effort?, cwd?, sandbox?}` |
 | `GET /api/workflow-runs/{id}` | Run detail (`spec.prompt` trimmed to 500 chars on the wire) |
 | `POST /api/workflow-runs/{id}/kill` | Terminate: `{reason?}`; idempotent on terminal runs |
 | `GET /api/workflow-runs/{id}/journal` | Journal contents: run snapshot, events, result |
@@ -253,14 +279,16 @@ jobs:
       engine: claude-workflow
       prompt: "Audit yesterday's ingest batch under samples/ for ..."
       budget_usd: 10
-      title: Nightly sample audit   # optional — model/effort/cwd too
+      title: Nightly sample audit   # optional — model/effort/cwd/sandbox too
 ```
 
 The block mirrors the REST/MCP spec: `engine`, `prompt`, `budget_usd`
 (required, positive, finite), `title` (defaults to the job id), `model`,
-`effort`, `cwd` (optional). `workflow` takes precedence over
-`prompt`/`prompt_file`. The job is fire-and-forget: the cron log records
-only the launch — no cron session is created, and the run sends its own
+`effort`, `cwd`, `sandbox` (optional). `sandbox` needs `engine:
+codex-ultracode`; it is operator config, so it is not capped by
+`codex.sandbox`. `workflow` takes precedence over `prompt`/`prompt_file`.
+The job is fire-and-forget: the cron log records only the launch — no
+cron session is created, and the run sends its own
 budget/completion/failure notifications. General job fields (schedule,
 gates, enabled) are unchanged — see [cron.md](cron.md).
 

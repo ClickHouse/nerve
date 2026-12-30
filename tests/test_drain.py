@@ -205,6 +205,7 @@ class _FakeDrainEngine:
         self.timeouts: list[float] = []
         self.release = asyncio.Event()
         self.error: Exception | None = None
+        self.stop_accepting_turns = MagicMock()
 
     async def drain(self, timeout: float) -> bool:
         self.timeouts.append(timeout)
@@ -292,13 +293,19 @@ class TestDrainingServer:
         assert server.should_exit
         assert not server.force_exit
 
-    async def test_zero_timeout_exits_at_the_next_tick(self, drain_server):
+    async def test_zero_timeout_exits_at_the_next_tick(self, drain_server, monkeypatch):
         server, engine = drain_server(0)
         server.handle_exit(signal.SIGTERM, None)
         await server.on_tick(1)
         await server._drain_task
         assert server.should_exit
         assert engine.timeouts == []
+
+        async def _connections_closed(self, sockets=None):
+            engine.stop_accepting_turns.assert_called_once()
+
+        monkeypatch.setattr(uvicorn.Server, "shutdown", _connections_closed)
+        await server.shutdown()
 
     async def test_a_failed_drain_still_exits(self, drain_server):
         server, engine = drain_server(30)

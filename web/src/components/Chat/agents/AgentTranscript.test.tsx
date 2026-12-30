@@ -1,4 +1,5 @@
-import { act, render, screen } from '@testing-library/react';
+import { act, render as renderAlone, screen } from '@testing-library/react';
+import type { ReactElement } from 'react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AgentEventItem } from '../../../types/agents';
@@ -23,6 +24,10 @@ const {
   makeAgentStoreSeed, makeTranscriptItems, makeTranscriptState,
 } = await import('../../../test/agentFixtures');
 const { AgentTranscript } = await import('./AgentTranscript');
+const { AppMessageView } = await import('../view/AppMessageView');
+
+// The message components take the environment of the app from its provider.
+const render = (ui: ReactElement) => renderAlone(ui, { wrapper: AppMessageView });
 
 const loadEarlier = vi.fn(async () => {});
 const refreshOutput = vi.fn(async () => {});
@@ -142,6 +147,18 @@ describe('AgentTranscript', () => {
     expect(screen.getByText('Review the parser for edge cases.')).toBeInTheDocument();
     expect(screen.getByText('Found two issues.')).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /^Stop/ })).toBeNull();
+  });
+
+  it('streams the transcript of a Codex sub-agent that has one', () => {
+    const streamed = {
+      ...FX_CODEX, task_id: 'thread-review',
+      controls: { stop: true, transcript: true, output: false, message: false },
+    };
+    seed({ [streamed.id]: makeTranscriptState(makeTranscriptItems(2)) }, [...FX_WAVE, streamed]);
+    render(<AgentTranscript agentId={streamed.id} />);
+    expect(screen.queryByText("This backend doesn't stream subagent transcripts.")).toBeNull();
+    expect(screen.getByText('Step 1: checking the build.')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /^Stop/ })).toBeInTheDocument();
   });
 
   it('asks for the detail of such an agent when it is missing', async () => {

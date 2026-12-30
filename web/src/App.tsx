@@ -5,6 +5,7 @@ import { useAuthStore } from './stores/authStore';
 import { ws } from './api/websocket';
 import { clearUnavailable, stopsApp, useHostedStore } from './api/hosted';
 import { useChatStore } from './stores/chatStore';
+import { useSideQuestionStore } from './stores/sideQuestionStore';
 import { useUIStore } from './stores/uiStore';
 import { useKeyboardShortcuts } from './hooks/useKeyboardShortcuts';
 import { useIsMobile } from './hooks/useMediaQuery';
@@ -39,6 +40,7 @@ import { SettingsPage } from './pages/SettingsPage';
 import { BrowserAlerts } from './components/Notifications/BrowserAlerts';
 import { NotificationToast } from './components/Notifications/NotificationToast';
 import { ImageViewerHost } from './components/ImageViewer/ImageViewerHost';
+import { AppMessageView } from './components/Chat/view/AppMessageView';
 import { SetupBanner } from './components/Setup/SetupBanner';
 import { SetupLanding } from './components/Setup/SetupLanding';
 import { ShortcutsModal } from './components/ShortcutsModal';
@@ -113,8 +115,10 @@ function App() {
   // opening a card doesn't tear the board down.
   const background = (location.state as { background?: Location } | null)?.background;
 
+  // The message components of every page take the app's stores, API
+  // addresses and router from this one provider.
   return (
-    <>
+    <AppMessageView>
       {!hosted && sessionExpired && <SessionExpiredOverlay />}
       {hosted && problem === 'unavailable' && (
         <HostedProblemScreen
@@ -169,7 +173,7 @@ function App() {
       <SetupLanding />
       <SetupBanner />
       <ShortcutsModal />
-    </>
+    </AppMessageView>
   );
 }
 
@@ -235,6 +239,18 @@ function GlobalShortcuts() {
       section: 'global',
       allowInInput: true,
       action: () => useUIStore.getState().toggleShortcutsModal(),
+    },
+    {
+      // The composer and the card take Escape themselves while they have the
+      // focus. After a click on the text of the card, nothing has it.
+      id: 'chat-esc-side-question',
+      combo: { key: 'Escape' },
+      description: 'Close the side question',
+      section: 'chat',
+      when: () => window.location.pathname.startsWith('/chat')
+        && !useUIStore.getState().shortcutsModalOpen
+        && !!useSideQuestionStore.getState().cards[useChatStore.getState().activeSession],
+      action: () => useSideQuestionStore.getState().close(useChatStore.getState().activeSession),
     },
     {
       id: 'global-esc-stop',

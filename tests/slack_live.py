@@ -388,6 +388,10 @@ class RecordingRouter:
     async def get_last_session(self, channel_key: str) -> str | None:
         return self._sessions.get(channel_key)
 
+    async def take_unseen_posts(self, _channel_key: str) -> int:
+        """No other session posts in a thread here."""
+        return 0
+
     async def actor_for_principal(self, _principal_id: Any, display_name: str | None = None) -> None:
         """No person, as in local mode."""
         return None

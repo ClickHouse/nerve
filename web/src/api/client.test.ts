@@ -54,6 +54,17 @@ beforeEach(() => {
 
 afterEach(() => vi.unstubAllGlobals());
 
+it('posts a plan approval without a body unless a model was chosen', async () => {
+  fetchMock.mockImplementation(async () => response(200));
+  const choice = { backend: 'codex', model: 'gpt-6-astra' };
+  await api.approvePlan('plan-1');
+  await api.approvePlan('plan-1', choice);
+  expect(fetchMock.mock.calls[0][1].body).toBeUndefined();
+  expect(fetchMock).toHaveBeenLastCalledWith('/api/plans/plan-1/approve', expect.objectContaining({
+    method: 'POST', body: JSON.stringify(choice),
+  }));
+});
+
 describe('token response ownership', () => {
   it('absorbs a refreshed token for the revision that sent the request', async () => {
     setToken('session-one');

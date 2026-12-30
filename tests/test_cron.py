@@ -73,6 +73,7 @@ def _make_cron_service(timezone_name: str = "UTC") -> CronService:
     config.cron.system_file = MagicMock()
     config.cron.jobs_file = MagicMock()
     config.agent.cron_model = "test-model"
+    config.agent.resolved_cron_backend = "claude"
     config.sessions.cron_session_mode = "per_run"
 
     engine = AsyncMock()
@@ -509,12 +510,16 @@ class TestCatchupMissedJobs:
             _make_cron_log(_hours_ago(6))
         )
 
+        before = datetime.now(timezone.utc)
         await cron_service._catchup_missed_jobs()
 
-        # A catch-up run is the instance's own work.
+        # A catch-up run is the instance's own work, and stands in for the
+        # moment that its gates were asked about: the start of the catch-up.
         cron_service.db.log_cron_start.assert_called_once_with(
-            "overdue-job", attribution=attribution_for(FAKE_SYSTEM_ACTOR),
+            "overdue-job", attribution=attribution_for(FAKE_SYSTEM_ACTOR), as_of=ANY,
         )
+        as_of = cron_service.db.log_cron_start.call_args.kwargs["as_of"]
+        assert before <= as_of <= datetime.now(timezone.utc)
         cron_service.engine.run_cron.assert_called_once()
 
     @pytest.mark.asyncio
@@ -690,6 +695,250 @@ class TestCronJobEffort:
 
 
 # ---------------------------------------------------------------------------
+# CronJob.backend field (per-job agent backend)
+# ---------------------------------------------------------------------------
+
+class TestCronJobBackend:
+    def test_default_empty(self):
+        assert _make_job().backend == ""
+
+    def test_from_dict_default(self):
+        job = CronJob.from_dict({"id": "x", "schedule": "1h", "prompt": "p"})
+        assert job.backend == ""
+
+    def test_from_dict_explicit_is_normalized(self):
+        job = CronJob.from_dict({
+            "id": "x", "schedule": "1h", "prompt": "p", "backend": " Codex ",
+        })
+        assert job.backend == "codex"
+
+    def test_unknown_backend_is_refused(self):
+        with pytest.raises(ValueError, match="'backend' must be one of"):
+            CronJob.from_dict({
+                "id": "x", "schedule": "1h", "prompt": "p", "backend": "gpt",
+            })
+
+    @pytest.mark.parametrize("value", [False, 0])
+    def test_a_yaml_false_backend_is_refused(self, value):
+        """`backend: no` and `backend: off` are False in YAML: a wrong name,
+        not a job without a backend."""
+        with pytest.raises(ValueError, match="'backend' must be one of"):
+            CronJob.from_dict({
+                "id": "x", "schedule": "1h", "prompt": "p", "backend": value,
+            })
+
+    def test_an_empty_backend_key_is_no_backend(self):
+        job = CronJob.from_dict({
+            "id": "x", "schedule": "1h", "prompt": "p", "backend": None,
+        })
+        assert job.backend == ""
+
+    def test_backend_is_refused_on_a_workflow_job(self):
+        with pytest.raises(ValueError, match="does not apply to a workflow job"):
+            CronJob.from_dict({
+                "id": "x", "schedule": "1h", "backend": "codex",
+                "workflow": {
+                    "engine": "codex-ultracode", "prompt": "p", "budget_usd": 1,
+                },
+            })
+
+    def test_round_trips_through_save_load(self, tmp_path):
+        from nerve.cron.jobs import load_jobs, save_jobs
+
+        job = CronJob.from_dict({
+            "id": "x", "schedule": "1h", "prompt": "p", "backend": "codex",
+        })
+        out = tmp_path / "out.yaml"
+        save_jobs([job], out)
+        assert load_jobs(out)[0].backend == "codex"
+
+    @pytest.mark.asyncio
+    async def test_run_without_backend_keeps_the_config_cron_model(self, cron_service):
+        await cron_service._run_job_inner(_make_job())
+
+        kwargs = cron_service.engine.run_cron.call_args.kwargs
+        assert kwargs["backend"] is None
+        assert kwargs["model"] == "test-model"
+
+    @pytest.mark.asyncio
+    async def test_run_with_backend_leaves_the_model_to_the_backend(self, cron_service):
+        """agent.cron_model is a model of the config's cron backend, so it
+        must not go to a backend that the job names."""
+        await cron_service._run_job_inner(_make_job(backend="codex"))
+
+        kwargs = cron_service.engine.run_cron.call_args.kwargs
+        assert kwargs["backend"] == "codex"
+        assert kwargs["model"] is None
+
+    @pytest.mark.asyncio
+    async def test_run_with_backend_and_model_passes_both(self, cron_service):
+        await cron_service._run_job_inner(
+            _make_job(backend="codex", model="some-model"),
+        )
+
+        kwargs = cron_service.engine.run_cron.call_args.kwargs
+        assert kwargs["backend"] == "codex"
+        assert kwargs["model"] == "some-model"
+
+    @pytest.mark.asyncio
+    async def test_persistent_first_chat_is_created_on_the_backend(self, cron_service):
+        await cron_service._run_job_inner(_pers_job(backend="codex"))
+
+        created = cron_service.engine.sessions.get_or_create.call_args.kwargs
+        assert created["backend"] == "codex"
+        kwargs = cron_service.engine.run_persistent_cron.call_args.kwargs
+        assert kwargs["backend"] == "codex"
+        assert kwargs["model"] is None
+
+    @pytest.mark.asyncio
+    async def test_persistent_chat_on_another_backend_is_retired(self, cron_service):
+        """A session never changes its backend, so the job continues in a
+        new chat on the backend it names now."""
+        _map_current(cron_service, "cron:pers", {
+            "connected_at": _hours_ago(1),
+            "sdk_session_id": "sdk-123",
+            "status": "idle",
+            "title": "Cron: pers",
+            "metadata": "{}",
+            "backend": "claude",
+        })
+
+        await cron_service._run_job_inner(
+            _pers_job(context_rotate_hours=24, backend="codex"),
+        )
+
+        kwargs = cron_service.engine.run_persistent_cron.call_args.kwargs
+        assert kwargs["session_id"].startswith("cron:pers:")
+        created = cron_service.engine.sessions.get_or_create.call_args.kwargs
+        assert created["backend"] == "codex"
+        # The old chat was retired as a rotation does it.
+        cron_service.engine.schedule_memorize.assert_awaited_once_with("cron:pers")
+
+    @pytest.mark.asyncio
+    async def test_persistent_chat_on_the_same_backend_is_kept(self, cron_service):
+        _map_current(cron_service, "cron:pers", {
+            "connected_at": _hours_ago(1),
+            "sdk_session_id": "sdk-123",
+            "status": "idle",
+            "backend": "codex",
+        })
+
+        await cron_service._run_job_inner(
+            _pers_job(context_rotate_hours=24, backend="codex"),
+        )
+
+        kwargs = cron_service.engine.run_persistent_cron.call_args.kwargs
+        assert kwargs["session_id"] == "cron:pers"
+        cron_service.engine.schedule_memorize.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_persistent_job_whose_backend_was_cleared_starts_a_new_chat(
+        self, cron_service,
+    ):
+        """A job without a backend runs on agent.cron_backend with
+        agent.cron_model, so a chat left on the backend it named before is
+        retired."""
+        _map_current(cron_service, "cron:pers", {
+            "connected_at": _hours_ago(1),
+            "sdk_session_id": "sdk-123",
+            "status": "idle",
+            "backend": "codex",
+        })
+
+        await cron_service._run_job_inner(_pers_job(context_rotate_hours=24))
+
+        kwargs = cron_service.engine.run_persistent_cron.call_args.kwargs
+        assert kwargs["session_id"].startswith("cron:pers:")
+        assert kwargs["backend"] is None
+        assert kwargs["model"] == "test-model"
+        created = cron_service.engine.sessions.get_or_create.call_args.kwargs
+        assert created["backend"] is None
+        cron_service.engine.schedule_memorize.assert_awaited_once_with("cron:pers")
+
+    @pytest.mark.asyncio
+    async def test_persistent_job_without_backend_keeps_a_chat_on_the_cron_backend(
+        self, cron_service,
+    ):
+        """Dropping a `backend` equal to agent.cron_backend changes nothing."""
+        cron_service.config.agent.resolved_cron_backend = "codex"
+        _map_current(cron_service, "cron:pers", {
+            "connected_at": _hours_ago(1),
+            "sdk_session_id": "sdk-123",
+            "status": "idle",
+            "backend": "codex",
+        })
+
+        await cron_service._run_job_inner(_pers_job(context_rotate_hours=24))
+
+        kwargs = cron_service.engine.run_persistent_cron.call_args.kwargs
+        assert kwargs["session_id"] == "cron:pers"
+        cron_service.engine.schedule_memorize.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("named, kept", [("claude", True), ("codex", False)])
+    async def test_a_chat_without_a_stored_backend_is_a_claude_chat(
+        self, cron_service, named, kept,
+    ):
+        """A session row from before the backend column has no backend."""
+        _map_current(cron_service, "cron:pers", {
+            "connected_at": _hours_ago(1),
+            "sdk_session_id": "sdk-123",
+            "status": "idle",
+            "title": "Cron: pers",
+            "metadata": "{}",
+            "backend": None,
+        })
+
+        await cron_service._run_job_inner(
+            _pers_job(context_rotate_hours=24, backend=named),
+        )
+
+        kwargs = cron_service.engine.run_persistent_cron.call_args.kwargs
+        assert (kwargs["session_id"] == "cron:pers") is kept
+
+    @pytest.mark.asyncio
+    async def test_new_chat_after_a_backend_change_gets_the_full_prompt(
+        self, cron_service,
+    ):
+        """Like the first run after a context rotation, not the short
+        reminder of a resumed chat."""
+        _map_current(cron_service, "cron:pers", {
+            "connected_at": _hours_ago(1),
+            "sdk_session_id": "sdk-123",
+            "status": "idle",
+            "title": "Cron: pers",
+            "metadata": "{}",
+            "backend": "claude",
+        })
+
+        await cron_service._run_job_inner(
+            _pers_job(context_rotate_hours=24, backend="codex", reminder_mode=True),
+        )
+
+        kwargs = cron_service.engine.run_persistent_cron.call_args.kwargs
+        assert kwargs["session_id"].startswith("cron:pers:")
+        assert kwargs["prompt"].startswith("do stuff")
+
+    @pytest.mark.asyncio
+    async def test_manual_rotation_creates_the_chat_on_the_job_backend(self, cron_service):
+        cron_service._jobs = [_pers_job(context_rotate_hours=0, backend="codex")]
+        _map_current(cron_service, "cron:pers", {
+            "connected_at": _hours_ago(1),
+            "sdk_session_id": "sdk-123",
+            "status": "idle",
+            "title": "Cron: pers",
+            "metadata": "{}",
+            "backend": "codex",
+        })
+
+        result = await cron_service.rotate_session("pers")
+
+        assert result["rotated"] is True
+        created = cron_service.engine.sessions.get_or_create.call_args.kwargs
+        assert created["backend"] == "codex"
+
+
+# ---------------------------------------------------------------------------
 # Job lock (concurrent run serialization)
 # ---------------------------------------------------------------------------
 
@@ -807,6 +1056,8 @@ class TestRotation:
             # own tests (test_attribution.py, test_schedule_attribution.py);
             # this one is about rotation.
             actor=ANY, cause=ANY, origin=cron_origin("pers"),
+            # The job names no backend: the config's cron backend.
+            backend=None,
         )
         cron_service.db.set_channel_session.assert_awaited_once_with(
             "cron:pers", session_id,
@@ -1081,7 +1332,7 @@ class TestRunGates:
         await cron_service._run_job_inner(job)
 
         cron_service.db.log_cron_start.assert_called_once_with(
-            "planner", attribution=attribution_for(FAKE_SYSTEM_ACTOR),
+            "planner", attribution=attribution_for(FAKE_SYSTEM_ACTOR), as_of=None,
         )
         cron_service.engine.run_cron.assert_called_once()
 
@@ -1457,6 +1708,17 @@ class TestAnEntryOfAnEarlierRelease:
     and is never brought up to date. The files are the ones earlier releases
     wrote for a worker."""
 
+    # Both files hold the memory-maintenance prompt from before the job
+    # trimmed MEMORY.md, which a load also names.
+    MEMORY_MAINTENANCE = (
+        "Cron job memory-maintenance: its prompt in system.yaml is "
+        "what an earlier release shipped; the job is loaded with this release's"
+    )
+    MEMORY_MAINTENANCE_IN_JOBS = (
+        "Cron job memory-maintenance: its prompt in jobs.yaml is "
+        "what an earlier release shipped; the job is loaded as that file has it"
+    )
+
     @staticmethod
     def _before() -> list[dict]:
         return yaml.safe_load(_BEFORE_DAILY.read_text(encoding="utf-8"))["jobs"]
@@ -1503,8 +1765,8 @@ class TestAnEntryOfAnEarlierRelease:
         # reviser's prompts changed too: the three are brought up to date.
         earlier = {line.split(":")[0].removeprefix("Cron job ") for line in said}
         assert earlier == (
-            {"skill-extractor"} if file is _BEFORE_DAILY
-            else {"skill-extractor", "skill-reviser", "task-planner"}
+            {"skill-extractor", "memory-maintenance"} if file is _BEFORE_DAILY
+            else {"skill-extractor", "skill-reviser", "task-planner", "memory-maintenance"}
         )
         # The file's other keys, and every other job, are as the file has them.
         assert job.enabled is before["skill-extractor"]["enabled"]
@@ -1613,9 +1875,10 @@ class TestAnEntryOfAnEarlierRelease:
         assert job.schedule == "0 */12 * * *" and "(max 2)" in job.prompt
         assert job.description.startswith("Every 12 hours")
         assert said == [
+            self.MEMORY_MAINTENANCE,
             "Cron job skill-extractor: its description, prompt, schedule in jobs.yaml are "
             "what an earlier release shipped; the job is loaded as that file has it "
-            "(this release ships schedule 0 5 * * *)"
+            "(this release ships schedule 0 5 * * *)",
         ]
 
     def test_an_earlier_prompt_in_jobs_yaml_is_named_beside_a_schedule_of_its_own(self, tmp_path, caplog):
@@ -1625,8 +1888,9 @@ class TestAnEntryOfAnEarlierRelease:
 
         assert loaded["skill-extractor"].schedule == "0 9 * * 1" and "(max 2)" in loaded["skill-extractor"].prompt
         assert said == [
+            self.MEMORY_MAINTENANCE,
             "Cron job skill-extractor: its description, prompt in jobs.yaml are "
-            "what an earlier release shipped; the job is loaded as that file has it"
+            "what an earlier release shipped; the job is loaded as that file has it",
         ]
 
     def test_the_earlier_schedule_can_be_chosen_in_jobs_yaml(self, tmp_path, caplog):
@@ -1637,7 +1901,7 @@ class TestAnEntryOfAnEarlierRelease:
             loaded, said = _loaded_and_said(caplog, tmp_path, _BEFORE_DAILY, [mine])
 
             assert (loaded["skill-extractor"].schedule, loaded["skill-extractor"].prompt) == ("0 */12 * * *", prompt)
-            assert not said
+            assert said == [self.MEMORY_MAINTENANCE]
 
     def test_a_jobs_yaml_entry_that_does_not_load_replaces_nothing(self, tmp_path, caplog):
         """It has no prompt. The system.yaml entry runs, brought up to date."""
@@ -1648,7 +1912,8 @@ class TestAnEntryOfAnEarlierRelease:
         job = loaded["skill-extractor"]
         assert job.metadata["_source"] == "system"
         assert (job.schedule, job.prompt) == (self._shipped()["schedule"], self._shipped()["prompt"])
-        assert len(said) == 1 and "in system.yaml are" in said[0]
+        assert said[0] == self.MEMORY_MAINTENANCE
+        assert len(said) == 2 and "skill-extractor" in said[1] and "in system.yaml are" in said[1]
 
     def test_built_in_jobs_kept_in_jobs_yaml_alone_are_loaded_as_written_too(self, tmp_path, caplog):
         """An old install with every job in jobs.yaml and no system.yaml."""
@@ -1660,7 +1925,7 @@ class TestAnEntryOfAnEarlierRelease:
         loaded, said = _loaded_and_said(caplog, tmp_path, None, _BEFORE_DAILY)
 
         assert loaded["skill-extractor"].schedule == "0 */12 * * *" and "(max 2)" in loaded["skill-extractor"].prompt
-        assert said == [line]
+        assert said == [self.MEMORY_MAINTENANCE_IN_JOBS, line]
 
         # Every entry of that file is loaded, two with one id too: each is
         # spoken of, whichever of them the scheduler then runs.
@@ -1735,6 +2000,8 @@ class TestTheSchedulerWritesTheSystemFile:
         jobs = {job["id"]: job for job in yaml.safe_load(system.read_text(encoding="utf-8"))["jobs"]}
         assert jobs["skill-extractor"]["schedule"] == "0 5 * * *"
         assert sorted(_said(caplog)) == [
+            "Cron job memory-maintenance: its prompt in system.yaml was "
+            "what an earlier release shipped; the file now has this release's",
             "Cron job skill-extractor: its description, prompt, schedule in system.yaml were "
             "what an earlier release shipped; the file now has this release's",
             "Cron job skill-reviser: its prompt in system.yaml was "

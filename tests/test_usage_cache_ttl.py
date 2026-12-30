@@ -254,6 +254,30 @@ class TestPricing:
             == usage.MODEL_PRICING["sonnet-5"]
         )
 
+    def test_opus_5_6_and_sonnet_5_6_rates(self):
+        # Published prices on the release day (2026-12-21), the 5.5 rates.
+        # Opus 5.6: $4/MTok in, $20/MTok out, cache reads at 0.05x = $0.20,
+        # 5m write $5, 1h write $8. Sonnet 5.6: $2 in, $10 out, cache reads
+        # at 0.05x = $0.10, 5m write $2.50, 1h write $4.
+        from nerve.db.usage import _get_pricing
+        assert _get_pricing("claude-opus-5-6")[:5] == (4, 20, 0.20, 5.00, 8.00)
+        assert _get_pricing("claude-sonnet-5-6")[:5] == (2, 10, 0.10, 2.50, 4.00)
+
+    def test_5_6_models_do_not_resolve_to_the_bare_5_rows(self, monkeypatch):
+        # "opus-5" and "sonnet-5" are substrings of the 5.6 ids, and those
+        # rows hold other rates ($5/$25 for Opus 5, $0.20 cache reads for
+        # Sonnet 5). Rows can share rates, so a marker value shows which key
+        # matched.
+        from nerve.db import usage
+        marker = (1.0, 2.0, 3.0, 4.0, 5.0, 6.0)
+        for key in ("opus-5-6", "sonnet-5-6"):
+            monkeypatch.setitem(usage.MODEL_PRICING, key, marker)
+            assert usage._get_pricing(f"claude-{key}") == marker
+            assert usage._get_pricing(f"global.anthropic.claude-{key}") == marker
+        for key in ("opus-5-5", "opus-5", "sonnet-5-5", "sonnet-5"):
+            assert usage._get_pricing(f"claude-{key}") == usage.MODEL_PRICING[key]
+            assert usage._get_pricing(f"claude-{key}") != marker
+
     def test_opus_4_5_does_not_bleed_into_opus_5(self):
         # "opus-5" must not substring-match claude-opus-4-5 (or vice versa).
         from nerve.db.usage import MODEL_PRICING, _get_pricing

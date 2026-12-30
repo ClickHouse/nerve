@@ -39,6 +39,11 @@ FAKE_CODEX_MODE env var:
   resume_usage — after the thread/resume response, sends the restored
                  usage of the thread for an earlier turn; the turn then
                  sends those counts again (a retry) before its one response
+  persistent   — model/list adds ``fake-long``, which lists the effort
+                 ``persistent`` (0.177). The turn is one of Persistent
+                 mode: a progress note, a message of the asynchronous
+                 message tool (whole, no deltas), a ``sleep`` item of 0.4 s
+                 with nothing sent while it is open, then the final answer
 
 The process also mirrors received config overrides (argv --config k=v)
 back in the initialize response under _fake.configOverrides so tests can
@@ -49,12 +54,20 @@ named model/list entries an ``availableAccessPrograms`` of that value, as
 a newer codex-cli does (0.164). Unset, no entry has the key (the 0.153
 shape).
 
+FAKE_CODEX_MCP_SERVERS (names, comma-separated) are the MCP servers that
+mcpServerStatus/list reports. Unset, there are none.
+
 FAKE_CODEX_SAVED_DAYBREAK (JSON: true, false or null) is what the thread
 of a thread/resume or thread/fork answer has saved as ``daybreakEnabled``
 (0.164). Unset, the thread has no such key (the 0.153 shape).
 
 FAKE_CODEX_VERSION is the version that ``--version`` reports (0.153.3
 when unset).
+
+``debug models --bundled`` prints a small bundled catalog in the shape of
+codex-cli 0.172 (``BUNDLED_CATALOG``). With a ``model_catalog_json``
+override, model/list adds the entries of that file that it does not list
+already, as codex-cli loads such a file in place of its bundled catalog.
 
 Every request is appended to ``$CODEX_HOME/requests.jsonl`` as
 ``{"method", "params"}``, so tests can assert what nerve sent and what it
@@ -71,6 +84,44 @@ import time
 
 if "--version" in sys.argv:
     print(f"codex-cli {os.environ.get('FAKE_CODEX_VERSION') or '0.153.3'}")
+    raise SystemExit(0)
+
+
+def _levels(*names):
+    return [{"effort": n, "description": n} for n in names]
+
+
+BUNDLED_CATALOG = [
+    {"slug": "gpt-5.6-sol", "display_name": "GPT-5.6-Sol", "visibility": "list",
+     "priority": 8, "default_reasoning_level": "low",
+     "supported_reasoning_levels": _levels("low", "medium", "high", "xhigh", "max", "ultra"),
+     "upgrade": {"model": "gpt-6-sol", "migration_markdown": "Meet GPT-6 Sol"},
+     "service_tiers": [{"id": "priority", "name": "Fast"}],
+     "additional_speed_tiers": ["fast"],
+     "base_instructions": "You are Codex (5.6 Sol)."},
+    {"slug": "gpt-6-sol", "display_name": "GPT-6-Sol", "visibility": "list",
+     "priority": 6, "default_reasoning_level": "medium",
+     "supported_reasoning_levels": _levels("low", "medium", "high", "xhigh", "max", "ultra"),
+     "upgrade": None, "default_service_tier": "priority",
+     "service_tiers": [{"id": "priority", "name": "Fast"}],
+     "additional_speed_tiers": ["fast"],
+     "base_instructions": "You are Codex (6 Sol)."},
+    {"slug": "gpt-daybreak-red-latest", "display_name": "Daybreak Red",
+     "visibility": "hide", "priority": 12, "default_reasoning_level": "medium",
+     "supported_reasoning_levels": _levels("low", "medium", "high", "xhigh", "max", "ultra"),
+     "context_window": 372000, "max_context_window": 372000,
+     "model_specialty": "cyber", "base_instructions": "You are Codex (Red)."},
+    {"slug": "codex-auto-review", "display_name": "Auto review", "visibility": "hide",
+     "priority": 30, "default_reasoning_level": "low",
+     "supported_reasoning_levels": _levels("low"),
+     "base_instructions": "Review."},
+]
+
+if sys.argv[1:4] == ["debug", "models", "--bundled"]:
+    if os.environ.get("FAKE_CODEX_NO_BUNDLED"):
+        print("error: unrecognized subcommand 'debug'", file=sys.stderr)
+        raise SystemExit(2)
+    print(json.dumps({"models": BUNDLED_CATALOG}))
     raise SystemExit(0)
 
 MODE = os.environ.get("FAKE_CODEX_MODE", "basic")
@@ -121,11 +172,33 @@ def _config_overrides() -> list[str]:
     return out
 
 
+def _catalog_file_entries() -> list[dict]:
+    """The model/list entries of a ``model_catalog_json`` override."""
+    for value in _config_overrides():
+        if value.startswith("model_catalog_json="):
+            path = json.loads(value.split("=", 1)[1])
+            with open(path) as fh:
+                models = json.load(fh)["models"]
+            return [
+                {"id": m["slug"], "model": m["slug"],
+                 "hidden": m.get("visibility") != "list",
+                 "supportedReasoningEfforts": [
+                     {"reasoningEffort": level["effort"]}
+                     for level in m.get("supported_reasoning_levels") or []
+                 ]}
+                for m in models
+            ]
+    return []
+
+
 def _log_request(method: str, params) -> None:
     home = os.environ.get("CODEX_HOME")
     if home:
         with open(os.path.join(home, "requests.jsonl"), "a") as fh:
-            fh.write(json.dumps({"method": method, "params": params}) + "\n")
+            entry = {"method": method, "params": params}
+            if method == "initialize":
+                entry["config"] = _config_overrides()
+            fh.write(json.dumps(entry) + "\n")
 
 
 def _resumed_thread(thread_id: str) -> dict:
@@ -340,6 +413,39 @@ def run_turn(thread_id: str, turn_id: str) -> None:
         _completed(turn_id, thread_id)
         return
 
+    if MODE == "persistent":
+        base = {"threadId": thread_id, "turnId": turn_id}
+
+        def message(item_id: str, text: str, **fields) -> dict:
+            return {**base, "item": {
+                "id": item_id, "type": "agentMessage", "text": text, **fields,
+            }}
+
+        notify("turn/started", {"threadId": thread_id,
+                                "turn": {"id": turn_id, "status": "inProgress", "items": []}})
+        notify("item/started", message("m1", "", phase="commentary"))
+        notify("item/agentMessage/delta", {**base, "itemId": "m1", "delta": "On it."})
+        notify("item/completed", message("m1", "On it.", phase="commentary"))
+        sent = message("call_1", "Half done.", phase="final_answer", delivery="async")
+        notify("item/started", sent)
+        notify("item/completed", sent)
+        started_ms = int(time.time() * 1000)
+        sleep = {"id": "call_2", "type": "sleep", "durationMs": 400,
+                 "startedAtMs": started_ms, "completedAtMs": None}
+        notify("item/started", {**base, "item": sleep, "startedAtMs": started_ms})
+        time.sleep(0.4)
+        ended_ms = int(time.time() * 1000)
+        notify("item/completed", {
+            **base, "item": {**sleep, "completedAtMs": ended_ms},
+            "completedAtMs": ended_ms,
+        })
+        notify("item/started", message("m2", "", phase="final_answer"))
+        notify("item/agentMessage/delta", {**base, "itemId": "m2", "delta": "All done."})
+        notify("item/completed", message("m2", "All done.", phase="final_answer"))
+        _usage(turn_id, thread_id)
+        _completed(turn_id, thread_id)
+        return
+
     if MODE in ("failed_turn", "cyber_refusal"):
         error = {"message": "model exploded"}
         if MODE == "cyber_refusal":
@@ -354,6 +460,37 @@ def run_turn(thread_id: str, turn_id: str) -> None:
         return
 
     _usage(turn_id, thread_id)
+    _completed(turn_id, thread_id)
+
+
+def run_compact(thread_id: str, turn_id: str) -> None:
+    """The turn of ``thread/compact/start`` as codex-cli 0.177.4 sends it:
+    the usage of the thread again, the compact's own model call, then the
+    estimate of the new context, which leaves ``total`` as it is."""
+    ids = {"threadId": thread_id, "turnId": turn_id}
+    item = {"id": "compact1", "type": "contextCompaction"}
+    call = _tokens(134_000, 131_000, 500)
+
+    def usage(total: dict, last: dict) -> None:
+        notify("thread/tokenUsage/updated", {**ids, "tokenUsage": {
+            "total": total, "last": last, "modelContextWindow": 272000,
+        }})
+
+    # The end of an earlier turn, late.
+    _completed("turn_earlier", thread_id)
+    notify("turn/started", {"threadId": thread_id, "turn": {
+        "id": turn_id, "status": "inProgress", "items": [],
+    }})
+    notify("item/started", {**ids, "item": item})
+    usage(_RESTORED_USAGE["total"], _RESTORED_USAGE["last"])
+    if "interrupt" in MODE:
+        _interrupted.wait(timeout=30)
+        _completed(turn_id, thread_id, status="interrupted")
+        return
+    total = {k: _RESTORED_USAGE["total"][k] + call[k] for k in call}
+    usage(total, call)
+    usage(total, {**_tokens(0, 0, 0), "totalTokens": 11_000})
+    notify("item/completed", {**ids, "item": item})
     _completed(turn_id, thread_id)
 
 
@@ -420,6 +557,15 @@ def main() -> None:
                  "hidden": True,
                  "supportedReasoningEfforts": _efforts("low", "medium", "high")},
             ]
+            if MODE == "persistent":
+                catalog.append({
+                    "id": "fake-long", "model": "fake-long", "hidden": False,
+                    "supportedReasoningEfforts": full + _efforts("persistent"),
+                })
+            listed = {entry["id"] for entry in catalog}
+            for entry in _catalog_file_entries():
+                if entry["id"] not in listed:
+                    catalog.append(entry)
             if not (msg.get("params") or {}).get("includeHidden"):
                 catalog = [m for m in catalog if not m["hidden"]]
             for entry in catalog:
@@ -441,13 +587,15 @@ def main() -> None:
                 respond_error(req_id, -32600, "no rollout found for thread")
             elif MODE == "resume_auth_fail":
                 respond_error(req_id, 401, "authentication expired")
+            elif method == "thread/fork" and msg["params"].get("ephemeral"):
+                respond(req_id, {"thread": {"id": "th_side", "ephemeral": True}})
             elif method == "thread/fork" and msg["params"].get("lastTurnId"):
                 respond(req_id, {
                     "thread": _resumed_thread("fork:" + msg["params"]["lastTurnId"]),
                 })
             else:
                 respond(req_id, {"thread": _resumed_thread(msg["params"]["threadId"])})
-                if MODE == "resume_usage" and method == "thread/resume":
+                if "resume_usage" in MODE and method == "thread/resume":
                     notify("thread/tokenUsage/updated", {
                         "threadId": msg["params"]["threadId"],
                         "turnId": "turn_old",
@@ -467,7 +615,21 @@ def main() -> None:
             threading.Thread(
                 target=run_turn, args=(thread_id, turn_id), daemon=True,
             ).start()
+        elif method == "mcpServerStatus/list":
+            names = os.environ.get("FAKE_CODEX_MCP_SERVERS", "")
+            respond(req_id, {"data": [{"name": n} for n in names.split(",") if n]})
+        elif method == "thread/compact/start":
+            respond(req_id, {})
+            threading.Thread(
+                target=run_compact,
+                args=(msg["params"]["threadId"], "turn_compact"),
+                daemon=True,
+            ).start()
         elif method == "turn/interrupt":
+            home = os.environ.get("CODEX_HOME")
+            if home:
+                with open(os.path.join(home, "last_interrupt.json"), "w") as fh:
+                    json.dump(msg["params"], fh)
             respond(req_id, {})
             _interrupted.set()
         elif method == "thread/metadata/update" and MODE == "metadata_update_fail":

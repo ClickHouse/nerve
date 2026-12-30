@@ -1,8 +1,8 @@
 {
-  "codex_cli_version": "0.172.0",
+  "codex_cli_version": "0.177.4",
   "generated_with": "codex app-server generate-json-schema",
-  "verified_date": "2026-11-26",
-  "canonical_v2_schema_sha256": "604ceee5f910a6d83ce9b334c61f70ab8e3bbaddf7cf24fdf17ed19c33c9d7e1",
+  "verified_date": "2026-12-14",
+  "canonical_v2_schema_sha256": "16b1e6e82c7bb462e1a34e4816318a8b6edb2254be6e87de7557f8a0cdc3fc08",
   "required_methods": [
     "initialize",
     "account/read",
@@ -14,5 +14,5 @@
     "turn/start",
     "turn/interrupt"
   ],
-  "notes": "Canonical JSON hash is stable across generator output ordering. Regenerate with scripts/check_codex_schema.py when changing the tested CLI range. 0.171.0 -> 0.172.0: 2 definitions added (DaybreakAvailability, ThreadRealtimeSessionInputReason), 6 changed (10 with --experimental), none removed. No client method, notification or server request is added or removed. The changes are additive or optional: ModelAccessPrograms.daybreakAvailability (cyber is still required; nerve reads only cyber), new CodexErrorInfo values apiKeySpendLimitExceeded, projectSpendLimitExceeded and organizationSpendLimitExceeded (cyberPolicy unchanged), LoginAccountParams and BedrockSetupParams providerId (nerve logs in with apiKey), AppToolConfig.approvals_reviewer, realtime items (nerve opts out of realtime notifications); with --experimental also Thread.daybreakProgramPropagationEnrolled, ThreadStartParams.daybreakProgramPropagationEnrolled (nerve does not send it, so the server uses its configured rule) and ThreadSampleParams.model. TurnStartParams, ThreadResumeParams, ThreadForkParams and the model/list entries are unchanged."
+  "notes": "Canonical JSON hash is stable across generator output ordering. Regenerate with scripts/check_codex_schema.py when changing the tested CLI range. 0.172.0 -> 0.177.4: 13 definitions added (25 with --experimental), 23 changed (36), 1 removed (WebSearchProvider, with Config.client_search_provider; nerve reads neither). No client method, server request or client notification is removed. Added: the server notification thread/sample/textDelta (nerve does not start thread samples), and with --experimental the client methods account/voiceSettings/read and write, fs/createUniqueDirectory, thread/environment/attach and thread/metadata/list. The changes in shapes that nerve uses are additive or optional: Turn.clientTurnId, ThreadItem image generation imageMetadata, GetAccountRateLimitsParams.threadId (nerve sends {}), AgentMessageModeration.promptWellbeingResults, new PlanType values; with --experimental ThreadStartParams, ThreadResumeParams and ThreadForkParams.useSearchMcp and new descriptions of environments and of TurnStartParams/TurnSteerParams.additionalContext (nerve sends neither). ApprovalsReviewer now defaults to auto_review for eligible OpenAI sessions (workspace-write with on-request or granular), so nerve sends approvalsReviewer user on thread/start, thread/resume and thread/fork (the field is in every schema from 0.153.1). From 0.175.0, -c/--config accepts only the config keys of a frozen list, and app-server skips that check; every key that nerve passes (model_provider, model_providers.*, model_catalog_json, mcp_servers.*) is on it. TurnStartParams and the model/list entries are otherwise unchanged."
 }

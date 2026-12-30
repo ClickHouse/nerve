@@ -31,12 +31,14 @@ from nerve.channels.archives import (
     extract_zip,
 )
 from nerve.channels.base import (
+    ALSO_TO_CHANNEL_NEEDS_THREAD,
     BaseChannel,
     ChannelCapability,
     ChannelConstraints,
     InboundMessage,
     ObservedMessage,
     OutboundMessage,
+    OutboundRefused,
 )
 from nerve.channels.observation import ObservationPolicy
 from nerve.channels.slack_access import SlackAccessPolicy
@@ -60,6 +62,8 @@ from nerve.config import (
 )
 
 if TYPE_CHECKING:
+    import httpx
+
     from nerve.channels.router import ChannelRouter
 
 logger = logging.getLogger(__name__)
@@ -116,6 +120,9 @@ _MAX_INFLIGHT = 100
 # session card's ``sessstar:`` toggle, which flips whatever the row holds —
 # a picker has to set the state the command asked for.
 _STAR_ACTION_PREFIX = "starpick:"
+
+# Private files are on these domains and their subdomains.
+_SLACK_FILE_DOMAINS = ("slack.com", "slack-gov.com")
 
 # Message subtypes that are not a person talking. ``file_share`` and
 # ``thread_broadcast`` are absent on purpose: the first is a real message that
@@ -213,6 +220,20 @@ def _describe_slack_files(files: list[dict[str, Any]]) -> str:
     return " ".join(
         f"[File: {f.get('name') or 'unnamed'}]" for f in files
     )
+
+
+async def _require_slack_host(request: httpx.Request) -> None:
+    """Refuse a file request that does not go to Slack over HTTPS.
+
+    The request carries the bot token, and the URL of an attachment can name
+    any host. As a request hook, this also checks the target of each redirect.
+    """
+    url = request.url
+    if url.scheme != "https" or not any(
+        url.host == domain or url.host.endswith(f".{domain}")
+        for domain in _SLACK_FILE_DOMAINS
+    ):
+        raise ValueError("not an HTTPS URL on a Slack host")
 
 
 def slack_ts_to_iso(ts: str) -> str:
@@ -337,6 +358,7 @@ class SlackChannel(BaseChannel):
             | ChannelCapability.TYPING_INDICATOR
             | ChannelCapability.REACTIONS
             | ChannelCapability.SEND_FILES
+            | ChannelCapability.ALSO_TO_CHANNEL
         )
         if self.config.slack.stream_mode == "partial":
             caps |= ChannelCapability.STREAMING
@@ -1025,15 +1047,29 @@ class SlackChannel(BaseChannel):
         running a session for — otherwise adding the bot to a busy channel
         would start an agent turn for every remark in it.
         """
-        if channel_type == "im":
-            return True
-        if event.get("type") == "app_mention":
-            return True
-        if self._bot_user_id and f"<@{self._bot_user_id}>" in (event.get("text") or ""):
+        if self._written_to_agent(event, channel_type):
             return True
         if event.get("thread_ts"):
             return bool(await self.router.get_last_session(channel_key))
         return False
+
+    def _written_to_agent(self, event: dict[str, Any], channel_type: str) -> bool:
+        """Whether a message is a direct message or mentions the bot.
+
+        A message that continues a thread starts a turn without either (see
+        :meth:`_should_answer`). Its turn often needs no answer, and its
+        text does not show that the mention is missing: the bot's own
+        mention is stripped from every message, with a label or without
+        (:func:`slack_to_plain`).
+        """
+        if channel_type == "im":
+            return True
+        if event.get("type") == "app_mention":
+            return True
+        if not self._bot_user_id:
+            return False
+        text = event.get("text") or ""
+        return f"<@{self._bot_user_id}>" in text or f"<@{self._bot_user_id}|" in text
 
     @property
     def observation(self) -> ObservationPolicy:
@@ -1263,6 +1299,11 @@ class SlackChannel(BaseChannel):
             session_id=session_id,
             metadata=metadata,
             conversation_title=next(iter(conversation.names), ""),
+            # A reply that goes to the session of a notification card is
+            # written to the agent too. Any other reply in a thread often
+            # needs no answer: the router then posts no placeholder and
+            # names the no_reply tool.
+            written_to_agent=bool(session_id) or self._written_to_agent(event, channel_type),
         )
 
         try:
@@ -1279,10 +1320,12 @@ class SlackChannel(BaseChannel):
                 if msg.session_id is None:
                     raise
                 # The notification's session closed after the check. The
-                # message goes once more, to where it goes without a card.
+                # message goes once more, to where it goes without a card,
+                # and is written to the agent only as a message without one.
                 target = format_target(channel_id, thread_ts)
                 msg.channel_key, msg.sender_id = f"slack:{target}", target
                 msg.session_id = None
+                msg.written_to_agent = self._written_to_agent(event, channel_type)
                 self._cache_message(
                     ts, target,
                     slack_to_plain(event.get("text") or "", self._bot_user_id),
@@ -1363,6 +1406,8 @@ class SlackChannel(BaseChannel):
             sender_id=target,
             text=text,
             metadata={},
+            # A reaction often needs no answer: see written_to_agent.
+            written_to_agent=False,
         )
         try:
             await self.router.handle_message(msg)
@@ -1382,7 +1427,10 @@ class SlackChannel(BaseChannel):
 
         try:
             token = self._active_bot_token or self.config.slack.bot_token
-            async with httpx.AsyncClient(timeout=30.0) as client:
+            async with httpx.AsyncClient(
+                timeout=30.0,
+                event_hooks={"request": [_require_slack_host]},
+            ) as client:
                 resp = await client.get(
                     url,
                     headers={"Authorization": f"Bearer {token}"},
@@ -1508,6 +1556,7 @@ class SlackChannel(BaseChannel):
 
     async def _post(
         self, target: str, text: str, blocks: list[dict] | None = None,
+        *, also_to_channel: bool = False,
     ) -> str | None:
         """Post one message to a target. Returns its ts.
 
@@ -1517,9 +1566,13 @@ class SlackChannel(BaseChannel):
         will either drop the agent's reply or record an undelivered
         notification as delivered. Callers that genuinely want best-effort
         catch it themselves.
+
+        With *also_to_channel*, a reply in a thread is one that Slack shows
+        in the channel as well ("Also send to #channel").
         """
         web = self._available_web()
         channel_id, thread_ts = parse_target(target)
+        broadcast = {"reply_broadcast": True} if also_to_channel and thread_ts else {}
         resp = await web.chat_postMessage(
             channel=channel_id,
             text=text,
@@ -1527,6 +1580,7 @@ class SlackChannel(BaseChannel):
             thread_ts=thread_ts,
             unfurl_links=False,
             unfurl_media=False,
+            **broadcast,
         )
         return resp.get("ts")
 
@@ -1721,16 +1775,26 @@ class SlackChannel(BaseChannel):
         streaming placeholder; swallowing it loses the whole turn. An
         unavailable channel is one of those failures.
 
-        Returns the thread target of the first chunk.
+        Returns the thread target of the first chunk, which
+        ``message.thread_target`` holds from the first post on.
+
+        With ``message.also_to_channel``, the first chunk is a reply that the
+        channel shows as well. A target without a thread is refused.
         """
         self._available_web()
+        message.thread_target = None
+        channel_id, thread_ts = parse_target(message.target)
+        if message.also_to_channel and not thread_ts:
+            raise OutboundRefused(ALSO_TO_CHANNEL_NEEDS_THREAD)
         first_ts = None
-        for chunk in split_message(_md_to_slack(message.text), MAX_MSG_LEN):
-            ts = await self._post(message.target, chunk)
+        for index, chunk in enumerate(split_message(_md_to_slack(message.text), MAX_MSG_LEN)):
+            ts = await self._post(
+                message.target, chunk, also_to_channel=message.also_to_channel and index == 0,
+            )
             if ts:
                 self._cache_message(ts, message.target, slack_to_plain(chunk))
                 first_ts = first_ts or ts
-        channel_id, thread_ts = parse_target(message.target)
+                message.thread_target = f"{channel_id}:{thread_ts or first_ts}"
         thread = thread_ts or first_ts
         return f"{channel_id}:{thread}" if thread else None
 
@@ -1813,8 +1877,13 @@ class SlackChannel(BaseChannel):
         Slack has no typing indicator a bot may raise, and a "thinking…"
         message would be one more post to clean up. A reaction on the message
         being answered says the same thing and disappears with it.
+        :meth:`send_done` adds ✅ to it when the turn completes.
+        ``slack.typing_reaction`` names the reaction; empty turns it off.
         """
         if not self.is_available:
+            return
+        name = slack_emoji_name(self.config.slack.typing_reaction)
+        if not name:
             return
         ts = self._last_inbound_ts.get(target)
         if not ts:
@@ -1822,11 +1891,30 @@ class SlackChannel(BaseChannel):
         channel_id, _ = parse_target(target)
         try:
             await self._web.reactions_add(
-                channel=channel_id, timestamp=ts, name="eyes",
+                channel=channel_id, timestamp=ts, name=name,
             )
         except Exception as e:
             # already_reacted is the normal case on a follow-up message.
             logger.debug("Slack reactions.add (ack) failed: %s", e)
+
+    async def send_done(self, target: str, message_id: str) -> None:
+        """Mark the message that a completed turn answered with the done reaction.
+
+        ``slack.done_reaction`` names it (``white_check_mark`` by default);
+        empty turns it off.
+        """
+        if not self.is_available:
+            return
+        name = slack_emoji_name(self.config.slack.done_reaction)
+        if not name:
+            return
+        channel_id, _ = parse_target(target)
+        try:
+            await self._web.reactions_add(
+                channel=channel_id, timestamp=message_id, name=name,
+            )
+        except Exception as e:
+            logger.debug("Slack reactions.add (done) failed: %s", e)
 
     async def set_reaction(self, target: str, message_id: Any, emoji: str) -> None:
         """Set an emoji reaction on a message."""

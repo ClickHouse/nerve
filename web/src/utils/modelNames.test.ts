@@ -10,6 +10,13 @@ describe('modelLabel', () => {
     ['gpt-5.6-sol', 'GPT-5.6 Sol'],
     ['gpt-5.5', 'GPT-5.5'],
     ['gpt-6-astra', 'GPT-6 Astra'],
+    ['gpt-daybreak-blue-6-sol', 'GPT-6 Sol Daybreak Blue'],
+    ['gpt-daybreak-blue-5.6-sol', 'GPT-5.6 Sol Daybreak Blue'],
+    ['gpt-daybreak-red-5.6-cyber', 'GPT-5.6 Cyber Daybreak Red'],
+    ['gpt-daybreak-blue-latest', 'gpt-daybreak-blue-latest'],
+    ['gemini-4-neon', 'Gemini 4 Neon'],
+    ['gemini-3.8-flash', 'Gemini 3.8 Flash'],
+    ['gemini-3.1-flash-lite', 'Gemini 3.1 Flash Lite'],
     ['llama3.1:8b', 'llama3.1:8b'],
   ])('%s is %s', (id, label) => {
     expect(modelLabel(id)).toBe(label);
@@ -20,6 +27,7 @@ describe('providerLabel', () => {
   it('names the providers of the model menu', () => {
     expect(providerLabel('anthropic')).toBe('Claude');
     expect(providerLabel('openai')).toBe('ChatGPT');
+    expect(providerLabel('google')).toBe('Gemini');
     expect(providerLabel('ollama')).toBe('Ollama (local)');
     expect(providerLabel('acme')).toBe('Acme');
   });

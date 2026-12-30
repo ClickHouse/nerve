@@ -28,7 +28,18 @@ import yaml
 from fastapi import FastAPI
 
 from nerve import boot, config_reload, daemon, onboarding, setup_checks, setup_state, setup_telegram_login, setup_token
-from nerve.config import DEFAULT_CRON_MODEL, DEFAULT_EFFORT, DEFAULT_MODEL, NerveConfig, get_config, load_config, set_config
+from nerve.config import (
+    DEFAULT_BEDROCK_MODEL,
+    DEFAULT_BEDROCK_SONNET_MODEL,
+    DEFAULT_CRON_MODEL,
+    DEFAULT_EFFORT,
+    DEFAULT_MODEL,
+    DEFAULT_TITLE_MODEL,
+    NerveConfig,
+    get_config,
+    load_config,
+    set_config,
+)
 from nerve.db import Database
 from nerve.gateway import server
 from nerve.gateway.auth import (
@@ -43,6 +54,7 @@ from nerve.gateway.routes import _deps as deps_module
 from nerve.gateway.routes import auth as auth_routes
 from nerve.gateway.routes import setup as setup_routes
 from nerve.onboarding_catalog import work_catalog
+from nerve.setup_checklist import MODEL_PROVIDED_TEXT
 from nerve.setup_writer import (
     SetupChoices, apply_mode, merge_settings_paths, task_description_from, write_slim_install,
 )
@@ -767,7 +779,7 @@ class TestProviderKinds:
             assert detail["aws_profile"] == "nerve"
             settings = claimed.settings_yaml()
             assert settings["provider"] == {"type": "bedrock", "aws_region": "eu-central-1"}
-            assert settings["agent"]["model"] == f"eu.anthropic.{DEFAULT_MODEL}"
+            assert settings["agent"]["model"] == f"eu.anthropic.{DEFAULT_BEDROCK_MODEL}"
             assert settings["memory"]["recall_model"].startswith("eu.anthropic.")
             assert claimed.machine_yaml()["provider"] == {"aws_profile": "nerve"}
             bad = await http.put("/api/setup/provider", json={"type": "bedrock", "aws_region": "mars"})
@@ -881,11 +893,11 @@ class TestProviderKinds:
             r = await http.put("/api/setup/provider", json={"type": "bedrock", "aws_region": "eu-central-1"})
             assert r.status_code == 200
             agent = claimed.settings_yaml()["agent"]
-            assert agent["model"] == f"eu.anthropic.{DEFAULT_MODEL}"
-            assert agent["cron_model"] == f"eu.anthropic.{DEFAULT_CRON_MODEL}"
+            assert agent["model"] == f"eu.anthropic.{DEFAULT_BEDROCK_MODEL}"
+            assert agent["cron_model"] == f"eu.anthropic.{DEFAULT_BEDROCK_SONNET_MODEL}"
 
             # A geo-prefixed pick lands as-is, for both.
-            picked = f"eu.anthropic.{DEFAULT_MODEL}"
+            picked = f"eu.anthropic.{DEFAULT_BEDROCK_MODEL}"
             assert (await http.put("/api/setup/provider", json={"model": picked})).status_code == 200
             agent = claimed.settings_yaml()["agent"]
             assert agent["model"] == agent["cron_model"] == picked
@@ -918,7 +930,7 @@ class TestProviderKinds:
         changed to another model."""
         from nerve import models_catalog
 
-        catalog = ["claude-haiku-5-5", "claude-sonnet-5-5", "claude-opus-5-5", "claude-fable-5-1", "claude-opus-5"]
+        catalog = ["claude-haiku-5-5", "claude-sonnet-5-5", "claude-opus-5-6", "claude-fable-5-1", "claude-opus-5"]
 
         async def _models(_config):
             return list(catalog)
@@ -930,15 +942,15 @@ class TestProviderKinds:
             body = (await http.get("/api/setup/models")).json()
             assert [m["id"] for m in body["models"]] == catalog
             by_id = {m["id"]: m for m in body["models"]}
-            assert by_id["claude-opus-5-5"] == {
-                "id": "claude-opus-5-5", "label": "Claude Opus 5.5", "family": "opus", "recommended": True,
+            assert by_id["claude-opus-5-6"] == {
+                "id": "claude-opus-5-6", "label": "Claude Opus 5.6", "family": "opus", "recommended": True,
             }
             assert by_id["claude-fable-5-1"] == {
                 "id": "claude-fable-5-1", "label": "Claude Fable 5.1", "family": "fable", "recommended": False,
             }
             assert [m["family"] for m in body["models"]] == ["haiku", "sonnet", "opus", "fable", "opus"]
             assert body["current"] == {"model": DEFAULT_MODEL, "effort": DEFAULT_EFFORT}
-            assert body["default_model"] == DEFAULT_MODEL == "claude-opus-5-5"
+            assert body["default_model"] == DEFAULT_MODEL == "claude-opus-5-6"
             assert body["efforts"] == ["max", "xhigh", "high", "medium", "low"]
             assert body["discovered"] is True
             # The instance moves to another model: it is recommended now, and
@@ -948,7 +960,7 @@ class TestProviderKinds:
         assert [m["id"] for m in body["models"]] == catalog
         assert [m["id"] for m in body["models"] if m["recommended"]] == ["claude-fable-5-1"]
         assert body["current"]["model"] == "claude-fable-5-1"
-        assert body["default_model"] == "claude-opus-5-5"
+        assert body["default_model"] == "claude-opus-5-6"
 
     async def test_provider_test_warms_the_catalog_for_the_candidate_key(self, claimed, monkeypatch):
         """A successful test fetches the catalog for the tested key, keyed by
@@ -961,7 +973,7 @@ class TestProviderKinds:
         def _fetch(config, timeout=0.0):
             key = config.resolve_anthropic_api_key()
             fetched.append(key[-4:])
-            return ["claude-opus-5-5", "claude-fable-5-1"] if key else []
+            return ["claude-opus-5-6", "claude-fable-5-1"] if key else []
 
         async def _probe(candidate):
             return {"ok": True, "checked": "api", "code": "ok", "detail": "answered", "hint": None, "latency_ms": 5}
@@ -987,7 +999,7 @@ class TestProviderKinds:
             await http.put("/api/setup/provider", json={"type": "anthropic", "anthropic_api_key": _API_KEY})
             after = (await http.get("/api/setup/models")).json()
         assert after["discovered"] is True
-        assert [m["id"] for m in after["models"]] == ["claude-opus-5-5", "claude-fable-5-1"]
+        assert [m["id"] for m in after["models"]] == ["claude-opus-5-6", "claude-fable-5-1"]
         assert fetched == ["", _API_KEY[-4:]], "served from the warmed entry; the stale no-key entry was never used"
 
     async def test_models_after_a_new_key_never_serve_the_stale_no_key_entry(self, claimed, monkeypatch):
@@ -1001,7 +1013,7 @@ class TestProviderKinds:
         def _fetch(config, timeout=0.0):
             key = config.resolve_anthropic_api_key()
             fetched.append(key[-4:])
-            return ["claude-opus-5-5", "claude-sonnet-5-5"] if key else []
+            return ["claude-opus-5-6", "claude-sonnet-5-5"] if key else []
 
         monkeypatch.setattr(models_catalog, "fetch_models", _fetch)
         merge_settings_paths(claimed.workspace, {"agent.model_discovery": True})
@@ -1013,7 +1025,7 @@ class TestProviderKinds:
             await http.put("/api/setup/provider", json={"type": "anthropic", "anthropic_api_key": _API_KEY})
             body = (await http.get("/api/setup/models")).json()
         assert body["discovered"] is True
-        assert [m["id"] for m in body["models"]] == ["claude-opus-5-5", "claude-sonnet-5-5"]
+        assert [m["id"] for m in body["models"]] == ["claude-opus-5-6", "claude-sonnet-5-5"]
         assert fetched == ["", _API_KEY[-4:]]
 
 
@@ -1663,6 +1675,22 @@ class TestChannels:
         assert step(state, "channels")["status"] == "pending"
         assert setup_state.load_state().telegram_bot_username is None
         assert enable.status_code == 409
+
+    async def test_slack_test_calls_the_sdk_methods_as_declared(self, monkeypatch):
+        """The check runs the real ``WebClient`` methods with only the transport
+        replaced, so a call that the SDK's signature refuses fails here."""
+        from slack_sdk import WebClient
+
+        called = []
+
+        def _api_call(self, api_method, **_kwargs):
+            called.append(api_method)
+            return {"ok": True, "team": "Example Team", "user": "nerve"}
+
+        monkeypatch.setattr(WebClient, "api_call", _api_call)
+        result = await setup_checks.slack_test("xoxb-REPLACE", "xapp-REPLACE")
+        assert result == {"ok": True, "field": None, "detail": None, "team": "Example Team", "bot_user": "nerve"}
+        assert called == ["auth.test", "apps.connections.open"]
 
     async def test_put_slack_with_failing_auth_test_writes_nothing(self, claimed, monkeypatch):
         async def _slack(bot, app):
@@ -2426,10 +2454,13 @@ class TestFinish:
             finally:
                 unregister_handler(session_id)
 
-    async def test_a_form_waits_as_a_question(self, claimed, monkeypatch):
-        """An ``ask_form`` form (the ``form`` interaction) is a question for
-        ``onboarding.awaiting``, so the banner says the agent has one; a plan
-        still wins."""
+    @pytest.mark.parametrize("tool, interaction", [
+        ("ask_form", "form"), ("library_offer_install", "library_install"),
+    ])
+    async def test_a_form_waits_as_a_question(self, claimed, monkeypatch, tool, interaction):
+        """An ``ask_form`` form (the ``form`` interaction) and a library
+        install card are a question for ``onboarding.awaiting``, so the
+        banner says the agent has one; a plan still wins."""
         from nerve.agent.interactive import InteractiveToolHandler, register_handler, unregister_handler
 
         choose(claimed, "personal")
@@ -2456,8 +2487,8 @@ class TestFinish:
             handler = InteractiveToolHandler(session_id, _quiet, interactive_capable=True)
             register_handler(session_id, handler)
             try:
-                form = await _pause(handler, "ask_form", 1)
-                assert handler.pending_interaction_types() == ["form"]
+                form = await _pause(handler, tool, 1)
+                assert handler.pending_interaction_types() == [interaction]
                 assert await _awaiting(http) == "question"
                 plan = await _pause(handler, "ExitPlanMode", 2)
                 assert await _awaiting(http) == "plan"
@@ -2683,7 +2714,7 @@ def test_model_labels_are_formatted_consistently():
     from nerve.config import DEFAULT_CLAUDE_MODELS
 
     assert [setup_routes._label(m) for m in DEFAULT_CLAUDE_MODELS] == [
-        "Claude Fable 5.2", "Claude Opus 5.5", "Claude Sonnet 5.5", "Claude Haiku 5.5",
+        "Claude Fable 5.2", "Claude Opus 5.6", "Claude Sonnet 5.6", "Claude Haiku 5.5",
     ]
 
 
@@ -2778,7 +2809,7 @@ class TestSecretsAndLogs:
                     raise RuntimeError(f"boom {self.token}")
                 return {"team": "T", "user": "u"}
 
-            def apps_connections_open(self):
+            def apps_connections_open(self, *, app_token):
                 if mode["fail"]:
                     raise RuntimeError(f"boom {self.token}")
                 return {}
@@ -3562,6 +3593,128 @@ class TestTelegramSession:
 # --------------------------------------------------------------------------- #
 #  Pre-configured connections: `source`, 409 on overwrite, the hosted gateway   #
 # --------------------------------------------------------------------------- #
+
+
+@pytest.mark.asyncio
+class TestTheOperatorsDefaults:
+    """``defaults.yaml`` in the configuration directory states what whoever
+    runs the instance decided. Setup writes none of it into the instance's
+    settings (they outrank the file, and would hold the instance at the value
+    of that day) and does not ask for it."""
+
+    DEFAULTS = "agent:\n  model: claude-sonnet-4-6\n  cron_model: claude-sonnet-4-6\n  effort: high\n"
+    _MODEL_KEYS = {"model", "cron_model", "effort"}
+
+    @staticmethod
+    def _state(install: Install, text: str) -> None:
+        (install.config_dir / "defaults.yaml").write_text(text, encoding="utf-8")
+        install.reload()
+
+    async def test_the_mode_step_fills_in_no_model_and_no_effort(self, claimed):
+        self._state(claimed, self.DEFAULTS)
+        async with claimed.client() as http:
+            chosen = await http.put("/api/setup/mode", json={"mode": "personal"})
+            assert chosen.status_code == 200, chosen.text
+        agent = claimed.settings_yaml()["agent"]
+        assert not self._MODEL_KEYS & set(agent)
+        # What the file leaves out is filled in as on any install.
+        assert agent["max_turns"] == 1000
+        config = claimed.config
+        assert (config.agent.model, config.agent.cron_model, config.agent.effort) == (
+            "claude-sonnet-4-6", "claude-sonnet-4-6", "high",
+        )
+        # The file moves, and the instance with it.
+        self._state(claimed, self.DEFAULTS.replace("claude-sonnet-4-6", "claude-fable-5-1"))
+        assert claimed.config.agent.model == "claude-fable-5-1"
+
+    async def test_with_the_operators_credential_the_model_step_is_the_operators(self, claimed, monkeypatch):
+        """Nothing is left to decide in it: the page lists the step as
+        configured and does not stop at it."""
+        monkeypatch.setenv("ANTHROPIC_API_KEY", _API_KEY)
+        self._state(claimed, self.DEFAULTS)
+        async with claimed.client() as http:
+            state = (await http.get("/api/setup")).json()
+        provider = step(state, "provider")
+        assert provider["status"] == "done" and provider["read_only"] is True
+        assert provider["read_only_reason"] == MODEL_PROVIDED_TEXT
+        assert (provider["detail"]["model_managed"], provider["detail"]["effort_managed"]) == (True, True)
+        assert provider["summary"].endswith("claude-sonnet-4-6 · effort high")
+
+    async def test_what_the_file_leaves_out_is_still_asked(self, claimed, monkeypatch):
+        monkeypatch.setenv("ANTHROPIC_API_KEY", _API_KEY)
+        self._state(claimed, "agent:\n  model: claude-sonnet-4-6\n")
+        async with claimed.client() as http:
+            provider = step((await http.get("/api/setup")).json(), "provider")
+        assert provider["status"] == "done" and provider["read_only"] is False
+        assert (provider["detail"]["model_managed"], provider["detail"]["effort_managed"]) == (True, False)
+
+    async def test_a_credential_entered_here_keeps_the_step_the_persons(self, claimed):
+        self._state(claimed, self.DEFAULTS)
+        async with claimed.client() as http:
+            before = step((await http.get("/api/setup")).json(), "provider")
+            assert before["status"] == "pending" and before["read_only"] is False
+            state = (await http.put("/api/setup/provider", json={
+                "type": "anthropic", "anthropic_api_key": _API_KEY,
+            })).json()
+        provider = step(state, "provider")
+        assert provider["status"] == "done" and provider["read_only"] is False
+        assert (provider["detail"]["model_managed"], provider["detail"]["effort_managed"]) == (True, True)
+        # The save stored the credential and no model.
+        assert not self._MODEL_KEYS & set(claimed.settings_yaml().get("agent", {}))
+
+    async def test_without_the_file_the_step_asks_as_before(self, claimed, monkeypatch):
+        monkeypatch.setenv("ANTHROPIC_API_KEY", _API_KEY)
+        async with claimed.client() as http:
+            provider = step((await http.get("/api/setup")).json(), "provider")
+        assert provider["status"] == "done" and provider["read_only"] is False
+        assert (provider["detail"]["model_managed"], provider["detail"]["effort_managed"]) == (False, False)
+
+    async def test_a_model_written_for_the_instance_is_its_own(self, claimed, monkeypatch):
+        """The override: a model in the instance's settings outranks the
+        file, and stays when the file moves."""
+        monkeypatch.setenv("ANTHROPIC_API_KEY", _API_KEY)
+        self._state(claimed, self.DEFAULTS)
+        merge_settings_paths(claimed.workspace, {"agent.model": "claude-fable-5-1"})
+        claimed.reload()
+        async with claimed.client() as http:
+            provider = step((await http.get("/api/setup")).json(), "provider")
+        assert provider["read_only"] is True
+        assert provider["summary"].endswith("claude-fable-5-1 · effort high")
+        self._state(claimed, self.DEFAULTS.replace("claude-sonnet-4-6", "claude-haiku-4-5-20251001"))
+        config = claimed.config
+        assert (config.agent.model, config.agent.cron_model) == ("claude-fable-5-1", "claude-haiku-4-5-20251001")
+
+    async def test_the_mode_step_of_an_instance_on_bedrock_fills_bedrocks_ids(self, claimed):
+        """The file may make the instance one on Bedrock. Then nobody has to
+        save the provider step, which is what writes Bedrock's ids."""
+        self._state(claimed, (
+            "provider:\n  type: bedrock\n  aws_region: eu-central-1\n"
+            "agent:\n  model: claude-sonnet-4-6\n  cron_model: eu.anthropic.claude-sonnet-4-6\n"
+        ))
+        async with claimed.client() as http:
+            chosen = await http.put("/api/setup/mode", json={"mode": "personal"})
+            assert chosen.status_code == 200, chosen.text
+        settings = claimed.settings_yaml()
+        # A catalogue id of the file is not left in force, and what the file
+        # leaves out is filled in with Bedrock's ids.
+        assert settings["agent"]["model"].startswith("eu.anthropic.")
+        assert settings["memory"]["recall_model"].startswith("eu.anthropic.")
+        # The file's Bedrock id and its provider stay the file's.
+        assert "cron_model" not in settings["agent"] and "provider" not in settings
+
+    async def test_leaving_bedrock_writes_a_title_model_over_the_files(self, claimed):
+        """A switch of the provider writes the model ids of the new one, also
+        for a model that the file names: the file of a fleet on Bedrock names
+        Bedrock's ids, which no other provider takes."""
+        self._state(claimed, "agent:\n  title_model: eu.anthropic.claude-haiku-4-5\n")
+        async with claimed.client() as http:
+            entered = await http.put("/api/setup/provider", json={"type": "bedrock", "aws_region": "eu-central-1"})
+            assert entered.status_code == 200, entered.text
+            assert claimed.settings_yaml()["agent"]["title_model"].startswith("eu.anthropic.")
+            left = await http.put("/api/setup/provider", json={"type": "anthropic", "anthropic_api_key": _API_KEY})
+            assert left.status_code == 200, left.text
+        assert claimed.settings_yaml()["agent"]["title_model"] == DEFAULT_TITLE_MODEL
+        assert claimed.config.agent.title_model == DEFAULT_TITLE_MODEL
 
 
 @pytest.mark.asyncio

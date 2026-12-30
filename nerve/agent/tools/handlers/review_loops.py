@@ -15,6 +15,7 @@ from __future__ import annotations
 import json
 import logging
 
+from nerve.agent.spawn_policy import SPAWNED_SOURCE
 from nerve.agent.tools.registry import ToolContext, ToolResult, ToolSpec
 
 logger = logging.getLogger(__name__)
@@ -73,14 +74,14 @@ REVIEW_LOOP_START_SCHEMA = {
         },
         "implementer_engine": {
             "type": "string",
-            "enum": ["claude-workflow", "codex-ultracode"],
+            "enum": ["claude-workflow", "codex-ultracode", "antigravity-agent"],
             "description": "Implementer leg engine (default from config).",
         },
         "implementer_model": {"type": "string", "description": "Implementer model override.", "default": ""},
         "implementer_effort": {"type": "string", "description": "Implementer effort override.", "default": ""},
         "verifier_engine": {
             "type": "string",
-            "enum": ["claude-workflow", "codex-ultracode"],
+            "enum": ["claude-workflow", "codex-ultracode", "antigravity-agent"],
             "description": "Verifier leg engine (default from config — cross-vendor codex).",
         },
         "verifier_model": {"type": "string", "description": "Verifier model override.", "default": ""},
@@ -168,6 +169,12 @@ async def _reject_restricted(ctx: ToolContext) -> ToolResult | None:
         return ToolResult.text(
             "workflow-run sessions cannot start or kill review loops — a "
             "run's budget must bound all spend it causes.",
+            is_error=True,
+        )
+    if source == SPAWNED_SOURCE:
+        return ToolResult.text(
+            "A session that another session started cannot start or kill "
+            "review loops: its caller's limits must bound all spend it causes.",
             is_error=True,
         )
     return None
@@ -323,7 +330,9 @@ REVIEW_LOOP_SPECS = [
             "evidence-backed verdict; the server iterates until the criteria "
             "pass or caps fire (iterations, dollar budget, no-progress). "
             "Cross-vendor legs supported (e.g. Claude implements, Codex "
-            "verifies). The current session becomes the loop's observer."
+            "verifies). The current session becomes the loop's observer. "
+            "A cap, a verifier error or a restart parks the loop in "
+            "awaiting_user, and the user gets a decision card."
         ),
         input_schema=REVIEW_LOOP_START_SCHEMA,
         handler=review_loop_start_handler,

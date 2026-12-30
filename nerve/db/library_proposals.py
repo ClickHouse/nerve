@@ -10,12 +10,18 @@ turn starts: a later turn of the session gives the decision to the model as
 context (:meth:`LibraryProposalStore.pending_library_decisions`), and the
 row is marked seen when the backend took that turn
 (:meth:`LibraryProposalStore.mark_library_decisions_seen`).
+
+The columns ``base_version`` and ``decision_version`` hold a version number
+as decimal text. A row gives such a value back as an ``int``, and another
+value as ``None``.
 """
 
 from __future__ import annotations
 
 import json
 from datetime import datetime, timezone
+
+from nerve.skills.library import parse_version
 
 #: The prefix of ``messages.external_id`` of a decision message.
 DECISION_MESSAGE_KEY = "library-decision:"
@@ -31,15 +37,31 @@ def _now() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
+#: The columns that hold a version.
+_VERSION_COLUMNS = ("base_version", "decision_version")
+
+
+def _text(version: int | None) -> str | None:
+    """The column value of a version number."""
+    return None if version is None else str(version)
+
+
+def _row(row) -> dict:
+    values = dict(zip(_PROPOSAL_COLUMNS, row))
+    for column in _VERSION_COLUMNS:
+        values[column] = parse_version(values[column])
+    return values
+
+
 def _rows(rows) -> list[dict]:
-    return [dict(zip(_PROPOSAL_COLUMNS, row)) for row in rows]
+    return [_row(row) for row in rows]
 
 
 class LibraryProposalStore:
     """Mixin for the proposals of the agent to the skills library."""
 
     async def add_library_proposal(
-        self, proposal_id: str, session_id: str, item: str, base_version: str | None, review_url: str,
+        self, proposal_id: str, session_id: str, item: str, base_version: int | None, review_url: str,
     ) -> bool:
         """Keep a proposal with the session that made it. False when a row
         with this id exists already: that row stays as it is."""
@@ -48,7 +70,7 @@ class LibraryProposalStore:
                    (id, session_id, item, base_version, review_url, created_at)
                VALUES (?, ?, ?, ?, ?, ?)
                ON CONFLICT(id) DO NOTHING""",
-            (proposal_id, session_id, item, base_version, review_url, _now()),
+            (proposal_id, session_id, item, _text(base_version), review_url, _now()),
         )
         return bool(result.rowcount)
 
@@ -80,7 +102,7 @@ class LibraryProposalStore:
         *,
         session_id: str,
         decision: str,
-        version: str | None,
+        version: int | None,
         comment: str,
         decided_at: str,
         content: str,
@@ -131,7 +153,7 @@ class LibraryProposalStore:
                    SET decision = ?, decision_version = ?, decision_comment = ?, decided_at = ?,
                        delivered_at = ?
                    WHERE id = ?""",
-                (decision, version, comment, decided_at, now, proposal_id),
+                (decision, _text(version), comment, decided_at, now, proposal_id),
             )
         return message_id, created_at, added
 

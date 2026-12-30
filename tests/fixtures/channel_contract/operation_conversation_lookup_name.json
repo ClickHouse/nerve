@@ -1,0 +1,15 @@
+{
+  "version": "1",
+  "kind": "operation",
+  "request_id": "n-30",
+  "connection_id": "3d9a4f2e-1c7b-4a85-9e60-2f8b7c1d5a43",
+  "payload": {
+    "operation": {
+      "kind": "conversation_lookup",
+      "deadline_millis": 10000,
+      "conversation_lookup": {
+        "name": "deploys"
+      }
+    }
+  }
+}

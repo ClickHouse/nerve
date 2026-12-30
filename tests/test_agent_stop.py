@@ -22,6 +22,8 @@ from nerve.config import NerveConfig
 from nerve.identity import attribution_for
 
 SID = "s-1234"
+# The stop wait for a turn that never ends: the test waits for all of it.
+WEDGED_STOP_WAIT = 0.2
 
 
 class _Client:
@@ -108,7 +110,10 @@ async def _engine(db, tmp_path, client: _Client | None = None) -> AgentEngine:
     workspace.mkdir(parents=True, exist_ok=True)
     cfg = NerveConfig.from_dict({"workspace": str(workspace), "agent": {"backend": "claude"}})
     engine = AgentEngine(cfg, db)
-    engine._STOP_WAIT_SECONDS = 0.2
+    # The stop wait keeps its production value: a stop returns as soon as the
+    # turn ends, and the turn's last database writes can take longer than a
+    # short wait on a busy CI runner. The tests of a wedged turn set
+    # WEDGED_STOP_WAIT.
     engine._STOP_ALL_SETTLE_SECONDS = 0.2
     await engine.sessions.get_or_create(SID, title="t", source="web", backend="claude", actor=None)
     if client is not None:
@@ -412,6 +417,7 @@ async def test_degraded_runtime_asks_before_ending_agents(db, tmp_path):
 async def test_a_wedged_turn_with_live_agents_is_not_cancelled(db, tmp_path):
     client = _Client(ends_on_interrupt=False)
     engine = await _engine(db, tmp_path, client)
+    engine._STOP_WAIT_SECONDS = WEDGED_STOP_WAIT
     rec = await _agent(engine, "toolu_A", "abg000000001")
     turn = await _start_turn(engine, client)
     try:
@@ -434,6 +440,7 @@ async def test_a_wedged_turn_with_live_agents_is_not_cancelled(db, tmp_path):
 async def test_a_wedged_turn_without_agents_is_cancelled_as_before(db, tmp_path):
     client = _Client(ends_on_interrupt=False)
     engine = await _engine(db, tmp_path, client)
+    engine._STOP_WAIT_SECONDS = WEDGED_STOP_WAIT
     turn = await _start_turn(engine, client)
     result = await engine.stop_turn(SID)
     assert result == {"scope": "turn", "turn": "killed", "would_end": [], "shell_count": 0}
@@ -657,6 +664,7 @@ class _WedgedClient(_Client):
 async def test_an_unanswered_interrupt_counts_against_the_stop_wait(db, tmp_path):
     client = _WedgedClient()
     engine = await _engine(db, tmp_path, client)
+    engine._STOP_WAIT_SECONDS = WEDGED_STOP_WAIT
     rec = await _agent(engine, "toolu_A", "abg000000001")
     turn = await _start_turn(engine, client)
     loop = asyncio.get_running_loop()

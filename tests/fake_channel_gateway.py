@@ -9,7 +9,8 @@ It records every operation and answers it with the next scripted reply for
 its kind, or with success. A ``notify`` posts in
 ``notification_conversation``, and without one it is ``forbidden``. It
 serves ``file_read`` from ``files``, and it answers a ``file_send`` after the
-final chunk and keeps it in ``uploads``.
+final chunk and keeps it in ``uploads``. A ``history_read`` transfers the
+``page`` of its scripted reply, or a complete page without events.
 It keeps every ``subscriptions`` payload that Nerve sends, in arrival order,
 in ``subscriptions``, and ``source_record_event`` builds the records of a
 hosted GitHub source.
@@ -99,6 +100,16 @@ MESSAGE_EVENT: dict[str, Any] = {
     ],
 }
 
+# The line that the text of a hosted Slack turn starts with for the author of
+# the sample event, while Nerve has no other name for that author.
+FROM_MEMBER = "From <@U_FIXTURE_MEMBER|Example Member>:"
+
+
+def from_member_in(target: str) -> str:
+    """The line of that author that also names *target*, the target of the message's thread: the
+    line while the agent may post to a conversation that it names."""
+    return f'From <@U_FIXTURE_MEMBER|Example Member> in slack target "{target}":'
+
 
 def gateway_negotiation(**limits: int) -> dict[str, Any]:
     receive_limits = {
@@ -119,6 +130,7 @@ def gateway_negotiation(**limits: int) -> dict[str, Any]:
 def capabilities(
     *,
     operations: list[str] | None = None,
+    operation_options: list[str] | None = None,
     provider: str | None = None,
     behaviour: dict[str, str] | None = None,
     **limits: int,
@@ -126,11 +138,14 @@ def capabilities(
     """The sample capabilities, with other operations, limits, provider, or behaviour if given.
 
     Without a provider and a behaviour, the capabilities are those of a
-    gateway that announces neither.
+    gateway that announces neither. Without operation options, they are
+    those of a gateway that accepts no optional member of an operation.
     """
     body = copy.deepcopy(CAPABILITIES)
     if operations is not None:
         body["operations"] = operations
+    if operation_options is not None:
+        body["operation_options"] = operation_options
     body["limits"].update(limits)
     if provider is not None:
         body["provider"] = provider
@@ -193,6 +208,23 @@ def message_event(
             kind, conversation_kind, mention_agent, thread, message_id,
         )
     return event
+
+
+def history_event(*, at: str = "2026-09-16T10:00:00Z", author_kind: str = "human", **changes: Any) -> dict[str, Any]:
+    """A message as a history page carries it: without an admission and a delivery."""
+    event = message_event(purpose="observe", **changes)
+    del event["admission"]
+    event["occurred_at"] = at
+    event["author"]["kind"] = author_kind
+    return event
+
+
+def history_page(*events: dict[str, Any], next_cursor: str | None = None) -> dict[str, Any]:
+    """A history page of *events*, which is complete unless it has a next cursor."""
+    page: dict[str, Any] = {"version": "1", "events": list(events), "complete": next_cursor is None}
+    if next_cursor is not None:
+        page["next_cursor"] = next_cursor
+    return page
 
 
 def source_record_event(
@@ -492,7 +524,17 @@ class FakeChannelGateway:
             return
         reply = dict(reply)
         data = reply.pop("data", None)
+        page = reply.pop("page", None)
         body = {"kind": kind, **reply}
+        if body["outcome"] == "succeeded" and kind == "history_read":
+            if data is None:
+                data = json.dumps(page or history_page()).encode()
+            body.setdefault("transfer", {
+                "transfer_id": f"t-{frame['request_id']}",
+                "kind": "history_page",
+                "serialization": "history_page_json_v1",
+                "total_bytes": len(data),
+            })
         if body["outcome"] == "succeeded" and kind == "send" and "target" not in body:
             body["target"] = self.new_target(operation["send"]["destination"])
         if body["outcome"] == "succeeded" and kind == "notify" and "target" not in body:
@@ -720,13 +762,17 @@ class FakeStream:
         *,
         connection_id: str = CONNECTION_ID,
         operations: list[str] | None = None,
+        operation_options: list[str] | None = None,
         provider: str | None = None,
         behaviour: dict[str, str] | None = None,
         **limits: int,
     ) -> None:
         await self.send(
             "capabilities",
-            capabilities(operations=operations, provider=provider, behaviour=behaviour, **limits),
+            capabilities(
+                operations=operations, operation_options=operation_options,
+                provider=provider, behaviour=behaviour, **limits,
+            ),
             connection_id=connection_id,
         )
 

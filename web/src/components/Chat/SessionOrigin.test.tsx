@@ -112,7 +112,7 @@ describe('session rows', () => {
     expect(screen.getByRole('img', { name: 'Started from Slack #general' })).toBeTruthy();
     expect(screen.queryByRole('img', { name: 'Started in the web chat' })).toBeNull();
 
-    fireEvent.click(screen.getByRole('button', { name: /System \(1\)/ }));
+    fireEvent.click(screen.getByRole('button', { name: /System chats \(1\)/ }));
     expect(await screen.findByRole('img', { name: 'Started by cron job nightly' })).toBeTruthy();
   });
 

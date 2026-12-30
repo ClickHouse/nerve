@@ -42,6 +42,14 @@ from tests.rate_limited_upstream import RateLimitedUpstream
         # Opus 5.5 supports the full ladder
         ("max",    "claude-opus-5-5",           "max"),
         ("low",    "claude-opus-5-5",           "low"),
+        # Opus 5.6 and Sonnet 5.6 support the full ladder (verified via Models API 2026-12-21)
+        ("max",    "claude-opus-5-6",           "max"),
+        ("xhigh",  "claude-opus-5-6",           "xhigh"),
+        ("low",    "claude-opus-5-6",           "low"),
+        ("max",    "global.anthropic.claude-opus-5-6", "max"),
+        ("max",    "claude-sonnet-5-6",         "max"),
+        ("xhigh",  "claude-sonnet-5-6",         "xhigh"),
+        ("low",    "claude-sonnet-5-6",         "low"),
         # Sonnet 5 supports the full ladder (unlike Sonnet 4.6's high cap)
         ("max",    "claude-sonnet-5",           "max"),
         ("xhigh",  "claude-sonnet-5",           "xhigh"),
@@ -101,6 +109,10 @@ def test_effective_effort_model_default_none():
         ("claude-opus-5-5",              {"type": "adaptive"}),
         ("us.anthropic.claude-opus-5-5", {"type": "adaptive"}),
         ("claude-sonnet-5-5",            {"type": "adaptive"}),
+        # So do Opus 5.6 and Sonnet 5.6 (HTTP 400 from the API, 2026-12-21).
+        ("claude-opus-5-6",                  {"type": "adaptive"}),
+        ("global.anthropic.claude-opus-5-6", {"type": "adaptive"}),
+        ("claude-sonnet-5-6",                {"type": "adaptive"}),
         ("claude-opus-5",                {"type": "disabled"}),
         ("claude-sonnet-5",              {"type": "disabled"}),
         ("claude-opus-4-8",              {"type": "disabled"}),
@@ -523,6 +535,15 @@ async def test_receive_turn_completes_on_result_without_raising():
             "interrupted",
             "aborted streaming",
         ),
+        # A response that the model's safeguards stopped, with no other
+        # model to answer: the CLI calls it an API error without a status.
+        (
+            _result_msg(
+                is_error=True, stop_reason="refusal", terminal_reason="api_error",
+            ),
+            "failed",
+            "model refusal: safeguards stopped the response",
+        ),
     ],
 )
 def test_result_message_preserves_abnormal_terminal_state(message, status, error):
@@ -773,7 +794,8 @@ class _ScriptedClient:
     Script items: ``("text", str)``, ``("result", session_id)``,
     ``("result", session_id, overrides)`` -> ``_result_msg(session_id,
     **overrides)``, ``("raise",)`` -> TransportDiedError, as a pre-result
-    EOF produces, ``("hang",)`` -> waits forever (a turn still in flight).
+    EOF produces, ``("raise", error)`` -> that error, ``("hang",)`` -> waits
+    forever (a turn still in flight).
     """
 
     def __init__(self, script: list[tuple], label: str):
@@ -795,6 +817,8 @@ class _ScriptedClient:
     async def receive_turn(self):
         for item in self._script:
             if item[0] == "raise":
+                if len(item) > 1:
+                    raise item[1]
                 raise TransportDiedError("claude runtime ended the turn without a result")
             if item[0] == "hang":
                 await asyncio.Event().wait()
@@ -1261,6 +1285,40 @@ class TestBuildHooksBackgroundPermissions:
         matchers = {m.matcher for m in hooks["PreToolUse"]}
         assert "Edit|Write|NotebookEdit" in matchers
         assert "Read" in matchers
+
+
+class TestBuildHooksWakeupOfTheMainLoop:
+    """A wakeup runs the session. A sub-agent that schedules one would
+    replace the session's pending wakeup with a prompt of its own."""
+
+    @staticmethod
+    def _hook():
+        hooks = _make_hook_backend(True)._build_hooks(_hook_spec("sess-w"))
+        (matcher,) = [
+            m for m in hooks["PreToolUse"]
+            if m.matcher == "mcp__nerve__schedule_wakeup"
+        ]
+        return matcher.hooks[0]
+
+    @pytest.mark.asyncio
+    async def test_the_main_loop_is_not_decided_here(self):
+        out = await self._hook()(
+            {"tool_name": "mcp__nerve__schedule_wakeup"}, "tid", None,
+        )
+        assert out == {"hookSpecificOutput": {"hookEventName": "PreToolUse"}}
+
+    @pytest.mark.asyncio
+    async def test_a_sub_agent_is_refused(self):
+        out = await self._hook()(
+            {
+                "tool_name": "mcp__nerve__schedule_wakeup",
+                "agent_id": "a1b2", "agent_type": "general-purpose",
+            },
+            "tid", None,
+        )
+        spec = out["hookSpecificOutput"]
+        assert spec["permissionDecision"] == "deny"
+        assert "main conversation" in spec["permissionDecisionReason"]
 
 
 # ---------------------------------------------------------------------------
@@ -1926,8 +1984,12 @@ async def test_spawn_blocks_carry_agent_id_and_records_settle(tmp_path, db):
 async def test_agent_snapshot_has_every_contract_key(tmp_path, db):
     engine = _sidechain_engine(tmp_path, db)
     snap = await engine.agent_snapshot("s-fresh")
-    assert list(snap) == ["session_id", "agents", "summary", "capabilities", "queue", "generated_at"]
+    assert list(snap) == [
+        "session_id", "agents", "summary", "capabilities", "foreground", "queue", "steering",
+        "generated_at",
+    ]
     assert snap["session_id"] == "s-fresh" and snap["agents"] == [] and snap["queue"] == []
+    assert snap["steering"] == [] and snap["foreground"] == []
     assert snap["summary"] == {
         "total": 0, "live": 0, "starting": 0, "running": 0, "stopping": 0,
         "completed": 0, "failed": 0, "stopped": 0, "interrupted": 0, "lost": 0,
@@ -1936,7 +1998,7 @@ async def test_agent_snapshot_has_every_contract_key(tmp_path, db):
     }
     assert set(snap["capabilities"]) == {
         "stop_task", "transcript", "output", "interrupt_spares_background",
-        "quiet_after_minutes",
+        "steer", "background_task", "quiet_after_minutes",
     }
     assert snap["capabilities"]["quiet_after_minutes"] == 10
     assert snap["generated_at"].endswith("Z")

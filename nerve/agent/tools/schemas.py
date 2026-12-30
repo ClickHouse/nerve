@@ -530,12 +530,27 @@ PLAN_UPDATE_SCHEMA = {
     "required": ["plan_id", "content"],
 }
 
+# The plan statuses that plan_list filters by. No tool writes ``approved``,
+# but the web API can set it.
+PLAN_STATUSES = (
+    "pending", "implementing", "done", "failed", "declined", "superseded",
+    "closed", "approved",
+)
+# plan_list's filter for every plan.
+PLAN_LIST_ALL = "all"
+
 PLAN_LIST_SCHEMA = {
     "type": "object",
     "properties": {
         "status": {
             "type": "string",
-            "description": "Filter by status: 'pending', 'approved', 'declined', 'implementing', 'superseded', 'closed' (closed with its task, undecided), or empty for pending+implementing",
+            "enum": ["", PLAN_LIST_ALL, *PLAN_STATUSES],
+            "description": (
+                "Filter by status: 'pending', 'implementing', 'done', 'failed', "
+                "'declined', 'superseded', 'closed' (closed with its task, undecided) "
+                "or 'approved'; 'all' for every plan; empty (default) for pending "
+                "and implementing plans"
+            ),
             "default": "",
         },
     },
@@ -625,7 +640,11 @@ SKILL_READ_REFERENCE_SCHEMA = {
         "name": {"type": "string", "description": "Skill ID, as in the skill list: a name such as `deploy`, or `@scope/name`"},
         "path": {
             "type": "string",
-            "description": "Relative path within the skill's references/ directory",
+            "description": (
+                "The path of a file of the skill, relative to the skill folder, as skill_get lists "
+                "it (for example references/guide.md or assets/logo.png). A path relative to "
+                "references/ works too"
+            ),
         },
     },
     "required": ["name", "path"],
@@ -1029,6 +1048,10 @@ REACT_SCHEMA = {
     "required": ["emoji"],
 }
 
+# No argument: the call itself is the mark, for the turn that runs in the
+# session of the call.
+NO_REPLY_SCHEMA = {"type": "object", "properties": {}, "required": []}
+
 SEND_STICKER_SCHEMA = {
     "type": "object",
     "properties": {
@@ -1109,7 +1132,8 @@ LIBRARY_PROPOSE_CHANGE_SCHEMA = {
             "type": "string",
             "description": (
                 "The folder of the candidate, relative to the workspace, for example "
-                "library-proposals/<slug>: SKILL.md and .md files under references/ only. A folder "
+                "library-proposals/<slug>: SKILL.md, .md and .svg files, and .png, .jpg, .jpeg, .gif "
+                "and .webp images, at most 5 names deep. A folder "
                 "under skills/ is accepted too"
             ),
         },
@@ -1151,6 +1175,35 @@ LIBRARY_PROPOSALS_SCHEMA = {
     "required": [],
 }
 
+#: The most skills on one install card of ``library_offer_install``.
+LIBRARY_OFFER_MAX_ITEMS = 5
+#: The longest reason of ``library_offer_install``, in characters.
+LIBRARY_OFFER_REASON_MAX = 300
+
+LIBRARY_OFFER_INSTALL_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "items": {
+            "type": "array",
+            "items": {"type": "string"},
+            "minItems": 1,
+            "maxItems": LIBRARY_OFFER_MAX_ITEMS,
+            "description": (
+                "The IDs of the skills to offer, as library_search gives them (@org/<slug> or "
+                f"@nerve/<slug>), 1 to {LIBRARY_OFFER_MAX_ITEMS}. They go on one card"
+            ),
+        },
+        "reason": {
+            "type": "string",
+            "description": (
+                "One short sentence for the person: why these skills fit their work. At most "
+                f"{LIBRARY_OFFER_REASON_MAX} characters"
+            ),
+        },
+    },
+    "required": ["items", "reason"],
+}
+
 SEND_CHANNEL_MESSAGE_SCHEMA = {
     "type": "object",
     "properties": {
@@ -1167,15 +1220,125 @@ SEND_CHANNEL_MESSAGE_SCHEMA = {
                 "Conversation to post to, in that transport's own addressing. "
                 "Slack: a conversation id such as 'C0123ABCD', or "
                 "'C0123ABCD:1700000000.000100' to reply inside a thread. "
-                "A successful send names the target of its own thread."
+                "Where list_channel_conversations is offered, also a channel "
+                "name such as '#deploys', or '#deploys:1700000000.000100'; a "
+                "name that matches no channel or more than one is refused. "
+                "There, Slack also takes the link of a message, such as "
+                "'https://example.slack.com/archives/C0123ABCD/p1700000000000100', "
+                "and posts in the thread of that message. "
+                "A successful send names the target of its own thread. "
+                "Hosted Slack also returns the ID of each post."
             ),
         },
         "text": {
             "type": "string",
             "description": "Message body, in Markdown.",
         },
+        "also_to_channel": {
+            "type": "boolean",
+            "default": False,
+            "description": (
+                "Slack only, and only with a target that names a thread: also show "
+                "the reply in the channel, as 'Also send to #channel' does for a "
+                "person. Everyone in the channel then sees it, so use it for a "
+                "result that the channel should see, not for every reply. Of a "
+                "message that is posted in several parts, only the first part is "
+                "shown in the channel."
+            ),
+        },
     },
     "required": ["channel", "target", "text"],
+}
+
+LIST_CHANNEL_CONVERSATIONS_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "channel": {
+            "type": "string",
+            "description": "Transport whose channels to list, e.g. 'slack'.",
+        },
+    },
+    "required": ["channel"],
+}
+
+#: The messages that ``read_channel_messages`` reads without a limit, and at most.
+READ_MESSAGES_DEFAULT = 50
+READ_MESSAGES_MAX = 100
+
+READ_CHANNEL_MESSAGES_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "channel": {
+            "type": "string",
+            "description": (
+                "Transport to read through, e.g. 'slack'. This is not the "
+                "conversation — that is 'target'."
+            ),
+        },
+        "target": {
+            "type": "string",
+            "description": (
+                "Conversation or thread to read, in the addressing of "
+                "send_channel_message. Slack: a conversation id such as "
+                "'C0123ABCD' for the messages of the conversation, or "
+                "'C0123ABCD:1700000000.000100' for the messages of a thread; "
+                "where list_channel_conversations is offered, also '#deploys' "
+                "or '#deploys:1700000000.000100'. Slack also takes the link of "
+                "a message, such as "
+                "'https://example.slack.com/archives/C0123ABCD/p1700000000000100', "
+                "and reads the thread of that message."
+            ),
+        },
+        "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": READ_MESSAGES_MAX,
+            "default": READ_MESSAGES_DEFAULT,
+            "description": f"The most messages to read, 1 to {READ_MESSAGES_MAX}",
+        },
+        "cursor": {
+            "type": "string",
+            "default": "",
+            "description": (
+                "The cursor that the result of an earlier call gave, to read the "
+                "next page of the same target"
+            ),
+        },
+    },
+    "required": ["channel", "target"],
+}
+
+READ_CHANNEL_FILE_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "channel": {"type": "string", "description": "Transport used by read_channel_messages, e.g. 'slack'."},
+        "target": {"type": "string", "description": "The conversation or thread target from read_channel_messages."},
+        "message_id": {"type": "string", "description": "ID of the message that lists the file."},
+        "file_id": {"type": "string", "description": "ID after 'File' in that message's file listing."},
+    },
+    "required": ["channel", "target", "message_id", "file_id"],
+}
+
+DELETE_CHANNEL_MESSAGE_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "channel": {
+            "type": "string",
+            "description": "Transport that posted the message. Use 'slack'.",
+        },
+        "target": {
+            "type": "string",
+            "description": (
+                "Conversation containing the message. Use its ID or #name, optionally "
+                "followed by :<thread>, or a link to a Slack message in the conversation."
+            ),
+        },
+        "message_id": {
+            "type": "string",
+            "description": "ID of the exact post to delete, including the fractional part, e.g. '1700000001.000200'.",
+        },
+    },
+    "required": ["channel", "target", "message_id"],
 }
 
 # ----- MCP admin tools -----

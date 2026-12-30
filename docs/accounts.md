@@ -109,8 +109,9 @@ password.
 
 ## Request identity
 
-Nerve resolves every authenticated request to either a human actor or the
-installation's system actor.
+Nerve resolves every authenticated request to a human actor or the
+installation's system actor, or, on the MCP endpoint in external mode, to
+another agent (see [External mode](#external-mode)).
 
 | Credential | Acts as |
 |---|---|
@@ -134,12 +135,19 @@ and names the person behind each request. See
 | Credential | Acts as |
 |---|---|
 | `X-Nerve-Actor-Context` header | The human actor that the header names |
+| `X-Nerve-Actor-Context` header on the MCP endpoint (`/mcp/v1`) | The human actor that the header names, only for a person who signed in at the gateway with an API token, and with only the tools that the header names. See [Calls from a person in external mode](external-mcp.md#calls-from-a-person-in-external-mode) |
+| `X-Nerve-Actor-Context` header that names another agent (`actor_kind` `agent`) | On the MCP endpoint only, the actor of kind `agent` that the header names, with only the tools that the header names. Every other route answers `403`. See [Calls from another agent](external-mcp.md#calls-from-another-agent) |
 | Login session | Refused with `401` |
 | Nerve CLI and internal API token | The system actor |
-| Backend and external MCP token | The system actor |
+| Backend and external MCP token | The system actor. The MCP endpoint reads it only from the `Authorization` header |
 
 The header is a compact JWS. Nerve reads `principal_id` and
-`profile.display_name` from its payload. With `auth.external.gateway_jwks_file`
+`profile.display_name` from its payload. On the MCP endpoint, Nerve also reads
+`source` and `authentication_method` (how the person signed in at the
+gateway), `mcp_tools` (the tools of the person's client for the request) and
+`mcp_client` (the name of the client, for the person's satellite session). See
+[The tools](external-mcp.md#the-tools) and
+[Sessions and attribution](external-mcp.md#sessions-and-attribution). With `auth.external.gateway_jwks_file`
 set, Nerve first checks the gateway's signature with a key from that file, and
 the claims: this tenant and agent, the method and target of this request, the
 issue and expiry times, and that the assertion was not used before. It checks
@@ -155,8 +163,10 @@ present, Nerve does not read `Authorization`, the `nerve_token` cookie or
 `?token=`. The gateway also sends the header on the WebSocket upgrade request.
 The connection keeps the actor of that request until it closes.
 
-Nerve adds an `actor_refs` row of kind `human` when it sees a principal for the
-first time, and writes the display name again when it changes. The row has no
+Nerve adds an `actor_refs` row of kind `human` (of kind `agent` for another
+agent) when it sees a principal for the first time, and writes the display
+name again when it changes. A principal keeps its kind: a header that names
+it with another kind gives `401`. The row has no
 `accounts` row. Nerve does not check the access of the person; the gateway
 does.
 
@@ -167,7 +177,8 @@ absent. When the event also gives the display name of that person, Nerve
 writes it only to a row that has no name, so it keeps the display name that a
 web request stored. A message or a reaction runs its turn as that person, and
 a button press answers its notification as that person. An event that names no
-person or the system actor has no actor. In local mode, hosted channel events
+person, the system actor or another agent (an actor of kind `agent`) has no
+actor. In local mode, hosted channel events
 have no actor.
 
 A hosted channel observation can name the person that the channel gateway
@@ -314,6 +325,32 @@ names through `GET /api/actors`, which returns every actor that these columns
 can name: the display name, or the username when none is set. The web UI shows
 the system actor with a person as cause as "Nerve for <person>".
 
+### Who wrote a message
+
+Several people can write in one session, so the agent gets the name of the
+person with each message of the web chat. The name is in the note with the
+current time that Nerve adds after the text of the message:
+
+```
+<system-reminder>Message from: Alice Example. Current time: 2026-03-02 10:00 CET</system-reminder>
+```
+
+- A message that goes into a running turn has the note too, and so has a
+  message that a person sends with `POST /api/chat` or `agent_send`. An
+  `agent_send` that answers an open question of the agent is not named.
+- The note is part of the model's input, so the runtime's own transcript has
+  it. It is not stored with the message in Nerve's database, which is what the
+  web UI, the session titles and the memory backend read.
+- The name is the display name of the person's actor. It is display text, not an
+  identity: it gives the agent no proof of who the person is, and no permission
+  depends on it. Nerve puts it on one line, removes angle brackets and control
+  and format characters, and cuts it at 100 characters.
+- An account without a display name is not named. Neither is a turn whose
+  prompt Nerve composed, such as a cron run or a plan implementation, nor a
+  wakeup, which is also how a message sent with "run later" runs.
+- Other channels do not use this note. Hosted Slack names the author of a
+  message in the text of the turn, see [Hosted mode](config.md#hosted-mode).
+
 ### The session's cause
 
 Every session has one cause. Nerve stores it when it creates the session and
@@ -331,6 +368,9 @@ never changes it:
 | A session that a hosted channel message or reaction starts, in external mode | The person that the channel gateway resolved |
 | Another Telegram, Slack or other channel session, or an imported Codex session | None until a local identity mapping exists |
 | An external MCP client's session | None |
+| The session of a person's MCP client, in external mode | That person |
+| A session that a person's `agent_send` starts, in external mode | That person |
+| The session of another agent's MCP client, and a session that its `agent_send` starts, in external mode | That agent |
 
 Everything the agent does in a session (a tool call, a task it changes, a plan
 it approves, a session it starts) records the system actor as actor and the
@@ -357,6 +397,7 @@ in the same way, so the same approximation applies to model usage. See
 | Work | Actor | Cause |
 |---|---|---|
 | A person sends a message, or changes a task through the web UI or the REST API | The person | The person |
+| A person's MCP client calls a tool, in external mode | The person | The person |
 | The agent works in a session (tool calls, task changes, sessions it starts) | The system actor | The session's cause |
 | The agent writes or reviews a plan, or creates a silence | The system actor | The session's cause |
 | Nerve sets a session title (the placeholder and the generated title) | The system actor | The session's cause |
@@ -368,7 +409,7 @@ in the same way, so the same approximation applies to model usage. See
 | A scheduled cron or source run (also a catch-up or missed run, and `nerve cron <id>`) | The system actor on the run log | The system actor |
 | A person starts a cron or source run from the web UI or with `POST /api/cron/jobs/{job_id}/trigger` | The person on the run log; the system actor for the workflow run that a workflow-run job starts | The person |
 | A person defers a message with "Run later" | The person on the wakeup row | The person |
-| The agent schedules a wakeup (`ScheduleWakeup`, `schedule_wakeup`) | The system actor | The session's cause |
+| The agent schedules a wakeup (`schedule_wakeup`) | The system actor | The session's cause |
 | A message or a reaction through a hosted channel, in external mode | The person that the channel gateway resolved | The person |
 | An answer through a hosted channel (also a decision on a review-loop card), in external mode | The person that the channel gateway resolved | The person |
 | Other Telegram, Slack, or imported Codex input, and channel commands (`/new`, `/stop`, `/star`) | None until a local identity mapping exists | None |
@@ -399,14 +440,18 @@ work uses the system actor.
 | `starred`, `unstarred` | The session is starred or unstarred | |
 | `model_changed` | The model changes | `model`, `previous` |
 | `effort_changed` | The session's effort changes | `effort`, `previous` (`null` for Default) |
+| `context_window_changed` | The session's own context window changes | `context_window`, `previous` (tokens; `null` for the default) |
 | `parent_changed` | The session moves under another session, or back to the top level | `parent_session_id`, `previous` |
 | `compacted` | A Compact compacts the conversation. A Compact that stops, fails or has nothing to compact records no event | |
 | `archived`, `unarchived` | The session is archived or restored | `cascade_root` for a session that an archive of an ancestor archives; `reason` for an automatic archive (`idle_interactive`, `stale`, `overflow`, `codex_thread_archived`) |
 | `stop_requested` | A stop request reaches a running turn; each request is one event | `scope` (`turn`), `outcome` (`stopped`, `killed`, `not_stopped`, …), `live_agents` |
 | `agent_stop_requested` | One agent is stopped (with the agents it started) | `agent_ids`, `task_ids`, `cascade` |
+| `task_background_requested` | A running Bash call or sub-agent is moved to the background | `tool_use_id` (`null`: all of them), `backgrounded` |
 | `agents_stop_all_requested` | Every live agent of the session is stopped | `agent_ids`, `include_shells` |
 | `force_stop_requested` | The session's runtime is stopped by force | `ended_agent_ids` |
 | `external_tool_call` | An external MCP client calls a tool | The tool call |
+| `agent_send_delivery` | A person's `agent_send` gives the session a message or an answer, before the turn of it starts (actor and cause: the person). See [The hand-off tools](external-mcp.md#the-hand-off-tools) | |
+| `turn` | A turn of the session starts, and it ends: each message of the web chat, the REST API, a channel or `agent_send`, a cron job, a wakeup, a Compact, and each turn that the runtime starts by itself between messages (its continuation after background work). The start comes when the turn stores its user message; for a turn that stores no message, when it gets the session's run lock; for a turn that the runtime starts by itself, when it shows its first content. A message that ends before it starts (a cancel in the queue, a refusal) has only the end. At startup, Nerve ends each turn that the last process left without an end, with `interrupted` and the error `the agent restarted during the turn`. A repeated message (the same `client_msg_id`) has no record | `status` (`running` at the start; `completed`, `interrupted` or `failed` at the end), `error`, `message_id` (the turn's user message, or `null`), `turn` (on the end: the event ID of the start), `checked_through` (on a start: the highest event ID after the startup check) |
 
 A change through the web UI, the REST API or the browser WebSocket records the
 person as actor and cause. A change that has no effect records no event: a
@@ -423,8 +468,8 @@ and the session's cause, also when another person sent the message. An
 automatic archive and the archive of a Codex session by the sync record the
 system actor as actor and cause: they are housekeeping across sessions, not
 work in one session. Events that record the state of the runtime (`started`,
-`idle`, `error`, and a `stopped` status after a cancel) have no actor and no
-cause.
+`idle`, `error`, a `stopped` status after a cancel, and `turn`)
+have no actor and no cause.
 
 A delete removes the session's events. Nerve writes a row to
 `session_deletions` (the session ID, its last title, the time, the actor and
