@@ -1140,6 +1140,23 @@ describe('stopping the turn', () => {
     expect(ws.stopSession).not.toHaveBeenCalled();
   });
 
+  it("drops the turn's running cost estimate when the server has no turn running", async () => {
+    onSession({
+      isStreaming: true,
+      liveUsage: {
+        usage: { input_tokens: 2, output_tokens: 400, cache_read_input_tokens: 100_000, cache_creation_input_tokens: 5_000 },
+        context_tokens: 105_002, max_context_tokens: 1_048_576, calls: 2,
+        turn_cost_usd: 0.06, agents_cost_usd: 0, session_cost_usd: 10.56,
+      },
+    });
+    vi.mocked(api.stopSession).mockResolvedValueOnce({ scope: 'turn', turn: 'not_running', would_end: [], shell_count: 0 });
+
+    await useChatStore.getState().stopSession();
+
+    expect(useChatStore.getState().isStreaming).toBe(false);
+    expect(useChatStore.getState().liveUsage).toBeNull();
+  });
+
   it('falls back to the socket frame when the route does not answer', async () => {
     onSession({ isStreaming: true });
     vi.mocked(api.stopSession).mockRejectedValueOnce(new Error('404: {"detail": "Not Found"}'));

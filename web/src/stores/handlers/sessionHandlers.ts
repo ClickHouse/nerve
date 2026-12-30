@@ -36,7 +36,8 @@ export function emptyChatView(): Partial<ChatState> {
  * Leave streaming mode: running tool calls complete and the streamed blocks
  * become an assistant message. For a turn the server says is over although
  * its done/stopped never reached this tab. A message that waited for its
- * place in that turn waits no more.
+ * place in that turn waits no more, and the turn's running cost estimate
+ * goes, as on a done.
  */
 export function exitStreaming(s: ChatState): Partial<ChatState> {
   const finalBlocks = s.streamingBlocks.map(b =>
@@ -56,6 +57,7 @@ export function exitStreaming(s: ChatState): Partial<ChatState> {
     streamingBlocks: [],
     isStreaming: false,
     agentStatus: { state: 'idle' },
+    liveUsage: null,
   };
 }
 
