@@ -2036,6 +2036,10 @@ Slack session has a `Mentions` line that tells the agent to write `<@ID>` or
 `<!subteam^ID>`, and the description of `send_channel_message` says the
 same.
 
+The Session Context of a Slack session, in Socket Mode too, also has a
+`Links` line. It tells the agent to write a link as `[label](https://…)` or
+as a bare `https://…` address, because `<https://…|label>` shows as raw text.
+
 The gateway sends an observation only for a channel where the agent's channel
 policy allows observations, so the policy that the control plane keeps is
 already a grant. `slack.source.gateway_grant: true` makes it the local grant
