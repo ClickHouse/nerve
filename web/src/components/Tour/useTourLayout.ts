@@ -1,4 +1,4 @@
-import { useEffect, useState, type RefObject } from 'react';
+import { useLayoutEffect, useState, type RefObject } from 'react';
 import { clip, type Rect, type Size } from './placement';
 
 interface TourLayout {
@@ -18,10 +18,10 @@ function findTarget(id: string): Element | undefined {
 }
 
 /**
- * Measures the targets and the card in each animation frame: the pages load
- * their data after they open, and their lists scroll and resize. A target
- * outside the window is scrolled into view once. `null` before the first
- * frame.
+ * Measures the targets and the card before the first paint of a stop, and then
+ * in each animation frame: the pages load their data after they open, and
+ * their lists scroll and resize. A target outside the window is scrolled into
+ * view once. `null` before the first measurement.
  */
 export function useTourLayout(
   targets: string[], cardRef: RefObject<HTMLElement | null>,
@@ -29,7 +29,7 @@ export function useTourLayout(
   const [layout, setLayout] = useState<TourLayout | null>(null);
   const key = targets.join(' ');
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const found = new Set<string>();
     let last = '';
     let frame = 0;
@@ -56,7 +56,7 @@ export function useTourLayout(
       }
       frame = requestAnimationFrame(measure);
     };
-    frame = requestAnimationFrame(measure);
+    measure();
     return () => cancelAnimationFrame(frame);
   }, [key, cardRef]);
 

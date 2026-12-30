@@ -14,7 +14,7 @@ vi.mock('../../stores/chatStore', () => ({ useChatStore: { getState: () => chat 
 const { MOBILE_QUERY } = await import('../../hooks/useMediaQuery');
 const { useTourStore } = await import('../../stores/tourStore');
 const { isModalOpen } = await import('../ui');
-const { TOUR_END, TOUR_STOPS } = await import('./stops');
+const { TOUR_END, TOUR_STOPS, navTarget } = await import('./stops');
 const { Tour } = await import('./Tour');
 
 function Page() {
@@ -45,7 +45,6 @@ beforeEach(() => {
 });
 afterEach(() => vi.restoreAllMocks());
 
-/** Lets the first animation frame measure the page and show the card. */
 const shown = (title: string) => screen.findByRole('heading', { name: title });
 
 describe('Tour', () => {
@@ -141,6 +140,19 @@ describe('Tour', () => {
     expect(plan.scrollIntoView).toHaveBeenCalledTimes(1);
     plan.remove();
     await waitFor(() => expect(screen.queryByTestId('tour-ring-plan')).not.toBeInTheDocument());
+  });
+
+  it('stands beside its nav entry in the first paint of a stop', () => {
+    vi.spyOn(window, 'requestAnimationFrame').mockReturnValue(0);
+    const entry = document.createElement('a');
+    entry.dataset.tour = navTarget('/notifications');
+    entry.getBoundingClientRect = () => new DOMRect(8, 88, 40, 40);
+    entry.scrollIntoView = vi.fn();
+    document.body.append(entry);
+    renderTour();
+    act(() => useTourStore.getState().goTo(1));
+    expect(screen.getByTestId(`tour-ring-${navTarget('/notifications')}`)).toHaveAttribute('y', '85');
+    entry.remove();
   });
 
   it('puts an example in the message box of a new chat, and opens the chat', async () => {
