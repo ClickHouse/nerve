@@ -509,6 +509,23 @@ describe('handleSessionRunning: a turn that ended without its done reaching the 
       expect(s.messages.map(m => m.awaitsPlace)).toEqual(Array(1 + streamingBlocks.length).fill(undefined));
     }
   });
+
+  it("drops the turn's running cost estimate, as a done would", () => {
+    const store = fakeStore([row('s1')], 's1');
+    store.set({
+      isStreaming: true,
+      liveUsage: {
+        usage: { input_tokens: 2, output_tokens: 400, cache_read_input_tokens: 100_000, cache_creation_input_tokens: 5_000 },
+        context_tokens: 105_002, max_context_tokens: 1_048_576, calls: 2,
+        turn_cost_usd: 0.06, agents_cost_usd: 0, session_cost_usd: 10.56,
+      },
+    });
+
+    handleSessionRunning(running(), store.get, store.set);
+
+    expect(store.current().isStreaming).toBe(false);
+    expect(store.current().liveUsage).toBeNull();
+  });
 });
 
 describe('handleSessionRunning — the agent count', () => {

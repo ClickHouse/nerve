@@ -21,7 +21,8 @@ export function emptyChatView(): Partial<ChatState> {
   return {
     messages: [], messagesHasMore: false, loadingEarlier: false,
     streamingBlocks: [], isStreaming: false,
-    agentStatus: { state: 'idle' }, contextUsage: null, backendStatus: null, servingModel: null,
+    agentStatus: { state: 'idle' }, contextUsage: null, liveUsage: null, agentsCostBase: null,
+    backendStatus: null, servingModel: null,
     historyExpired: false,
     currentTodos: [], currentCCTasks: [], pendingInteraction: null,
     planSummaries: {}, planEditRequest: null,
@@ -35,7 +36,8 @@ export function emptyChatView(): Partial<ChatState> {
  * Leave streaming mode: running tool calls complete and the streamed blocks
  * become an assistant message. For a turn the server says is over although
  * its done/stopped never reached this tab. A message that waited for its
- * place in that turn waits no more.
+ * place in that turn waits no more, and the turn's running cost estimate
+ * goes, as on a done.
  */
 export function exitStreaming(s: ChatState): Partial<ChatState> {
   const finalBlocks = s.streamingBlocks.map(b =>
@@ -55,6 +57,7 @@ export function exitStreaming(s: ChatState): Partial<ChatState> {
     streamingBlocks: [],
     isStreaming: false,
     agentStatus: { state: 'idle' },
+    liveUsage: null,
   };
 }
 
@@ -146,6 +149,14 @@ export function handleSessionStatus(
       set((s) => ({ sessions: s.sessions.map(patch), searchResults: s.searchResults?.map(patch) ?? null }));
     }
   }
+  // Live cost: the running turn's latest estimate, and the agents' cost the
+  // billed total covers (for the estimate between turns).
+  if (msg.agents_cost_base != null) set({ agentsCostBase: msg.agents_cost_base });
+  // A running turn's estimate as the server has it now; null when it has none
+  // yet (a reconnect right after a done this socket missed). A server that
+  // leaves the field out keeps what is on screen.
+  const live = msg.live_usage === undefined ? get().liveUsage : msg.live_usage;
+  set({ liveUsage: msg.is_running ? live : null });
   // The bind's snapshot is the server's queue and steering now: a send of
   // this tab that it listed before and lists no more ran or left.
   if (msg.agents) {

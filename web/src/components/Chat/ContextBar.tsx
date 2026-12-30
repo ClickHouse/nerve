@@ -3,28 +3,43 @@ import { api, apiErrorDetail, type SessionContext } from '../../api/client';
 import { useChatStore } from '../../stores/chatStore';
 import { useContextPanelStore } from '../../stores/contextPanelStore';
 import { ContextPopover, type CompactState, type WindowPickState } from './ContextPopover';
-import { contextTokens, formatTokens, meterColor, type ContextUsage } from './contextUsage';
+import type { LiveUsage } from '../../api/websocket';
+import {
+  contextTokens, formatDollars, formatTokens, liveContextUsage, meterColor, sessionCost, type ContextUsage,
+} from './contextUsage';
 
 const POPOVER_ID = 'context-popover';
 
 /**
- * The chat header's context meter. A click opens the context popover, which
- * loads the breakdown of the session's context and offers the window size
- * and Compact. Render it with `key={sessionId}`, so a session switch starts
- * it fresh.
+ * The chat header's context meter and the session's cost in dollars. A click
+ * opens the context popover, which loads the breakdown of the session's
+ * context and offers the window size and Compact. Render it with
+ * `key={sessionId}`, so a session switch starts it fresh.
+ *
+ * While a turn runs, `live` (the server's usage_update, once per model call
+ * start and end) gives the latest call's context and a cost estimate, so both
+ * move during the turn instead of after it. An estimate reads "~$".
  */
-export function ContextBar({ usage, sessionId, backend, busy, sessionCostUsd }: {
-  usage: ContextUsage;
+export function ContextBar({
+  usage, live, sessionId, backend, busy, sessionCostUsd, agentsCostUsd, agentsCostBase,
+}: {
+  /** The last turn's usage; null before the session's first turn ends. */
+  usage: ContextUsage | null;
+  /** The running turn's estimate; null between turns. */
+  live?: LiveUsage | null;
   sessionId: string;
   backend: string;
   /** A turn runs: Compact is disabled until the agent is idle. */
   busy: boolean;
   sessionCostUsd?: number;
+  /** The agents' estimated cost so far, and the part the billed total covers. */
+  agentsCostUsd?: number | null;
+  agentsCostBase?: number | null;
 }) {
   const [open, setOpen] = useState(false);
   // The last breakdown, with the usage it was loaded after: the next turn's
   // usage makes it old.
-  const [loaded, setLoaded] = useState<{ usage: ContextUsage; context: SessionContext } | null>(null);
+  const [loaded, setLoaded] = useState<{ usage: ContextUsage | null; context: SessionContext } | null>(null);
   const [loadFailed, setLoadFailed] = useState(false);
   const [compact, setCompact] = useState<CompactState>({ step: 'idle' });
   const [windowPick, setWindowPick] = useState<WindowPickState>({ step: 'idle' });
@@ -68,12 +83,16 @@ export function ContextBar({ usage, sessionId, backend, busy, sessionCostUsd }: 
     };
   }, [open]);
 
-  // The meter shows the measured use while no turn ended after it.
-  const measured = loaded?.usage === usage && loaded.context.live ? loaded.context : null;
-  const estimate = contextTokens(usage);
+  // While a turn runs its calls so far stand for the turn; the meter shows
+  // the latest call's context. Between turns it shows the measured use while
+  // no turn ended after it.
+  const shown = live ? liveContextUsage(live) : usage;
+  const cost = sessionCost({ live, sessionCostUsd, agentsCostUsd, agentsCostBase });
+  const measured = shown && !live && loaded?.usage === usage && loaded.context.live ? loaded.context : null;
+  const estimate = shown ? contextTokens(shown) : { tokens: 0, exact: false };
   const used = measured?.total_tokens ?? estimate.tokens;
   const exact = measured != null || estimate.exact;
-  const max = measured?.max_tokens || usage.max_context_tokens;
+  const max = measured?.max_tokens || (shown?.max_context_tokens ?? 0);
   const pct = max > 0 ? Math.min((used / max) * 100, 100) : 0;
 
   const show = () => {
@@ -126,8 +145,10 @@ export function ContextBar({ usage, sessionId, backend, busy, sessionCostUsd }: 
     }
   }), [sessionId]);
 
+  // After every hook: React needs the same hooks in each render.
+  if (!shown) return null;
   return (
-    <div ref={wrapRef} className="relative flex">
+    <div ref={wrapRef} className="relative flex items-center gap-2">
       <button
         ref={triggerRef}
         type="button"
@@ -150,6 +171,14 @@ export function ContextBar({ usage, sessionId, backend, busy, sessionCostUsd }: 
           />
         </span>
       </button>
+      {cost.total > 0 && (
+        <span
+          className="hidden md:inline text-xs text-text-dim whitespace-nowrap tabular-nums"
+          aria-label={`Session cost: ${cost.estimate ? 'about ' : ''}${formatDollars(cost.total)}`}
+        >
+          {cost.estimate ? '~' : ''}{formatDollars(cost.total)}
+        </span>
+      )}
       {open && (
         <ContextPopover
           id={POPOVER_ID}
@@ -158,10 +187,11 @@ export function ContextBar({ usage, sessionId, backend, busy, sessionCostUsd }: 
           max={max}
           context={loaded?.context ?? null}
           loadFailed={loadFailed}
-          usage={usage}
+          usage={shown}
+          live={Boolean(live)}
           backend={backend}
           busy={busy}
-          sessionCostUsd={sessionCostUsd}
+          cost={cost}
           windowPick={windowPick}
           onPickWindow={tokens => void pickWindow(tokens)}
           compact={compact}
