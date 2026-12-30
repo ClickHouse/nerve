@@ -496,6 +496,20 @@ def test_embedder_kind_drives_has_embeddings(tmp_path) -> None:
     assert MemUBridge(keyed)._has_embeddings
 
 
+def test_embedder_follows_memory_embed_api_key(tmp_path) -> None:
+    # memory.embed_api_key alone is an embeddings key: an unset embedder
+    # resolves to openai, and embedder: openai passes validation.
+    gateway = _make_config(tmp_path, embed_api_key="gw-key")
+    assert gateway.openai_api_key == ""
+    assert MemUBridge(gateway)._embedder_kind == "openai"
+    assert MemUBridge(gateway)._has_embeddings
+    explicit = _make_config(tmp_path, embedder="openai", embed_api_key="gw-key")
+    explicit._validate_memory_backend()  # does not raise
+    assert MemUBridge(explicit)._hybrid_recall
+    no_llm = _make_config(tmp_path, extraction="none", embed_api_key="gw-key")
+    no_llm._validate_memory_backend()  # an embedder is in effect
+
+
 def test_hybrid_recall_needs_an_explicit_embedder(tmp_path) -> None:
     # An install with openai_api_key and no memory.embedder keeps memU's own
     # recall and gets no startup backfill: nothing changes for it.
