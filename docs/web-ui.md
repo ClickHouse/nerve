@@ -262,7 +262,8 @@ card holds no frame place, and it builds again only on **Try again**.
 
 **The header.** The path, "Updated … ago" (the newest change of a file of
 the bundle), **Reload the preview**, **Show the source** (`</>`, the text of
-the entry file, or of the Markdown or CSV file), **Present** (the frame fills the screen),
+the entry file, or of the Markdown or CSV file; after a click in it, `Cmd/Ctrl + A`
+selects only that text), **Present** (the frame fills the screen),
 **Publish** (external mode with `artifacts.publish` only; see
 [Published artifacts](#published-artifacts)) and the close button of the
 panel. A page that says it is a deck gets slide controls
