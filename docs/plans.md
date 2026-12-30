@@ -115,8 +115,8 @@ For a plan that the user approved in the chat of the session that does the work.
 | Status | Meaning |
 |--------|---------|
 | `pending` | Awaiting human review |
-| `approved` | Approved (briefly, before implementation starts) |
-| `implementing` | Implementation session is running |
+| `approved` | Nerve does not write this status. Only a `PATCH` can set it |
+| `implementing` | Approved, and its task is not closed. This does not say that work runs: read `impl_session` (see [API Endpoints](#api-endpoints)) |
 | `done` | The task of the plan was marked done while the plan was `implementing`, or the approval was recorded with `implement_here=true` for a task that is done. A `failed` plan becomes `done` too when its own implementation session marks the task done |
 | `failed` | The first implementation turn failed: it raised, or it ended with a failed outcome. A task event (`updated`) follows the write |
 | `declined` | Rejected by user |
@@ -208,7 +208,7 @@ Plans are stored in the `plans` SQLite table (schema v12):
 | `feedback` | TEXT | User revision feedback |
 | `version` | INTEGER | Version number (increments on revision) |
 | `parent_plan_id` | TEXT | Previous version's ID |
-| `model` | TEXT | Model used to generate |
+| `model` | TEXT | Always an empty string |
 | `reviewed_at` | TIMESTAMP | Time of the approve or decline decision |
 | `reviewed_by_actor_id` | TEXT | Who made the last review decision (approve, decline, revision request, or a status or feedback change through `PATCH`) |
 | `reviewed_caused_by_actor_id` | TEXT | On whose behalf that decision was made |
@@ -323,8 +323,8 @@ pending. A request without a body uses the session defaults.
 
 `GET /api/plans/:id` adds `impl_session`: `null` without an implementation
 session (or when its row is gone), else `{id, title, updated_at,
-is_running, awaiting_input, parked}`. `parked` is true when no turn runs but
-a wake-up is scheduled or background work still runs.
+is_running, awaiting_input, parked}`. `parked` is true when a wake-up is
+scheduled or background work still runs. It can be true while a turn runs too.
 
 Plan rows include `reviewed_by_actor_id`, `reviewed_caused_by_actor_id`,
 `created_by_actor_id` and `caused_by_actor_id`. Approve, `PATCH` and revise
