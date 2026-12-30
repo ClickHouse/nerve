@@ -44,7 +44,7 @@ function Offer() {
     <section aria-labelledby={titleId} className={BOX_CLASS}>
       <h2 id={titleId} className="mb-1.5 text-base font-semibold text-text">Take a one-minute tour?</h2>
       <p className="mb-3 leading-normal text-text-secondary">
-        See where your agent works, where it asks you, and what runs on its own.
+        A quick look at chat, notifications, tasks, plans, skills and scheduled tasks.
       </p>
       <div className="flex items-center gap-2">
         <Button variant="primary" size="md" onClick={start}>Start</Button>

@@ -38,12 +38,12 @@ export const TOUR_STOPS: TourStop[] = [
   {
     path: '/notifications',
     label: 'Notifs',
-    title: 'Where it asks you',
+    title: 'Notifications',
     text: [
-      'When your agent needs an answer, the question waits here.',
-      <>The rest is for your information. <b>Dismiss All</b> clears it and keeps the questions.</>,
+      'Your agent can send you a notification when it needs your input or finishes a task.',
+      <><b>Dismiss All</b> clears the list and keeps the open questions.</>,
     ],
-    targets: [{ id: 'question' }, { id: 'dismiss-all', ring: true }],
+    targets: [{ id: 'notification' }, { id: 'dismiss-all', ring: true }],
   },
   {
     path: '/tasks',
@@ -78,12 +78,13 @@ export const TOUR_STOPS: TourStop[] = [
   {
     path: '/cron',
     label: 'Cron',
-    title: 'What runs without you',
+    title: 'Scheduled tasks',
     text: [
-      'These jobs start on their own, and each run costs money.',
-      'Turn a job off here, or ask your agent to run it less often.',
+      'Your agent can work on a schedule, or react to events such as a new issue in GitHub or Linear.',
+      'A check can skip the run when there is nothing to do.',
+      <>Ask for a job in a chat, and try it with <b>Run now</b>. Each run costs money.</>,
     ],
-    targets: [{ id: 'cron-jobs' }, { id: 'cron-job' }, { id: 'cron-active', ring: true }],
+    targets: [{ id: 'cron-jobs' }, { id: 'cron-job' }, { id: 'run-now', ring: true }],
   },
 ];
 

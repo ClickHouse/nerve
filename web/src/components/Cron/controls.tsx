@@ -110,7 +110,7 @@ export function TriggerButton({ jobId, small = false }: { jobId: string; small?:
   }
 
   return (
-    <Button variant="subtle" onClick={handleClick} disabled={isTriggering}
+    <Button variant="subtle" data-tour="run-now" onClick={handleClick} disabled={isTriggering}
       onAuxClick={(e) => e.stopPropagation()}>
       {glyph}
       <span>Run now</span>
