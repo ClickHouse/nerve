@@ -5532,6 +5532,11 @@ class AgentEngine:
             if self.config.agent.context_1m_enabled_for(model or st.last_model)
             else 200_000
         )
+        # A chat given a size compacts at it: the meter counts up to it, as
+        # at the turn's end.
+        picked = self._session_windows.get(session_id)
+        if picked:
+            window = min(window, picked)
         return {
             "usage": totals,
             "context_tokens": context,

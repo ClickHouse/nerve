@@ -265,7 +265,7 @@ async def test_the_agents_spend_since_the_last_turn_counts():
         db=SimpleNamespace(get_session=get_session),
         agents=SimpleNamespace(summary=lambda _sid: {"cost_usd": agents["cost"]}),
         config=SimpleNamespace(agent=SimpleNamespace(context_1m_enabled_for=lambda _m: True)),
-        _live_usage={}, _agents_cost_base={},
+        _live_usage={}, _agents_cost_base={}, _session_windows={},
     )
     fake._agents_cost_now = lambda sid: AgentEngine._agents_cost_now(fake, sid)
     fake._live_payload = lambda sid, s: AgentEngine._live_payload(fake, sid, s)
@@ -285,6 +285,35 @@ async def test_the_agents_spend_since_the_last_turn_counts():
     assert sent[1]["agents_cost_usd"] == pytest.approx(0.75)
     assert sent[1]["session_cost_usd"] == pytest.approx(5.0 + sent[1]["turn_cost_usd"] + 0.75)
     assert fake._live_usage[SID] is sent[1]
+
+
+@pytest.mark.asyncio
+async def test_the_estimate_counts_up_to_the_chats_context_window():
+    # A chat given a 400K window: the meter during the turn has the size that
+    # the turn's end reports, not the model's 1M.
+    st = _TurnState()
+    st.live_base_cost = 1.0
+    sent: list[dict] = []
+    fake = SimpleNamespace(
+        agents=SimpleNamespace(summary=lambda _sid: {"cost_usd": 0.0}),
+        config=SimpleNamespace(agent=SimpleNamespace(context_1m_enabled_for=lambda _m: True)),
+        _live_usage={}, _agents_cost_base={}, _session_windows={SID: 400_000},
+    )
+    fake._agents_cost_now = lambda sid: AgentEngine._agents_cost_now(fake, sid)
+    fake._live_payload = lambda sid, s: AgentEngine._live_payload(fake, sid, s)
+    real = broadcaster.broadcast_usage_update
+
+    async def capture(_sid, live):
+        sent.append(live)
+
+    broadcaster.broadcast_usage_update = capture
+    try:
+        await AgentEngine._on_call_usage(fake, SID, _call("m1", 3, False), st)
+        fake._session_windows[SID] = None  # the default size: the model's window
+        await AgentEngine._on_call_usage(fake, SID, _call("m1", 3, True), st)
+    finally:
+        broadcaster.broadcast_usage_update = real
+    assert [u["max_context_tokens"] for u in sent] == [400_000, 1_048_576]
 
 
 def _anon(usage: dict, final: bool = False) -> ev.CallUsage:
@@ -468,7 +497,7 @@ async def test_an_output_only_delta_keeps_the_calls_input_cost():
         db=SimpleNamespace(get_session=get_session),
         agents=SimpleNamespace(summary=lambda _sid: {"cost_usd": 0.0}),
         config=SimpleNamespace(agent=SimpleNamespace(context_1m_enabled_for=lambda _m: True)),
-        _live_usage={}, _agents_cost_base={},
+        _live_usage={}, _agents_cost_base={}, _session_windows={},
     )
     fake._agents_cost_now = lambda sid: AgentEngine._agents_cost_now(fake, sid)
     fake._live_payload = lambda sid, s: AgentEngine._live_payload(fake, sid, s)
