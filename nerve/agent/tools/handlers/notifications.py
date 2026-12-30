@@ -32,12 +32,9 @@ slip past, e.g. workspace ``/srv/ws`` would accept ``/srv/ws-evil/secret.txt``.
 
 from __future__ import annotations
 
-import asyncio
-import contextlib
 import json
 import logging
 import re
-import shutil
 import uuid
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -631,57 +628,27 @@ async def send_channel_message_handler(ctx: ToolContext, args: dict) -> ToolResu
     )
 
 
-# The images the web UI shows from a send_image call, by extension, and the
-# largest it copies. The same types and limit as a chat upload.
-_WEB_IMAGE_TYPES = {
-    ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg",
-    ".gif": "image/gif", ".webp": "image/webp",
-}
-_WEB_IMAGE_MAX_BYTES = 20 * 1024 * 1024
+async def _web_copy(ctx: ToolContext, asked: str) -> str | None:
+    """The URL of the copy of a sent image that the web UI shows, or None.
 
-
-async def _snapshot_for_web(ctx: ToolContext, path: Path) -> str | None:
-    """Copy a sent image into the session's uploads; return its URL, or None.
-
+    It is the copy that send_file keeps
+    (:func:`~nerve.channels.uploads.keep_sent_copy`), under the same rules:
+    only of a file that the download route serves (``files.exclude`` hides
+    the rest), up to its size limit, one copy of the same bytes in a
+    session, and the oldest copies go when all of them pass their budget.
     The web UI shows the copy, not the file: an image sent from ``tmp/`` and
     deleted later still shows when the chat is read again, and the session's
     uploads go when the session does. Any session can be read in the web UI,
-    whichever channel it runs on, so every sent image is copied.
+    whichever channel it runs on, so the copy is kept for every channel.
     """
-    media_type = _WEB_IMAGE_TYPES.get(path.suffix.lower())
-    if media_type is None or ctx.db is None:
-        return None
-    from nerve.gateway.routes.files import session_upload_dir
+    from nerve.channels.uploads import keep_sent_copy
 
-    upload_dir = session_upload_dir(ctx.session_id)
-    if upload_dir is None:
+    config = ctx.config if ctx.config is not None else getattr(ctx.engine, "config", None)
+    if not ctx.workspace or config is None:
         return None
-    disk_path: Path | None = None
-    try:
-        size = path.stat().st_size
-        if size > _WEB_IMAGE_MAX_BYTES:
-            return None
-        file_id = uuid.uuid4().hex[:16]
-        disk_path = upload_dir / f"{file_id}_{path.name}"
-
-        def _copy() -> None:
-            upload_dir.mkdir(parents=True, exist_ok=True)
-            shutil.copyfile(path, disk_path)
-
-        await asyncio.to_thread(_copy)
-        await ctx.db.save_uploaded_file(
-            file_id=file_id, session_id=ctx.session_id, filename=path.name,
-            media_type=media_type, file_type="image", file_size=size,
-            disk_path=str(disk_path),
-        )
-    except Exception as e:
-        logger.warning("send_image: could not keep a copy for the web UI: %s", e)
-        # No row names the copy, so deleting the session would not remove it.
-        if disk_path is not None:
-            with contextlib.suppress(OSError):
-                disk_path.unlink(missing_ok=True)
-        return None
-    return f"/api/files/uploads/{file_id}"
+    db = ctx.db if ctx.db is not None else getattr(ctx.engine, "db", None)
+    copy_id = await keep_sent_copy(db, ctx.workspace, ctx.session_id, asked, config.files.patterns)
+    return f"/api/files/uploads/{copy_id}" if copy_id else None
 
 
 def _has_control_chars(value: str) -> bool:
@@ -697,8 +664,9 @@ async def send_image_handler(ctx: ToolContext, args: dict) -> ToolResult:
     Accepts either a local *file_path* (workspace-contained) or a remote
     *url*.  An optional *caption* is forwarded to the channel.
 
-    A local image is also copied into the session's uploads, and the result
-    names the copy on a ``web_url:`` line, which the web UI's card shows.
+    A local image keeps the copy that send_file keeps in the session's
+    uploads (:func:`_web_copy`), and the result names the copy on a
+    ``web_url:`` line, which the web UI's card shows.
     """
     file_path = args.get("file_path", "")
     url = args.get("url", "")
@@ -726,8 +694,9 @@ async def send_image_handler(ctx: ToolContext, args: dict) -> ToolResult:
                 resolved.relative_to(ctx.workspace.resolve())
             except ValueError:
                 return ToolResult.text("Error: file must be within the workspace.")
+        # The path as the download route is asked for it, as send_file does.
+        web_url = await _web_copy(ctx, file_path)
         file_path = str(resolved)
-        web_url = await _snapshot_for_web(ctx, resolved)
 
     from nerve.channels.base import DeliveryUnconfirmed
 

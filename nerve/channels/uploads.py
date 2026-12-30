@@ -6,9 +6,9 @@ name of the file comes from the sender, so it is made safe first: it must
 not climb out of the directory, hide what it is, or overrun the file name
 limit.
 
-``send_file`` keeps a copy of an image that it sends in the same directory
-(:func:`keep_sent_copy`), so that the message shows the image as it was
-sent, also after the file changes.
+``send_file`` and ``send_image`` keep a copy of an image that they send in
+the same directory (:func:`keep_sent_copy`), so that the message shows the
+image as it was sent, also after the file changes.
 """
 
 from __future__ import annotations
