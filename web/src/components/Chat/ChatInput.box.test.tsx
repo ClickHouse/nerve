@@ -37,7 +37,7 @@ async function renderComposer() {
 
 beforeEach(() => {
   useChatStore.setState({
-    activeSession: SESSION, drafts: {}, messages: [], virtualSession: null, quotes: [],
+    activeSession: SESSION, drafts: {}, messages: [], virtualSession: null, quoteDrafts: {},
     sessions: [{ id: SESSION, title: 'Chat', source: 'web', updated_at: '2026-01-01T00:00:00Z', backend: 'claude', model: 'model-a' }],
     availableModels: [], loadModels: vi.fn(async () => {}),
   });

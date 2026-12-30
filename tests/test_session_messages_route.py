@@ -72,3 +72,77 @@ class TestSessionMessagesRoute:
         assert assistant["blocks"][0] == {
             "type": "thinking", "content": "a long chain of thought",
         }
+
+    async def _history(self, setup, count: int) -> list[int]:
+        await setup.sm.get_or_create("s1", source="web", actor=None)
+        ids = []
+        for i in range(count):
+            blocks = [{"type": "text", "content": f"reply {i}"}]
+            if i == 0:
+                blocks.append({
+                    "type": "tool_call", "tool": "TodoWrite", "tool_use_id": "t0",
+                    "input": {"todos": [{"content": "step", "status": "pending"}]},
+                })
+            ids.append(await setup.db.add_message(
+                "s1", "assistant", f"reply {i}", blocks=blocks, actor=None,
+            ))
+        return ids
+
+    async def test_without_page_parameters_the_answer_keeps_its_shape(self, setup):
+        await self._history(setup, 3)
+
+        r = setup.client.get("/api/sessions/s1/messages?limit=2")
+
+        assert r.status_code == 200
+        body = r.json()
+        assert set(body) == {"messages", "last_usage"}
+        assert [m["content"] for m in body["messages"]] == ["reply 1", "reply 2"]
+
+    async def test_first_page_has_more_and_the_older_history_calls(self, setup):
+        await self._history(setup, 4)
+
+        r = setup.client.get("/api/sessions/s1/messages?limit=2&max_blocks=400&max_bytes=1500000")
+
+        assert r.status_code == 200
+        body = r.json()
+        assert [m["content"] for m in body["messages"]] == ["reply 2", "reply 3"]
+        assert all("thinking" not in m for m in body["messages"])
+        assert body["has_more"] is True
+        assert [c["tool_use_id"] for c in body["history_calls"]] == ["t0"]
+
+    async def test_a_page_with_all_messages_has_no_history_calls(self, setup):
+        await self._history(setup, 2)
+
+        body = setup.client.get("/api/sessions/s1/messages?limit=30&max_blocks=400").json()
+
+        assert len(body["messages"]) == 2
+        assert body["has_more"] is False
+        assert body["history_calls"] == []
+
+    async def test_earlier_pages_by_the_before_cursor(self, setup):
+        ids = await self._history(setup, 5)
+
+        body = setup.client.get(f"/api/sessions/s1/messages?limit=2&before={ids[3]}").json()
+
+        assert [m["id"] for m in body["messages"]] == ids[1:3]
+        assert body["has_more"] is True
+        assert "history_calls" not in body
+
+        last = setup.client.get(f"/api/sessions/s1/messages?limit=2&before={ids[1]}").json()
+        assert [m["id"] for m in last["messages"]] == ids[:1]
+        assert last["has_more"] is False
+
+    async def test_unknown_before_gives_an_empty_page(self, setup):
+        await self._history(setup, 2)
+
+        r = setup.client.get("/api/sessions/s1/messages?limit=2&before=999999")
+
+        assert r.status_code == 200
+        assert r.json()["messages"] == []
+        assert r.json()["has_more"] is False
+
+    async def test_a_budget_below_one_is_refused(self, setup):
+        await self._history(setup, 1)
+
+        assert setup.client.get("/api/sessions/s1/messages?max_blocks=0").status_code == 422
+        assert setup.client.get("/api/sessions/s1/messages?max_bytes=0").status_code == 422

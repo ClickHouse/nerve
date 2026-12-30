@@ -458,6 +458,25 @@ class TestTurnCostAcrossClients:
         assert [c.counter for c in backend.clients] == pytest.approx([0.30, 0.20])
         assert await _fetch_costs(db, fork["id"]) == pytest.approx([0.20])
 
+    async def test_a_fork_that_the_backend_wrote_counts_from_its_own_conversation(self, tmp_path, db: Database):
+        engine, backend = await _engine(tmp_path, db, [0.30, 0.20, 0.05])
+        await _turn(engine)
+        await _end_client(engine, normally=True)
+        await _turn(engine)
+        await _end_client(engine, normally=True)
+        # The runtime cannot branch at the fork turn, so the backend writes
+        # the fork's conversation. It holds a total that the source saved
+        # earlier (0.30), not the source's last one (0.50).
+        backend.saved["native-written"] = 0.30
+        backend.write_fork_conversation = (
+            lambda native_id, turn_id, cwd: "native-written"
+        )
+        fork = await engine.fork_session("chat", None, None, actor=None)
+        await _turn(engine, fork["id"])
+
+        assert [c.counter for c in backend.clients] == pytest.approx([0.30, 0.50, 0.35])
+        assert await _fetch_costs(db, fork["id"]) == pytest.approx([0.05])
+
 
 # ---------------------------------------------------------------------------
 # v036 migration: backfill zero-cost turns from token counts

@@ -40,6 +40,34 @@ export function readPublished(text: string): PublishedResult | null {
   return { address, version: Number.isSafeInteger(version) && version > 0 ? version : null };
 }
 
+const TITLE = /^Published ("(?:[^"\\\n]|\\.)*") as version \d+\.$/m;
+
+/** The title in the first line of a result text (a JSON string there), or null. */
+export function readPublishedTitle(text: string): string | null {
+  const quoted = TITLE.exec(text)?.[1];
+  if (!quoted) return null;
+  try {
+    const title: unknown = JSON.parse(quoted);
+    return typeof title === 'string' && title.trim() ? title.trim() : null;
+  } catch {
+    return null;
+  }
+}
+
+/** The last segment of the viewer address of an artifact (`.../a/<id>`): a UUID. */
+const ARTIFACT_PATH = /\/a\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\/?$/i;
+
+/**
+ * The ID of the artifact of a viewer address, as a canonical lower-case
+ * UUID, or null when the address is not an http(s) address of the form
+ * `.../a/<uuid>`.
+ */
+export function artifactIdOf(published: PublishedResult): string | null {
+  const url = httpUrl(published.address);
+  const id = url ? ARTIFACT_PATH.exec(url.pathname)?.[1] : undefined;
+  return id ? id.toLowerCase() : null;
+}
+
 /** `value` as an http(s) URL without credentials, or null. */
 function httpUrl(value: string): URL | null {
   try {

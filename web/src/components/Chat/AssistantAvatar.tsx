@@ -1,4 +1,5 @@
 import { AgentIcon } from '../AgentIcon';
+import { AssistantLetter } from './AssistantLetter';
 
 /**
  * The avatar beside an assistant message: the agent's icon, else a circle
@@ -10,11 +11,7 @@ export function AssistantAvatar({ className }: { className?: string }) {
   return (
     <AgentIcon
       className={`w-7 h-7 rounded-md shrink-0${extra}`}
-      fallback={(
-        <div className={`w-7 h-7 rounded-full bg-accent/20 flex items-center justify-center text-xs font-medium text-accent shrink-0${extra}`}>
-          N
-        </div>
-      )}
+      fallback={<AssistantLetter className={className} />}
     />
   );
 }

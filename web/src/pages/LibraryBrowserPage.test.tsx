@@ -46,7 +46,7 @@ function result(overrides: Partial<LibraryResult>): LibraryResult {
     description: 'Write a test plan for a change.',
     tags: ['testing'],
     availability: 'available',
-    version: '0.3.0',
+    version: 3,
     digest: 'sha256:' + '1'.repeat(64),
     size: 1536,
     agents: 4,
@@ -66,8 +66,8 @@ function answer(items: LibraryResult[], overrides: Partial<LibraryBrowseAnswer> 
   };
 }
 
-function renderPage() {
-  return render(<MemoryRouter><LibraryBrowserPage /></MemoryRouter>);
+function renderPage(entry = '/library') {
+  return render(<MemoryRouter initialEntries={[entry]}><LibraryBrowserPage /></MemoryRouter>);
 }
 
 beforeEach(() => {
@@ -95,7 +95,7 @@ describe('LibraryBrowserPage', () => {
     expect(items).toHaveLength(4);
     const plan = items[0];
     expect(within(plan).getByRole('heading', { name: 'Test plan' })).toBeInTheDocument();
-    expect(within(plan).getByText('v0.3.0')).toBeInTheDocument();
+    expect(within(plan).getByText('v3')).toBeInTheDocument();
     expect(within(within(plan).getByRole('list', { name: 'Tags' })).getByText('testing')).toBeInTheDocument();
     expect(within(plan).getByText('Used by 4 agents')).toBeInTheDocument();
     expect(within(plan).getByRole('button', { name: 'Add Test plan' })).toBeEnabled();
@@ -320,6 +320,29 @@ describe('LibraryBrowserPage', () => {
     expect(browseLibrary).not.toHaveBeenCalled();
   });
 
+  it('opens the detail of the item that the address names, and keeps it closed once closed', async () => {
+    browseLibrary.mockResolvedValue(answer([result({})]));
+    getLibraryItem.mockResolvedValue({
+      ...result({ id: '@org/pr-review', name: 'PR review', agents: 2 }),
+      files: [{ path: 'SKILL.md', content: '# PR review\n' }],
+    });
+    renderPage('/library?item=%40org%2Fpr-review');
+
+    const dialog = await screen.findByRole('dialog');
+    expect(getLibraryItem).toHaveBeenCalledWith('@org/pr-review');
+    expect(await within(dialog).findByRole('textbox', { name: 'Content of SKILL.md' })).toHaveValue('# PR review\n');
+    expect(within(dialog).getByText('Used by 2 agents')).toBeInTheDocument();
+    // The page under it is the usual one.
+    expect(await screen.findByRole('heading', { name: 'Test plan', hidden: true })).toBeInTheDocument();
+
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Close' }));
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    // Another item opens as before.
+    await userEvent.click(screen.getByRole('button', { name: 'Test plan' }));
+    await screen.findByRole('dialog');
+    expect(getLibraryItem).toHaveBeenLastCalledWith('@nerve/test-plan');
+  });
+
   it('opens the files of an item read only, and removes an added item there', async () => {
     browseLibrary.mockResolvedValue(answer([result({ installed_by: 'agent' })]));
     const detail = {
@@ -344,5 +367,37 @@ describe('LibraryBrowserPage', () => {
 
     await userEvent.click(within(dialog).getByRole('button', { name: 'Remove Test plan' }));
     expect(removeLibraryItem).toHaveBeenCalledWith('@nerve/test-plan');
+  });
+
+  it('shows an image as a binary file with its size, and an SVG as its source text', async () => {
+    browseLibrary.mockResolvedValue(answer([result({})]));
+    getLibraryItem.mockResolvedValue({
+      ...result({}),
+      files: [
+        { path: 'SKILL.md', content: '# Test plan\n' },
+        { path: 'assets/dot.png', size: 70, binary: true },
+        { path: 'assets/large.png', size: 2560, binary: true },
+        { path: 'assets/logo.svg', content: '<svg><script>alert(1)</script></svg>\n' },
+      ],
+    });
+    renderPage();
+    await userEvent.click(await screen.findByRole('button', { name: 'Test plan' }));
+    const dialog = await screen.findByRole('dialog');
+    const files = await within(dialog).findByRole('group', { name: 'Files' });
+
+    await userEvent.click(within(files).getByRole('button', { name: 'assets/dot.png' }));
+    expect(within(files).getByRole('button', { name: 'assets/dot.png' })).toHaveAttribute('aria-pressed', 'true');
+    expect(within(dialog).getByText('Binary file, 70 bytes. It cannot be shown here.')).toBeInTheDocument();
+    expect(within(dialog).queryByRole('textbox')).not.toBeInTheDocument();
+    expect(within(dialog).queryByRole('img')).not.toBeInTheDocument();
+
+    await userEvent.click(within(files).getByRole('button', { name: 'assets/large.png' }));
+    expect(within(dialog).getByText('Binary file, 2.5 KiB. It cannot be shown here.')).toBeInTheDocument();
+
+    await userEvent.click(within(files).getByRole('button', { name: 'assets/logo.svg' }));
+    expect(within(dialog).getByRole('textbox', { name: 'Content of assets/logo.svg' }))
+      .toHaveValue('<svg><script>alert(1)</script></svg>\n');
+    expect(dialog.querySelector('svg script')).toBeNull();
+    expect(within(dialog).queryByText(/Binary file/)).not.toBeInTheDocument();
   });
 });

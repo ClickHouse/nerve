@@ -42,7 +42,7 @@ import math
 import os
 import time
 from abc import ABC, abstractmethod
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -61,6 +61,8 @@ logger = logging.getLogger(__name__)
 # when each such job last was (time.monotonic()). See forecast_gates.
 _FORECAST_WARN_SECONDS = 600
 _forecast_warned: dict[str, float] = {}
+# The same for a gate type whose reads_source raises. See waits_for_source.
+_reads_source_warned: dict[str, float] = {}
 
 
 class GateConfigError(ValueError):
@@ -205,6 +207,21 @@ class CronGate(ABC):
         """
         return await self.is_satisfied(ctx)
 
+    def reads_source(self, source: str) -> bool:
+        """Whether the records of the sync source *source* can change what
+        this gate answers.
+
+        A hosted source asks it of the gates of the jobs on the schedule
+        (:meth:`CronService.waits_for_source`): while none says yes, the
+        records of that source need not wake a machine that a platform
+        parked, and whatever runs next reads them. The default is yes, which
+        is the safe answer for a gate that nothing here has read: a gate
+        plugin may read the records of any source, and a wrong no would keep
+        them from its job until something else wakes the machine. A gate that
+        reads no source says no; one that reads some says yes for those.
+        """
+        return True
+
 
 def has_own_forecast(gate: CronGate | type[CronGate]) -> bool:
     """Whether *gate*, or a gate class, defines its own :meth:`CronGate.forecast`
@@ -252,6 +269,9 @@ class MessagesGate(CronGate):
         self.sources = list(sources or [])
         self.consumer = consumer
 
+    def reads_source(self, source: str) -> bool:
+        return not self.sources or source in self.sources
+
     async def is_satisfied(self, ctx: GateContext) -> bool:
         satisfied = await self._has_unread(ctx)
         await self._keep_cursors_alive(ctx)
@@ -270,6 +290,32 @@ class MessagesGate(CronGate):
         # a cursor (unlike get_consumer_cursor) and still sees a backlog after
         # a quiet inbox's cursors pass their TTL.
         return await ctx.db.consumer_has_unread(self.consumer)
+
+    async def start_cursor(self, ctx: GateContext, source: str) -> None:
+        """Make this gate's cursor on *source* live: start a missing or
+        expired one at the source's newest message, and renew a live one.
+
+        A check starts a missing or expired cursor at the newest message too,
+        so a job whose check comes after a message never hears of that
+        message. The check of the run that a delivery starts
+        (:meth:`CronService.on_source_delivered`) comes after the message that
+        caused it. And a cursor expires while nothing checks the gate, which
+        on a machine that a platform parks while idle is every quiet spell
+        longer than the TTL. So the cron service calls this for the jobs on
+        the schedule before a source stores records
+        (:meth:`CronService._start_gate_cursors`): what the source stores next
+        is unread for them. A gate that names no source reads the cursors its
+        consumer has; those start before a source's first run
+        (:meth:`SourceRunner._seed_consumer_cursors`).
+        """
+        ttl_days = _consumer_cursor_ttl_days()
+        if await ctx.db.peek_consumer_cursor(self.consumer, source) is None:
+            await ctx.db.set_consumer_cursor(
+                self.consumer, source, await ctx.db.get_source_max_rowid(source),
+                ttl_days=ttl_days,
+            )
+        else:
+            await ctx.db.keep_consumer_cursors_alive(self.consumer, [source], ttl_days=ttl_days)
 
     async def _keep_cursors_alive(self, ctx: GateContext) -> None:
         """Renew the TTL of the live cursors this gate reads (see the class).
@@ -324,6 +370,50 @@ class MessagesGate(CronGate):
         return cls(sources=list(sources or []), consumer=consumer)
 
 
+def runs_on_delivery(gates: Iterable[CronGate], source: str) -> bool:
+    """Whether a job with *gates* gets a run when *source* delivers records.
+
+    It does when one of them is a ``messages`` gate that names *source* or
+    names no source. A job without such a gate is left to its schedule, also
+    when its prompt reads the source (see
+    :meth:`CronService.on_source_delivered`).
+    """
+    return any(isinstance(gate, MessagesGate) and gate.reads_source(source) for gate in gates)
+
+
+def waits_for_source(gates: Iterable[CronGate], source: str) -> bool:
+    """Whether a job with *gates* waits for the records of *source*: one of
+    its gates reads them (:meth:`CronGate.reads_source`).
+
+    Such a job is the reason to wake a parked machine for a record. With a
+    ``messages`` gate the record also gives the job a run
+    (:func:`runs_on_delivery`); with a gate plugin, which reads every source
+    unless it says otherwise, the job's next check on its schedule finds it.
+
+    A gate that raises counts as reading the source, as one that raises while
+    it forecasts counts as satisfied: a warning once per gate type in
+    ``_FORECAST_WARN_SECONDS``, and DEBUG in between.
+    """
+    for gate in gates:
+        try:
+            if gate.reads_source(source):
+                return True
+        except Exception as e:  # noqa: BLE001 — fail open, as forecast_gates does
+            now = time.monotonic()
+            last = _reads_source_warned.get(gate.type)
+            level = logging.DEBUG
+            if last is None or now - last >= _FORECAST_WARN_SECONDS:
+                _reads_source_warned[gate.type] = now
+                level = logging.WARNING
+            logger.log(
+                level,
+                "Cron gate %r errored while saying whether it reads the source %s; "
+                "assuming it does: %s", gate.type, source, e,
+            )
+            return True
+    return False
+
+
 class TasksGate(CronGate):
     """Satisfied when enough tasks match a status/tag filter.
 
@@ -362,6 +452,9 @@ class TasksGate(CronGate):
         self.targets: list[str | None] = targets or [None]
         self.tag = tag
         self.min_count = max(1, int(min_count))
+
+    def reads_source(self, source: str) -> bool:
+        return False  # the tasks, and the records of no source
 
     async def is_satisfied(self, ctx: GateContext) -> bool:
         count = 0
@@ -439,7 +532,8 @@ class AgentActivityGate(CronGate):
     turn ended or a message was stored in a session
     (:meth:`nerve.db.cron.CronStore.has_activity_since_cron_run` says exactly
     what counts). A job that has never succeeded runs as soon as there is any
-    work at all, and a run that failed does not move the start.
+    work at all, and a run that failed does not move the start. A catch-up
+    moves the start to the moment that it stood in for, not to its own start.
 
     Not counted:
 
@@ -484,6 +578,9 @@ class AgentActivityGate(CronGate):
     ) -> None:
         self.ignore_jobs = list(dict.fromkeys(ignore_jobs or []))
         self.overlap_hours = overlap_hours
+
+    def reads_source(self, source: str) -> bool:
+        return False  # the sessions and their turns, and the records of no source
 
     async def is_satisfied(self, ctx: GateContext) -> bool:
         gated_alike = [
@@ -599,6 +696,9 @@ class PlansInReviewGate(CronGate):
                 f"more, got {below!r}"
             )
         self.below = below
+
+    def reads_source(self, source: str) -> bool:
+        return False  # the plans, and the records of no source
 
     async def is_satisfied(self, ctx: GateContext) -> bool:
         return await ctx.db.count_cron_job_plans_in_review(ctx.job_id) < self.below
@@ -722,6 +822,9 @@ class GitHubPrActivityGate(CronGate):
         """Normalise a login for denylist comparison ('Codecov[bot]' -> 'codecov')."""
         s = (login or "").strip().lower()
         return s[:-5] if s.endswith("[bot]") else s
+
+    def reads_source(self, source: str) -> bool:
+        return False  # what gh answers, and the records of no source
 
     async def is_satisfied(self, ctx: GateContext) -> bool:
         if github_is_hosted():
@@ -1044,6 +1147,9 @@ class ClickHouseQueryGate(CronGate):
         self.cooldown_minutes = float(cooldown_minutes)
         self.max_rows = int(max_rows)
         self.timeout_seconds = float(timeout_seconds)
+
+    def reads_source(self, source: str) -> bool:
+        return False  # the query's answer, and the records of no source
 
     async def is_satisfied(self, ctx: GateContext) -> bool:
         from nerve.cron.clickhouse_query import QueryResultError, gate_note, is_true

@@ -1,9 +1,9 @@
 """Workflow run tools — start/status/kill/list budget-capped multi-agent jobs.
 
 A workflow run executes in a dedicated engine-owned session (Claude
-harness Workflow tool or Codex Ultracode) with a hard dollar budget
-metered from Nerve's own usage accounting, run-scoped kill, and a
-journal under ``workflows.runs_dir``. See :mod:`nerve.workflows`.
+harness Workflow tool, Codex Ultracode, or one Antigravity agent) with a
+hard dollar budget metered from Nerve's own usage accounting, run-scoped
+kill, and a journal under ``workflows.runs_dir``. See :mod:`nerve.workflows`.
 
 External MCP satellites may inspect runs but not start/kill them — runs
 execute and are killed through the engine, which makes no sense to drive
@@ -15,6 +15,7 @@ from __future__ import annotations
 import json
 import logging
 
+from nerve.agent.spawn_policy import SPAWNED_SOURCE
 from nerve.agent.tools.registry import ToolContext, ToolResult, ToolSpec
 
 logger = logging.getLogger(__name__)
@@ -24,11 +25,13 @@ WORKFLOW_RUN_START_SCHEMA = {
     "properties": {
         "engine": {
             "type": "string",
-            "enum": ["claude-workflow", "codex-ultracode"],
+            "enum": ["claude-workflow", "codex-ultracode", "antigravity-agent"],
             "description": (
                 "Execution engine: 'claude-workflow' (Claude session using "
-                "the harness Workflow tool) or 'codex-ultracode' (Codex "
-                "session using Ultracode multi-agent runs)."
+                "the harness Workflow tool), 'codex-ultracode' (Codex "
+                "session using Ultracode multi-agent runs) or "
+                "'antigravity-agent' (one Antigravity session with a Gemini "
+                "model, no multi-agent orchestration)."
             ),
         },
         "prompt": {
@@ -66,6 +69,18 @@ WORKFLOW_RUN_START_SCHEMA = {
         "cwd": {
             "type": "string",
             "description": "Working directory for the run's session (must exist).",
+            "default": "",
+        },
+        "sandbox": {
+            "type": "string",
+            "enum": ["", "read-only", "workspace-write", "danger-full-access"],
+            "description": (
+                "codex-ultracode only: the Codex sandbox of the run's session, "
+                "for example 'workspace-write' (no network for the commands "
+                "that Codex runs) for a run that reads untrusted input. Equal "
+                "to or stricter than codex.sandbox, never looser. Empty: "
+                "codex.sandbox."
+            ),
             "default": "",
         },
     },
@@ -157,7 +172,14 @@ async def _reject_restricted(ctx: ToolContext) -> ToolResult | None:
         return ToolResult.text(
             "workflow runs cannot start or kill other workflow runs — a "
             "run's budget must bound all spend it causes. Use the Workflow "
-            "tool / Ultracode for in-run parallelism instead.",
+            "tool / Ultracode for in-run parallelism instead (an "
+            "antigravity-agent run has none).",
+            is_error=True,
+        )
+    if source == SPAWNED_SOURCE:
+        return ToolResult.text(
+            "A session that another session started cannot start or kill "
+            "workflow runs: its caller's limits must bound all spend it causes.",
             is_error=True,
         )
     return None
@@ -192,6 +214,7 @@ async def workflow_run_start_handler(ctx: ToolContext, args: dict) -> ToolResult
         "model": args.get("model") or "",
         "effort": args.get("effort") or "",
         "cwd": args.get("cwd") or "",
+        "sandbox": args.get("sandbox") or "",
     }
     try:
         run = await service.start_run(
@@ -202,6 +225,7 @@ async def workflow_run_start_handler(ctx: ToolContext, args: dict) -> ToolResult
             created_by=f"session:{ctx.session_id}",
             # The system actor, for the calling session's cause.
             attribution=ctx.attribution,
+            cap_sandbox=True,
         )
     except WorkflowRunError as e:
         return ToolResult.text(str(e), is_error=True)
@@ -275,11 +299,13 @@ WORKFLOW_RUN_SPECS = [
     ToolSpec(
         name="workflow_run_start",
         description=(
-            "Start a budget-capped multi-agent workflow run (Claude Workflow "
-            "or Codex Ultracode) in its own tracked session. Nerve meters "
+            "Start a budget-capped multi-agent workflow run (Claude Workflow, "
+            "Codex Ultracode, or a single Antigravity session for Gemini "
+            "models) in its own tracked session. Nerve meters "
             "real dollar spend, warns at 80%, and kills the run at 100%. "
             "Returns the run id immediately; the run executes in the "
-            "background."
+            "background. A run does not survive a daemon restart: start it "
+            "again if it is still needed."
         ),
         input_schema=WORKFLOW_RUN_START_SCHEMA,
         handler=workflow_run_start_handler,

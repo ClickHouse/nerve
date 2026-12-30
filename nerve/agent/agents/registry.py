@@ -77,9 +77,11 @@ CLIENT_GONE_END_REASONS = {
     "idle_reap": "process_ended",
     "deleted": "process_ended",
     "model_switch": "model_switch",
-    # The engine defers an effort switch while agents run, so this only
-    # labels a record that slipped through: a generic runtime end.
+    # The engine defers an effort or context window switch while agents run,
+    # so these only label a record that slipped through: a generic runtime
+    # end.
     "effort_switch": "process_ended",
+    "context_window_switch": "process_ended",
     "force_stop": "force_stop",
     "archived": "archived",
     "gateway_restart": "gateway_restart",
@@ -503,6 +505,7 @@ class AgentRegistry:
         """The session's live count may have changed: tell the emitter and
         the live listeners."""
         self.emitter.counts(sid)
+        self.emitter.foreground(sid)
         for listener in self._live_listeners:
             try:
                 listener()
@@ -600,14 +603,12 @@ class AgentRegistry:
         """A settled record keeps no working state in memory: the last text
         (already the result), the recent tool calls and the open usage
         frames (folded into the totals, which do not change)."""
-        from nerve.db.usage import estimate_turn_cost
-
         rec.last_text = ""
         rec.recent_tool_calls.clear()
         if rec.usage_by_msg:
-            for model, usage in rec.usage_by_msg.values():
+            for model, usage, priced in rec.usage_by_msg.values():
                 _add_usage(rec.usage_folded, usage)
-                rec.cost_folded += _estimate(estimate_turn_cost, usage, model)
+                rec.cost_folded += _call_cost(usage, model, priced)
             rec.usage_by_msg.clear()
 
     def _stop_reason(self, st: _Session, rec: AgentRecord) -> str:
@@ -989,24 +990,22 @@ class AgentRegistry:
                 self._terminal(st, rec, "completed", "completed")
 
     def _usage(self, st: _Session, rec: AgentRecord, event: SubagentUsage) -> None:
-        from nerve.db.usage import estimate_turn_cost
-
         usage = event.usage if isinstance(event.usage, dict) else {}
         mid = event.message_id
         if not mid:
             st.anon_usage += 1
             mid = f"_anon{st.anon_usage}"
-        rec.usage_by_msg[mid] = (event.model, dict(usage))
+        rec.usage_by_msg[mid] = (event.model, dict(usage), event.cost_usd)
         rec.usage_by_msg.move_to_end(mid)
         while len(rec.usage_by_msg) > OPEN_USAGE_IDS:
-            _old, (model, old_usage) = rec.usage_by_msg.popitem(last=False)
+            _old, (model, old_usage, priced) = rec.usage_by_msg.popitem(last=False)
             _add_usage(rec.usage_folded, old_usage)
-            rec.cost_folded += _estimate(estimate_turn_cost, old_usage, model)
+            rec.cost_folded += _call_cost(old_usage, model, priced)
         totals = dict(rec.usage_folded)
         cost = rec.cost_folded
-        for model, open_usage in rec.usage_by_msg.values():
+        for model, open_usage, priced in rec.usage_by_msg.values():
             _add_usage(totals, open_usage)
-            cost += _estimate(estimate_turn_cost, open_usage, model)
+            cost += _call_cost(open_usage, model, priced)
         rec.usage = totals
         rec.cost_usd = cost
         if event.model and event.model not in rec.models:
@@ -1026,6 +1025,9 @@ class AgentRegistry:
         try:
             subtype = event.subtype
             data = event.data if isinstance(event.data, dict) else {}
+            if subtype == "background_tasks_changed" or subtype in TASK_SUBTYPES:
+                # Built at send time, after this frame applied.
+                self.emitter.foreground(sid)
             if subtype == "background_tasks_changed":
                 st = await self._state(sid)
                 for rec in self._live_set(st, data):
@@ -1524,6 +1526,9 @@ class AgentRegistry:
     def _task_notification(self, st: _Session, rec: AgentRecord, data: dict) -> None:
         was_terminal = rec.terminal
         summary = m.cap_chars(_str(data.get("summary")), m.MAX_SUMMARY)
+        result = _str(data.get("result"))
+        if result and (not was_terminal or not rec.result_text):
+            rec.result_text = m.cap_text(result, m.MAX_RESULT)[0] or None
         output_file = _str(data.get("output_file"))
         usage = data.get("usage") if isinstance(data.get("usage"), dict) else {}
         total = _int(usage.get("total_tokens"))
@@ -1676,6 +1681,7 @@ class AgentRegistry:
                 rec.missing_since = None
             st.pending.clear()  # the runtime's tasks went with it
             st.client_gen = None
+            self.emitter.foreground(sid)
         except Exception:  # noqa: BLE001
             logger.exception("agents[%s] client teardown reconcile failed", sid[:8])
 
@@ -1795,6 +1801,40 @@ class AgentRegistry:
             return 0
         return sum(1 for r in st.records.values() if r.live and not r.ambient)
 
+    def foreground(self, sid: str) -> list[str]:
+        """The tool-use ids of the session's running foreground work that the
+        runtime can move to the background (Claude's ``background_tasks``),
+        in start order: the orchestrator's foreground sub-agents and every
+        foreground Bash call that the CLI registered as a task. A Bash call
+        that ends within a few seconds is never registered, so it is never
+        in the list."""
+        st = self._sessions.get(sid)
+        if st is None or st.backend != "claude":
+            return []
+        ids: list[str] = []
+        for pend in st.pending.values():
+            tool_use_id = _str(pend.data.get("tool_use_id"))
+            if pend.foreground and pend.started and tool_use_id:
+                ids.append(tool_use_id)
+        for rec in st.records.values():
+            if (
+                rec.kind == "agent" and rec.status == "running" and not rec.background
+                and rec.task_id and rec.spawn_tool_use_id and rec.parent_agent_id is None
+            ):
+                ids.append(rec.spawn_tool_use_id)
+        return list(dict.fromkeys(ids))
+
+    def foreground_message(self, sid: str) -> dict[str, Any]:
+        """The ``agent_foreground`` event: the list now, stamped as the
+        snapshot's ``generated_at`` is, so that a client keeps the newer of
+        the two."""
+        return {
+            "type": "agent_foreground",
+            "session_id": sid,
+            "tool_use_ids": self.foreground(sid),
+            "generated_at": self._now_iso(),
+        }
+
     def any_live(self) -> bool:
         """Whether any session has a live, non-ambient agent.
 
@@ -1911,6 +1951,8 @@ class AgentRegistry:
             "transcript": bool(caps.get("transcript")),
             "output": bool(caps.get("output")),
             "interrupt_spares_background": bool(caps.get("interrupt_spares_background")),
+            "steer": bool(caps.get("steer")),
+            "background_task": bool(caps.get("background_task")),
             "quiet_after_minutes": quiet,
         }
 
@@ -1994,6 +2036,7 @@ class AgentRegistry:
             "agents": [self.to_view(r, ctx) for r in keep],
             "summary": self.summary(sid),
             "capabilities": self.capabilities(sid),
+            "foreground": self.foreground(sid),
             "generated_at": self._now_iso(),
         }
 
@@ -2109,9 +2152,13 @@ def empty_snapshot(session_id: str, *, quiet_after_minutes: int = 10) -> dict[st
         "capabilities": {
             "stop_task": False, "transcript": False, "output": False,
             "interrupt_spares_background": False,
+            "steer": False,
+            "background_task": False,
             "quiet_after_minutes": int(quiet_after_minutes),
         },
+        "foreground": [],
         "queue": [],
+        "steering": [],
         "generated_at": m.iso_z(time.time()),
     }
 
@@ -2142,3 +2189,13 @@ def _estimate(fn: Callable[..., float], usage: dict, model: str | None) -> float
         return float(fn(usage, model))
     except Exception:  # noqa: BLE001 — an unpriceable frame costs nothing
         return 0.0
+
+
+def _call_cost(usage: dict, model: str | None, priced: float | None) -> float:
+    """The cost of one sub-agent model call: the backend's own price when it
+    gave one (``SubagentUsage.cost_usd``), else the estimate from tokens."""
+    if priced is not None:
+        return float(priced)
+    from nerve.db.usage import estimate_turn_cost
+
+    return _estimate(estimate_turn_cost, usage, model)

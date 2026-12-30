@@ -49,7 +49,13 @@ from nerve.db.workflow_runs import TERMINAL_STATUSES
 from nerve.identity import UNATTRIBUTED, Attribution, attribution_for
 from nerve.notifications import handlers as _handlers
 from nerve.utils.time import utc_now_iso
-from nerve.workflows.service import ENGINE_BACKENDS, ENGINE_CODEX, WorkflowRunError
+from nerve.workflows.service import (
+    ENGINE_BACKENDS,
+    ENGINE_CLAUDE,
+    ENGINE_CODEX,
+    PRICED_ENGINES,
+    WorkflowRunError,
+)
 
 if TYPE_CHECKING:
     from nerve.agent.engine import AgentEngine
@@ -867,29 +873,32 @@ class ReviewLoopService:
             )
 
     async def _preflight_leg(self, leg: dict) -> None:
-        """Fail loop creation loudly for a leg that could never start:
-        codex unavailable or an unpriced codex model (mirrors start_run's
-        fail-closed budget rule)."""
-        if leg["engine"] != ENGINE_CODEX:
+        """Fail loop creation loudly for a leg that could never start: a
+        non-Claude backend unavailable or an unpriced model (mirrors
+        start_run's fail-closed budget rule)."""
+        if leg["engine"] == ENGINE_CLAUDE:
             return
-        backend = self.engine._backends.get("codex")  # noqa: SLF001 — engine-internal by design
+        name = ENGINE_BACKENDS[leg["engine"]]
+        backend = self.engine._backends.get(name)  # noqa: SLF001 — engine-internal by design
         if backend is None:
-            raise ReviewLoopError("codex backend is not configured")
+            raise ReviewLoopError(f"{name} backend is not configured")
         try:
             preflight = await backend.preflight()
         except Exception as e:  # noqa: BLE001
-            raise ReviewLoopError(f"codex preflight failed: {e}") from e
+            raise ReviewLoopError(f"{name} preflight failed: {e}") from e
         if not preflight.get("available"):
             raise ReviewLoopError(
-                f"codex is unavailable: {preflight.get('reason', 'preflight failed')}"
+                f"{name} is unavailable: {preflight.get('reason', 'preflight failed')}"
             )
         from nerve.agent.backends.codex.pricing import match_pricing
 
-        model = leg.get("model") or self.config.codex.model
-        if match_pricing(model, self.config.codex.pricing) is None:
+        section_name = PRICED_ENGINES[leg["engine"]]
+        section = getattr(self.config, section_name)
+        model = leg.get("model") or section.model
+        if match_pricing(model, section.pricing) is None:
             raise ReviewLoopError(
-                f"codex model {model!r} has no codex.pricing entry — loop "
-                "budgets cannot be metered for it"
+                f"{name} model {model!r} has no {section_name}.pricing entry — "
+                "loop budgets cannot be metered for it"
             )
 
     def _settled(self, loop: dict) -> float:
@@ -1228,10 +1237,10 @@ class ReviewLoopService:
                 if verdict is not None:
                     err = ""
                     break
-        # Lazy-verifier tripwire (claude legs only — codex transcripts don't
-        # reliably persist tool blocks, and a false positive here burns a
-        # paid retry): a verdict from a leg that never ran a tool cannot be
-        # execution-grounded.
+        # Lazy-verifier tripwire (non-Codex legs: Claude and Antigravity;
+        # codex transcripts don't reliably persist tool blocks, and a false
+        # positive here burns a paid retry): a verdict from a leg that never
+        # ran a tool cannot be execution-grounded.
         if (
             verdict is not None
             and run.get("engine") != ENGINE_CODEX

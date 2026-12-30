@@ -32,6 +32,14 @@ class StreamEvent:
     tool_input: dict | None = None
 
 
+@dataclass(frozen=True)
+class TurnListener:
+    """A listener of one run (``AgentEngine.run(listener=...)``): it gets
+    the session's events only while that run holds the session's run lock."""
+    listener_id: str
+    callback: BroadcastCallback
+
+
 class StreamBroadcaster:
     """Manages broadcast callbacks for streaming agent responses.
 
@@ -81,6 +89,24 @@ class StreamBroadcaster:
                 ]
                 if not self._listeners[session_id]:
                     del self._listeners[session_id]
+
+    def add_listener(self, session_id: str, listener: TurnListener) -> None:
+        """:meth:`register` with no await, so no cancel can come in between."""
+        self._listeners.setdefault(session_id, []).append(
+            (listener.listener_id, listener.callback),
+        )
+
+    def remove_listener(self, session_id: str, listener: TurnListener) -> None:
+        """Remove what :meth:`add_listener` added, with no await. Other
+        listeners with the same ID stay."""
+        listeners = self._listeners.get(session_id)
+        if listeners is None:
+            return
+        entry = (listener.listener_id, listener.callback)
+        if entry in listeners:
+            listeners.remove(entry)
+        if not listeners:
+            del self._listeners[session_id]
 
     async def broadcast(
         self, session_id: str, message: dict[str, Any],

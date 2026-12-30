@@ -46,7 +46,7 @@ beforeEach(() => {
   useChatStore.setState({
     activeSession: FX_SESSION_ID, drafts: {}, messages: [{ role: 'user', blocks: [{ type: 'text', content: 'go' }] }],
     sessions: [{ id: FX_SESSION_ID, title: 'Wave', source: 'web', updated_at: '2026-02-27T02:00:00Z', backend: 'claude', model: 'model-a' }],
-    virtualSession: null, quotes: [],
+    virtualSession: null, quoteDrafts: {},
     availableModels: [
       { id: 'model-a', provider: 'anthropic', backend: 'claude' },
       { id: 'model-b', provider: 'anthropic', backend: 'claude' },
@@ -79,7 +79,7 @@ describe('ChatInput with agents', () => {
     expect(queue).toBeDisabled();
 
     await user.type(textbox(), 'also run the e2e suite{Enter}');
-    expect(onSend).toHaveBeenCalledWith('also run the e2e suite', undefined, undefined);
+    expect(onSend).toHaveBeenCalledWith('also run the e2e suite', undefined, undefined, { queue: true });
     expect(textbox()).toHaveValue('');
     // Only the turn-dependent controls wait for the turn.
     expect(screen.getByRole('button', { name: 'Attach files' })).toBeDisabled();
@@ -96,7 +96,7 @@ describe('ChatInput with agents', () => {
     await user.click(screen.getByRole('button', { name: /Stop turn and send/ }));
     await act(async () => {});
     expect(order).toEqual(['stop', 'send']);
-    expect(onSend).toHaveBeenCalledWith('now this instead', undefined, undefined);
+    expect(onSend).toHaveBeenCalledWith('now this instead', undefined, undefined, { queue: true });
   });
 
   it('opens the Agents panel on ↓ in an empty composer', async () => {

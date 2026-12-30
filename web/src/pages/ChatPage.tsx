@@ -1,10 +1,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useLocation, useNavigate, useParams } from 'react-router-dom';
 import { useShallow } from 'zustand/react/shallow';
-import { TASKS_PANEL_ID, useChatStore } from '../stores/chatStore';
+import { PERSISTENT_EFFORT, TASKS_PANEL_ID, backendCanFork, offersPersistent, useChatStore } from '../stores/chatStore';
 import { setSessionTitle } from '../stores/titleStore';
 import { SessionSidebar } from '../components/Chat/SessionSidebar';
 import { MessageList } from '../components/Chat/MessageList';
+import { CronRunBar } from '../components/Chat/CronRunBar';
+import { useCronBoardStore } from '../stores/cronBoardStore';
+import { cronJobOfSession } from '../utils/cronBoard';
 import { ChatInput } from '../components/Chat/ChatInput';
 import { ApprovalCard } from '../components/Chat/ApprovalCard';
 import { InteractiveQuestionCard } from '../components/Chat/InteractiveQuestionCard';
@@ -19,7 +22,7 @@ import { StopAllDialog } from '../components/Chat/agents/StopAllDialog';
 import { StopEscalationBanner } from '../components/Chat/agents/StopEscalationBanner';
 import { ReviewLoopCard } from '../components/Chat/ReviewLoopCard';
 import { SessionCreator } from '../components/Chat/ActorLabel';
-import { Loader2, Files, ExternalLink, GitBranch, ListChecks } from '../components/ui/icons';
+import { AlertTriangle, Loader2, Files, GitBranch, ListChecks } from '../components/ui/icons';
 import { Button, PaneToggle } from '../components/ui';
 import { api } from '../api/client';
 import { useKeyboardShortcuts } from '../hooks/useKeyboardShortcuts';
@@ -30,12 +33,23 @@ import { copyToClipboard } from '../utils/clipboard';
 import { forkChat } from '../utils/forkChat';
 import { findSessionById } from '../utils/findSession';
 import { modelLabel } from '../utils/modelNames';
-import { langfuseSessionUrl, type LangfuseLinkStatus } from '../utils/langfuseLinks';
+import type { LangfuseLinkStatus } from '../utils/langfuseLinks';
+import { LangfuseControls } from '../components/Chat/LangfuseControls';
+import { ShareDialog } from '../components/Chat/share/ShareDialog';
+import { ShareChatButton, SharedMarker } from '../components/Chat/share/ShareControls';
+import { useChatShares } from '../components/Chat/share/useChatShares';
 import type { ChatMessage, TextBlockData } from '../types/chat';
 
 const STATUS_LABELS: Record<string, string> = {
   thinking: 'Thinking...',
   writing: 'Writing...',
+};
+
+// The colours of the header's agent backend badge, one hue per backend.
+const BACKEND_BADGE: Record<string, string> = {
+  claude: 'text-hue-orange border-hue-orange/25 bg-hue-orange/10',
+  codex: 'text-hue-teal border-hue-teal/25 bg-hue-teal/10',
+  antigravity: 'text-hue-blue border-hue-blue/25 bg-hue-blue/10',
 };
 
 /**
@@ -122,6 +136,13 @@ function ChatPageView() {
     listedSessionRow || !activeSession || virtualSession?.id === activeSession ? null : activeSession,
   );
   const activeSessionRow = listedSessionRow ?? fetchedSessionRow ?? undefined;
+  // The cron job whose run this chat is: its bar stands above the transcript,
+  // and the job's prompt, the same in every run, is folded.
+  const cronJob = activeSessionRow?.origin_detail?.cron_job ?? cronJobOfSession(activeSession);
+  const cronPromptFile = useCronBoardStore(
+    s => (cronJob ? s.jobs.find(job => job.id === cronJob)?.prompt_file : undefined),
+  );
+  const cronPromptLabel = cronPromptFile ? `Job prompt · ${cronPromptFile}` : 'Job prompt';
 
   // Forks of THIS chat keyed by their anchor message — MessageList marks the
   // divergence points with a pill. Memoized so the memo'd list doesn't
@@ -138,8 +159,13 @@ function ChatPageView() {
     return map.size > 0 ? map : undefined;
   }, [sessions, activeSession]);
 
-  // Forkable = a real session with a native conversation to branch from.
-  const canForkSession = !!activeSessionRow?.sdk_session_id;
+  // Forkable = a real session with a native conversation to branch from, on
+  // a backend that can branch it.
+  const backendOptions = useChatStore(s => s.backendOptions);
+  const historyExpired = useChatStore(s => s.historyExpired);
+  const canForkSession = !!activeSessionRow?.sdk_session_id
+    && !historyExpired
+    && backendCanFork(backendOptions, activeSessionRow.backend);
 
   // Below `md` the session list becomes an off-canvas drawer. Its open state is
   // deliberately NOT `sidebarCollapsed`: that one is a persisted desktop
@@ -183,6 +209,19 @@ function ChatPageView() {
   const handleForkMessage = useCallback((messageId: number) => {
     void handleFork(messageId);
   }, [handleFork]);
+
+  // Shares of this chat: the whole chat (header) and single answers (the
+  // message toolbar). A new chat that the server does not have yet, or a
+  // session that does not exist, has nothing to share.
+  const shareSession = activeSession && !sessionMissing && virtualSession?.id !== activeSession
+    ? activeSession : null;
+  const shares = useChatShares(shareSession);
+  const [shareTarget, setShareTarget] = useState<{ session: string; messageId: number | null } | null>(null);
+  const canShareChat = shares.enabled && !!shareSession && messages.length > 0;
+  const handleShareMessage = useCallback((messageId: number) => {
+    const { activeSession: session } = useChatStore.getState();
+    if (session) setShareTarget({ session, messageId });
+  }, []);
 
   // Chat-scoped keyboard shortcuts. Global ones (new chat, search, modal,
   // Esc cascade) live in <GlobalShortcuts /> in App.tsx.
@@ -236,6 +275,7 @@ function ChatPageView() {
       combo: { mod: true, shift: true, key: 'f' },
       description: 'Fork this chat',
       section: 'chat',
+      when: () => canForkSession,
       action: () => { void handleFork(); },
     },
     {
@@ -251,7 +291,7 @@ function ChatPageView() {
         }
       },
     },
-  ], [handleFork]);
+  ], [handleFork, canForkSession]);
 
   useKeyboardShortcuts(chatShortcuts);
 
@@ -275,6 +315,29 @@ function ChatPageView() {
     else navigate('/chat', { replace: true });
   }, [deleteSession, navigate]);
 
+  const handleDiscardNewChat = useCallback(() => {
+    const discarded = useChatStore.getState().virtualSession?.id;
+    useChatStore.getState().discardVirtualSession();
+    // The view fell back to another session, or to none. An address that
+    // named the discarded chat follows it: that id opens nothing any more.
+    if (discarded && sessionId === discarded) {
+      const next = useChatStore.getState().activeSession;
+      navigate(next ? `/chat/${next}` : '/chat', { replace: true });
+    }
+  }, [sessionId, navigate]);
+
+  // A new chat has a temporary id until the server creates it, at its first
+  // message, upload or review loop. The address then still names the
+  // temporary id, which opens nothing: a reload or a copied link would say
+  // that the session does not exist. The store does the creation, so it is
+  // seen from here: the address takes the real id while this chat is on screen.
+  const adoptedSession = useChatStore(s => s.adoptedSession);
+  useEffect(() => {
+    if (adoptedSession && sessionId === adoptedSession.temporary && activeSession === adoptedSession.real) {
+      navigate(`/chat/${adoptedSession.real}`, { replace: true });
+    }
+  }, [adoptedSession, sessionId, activeSession, navigate]);
+
   // Give the active session's title to the browser tab title (titleStore).
   // Same cleaning rules as the sidebar (strip leading '#' and 'Implement:'
   // prefix). No session title when leaving the chat page or when there's no
@@ -290,9 +353,9 @@ function ChatPageView() {
     return () => { setSessionTitle(null); };
   }, [activeSession, activeSessionRow]);
 
-  // Langfuse deep-link status — fetched once. Shows a small "external link"
-  // icon when observability is enabled and the project is known, so we can
-  // jump from a session to its traces in Langfuse.
+  // Langfuse status — fetched once. With observability enabled the header
+  // shows the link to the session's traces in Langfuse and, with
+  // `langfuse.sessions: opt_in`, the session's tracing switch.
   const [langfuse, setLangfuse] = useState<LangfuseLinkStatus | null>(null);
   useEffect(() => {
     api.getObservabilityStatus()
@@ -300,10 +363,11 @@ function ChatPageView() {
         host: s.langfuse.host,
         enabled: s.langfuse.enabled,
         project_id: s.langfuse.project_id ?? null,
+        mode: s.langfuse.mode,
       }))
       .catch(() => setLangfuse(null));
   }, []);
-  const langfuseUrl = langfuseSessionUrl(langfuse, activeSession);
+  const setSessionLangfuseTrace = useChatStore(s => s.setSessionLangfuseTrace);
 
   useEffect(() => {
     loadSessions().then(() => {
@@ -334,7 +398,8 @@ function ChatPageView() {
 
 
   const statusLabel = agentStatus.state === 'tool'
-    ? `Using ${agentStatus.toolName}...`
+    // The model of a Codex chat waits inside its turn (its sleep tool).
+    ? (agentStatus.toolName === 'Sleep' ? 'Resting...' : `Using ${agentStatus.toolName}...`)
     : STATUS_LABELS[agentStatus.state] || null;
 
   const fileCount = modifiedFiles.length || modifiedFilesCount;
@@ -353,6 +418,7 @@ function ChatPageView() {
         agentStatus={agentStatus}
         onCreate={handleCreateSession}
         onDelete={handleDeleteSession}
+        onDiscardNewChat={handleDiscardNewChat}
         collapsed={!sessionListOpen}
         layout={isMobile ? 'drawer' : 'column'}
         onRequestClose={() => setMobileSidebarOpen(false)}
@@ -392,9 +458,7 @@ function ChatPageView() {
                     // Which backend is running is identity, not status, so
                     // this stays on the `hue-*` scale.
                     className={`hidden md:inline shrink-0 text-2xs uppercase tracking-wide px-1.5 py-0.5 rounded border ${
-                      backend === 'codex'
-                        ? 'text-hue-teal border-hue-teal/25 bg-hue-teal/10'
-                        : 'text-hue-orange border-hue-orange/25 bg-hue-orange/10'
+                      BACKEND_BADGE[backend] ?? BACKEND_BADGE.claude
                     }`}
                   >
                     {backend}
@@ -411,7 +475,12 @@ function ChatPageView() {
               {(() => {
                 const model = activeSessionRow?.model;
                 // The chat's own effort, when it has one (Default adds nothing).
-                const effort = activeSessionRow?.effort;
+                // Persistent mode on a model without it runs at the default
+                // effort, so it adds nothing either.
+                const picked = activeSessionRow?.effort;
+                const effort = picked === PERSISTENT_EFFORT && !offersPersistent(
+                  backendOptions, activeSessionRow?.backend, model, activeSessionRow?.source,
+                ) ? null : picked;
                 // The provider can answer with another model than the chat's
                 // own (a fallback under load). The badge then names the model
                 // that answers, in the tone of the chat's "Model downgraded"
@@ -485,6 +554,17 @@ function ChatPageView() {
               })()}
             </div>
             <div className="flex items-center gap-2 shrink-0">
+              {canShareChat && shares.chat && (
+                <span className="hidden md:inline-flex">
+                  <SharedMarker share={shares.chat} />
+                </span>
+              )}
+              {canShareChat && (
+                <ShareChatButton
+                  shared={!!shares.chat}
+                  onClick={() => { if (shareSession) setShareTarget({ session: shareSession, messageId: null }); }}
+                />
+              )}
               {canForkSession && (
                 <Button
                   variant="subtle"
@@ -531,17 +611,13 @@ function ChatPageView() {
                   sessionCostUsd={activeSessionRow?.total_cost_usd}
                 />
               )}
-              {langfuseUrl && !sessionMissing && (
-                <a
-                  href={langfuseUrl}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="hidden md:flex items-center gap-1 px-2 py-1 rounded text-xs text-text-faint hover:text-text-secondary hover:bg-surface-raised transition-colors cursor-pointer"
-                  title="View this session's trace in Langfuse"
-                >
-                  <ExternalLink size={12} />
-                  <span>Langfuse</span>
-                </a>
+              {activeSession && !sessionMissing && (
+                <LangfuseControls
+                  status={langfuse}
+                  sessionId={activeSession}
+                  traced={activeSessionRow?.langfuse_trace}
+                  onToggle={setSessionLangfuseTrace}
+                />
               )}
             </div>
           </div>
@@ -584,6 +660,11 @@ function ChatPageView() {
             return rl ? <ReviewLoopCard key={rl.id} loopId={rl.id} /> : null;
           })()}
 
+          {/* The job and its runs, above the chat of a cron run. */}
+          {cronJob && !sessionMissing && (
+            <CronRunBar key={cronJob} jobId={cronJob} sessionId={activeSession} />
+          )}
+
           {/* Messages region: wraps the scrollable list so the width handle
               anchors to the reading-column edge. The header and composer keep
               their own full width. */}
@@ -606,8 +687,11 @@ function ChatPageView() {
                 messages={messages}
                 isStreaming={isStreaming}
                 unlistedSession={fetchedSessionRow}
+                cronPrompt={cronJob ? cronPromptLabel : undefined}
                 onForkMessage={canForkSession ? handleForkMessage : undefined}
                 messageForks={messageForks}
+                onShareMessage={shares.enabled && shareSession ? handleShareMessage : undefined}
+                messageShares={shares.answers}
               />
             )}
             <ChatWidthHandle />
@@ -617,6 +701,19 @@ function ChatPageView() {
 
           <InteractiveQuestionCard />
           <ApprovalCard />
+
+          {historyExpired && !sessionMissing && (
+            <div
+              role="status"
+              className="mx-4 mt-2 flex items-center gap-2 px-3 py-2 rounded-lg border border-warning-border bg-warning-bg text-warning text-xs shrink-0"
+            >
+              <AlertTriangle size={14} className="shrink-0" aria-hidden="true" />
+              <span>
+                The agent's history of this chat has expired: it does not see the messages above,
+                and the next message starts a new conversation.
+              </span>
+            </div>
+          )}
 
           {/* What a Stop could not do alone (force, or confirm stopping agents). */}
           <StopEscalationBanner />
@@ -639,9 +736,18 @@ function ChatPageView() {
             />
           </div>
 
-          {/* Portals: the stop confirmations. */}
+          {/* Portals: the stop confirmations, and the share dialog. */}
           <StopAllDialog />
           <ForceStopDialog />
+          {shareTarget && (
+            <ShareDialog
+              key={`${shareTarget.session}:${shareTarget.messageId ?? 'chat'}`}
+              sessionId={shareTarget.session}
+              messageId={shareTarget.messageId}
+              onClose={() => setShareTarget(null)}
+              onShared={shares.record}
+            />
+          )}
         </div>
 
         {/* Side panel — sub-agents, plans, files, etc. (always render when tabs exist for animation) */}

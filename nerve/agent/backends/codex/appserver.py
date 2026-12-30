@@ -11,7 +11,7 @@ as independent asyncio tasks: the reader never blocks, deltas keep
 flowing while an approval is pending, and interrupts stay responsive.
 
 Protocol shapes verified against the schema exported from codex-cli
-0.172.0 (``codex app-server generate-json-schema``); see
+0.177.4 (``codex app-server generate-json-schema``); see
 ``tests/fixtures/codex_schema_meta.json``. Parsing is defensive:
 unknown notifications are debug-logged, unknown server requests get a
 safe response, missing fields never raise.
@@ -165,6 +165,9 @@ class CodexAppServerClient:
         )
         self._stderr_tail: list[str] = []
         self._closed = False
+        # Called with each notification as the reader gets it, before the
+        # consumer of ``notifications`` does (which can lag behind).
+        self.on_notification: Callable[[dict], None] | None = None
 
     # -- lifecycle ------------------------------------------------------ #
 
@@ -410,6 +413,11 @@ class CodexAppServerClient:
                     "codex notification backlog exhausted",
                 ))
                 return
+            if self.on_notification is not None:
+                try:
+                    self.on_notification(note)
+                except Exception:  # noqa: BLE001 (a hook never breaks the reader)
+                    logger.debug("codex notification hook failed", exc_info=True)
             self.notifications.put_nowait(note)
             return
 

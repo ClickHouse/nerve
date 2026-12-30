@@ -1,8 +1,9 @@
-import { ExternalLink, Loader2, Share } from '../../ui/icons';
+import { Loader2, Share } from '../../ui/icons';
 import { useHostedStore } from '../../../api/hosted';
 import { useArtifactStore } from '../../../stores/artifactStore';
 import type { ToolCallBlockData } from '../../../types/chat';
 import { extractResultText } from '../../../utils/extractResultText';
+import { PublishedArtifactCard } from './PublishedArtifactCard';
 import { readPublished, viewerFrameUrl, viewerLink } from './publishedArtifact';
 
 /** The height of the viewer in the chat, in CSS pixels. The viewer fills its frame. */
@@ -19,8 +20,6 @@ export const VIEWER_FRAME_HEIGHT = 560;
 export const VIEWER_SANDBOX = 'allow-scripts allow-same-origin allow-popups allow-popups-to-escape-sandbox allow-modals allow-forms';
 /** Full screen for Present, and the clipboard for Copy link. */
 export const VIEWER_ALLOW = 'fullscreen; clipboard-write';
-
-const CARD_CLASS = 'my-2 flex items-center gap-2 max-w-full px-3 py-2 rounded-lg border border-border bg-surface text-sm';
 
 /**
  * A `publish_artifact` call. In hosted mode, when the viewer address of the
@@ -75,25 +74,5 @@ export function PublishArtifactBlock({ block }: { block: ToolCallBlockData }) {
     );
   }
 
-  const link = viewerLink(published);
-  return (
-    <div className={CARD_CLASS} role="group" aria-label={`Published artifact: ${title}`}>
-      <Share size={14} className="shrink-0 text-text-muted" aria-hidden="true" />
-      <span className="font-medium text-text truncate">{title}</span>
-      {published.version !== null && <span className="text-text-dim shrink-0">version {published.version}</span>}
-      {link ? (
-        <a
-          href={link}
-          target="_blank"
-          rel="noopener noreferrer"
-          className="ml-auto inline-flex items-center gap-1 min-w-0 text-text-secondary hover:text-text"
-        >
-          <span className="truncate font-mono text-xs">{published.address}</span>
-          <ExternalLink size={12} className="shrink-0" aria-hidden="true" />
-        </a>
-      ) : (
-        <span className="ml-auto truncate font-mono text-xs text-text-secondary">{published.address}</span>
-      )}
-    </div>
-  );
+  return <PublishedArtifactCard title={title} published={published} link={viewerLink(published)} />;
 }

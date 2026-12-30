@@ -106,11 +106,122 @@ class TestDefaultModels:
         assert engine._backends["codex"].default_model("web") == "gpt-5.6-sol"
 
 
+class TestCronJobBackend:
+    """A cron job that names its backend (``backend`` in the job)."""
+
+    @staticmethod
+    def _engine(tmp_path, db) -> AgentEngine:
+        return AgentEngine(NerveConfig.from_dict({
+            "workspace": str(tmp_path / "ws"),
+            "agent": {"model": "claude-web", "cron_model": "claude-cron"},
+            "codex": {
+                "home_dir": str(tmp_path / "h"),
+                "model": "gpt-web", "cron_model": "gpt-cron",
+            },
+        }), db)
+
+    def test_cron_model_of_the_named_backend(self, tmp_path, db):
+        engine = self._engine(tmp_path, db)
+        assert engine._cron_model(None, "codex") == "gpt-cron"
+        assert engine._cron_model(None, "claude") == "claude-cron"
+
+    def test_a_job_model_wins(self, tmp_path, db):
+        engine = self._engine(tmp_path, db)
+        assert engine._cron_model("gpt-other", "codex") == "gpt-other"
+
+    def test_no_backend_leaves_the_model_to_the_turn(self, tmp_path, db):
+        engine = self._engine(tmp_path, db)
+        assert engine._cron_model(None, None) is None
+        assert engine._cron_model("claude-other", None) == "claude-other"
+
+    @pytest.mark.asyncio
+    async def test_cron_session_is_created_on_the_named_backend(self, tmp_path, db):
+        engine = self._engine(tmp_path, db)
+        session = await engine.sessions.create_cron_session(
+            "nightly", run_id="r1", actor=None, backend="codex",
+        )
+        assert session["backend"] == "codex"
+        assert engine._backend_for(session, "cron").name == "codex"
+
+    @pytest.mark.asyncio
+    async def test_cron_session_without_backend_is_on_the_config_one(self, tmp_path, db):
+        engine = self._engine(tmp_path, db)
+        session = await engine.sessions.create_cron_session(
+            "nightly", run_id="r1", actor=None,
+        )
+        assert session["backend"] == "claude"
+
+    @pytest.mark.asyncio
+    async def test_run_cron_runs_the_turn_on_the_named_backend(
+        self, tmp_path, db, monkeypatch,
+    ):
+        engine = self._engine(tmp_path, db)
+        await ensure_actor_row(db, db.system_actor)
+        turns: list[dict] = []
+
+        async def _run_turn(**kwargs):
+            turns.append(kwargs)
+
+        async def _noop(*_args, **_kwargs):
+            return None
+
+        monkeypatch.setattr(engine, "_run_turn", _run_turn)
+        monkeypatch.setattr(engine, "_teardown_oneshot_client", _noop)
+
+        await engine.run_cron(job_id="nightly", prompt="p", run_id="r1", backend="codex")
+
+        session = await db.get_session("cron:nightly:r1")
+        assert session["backend"] == "codex"
+        assert turns[0]["model"] == "gpt-cron"
+
+    @pytest.mark.asyncio
+    async def test_run_persistent_cron_creates_the_chat_on_the_named_backend(
+        self, tmp_path, db, monkeypatch,
+    ):
+        engine = self._engine(tmp_path, db)
+        await ensure_actor_row(db, db.system_actor)
+        turns: list[dict] = []
+
+        async def _run_turn(**kwargs):
+            turns.append(kwargs)
+
+        async def _noop(*_args, **_kwargs):
+            return None
+
+        monkeypatch.setattr(engine, "_run_turn", _run_turn)
+        monkeypatch.setattr(engine, "_teardown_oneshot_client", _noop)
+
+        await engine.run_persistent_cron(
+            job_id="watch", prompt="p", session_id="cron:watch:g1", backend="codex",
+        )
+
+        session = await db.get_session("cron:watch:g1")
+        assert session["backend"] == "codex"
+        assert turns[0]["model"] == "gpt-cron"
+
+
 class TestExcludedTools:
-    def test_claude_excludes_schedule_wakeup(self, tmp_path, db):
+    def test_every_backend_serves_schedule_wakeup(self, tmp_path, db):
         engine = _engine(tmp_path, db)
-        assert "schedule_wakeup" in engine._backends["claude"].excluded_tools()
-        assert "schedule_wakeup" not in engine._backends["codex"].excluded_tools()
+        assert {"claude", "codex"} <= set(engine._backends)
+        for name, backend in engine._backends.items():
+            assert "schedule_wakeup" not in backend.excluded_tools(), name
+
+    @pytest.mark.asyncio
+    async def test_a_claude_session_gets_schedule_wakeup_unless_it_is_not_offered(
+        self, tmp_path, db,
+    ):
+        from tests.test_mcp_server import _invoke_list_tools
+
+        backend = _engine(tmp_path, db)._backends["claude"]
+
+        async def served(excluded: frozenset[str] = frozenset()) -> set[str]:
+            server = backend._build_mcp_servers("s", excluded)["nerve"]["instance"]
+            return {tool.name for tool in (await _invoke_list_tools(server)).tools}
+
+        assert "schedule_wakeup" in await served()
+        # A session that another session started (SessionSpec.excluded_tools).
+        assert "schedule_wakeup" not in await served(frozenset({"schedule_wakeup"}))
 
     def test_both_backends_drop_a_tool_the_config_cannot_serve(self, tmp_path, db):
         # Outbound is off by default, so send_channel_message could only
@@ -119,6 +230,23 @@ class TestExcludedTools:
         for name in ("claude", "codex"):
             excluded = engine._backends[name].excluded_tools()
             assert "send_channel_message" in excluded, name
+            # No channel lists the conversations that a target can name, or reads their messages.
+            assert {"list_channel_conversations", "read_channel_messages", "read_channel_file"} <= excluded, name
+
+    def test_the_list_tool_returns_with_hosted_slack(self, tmp_path, db):
+        from nerve.config import HostedChannelsConfig
+
+        engine = _engine(tmp_path, db)
+        engine.config.slack.enabled = True
+        engine.config.slack.mode = "hosted"
+        engine.config.channels.hosted = HostedChannelsConfig(
+            gateway_jwks_file=tmp_path / "gateway-jwks.json",
+            tenant_id="6f1d3a2c-0b4e-4f7a-9c1d-2e5b8a3f7c04",
+            agent_id="b28c5e91-7d4a-4c3b-8f61-0a9e2d4b6c17",
+        )
+        for name in ("claude", "codex"):
+            excluded = engine._backends[name].excluded_tools()
+            assert not {"list_channel_conversations", "read_channel_messages", "read_channel_file"} & excluded, name
 
     def test_the_tool_returns_once_a_channel_accepts_outbound(self, tmp_path, db):
         engine = _engine(tmp_path, db)
@@ -127,15 +255,6 @@ class TestExcludedTools:
         for name in ("claude", "codex"):
             excluded = engine._backends[name].excluded_tools()
             assert "send_channel_message" not in excluded, name
-        # Read per session off the live config, so a reload is enough.
-        assert "schedule_wakeup" in engine._backends["claude"].excluded_tools()
-
-    def test_prompt_tool_list_respects_exclusions(self):
-        from nerve.agent.prompts import _format_tool_list
-        full = _format_tool_list()
-        filtered = _format_tool_list({"schedule_wakeup"})
-        assert "mcp__nerve__schedule_wakeup" in full
-        assert "mcp__nerve__schedule_wakeup" not in filtered
 
     def test_claude_session_server_drops_excluded(self):
         from nerve.agent.tools import ToolContext, build_default_registry
@@ -219,6 +338,43 @@ class TestScheduleWakeupTool:
         })
         assert result.is_error
         assert "external" in result.content[0]["text"]
+
+    @pytest.mark.asyncio
+    async def test_rejected_for_workflow_run_sessions(self, tmp_path, db):
+        from nerve.agent.tools.handlers.wakeups import schedule_wakeup_handler
+        from nerve.agent.tools.registry import ToolContext
+
+        engine = _engine(tmp_path, db)
+        await db.create_session("wf-1", source="workflow", actor=None)
+        ctx = ToolContext(session_id="wf-1", db=db, engine=engine)
+        result = await schedule_wakeup_handler(ctx, {
+            "delaySeconds": 120, "prompt": "check things",
+        })
+        assert result.is_error
+        assert "workflow" in result.content[0]["text"]
+        assert await db.list_pending_wakeups("wf-1") == []
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("asked, applies", [(120, 120), (7200, 3600), (5, 60)])
+    async def test_the_answer_names_the_delay_that_applies(
+        self, tmp_path, db, asked, applies,
+    ):
+        """The wakeup card of the web chat reads this sentence
+        (web/src/components/Chat/tools/ScheduleWakeupBlock.tsx)."""
+        import re
+
+        from nerve.agent.tools.handlers.wakeups import schedule_wakeup_handler
+        from nerve.agent.tools.registry import ToolContext
+
+        engine = _engine(tmp_path, db)
+        await db.create_session("web-2", source="web", actor=None)
+        ctx = ToolContext(session_id="web-2", db=db, engine=engine)
+        result = await schedule_wakeup_handler(ctx, {
+            "delaySeconds": asked, "prompt": "check things",
+        })
+        assert not result.is_error
+        text = result.content[0]["text"]
+        assert re.match(rf"Wakeup #\d+ scheduled in {applies}s \(~\S+ UTC\)\. ", text), text
 
     @pytest.mark.asyncio
     async def test_records_wakeup_for_engine_sessions(self, tmp_path, db):

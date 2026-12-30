@@ -160,6 +160,20 @@ class SubagentUsage:
     message_id: str | None
     model: str | None
     usage: dict[str, Any]
+    # The call's cost when the backend prices it itself (Codex: its pricing
+    # table). ``None``: the registry estimates it from ``usage``.
+    cost_usd: float | None = None
+
+
+@dataclass
+class ContextObserved:
+    """The context use of the orchestrator after one model call of the
+    running turn: ``tokens`` is that call's input, ``max_tokens`` the model's
+    context window (``None`` when unknown). The context meter shows it before
+    the turn ends."""
+
+    tokens: int
+    max_tokens: int | None = None
 
 
 # The model name on a message that the Claude CLI wrote itself (the text of
@@ -181,6 +195,11 @@ class ModelObserved:
     model: str
 
 
+# The SystemEvent subtype that marks a compacted conversation (the name of
+# Claude's own frame).
+COMPACT_BOUNDARY = "compact_boundary"
+
+
 @dataclass
 class SystemEvent:
     """Backend system/meta message passthrough.
@@ -193,6 +212,22 @@ class SystemEvent:
 
     subtype: str
     data: dict[str, Any] = field(default_factory=dict)
+
+
+@dataclass
+class SteerDelivered:
+    """The model read a message that went into the running turn
+    (``AgentClient.steer``). It comes at the point of the stream where the
+    message is in the conversation.
+
+    ``retracted_text``: reply text that was streamed before this point and
+    that is not in the conversation. Codex stops the answer that it is
+    writing when a steered message arrives, and writes a new one. The
+    engine and the UI remove this text from the end of the streamed reply.
+    """
+
+    client_msg_id: str
+    retracted_text: str = ""
 
 
 TurnStatus = Literal["completed", "interrupted", "failed"]
@@ -234,7 +269,9 @@ AgentEvent = (
     | ToolOutputDelta
     | SubagentStarted
     | SubagentUsage
+    | ContextObserved
     | ModelObserved
     | SystemEvent
+    | SteerDelivered
     | TurnCompleted
 )

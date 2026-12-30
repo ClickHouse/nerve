@@ -24,7 +24,6 @@ from claude_agent_sdk import AssistantMessage, ResultMessage, TextBlock
 from fastapi import FastAPI
 
 from nerve import widget_state
-from nerve.agent import prompts
 from nerve.agent.backends.base import BackendCapabilities, config_excluded_tools
 from nerve.agent.backends.claude import translate_message
 from nerve.agent.engine import AgentEngine
@@ -661,19 +660,11 @@ class TestWhereTheToolIsOffered:
         assert not widgets_drawn(on)
         assert WIDGET_STATE_TOOL in config_excluded_tools(on)
 
-    def test_the_prompt_and_both_tool_surfaces_follow_the_configuration(self, tmp_path):
-        """The session's own tool server, the HTTP endpoint and the prompt's
-        list take the same exclusions from the configuration."""
+    def test_both_tool_surfaces_follow_the_configuration(self):
+        """The session's own tool server and the HTTP endpoint take the same
+        exclusions from the configuration."""
         from nerve.mcp_server import http as mcp_http
 
-        prompts._PROMPT_TOOL_REGISTRY = None
-        off = NerveConfig.from_dict({"workspace": str(tmp_path)})
-        on = NerveConfig.from_dict({"workspace": str(tmp_path), "mcp_apps": SANDBOX_ON})
-        for config, offered in ((off, False), (on, True)):
-            prompt = build_system_prompt(
-                tmp_path, source="web", excluded_tools=config_excluded_tools(config),
-            )
-            assert ("`mcp__nerve__widget_state`" in prompt) is offered
         # The HTTP endpoint asks the same function as the backends.
         assert mcp_http.config_excluded_tools is config_excluded_tools
 
@@ -682,20 +673,11 @@ class TestWhereTheToolIsOffered:
         for source in ("telegram", "slack", "cron", "wakeup", "hook", "workflow", ""):
             assert surface_excluded_tools(source) == {WIDGET_STATE_TOOL}, source
 
-    def test_the_prompt_lists_it_for_a_session_read_in_the_web_chat_only(self, tmp_path):
-        prompts._PROMPT_TOOL_REGISTRY = None
-        line = "- `mcp__nerve__widget_state` — Read what the person has saved in the widgets of this chat"
-        assert line in build_system_prompt(tmp_path, source="web")
-        assert line in build_system_prompt(tmp_path, source="api")
-        # A wakeup turn of a web session is read in the web chat.
-        assert line in build_system_prompt(tmp_path, source="wakeup", rendering_source="web")
-        for source in ("telegram", "cron", "wakeup"):
+    def test_the_prompt_does_not_name_it(self, tmp_path):
+        """The tool reaches a session through its MCP server only: the
+        prompt has no tool list to name it in."""
+        for source in ("web", "api", "telegram", "cron"):
             assert "widget_state" not in build_system_prompt(tmp_path, source=source), source
-        assert "widget_state" not in build_system_prompt(tmp_path, source="web", rendering_source="telegram")
-        # And never where the configuration leaves it out.
-        assert "widget_state" not in build_system_prompt(
-            tmp_path, source="web", excluded_tools={WIDGET_STATE_TOOL},
-        )
 
 
 # --------------------------------------------------------------------------- #
@@ -769,7 +751,6 @@ class _Backend:
 
 @pytest.mark.asyncio
 async def test_the_engine_offers_the_tool_to_sessions_read_in_the_web_chat(tmp_path: Path, db):
-    prompts._PROMPT_TOOL_REGISTRY = None
     workspace = tmp_path / "ws"
     workspace.mkdir()
     config = NerveConfig.from_dict({
@@ -783,12 +764,10 @@ async def test_the_engine_offers_the_tool_to_sessions_read_in_the_web_chat(tmp_p
     await engine.run("s-web", "hello", source="web", channel="web", actor=None)
     web = backend.specs[-1]
     assert web.excluded_tools == frozenset()
-    assert "`mcp__nerve__widget_state`" in web.system_prompt
 
     await engine.run("s-telegram", "hello", source="telegram", channel="telegram", actor=None)
     telegram = backend.specs[-1]
     assert telegram.excluded_tools == frozenset({WIDGET_STATE_TOOL})
-    assert "widget_state" not in telegram.system_prompt
 
 
 def test_the_claude_backend_serves_what_the_session_is_offered(tmp_path: Path, monkeypatch):

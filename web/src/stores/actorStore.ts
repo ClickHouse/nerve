@@ -100,6 +100,11 @@ export function isSystemActor(actor: ActorRef | undefined): boolean {
   return actor?.kind === 'system';
 }
 
+/** Another agent that the gateway admitted on the MCP endpoint. */
+export function isAgentActor(actor: ActorRef | undefined): boolean {
+  return actor?.kind === 'agent';
+}
+
 const MIN_DISCRIMINATOR = 6;
 let discriminatorCache:
   { actors: Record<string, ActorRef>; byId: Map<string, string> } | null = null;

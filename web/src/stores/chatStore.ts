@@ -1,8 +1,8 @@
 import { create } from 'zustand';
-import { api, type SessionTask } from '../api/client';
+import { api, apiErrorSentence, type SessionTask } from '../api/client';
 import { setBeforeReenter } from '../api/hosted';
 import { ws } from '../api/websocket';
-import type { WSMessage } from '../api/websocket';
+import type { SendMode, WSMessage } from '../api/websocket';
 import type { ChatMessage, MessageBlock, Session, AgentStatus, PanelTab, ModifiedFileSummary, PlanSummary } from '../types/chat';
 import type { InteractionAgentRef } from '../types/agents';
 import { hydrateMessage } from '../utils/hydrateMessage';
@@ -10,19 +10,22 @@ import { isMobileViewport } from '../hooks/useMediaQuery';
 import { randomUUID } from '../utils/uuid';
 import { errorDetail } from './accountStore';
 import { bindSender, selfActorId } from './authStore';
+import { useCronBoardStore } from './cronBoardStore';
 import { useAgentStore } from './agentStore';
 // Helpers
 import { MAX_COMPLETED_TABS } from './helpers/blockHelpers';
 import { extractTodosFromMessages, extractCCTasksFromMessages } from './helpers/bufferReplay';
-import { mergeCatchUp, sameRows } from './helpers/catchUp';
-import { loadDrafts, persistDraft, removeDraft, pruneDrafts } from './helpers/draftStorage';
+import { mergeCatchUp, rowsBeforePage, sameRows } from './helpers/catchUp';
+import { loadDrafts, persistDraft, removeDraft, pruneDrafts, loadQuoteDrafts, persistQuoteDraft } from './helpers/draftStorage';
+import type { QuoteAction, QuoteEntry } from './helpers/draftStorage';
 import { loadReads, persistRead, removeRead, loadBaseline } from './helpers/readStorage';
 import { removeSeen } from './helpers/agentSeen';
 import { loadVirtualSession, persistVirtualSession, clearVirtualSession } from './helpers/virtualSessionStorage';
 import { onViewerStorageChange } from './helpers/viewerStorage';
 import { registerSessionsLoader, reloadSessionsSoon } from './helpers/sessionsReload';
 // Handlers
-import { discardStreamDeltas, flushStreamDeltas, handleThinking, handleToken, handleToolUse, handleToolResult, handleToolOutput, handleDone, handleStopped, handleError, handleWakeup, handleAutoTurn, handleModelChanged } from './handlers/streamingHandlers';
+import { withLiveContext } from '../components/Chat/contextUsage';
+import { discardStreamDeltas, flushStreamDeltas, handleThinking, handleToken, handleToolUse, handleToolResult, handleToolOutput, handleSteerDelivered, handleContextUsage, handleDone, turnEndCount, handleStopped, handleError, handleWakeup, handleAutoTurn, handleModelChanged } from './handlers/streamingHandlers';
 import { handleSessionUpdated, handleSessionStatus, handleSessionSwitched, handleSessionNotFound, handleSessionForked, handleSessionResumed, handleSessionArchived, handleSessionRunning, handleSessionAwaitingInput, handleAnswerInjected, handleUserMessage, handleLibraryDecision, handleReviewLoopUpdate, emptyChatView, exitStreaming } from './handlers/sessionHandlers';
 import { handlePlanUpdate, handleWorkflowProgress } from './handlers/panelHandlers';
 import { handleInteraction, handleInteractionResolved, handlePlanSummary, handleFileChanged, handleNotification, handleNotificationAnswered, handleNotificationExpired, handleNotificationDismissed } from './handlers/auxiliaryHandlers';
@@ -74,14 +77,7 @@ export const EMPTY_REVIEW_LOOP: NewChatReviewLoop = {
   verifierEngine: '', verifierModel: '', maxIterations: '', cwd: '',
 };
 
-export type QuoteAction = 'add' | 'remove' | 'improve' | 'question' | 'note';
-
-export interface QuoteEntry {
-  id: string;
-  text: string;
-  action: QuoteAction;
-  instruction: string;
-}
+export type { QuoteAction, QuoteEntry };
 
 const QUOTE_DEFAULTS: Record<QuoteAction, string> = {
   add: '',
@@ -91,10 +87,43 @@ const QUOTE_DEFAULTS: Record<QuoteAction, string> = {
   note: '',
 };
 
-let _quoteId = 0;
+/**
+ * `all` with the quote cards of one session replaced, written to storage
+ * too. A session with no cards has no entry.
+ */
+function putQuotes(
+  all: Record<string, QuoteEntry[]>, sessionId: string, quotes: QuoteEntry[],
+): Record<string, QuoteEntry[]> {
+  persistQuoteDraft(sessionId, quotes);
+  const next = { ...all };
+  if (quotes.length) next[sessionId] = quotes;
+  else delete next[sessionId];
+  return next;
+}
+
+/** Whether a chat has an unsent draft: text, quote cards or both. */
+export function hasUnsentDraft(
+  state: { drafts: Record<string, string>; quoteDrafts: Record<string, QuoteEntry[]> },
+  sessionId: string,
+): boolean {
+  return !!(state.drafts[sessionId] || '').trim() || !!state.quoteDrafts[sessionId]?.length;
+}
 
 /** The catch-up read that runs (see `catchUp`); `again` asks it to read again. */
 let catchUpRun: { session: string; again: boolean } | null = null;
+
+/** The read of earlier messages that runs (see `loadEarlierMessages`). */
+let earlierRun: object | null = null;
+
+/**
+ * The rows for the todo and task panels: one assistant row with the
+ * TodoWrite and task tool calls of the older stored messages, which the
+ * page did not load (`history_calls`), then the loaded rows.
+ */
+function withHistoryCalls(rows: ChatMessage[], calls: unknown[] | undefined): ChatMessage[] {
+  if (!calls?.length) return rows;
+  return [hydrateMessage({ role: 'assistant', blocks: calls }), ...rows];
+}
 
 type LastUsage = NonNullable<Awaited<ReturnType<typeof api.getMessages>>['last_usage']>;
 
@@ -128,6 +157,83 @@ export function daybreakPrograms(options: ChatState['backendOptions']): Record<s
 /** Whether the signed-in Codex account may run this model with Daybreak. */
 export function offersDaybreak(options: ChatState['backendOptions'], model: string | null | undefined): boolean {
   return !!model && typeof daybreakPrograms(options)[model] === 'string';
+}
+
+/**
+ * The effort that asks for Persistent mode: one turn stays open for hours,
+ * and the model waits and reports inside it. Not one of the levels: only a
+ * chat that `offersPersistent` can pick it.
+ */
+export const PERSISTENT_EFFORT = 'persistent';
+
+/**
+ * Whether a chat can pick Persistent mode: a Codex chat of the web UI, on a
+ * model that the signed-in Codex account may run in it (`persistent_models`
+ * of the Codex option in GET /api/models). The server refuses the others:
+ * only a message of the web chat reaches a turn that is open for hours.
+ */
+export function offersPersistent(
+  options: ChatState['backendOptions'],
+  backend: string | null | undefined,
+  model: string | null | undefined,
+  source: string = 'web',
+): boolean {
+  return backend === 'codex' && !!model && source === 'web'
+    && (options.find(o => o.id === 'codex')?.persistent_models ?? []).includes(model);
+}
+
+/**
+ * The effort that a new chat on this backend and model is created with: the
+ * person's pick, without a Persistent pick that this chat cannot run.
+ */
+function newChatEffortFor(state: ChatState, backend: string | null, model: string | null | undefined): string | null {
+  if (state.newChatEffort !== PERSISTENT_EFFORT) return state.newChatEffort;
+  const effBackend = backend ?? state.backendDefault ?? 'claude';
+  return offersPersistent(state.backendOptions, effBackend, model ?? state.modelDefaults[effBackend])
+    ? PERSISTENT_EFFORT
+    : null;
+}
+
+/**
+ * Whether a chat on this backend can be forked (`fork` of its option in
+ * GET /api/models). True until the options load.
+ */
+export function backendCanFork(options: ChatState['backendOptions'], backend: string | null | undefined): boolean {
+  return options.find(o => o.id === (backend || 'claude'))?.fork !== false;
+}
+
+/**
+ * Whether a chat on this backend can be compacted on request (`compact` of
+ * its option in GET /api/models). False until the options load, and with a
+ * server that does not say.
+ */
+export function backendCanCompact(options: ChatState['backendOptions'], backend: string | null | undefined): boolean {
+  return options.find(o => o.id === (backend || 'claude'))?.compact === true;
+}
+
+/** Whether a chat on this backend takes `/btw` (`side_question` of its
+ *  option). False until the options load, as for `backendCanCompact`. */
+export function backendTakesSideQuestions(options: ChatState['backendOptions'], backend: string | null | undefined): boolean {
+  return options.find(o => o.id === (backend || 'claude'))?.side_question === true;
+}
+
+/**
+ * Whether a chat on this backend can get its own context window
+ * (`context_window` of its option in GET /api/models). False until the
+ * options load, and with a server that does not have the setting.
+ */
+export function takesContextWindow(options: ChatState['backendOptions'], backend: string | null | undefined): boolean {
+  return options.find(o => o.id === (backend || 'claude'))?.context_window === true;
+}
+
+/**
+ * The context window that goes with a new chat, in tokens: its pick, on a
+ * backend that takes one. A pick made before the model moved to another
+ * backend stays behind: the server refuses a size there.
+ */
+function newChatContextWindowFor(state: ChatState, backend: string | null): number | null {
+  const effBackend = backend ?? state.backendDefault ?? 'claude';
+  return takesContextWindow(state.backendOptions, effBackend) ? state.newChatContextWindow : null;
 }
 
 /**
@@ -167,12 +273,34 @@ function chatNote(state: ChatState, sessionId: string, text: string): Partial<Ch
 // disabled composer. Sidebar/list events (session_running, session_updated,
 // session_agents, …) stay unguarded so background sessions keep updating their row.
 const VIEW_SCOPED_EVENTS = new Set<WSMessage['type']>([
-  'thinking', 'token', 'tool_use', 'tool_result', 'tool_output', 'done', 'stopped', 'error',
+  'thinking', 'token', 'tool_use', 'tool_result', 'tool_output', 'steer_delivered', 'done', 'stopped', 'error',
   'wakeup', 'auto_turn', 'model_changed', 'session_status', 'session_not_found', 'plan_update', 'plan_summary',
-  'backend_status', 'workflow_progress',
-  'agent_update', 'agent_event', 'queue_update', 'interaction',
+  'backend_status', 'workflow_progress', 'context_usage',
+  'agent_update', 'agent_event', 'agent_foreground', 'queue_update', 'interaction',
   'interaction_resolved', 'file_changed',
 ]);
+
+/** History reads (a chat's first read and the catch-ups): an answer older
+ *  than the one on screen for the same chat is not shown. */
+let historyReads = 0;
+let historyShown: { session: string; read: number } | null = null;
+
+/** Whether the answer of history read `read` of `session` may be shown:
+ *  then it is the newest shown one. */
+function takeHistoryRead(session: string, read: number): boolean {
+  if (historyShown?.session === session && read < historyShown.read) return false;
+  historyShown = { session, read };
+  return true;
+}
+
+/** Bind the agent store to a session that the view moved to without
+ *  switchSession (a chat that its first message creates, a Run Later chat).
+ *  The socket sends no session_status for it, so its snapshot (capabilities
+ *  such as steering) comes over REST. */
+function adoptAgentSession(id: string): void {
+  useAgentStore.getState().reset(id);
+  void useAgentStore.getState().loadCapabilities(id);
+}
 
 /** The singleton Agents roster tab. */
 export const AGENTS_PANEL_ID = 'agents-panel';
@@ -207,6 +335,10 @@ interface ChatState {
   // Not-yet-persisted "new chat" from the + button. Materializes in the API
   // on the first sent message; rendered pinned at the top of the sidebar.
   virtualSession: Session | null;
+  // The last new chat that the server created: the temporary id it had here
+  // and the id the server gave it. The chat page reads it to put the real id
+  // in the address, where the temporary one opens nothing once the chat exists.
+  adoptedSession: { temporary: string; real: string } | null;
   // The session on screen when the server does not have it: a link that
   // outlived its session, or a session deleted in another tab. The chat page
   // says so in place of the messages and the composer. It counts only while
@@ -219,6 +351,10 @@ interface ChatState {
   reads: Record<string, number>;
   readsBaseline: number;
   messages: ChatMessage[];
+  // The server has stored messages before the first loaded row.
+  messagesHasMore: boolean;
+  // A read of earlier messages runs (see loadEarlierMessages).
+  loadingEarlier: boolean;
   // Streaming state — blocks built incrementally
   streamingBlocks: MessageBlock[];
   isStreaming: boolean;
@@ -245,12 +381,17 @@ interface ChatState {
   // own model answers. The header's model badge names it. From the session's
   // status on every bind, then kept by `model_changed`.
   servingModel: string | null;
+  // The agent no longer has the open chat's earlier messages. From the
+  // session's status on every bind.
+  historyExpired: boolean;
   // TodoWrite panel state (legacy Claude Code todos)
   currentTodos: TodoItem[];
   // Claude Code 2.1+ task panel state (TaskCreate / TaskUpdate / TaskList)
   currentCCTasks: CCTask[];
-  // Text selection quotes
-  quotes: QuoteEntry[];
+  // Per-session quote cards of the composer (selected text and what to do
+  // with it), keyed by session id like `drafts`: they are part of a chat's
+  // draft and stay with the chat they were made in.
+  quoteDrafts: Record<string, QuoteEntry[]>;
 
   // Side panel — generic tabbed panel for sub-agents, plans, etc.
   panels: PanelTab[];
@@ -267,7 +408,7 @@ interface ChatState {
   // Pending interactive tool (AskUserQuestion, ask_form, ExitPlanMode, etc.)
   pendingInteraction: {
     interactionId: string;
-    interactionType: 'question' | 'form' | 'plan_exit' | 'plan_enter' | 'command_approval' | 'file_approval' | 'permission_approval';
+    interactionType: 'question' | 'form' | 'library_install' | 'plan_exit' | 'plan_enter' | 'command_approval' | 'file_approval' | 'permission_approval';
     toolName: string;
     toolInput: Record<string, unknown>;
     /** The subagent that asked; null (or absent) for the orchestrator. */
@@ -331,9 +472,17 @@ interface ChatState {
   // current pick (null = use the server default).
   availableModels: { id: string; provider: string; backend: string }[];
   modelDefaults: Record<string, string>;
-  // Agent backends for the new-chat selector (claude / codex). Codex also
-  // lists the Daybreak program of each model that has one (daybreakPrograms).
-  backendOptions: { id: string; label: string; model: string; models?: string[]; available?: boolean; reason?: string; daybreak_programs?: Record<string, string> }[];
+  // Agent backends for the new-chat selector (claude / codex / antigravity). Codex also
+  // lists the Daybreak program of each model that has one (daybreakPrograms)
+  // and the models that take Persistent mode (offersPersistent).
+  // `fork` is false for a backend whose chats cannot fork (backendCanFork).
+  // `compact` is true for a backend whose chats can be compacted on request
+  // (backendCanCompact).
+  // `side_question` is true for a backend whose chats take `/btw`
+  // (backendTakesSideQuestions).
+  // `context_window` is true for a backend whose chats can get their own
+  // context window (takesContextWindow).
+  backendOptions: { id: string; label: string; model: string; models?: string[]; available?: boolean; reason?: string; fork?: boolean; compact?: boolean; side_question?: boolean; context_window?: boolean; daybreak_programs?: Record<string, string>; persistent_models?: string[] }[];
   backendDefault: string | null;
   // Backend picked for the CURRENT virtual (unsent) chat; null = default.
   // Bound at session materialization (ensureRealSession) and reset after.
@@ -363,6 +512,15 @@ interface ChatState {
   // newChatModels. Real sessions keep theirs on the row (sessions[].effort),
   // changed via setSessionEffort.
   newChatEffort: string | null;
+  // The configured context window (agent.context_window), in tokens, from
+  // GET /api/models: what a chat left on Default gets. null = the runtime
+  // decides.
+  contextWindowDefault: number | null;
+  // Context window picked for the CURRENT virtual (unsent) chat, in tokens;
+  // null = the default. Bound at session materialization and reset after,
+  // like newChatEffort. Real sessions keep theirs on the row
+  // (sessions[].context_window), changed via setSessionContextWindow.
+  newChatContextWindow: number | null;
 
   loadSessions: () => Promise<void>;
   switchSession: (id: string) => Promise<void>;
@@ -372,6 +530,12 @@ interface ChatState {
    * one runs makes that one read the messages again.
    */
   catchUp: () => Promise<void>;
+  /**
+   * Read the page of stored messages before the first loaded row of the
+   * open chat and put it before the loaded rows. One read at a time.
+   * Resolves true when rows were added.
+   */
+  loadEarlierMessages: () => Promise<boolean>;
   /**
    * Open the unsent new chat, or make one. When the session on screen does
    * not exist (`missingSession`), what was typed for it moves into the new
@@ -418,14 +582,16 @@ interface ChatState {
   clearSearch: () => void;
   /** Trigger the sidebar to mount + focus the search input (used by Cmd+K). */
   requestSearchFocus: () => void;
-  /** Send a message. While a turn streams it is queued on the server (the
-   *  agent store tracks it as a pending send) instead of opening a turn.
-   *  Resolves to the id of the session that got the message, or null when
-   *  the message could not be sent. */
+  /** Send a message. While a turn streams it goes into that turn where the
+   *  runtime can take it, else it is queued on the server; with
+   *  `{ queue: true }` it is always queued. `skill` is the id of a skill that
+   *  it starts. The agent store tracks it as a pending send meanwhile. Resolves to the id of the session that got the
+   *  message, or null when the message could not be sent. */
   sendMessage: (
     content: string,
     fileIds?: string[],
     imageBlocks?: Array<{ url: string; filename: string; media_type: string }>,
+    opts?: { queue?: boolean; skill?: string },
   ) => Promise<string | null>;
   /** Start a new chat with the default backend and model, open it and send
    *  `content` to it. The unsent new chat, its draft and its settings stay
@@ -460,13 +626,29 @@ interface ChatState {
   setNewChatEffort: (effort: string | null) => void;
   /** Re-point ONE existing session's effort (null → server default). */
   setSessionEffort: (sessionId: string, effort: string | null) => Promise<void>;
+  /** Set the context window of the current virtual chat, in tokens (null →
+   *  the default). */
+  setNewChatContextWindow: (tokens: number | null) => void;
+  /** Set the context window of ONE existing session, in tokens (null → the
+   *  default). The rows take the server's answer. Resolves to null, or to
+   *  the reason of a refusal. The reason also shows as an error line in the
+   *  chat, unless `quiet`: the caller shows it then. */
+  setSessionContextWindow: (sessionId: string, tokens: number | null, quiet?: boolean) => Promise<string | null>;
+  /** Turn Langfuse tracing on or off for ONE session. The rows take the
+   *  server's answer; a refusal shows as an error line in the chat. Resolves
+   *  to whether the server stored the change. */
+  setSessionLangfuseTrace: (sessionId: string, enabled: boolean) => Promise<boolean>;
   /** Stop the turn (agents keep running where the runtime allows it). */
   stopSession: () => Promise<void>;
   handleWSMessage: (msg: WSMessage) => void;
+  /** Add a quote card to the draft of the chat on screen. */
   addQuote: (text: string, action: QuoteAction) => void;
+  /** Remove a quote card from the draft of the chat on screen. */
   removeQuote: (id: string) => void;
+  /** Change the instruction of a quote card of the chat on screen. */
   updateQuoteInstruction: (id: string, instruction: string) => void;
-  clearQuotes: () => void;
+  /** Drop the quote cards of one chat (they were sent). */
+  clearQuotes: (sessionId: string) => void;
   // Side panel actions
   openPanelTab: (tab: PanelTab) => void;
   closePanelTab: (tabId: string) => void;
@@ -511,14 +693,14 @@ interface ChatState {
 
 /**
  * Rebuild the unsent chat from its persisted id, if there is one. Dropped
- * unless it still has draft text — a restored empty "New chat" is just noise
- * in the sidebar, and the whole point of restoring is the unsent text.
+ * unless it still has a draft (text or quote cards) — a restored empty
+ * "New chat" is just noise in the sidebar, and the whole point of restoring
+ * is the unsent draft.
  */
 function restoreVirtualSession(): Session | null {
   const stored = loadVirtualSession();
   if (!stored) return null;
-  const drafts = loadDrafts();
-  if (!(drafts[stored.id] || '').trim()) {
+  if (!hasUnsentDraft({ drafts: loadDrafts(), quoteDrafts: loadQuoteDrafts() }, stored.id)) {
     clearVirtualSession();
     return null;
   }
@@ -547,6 +729,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
   // so losing the id on reload orphaned the draft. Restoring it brings the
   // half-written prompt back with the chat.
   virtualSession: restoreVirtualSession(),
+  adoptedSession: null,
   missingSession: null,
   // Rehydrated from localStorage so unsent composer text survives a reload.
   drafts: loadDrafts(),
@@ -555,6 +738,8 @@ export const useChatStore = create<ChatState>((set, get) => ({
   reads: loadReads(),
   readsBaseline: loadBaseline(),
   messages: [],
+  messagesHasMore: false,
+  loadingEarlier: false,
   streamingBlocks: [],
   isStreaming: false,
   loading: false,
@@ -562,9 +747,11 @@ export const useChatStore = create<ChatState>((set, get) => ({
   contextUsage: null,
   backendStatus: null,
   servingModel: null,
+  historyExpired: false,
   currentTodos: [],
   currentCCTasks: [],
-  quotes: [],
+  // Rehydrated from localStorage with the drafts they belong to.
+  quoteDrafts: loadQuoteDrafts(),
   panels: [],
   activePanelId: null,
   panelVisible: false,
@@ -595,17 +782,24 @@ export const useChatStore = create<ChatState>((set, get) => ({
   effortDefault: null,
   effortLevels: {},
   newChatEffort: null,
+  contextWindowDefault: null,
+  newChatContextWindow: null,
 
   addQuote: (text: string, action: QuoteAction) => {
-    const id = `q${++_quoteId}`;
-    const instruction = QUOTE_DEFAULTS[action];
-    set(s => ({ quotes: [...s.quotes, { id, text, action, instruction }] }));
+    const sessionId = get().activeSession;
+    if (!sessionId) return;
+    // A random id: the cards of a reload must not share one with a new card.
+    const quote = { id: randomUUID(), text, action, instruction: QUOTE_DEFAULTS[action] };
+    set(s => ({ quoteDrafts: putQuotes(s.quoteDrafts, sessionId, [...(s.quoteDrafts[sessionId] ?? []), quote]) }));
   },
-  removeQuote: (id: string) => set(s => ({ quotes: s.quotes.filter(q => q.id !== id) })),
-  updateQuoteInstruction: (id: string, instruction: string) => set(s => ({
-    quotes: s.quotes.map(q => q.id === id ? { ...q, instruction } : q),
+  removeQuote: (id: string) => set(s => ({
+    quoteDrafts: putQuotes(s.quoteDrafts, s.activeSession, (s.quoteDrafts[s.activeSession] ?? []).filter(q => q.id !== id)),
   })),
-  clearQuotes: () => set({ quotes: [] }),
+  updateQuoteInstruction: (id: string, instruction: string) => set(s => ({
+    quoteDrafts: putQuotes(s.quoteDrafts, s.activeSession,
+      (s.quoteDrafts[s.activeSession] ?? []).map(q => q.id === id ? { ...q, instruction } : q)),
+  })),
+  clearQuotes: (sessionId: string) => set(s => ({ quoteDrafts: putQuotes(s.quoteDrafts, sessionId, []) })),
 
   // ------------------------------------------------------------------ //
   //  Side panel actions                                                  //
@@ -915,6 +1109,11 @@ export const useChatStore = create<ChatState>((set, get) => ({
   },
 
   switchSession: async (id: string) => {
+    // The composer writes its text to the draft a moment after the last
+    // keystroke. A write that still waits is done before the chat changes:
+    // a new chat with text typed a moment ago is not an untouched one, which
+    // the code below would discard.
+    writeDelayedDraft?.();
     // Opening a session marks whatever you're leaving as read — you've now seen
     // its latest content (the incoming session is marked on the real path below).
     const leaving = get().activeSession;
@@ -926,7 +1125,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
     const rl = get().newChatReviewLoop;
     const rlDirty = !!(rl && (rl.goal.trim() || rl.verifier.trim()));
     if (vs && get().activeSession === vs.id && id !== vs.id
-        && !(get().drafts[vs.id] || '').trim() && !rlDirty) {
+        && !hasUnsentDraft(get(), vs.id) && !rlDirty) {
       clearVirtualSession();
       set((s) => {
         const drafts = { ...s.drafts };
@@ -958,23 +1157,43 @@ export const useChatStore = create<ChatState>((set, get) => ({
     // Note: opening a chat deliberately does NOT touch updated_at (locally or
     // server-side) — updated_at means "last message activity", so browsing
     // never reorders the session list.
+    const endsBefore = turnEndCount();
+    const read = ++historyReads;
     try {
       const data = await api.getMessages(id);
       // The person opened another chat while this one's history was on its
       // way: the answer is not that chat's, and must not take its place.
       if (get().activeSession !== id) return;
+      // A catch-up that started later showed a newer history already.
+      if (!takeHistoryRead(id, read)) {
+        set({ loading: false });
+        return;
+      }
       const hydrated = data.messages.map(hydrateMessage);
       const update: Record<string, unknown> = {
-        messages: hydrated,
+        // The rows that steered messages made in the running turn are stored
+        // at its end: the replay may have made them before this read.
+        messages: [...hydrated, ...get().messages.filter(m => m.livePart)],
+        messagesHasMore: !!data.has_more,
         loading: false,
       };
-      // Restore context usage from last turn (for context bar)
-      if (data.last_usage) update.contextUsage = contextUsageFrom(data.last_usage);
+      // Restore context usage from last turn (for context bar). The replay of
+      // the running turn can have set a newer context use: it stays.
+      if (data.last_usage) {
+        const stored = contextUsageFrom(data.last_usage);
+        const live = get().isStreaming ? get().contextUsage : null;
+        update.contextUsage = live?.context_tokens != null
+          ? withLiveContext(stored, live.context_tokens, live.max_context_tokens)
+          : stored;
+      }
+      const history = withHistoryCalls(hydrated, data.history_calls);
       // Restore todos from last TodoWrite call in history (legacy)
-      update.currentTodos = extractTodosFromMessages(hydrated);
+      update.currentTodos = extractTodosFromMessages(history);
       // Restore Claude Code 2.1+ task panel from history
-      update.currentCCTasks = extractCCTasksFromMessages(hydrated);
+      update.currentCCTasks = extractCCTasksFromMessages(history);
       set(update);
+      // A turn ended during the read: its rows are newer than the read.
+      if (turnEndCount() !== endsBefore) void get().catchUp();
       // Fetch the modified files and the tasks of this session (non-blocking)
       get().fetchModifiedFiles(id);
       void get().fetchSessionTasks(id);
@@ -1000,6 +1219,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
       for (let attempt = 0; attempt < 3; attempt++) {
         run.again = false;
         const before = get().messages;
+        const read = ++historyReads;
         let data: Awaited<ReturnType<typeof api.getMessages>>;
         try {
           data = await api.getMessages(session);
@@ -1009,21 +1229,94 @@ export const useChatStore = create<ChatState>((set, get) => ({
         }
         if (get().activeSession !== session) return;
         if (run.again || get().messages !== before) continue;
-        const merged = mergeCatchUp(data.messages.map(hydrateMessage), before);
-        if (sameRows(merged, before)) return;
-        const update: Partial<ChatState> = { messages: merged };
+        // The read is the newest page. When it starts at a loaded row, the
+        // loaded rows before it are read again too; else the page replaces
+        // them all.
+        const page = data.messages.map(hydrateMessage);
+        const older = rowsBeforePage(page, before);
+        if (sameRows([...(older ?? []), ...mergeCatchUp(page, before, get().isStreaming)], before)) return;
+        // The server can change a stored row later (a late tool result, a
+        // workflow snapshot), so read the pages before the newest page back
+        // to the first loaded stored row.
+        const first = older?.[0]?.id;
+        let stored = page;
+        let hasMore = !!data.has_more;
+        let changed = false;
+        let failed = false;
+        while (first != null && hasMore && !stored.some(m => m.id === first)) {
+          const cursor = stored[0]?.id;
+          if (cursor == null) break;
+          let earlier: Awaited<ReturnType<typeof api.getMessages>> | null = null;
+          try {
+            earlier = await api.getMessages(session, cursor);
+          } catch (e) {
+            console.error('Failed to load messages:', e);
+          }
+          if (get().activeSession !== session) return;
+          if (run.again || get().messages !== before) {
+            changed = true;
+            break;
+          }
+          if (!earlier) {
+            failed = true;
+            break;
+          }
+          stored = [...earlier.messages.map(hydrateMessage), ...stored];
+          hasMore = !!earlier.has_more;
+        }
+        if (changed) continue;
+        let update: Partial<ChatState>;
+        if (failed) {
+          // Without the earlier pages, the loaded rows before the newest
+          // page stay as they are.
+          update = { messages: [...(older ?? []), ...mergeCatchUp(page, before, get().isStreaming)] };
+        } else {
+          // The rows before the first loaded row stay out of the view.
+          const start = first == null ? -1 : stored.findIndex(m => m.id === first);
+          const merged = mergeCatchUp(start > 0 ? stored.slice(start) : stored, before, get().isStreaming);
+          update = { messages: merged, messagesHasMore: start > 0 || hasMore };
+        }
         // While a turn runs, its replayed events own the todos and the usage.
         if (!get().isStreaming) {
           if (data.last_usage) update.contextUsage = contextUsageFrom(data.last_usage);
-          update.currentTodos = extractTodosFromMessages(merged);
-          update.currentCCTasks = extractCCTasksFromMessages(merged);
+          const history = withHistoryCalls(page, data.history_calls);
+          update.currentTodos = extractTodosFromMessages(history);
+          update.currentCCTasks = extractCCTasksFromMessages(history);
         }
+        if (!takeHistoryRead(session, read)) return;
         set(update);
         get().fetchModifiedFiles(session);
         return;
       }
     } finally {
       if (catchUpRun === run) catchUpRun = null;
+    }
+  },
+
+  loadEarlierMessages: async () => {
+    const { activeSession: session, messagesHasMore, loadingEarlier, messages } = get();
+    const before = messages.find(m => m.id != null)?.id;
+    if (!session || !messagesHasMore || loadingEarlier || before == null) return false;
+    const run = {};
+    earlierRun = run;
+    set({ loadingEarlier: true });
+    try {
+      const data = await api.getMessages(session, before);
+      // Another chat opened, or a catch-up replaced the rows meanwhile.
+      const current = get().messages;
+      if (get().activeSession !== session || current.find(m => m.id != null)?.id !== before) return false;
+      const loaded = new Set(current.map(m => m.id));
+      const older = data.messages.map(hydrateMessage).filter(m => !loaded.has(m.id));
+      set({ messages: [...older, ...current], messagesHasMore: !!data.has_more });
+      return older.length > 0;
+    } catch (e) {
+      console.error('Failed to load earlier messages:', e);
+      return false;
+    } finally {
+      if (earlierRun === run) {
+        earlierRun = null;
+        if (get().activeSession === session) set({ loadingEarlier: false });
+      }
     }
   },
 
@@ -1035,15 +1328,27 @@ export const useChatStore = create<ChatState>((set, get) => ({
     // server id (uuid4()[:8]) and is never sent to the backend.
     //
     // What was typed for a session that does not exist has no chat to wait
-    // in: it moves into the new chat. The composer reads a chat's draft when
-    // the chat opens, so the text goes into the draft before the switch.
+    // in: it moves into the new chat, and so do the quote cards. The composer
+    // reads a chat's draft when the chat opens, so the text goes into the
+    // draft before the switch.
     const from = get().activeSession;
-    const typed = from && get().missingSession === from ? (get().drafts[from] ?? '') : '';
+    const missing = !!from && get().missingSession === from;
+    const typed = missing ? (get().drafts[from] ?? '') : '';
+    const quoted = missing ? (get().quoteDrafts[from] ?? []) : [];
     const moveTyped = (to: string) => {
-      if (!typed.trim() || to === from) return;
-      const own = get().drafts[to] ?? '';
-      get().setDraft(to, own.trim() ? `${own}\n\n${typed}` : typed);
-      get().setDraft(from, '');
+      if (to === from) return;
+      if (typed.trim()) {
+        const own = get().drafts[to] ?? '';
+        get().setDraft(to, own.trim() ? `${own}\n\n${typed}` : typed);
+        get().setDraft(from, '');
+      }
+      if (quoted.length) {
+        set(s => ({
+          quoteDrafts: putQuotes(
+            putQuotes(s.quoteDrafts, to, [...(s.quoteDrafts[to] ?? []), ...quoted]), from, [],
+          ),
+        }));
+      }
     };
     const existing = get().virtualSession;
     if (existing) {
@@ -1110,10 +1415,21 @@ export const useChatStore = create<ChatState>((set, get) => ({
     // The composer's Daybreak switch, dropped when the model has no program.
     const daybreak = newChatHasDaybreak(get(), get().newChatBackend, pickedModel);
     // Same for the effort pick: the session row carries it from creation.
-    const pickedEffort = get().newChatEffort ?? undefined;
+    // A Persistent pick goes only with a backend and a model that offer it.
+    const pickedEffort = newChatEffortFor(get(), get().newChatBackend, pickedModel) ?? undefined;
+    // And for the context window: the first turn already runs with it.
+    const pickedWindow = newChatContextWindowFor(get(), get().newChatBackend);
     const real: Session = await api.createSession(
       undefined, get().newChatBackend, rlCwd, rlPayload, pickedModel, daybreak, pickedEffort,
+      pickedWindow,
     );
+    // The composer writes its text to the draft a moment after the last
+    // keystroke, so the draft can be older than the composer: text typed
+    // right before a pasted file, or while the server created the chat. The
+    // draft is carried to the real id below and the composer reloads from
+    // it, so a write that still waits is done first. Left to its timer, it
+    // would also land under the temporary id, which nothing shows any more.
+    writeDelayedDraft?.();
     set((state) => {
       const drafts = { ...state.drafts };
       // Carry any unsent draft text across to the real id so the composer,
@@ -1125,18 +1441,29 @@ export const useChatStore = create<ChatState>((set, get) => ({
       // now owns the draft.
       removeDraft(vs.id);
       if (carried) persistDraft(real.id, carried);
+      // The quote cards of the draft go to the real id with its text.
+      const quoteDrafts = { ...state.quoteDrafts };
+      const carriedQuotes = quoteDrafts[vs.id];
+      delete quoteDrafts[vs.id];
+      if (carriedQuotes) {
+        quoteDrafts[real.id] = carriedQuotes;
+        persistQuoteDraft(real.id, carriedQuotes);
+      }
       // The chat is real now — nothing left to restore on reload.
       clearVirtualSession();
       return {
         // Don't yank the view if the user navigated away during the POST.
         ...(state.activeSession === vs.id ? { activeSession: real.id } : {}),
         virtualSession: null,
+        adoptedSession: { temporary: vs.id, real: real.id },
         newChatBackend: null,  // bound into the created session; reset for the next chat
         newChatModels: {},     // ditto — the pick now lives on the session row
         newChatDaybreak: false,   // ditto — the switch now lives on the session row
         newChatEffort: null,   // ditto
+        newChatContextWindow: null,  // ditto
         newChatReviewLoop: null,  // ditto — the loop (if any) is now running server-side
         drafts,
+        quoteDrafts,
         // POST /api/sessions returns a partial row (no updated_at); fill the
         // fields the sidebar needs so date-grouping doesn't choke.
         sessions: [
@@ -1146,20 +1473,23 @@ export const useChatStore = create<ChatState>((set, get) => ({
       };
     });
     // The agent roster now belongs to the server's id.
-    if (get().activeSession === real.id) useAgentStore.getState().reset(real.id);
+    if (get().activeSession === real.id) adoptAgentSession(real.id);
     return real.id;
   },
 
   discardVirtualSession: () => {
     const vs = get().virtualSession;
     if (!vs) return;
-    set({ newChatBackend: null, newChatModels: {}, newChatDaybreak: false, newChatEffort: null, newChatReviewLoop: null });
+    set({
+      newChatBackend: null, newChatModels: {}, newChatDaybreak: false, newChatEffort: null,
+      newChatContextWindow: null, newChatReviewLoop: null,
+    });
     removeDraft(vs.id);
     clearVirtualSession();
     set((s) => {
       const drafts = { ...s.drafts };
       delete drafts[vs.id];
-      return { virtualSession: null, drafts };
+      return { virtualSession: null, drafts, quoteDrafts: putQuotes(s.quoteDrafts, vs.id, []) };
     });
     // If it was the active chat, fall back to the most recent real session.
     if (get().activeSession === vs.id) {
@@ -1212,7 +1542,11 @@ export const useChatStore = create<ChatState>((set, get) => ({
       removeDraft(id);
       removeRead(id);
       removeSeen(id);
-      set(s => { const drafts = { ...s.drafts }; delete drafts[id]; return { drafts }; });
+      set(s => {
+        const drafts = { ...s.drafts };
+        delete drafts[id];
+        return { drafts, quoteDrafts: putQuotes(s.quoteDrafts, id, []) };
+      });
       await get().loadSessions();
       if (get().activeSession === id) {
         // Switch to most recent remaining session
@@ -1243,7 +1577,11 @@ export const useChatStore = create<ChatState>((set, get) => ({
       const archived = !Array.isArray(res?.archived_ids) || res.archived_ids.includes(id);
       if (archived) {
         removeDraft(id);
-        set(s => { const drafts = { ...s.drafts }; delete drafts[id]; return { drafts }; });
+        set(s => {
+          const drafts = { ...s.drafts };
+          delete drafts[id];
+          return { drafts, quoteDrafts: putQuotes(s.quoteDrafts, id, []) };
+        });
       }
       // Archiving cascades to the whole descendant subtree server-side, so
       // loadSessions() drops the parent AND its children from the active feed.
@@ -1474,6 +1812,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
           // An older backend sends neither: no default label, every level open.
           effortDefault: res.effort_default ?? null,
           effortLevels: res.effort_levels ?? {},
+          contextWindowDefault: res.context_window_default ?? null,
         };
       });
     } catch (e) {
@@ -1566,8 +1905,43 @@ export const useChatStore = create<ChatState>((set, get) => ({
     }
   },
 
-  sendMessage: async (content: string, fileIds?: string[], imageBlocks?: Array<{ url: string; filename: string; media_type: string }>) => {
+  setNewChatContextWindow: (tokens: number | null) => set({ newChatContextWindow: tokens }),
+
+  setSessionContextWindow: async (sessionId: string, tokens: number | null, quiet = false) => {
+    // Not optimistic: the composer and the context popover show what the
+    // server stored. It refuses a change while agents run (409).
+    try {
+      const updated = await api.updateSession(sessionId, { context_window: tokens });
+      set((state) => patchSessionRow(state, sessionId, { context_window: updated?.context_window ?? null }));
+      return null;
+    } catch (e) {
+      console.error('Failed to update the context window:', e);
+      const problem = apiErrorSentence(e) ?? 'The context window could not be changed.';
+      if (!quiet) set((state) => chatNote(state, sessionId, `Error: ${problem}`));
+      return problem;
+    }
+  },
+
+  setSessionLangfuseTrace: async (sessionId: string, enabled: boolean) => {
+    // The header switch shows the new state at once and goes back when this
+    // resolves to false.
+    try {
+      const updated = await api.updateSession(sessionId, { langfuse_trace: enabled });
+      set((state) => patchSessionRow(state, sessionId, { langfuse_trace: updated?.langfuse_trace === true }));
+      return true;
+    } catch (e) {
+      console.error('Failed to update Langfuse tracing:', e);
+      set((state) => chatNote(state, sessionId, `Error: ${errorDetail(e, 'Langfuse tracing could not be changed.')}`));
+      return false;
+    }
+  },
+
+  sendMessage: async (content: string, fileIds?: string[], imageBlocks?: Array<{ url: string; filename: string; media_type: string }>, opts?: { queue?: boolean; skill?: string }) => {
     let session = get().activeSession;
+    // Only a send while a turn streams goes into it. A send while idle that
+    // reaches the server during a turn (a socket that reconnects, another
+    // tab's turn) waits for that turn.
+    const mode: SendMode = get().isStreaming && !opts?.queue ? 'steer' : 'queue';
     const blocks: import('../types/chat').MessageBlock[] = [];
     if (content) blocks.push({ type: 'text', content });
     if (imageBlocks) {
@@ -1580,12 +1954,14 @@ export const useChatStore = create<ChatState>((set, get) => ({
     // message in queue_update (started / cancelled) and in the queue chips.
     const clientMsgId = randomUUID();
     if (get().isStreaming && !(vs && vs.id === session)) {
-      // A turn is running: the server queues the message and runs it next. No
-      // bubble yet, and the streaming view is left alone: a "Sending…" chip
-      // shows the pending send until queue_update reports it started (it then
-      // becomes a bubble) or cancelled.
+      // A turn is running: the message goes into it (steer_delivered puts its
+      // bubble where the model read it), or the server queues it and runs it
+      // next. No bubble yet, and the streaming view is left alone: a
+      // "Sending…" chip shows the pending send until the server lists it as
+      // steering or queued, then until it is delivered, starts (it then
+      // becomes a bubble) or is cancelled.
       useAgentStore.getState().addPendingSend({ clientMsgId, content, blocks, at: Date.now() });
-      if (ws.sendMessage(content, session, fileIds, clientMsgId) === 'dropped') {
+      if (ws.sendMessage(content, session, fileIds, clientMsgId, mode, opts?.skill) === 'dropped') {
         useAgentStore.getState().dropPendingSend(clientMsgId);
         set((state) => ({
           messages: [...state.messages, {
@@ -1634,7 +2010,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
     // No per-message model override: the session row is the source of
     // truth (bound at creation for new chats, PATCHed by setSessionModel
     // for existing ones), so a pick in another chat can never leak here.
-    const status = ws.sendMessage(content, session, fileIds, clientMsgId);
+    const status = ws.sendMessage(content, session, fileIds, clientMsgId, mode, opts?.skill);
     if (status === 'dropped') {
       // The message could not reach the server. Revert the optimistic
       // state and surface the failure inline so the user knows to retry.
@@ -1716,10 +2092,15 @@ export const useChatStore = create<ChatState>((set, get) => ({
     // The effort pick belongs to the new chat being composed: carry it only
     // when that chat is the one on screen.
     const pickedEffort = vs && get().activeSession === vs.id
-      ? get().newChatEffort
+      ? newChatEffortFor(get(), effBackend, pickedModel)
+      : null;
+    // The same for the context window pick.
+    const pickedWindow = vs && get().activeSession === vs.id
+      ? newChatContextWindowFor(get(), effBackend)
       : null;
     const real: Session = await api.createSession(
       undefined, effBackend, undefined, null, pickedModel, daybreak, pickedEffort,
+      pickedWindow,
     );
     // If auth changed, keep the server row but do not show it in this tab.
     if (!sender.stillCurrent()) return;
@@ -1742,13 +2123,17 @@ export const useChatStore = create<ChatState>((set, get) => ({
         newChatModels: {},
         newChatDaybreak: false,
         newChatEffort: null,
+        newChatContextWindow: null,
         newChatReviewLoop: null,
         drafts,
+        // The unsent chat goes with its whole draft, the quote cards too.
+        quoteDrafts: vs ? putQuotes(state.quoteDrafts, vs.id, []) : state.quoteDrafts,
         streamingBlocks: [],
         isStreaming: false,
         agentStatus: { state: 'idle' as const },
         // The new chat has no reply: what answered the chat before is not its.
         servingModel: null,
+        historyExpired: false,
         messages: [
           // Attribute the deferred prompt to the requester; the Nerve-generated
           // acknowledgement has no actor_id.
@@ -1759,7 +2144,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
     });
     if (vs) clearVirtualSession();
     // The view moved to the new session without switchSession.
-    if (get().activeSession === real.id) useAgentStore.getState().reset(real.id);
+    if (get().activeSession === real.id) adoptAgentSession(real.id);
   },
 
   stopSession: async () => {
@@ -1801,6 +2186,8 @@ export const useChatStore = create<ChatState>((set, get) => ({
       case 'tool_use':     return handleToolUse(msg, get, set);
       case 'tool_result':  return handleToolResult(msg, get, set);
       case 'tool_output':  return handleToolOutput(msg, get, set);
+      case 'steer_delivered': return handleSteerDelivered(msg, get, set);
+      case 'context_usage': return handleContextUsage(msg, get, set);
       case 'done':         return handleDone(msg, get, set);
       case 'wakeup':       return handleWakeup(msg, get, set);
       case 'auto_turn':    return handleAutoTurn(msg, get, set);
@@ -1822,6 +2209,8 @@ export const useChatStore = create<ChatState>((set, get) => ({
         return handleError(msg, get, set);
       // Sessions
       case 'session_updated':  return handleSessionUpdated(msg, get, set);
+      case 'session_langfuse':
+        return set((state) => patchSessionRow(state, msg.session_id, { langfuse_trace: msg.langfuse_trace }));
       case 'session_status':   return handleSessionStatus(msg, get, set);
       case 'session_switched': return handleSessionSwitched(msg, get, set);
       case 'session_not_found':
@@ -1833,6 +2222,9 @@ export const useChatStore = create<ChatState>((set, get) => ({
       case 'session_resumed':  return handleSessionResumed(msg, get, set);
       case 'session_archived': return handleSessionArchived(msg, get, set);
       case 'session_running':  return handleSessionRunning(msg, get, set);
+      // A session that the list does not have yet (one that another session
+      // started, an imported thread): the list is read again.
+      case 'session_created':  return reloadSessionsSoon();
       case 'session_awaiting_input': return handleSessionAwaitingInput(msg, get, set);
       case 'answer_injected':  return handleAnswerInjected(msg, get, set);
       case 'user_message':     return handleUserMessage(msg, get, set);
@@ -1851,6 +2243,9 @@ export const useChatStore = create<ChatState>((set, get) => ({
       case 'agent_event':
         useAgentStore.getState().applyAgentEvent(msg);
         return;
+      case 'agent_foreground':
+        useAgentStore.getState().applyForeground(msg);
+        return;
       case 'queue_update': {
         const { started } = useAgentStore.getState().applyQueueUpdate(msg);
         const removed = msg.removed ?? [];
@@ -1863,7 +2258,8 @@ export const useChatStore = create<ChatState>((set, get) => ({
         // A message that starts runs after every reply on screen: its bubble
         // goes to the end, in the order the server runs it, in every tab,
         // with the start time that the stored message gets. The bubble is the
-        // echo of the send, or a new one for a send that this tab queued.
+        // echo of the send, or a new one for a send that this tab queued. It
+        // has its place now (`awaitsPlace`).
         const startedIds = idsOf(['started']);
         if (unsent.length === 0 && startedIds.length === 0) return;
         const queuedHere = new Map(started.map(p => [p.clientMsgId, p]));
@@ -1873,7 +2269,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
         set((s) => {
           const moved = startedIds.flatMap((id): ChatMessage[] => {
             const echo = s.messages.find(m => m.role === 'user' && m.client_msg_id === id);
-            if (echo) return [{ ...echo, created_at: now }];
+            if (echo) return [{ ...echo, created_at: now, awaitsPlace: undefined }];
             const p = queuedHere.get(id);
             return p ? [{ role: 'user', blocks: p.blocks, created_at: now, actor_id: actor, client_msg_id: id }] : [];
           });
@@ -1901,6 +2297,11 @@ export const useChatStore = create<ChatState>((set, get) => ({
         void import('./workflowRunStore').then(({ useWorkflowRunStore }) =>
           useWorkflowRunStore.getState().handleRunUpdate(msg.run)
         );
+        return;
+      // Cron runs: global event. The cron jobs of the session list follow
+      // the runs through it.
+      case 'cron_run':
+        useCronBoardStore.getState().noteRun(msg.job_id, msg.running, msg.session_id);
         return;
       // Review loops — global event (session_running pattern): chip state on
       // the observer session row + live milestone append for the open view.
@@ -1948,6 +2349,29 @@ export function registerComposerFlush(flush: () => void): () => void {
   };
 }
 
+/** Write the composer text to the drafts now, without the composer's delay. */
+export function flushComposerDraft(): void {
+  flushComposer?.();
+}
+
+/** Does the draft write that the composer delays, at once. ChatInput installs it. */
+let writeDelayedDraft: (() => void) | null = null;
+
+/**
+ * Install the function that does the composer's delayed draft write at once,
+ * when one waits: the text goes to the chat it was typed in, as its timer
+ * would write it. Unlike the flush above, it does not read what the composer
+ * shows, so it is right at any moment, also for a chat that is not on screen.
+ * The store calls it before it reads a draft to decide something.
+ * Returns the function that removes it.
+ */
+export function registerDelayedDraftWrite(write: () => void): () => void {
+  writeDelayedDraft = write;
+  return () => {
+    if (writeDelayedDraft === write) writeDelayedDraft = null;
+  };
+}
+
 setBeforeReenter(() => useChatStore.getState().keepUnsentWork());
 
 // Every socket open (a reconnect after a gateway restart included) binds the
@@ -1986,6 +2410,7 @@ onViewerStorageChange(() => {
   useChatStore.setState({
     ...useChatStore.getInitialState(),
     drafts: loadDrafts(),
+    quoteDrafts: loadQuoteDrafts(),
     reads: loadReads(),
     readsBaseline: loadBaseline(),
     virtualSession: restoreVirtualSession(),

@@ -6,7 +6,7 @@ Everything Claude-specific that used to live inline in
 * ``ClaudeAgentOptions`` assembly (system-prompt file spill, thinking /
   effort / betas / extra_args / env / plugins / per-session MCP servers)
 * PreToolUse / PostToolUse hooks (file snapshots, image validation,
-  ScheduleWakeup capture, background-agent permission parity)
+  background-agent permission parity, the elapsed-time note)
 * the ``can_use_tool`` permission adapter (interactive built-ins →
   :class:`~nerve.agent.interactive.InteractiveToolHandler`)
 * resume-target validation (the ``~/.claude/projects`` .jsonl check)
@@ -29,6 +29,8 @@ import os
 import re
 import stat
 import time
+import uuid
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, AsyncIterator
 
@@ -59,13 +61,17 @@ from nerve.agent.backends.base import (
     BackendCapabilities,
     BackendError,
     SessionSpec,
+    SIDE_QUESTION_SECONDS,
+    SideAnswer,
     TransportDiedError,
     TurnInput,
     config_excluded_tools,
     runtime_only_catalog_tools,
 )
 from nerve.agent.backends.images import validate_image_data, validate_image_file
+from nerve.agent.backends.pdfs import PdfPageBudget
 from nerve.agent.cache_policy import cache_ttl_env
+from nerve.agent.context_window import CLI_ENV as CONTEXT_WINDOW_ENV
 from nerve.agent.interactive import (
     FILE_MODIFY_TOOLS,
     INTERACTIVE_TOOLS,
@@ -74,6 +80,7 @@ from nerve.agent.interactive import (
     defer_idle_timeout,
 )
 from nerve.inference_principal import custom_headers_env
+from nerve.observability import langfuse as lf_observability
 from nerve.utils.fs import atomic_write_text
 
 logger = logging.getLogger(__name__)
@@ -124,6 +131,17 @@ _MODEL_ALIAS_ENV_VARS: dict[str, str] = {
     "haiku": "ANTHROPIC_DEFAULT_HAIKU_MODEL",
     "fable": "ANTHROPIC_DEFAULT_FABLE_MODEL",
 }
+
+# ``schedule_wakeup`` as the CLI names it: a tool of the session's own
+# server, the "nerve" entry of ``_build_mcp_servers``.
+_WAKEUP_TOOL = "mcp__nerve__schedule_wakeup"
+
+# The variable in which a launcher (agent.cli_launcher) finds the CLI it is to
+# start, in the CLI's own environment.
+CLI_PATH_ENV = "NERVE_AGENT_CLI_PATH"
+# The launchers that could not be used, each reported once per process: the
+# setting is read at every start of a CLI.
+_refused_launchers: set[str] = set()
 
 # The CLI keeps a session's history in ~/.claude/projects/<name>/, where
 # <name> is the cwd with every character outside [a-zA-Z0-9] replaced by
@@ -214,6 +232,110 @@ def _last_saved_cost(path: str) -> float:
                     if total is not None:
                         return total
     return 0.0
+
+
+# A CLI process that resumes a conversation loads it from its last
+# compaction: the entries after that one, and the earlier entries that the
+# compaction kept. The history file still has every entry.
+_COMPACTION_SUBTYPE = "compact_boundary"
+_COMPACTION_MARK = b'"' + _COMPACTION_SUBTYPE.encode() + b'"'
+
+
+def _history_entry(line: bytes) -> dict[str, Any] | None:
+    """Return the entry on one line of a history file, or None when the
+    line holds no entry."""
+    try:
+        entry = json.loads(line)
+    except ValueError:
+        return None
+    return entry if isinstance(entry, dict) else None
+
+
+def _kept_by_compaction(entry: dict[str, Any]) -> set[str] | None:
+    """Return the ids of the earlier entries that the compaction *entry*
+    kept, or None when *entry* is not a compaction of the conversation."""
+    if (
+        entry.get("type") != "system"
+        or entry.get("subtype") != _COMPACTION_SUBTYPE
+        or entry.get("isSidechain")
+    ):
+        return None
+    kept: set[str] = set()
+    meta = entry.get("compactMetadata")
+    if not isinstance(meta, dict):
+        return kept
+    messages = meta.get("preservedMessages")
+    if isinstance(messages, dict) and isinstance(messages.get("uuids"), list):
+        kept.update(u for u in messages["uuids"] if isinstance(u, str))
+    segment = meta.get("preservedSegment")
+    if isinstance(segment, dict):
+        kept.update(
+            u for u in (segment.get("headUuid"), segment.get("tailUuid"))
+            if isinstance(u, str)
+        )
+    return kept
+
+
+def _compacted_away(path: str, entry_uuid: str) -> bool:
+    """Return True when a CLI process that resumes the history file at
+    *path* does not load the entry *entry_uuid*: the conversation was
+    compacted after the entry, and the last compaction did not keep it.
+
+    False also when the file has no such entry.
+    """
+    mark = entry_uuid.encode()
+    found = away = False
+    with open(path, "rb") as history:
+        for line in history:
+            if not found:
+                if mark in line:
+                    entry = _history_entry(line)
+                    found = entry is not None and entry.get("uuid") == entry_uuid
+            elif _COMPACTION_MARK in line:
+                entry = _history_entry(line)
+                kept = _kept_by_compaction(entry) if entry is not None else None
+                if kept is not None:
+                    away = entry_uuid not in kept
+    return away
+
+
+def _copy_history(
+    path: str, target: str, last_uuid: str, old_id: str, new_id: str,
+) -> bool:
+    """Write to *target* the history file at *path* up to the entry
+    *last_uuid*, as the history of the conversation *new_id*.
+
+    The copy is what the file held when that entry was its last one. The
+    entries keep their ids and get the session id *new_id* in place of
+    *old_id*, as in a fork that the CLI makes itself. Returns False, and
+    writes no file, when *path* has no such entry.
+    """
+    mark = last_uuid.encode()
+    old = b'"sessionId":"' + old_id.encode() + b'"'
+    new = b'"sessionId":"' + new_id.encode() + b'"'
+    partial = target + ".partial"
+    complete = False
+    try:
+        # 0600, as the CLI writes its history files.
+        fd = os.open(partial, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with open(path, "rb") as history, open(fd, "wb") as copy:
+            for line in history:
+                copy.write(line.replace(old, new))
+                if mark not in line:
+                    continue
+                entry = _history_entry(line)
+                if entry is not None and entry.get("uuid") == last_uuid:
+                    if not line.endswith(b"\n"):
+                        copy.write(b"\n")
+                    complete = True
+                    break
+        if complete:
+            os.replace(partial, target)
+    finally:
+        if not complete:
+            with contextlib.suppress(OSError):
+                os.unlink(partial)
+    return complete
 
 
 # ------------------------------------------------------------------ #
@@ -369,6 +491,13 @@ def _result_outcome(message: ResultMessage) -> tuple[ev.TurnStatus, str | None]:
         detail = f"max turns ({turns}) exhausted" if turns is not None else "max turns exhausted"
     elif status := getattr(message, "api_error_status", None):
         detail = f"API error (HTTP {status})"
+    elif getattr(message, "stop_reason", None) == "refusal":
+        # The model's safeguards stopped the response, and no other model
+        # answered in its place: agent.refusal_fallback is off, or the CLI
+        # has no model to switch to. The CLI reports it as an API error
+        # without a status; its own words, with the category, are the turn's
+        # last text.
+        detail = "model refusal: safeguards stopped the response"
     else:
         detail = (reason or subtype or "Claude turn failed").replace("_", " ")
     return "failed", detail
@@ -601,11 +730,16 @@ class ClaudeBackend:
         cost_is_cumulative=True,
         supports_idle_stream=True,
         supports_cache_ttl=True,
+        supports_context_window=True,
         interactive_builtins=True,
         reports_context_window=False,
         supports_task_stop=True,
+        supports_task_background=True,
         supports_agent_transcripts=True,
+        supports_context_usage=True,
         supports_compact=True,
+        supports_side_question=True,
+        supports_steer=True,
     )
 
     def __init__(self, deps: Any):
@@ -631,10 +765,10 @@ class ClaudeBackend:
         return self.config.agent.model
 
     def excluded_tools(self) -> set[str]:
-        # ScheduleWakeup is a Claude CLI built-in (captured via the
-        # PostToolUse hook) — the registry equivalent exists for backends
-        # without built-ins and would be a confusing duplicate here.
-        return {"schedule_wakeup"} | config_excluded_tools(self.config, self._deps.library())
+        # No exclusion of the runtime's own: the CLI's wakeup tool is
+        # removed (see ``disallowed_tools``), so ``schedule_wakeup`` is
+        # served here as on every other backend.
+        return config_excluded_tools(self.config, self._deps.library())
 
     def validate_resume_target(self, native_id: str, cwd: str) -> bool:
         """Check whether Claude Code still has the conversation .jsonl
@@ -711,6 +845,34 @@ class ClaudeBackend:
             )
             return 0.0
 
+    def write_fork_conversation(
+        self, native_id: str, turn_id: str, cwd: str,
+    ) -> str | None:
+        """Write the conversation of a fork of *native_id* that ends with
+        the turn *turn_id*, when the CLI cannot make that fork, and return
+        its id. Returns None when the CLI can.
+
+        The CLI makes a fork that ends at a turn with
+        ``--resume-session-at``, and it looks for the turn's last entry
+        among the entries that it loads on a resume. It does not load an
+        entry that a later compaction did not keep
+        (:func:`_compacted_away`): the process then ends with "No message
+        found with message.uuid of ...", for every message to the fork.
+
+        The history file still has that entry and the ones before it. The
+        fork's conversation is a copy of the file up to the entry, under a
+        new id (:func:`_copy_history`). A CLI process that resumes the copy
+        has the conversation as it was when the turn ended.
+        """
+        path = self._history_file(native_id, cwd)
+        if path is None or not _compacted_away(path, turn_id):
+            return None
+        fork_id = str(uuid.uuid4())
+        target = os.path.join(os.path.dirname(path), fork_id + ".jsonl")
+        if not _copy_history(path, target, turn_id, native_id, fork_id):
+            return None
+        return fork_id
+
     # -- client construction ------------------------------------------- #
 
     async def create_client(self, spec: SessionSpec) -> "ClaudeClient":
@@ -781,7 +943,11 @@ class ClaudeBackend:
                 # Non-debug lines (e.g. raw warnings from the CLI)
                 logger.warning("CLI stderr [%s]: %s", session_id[:8], stripped)
 
-        extra_args: dict[str, str | None] = {"debug-to-stderr": None}
+        # The CLI sends each user message back when the model reads it: a
+        # steered message (ClaudeClient.steer) is delivered at its echo.
+        extra_args: dict[str, str | None] = {
+            "debug-to-stderr": None, "replay-user-messages": None,
+        }
         # Opus 4.7 defaults thinking.display to "omitted", returning empty
         # thinking blocks with only a signature (for multi-turn continuity).
         # Force "summarized" so the UI actually has thinking text to render.
@@ -800,7 +966,7 @@ class ClaudeBackend:
         if spec.interactive is not None:
             can_use_tool = ClaudeToolPermissions(spec.interactive).can_use_tool
 
-        return ClaudeAgentOptions(
+        options = ClaudeAgentOptions(
             model=selected_model,
             system_prompt=system_prompt,
             # 0 (or anything non-positive) = no cap: None keeps `--max-turns`
@@ -834,17 +1000,23 @@ class ClaudeBackend:
             # External MCP server tools are discovered at connection time,
             # so we can't enumerate them upfront.
             #
-            # Remove the CLI's cron tools — Nerve has its own cron system.
-            # ``ScheduleWakeup`` stays available and is handled by Nerve's
-            # wakeup harness (capture hook + cron-service sweep); the
-            # CLI's own autonomous firing is suppressed via the
-            # CLAUDE_CODE_DISABLE_CRON env var set in ``_build_env``.
+            # Remove the CLI's scheduling tools — Nerve has its own cron
+            # system, and a session schedules a wakeup with Nerve's
+            # ``schedule_wakeup`` tool, which the cron-service sweep fires.
+            # The CLI's ``ScheduleWakeup`` cannot serve: with its scheduler
+            # off (CLAUDE_CODE_DISABLE_CRON in ``_build_env``) newer CLIs
+            # list the tool and refuse every call, and with the scheduler
+            # on the CLI fires the wakeup itself, between Nerve's turns.
             #
             # Also remove the tools of the MCP gateway's catalog that only the
             # runtime calls (``_runtime_only_tools``).
-            disallowed_tools=["CronCreate", "CronList", "CronDelete", *self._runtime_only_tools()],
+            disallowed_tools=[
+                "CronCreate", "CronList", "CronDelete", "ScheduleWakeup",
+                *self._runtime_only_tools(),
+            ],
             env=self._build_env(
                 cache_ttl=spec.cache_ttl,
+                context_window=spec.context_window,
                 inference_principal=spec.inference_principal,
                 inference_trigger=spec.inference_trigger,
                 inference_origin=spec.inference_origin,
@@ -878,6 +1050,12 @@ class ClaudeBackend:
                 "forward_subagent_text", False,
             )),
         )
+        # A launcher stands where the CLI stood on the command line and is
+        # told which CLI to become (see agent.cli_launcher).
+        launch = self._cli_launch()
+        if launch:
+            options.cli_path, options.env[CLI_PATH_ENV] = launch
+        return options
 
     def _system_prompt_dir(self) -> Path:
         """Owner-only directory holding the per-session system prompts.
@@ -950,16 +1128,55 @@ class ClaudeBackend:
             except OSError:
                 pass
 
+    def _cli_launch(self) -> tuple[str, str] | None:
+        """``(launcher, cli)`` when a launcher starts the CLI
+        (``agent.cli_launcher``): the program to run and the CLI it is to
+        become. ``None`` when no launcher is set, or the one set cannot be
+        used: the CLI then starts as it does without one, since an agent that
+        works outside the launcher's limits is better than one that cannot
+        start. The refusal is logged once per launcher.
+        """
+        launcher = os.path.expanduser(
+            getattr(self.config.agent, "cli_launcher", "") or "",
+        )
+        if not launcher:
+            return None
+        if not os.path.isabs(launcher):
+            problem = "is not an absolute path"
+        elif not os.path.isfile(launcher):
+            problem = "is not a file"
+        elif not os.access(launcher, os.X_OK):
+            problem = "is not executable"
+        else:
+            try:
+                import importlib
+
+                claude_transport = importlib.import_module(
+                    "nerve.agent.backends.claude_transport",
+                )
+                return launcher, claude_transport.default_cli_path()
+            except Exception as e:  # noqa: BLE001 — a moved seam must not break the session
+                problem = f"cannot be told which CLI to start ({e})"
+        if launcher not in _refused_launchers:
+            _refused_launchers.add(launcher)
+            logger.warning(
+                "agent.cli_launcher %s %s; the CLI starts without it",
+                launcher, problem,
+            )
+        return None
+
     def _build_env(
         self, cache_ttl: str = "5m", inference_principal: str | None = None,
         inference_trigger: str | None = None, inference_origin: str | None = None,
+        context_window: int | None = None,
     ) -> dict[str, str]:
         """Build environment variables for the SDK subprocess.
 
         ``inference_principal``, ``inference_trigger`` and
         ``inference_origin``: the principal, the trigger and the origin that
         every model request of the process names (external mode; see
-        nerve.inference_principal).
+        nerve.inference_principal). ``context_window``: the size at which
+        the CLI compacts the conversation; ``None`` leaves it to the CLI.
         """
         config = self.config
         env: dict[str, str] = {}
@@ -967,9 +1184,18 @@ class ClaudeBackend:
         # this env var. Resolved per client build by
         # nerve.agent.cache_policy — see that module for the policy.
         env.update(cache_ttl_env(cache_ttl, config.provider.is_bedrock))
-        # Disable the CLI's built-in cron/wakeup scheduler — Nerve owns
-        # wakeup timing (PostToolUse capture + cron-service sweep). The
-        # tool itself stays available (this flag only gates the firing).
+        # The auto-compact window, as a plain number of tokens (every CLI
+        # version reads that form). Nerve loads no settings files
+        # (``setting_sources=[]``), so this variable is the only route of
+        # the size into the CLI; without it the CLI picks a window for the
+        # model. See nerve.agent.context_window.
+        if context_window:
+            env[CONTEXT_WINDOW_ENV] = str(int(context_window))
+        # Disable the CLI's built-in cron/wakeup scheduler: nothing the CLI
+        # scheduled may fire inside its process, where no turn of Nerve
+        # reads it. Nerve owns wakeup timing (the ``schedule_wakeup`` tool
+        # + the cron-service sweep); the CLI's own scheduling tools are
+        # removed in ``disallowed_tools``.
         env["CLAUDE_CODE_DISABLE_CRON"] = "1"
         # Agent teams: gates the CLI's ``SendMessage`` tool. Without it the
         # Agent tool still tells the model to resume sub-agents via
@@ -979,6 +1205,12 @@ class ClaudeBackend:
         # is the flag's only route into the CLI. See agent.agent_teams.
         if config.agent.agent_teams:
             env["CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS"] = "1"
+        # A response that the model's safeguards stop twice: by default the
+        # CLI lets another model answer for the rest of the session. Off, no
+        # other model answers and the turn fails (``_result_outcome`` names
+        # the reason). See agent.refusal_fallback.
+        if not getattr(config.agent, "refusal_fallback", True):
+            env["CLAUDE_CODE_DISABLE_REFUSAL_FALLBACK"] = "1"
         # MCP Apps host: the CLI tells MCP servers that this client shows
         # their ui:// views, and keeps tools that are for a view only out of
         # the model's tool list. See mcp_apps (docs/mcp-apps.md). Local mode
@@ -1013,19 +1245,30 @@ class ClaudeBackend:
         # in Agent/Workflow tool model options, skill frontmatter, and cron
         # overrides resolve INSIDE the CLI via ANTHROPIC_DEFAULT_<ALIAS>_MODEL
         # env vars. Nerve defaults "opus" → nerve.config.DEFAULT_MODEL,
-        # "haiku" → nerve.config.DEFAULT_FAST_MODEL and "fable" →
+        # "sonnet" → nerve.config.DEFAULT_SONNET_MODEL, "haiku" →
+        # nerve.config.DEFAULT_FAST_MODEL and "fable" →
         # nerve.config.DEFAULT_FALLBACK_MODEL (skipped on Bedrock, where
         # model IDs need a geo prefix — set agent.model_aliases with explicit
-        # prefixed IDs there). The haiku value is also the CLI's small fast
-        # model for background calls: the CLI reads ANTHROPIC_SMALL_FAST_MODEL
-        # first and falls back to ANTHROPIC_DEFAULT_HAIKU_MODEL.
+        # prefixed IDs there). Every alias is set because the CLI's own
+        # mapping moves with its version: a newer CLI resolves an unset
+        # alias to a newer model, and an endpoint that does not serve that
+        # model yet answers with an error. The haiku value is also the CLI's
+        # small fast model for background calls: the CLI reads
+        # ANTHROPIC_SMALL_FAST_MODEL first and falls back to
+        # ANTHROPIC_DEFAULT_HAIKU_MODEL.
         # User-configured aliases merge over the defaults; an empty value
         # unsets one (CLI built-in mapping wins).
-        from nerve.config import DEFAULT_FALLBACK_MODEL, DEFAULT_FAST_MODEL, DEFAULT_MODEL
+        from nerve.config import (
+            DEFAULT_FALLBACK_MODEL,
+            DEFAULT_FAST_MODEL,
+            DEFAULT_MODEL,
+            DEFAULT_SONNET_MODEL,
+        )
 
         aliases: dict[str, str] = {}
         if not config.provider.is_bedrock:
             aliases["opus"] = DEFAULT_MODEL
+            aliases["sonnet"] = DEFAULT_SONNET_MODEL
             aliases["haiku"] = DEFAULT_FAST_MODEL
             aliases["fable"] = DEFAULT_FALLBACK_MODEL
         aliases.update(config.agent.model_aliases)
@@ -1096,12 +1339,13 @@ class ClaudeBackend:
     def _build_hooks(self, spec: SessionSpec) -> dict:
         """Build SDK hooks for this session.
 
-        PreToolUse: file snapshots (Edit/Write/NotebookEdit) and image
-        validation (Read), and on every tool the effort the main loop or a
+        PreToolUse: file snapshots (Edit/Write/NotebookEdit), image
+        validation (Read), the refusal of a sub-agent's ``schedule_wakeup``,
+        and on every tool the effort the main loop or a
         sub-agent runs at, reported once per agent via
-        ``spec.observe_effort``. PostToolUse: ScheduleWakeup capture,
-        recorded via ``spec.record_wakeup`` so the cron-service sweep can
-        fire it through ``engine.run(..., source="wakeup")``.
+        ``spec.observe_effort``. PostToolUse: on every tool, when
+        ``spec.elapsed_note`` gives one, a note with the time and how long
+        the turn has run, added to the tool result.
         """
         session_id = spec.session_id
         captured_files: set[str] = set()
@@ -1158,19 +1402,43 @@ class ClaudeBackend:
 
             return {"hookSpecificOutput": {"hookEventName": "PreToolUse"}}
 
-        async def _capture_wakeup_hook(hook_input, tool_use_id, context):
-            """PostToolUse: record a ScheduleWakeup so Nerve can fire it."""
-            if spec.record_wakeup:
-                try:
-                    await spec.record_wakeup(
-                        session_id, hook_input.get("tool_input", {}) or {},
-                    )
-                except Exception as e:
-                    logger.warning(
-                        "Failed to record wakeup for session %s: %s",
-                        session_id, e,
-                    )
-            return {"hookSpecificOutput": {"hookEventName": "PostToolUse"}}
+        async def _main_loop_wakeup_hook(hook_input, tool_use_id, context):
+            """PreToolUse on ``schedule_wakeup``: refuse a sub-agent's call.
+
+            A wakeup runs the session, not the sub-agent that asked for it:
+            the session would get a prompt written for the sub-agent, in
+            place of the wakeup that the session itself has pending. The
+            hook input names the sub-agent (``agent_id``); the tool's
+            handler does not see who calls.
+            """
+            if hook_input.get("agent_id"):
+                return {
+                    "hookSpecificOutput": {
+                        "hookEventName": "PreToolUse",
+                        "permissionDecision": "deny",
+                        "permissionDecisionReason": (
+                            "Only the session's main conversation can schedule "
+                            "a wakeup: it runs the whole session, not this "
+                            "sub-agent. Wait in this turn, or report what "
+                            "should be checked later."
+                        ),
+                    }
+                }
+            return {"hookSpecificOutput": {"hookEventName": "PreToolUse"}}
+
+        async def _elapsed_note_hook(hook_input, tool_use_id, context):
+            """PostToolUse: the time and how long the turn has run, when a
+            note is due (:mod:`nerve.agent.turn_clock`). The CLI adds the
+            note after the tool result, so no earlier message changes."""
+            output: dict = {"hookEventName": "PostToolUse"}
+            try:
+                note = spec.elapsed_note(hook_input.get("agent_id") or "")
+            except Exception:  # noqa: BLE001 (a note never fails a tool)
+                logger.debug("elapsed note failed for %s", session_id, exc_info=True)
+                note = None
+            if note:
+                output["additionalContext"] = note
+            return {"hookSpecificOutput": output}
 
         # Agents (and "" for the main loop) whose effort this client has
         # recorded: once each, so a busy sub-agent doesn't write an event per
@@ -1275,6 +1543,7 @@ class ClaudeBackend:
         pre_tool_use = [
             HookMatcher(matcher="Edit|Write|NotebookEdit", hooks=[_snapshot_hook]),
             HookMatcher(matcher="Read", hooks=[_validate_image_hook]),
+            HookMatcher(matcher=_WAKEUP_TOOL, hooks=[_main_loop_wakeup_hook]),
         ]
         # Catch-all permission grant so background sub-agents inherit the
         # foreground's tool permissions. Registered last so the snapshot/
@@ -1291,11 +1560,15 @@ class ClaudeBackend:
                 HookMatcher(matcher=None, hooks=[_observe_effort_hook])
             )
 
+        post_tool_use = []
+        if spec.elapsed_note is not None:
+            post_tool_use.append(
+                HookMatcher(matcher=None, hooks=[_elapsed_note_hook])
+            )
+
         return {
             "PreToolUse": pre_tool_use,
-            "PostToolUse": [
-                HookMatcher(matcher="ScheduleWakeup", hooks=[_capture_wakeup_hook]),
-            ],
+            "PostToolUse": post_tool_use,
         }
 
     # -- thinking / effort helpers (moved verbatim from engine) ---------- #
@@ -1313,14 +1586,15 @@ class ClaudeBackend:
     def _model_rejects_disabled_thinking(
         model: str | None, effort: str | None = None,
     ) -> bool:
-        # Opus 5.5 and Sonnet 5.5 return 400 for thinking.type="disabled" at
-        # every effort level, so send adaptive and let effort set the depth.
-        # Haiku 5.5 returns 400 for it at xhigh and max. An unset effort can
-        # resolve to either, so only low, medium and high keep it disabled.
+        # Opus 5.5, Opus 5.6, Sonnet 5.5 and Sonnet 5.6 return 400 for
+        # thinking.type="disabled" at every effort level, so send adaptive and
+        # let effort set the depth. Haiku 5.5 returns 400 for it at xhigh and
+        # max. An unset effort can resolve to either, so only low, medium and
+        # high keep it disabled.
         if not model:
             return False
         m = model.lower()
-        if "opus-5-5" in m or "sonnet-5-5" in m:
+        if any(key in m for key in ("opus-5-5", "opus-5-6", "sonnet-5-5", "sonnet-5-6")):
             return True
         return "haiku-5-5" in m and effort not in ("low", "medium", "high")
 
@@ -1359,8 +1633,10 @@ class ClaudeBackend:
     # pattern used by MODEL_PRICING in nerve/db/usage.py.
     _MODEL_EFFORT_LEVELS: dict[str, tuple[str, ...]] = {
         "fable-5":    ("low", "medium", "high", "xhigh", "max"),  # Fable 5 / 5.1 / 5.2
+        "opus-5-6":   ("low", "medium", "high", "xhigh", "max"),
         "opus-5-5":   ("low", "medium", "high", "xhigh", "max"),
         "opus-5":     ("low", "medium", "high", "xhigh", "max"),
+        "sonnet-5-6": ("low", "medium", "high", "xhigh", "max"),
         "sonnet-5-5": ("low", "medium", "high", "xhigh", "max"),
         "sonnet-5":   ("low", "medium", "high", "xhigh", "max"),
         "haiku-5-5":  ("low", "medium", "high", "xhigh", "max"),
@@ -1409,15 +1685,19 @@ class ClaudeBackend:
 #  Client                                                              #
 # ------------------------------------------------------------------ #
 
-def _build_transport(options: ClaudeAgentOptions, extras: dict[str, Any]) -> Any | None:
+def _build_transport(
+    options: ClaudeAgentOptions, extras: dict[str, Any], launched_cli: str | None = None,
+) -> Any | None:
     """The CLI transport that declares ``extras`` at the first initialize,
     or ``None`` when the private SDK seam it needs is missing (the client
     then runs on the SDK's default transport, without the flags: Stop asks
-    before it would end background agents rather than killing them)."""
+    before it would end background agents rather than killing them).
+    ``launched_cli``: the CLI that the launcher in ``options.cli_path``
+    becomes, when there is one."""
     try:
         import importlib
 
-        from claude_agent_sdk.types import _configure_can_use_tool
+        from claude_agent_sdk._internal.permissions import configure_can_use_tool
 
         claude_transport = importlib.import_module("nerve.agent.backends.claude_transport")
     except ImportError as e:
@@ -1432,8 +1712,9 @@ def _build_transport(options: ClaudeAgentOptions, extras: dict[str, Any]) -> Any
         # --permission-prompt-tool stdio; the SDK client gets the original.
         return claude_transport.NerveCLITransport(
             prompt=claude_transport._never_yields(),
-            options=_configure_can_use_tool(options),
+            options=configure_can_use_tool(options),
             init_extras=extras,
+            launched_cli=launched_cli,
         )
     except Exception as e:  # noqa: BLE001 — a moved seam must not break the session
         logger.warning(
@@ -1448,8 +1729,17 @@ def _build_transport(options: ClaudeAgentOptions, extras: dict[str, Any]) -> Any
 STOP_TASK_TIMEOUT = 10.0
 # The raw interrupt control request (cancel_queued) waits at most this long.
 INTERRUPT_TIMEOUT = 10.0
+# The background_tasks control request waits at most this long.
+BACKGROUND_TASKS_TIMEOUT = 10.0
 # The get_context_usage control request waits at most this long.
 CONTEXT_USAGE_TIMEOUT = 10.0
+# A steered message that the turn did not read: after the turn's result, the
+# CLI runs it in a turn of its own. Its echo comes within this many seconds,
+# or the message is taken back (cancel_async_message, which waits at most
+# CANCEL_STEER_TIMEOUT) and the engine queues it.
+STEER_FOLLOW_WAIT = 30.0
+STEER_FOLLOW_POLL = 0.5
+CANCEL_STEER_TIMEOUT = 5.0
 # The CLI command that replaces the conversation with a summary.
 COMPACT_COMMAND = "/compact"
 # MCP Apps (nerve/mcp_apps.py). The mcp_status control request waits at most
@@ -1466,6 +1756,68 @@ MCP_READ_RESOURCE_TIMEOUT = 30.0
 # waits up to 30 seconds for a server that is not connected yet.
 MCP_APP_TOOL_TIMEOUT = 60.0
 MCP_CALL_GRACE = 40.0
+
+
+@dataclass
+class _Steers:
+    """The steered messages of a client's current turn (ClaudeClient.steer).
+
+    ``unread``: written to the CLI, not yet echoed back (in send order).
+    ``arrived``: the model has them (their echo came, or the CLI kept them
+    when asked to take them back). ``kept``: the ones that the CLI kept, and
+    whose echo did not come yet. ``turn_open``: a turn runs that takes
+    steered messages (from ``start_turn`` until its last result).
+    ``stopped``: :meth:`ClaudeClient.interrupt` ran during the turn."""
+
+    unread: dict[str, None] = field(default_factory=dict)
+    arrived: set[str] = field(default_factory=set)
+    kept: set[str] = field(default_factory=set)
+    turn_open: bool = False
+    stopped: bool = False
+
+
+def _sum_usage(a: dict[str, Any], b: dict[str, Any]) -> dict[str, Any]:
+    """Two Anthropic-shaped usage dicts added up: numbers are summed, nested
+    dicts (``cache_creation``) too; any other value comes from ``b``."""
+    out = dict(a)
+    for key, value in b.items():
+        mine = out.get(key)
+        if isinstance(value, dict) and isinstance(mine, dict):
+            out[key] = _sum_usage(mine, value)
+        elif (
+            isinstance(value, (int, float)) and isinstance(mine, (int, float))
+            and not isinstance(value, bool) and not isinstance(mine, bool)
+        ):
+            out[key] = mine + value
+        else:
+            out[key] = value
+    return out
+
+
+def _add(a: int | None, b: int | None) -> int | None:
+    return b if a is None else a if b is None else a + b
+
+
+def _merge_results(first: ev.TurnCompleted | None, last: ev.TurnCompleted) -> ev.TurnCompleted:
+    """One ``TurnCompleted`` for a turn that took two CLI results: the CLI
+    answered a steered message in a turn of its own. Usage, durations and
+    model calls add up; the running cost total, the status and the fork
+    anchor are those of the last result."""
+    if first is None:
+        return last
+    if first.usage is None or last.usage is None:
+        usage = last.usage or first.usage
+    else:
+        usage = ev.NormalizedUsage.from_anthropic(
+            _sum_usage(first.usage.to_anthropic_shape(), last.usage.to_anthropic_shape()),
+        )
+    return replace(
+        last,
+        usage=usage,
+        duration_ms=_add(first.duration_ms, last.duration_ms),
+        duration_api_ms=_add(first.duration_api_ms, last.duration_api_ms),
+        num_turns=_add(first.num_turns, last.num_turns),
+    )
 
 
 class ClaudeClient(AgentClient):
@@ -1500,8 +1852,12 @@ class ClaudeClient(AgentClient):
             extras["perTaskStopAffordance"] = True
         if getattr(sub, "progress_summaries", False):
             extras["agentProgressSummaries"] = True
-        self._transport = _build_transport(options, extras) if extras else None
-        # The ORIGINAL options: the SDK applies _configure_can_use_tool itself
+        launched_cli = (options.env or {}).get(CLI_PATH_ENV)
+        self._transport = (
+            _build_transport(options, extras, launched_cli)
+            if extras or launched_cli else None
+        )
+        # The ORIGINAL options: the SDK applies configure_can_use_tool itself
         # at connect, and a pre-configured copy would set both can_use_tool and
         # permission_prompt_tool_name (a ValueError there).
         self._sdk = ClaudeSDKClient(options=options, transport=self._transport)
@@ -1537,16 +1893,28 @@ class ClaudeClient(AgentClient):
         return self._native_session_id
 
     async def connect(self) -> None:
-        await self._sdk.connect()
+        # The SDK starts the task that runs this client's hooks here. It must
+        # not keep the LangSmith run of the caller as its parent: a tool of
+        # another session can be the caller.
+        with lf_observability.new_langsmith_trace():
+            await self._sdk.connect()
 
     async def start_turn(self, turn: TurnInput) -> None:
         # Per-turn fork anchor: a turn that yields no transcript entries
         # (errors out early) must not inherit the previous turn's uuid —
         # a stale anchor would fork at the WRONG turn.
         self._last_entry_uuid = None
+        steers = self._steer_state()
+        steers.unread.clear()
+        steers.arrived.clear()
+        steers.kept.clear()
+        steers.turn_open = False
+        steers.stopped = False
         try:
             if turn.images or turn.documents:
-                blocks = self._build_content_blocks(turn)
+                # Off the event loop: checking a PDF decodes and scans the
+                # whole file, megabytes for a long one.
+                blocks = await asyncio.to_thread(self._build_content_blocks, turn)
 
                 async def _prompt():
                     yield {
@@ -1560,6 +1928,117 @@ class ClaudeClient(AgentClient):
                 await self._sdk.query(self._escape_slash(turn.text))
         except CLIConnectionError as e:
             raise TransportDiedError(str(e)) from e
+        steers.turn_open = True
+
+    def _steer_state(self) -> _Steers:
+        """This client's :class:`_Steers`, made on first use (test doubles
+        built with ``__new__`` have none)."""
+        return self.__dict__.setdefault("_steers", _Steers())
+
+    @property
+    def supports_steer(self) -> bool:
+        """Steering needs the control request seam: a message that the turn
+        did not read is taken back with ``cancel_async_message``."""
+        query = getattr(self._sdk, "_query", None)
+        return query is not None and hasattr(query, "_send_control_request")
+
+    async def steer(self, turn: TurnInput, client_msg_id: str) -> bool:
+        """Write the message into the running turn, as a user message whose
+        ``uuid`` is ``client_msg_id``. The CLI gives it to the model after
+        the running tool call, or, when the turn ends first, in a turn of its
+        own (see :meth:`receive_turn`). Its echo (``--replay-user-messages``)
+        tells when the model has it. ``False``: no open turn, or the write
+        failed; the engine then queues the message."""
+        steers = self._steer_state()
+        if (
+            not client_msg_id or not steers.turn_open
+            or client_msg_id in steers.unread or client_msg_id in steers.arrived
+        ):
+            return False
+        if turn.images or turn.documents:
+            content: Any = await asyncio.to_thread(self._build_content_blocks, turn)
+        else:
+            content = self._escape_slash(turn.text)
+        # The build can outlast the turn: look again.
+        if not steers.turn_open:
+            return False
+        message = {
+            "type": "user",
+            "message": {"role": "user", "content": content},
+            "parent_tool_use_id": None,
+            "uuid": client_msg_id,
+        }
+
+        async def _one():
+            yield message
+
+        # Listed before the write: the echo can come before it returns.
+        steers.unread[client_msg_id] = None
+        try:
+            await self._sdk.query(_one())
+        except CLIConnectionError as e:
+            steers.unread.pop(client_msg_id, None)
+            logger.info(
+                "Claude session %s: steer not written: %s", self._spec.session_id[:8], e,
+            )
+            return False
+        except BaseException:
+            steers.unread.pop(client_msg_id, None)
+            raise
+        return True
+
+    def arrived_steers(self) -> set[str]:
+        """The ids of the steered messages of this turn that the model has."""
+        return set(self._steer_state().arrived)
+
+    def _steer_echo(self, message: Any) -> str | None:
+        """The id of the steered message that ``message`` echoes (the model
+        has it now), once; else ``None``."""
+        if not isinstance(message, UserMessage) or message.parent_tool_use_id is not None:
+            return None
+        steers = self._steer_state()
+        msg_id = getattr(message, "uuid", None)
+        if msg_id and msg_id in steers.kept:
+            steers.kept.discard(msg_id)
+            return msg_id
+        if not msg_id or msg_id not in steers.unread:
+            return None
+        del steers.unread[msg_id]
+        steers.arrived.add(msg_id)
+        return msg_id
+
+    async def _cancel_unread_steers(self) -> None:
+        """Take back each steered message that the model did not read
+        (``cancel_async_message``). A message taken back stays out of
+        :meth:`arrived_steers`, so the engine queues it. One that the CLI
+        kept, or that it could not answer for, counts as arrived: the CLI
+        runs it itself, and it must not run twice."""
+        steers = self._steer_state()
+
+        async def cancel(msg_id: str) -> None:
+            try:
+                answer = await self._control_request(
+                    {"subtype": "cancel_async_message", "message_uuid": msg_id},
+                    CANCEL_STEER_TIMEOUT,
+                )
+            except TransportDiedError:
+                # The process is gone, and the message with it: it stays
+                # unread, and the engine queues it.
+                return
+            except (BackendError, asyncio.TimeoutError) as e:
+                logger.warning(
+                    "Claude session %s: steered message %s not taken back: %s",
+                    self._spec.session_id[:8], msg_id, e,
+                )
+                answer = {}
+            if msg_id not in steers.unread:
+                return    # its echo came meanwhile
+            del steers.unread[msg_id]
+            if not (isinstance(answer, dict) and answer.get("cancelled") is True):
+                steers.arrived.add(msg_id)
+                steers.kept.add(msg_id)
+
+        await asyncio.gather(*(cancel(msg_id) for msg_id in list(steers.unread)))
 
     async def context_usage(self) -> dict[str, Any]:
         """The CLI's context report, idle or while a turn runs."""
@@ -1575,10 +2054,40 @@ class ClaudeClient(AgentClient):
         # The CLI's own slash command, so not through _escape_slash. It ends
         # with one result. A ``compact_boundary`` system frame comes before
         # the result only when the CLI compacted something.
+        self._steer_state().stopped = False
         try:
             await self._sdk.query(COMPACT_COMMAND)
         except CLIConnectionError as e:
             raise TransportDiedError(str(e)) from e
+
+    @property
+    def turn_stopped(self) -> bool:
+        """A Stop reached the current or last turn. The CLI's result of a
+        compact that a Stop ended does not say so."""
+        return self._steer_state().stopped
+
+    async def side_question(
+        self, question: str, history: list[tuple[str, str]],
+    ) -> SideAnswer:
+        """The CLI's ``side_question``: its own ``/btw``. It adds the cost to
+        its running total, so the cost comes with the next turn."""
+        # The number that the SDK gives to the request: it takes it before
+        # its first await.
+        number = getattr(getattr(self._sdk, "_query", None), "_request_counter", 0) + 1
+        try:
+            answer = await self._control_request({
+                "subtype": "side_question",
+                "question": question,
+                "history": [{"question": q, "response": a} for q, a in history],
+            }, SIDE_QUESTION_SECONDS)
+        except asyncio.CancelledError:
+            await self._cancel_control_request(number)
+            raise
+        text = str(answer.get("response") or "") if isinstance(answer, dict) else ""
+        # ``synthetic``: words of the CLI, because the model gave none.
+        if not text or answer.get("synthetic"):
+            raise BackendError("the model gave no answer")
+        return SideAnswer(text)
 
     @staticmethod
     def _escape_slash(text: str) -> str:
@@ -1596,6 +2105,9 @@ class ClaudeClient(AgentClient):
         text = self._escape_slash(turn.text)
         if text:
             blocks.append({"type": "text", "text": text})
+        # The PDF page limit holds for the whole message, so all PDFs of
+        # the message share it.
+        pdf_pages = PdfPageBudget()
         for img in (turn.images or []) + (turn.documents or []):
             # Text files are inlined as text context blocks
             if img.get("type") == "text_file":
@@ -1631,6 +2143,28 @@ class ClaudeClient(AgentClient):
                     })
                     continue
 
+            # A PDF over the page limit fills the context, and one over the
+            # API's limit would fail the turn: send a note with its path.
+            if block_type == "document":
+                pdf_error = pdf_pages.admit(img.get("data", ""))
+                if pdf_error:
+                    logger.warning(
+                        "Not attaching a PDF for session %s: %s",
+                        self._spec.session_id[:8], pdf_error,
+                    )
+                    path = img.get("path")
+                    where = (
+                        f" The file is at {path}. Read the parts that you need from there."
+                        if path else
+                        " If the message names the file's saved path, read the "
+                        "parts that you need from there."
+                    )
+                    blocks.append({
+                        "type": "text",
+                        "text": f"[PDF not attached: {pdf_error}.{where}]",
+                    })
+                    continue
+
             blocks.append({
                 "type": block_type,
                 "source": {
@@ -1659,21 +2193,48 @@ class ClaudeClient(AgentClient):
         runs as a task that outlives a timeout: cancelling ``__anext__()``
         would finalize the SDK's iterator. It runs in this task's context,
         as the inline await it replaces did.
+
+        With ``langfuse.sessions: opt_in``, a turn of a session whose tracing
+        switch is off as the turn starts reads the stream without LangSmith,
+        so the turn builds no spans
+        (:func:`nerve.observability.langfuse.read_untraced`).
+
+        Steered messages (:meth:`steer`): the echo of one yields
+        ``SteerDelivered``. When a result comes while one is unread (the turn
+        ended before its next step), the CLI answers it in a turn of its own,
+        so the turn goes on to that turn's result, and one ``TurnCompleted``
+        covers both (:func:`_merge_results`). Without its echo within
+        ``STEER_FOLLOW_WAIT`` seconds, or after a Stop, the client takes the
+        message back. Then the turn ends with the results so far (after a
+        Stop as interrupted), and the engine queues the message. When the
+        CLI keeps it, the turn goes on to the result of the CLI's turn. When
+        the runtime ends before the echo, the turn also ends with the
+        results so far. A failure after the echo fails the turn, as any
+        failure during a turn does.
         """
         idle_timeout = self._spec.idle_timeout
+        untraced = lf_observability.read_untraced(self._sdk, self._spec.session_id)
+        steers = self._steer_state()
+        loop = asyncio.get_running_loop()
         response_iter = self._sdk.receive_response()
         read: asyncio.Task | None = None    # the __anext__() in flight
         deferred = False                    # a deferral was logged
+        held: ev.TurnCompleted | None = None   # the results of this turn so far
+        follow_until: float | None = None   # the echo of an unread message is due by then
         try:
             while True:
                 try:
-                    if idle_timeout and idle_timeout > 0:
+                    wait = idle_timeout if idle_timeout and idle_timeout > 0 else None
+                    if follow_until is not None:
+                        # Short waits: a Stop can take the message back meanwhile.
+                        wait = min(wait or STEER_FOLLOW_POLL, STEER_FOLLOW_POLL)
+                    if wait is not None:
                         if read is None:
                             read = asyncio.create_task(
                                 response_iter.__anext__(),
                                 context=asyncio.current_task().get_context(),
                             )
-                        await asyncio.wait((read,), timeout=idle_timeout)
+                        await asyncio.wait((read,), timeout=wait)
                         if not read.done():
                             raise asyncio.TimeoutError
                         message = read.result()
@@ -1681,6 +2242,16 @@ class ClaudeClient(AgentClient):
                     else:
                         message = await response_iter.__anext__()
                 except StopAsyncIteration:
+                    if follow_until is not None:
+                        # The runtime ended after the turn's answer, before
+                        # it read the steered messages: they stay unread,
+                        # and the engine queues them.
+                        logger.warning(
+                            "Claude session %s: the runtime ended before it read "
+                            "a steered message", self._spec.session_id[:8],
+                        )
+                        yield self._held_result(held)
+                        return
                     # The stream ended with no result and no error, which
                     # means the runtime already exited (a non-zero exit
                     # raises instead). base.py requires a terminal event,
@@ -1689,6 +2260,18 @@ class ClaudeClient(AgentClient):
                         "claude runtime ended the turn without a result",
                     ) from None
                 except asyncio.TimeoutError:
+                    if follow_until is not None:
+                        if steers.unread and not steers.stopped and loop.time() < follow_until:
+                            continue
+                        steers.turn_open = False
+                        await self._cancel_unread_steers()
+                        if steers.kept:
+                            # The CLI has the message: read on to the result
+                            # of its turn (after a Stop, an interrupted one).
+                            follow_until = None
+                            continue
+                        yield self._held_result(held)
+                        return
                     if defer_idle_timeout(
                         self._spec.interactive, self._spec.session_id,
                         logged=deferred,
@@ -1701,15 +2284,44 @@ class ClaudeClient(AgentClient):
                         idle_timeout, self._spec.session_id,
                     )
                     raise
+                except Exception as e:
+                    if follow_until is None:
+                        raise
+                    logger.warning(
+                        "Claude session %s: the stream failed before the runtime "
+                        "read a steered message: %s", self._spec.session_id[:8], e,
+                    )
+                    yield self._held_result(held)
+                    return
                 deferred = False
-                done = False
+                delivered = self._steer_echo(message)
+                if delivered is not None:
+                    follow_until = None
+                    yield ev.SteerDelivered(client_msg_id=delivered)
+                result: ev.TurnCompleted | None = None
                 for event in self._translate_and_capture(message):
                     if isinstance(event, ev.TurnCompleted):
-                        done = True
-                    yield event
-                if done:
-                    return
+                        result = event
+                    else:
+                        yield event
+                if result is None:
+                    continue
+                held = _merge_results(held, result)
+                if steers.unread and result.status == "completed":
+                    # The CLI answers the unread messages in a turn of its
+                    # own, on a new response stream.
+                    follow_until = loop.time() + STEER_FOLLOW_WAIT
+                    with contextlib.suppress(Exception):
+                        await response_iter.aclose()
+                    response_iter = self._sdk.receive_response()
+                    continue
+                steers.turn_open = False
+                if steers.unread:
+                    await self._cancel_unread_steers()
+                yield held
+                return
         finally:
+            steers.turn_open = False
             if read is not None:
                 # A real hang, an error or the caller leaving: end the read
                 # first (aclose() refuses an iterator that is running).
@@ -1718,6 +2330,19 @@ class ClaudeClient(AgentClient):
                     await read
             with contextlib.suppress(Exception):
                 await response_iter.aclose()
+            if untraced:
+                lf_observability.end_untraced(self._sdk)
+
+    def _held_result(self, held: ev.TurnCompleted) -> ev.TurnCompleted:
+        """The end of a turn whose answer was complete while the CLI was to
+        answer a steered message in a turn of its own, which did not start.
+        After a Stop the turn counts as interrupted, as any turn that a Stop
+        ends."""
+        steers = self._steer_state()
+        steers.turn_open = False
+        if steers.stopped:
+            return replace(held, status="interrupted", error="stopped by user")
+        return held
 
     def _translate_and_capture(self, message: Any) -> list[ev.AgentEvent]:
         # Early-capture the SDK session id from any message that carries
@@ -1730,7 +2355,8 @@ class ClaudeClient(AgentClient):
         # tool_use and user tool_result rows both count — a turn ending on
         # an end-turn tool closes on a user entry). Sidechain (subagent)
         # entries are skipped: they interleave mid-turn and are not valid
-        # truncation points for ``resume_session_at``.
+        # truncation points for ``resume_session_at``. The echo of a user
+        # message (``--replay-user-messages``) has the uuid of its entry.
         if isinstance(message, (AssistantMessage, UserMessage)):
             if getattr(message, "parent_tool_use_id", None) is None:
                 entry_uuid = getattr(message, "uuid", None)
@@ -1770,12 +2396,42 @@ class ClaudeClient(AgentClient):
         except CLIConnectionError as e:
             raise TransportDiedError(str(e)) from e
 
+    @property
+    def supports_task_background(self) -> bool:
+        query = getattr(self._sdk, "_query", None)
+        return query is not None and hasattr(query, "_send_control_request")
+
+    async def background_tasks(self, tool_use_id: str | None = None) -> bool:
+        """The ``background_tasks`` control request: what Ctrl+B does in
+        Claude Code. The CLI answers the moved call's tool use with a "moved
+        to the background" result, the turn goes on, and the task reports
+        ``task_updated{is_backgrounded}`` now and ``task_notification`` when
+        it ends. The SDK has no method for the request (see
+        :meth:`_control_request`). The CLI refuses it when
+        ``CLAUDE_CODE_DISABLE_BACKGROUND_TASKS`` is set."""
+        request: dict[str, Any] = {"subtype": "background_tasks"}
+        if tool_use_id:
+            request["tool_use_id"] = tool_use_id
+        response = await self._control_request(request, BACKGROUND_TASKS_TIMEOUT)
+        moved = response.get("backgrounded") if isinstance(response, dict) else None
+        # With no tool_use_id the CLI answers an empty object: all moved.
+        return moved if isinstance(moved, bool) else True
+
     async def interrupt(self, *, cancel_queued: bool = False) -> None:
         """End the current turn. ``cancel_queued`` also cancels what the CLI
         queued (task notifications that would wake the orchestrator); the SDK
         cannot send that field, so it goes through the private
         ``_send_control_request`` seam when present (pinned like
-        ``_message_stream``)."""
+        ``_message_stream``).
+
+        Steered messages that the model did not read are taken back first:
+        the CLI would run them after the interrupt, and the engine queues
+        them too."""
+        steers = self._steer_state()
+        steers.turn_open = False
+        steers.stopped = True
+        if steers.unread:
+            await self._cancel_unread_steers()
         query = getattr(self._sdk, "_query", None)
         if (
             cancel_queued
@@ -1790,6 +2446,20 @@ class ClaudeClient(AgentClient):
         await self._sdk.interrupt()
 
     # -- MCP Apps (nerve/mcp_apps.py) ------------------------------------ #
+
+    async def _cancel_control_request(self, number: int) -> None:
+        """Tell the CLI to give up the control request with this SDK number.
+        The SDK neither does that for a cancelled request nor forgets it."""
+        query = getattr(self._sdk, "_query", None)
+        pending = getattr(query, "pending_control_responses", None) or {}
+        request_id = next((r for r in pending if r.startswith(f"req_{number}_")), None)
+        if request_id is None:
+            return
+        del pending[request_id]
+        with contextlib.suppress(Exception):  # a dead runtime runs nothing
+            await asyncio.wait_for(query.transport.write(json.dumps({
+                "type": "control_cancel_request", "request_id": request_id,
+            }) + "\n"), timeout=5)
 
     async def _control_request(
         self, request: dict[str, Any], timeout: float,

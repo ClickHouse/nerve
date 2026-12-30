@@ -278,6 +278,7 @@ class NotificationService:
         silent: bool = False,
         force: bool = False,
         metadata: dict[str, Any] | None = None,
+        stream_wait: float = 0.0,
     ) -> str:
         """Fire-and-forget notification. Returns notification_id.
 
@@ -307,6 +308,10 @@ class NotificationService:
                 plan and the task that the notification is about: the web
                 UI shows links to them, and Telegram shows an "Open plan"
                 button.
+            stream_wait: How many seconds the delivery may wait, once for all
+                channels, until a stream of the channel gateway can take the
+                notification for Slack and for browser push. The other
+                channels do not wait. The caller waits too.
         """
         notification_id = f"notif-{uuid.uuid4().hex[:8]}"
         refs = dict(metadata or {})
@@ -368,6 +373,7 @@ class NotificationService:
             channels=channels, silent=silent,
             extra_web={"metadata": refs} if refs else None,
             plan_id=refs.get("plan_id"),
+            stream_wait=stream_wait,
         )
 
         return notification_id
@@ -586,6 +592,7 @@ class NotificationService:
         actor: str | None = None,
         *,
         answerer: Actor | None = None,
+        steer: bool = True,
     ) -> bool:
         """Process a user's answer to a question or approval.
 
@@ -607,8 +614,12 @@ class NotificationService:
           maintenance tick (:meth:`redeliver_due`) fans it out again
           with a fresh card.
         - For ``type=question`` rows (legacy): persist the answer,
-          inject it back into the originating session, broadcast. For an
-          archived or deleted session, persist and broadcast only: no turn.
+          inject it back into the originating session, broadcast. While a
+          turn of the session takes steered messages, the answer goes into
+          that turn; else it runs as a turn of its own, after the running
+          one. With ``steer`` False it always runs as a turn of its own: for
+          a caller that reports the turn of the answer. For an archived or
+          deleted session, persist and broadcast only: no turn.
         - Fire-and-forget ``type=notify`` rows do not flow through this
           method; the dismiss endpoint handles those.
 
@@ -684,6 +695,10 @@ class NotificationService:
 
         # Inject answer as user message into the session
         injected_message = f"[Answer to: {notif['title']}]\n\n{answer}"
+        # The id of the relayed message, as a client gives one to a message
+        # that it sends: the chat matches the bubble of the answer with its
+        # entry in the turn queue or among the steered messages by it.
+        client_msg_id = str(uuid.uuid4())
 
         # Broadcast the injected user message to the chat UI
         await broadcaster.broadcast(session_id, {
@@ -696,14 +711,17 @@ class NotificationService:
             "content": injected_message,
             # The relayed message is written by the answerer.
             "actor_id": answerer_id,
+            "client_msg_id": client_msg_id,
             **attribution,
         })
 
-        # Dispatch unconditionally — ``engine.run`` serializes per
-        # session, so a mid-turn session picks the answer up when its
-        # current turn finishes (FIFO), same pattern as the wakeup
-        # dispatcher. The old ``is_running`` skip here silently dropped
-        # answers that arrived while the session was busy.
+        # Dispatch unconditionally. With ``steer``, a turn that takes
+        # steered messages gets the answer now, and the agent reads it at its
+        # next step. Without such a turn, ``engine.run`` serializes per
+        # session, so a mid-turn session picks the answer up when its current
+        # turn finishes (FIFO), same pattern as the wakeup dispatcher. The
+        # old ``is_running`` skip here silently dropped answers that arrived
+        # while the session was busy.
         try:
             self._dispatch_into_session(
                 session_id,
@@ -711,6 +729,9 @@ class NotificationService:
                 source=f"notification:{answered_by}",
                 channel=answered_by,
                 actor=answerer,
+                client_msg_id=client_msg_id,
+                origin=answered_by,
+                steer=steer,
             )
         except Exception as e:
             logger.error(
@@ -960,6 +981,9 @@ class NotificationService:
         actor: Actor | None,
         channel: str | None = None,
         internal: bool = False,
+        client_msg_id: str | None = None,
+        origin: str | None = None,
+        steer: bool = False,
     ) -> None:
         """Fire-and-forget ``engine.run()`` into a session.
 
@@ -968,6 +992,14 @@ class NotificationService:
         any in-flight turn and runs when it finishes (FIFO) — the
         wakeup-dispatcher pattern. Never skip-on-busy here; that drops
         the message.
+
+        ``steer``: the message goes into the session's running turn when
+        that turn takes steered messages (``engine.run(mode="steer")``), and
+        waits as above when it does not. ``client_msg_id`` is the id that
+        the session's clients know the message by. ``origin`` is where the
+        message was written (a channel name), as for a message of that
+        channel: a turn that a message of the web chat starts takes steered
+        messages.
 
         ``actor`` writes the turn's user row. For a relayed answer it is the
         person who answered, or ``None`` when the answer came through a
@@ -984,6 +1016,9 @@ class NotificationService:
                 channel=channel,
                 internal=internal,
                 actor=actor,
+                client_msg_id=client_msg_id,
+                origin=origin,
+                mode="steer" if steer else "queue",
             )
         )
         task.add_done_callback(self._on_answer_task_done)
@@ -1101,6 +1136,7 @@ class NotificationService:
         option_labels: dict[str, str] | None = None,
         extra_web: dict[str, Any] | None = None,
         plan_id: str | None = None,
+        stream_wait: float = 0.0,
     ) -> None:
         """Deliver notification to all configured channels in parallel.
 
@@ -1116,6 +1152,9 @@ class NotificationService:
 
         ``plan_id`` names the plan of a ``notify`` row. Telegram adds an
         "Open plan" button for it.
+
+        ``stream_wait`` is the time that Slack and Web Push have, side by
+        side, until a stream of the channel gateway can take the item.
 
         Without ``channels`` the configured list goes out, with the panel
         in it (:meth:`NotificationsConfig.delivery_channels`), and Web Push
@@ -1149,6 +1188,12 @@ class NotificationService:
                     await self.db.record_notification_delivery(
                         notification_id, "web",
                     )
+                    if stream_wait:
+                        # The panel lists the item during the wait of the
+                        # other channels, and after a stop that ends it.
+                        await self.db.update_notification(
+                            notification_id, channels_delivered=json.dumps(["web"]),
+                        )
                     return "web"
                 elif channel_name == "telegram":
                     msg_id = await self._deliver_telegram(
@@ -1167,7 +1212,7 @@ class NotificationService:
                     msg_id = await self._deliver_slack(
                         notification_id, session_id, notif_type,
                         title, body, priority, options,
-                        option_labels=option_labels,
+                        option_labels=option_labels, stream_wait=stream_wait,
                     )
                     if not msg_id:
                         return None
@@ -1178,6 +1223,7 @@ class NotificationService:
                             self.engine.get_channel_runtime("hosted"), self.config,
                             notification_id=notification_id, notif_type=notif_type,
                             title=title, body=body, priority=priority, silent=silent,
+                            stream_wait=stream_wait,
                         )
                     else:
                         pushed = await webpush.deliver(
@@ -1703,8 +1749,20 @@ class NotificationService:
         priority: str,
         options: list[str] | None,
         option_labels: dict[str, str] | None = None,
+        stream_wait: float = 0.0,
     ) -> str | None:
-        """Send a notification to Slack, with Block Kit buttons for answers."""
+        """Send a notification to Slack, with Block Kit buttons for answers.
+
+        ``stream_wait`` is for hosted Slack, which posts on a stream of the
+        channel gateway: how many seconds the post may wait for one.
+        """
+        post_options: dict[str, Any] = {}
+        hosted = self.engine.get_channel_runtime("hosted") if stream_wait else None
+        if hosted is not None and "slack" in hosted.channels and self.config.slack.enabled:
+            loop = asyncio.get_running_loop()
+            deadline = loop.time() + stream_wait
+            await hosted.operations.connections("notify", "slack", stream_wait=stream_wait)
+            post_options["stream_wait"] = max(0.0, deadline - loop.time())
         channel = self._get_slack_channel()
         if not channel:
             # Slack is in the default channel list, so most installations
@@ -1743,6 +1801,7 @@ class NotificationService:
             notification_id,
             text,
             button_options or None,
+            **post_options,
         )
         if not delivery:
             return None

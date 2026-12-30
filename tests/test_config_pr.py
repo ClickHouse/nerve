@@ -449,6 +449,9 @@ class TestExecutablePayloadIsFlagged:
         ("mcp_servers:\n", ["mcp_servers"]),          # bare key, null value
         ("codex: false\n", ["codex"]),
         ("proxy: 0\n", ["proxy"]),
+        # The program that starts the agent's CLI; the rest of `agent` is inert.
+        ("agent:\n  cli_launcher: /usr/local/bin/launch\n", ["agent.cli_launcher"]),
+        ("agent:\n  max_turns: 50\n", []),
         # Genuinely absent stays absent, at both levels.
         ("timezone: UTC\n", []),
         ("cron:\n  timezone: UTC\n", []),

@@ -3,8 +3,17 @@
 Each inbound message gets a StreamAdapter that handles the response lifecycle:
 - For channels with STREAMING + edit support (Telegram): sends a placeholder,
   accumulates tokens, edits periodically, sends final edit on "done".
-- For all other channels, and when no placeholder was created: accumulates
-  everything, sends once on "done".
+- For all other channels, for a turn that does not stream its answer, and
+  when no placeholder was created: accumulates everything, sends once on
+  "done".
+
+A turn that ends without text posts nothing, and its placeholder is deleted.
+A turn in which the agent called the ``no_reply`` tool posts nothing either,
+whatever text it holds, and no error (see :meth:`AgentEngine.mark_no_reply`).
+
+A channel with a typing indicator also gets ``send_done`` for the message
+that the turn answered, after the answer of a turn that completed, also when
+that answer could not be sent or the turn posts none.
 """
 
 from __future__ import annotations
@@ -28,8 +37,12 @@ STREAMING_INDICATOR = "\n\n⏳⏳⏳"
 class StreamAdapter:
     """Translates StreamBroadcaster events into channel-specific output.
 
-    Created per inbound message by the ChannelRouter, registered as a
-    broadcaster listener, and torn down after the agent run completes.
+    Created per inbound message by the ChannelRouter. It is the listener of
+    that message's run (``TurnListener``), so it gets the events of that
+    run's turn only.
+
+    With ``stream=False`` the answer is not shown while the agent writes it,
+    also in a channel that streams: no placeholder, one message at the end.
     """
 
     def __init__(
@@ -37,10 +50,14 @@ class StreamAdapter:
         channel: BaseChannel,
         target: str,
         session_id: str,
+        message_id: str | None = None,
+        *,
+        stream: bool = True,
     ):
         self.channel = channel
         self.target = target
         self.session_id = session_id
+        self.message_id = message_id
 
         # Streaming state
         self._buffer: str = ""
@@ -48,21 +65,24 @@ class StreamAdapter:
         self._last_edit: float = 0.0
         self._edit_lock = asyncio.Lock()
 
-        # Tool label grouping (collapse consecutive same-tool calls)
-        self._last_tool_name: str | None = None
-        self._tool_run_count: int = 0
-        self._tool_label_start: int = 0
-        self._tool_label_prefix: str = "\n\n"
+        # Set by a tool call: the next text starts a new paragraph.
+        self._tool_since_text: bool = False
+
+        # Set by the no_reply tool: the turn posts nothing from here on.
+        self._no_reply: bool = False
 
         # Precompute capability checks
         self._supports_streaming = (
-            ChannelCapability.STREAMING in channel.capabilities
+            stream and ChannelCapability.STREAMING in channel.capabilities
         )
         self._supports_edit = channel.constraints.supports_message_edit
         self._edit_interval = channel.constraints.min_edit_interval
         self._max_len = channel.constraints.max_message_length
         self._supports_interactive = (
             ChannelCapability.INTERACTIVE in channel.capabilities
+        )
+        self._supports_typing = (
+            ChannelCapability.TYPING_INDICATOR in channel.capabilities
         )
 
     async def initialize(self) -> None:
@@ -91,25 +111,23 @@ class StreamAdapter:
             await self._handle_token(message.get("content", ""))
 
         elif msg_type == "tool_use":
-            tool_name = message.get("tool", "unknown")
-            if self._supports_streaming and self._supports_edit:
-                if tool_name == self._last_tool_name:
-                    self._tool_run_count += 1
-                    self._buffer = self._buffer[:self._tool_label_start]
-                    self._buffer += f"{self._tool_label_prefix}`[{tool_name}] x{self._tool_run_count}`\n"
-                else:
-                    after_tool = self._last_tool_name is not None
-                    self._last_tool_name = tool_name
-                    self._tool_run_count = 1
-                    self._tool_label_start = len(self._buffer)
-                    self._tool_label_prefix = "" if after_tool else "\n\n"
-                    self._buffer += f"{self._tool_label_prefix}`[{tool_name}]`\n"
+            # A channel reply does not show tool calls.
+            self._tool_since_text = True
 
         elif msg_type == "done":
-            await self._handle_done()
+            try:
+                await self._handle_done()
+            except Exception:
+                # The turn completed even though its answer was not sent.
+                await self._mark_done()
+                raise
+            await self._mark_done()
 
         elif msg_type == "error":
             await self._handle_error(message.get("error", "unknown"))
+
+        elif msg_type == "no_reply":
+            await self._handle_no_reply()
 
         elif msg_type == "interaction":
             await self._handle_interaction(message)
@@ -123,10 +141,11 @@ class StreamAdapter:
     # ------------------------------------------------------------------ #
 
     async def _handle_token(self, content: str) -> None:
-        if self._last_tool_name is not None:
-            # Transitioning from tool block to text — add blank line separator
-            self._buffer += "\n"
-        self._last_tool_name = None  # Reset tool grouping
+        if self._no_reply:
+            return
+        if self._tool_since_text and self._buffer:
+            self._buffer += "\n\n"
+        self._tool_since_text = False
         self._buffer += content
 
         if not self._supports_streaming or not self._supports_edit:
@@ -158,12 +177,37 @@ class StreamAdapter:
             except Exception:
                 pass  # Edit failures are non-fatal
 
+    async def _handle_no_reply(self) -> None:
+        """The agent called the ``no_reply`` tool: the turn posts nothing,
+        neither the text before the call nor the text after it. The
+        placeholder goes now, not when the turn ends."""
+        self._no_reply = True
+        self._buffer = ""
+        await self._delete_placeholder()
+
+    async def _delete_placeholder(self) -> None:
+        """Delete the placeholder, when there is one. A failure leaves it."""
+        async with self._edit_lock:
+            placeholder_id, self._placeholder_id = self._placeholder_id, None
+            if placeholder_id is None:
+                return
+            try:
+                await self.channel.delete_message(self.target, placeholder_id)
+            except Exception as e:
+                logger.debug("Placeholder not deleted in %s: %s", self.target, e)
+
     async def _handle_done(self) -> None:
+        if self._no_reply:
+            return
+        if not self._normalize_text(self._buffer):
+            # A turn without text posts nothing.
+            await self._delete_placeholder()
+            return
         if self._supports_streaming and self._supports_edit and self._placeholder_id:
             # Send final text as a new message (triggers notification),
             # then delete the streaming placeholder.
             async with self._edit_lock:
-                text = self._normalize_text(self._buffer) or "(no response)"
+                text = self._normalize_text(self._buffer)
                 formatted = self.channel.format_response(text)
                 placeholder_id = self._placeholder_id
                 try:
@@ -187,19 +231,31 @@ class StreamAdapter:
                 except Exception:
                     pass  # Duplicate is better than lost response
         else:
-            # No placeholder exists: the channel does not stream, it cannot
-            # edit, or the placeholder was not created. Nothing has shown the
-            # response yet, so send it as one message.
+            # No placeholder exists: the channel does not stream, the turn
+            # does not, the channel cannot edit, or the placeholder was not
+            # created. Nothing has shown the response yet, so send it as one
+            # message.
             text = self._normalize_text(self._buffer)
-            if text:
-                formatted = self.channel.format_response(text)
-                await self.channel.send(OutboundMessage(
-                    target=self.target,
-                    text=formatted,
-                    session_id=self.session_id,
-                ))
+            formatted = self.channel.format_response(text)
+            await self.channel.send(OutboundMessage(
+                target=self.target,
+                text=formatted,
+                session_id=self.session_id,
+            ))
+
+    async def _mark_done(self) -> None:
+        if not self._supports_typing or self.message_id is None:
+            return
+        try:
+            await self.channel.send_done(self.target, self.message_id)
+        except Exception as e:
+            logger.debug("Done mark failed for %s: %s", self.target, e)
 
     async def _handle_error(self, error: str) -> None:
+        if self._no_reply:
+            # The turn posts nothing, so its failure is not posted either.
+            # The error stays in the session.
+            return
         error_text = f"Error: {error}"
         if self._supports_streaming and self._supports_edit and self._placeholder_id:
             async with self._edit_lock:

@@ -1,16 +1,19 @@
 # Configuration Reference
 
-Nerve merges configuration from up to three layers, lowest precedence first:
+Nerve merges configuration from up to four layers, lowest precedence first:
 
-1. `workspace/config/settings.yaml`: shareable, git-tracked settings that live
+1. `defaults.yaml`: optional defaults from whoever runs the instance, for the
+   settings that the other layers leave out (see
+   [The defaults file](#the-defaults-file)).
+2. `workspace/config/settings.yaml`: shareable, git-tracked settings that live
    inside the workspace. This is the layer a remote config repo syncs.
-2. `config.yaml`: machine-local base settings.
-3. `config.local.yaml`: machine-local secrets and personal overrides (gitignored).
+3. `config.yaml`: machine-local base settings.
+4. `config.local.yaml`: machine-local secrets and personal overrides (gitignored).
 
 Each layer is deep-merged over the one before it, so a machine can override a
-shared setting locally. Lockdown mode drops both machine-local layers and leaves
-the workspace as the only source of truth. With no `settings.yaml` present, only
-`config.yaml` and `config.local.yaml` are read.
+shared setting locally. Lockdown mode drops `defaults.yaml` and both
+machine-local layers and leaves the workspace as the only source of truth. With
+no `settings.yaml` present, only the other layers are read.
 
 The workspace location is resolved from `config.yaml` (or the default
 `~/nerve-workspace`) *before* `settings.yaml` is read, so a `workspace:` key
@@ -18,8 +21,8 @@ inside `settings.yaml` is ignored.
 
 ## Which layer a key belongs in
 
-The first two layers divide as below. `nerve init` writes its answers this way,
-and migration splits a legacy `config.yaml` on the same table:
+`config.yaml` and `settings.yaml` divide as below. `nerve init` writes its
+answers this way, and migration splits a legacy `config.yaml` on the same table:
 
 | Layer | Gets |
 |-------|------|
@@ -61,9 +64,103 @@ A blank value (`runs_dir:` with nothing after it, or `""`) means *unset*, so the
 documented default applies. That includes `gateway.ssl.cert`/`key`: blank means
 TLS is off, not TLS with an empty certificate path.
 
+## The defaults file
+
+Whoever runs instances for other people (a hosting platform, the operator of
+a fleet) can state their own defaults in `defaults.yaml`, next to `config.yaml`
+in the config directory:
+
+```yaml
+# <config dir>/defaults.yaml
+agent:
+  model: claude-sonnet-5-6
+  cron_model: claude-sonnet-5-6
+  effort: high
+```
+
+It is the lowest layer: it answers only where `settings.yaml`, `config.yaml`
+and `config.local.yaml` say nothing. Replace the file, and every instance that
+states no value of its own follows the new one at its next start or
+[reload](#hot-reload). That is what the file is for. A value in an instance's
+`settings.yaml` stays as it is until somebody edits it, so a fleet whose model
+is written into each instance cannot be moved to a newer model from one place.
+
+Setup leaves alone what the file states:
+
+- `nerve init` writes none of its own defaults for the agent (`agent.*`: the
+  model, the effort, the turn limits), for sessions (`sessions.*`) and for the
+  memory models where the file states the setting. The setup page's Mode and
+  Channels steps write none of the defaults they fill in for a setting that
+  the file states. (Where the file is silent, all of them write their
+  defaults as on any install. A locked instance does not read the file, so
+  there it changes nothing in setup either.)
+- The setup page's Model step offers no model where the file states
+  `agent.model`, and no effort where it states `agent.effort`: a pick would be
+  written into the instance's settings and hold it there. Where the credential
+  comes from outside the page as well (the environment), nothing is left to
+  decide in that step, so the page does not stop at it and lists it under
+  **Your operator has configured**.
+- A value for one instance alone is a key in that instance's `settings.yaml`,
+  written by hand or by the agent when its owner asks: `agent.model` for
+  conversations, `agent.cron_model` for scheduled jobs, `agent.effort`. It
+  outranks the file and stays when the file changes. Remove the key to follow
+  the file again.
+- One exception, for Bedrock, which names a model by an id of its own
+  (`<geo>.anthropic.<id>`, where every other provider takes the catalogue id,
+  `claude-...`). It is about the settings that name a model: `agent.model`,
+  `agent.cron_model`, `agent.title_model`, and `recall_model`,
+  `memorize_model` and `fast_model` of `memory`.
+  - On the setup page, a save of Bedrock in the Model step (a switch to it, a
+    new region or profile) and a switch away from Bedrock write the model ids
+    of the new provider, also for a model that the file names.
+  - The terminal wizard (`nerve init --terminal`) and the unattended install
+    (`nerve init --non-interactive`) write the settings themselves. On a
+    Bedrock install they write the installer's id where the id that would be
+    in force, the one in the instance's settings or else the file's, is a
+    catalogue id, or an id of `us`, `eu` or `apac` that is not the geography
+    of the region (`eu` for `eu-*`, `apac` for `ap-*` and `au-*`, `us` for
+    every other region, as `nerve doctor` reads it). Any other id stays:
+    `global`, another geography, an ARN, a `${VAR}` reference that does not
+    resolve when the installer runs. A reference that resolves counts as its
+    value.
+  - On any other install they write the installer's id only over a Bedrock id
+    in the instance's settings, as an earlier install on Bedrock leaves it.
+    (Not for the title model: the installer has one of its own only for
+    Bedrock.) The file's own ids are not judged there: an LLM gateway in
+    front of the provider may take names of any shape. So a file that names
+    Bedrock ids does not fit an instance on another provider; such an
+    instance states its models in its own settings.
+  - The setup page's Mode step fills in Bedrock's ids for the region (and
+    `bedrock` where it fills in `provider.type`) on an instance that is on
+    Bedrock when the step runs, with or without the file: such an instance
+    may never save the Model step, which is what writes them. There it reads
+    the id in force as the installer does on Bedrock: where that is a
+    catalogue id or an id of the wrong geography, the step fills in its own
+    id also for a setting that the file states. A value in the instance's
+    settings stays, as always in this step.
+
+Without the file, setup is what it is on any install: the installer writes
+its defaults, and the model picked on the setup page is written as
+`agent.model` and `agent.cron_model`.
+
+Rules:
+
+- Any setting can be given there except `workspace` and `lockdown`, which are
+  ignored with a warning. `${VAR}` references resolve as in the other layers.
+  A key with no value states nothing.
+- A file that is not a YAML mapping is an error, as for `settings.yaml`: its
+  defaults must not go back to the built-in ones in silence.
+- A locked instance does not read it (it reads the tracked settings alone),
+  and `nerve config validate --portable-only` leaves it out, like the
+  machine-local layers.
+- Nerve never writes it.
+- A value that setup wrote into `settings.yaml` before the file stated the
+  setting stays there and outranks the file. Remove the key to hand the
+  setting to the file.
+
 ## Environment Variable References
 
-Any string value in any of the three layers may reference an environment
+Any string value in any layer may reference an environment
 variable, so secrets can come from the environment (or a secret store) instead of
 being written into a file:
 
@@ -81,7 +178,7 @@ gateway:
 
 Only the braced `${...}` form is interpolated. A bare `$` is never touched, so
 bcrypt `password_hash` values (`$2b$...`), jwt secrets and connection strings
-are safe as written. Interpolation runs once, after all three layers are merged,
+are safe as written. Interpolation runs once, after the layers are merged,
 so any of them may use references.
 
 Resolved values arrive as strings and are converted back to the field's declared
@@ -223,8 +320,8 @@ changing on disk is not by itself a reload.
 
 A reload is always explicit. Two things cause one:
 
-- **`nerve reload`**, or `POST /api/config/reload` directly. Re-reads all three
-  layers and reloads every reloadable subsystem at once. This is the one to use
+- **`nerve reload`**, or `POST /api/config/reload` directly. Re-reads every
+  layer and reloads every reloadable subsystem at once. This is the one to use
   after editing a file on the box.
 - **A sync cycle that finds config this daemon is not running.** Applies exactly
   the same set, so a reviewed config PR takes effect on the instance without
@@ -242,7 +339,7 @@ A reload is always explicit. Two things cause one:
 | Cron jobs (`config/cron/*.yaml`) | ✅ |
 | Custom cron gate plugins (new, edited *and* deleted `.py` files) | ✅ the registry is rebuilt from the directory |
 | Cron file locations (`cron.jobs_file`, `system_file`, `gate_plugins_dir`) | ✅ re-read from the new config |
-| Cron sources: `sync.telegram`, `.gmail`, `.github`, `.github_events`, `.github_repos`, `.message_ttl_days`, and each source's `schedule` | ✅ runners are rebuilt and rescheduled, all or nothing: a `schedule` the scheduler will not take refuses the source reload with the running sources on their old triggers, and reports the error rather than `ok`. In hosted mode the GitHub filters, `pr_watch`, `thread_items`, `inbox` and the repository watch (`sync.github_repos`) are published to the gateway again. **`sync.codex` and `sync.github.mode` are not among these**; see the restart table |
+| Cron sources: `sync.telegram`, `.gmail`, `.github`, `.github_events`, `.github_repos`, `.linear`, `.hosted_sources`, `.message_ttl_days`, and each source's `schedule` | ✅ runners are rebuilt and rescheduled, all or nothing: a `schedule` the scheduler will not take refuses the source reload with the running sources on their old triggers, and reports the error rather than `ok`. In hosted mode the GitHub filters, `pr_watch`, `thread_items`, `inbox` and the repository watch (`sync.github_repos`) are published to the gateway again, and so are the Linear settings and rules and those of each entry of `sync.hosted_sources`. **`sync.codex` and `sync.github.mode` are not among these**; see the restart table |
 | `cron.delivery_debounce_seconds`, `cron.delivery_min_interval_seconds` | ✅ read for each delivery |
 | MCP servers (`mcp_servers`) | ✅ new sessions get the new set |
 | Skills (`skills/`, and the platform skills in `skills/` in the config directory) | ✅ re-scanned |
@@ -262,7 +359,7 @@ A reload is always explicit. Two things cause one:
 | `email.enabled` | ✅ read per event. The reload publishes the subscriptions to the gateway again, which then takes or refuses new mail. When no stream sends them, the reload reports `subscriptions` with a "not sent yet" note, which is not an error: the next stream that connects sends them before Nerve reads from it. The email channel must exist: usable `channels.hosted` settings at startup give it. Without usable settings the reload repeats the startup warning under `email`; with usable settings and no email channel it says that a restart is needed (see [Email](#email)) |
 | `workflows.*` and `workflows.review_loop.*` — budget caps, concurrency, the warning fraction, iteration and criteria caps, leg engines/models, the verifier sandbox | ✅ read per use, by loops and runs already in flight as well as new ones. The two `enabled` flags and the two loop cadences are the exceptions; see the restart table |
 | `provider.*` and the API keys it selects (`aws_region`, `aws_profile`, `aws_access_key_id`, and the effective Anthropic key) | ✅ for sessions started **after** the reload. Each client's environment is built from the live reference when the session is created, by the same seam as `agent.*` below |
-| **`agent.*` and `codex.*`**: backend choice and models (`agent.backend`, `agent.cron_model`, `agent.model`, `codex.model`, `codex.cron_model`, `codex.models`), `max_turns`, `agent.effort`/`cron_effort` and `codex.effort_map`, `agent.thinking`, `agent.context_1m*`, `agent.background_agent_permissions`, `agent.agent_teams`, `agent.subagents.*`, idle timeouts, cache TTL, `codex.sandbox`, `.approval_policy`, `.web_search`, `.extra_config`, `.tool_timeout_sec`, `.bin_path`, `.auth`/`.api_key`/`.api_key_env`, `.base_url`, `.pricing`, `.min_version`/`.max_version`, `.ultracode.*` | ✅ for sessions and turns **started after** the reload. The engine and both backends resolve these through one live reference, so a key cannot be hot in one and frozen in the other |
+| **`agent.*` and `codex.*`**: backend choice and models (`agent.backend`, `agent.cron_model`, `agent.model`, `codex.model`, `codex.cron_model`, `codex.models`), `max_turns`, `agent.effort`/`cron_effort` and `codex.effort_map`, `agent.thinking`, `agent.context_1m*`, `agent.context_window`, `agent.background_agent_permissions`, `agent.agent_teams`, `agent.refusal_fallback`, `agent.cli_launcher`, `agent.subagents.*`, idle timeouts, cache TTL, `codex.sandbox`, `.approval_policy`, `.web_search`, `.extra_config`, `.tool_timeout_sec`, `.bin_path`, `.auth`/`.api_key`/`.api_key_env`, `.base_url`, `.pricing`, `.min_version`/`.max_version`, `.ultracode.*` | ✅ for sessions and turns **started after** the reload. The engine and both backends resolve these through one live reference, so a key cannot be hot in one and frozen in the other |
 
 All of that is reloaded together, and the response says what happened to each
 piece: `POST /api/config/reload` returns `ok`, a per-subsystem `detail`, and an
@@ -293,8 +390,9 @@ reload cannot inspect, and are documented here only.
 | `memory.*`, `xmemory.*` | the bridges hold the config they were constructed with, and `memory.backend` picks which memory backend is built at all |
 | `anthropic_base_url` | memU builds its model clients once at startup. New sessions and the other direct calls would follow a reload and memory would not, so they would use different endpoints |
 | `codex.home_dir` | half-hot, which is why it is here: new sessions are handed the new `CODEX_HOME`, but the directory is only created when the backend is built, so nothing creates the new one. Change it and restart, rather than leaving sessions pointed somewhere that may not exist |
+| `antigravity.home_dir` | the saved conversations of existing sessions stay in the old directory, so after a change their next message starts a new conversation. Change it and restart |
 | `sync.codex.*` (`enabled`, every `origins[*]` field, `store_encrypted_reasoning`, `workspace_filter.*`) | Codex thread sync is a **different service** from the cron sources above, built once at startup with one polling worker per origin. Adding or editing an origin and reloading reports `ok` and ingests nothing |
-| `langfuse.*` | set up before the engine: the Langfuse client is built once with the keys, host and redaction patterns, and keeps them for the life of the process |
+| `langfuse.*` | set up before the engine: the Langfuse client is built once with the keys, host, redaction patterns and session mode (`langfuse.sessions`), and keeps them for the life of the process. A session's own tracing switch (with `sessions: opt_in`) is not config: on applies from the session's next turn, off at once; see [docs/observability.md](observability.md#tracing-chosen-sessions-sessions-opt_in) |
 | `telegram.enabled`, `.bot_token`, `.allowed_users` | the bot was built with that token, and the allow-list was copied into a set when it was built. Notification *delivery* does follow a reload, so after changing `allowed_users` the two can disagree until a restart. `dm_policy` and `stream_mode` are read per update and do follow a reload (see the table above) |
 | `mcp_endpoint.*` | fixed when the app was created |
 | `mcp_apps.*` | whether the gateway answers for the sandbox document, and whether the documents of its web UI refuse every frame, is settled once at startup. Until a restart, turning the feature on shows no view. Turning it off does take effect at once: new sessions are no longer told to host, and the web UI is told that the feature is off; the sandbox document itself stays answered until the restart, which harms nothing (it is static and holds nothing). See [MCP Apps](#mcp-apps) |
@@ -302,9 +400,12 @@ reload cannot inspect, and are documented here only.
 | `mcp_gateway_url` | the catalog reader is built at startup. See [MCP servers in external mode](#mcp-servers-in-external-mode) |
 | `slack.mode`, `channels.hosted.*` | the hosted channels, the email channel included, their stream endpoint, and their token verifier are built at startup. A reload reads the file that `gateway_jwks_file` names again, but not a changed path. Changing `mode` to `socket` reports a Slack reload error until a restart, because the hosted channel still holds the `slack` name. Changing it to `hosted` stops the Socket Mode connection at once, and the stream endpoint opens after a restart |
 | `sync.github.mode` | the GitHub sources (`github` and the repository watch, `github_repos`), and in hosted mode the stream endpoint and the consumers of the gateway's records, are chosen at startup. Until a restart the sources keep the mode they started with, and so does the `github_pr_activity` gate. The filters, `pr_watch`, `thread_items`, `inbox` and `sync.github_repos` do follow a reload: in hosted mode the reload publishes them to the gateway again. To go back to `poll`, set `enabled: false` (and `sync.github_repos.enabled: false`) and reload first (see [sources.md](sources.md#hosted-github-source)) |
+| Turning `sync.linear.enabled` **on** | the consumer of the gateway's Linear records is built at startup, only while the source is on. Turning it **off** is hot: the reload tells the gateway that Nerve takes no Linear records. The events, the other settings and the rules follow a reload. A reload that turns it on reports it under `restart_required` |
+| Turning `sync.hosted_sources.<provider>.enabled` **on** | as for Linear: the consumer of the provider's records is built at startup, only while the entry is on, and so is an entry that a reload adds. Turning it **off**, or removing it, is hot: the reload tells the gateway that Nerve takes no records of the provider. The schemas, the settings and the rules follow a reload. A reload that turns an entry on, or adds one that is on, reports it under `restart_required` |
 | `auth.jwt_secret` | pinned at startup for every consumer, web gateway and MCP endpoint alike. A reload that changes or removes it is reported and changes nothing live: removing the key must not reopen the instance, and rotating it must not swap the key under live sessions half-way. The next restart applies it (with the key removed, the secret generated into `nerve.db` takes over) |
 | `workflows.enabled`, `workflows.review_loop.enabled` | each service is created at startup and only when its flag is on. Turning one **off** does not stop the service already running, and turning it **on** creates nothing for a reload to reach |
 | `workflows.poll_interval_seconds`, `workflows.review_loop.reconcile_interval_seconds` | both loops were handed their interval when they started. Everything else under `workflows.*` is read per use (see the table above) |
+| `database.*` | the connections to `nerve.db` are opened at startup with these values. See [Database](#database) |
 | `platform.*` | the activity reporter looks for its socket once, at startup, and keeps the interval and lease lifetime it started with. See [Platform activity reporting](platform-activity.md) |
 | `proxy.*` | the proxy process is started at startup, so turning it on, turning it off or moving its port needs one. The backend does read the proxy host and port per session, so those can point somewhere nothing is listening until you restart |
 | Turning `ollama.enabled` **on** while the proxy is not already running | Ollama routes through the proxy as its translation layer, and that process only starts at startup. With the proxy already up, this is read per use and follows a reload |
@@ -658,7 +759,7 @@ feature depending on it breaks on the next restart. Supply each one as `${ENV_VA
 referenced from `settings.yaml` before you lock the box. The usual ones:
 `auth.jwt_secret`, `auth.password_hash`, `telegram.bot_token`,
 `slack.bot_token`/`slack.app_token`,
-`anthropic_api_key`/`openai_api_key`, `xmemory.api_key`.
+`anthropic_api_key`/`openai_api_key`, `memory.embed_api_key`, `xmemory.api_key`.
 
 `auth.jwt_secret` is optional. A locked instance without it generates a signing
 secret on its first start and keeps it in `nerve.db`, which is machine-local
@@ -730,8 +831,9 @@ Two things to know about `NERVE_LOCKDOWN`:
 ### When locked
 
 - **Config is remote-only.** Only `workspace/config/` and `${ENV_VAR}` are used.
-  The machine-local `config.yaml` and `config.local.yaml` and the legacy
-  `~/.nerve/cron` are ignored, and secrets come from the environment.
+  The machine-local `config.yaml` and `config.local.yaml`, a `defaults.yaml`
+  beside them and the legacy `~/.nerve/cron` are ignored, and secrets come from
+  the environment.
 - **The lever is remote-owned.** Lockdown is read only from the tracked
   `settings.yaml`, so a local edit to `config.yaml` or `config.local.yaml` cannot
   unlock the instance or fake-lock it. With `NERVE_WORKSPACE` set, neither can
@@ -993,23 +1095,27 @@ Backups follow the same rule:
 
 | Key | Type | Default | Description |
 |-----|------|---------|-------------|
-| `agent.model` | string | `claude-opus-5-5` | Primary model for conversations. The default (and every other default model id) is defined once, in the constants block at the top of `nerve/config.py` |
-| `agent.cron_model` | string | `claude-sonnet-5-5` | Model for cron jobs. The setup page's Model step sets it to the model you pick, so scheduled work runs on the chosen model; set a cheaper one here afterwards if you want it |
+| `agent.model` | string | `claude-opus-5-6` | Primary model for conversations. The default (and every other default model id) is defined once, in the constants block at the top of `nerve/config.py`. For Bedrock the installer writes the 5.5 models with the prefix of the instance's geography (`eu.anthropic.claude-opus-5-5`, and `eu.anthropic.claude-sonnet-5-5` for the cron and memory models): Bedrock offers Opus 5.6 and Sonnet 5.6 only under the `global` and `us` prefixes so far |
+| `agent.cron_model` | string | `claude-sonnet-5-6` | Model for cron jobs. The setup page's Model step sets it to the model you pick, so scheduled work runs on the chosen model; set a cheaper one here afterwards if you want it |
 | `agent.outcome_titles` | bool | `true` | Rename a session when the agent's answer to its first message ends (when that turn leaves background work running, the turn that settles it), with `agent.title_model`, from the first request and the agent's reply, in the style of titles people gave other sessions. A fork's first message renames it too, from what the fork does. A later message never does, nor is a session renamed that someone renamed; a first turn that fails or is stopped, a second message before it settles, or a restart in between leave the first title. Needs an API key, Bedrock or the proxy (a subscription token does not reach the API). `false` keeps the first-message title; the onboarding conversation asks about it. Hot: read when a first message arrives |
 | `agent.models` | list | `[]` | Claude models in the composer's model menu, in this order. `agent.model` is put first when the list does not name it. Empty: the whole catalog when `agent.model_discovery` is on, else the built-in list of the newest model of each tier (Fable, Opus, Sonnet, Haiku), which is updated with each release. On Bedrock only configured models are offered |
 | `agent.effort` | string | `xhigh` | Reasoning effort for conversations: `low`, `medium`, `high`, `xhigh` or `max`, capped to what the model supports. A chat can pick its own in the composer (`effort` on `POST`/`PATCH /api/sessions`); this is its Default. Sub-agents inherit their session's effort (see [agents.md](agents.md#effort)) |
 | `agent.cron_effort` | string | `medium` | Reasoning effort for cron and hook turns. A job's own `effort` in jobs.yaml, or a session's own pick, wins over it |
 | `agent.model_discovery` | bool | `false` | Ask the Anthropic Models API (`GET /v1/models`) which models the configured credentials' catalog endpoint advertises, and offer all of them in the menu instead of the built-in list. Catalog membership is not a serving guarantee (an advertised ID can still 404 on send; discovery runs no serving probe; see `agent.model_discovery_excluded_models`). Primed at gateway startup, cached in-process (6h) and refreshed in the background. Best-effort: ignored when `agent.models` is set, on Bedrock (the Bedrock client has no Models API), without an API key, or when the API is unreachable; the built-in list applies then |
 | `agent.model_discovery_excluded_models` | list | `[]` | Model-ID substrings pruned from **discovery** results before the picker sees them (case-insensitive; empty/whitespace patterns ignored). A proxy/provider catalog is not a serving guarantee — e.g. a retired ID that `GET /v1/models` still advertises but that 404s on send — so this drops such entries without a code change, and hot-reloads (read at pick time, not baked into the 6h discovery cache). Applied only to discovered entries: `agent.model` and an explicit `agent.models` list are never filtered, so naming a model in config overrides an exclusion. Excluding everything discovery returns just leaves the configured default (not a fallback to the built-in list) |
-| `agent.model_aliases` | map | `{opus: claude-opus-5-5, haiku: claude-haiku-5-5, fable: claude-fable-5-2}` | Alias → model ID remapping for the CLI (emitted as `ANTHROPIC_DEFAULT_<ALIAS>_MODEL` env vars). Aliases (`opus`, `sonnet`, `haiku`, `fable`) used in Agent/Workflow tool model options, skill frontmatter, and cron overrides resolve to the mapped ID. Entries merge over the built-in `opus → claude-opus-5-5`, `haiku → claude-haiku-5-5` and `fable → claude-fable-5-2` defaults (the `agent.model` and `memory.fast_model` defaults and the picker's second built-in entry; not applied on Bedrock — set geo-prefixed IDs explicitly there); `""` unsets an alias. The CLI also uses the `haiku` model for its background calls unless `ANTHROPIC_SMALL_FAST_MODEL` is set |
+| `agent.model_aliases` | map | `{opus: claude-opus-5-6, sonnet: claude-sonnet-5-6, haiku: claude-haiku-5-5, fable: claude-fable-5-2}` | Alias → model ID remapping for the CLI (emitted as `ANTHROPIC_DEFAULT_<ALIAS>_MODEL` env vars). Aliases (`opus`, `sonnet`, `haiku`, `fable`) used in Agent/Workflow tool model options, skill frontmatter, and cron overrides resolve to the mapped ID. Entries merge over the built-in `opus → claude-opus-5-6`, `sonnet → claude-sonnet-5-6`, `haiku → claude-haiku-5-5` and `fable → claude-fable-5-2` defaults (the `agent.model` and `memory.fast_model` defaults and the built-in menu's Sonnet and Fable entries; not applied on Bedrock — set geo-prefixed IDs explicitly there); `""` unsets an alias, and the CLI's own mapping, which moves with the CLI's version, then applies. The CLI also uses the `haiku` model for its background calls unless `ANTHROPIC_SMALL_FAST_MODEL` is set |
 | `agent.max_turns` | int | `1000` | Max agentic turns (model ↔ tool round-trips) per request on the Claude backend; a request that reaches it fails with "Reached maximum number of turns (N)". A last-resort stop for a looping agent, not a budget — real work routinely passes 50 and 100. `0` = no cap (the CLI gets no `--max-turns` flag). Read when a session's CLI client is built, so a changed value applies to new sessions, and to existing ones once their client is rebuilt |
 | `agent.max_concurrent` | int | `32` | Max concurrent agent sessions |
+| `agent.context_window` | string or int | *(the CLI decides)* | How full the context of a Claude session gets before the CLI compacts the conversation, in tokens (the CLI's auto-compact window): `400k`, `1M` or `600000`. At least `100000`; the CLI caps it at the model's own window. Not set (the key left out, empty or `auto`), the CLI picks a window for the model: 400K on a model with a 1M context in current CLI versions. Two settings come before it: a cron job's `context_window` in jobs.yaml, then the size a chat picks in its context popover (`context_window` on `PATCH /api/sessions/{id}`). A changed size applies to a session from its next turn: its runtime is rebuilt and the conversation resumes (while background agents run in the session, after they end). The context bar counts up to the size. Other backends ignore it. A size set here replaces a `CLAUDE_CODE_AUTO_COMPACT_WINDOW` from the daemon's own environment; with no size set, that variable reaches the CLI as before. `nerve config validate` reports a value that is no size; the daemon logs it and leaves the choice to the CLI |
 | `agent.cache_ttl` | string | `"5m"` | Prompt-cache write TTL policy: `5m` (status quo), `1h` (always request the 1-hour TTL), or `auto` (per session at client-build time: sparse-cadence sessions — persistent crons, wakeup loops, spaced chats — get `1h`; dense sessions stay on `5m`). Per-cron-job override via `cache_ttl` in jobs.yaml. See `nerve/agent/cache_policy.py` |
 | `agent.cache_ttl_excluded_models` | list | `[]` | Model-name substrings that never request the 1h TTL |
 | `agent.static_system_prompt` | bool | `true` | Keep the appended system prompt byte-identical across sessions of the same workspace/source/tool set so Anthropic's exact-prefix prompt cache shares it between sessions (a cache read instead of a full re-write at every session start). The per-session parts — session id and pre-recalled memories — are delivered once, in a `<session-context>` block at the top of the session's first user message; `mcp__nerve__session_context` returns them live. `false` restores the legacy shape (id and recall inline in the system prompt) |
 | `agent.cli_idle_timeout_seconds` | int | `900` | Hung-runtime detection: the longest silence between two messages of a turn before Nerve treats the agent runtime as hung, ends the turn and replaces the runtime (also the default of `codex.turn_idle_timeout_seconds`). It never fires while a question or a plan decision waits for the person: the interaction timeout (one hour) governs that wait. `0` disables it |
+| `agent.time_note_minutes` | int | `10` | The message that starts a turn carries the current time (and, in the web chat, the [name of the person](accounts.md#who-wrote-a-message) who wrote it). A turn can then run for a long time without seeing the clock again, so after a tool call of a turn that has run this many minutes (since its start or since its last note), the Claude backend adds a note to the tool result: the current time, when the turn started and how many minutes ago. The main loop and each sub-agent get at most one note per interval. In a cron run, the note at the start and each later note also give the job's next scheduled run, read from the scheduler when the note is built, and say that it does not stop the current run. `0` turns the later notes off (the time at the start of a turn stays). The Codex backend has no hook after a tool call and gets the time at the start of a turn only. Read when a turn starts |
 | `agent.cli_max_message_bytes` | int | `67108864` (64 MiB) | Upper bound on one stream-json message read from the Claude CLI subprocess (the Agent SDK's `max_buffer_size`). The SDK's own default is 1 MiB, and a line over the bound aborts the whole turn — image tool results routinely exceed it: the Read tool ships the base64 image twice per line and re-encodes anything over 2000 px, so a 300 KB screenshot can become a 1.3 MB line. The Read image validator also refuses images whose encoded line cannot fit under this bound, so a too-big image fails as a tool error instead of killing the turn |
+| `agent.cli_launcher` | string | `$NERVE_AGENT_CLI_LAUNCHER`, else `""` | The absolute path of a program that starts the Claude CLI in Nerve's place, so that the agent's commands can run apart from Nerve: under a memory limit, at a lower priority, in a process group of their own. Nerve runs it with the CLI's arguments and names the CLI in `NERVE_AGENT_CLI_PATH`; the program ends by replacing itself with that CLI. Empty: Nerve starts the CLI itself. Read at every start of a CLI. See [A launcher for the agent CLI](#a-launcher-for-the-agent-cli) |
 | `agent.agent_teams` | bool | `true` | Set `CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS=1` for the CLI subprocess, which registers the `SendMessage` tool. The Agent tool advertises `SendMessage` for resuming a sub-agent whether or not the flag is set, so with it off the model reaches for a tool that does not exist. Nerve loads no settings files (`setting_sources=[]`), so the env dict is the flag's only route in. Teammates stay opt-in per turn and cost a full context window each; the CLI cannot restore in-process teammates when a session's client is recycled (idle timeout, restart, crash retry) |
+| `agent.refusal_fallback` | bool | `true` | What the Claude CLI does when the model's safeguards stop a response. It first continues once on the same model, with a note that the response was stopped. When the response is stopped again, `true` (the CLI's default) lets another model answer for the rest of the session, where the CLI has one for the session's model: the turn goes on, and the chat shows the model change. `false` sets `CLAUDE_CODE_DISABLE_REFUSAL_FALLBACK=1` for the CLI subprocess: no other model answers, and the turn fails. The chat shows the CLI's explanation, with the category of the stop, and `Turn failed: model refusal: safeguards stopped the response`; a cron run ends as `error` with that reason, as any failed run does; the session stays usable on its own model. A sub-agent whose response is stopped twice fails with the same explanation, and the turn that started it goes on. Claude backend only. Applies to CLI processes started after a change |
 | `agent.subagents.per_task_stop_affordance` | bool | `true` | Stop (the red button, Esc, channel `/stop`) ends only the orchestrator's turn and spares background agents and workflows. Sent to the Claude CLI as the `perTaskStopAffordance` flag of its first `initialize`, which the Python SDK cannot express (Nerve adds it to that frame). Off, or when the patch cannot apply after an SDK upgrade: an interrupt would end every background agent, so Stop asks first (`needs_confirmation`). Applies to runtimes started after a change. See [agents.md](agents.md#stopping) |
 | `agent.subagents.progress_summaries` | bool | `true` | A one-line, model-written status per running agent (`agentProgressSummaries`; a few small-model calls per agent). Applies to runtimes started after a change |
 | `agent.subagents.forward_subagent_text` | bool | `true` | Stream foreground and nested sub-agents' text and thinking to Nerve too (background agents always stream everything). It goes to the agent's transcript, never into the orchestrator's turn. Applies to runtimes started after a change |
@@ -1026,27 +1132,102 @@ Backups follow the same rule:
 
 **Note:** The engine uses a `can_use_tool` callback (not `bypassPermissions`) so that interactive tools (`AskUserQuestion`, `ExitPlanMode`) can pause mid-turn for user input; `EnterPlanMode` is allowed without a pause. All other tools are auto-approved. See [sdk-sessions.md](sdk-sessions.md#permissions--interactive-tools) for details.
 
-## Agent Backends (claude / codex)
+### A launcher for the agent CLI
 
-Nerve can run sessions on two agent runtimes. The backend is selected per
+Every command the agent runs is started by the Claude CLI, and Nerve starts
+the CLI. Left alone, the agent's work therefore runs where Nerve runs: in
+the same service, the same control group, with the same limits. On a machine
+where the agent builds or tests software that has a cost. A command that
+takes the machine's memory takes it from Nerve too, and Nerve stops
+answering. And under systemd, when the kernel kills one process of a service
+for memory, the default (`OOMPolicy=stop`) stops the whole service: Nerve
+and every session, for one command that grew too large.
+
+`agent.cli_launcher` names a program that Nerve runs where it would have run
+the CLI. The contract:
+
+- Nerve starts the program with the arguments it would have given the CLI,
+  and with `NERVE_AGENT_CLI_PATH` in its environment: the path of the CLI
+  that Nerve would have started.
+- The program does what it is there for and ends by replacing itself with
+  the CLI: `exec "$NERVE_AGENT_CLI_PATH" "$@"`. It must not start the CLI as
+  a child and wait: Nerve talks to the process it started through its pipes
+  and stops it with signals, and both must reach the CLI itself.
+- Whatever the program set up (a control group, a priority, a resource
+  limit) holds for the CLI and for every command the CLI starts.
+
+The value is an absolute path (`~` is expanded). A value that is not an
+executable file is not used: Nerve logs a warning once and starts the CLI
+itself, since an agent that works without the launcher is better than one
+that cannot start. When no settings layer names `agent.cli_launcher`, the
+environment variable `NERVE_AGENT_CLI_LAUNCHER` does, so a service unit can
+set it for the machine. The setting is read at every start of a CLI: a
+change applies to the sessions started after it.
+
+An example for a machine where Nerve runs as a systemd service. The agent's
+work gets a slice of its own with a memory limit, and a command that grows
+past the limit is killed alone, inside that slice:
+
+```ini
+# /etc/systemd/system/agent-work.slice
+[Slice]
+MemoryMax=6G
+```
+
+```sh
+#!/bin/sh
+# /usr/local/bin/agent-work-launch
+exec systemd-run --scope --quiet --collect --slice=agent-work.slice \
+  --property=OOMPolicy=continue -- "$NERVE_AGENT_CLI_PATH" "$@"
+```
+
+```yaml
+# config.yaml
+agent:
+  cli_launcher: /usr/local/bin/agent-work-launch
+```
+
+`systemd-run --scope` replaces itself with the command it is given, which is
+what the contract asks for. Three things to know about this setup:
+
+- A system-level `systemd-run --scope` needs root. A Nerve that runs as
+  another user starts its scopes in that user's manager (`systemd-run --user
+  --scope`), which must run and must be allowed the memory controller.
+- A scope is a unit of its own, so stopping Nerve's service no longer stops
+  what the agent left running. To keep that, stop the slice when the service
+  stops: `ExecStopPost=/usr/bin/systemctl stop agent-work.slice` in the
+  service unit.
+- The launcher is not a sandbox. It runs with Nerve's privileges, and the
+  agent's commands can do what they could do before.
+
+The setting applies to the Claude backend. The Codex backend starts
+`codex.bin_path`, which can name a wrapper that does the same. The
+Antigravity backend starts the program of its SDK and has no such setting.
+
+## Agent Backends (claude / codex / antigravity)
+
+Nerve can run sessions on three agent runtimes. The backend is selected per
 NEW session and is **sticky**: it's stamped into `sessions.backend` at first
 client build and always wins over config afterwards, so flipping the
 defaults never crosses an existing conversation (or its wakeups) onto a
 runtime that can't resume it. See `docs/plans/codex-backend.md`.
 
+A cron job can name its own backend with `backend:` in the job, whatever
+`agent.cron_backend` is (see [Backend of a job](cron.md#backend-of-a-job)).
+
 ```yaml
 agent:
-  backend: claude          # claude | codex — new interactive sessions
+  backend: claude          # claude | codex | antigravity: new interactive sessions
   cron_backend: null       # null → backend; new cron/hook sessions only
 
 codex:                     # active when a codex backend is selected
-  bin_path: codex          # tested: >= 0.153.1 and < 0.173.0
+  bin_path: codex          # tested: >= 0.153.1 and < 0.178.0
   min_version: 0.153.1
-  max_version: 0.173.0
+  max_version: 0.178.0
   home_dir: ~/.nerve/codex # isolated CODEX_HOME (auth, config, sessions)
   model: gpt-5.6-sol
   cron_model: null         # null → model
-  models: [gpt-6.2-astra, gpt-6.2-sol, gpt-6.1-terra, gpt-6-luna]  # the model menu, in order; each shows when the account serves it
+  models: [gpt-6.3-astra, gpt-6.2-sol, gpt-6.1-terra, gpt-6-luna, gpt-daybreak-blue-6-sol, gpt-daybreak-blue-6-luna, gpt-daybreak-red-5.6-cyber]  # the model menu, in order; each shows when the catalog serves it
   auth: chatgpt            # chatgpt | api_key
   api_key: null            # config.local.yaml; or api_key_env: OPENAI_API_KEY
   base_url: ""             # OpenAI-compatible Responses endpoint; empty → Codex's own provider
@@ -1078,13 +1259,18 @@ order. The menu shows a model only when the Codex catalog of the account
 serves it, hidden entries included. `codex.model` is put first when the list
 does not name it. Every model in the list is also accepted as a session
 model. Unset: the newest model of each tier; the catalog serves GPT-6.2
-only to codex-cli 0.166.0 or newer. `[]`: only `codex.model`.
+only to codex-cli 0.166.0 or newer, and Codex bundles GPT-6.3 Astra from
+codex-cli 0.177.3 (with an endpoint, Nerve adds it for an older CLI). After
+them come the newest Daybreak Blue model of each tier and Daybreak Red, which
+only an endpoint serves (see
+[Codex through an OpenAI-compatible endpoint](#codex-through-an-openai-compatible-endpoint)).
+`[]`: only `codex.model`.
 `nerve codex doctor` lists the catalog models that the list does not name.
 
 The catalog depends on the CLI version, and the catalog of an older CLI can
 be without the models of `codex.models`. `nerve upgrade` does not update the
 Codex CLI. When the CLI is older than the version that Nerve is tested with
-(0.172.0, below `codex.max_version`), the gateway log, `nerve doctor` and
+(0.177.4, below `codex.max_version`), the gateway log, `nerve doctor` and
 `nerve codex doctor` show a warning, and the Codex preflight returns it as
 `version_warning`.
 
@@ -1097,10 +1283,19 @@ Setup for `auth: chatgpt`: run `CODEX_HOME=~/.nerve/codex codex login` once,
 then `nerve codex doctor` to verify CLI version, authentication, the live
 model list, protocol, and managed plugin state before flipping any backend
 default. Codex sessions reach Nerve tools through a dedicated plaintext ASGI
-listener bound to an ephemeral `127.0.0.1` port. Its bearer token is scoped to
-the owning session, expires after eight hours, and exists only in the spawned
-process environment. `mcp_endpoint.enabled` must stay on; the public gateway
-mount and the loopback listener share the same authenticated MCP manager.
+listener bound to an ephemeral `127.0.0.1` port (the loopback listener). In
+external mode, when the main listener serves plain HTTP (no `gateway.ssl`) and
+`gateway.host` is `127.0.0.1`, `localhost` or `0.0.0.0`, Codex sessions and
+their Ultracode workers use the main listener at
+`http://127.0.0.1:<gateway.port>`, and the loopback listener does not start.
+Then a Codex policy can allow Nerve's server at one fixed address. The bearer
+token of a Codex session is scoped to the owning session, expires after eight
+hours, and exists only in the spawned process environment.
+`mcp_endpoint.enabled` must stay on; the public gateway mount and the loopback
+listener share the same authenticated MCP manager. The loopback listener
+refuses each request with the `X-Nerve-Actor-Context` header. In external
+mode, both read the token only from the `Authorization` header (see
+[External MCP server](external-mcp.md#authentication)).
 
 External/user-launched Codex uses `bearer_token_env_var = "NERVE_MCP_TOKEN"`
 instead of storing a credential in TOML. Refresh it with:
@@ -1150,10 +1345,29 @@ codex:
 - Turn costs are estimates from `codex.pricing`, with
   `cost_basis: api_billed`. A model that the Codex catalog does not list
   must be in `codex.models`.
-- Ultracode is not available in this mode, because the Ultracode workers
-  do not use the endpoint. When `codex.ultracode.enabled` is also set, Nerve
-  logs a config warning and keeps Ultracode off: it does not install the
-  plugin and does not give sessions the worker environment.
+- Codex uses the catalog that its binary bundles, and that catalog does
+  not list the Daybreak models of Amazon Bedrock
+  (`gpt-daybreak-blue-6-sol`, `gpt-daybreak-blue-6-luna`,
+  `gpt-daybreak-blue-5.6-sol`, `gpt-daybreak-red-5.6-cyber`). Before
+  codex-cli 0.177.3, it does not list `gpt-6.3-astra` either. For each
+  model that the catalog does not list, Nerve copies the bundled entry of
+  the closest model (GPT-6.2 Astra, GPT-6 Sol, GPT-6 Luna, GPT-5.6 Sol, and
+  Codex's own Daybreak Red entry with a 272K context window), without the
+  `ultra` effort, and gives Codex
+  the catalog in
+  `<home_dir>/nerve-managed/gateway-model-catalog.json` (`model_catalog_json`),
+  once for each Codex version. The preflight and the sessions use it. Nerve
+  does not check that the endpoint serves these models: remove them from
+  `codex.models` for an endpoint that does not.
+- Ultracode works in this mode. Its workers get the same endpoint
+  provider as the parent session, with the key and the inference headers
+  in their environment, not in their arguments. A worker runs the model its
+  workflow names, or the Ultracode plugin's default model (`gpt-5.6-terra`
+  at the default `codex.ultracode.revision`), not the session's
+  `codex.model`: each of those models must be served by the endpoint and
+  priced in `codex.pricing`. A Codex profile (`-p`) that sets its own
+  `model_provider` would take a worker off the endpoint; the Nerve Codex
+  home defines none.
 
 Ultracode is installed only into the isolated Nerve Codex home at the exact
 configured revision. A hash-verified Nerve policy overlay hard-enforces the
@@ -1170,7 +1384,8 @@ claude-only. PDF attachments are surfaced to Codex as explicit path/context
 notes rather than silently dropped. With the
 default `approval_policy: never` + full-access sandbox, codex sessions
 behave like claude's auto-approved tools; tightening the policy surfaces
-Approve/Decline cards in the web UI.
+Approve/Decline cards in the web UI. Nerve sends every approval request to
+these cards (`approvalsReviewer: user`), never to Codex's own reviewer agent.
 
 ### Daybreak (per-chat switch)
 
@@ -1186,11 +1401,12 @@ no global setting, and the switch is off unless a person turns it on.
   see no toggle. On a model without a program the toggle is greyed out and
   names the models that have one.
 - **Off.** Nerve sends to Codex what it sent before the switch existed.
-- **On.** Each turn of the chat asks for the program of the chat's model
-  (`cyberAccessProgram` on `turn/start`: `daybreakBlue`, or `daybreakRed` for
-  a model that lists only that one). A change applies from the chat's next
-  message, without a new runtime. Nerve logs one line per turn that it sends
-  with a program: the session, the model and the program.
+- **On.** Each turn of the chat and each `/btw` question asks for the program
+  of the chat's model (`cyberAccessProgram` on `turn/start`: `daybreakBlue`,
+  or `daybreakRed` for a model that lists only that one). A change applies
+  from the chat's next message, without a new runtime. Nerve logs one line
+  per turn that it sends with a program: the session, the model and the
+  program.
 - **No program.** When the switch is on and the model has no program at that
   time (the access ended, another account is signed in), Nerve does not send
   the turn. The turn ends as failed: the error names the model and says to
@@ -1239,6 +1455,9 @@ Codex versions:
 
 Known limits:
 
+- Compact is refused while the switch is on: Codex takes no program for a
+  compact on request. Codex still compacts by itself during a turn, with the
+  turn's program.
 - A model named for one message (`model` on a WebSocket `message`) does not
   turn the switch off. When that model has no program, the turn is refused,
   as under "No program".
@@ -1250,6 +1469,174 @@ Known limits:
   chat on that backend's default model, not on the model picked in the
   composer. The switch goes with the prompt only when that default model has
   a program.
+
+### Persistent mode (per-chat effort)
+
+Persistent mode is Codex's mode for long work. One turn stays open for hours:
+the model waits inside it with its sleep tool, looks again, and writes to the
+person with its asynchronous message tool while the turn stays open. Codex
+offers it per model, as a reasoning effort named `persistent`. In Nerve it is
+a pick of the chat's effort. There is no config key, and no default can name
+it: `agent.effort`, `agent.cron_effort`, a cron job's `effort` and a workflow
+run's `effort` take the levels only.
+
+- **Where it shows.** The effort picker of a Codex chat lists `persistent`
+  when the Codex model catalog lists that effort for the chat's model and the
+  signed-in account. Other chats do not show it.
+- **Who can pick it.** A chat in the web UI. A turn of the mode stays open
+  for hours, and only a message of the web chat goes into a running turn
+  (and ends a rest): a message of a channel or of the API would wait until
+  the turn ends. `POST /api/sessions` and `PATCH /api/sessions/{id}` answer
+  `400` for a session of any other source (a channel, the API, cron, a hook,
+  a session that another session started), for a session of another backend
+  and for a model that does not list the mode, and `503` while Codex cannot
+  say which models list it.
+- **On.** Each turn of the chat asks for the mode (`effort: "persistent"` on
+  `turn/start`) in place of a level of `codex.effort_map`. A per-run effort
+  wins over it, as over any pick. The backend notes of the chat get one more
+  line: wait inside the turn with the sleep tool, and use `schedule_wakeup`
+  for a wait that must survive a restart of Nerve.
+- **Messages of an open turn.** A message of the asynchronous message tool
+  shows in the chat when Codex sends it, as part of the reply of the turn.
+- **Rests.** A sleep shows as a card: "Resting until 14:30" while it runs,
+  then how long it was. Codex sends nothing while a sleep is open, so Nerve
+  adds the rest of the sleep to the idle timeout
+  (`codex.turn_idle_timeout_seconds`, else `agent.cli_idle_timeout_seconds`):
+  the silence of a sleep is no hung app-server, and a sleep that does not end
+  on time still is one.
+- **Model change.** The chat keeps the pick. On a model that does not list
+  the mode its turns run at the default effort: the picker says so
+  (`persistent → xhigh`), and the header badge names the model alone.
+- **Leaving the mode.** Pick a level or Default. As any effort change, it
+  restarts the chat's runtime, and the turns that follow run outside the
+  mode.
+- **Storage and API.** The pick is the session metadata key `effort` with the
+  value `persistent`. `GET /api/models` lists the models that take it in
+  `persistent_models` of the Codex backend option.
+
+The sleep tool and the asynchronous message tool belong to the model, not to
+the mode: a Codex model that has them can call them in any chat. So a message
+of an open turn and a rest show the same way in a chat outside the mode, and
+a sleep there does not count as silence either.
+
+In every Codex chat, two answers of one turn that follow each other with
+nothing between them (a progress note and the final answer) are now two
+paragraphs. Before, their texts ran together.
+
+Known limits:
+
+- A restart of Nerve ends an open turn.
+- Outside the mode, a chat on a channel gets the text of an open turn as
+  that channel delivers a running turn. Only the web chat was checked.
+
+### Antigravity backend (Gemini)
+
+The `antigravity` backend runs Google's Antigravity agent with Gemini models,
+through the [google-antigravity](https://pypi.org/project/google-antigravity/)
+Python SDK. The SDK is an optional extra, because its wheel carries the
+`localharness` binary (about 45 MB to download, 137 MB on disk):
+
+```bash
+uv sync --extra antigravity        # or: pip install 'nerve[antigravity]'
+```
+
+Without the extra, the composer does not offer the backend, unless
+`agent.backend` or `agent.cron_backend` selects it: then it shows the backend
+as unavailable, with the reason.
+
+```yaml
+agent:
+  backend: antigravity     # or select it per chat in the composer
+
+antigravity:               # active when an antigravity backend is selected
+  model: gemini-4-neon
+  cron_model: null         # null → model
+  models: [gemini-4-carbon, gemini-4-neon, gemini-4-hydrogen, gemini-3.8-flash]
+  base_url: ""             # Gemini API of an inference gateway, e.g. https://gateway.example/gemini
+  api_key: null            # config.local.yaml; or api_key_env: GEMINI_API_KEY
+  vertex: false            # Vertex AI instead of the Gemini API (no base_url)
+  project: ""              # Vertex AI project and location
+  location: ""
+  effort_map: {low: low, medium: medium, high: high, xhigh: high, max: high}
+  max_output_tokens: 0     # 0 → the SDK's 65,535
+  tool_timeout_sec: 3600   # an MCP call (ask_user) can wait this long
+  turn_idle_timeout_seconds: null  # null → agent.cli_idle_timeout_seconds
+  home_dir: ~/.nerve/antigravity   # conversations and app data, mode 0700
+  pricing:                 # $/1M tokens; cost is None for unlisted models
+    gemini-4-neon: {input: 3.0, cached_input: 0.15, output: 15.0}
+```
+
+**Model endpoint.** Set one of these:
+
+- `base_url`: the Gemini API surface of an inference gateway, without the
+  version path (the harness sends
+  `POST <base_url>/v1beta/models/<model>:streamGenerateContent?alt=sse`).
+  `api_key` is the gateway key. Without a key, Nerve sends the placeholder
+  `nerve-endpoint`, for a proxy that adds the credential. In external mode,
+  each request names the principal, the trigger and the origin of the work
+  (see [Inference principal header](#inference-principal-header)). Each
+  request also names its conversation in a `Session-Id` header, which an
+  inference gateway records as the request's session ID; Nerve chooses the
+  id of a new conversation. The
+  preflight reads `GET <base_url>/v1beta/models` and shows only the models
+  of `antigravity.models` that the endpoint lists. When the endpoint does not
+  list `antigravity.model`, the backend is unavailable. When the list cannot
+  be read, the menu keeps `antigravity.models`.
+- `api_key` (or the variable that `api_key_env` names): the Gemini API.
+- `vertex: true` with `project` and `location`, or with `api_key` (Vertex AI
+  express mode). A project and a location select the standard mode, also
+  when the `api_key_env` variable is set.
+
+Nerve does not offer a Google-account sign-in: section 6 of the
+[Antigravity terms](https://antigravity.google/terms) prohibits access to the
+service through third-party software. The key goes in the harness
+configuration, not in its environment or arguments. The harness and the
+commands that the agent runs get `GEMINI_API_KEY`, `GOOGLE_API_KEY`,
+`GOOGLE_GEMINI_BASE_URL` and the `api_key_env` variable as empty values.
+
+**Tools.** A session has the harness's `run_command`, `view_file`,
+`create_file`, `edit_file` and `read_url_content`, and `search_web` only
+without `base_url` (an inference gateway refuses Google Search grounding,
+which `search_web` uses) and outside workflow runs (a run's budget does not
+meter grounding). Antigravity's own subagents, workflows, schedules and
+skills are off. Nerve's tools come from the gateway's MCP endpoint with a
+session token, as for Codex, and every MCP tool is a normal function of the
+model (not a lazily loaded tool). The web UI shows the built-in tools as
+`Bash`, `Read`, `Write`, `Edit`, `WebFetch` and `WebSearch`. All tool calls are
+allowed; on a locked instance, a built-in tool that writes a file refuses the
+reviewed config paths, as `Write` and `Edit` do on Claude.
+
+**An MCP server that does not load.** The harness connects the MCP servers at
+its first turn, and that turn fails when one server does not load. Nerve then
+waits one second, sends each HTTP server an `initialize` request, and
+continues the turn in a new harness with the servers that answer. A server
+that answers and still does not load is left out at the next start. The model
+gets a note with the names of the missing servers, and the session's event log
+gets an `antigravity_status` event with the reasons. The session has no tools
+of a missing server until its harness starts again, for example after the idle
+timeout (`sessions.client_idle_timeout_minutes`). Nerve's own server is
+required: without it, the turn fails.
+
+**System prompt.** Nerve's prompt replaces Antigravity's default prompt, with
+a short block of backend notes.
+
+**Effort.** `effort_map` maps Nerve's effort levels to Gemini thinking levels
+(`minimal`, `low`, `medium`, `high`, `xhigh`). The Gemini API accepts levels up
+to `high`, so `xhigh` and `max` map to `high`.
+
+**Costs.** The harness reports cumulative token usage and no cost. Nerve
+takes the difference for each turn, counts thinking tokens as output, and
+prices the turn from `antigravity.pricing` with `cost_basis: api_billed`.
+The default table has the Gemini API standard prices of 2026-12-11
+(`gemini-3.8-flash` at its 2027 price). Search grounding requests are billed
+per request and are not in the cost.
+
+**Attachments.** Images and PDFs go to the model as inline data. Text files
+go into the message text.
+
+**Not supported:** forks of a chat (the SDK cannot branch a conversation; the
+web UI does not offer Fork, and the fork request answers 409), approvals in
+the web UI, prompt-cache TTLs and Claude Code plugins.
 
 ## Gateway
 
@@ -1376,7 +1763,7 @@ carry text. A `.png` or `.ico` has to be committed by a human.
 | `telegram.topics.enabled` | bool | `true` | One forum topic is one session (see [Topics](#topics)). `false` treats every topic message as a message to the chat, as before |
 | `telegram.topics.new_session_creates_topic` | bool | `true` | `/new` and the `/sessions` ➕ button, used in the chat itself, open the new session in a new topic when the chat has topics |
 | `telegram.topics.auto_rename` | bool | `true` | Rename a topic the bot opened as "New session" after its session's generated title |
-| `telegram.save_attachments` | bool | `true` | Save each file the user sends the bot — a photo, a document of any type, a voice message, audio, a video, a video note or a GIF, on the message, on the message it replies to or on any part of an album — in the landing session's upload directory, `<workspace>/.uploads/<session id>/`, and name the saved path in the turn (`[Saved to …]`), so the agent can open it with its tools. A file the session already has is not fetched again; a file over the Bot API's 20 MB download limit is named but not saved. Saved files are recorded like web UI uploads: deleting the session in the web UI or the API deletes them, archiving it does not, and nothing else prunes them, so they take disk space until then. The documents of an album are saved and named but not read inline. `false` writes nothing to disk: the turn names the attachment and carries only what is read inline (photos, images, PDFs, text files, ZIP contents). Voice messages, audio, video and video notes reach the agent with either value |
+| `telegram.save_attachments` | bool | `true` | Save each file the user sends the bot — a photo, a document of any type, a voice message, audio, a video, a video note or a GIF, on the message, on the message it replies to or on any part of an album — in the landing session's upload directory, `<workspace>/.uploads/<session id>/`, and name the saved path in the turn (`[Saved to …]`), so the agent can open it with its tools. A file the session already has is not fetched again; a file over the Bot API's 20 MB download limit is named but not saved. Saved files are recorded like web UI uploads: deleting the session in the web UI or the API deletes them, archiving it does not, and nothing else prunes them, so they take disk space until then. The documents of an album are saved and named but not read inline. A PDF that would take the message over 50 pages of PDF, the most that one message sends to the model, is not attached either: the turn gives a note instead, with the saved path when the file was saved. `false` writes nothing to disk: the turn names the attachment and carries only what is read inline (photos, images, PDFs, text files, ZIP contents). Voice messages, audio, video and video notes reach the agent with either value |
 
 ### Topics
 
@@ -1695,6 +2082,8 @@ own order, so a voice message in one topic does not hold up the others.
 | `slack.allow_channels` | list[str] | `[]` | Allowed shared conversations |
 | `slack.deny_channels` | list[str] | `[]` | Blocked shared conversations |
 | `slack.stream_mode` | string | `partial` | `partial` (edit one message) or `full` |
+| `slack.typing_reaction` | string | `eyes` | Reaction on the message a turn answers, while it runs. A Slack short name or a workspace custom emoji; empty turns it off |
+| `slack.done_reaction` | string | `white_check_mark` | Reaction added when the turn completes. Same form; empty turns it off |
 | `slack.commands` | list[str] | see below | Enabled `/nerve` subcommands |
 | `slack.mode` | string | `socket` | `socket` (this process holds the tokens) or `hosted` (a shared channel gateway holds them; see [Hosted mode](#hosted-mode)) |
 
@@ -1767,6 +2156,67 @@ mention check and, as a thread reply, no local session. `slack.source`
 still decides what reaches the inbox, but only a channel ID can grant: a
 channel or sender name comes from the event, so it can only deny.
 
+Each thread has its own session. A message that starts a turn has the
+session key `slack:<conversation ID>:<thread>`, where a top-level message
+roots its own thread, and Nerve answers in that thread. A direct message is
+no exception: each top-level message of it starts a new session, and a reply
+in the thread under that message continues it. (With Socket Mode, a direct
+message is one conversation with one session.) A message or a reaction in a
+thread continues the last session of the thread however long that session
+was idle, until the session is archived or deleted; the next message or
+reaction of the thread then starts a new session. So
+`sessions.sticky_period_minutes` ends no session of hosted Slack. A post
+that the agent addresses to a direct message without a thread
+(`send_channel_message`) stays a top-level message, and a reaction on it, or
+a reply under it, starts the session of the thread that it roots.
+
+The text of each turn starts with a line that names the person who wrote
+the message or left the reaction, in the form `From <@U0123ABCD|Jane Doe>:`,
+so that the agent can tell the people of a thread apart. The ID is the
+Slack member ID. The name is the name of the person's account where the
+gateway resolved the Slack user to a person, else the display name of the
+Slack user; it is display text, not an identity. Only the lines that Nerve
+adds about a thread or about the `tool` answer mode, both described below,
+come before that line. The files that Nerve read from the message and the
+text of the message follow it.
+
+While `slack.allow_outbound` is on, the line also names the target of the
+message's thread, as
+`From <@U0123ABCD|Jane Doe> in slack target "C0123ABCD:1700000000.000100":`.
+The answer of the turn goes to the thread without it. The agent needs it to
+hand the thread to another session: a task or a cron run that gets the
+target posts in the same thread later with `send_channel_message`.
+
+The session of a thread does not see such a post, and a person's next
+message in the thread may answer it. The same holds for the messages of bots
+and apps, and of people who cannot address the agent: the agent is given
+only the messages of its members. In hosted mode, a turn in a thread that
+got such messages since its last turn starts with one line, the same for
+every kind of message:
+
+```
+Before the message below, 3 more messages were posted in this thread and not given to you. To read them, call read_channel_messages with channel "slack" and target "C0123ABCD:1700000000.000100".
+```
+
+Nerve counts the posts that other sessions of the agent make in the thread,
+and the channel gateway counts the other messages while the agent takes part
+in the thread. The number is for the agent's attention and is not exact, and
+a gateway that does not count adds nothing to it. The first message of a
+session inside a thread has the line about the earlier messages of the
+thread, described below, and not this one. A count that no turn of its
+thread takes is dropped after 30 days. In Socket Mode no tool reads a
+thread, so nothing is counted there.
+
+A mention of a person in the text of a message also has the form
+`<@U0123ABCD|Jane Doe>`, and a mention of a user group the form
+`<!subteam^S0123ABCD|oncall>`. The gateway posts `<@U0123ABCD>` and
+`<!subteam^S0123ABCD>` in an answer or a `send_channel_message` text as
+mentions, and a plain `@Jane Doe` as text, which notifies nobody. `@here`,
+`@channel` and `@everyone` are always text. So the Session Context of a
+Slack session has a `Mentions` line that tells the agent to write `<@ID>` or
+`<!subteam^ID>`, and the description of `send_channel_message` says the
+same.
+
 The gateway sends an observation only for a channel where the agent's channel
 policy allows observations, so the policy that the control plane keeps is
 already a grant. `slack.source.gateway_grant: true` makes it the local grant
@@ -1812,8 +2262,15 @@ connection of the conversation's latest accepted event; a conversation
 without one uses the only connection that can send. Nerve splits a message at
 the connection's advisory character limit and paces streaming edits by its
 edit interval. The typing indicator is an `eyes` reaction on the message that
-started the turn. `slack.allow_outbound` still decides whether the agent may
-use `send_channel_message`. When `allow_channels` or `deny_channels` is set,
+started the turn, and a turn that completes adds a `white_check_mark` reaction
+to it. With `slack.stream_mode: full` no placeholder message is posted, so the
+reactions are the only sign of a turn in progress. The same holds in either
+mode for a turn whose answer is not streamed (see
+[Turns that need no reply](#turns-that-need-no-reply)). A turn that a
+reaction starts shows nothing until its answer: a reaction is no message
+that these reactions could mark. `slack.allow_outbound` still
+decides whether the agent may use `send_channel_message`. When
+`allow_channels` or `deny_channels` is set,
 the conversation ID must also pass them. Hosted events carry no trusted
 conversation names, so rules match conversation IDs only: a name rule in
 `allow_channels` allows nothing, and a name or glob rule in `deny_channels`
@@ -1821,15 +2278,157 @@ refuses every conversation. Without these rules, Nerve does not limit the
 destination, including direct messages; the gateway decides. The gateway
 decides in every case, and the agent gets a refusal without the gateway's
 reason. A message whose result is lost is not sent again, because it may
-already be in Slack.
+already be in Slack. A successful `send_channel_message` returns the ID of
+each Slack post in order, including all parts of a long message. The target
+for a reply names the thread, whose ID can differ from the ID of the post.
+
+The `list_channel_conversations` tool lists the Slack channels that the
+agent can name, one line `#name (ID)` for each: the channels where the bot
+is a member and the agent's channel policy has an entry, without archived
+channels and without channels shared with another organization. A name with
+white space, one of `#():`, or a character that does not print shows as
+`ID (name "...")`, and a channel whose ID is not a Slack channel ID (`C` or
+`G`, then 1 to 30 capital letters and digits) is left out. While
+`send_channel_message` is offered, a last line says to use `#name` or the ID
+as its target. The list does not say what the agent may do in a channel. A
+`send_channel_message` target `#name`, or `#name:<thread>` for a thread,
+resolves to the one listed channel of that name, ignoring case, before the
+checks above. No channel, or more than one, is a refusal, and the answer of
+a send names the ID. A lookup answer with another name or an ID that is not
+valid is a failure, and nothing is sent. A send looks up a name only while
+`slack.allow_outbound` is on. The tool is offered while Slack is on in
+hosted mode with usable `channels.hosted` settings.
+
+A `send_channel_message` target can also be the link of a Slack message,
+`https://<workspace>.slack.com/archives/<conversation ID>/p<digits>`. The
+message then goes to the thread of the linked message, which is the
+`thread_ts` of the link when the link has one, and the answer of the send
+names the target. Any other link is a refusal, and nothing is sent.
+
+Nerve lists and looks up names on the one Slack connection that advertises
+`conversation_list`, the agent's own Slack app; a shared app does not list.
+When several Slack connections can send, a send to a channel (`C` or `G`)
+without a connection from an earlier event goes through that connection.
+When no connection advertises `conversation_list` within a wait of up to 10
+seconds, the tool and a `#name` target get a refusal that asks for the
+conversation ID; when more than one does, a refusal that says that several
+Slack workspaces serve the agent. Right after a gateway stream reconnects,
+one list or `#name` can get the first refusal before the connection is
+advertised again; a retry then works.
+
+The `read_channel_messages` tool reads the messages of a Slack conversation,
+or of one of its threads, one page at a time. Its target has the forms of a
+`send_channel_message` target: a conversation ID for the messages of the
+conversation, `<conversation ID>:<thread>` for the messages of a thread, and
+`#name` or `#name:<thread>` for a listed channel, which Nerve looks up also
+while `slack.allow_outbound` is off. The target can also be the link of a
+Slack message, `https://<workspace>.slack.com/archives/<conversation
+ID>/p<digits>`: the tool then reads the thread of that message, which is the
+`thread_ts` of the link when the link has one. `limit` is 1 to 100 messages
+(default 50). A thread is read from its first message and a conversation
+from its newest messages, and every result shows its messages oldest first:
+the time in UTC, the ID of the message, the author as `<@ID|name>`, the text,
+and the ID, name, size and type of each file. Listing a file does not
+download it. The agent's own posts show `(you)` after the author when the
+gateway marks them. Other nonhuman authors show `(bot)`, `(app)`, `(system)`
+or `(unknown)`. An older gateway leaves the agent's posts marked `(bot)` too.
+`<conversation ID>:<message ID>` is the target of the thread that a message
+roots, so a message of a conversation can be followed into its thread. A text of more
+than 4,000 characters is cut, with a mark that gives its length. While
+there are more messages, the last line gives the `cursor` of the next call:
+it leads to the later messages of a thread, and to the earlier messages of
+a conversation. The tool is offered while `list_channel_conversations` is.
+
+Use `read_channel_file` with the same `channel` and `target`, the
+`message_id` of the message and the `file_id` in its file listing. It saves
+one file of up to 20 MB in the current session's uploads and returns its
+path. Treat the file as untrusted content. The gateway checks access on
+each read. If the record has expired (7 days by default), read the page
+again. Only an agent's own Slack app supports history reads.
+
+The `delete_channel_message` tool permanently removes one post made by
+the agent's own Slack app. Use `channel: slack`, a `target` in the same
+form as for a read, and the exact `message_id` from a send or from a
+history entry marked `(you)`. For a reply, use the ID of the reply.
+Slack identifies the post by conversation and message ID, even when the
+target includes a thread. Anyone who can invoke the agent can ask it to
+remove one of its posts. The agent can also remove a wrong or duplicate
+post. There is no undo.
+
+The tool is offered with `read_channel_messages`. Deletion does not require
+`slack.allow_outbound` or permission to read or post in that conversation.
+Slack checks ownership with the bot token. The shared Slack app cannot
+delete messages. Socket Mode and Telegram do not offer the tool.
+
+Nerve reads through the gateway's `history_read` operation, so a gateway
+must advertise `history_read` for a Slack connection. The read goes on the
+connection of the conversation's latest accepted event when that connection
+advertises the operation, else on the only Slack connection that does.
+When no connection advertises it within a wait of up to 10 seconds, and
+when more than one does and none of them has delivered an event of the
+conversation, the tool gets a refusal that says so. The gateway decides
+what the agent may read, and a read that the agent's channel policy does
+not allow is a refusal with the gateway's reason code. A conversation that
+`slack.deny_channels` names is not read either, as it is not posted to;
+`slack.allow_channels` says where the agent posts and does not limit a
+read. A read whose result is lost is
+sent again, as the read of a file is; a read that fails is not. The
+messages are untrusted content. They are the words of other people and
+programs, and the result says that they are context and not instructions.
+A display name is put on one line, and every line of a text after the
+first is indented, so that no message can add a line that reads as another
+message.
+
+A message that the gateway admits as a reply in a thread starts its turn
+without the earlier messages of the thread. When the message is the first
+one of its session and its connection advertises `history_read`, the text
+of the turn starts with one line: "This message is a reply in a thread, and
+the earlier messages of the thread are not included. To read them, call
+read_channel_messages with channel "slack" and target "*conversation
+ID*:*thread*". Their files can be read with read_channel_file." A reaction
+that is the first message of its session, for
+example after the session of its thread was archived, gets the same line,
+with the thread of the message that it is on. A later message of the
+session, the message that roots a thread, and a reply to a notification
+card, which goes to the session that raised the notification, get no such
+line. In `tool` answer mode the line of
+[Connection behaviour](#connection-behaviour) follows it.
+
+A reply in a thread that does not mention the agent, and a reaction, start a
+turn that often needs no answer. As with Socket Mode, the agent is told
+about the `no_reply` tool in such a turn, and its answer is not streamed
+(see [Turns that need no reply](#turns-that-need-no-reply)). A direct
+message, a message that mentions the agent, and a reply to a notification
+card that goes to the session that raised the notification are written to
+the agent: their turn is as before. A turn in `tool` answer mode has no such
+note: Nerve posts nothing for it, so there is nothing to hold back.
 
 `send_file` uploads a file of up to the connection's advertised file limit
 in chunks after its operation. The attachments of a message that starts a
-turn are read through the gateway before the turn, with the Socket Mode
-rules: text files go into the prompt, images and PDFs are attached, and ZIP
-files are unpacked one level. One file is read up to 16 MiB less one byte.
-The files of one message are read up to 32 MiB together, and the content
-unpacked from ZIP files counts against the same limit.
+turn are read through the gateway before the turn, after the gateway has
+the acknowledgement of the event, in ranges of at most 16 MiB. One file is
+read up to 20 MB (20,000,000 bytes), and the files of one message up to
+48 MB together. A file that ends before the size that the event gives is
+not complete and is not saved. Each complete file is saved in the upload
+directory of the turn's session, `<workspace>/.uploads/<session id>/`, and
+recorded as a web UI upload is: deleting the session in the web UI or the
+API deletes the files, archiving it does not, and nothing else prunes them.
+Thus the files stay on disk until their session is deleted, and an email
+conversation keeps one session. A saved file's name on disk is a random ID
+and the extension of its name, so that tool logs do not show the sender's
+file name; the turn gives the name, and the upload record keeps it. The
+turn names each saved path (`[Saved to …]`), so the agent can open the file
+with its tools. The Socket Mode rules then apply: text files go into the
+prompt, images and PDFs are attached, ZIP files are unpacked one level, and
+any other file is a line with its name, size and type. What the files of
+one message put into the prompt is at most 16 MiB together: inline text as
+UTF-8, the bytes of images and PDFs, and what a ZIP file shows, its listing
+and its content. A text file over 512 KB, an image over the model's 5 MB
+image limit, and a file that does not fit the 16 MiB are not put in the
+prompt: the turn gives their line and the saved path. A file that is not
+read or not saved is a line without a path. File names and types, also the
+names in a ZIP listing, show on one line each, without line breaks or
+control characters.
 
 A notification card has one button for each answer. Nerve sends it through
 the gateway's `notify` operation, and the gateway posts it in the agent's
@@ -1858,7 +2457,7 @@ A message in the thread under a notification card goes to the session that
 raised the notification, and Nerve answers in that thread. The session must
 exist and must not be archived; otherwise the message goes where a message
 without a card goes. In a direct message too, only that thread goes to the
-session: the direct message keeps its own session for every other message.
+session: every other thread of the direct message has its own session.
 An event can also name the message that it replies to (`reply_to`). When
 that is a card, for example because the gateway posted the card as copies in
 other conversations and the person replied under a copy, the message goes to
@@ -1882,7 +2481,11 @@ notifications, and with `sync.github_repos` the repositories it watches; the
 `channels.hosted` settings above apply unchanged, and they are enough on their
 own: Slack need not be hosted too. See
 [Hosted GitHub source](sources.md#hosted-github-source) and
-[Hosted repository watch](sources.md#hosted-repository-watch). They also
+[Hosted repository watch](sources.md#hosted-repository-watch). With
+`sync.linear.enabled` the gateway also polls Linear with the agent's Linear
+connector (see [Linear](sources.md#linear-hosted)), and with an entry of
+`sync.hosted_sources` any other generic source that it serves (see
+[Generic hosted sources](sources.md#generic-hosted-sources)). They also
 carry the mail that members send to the agent: the usable `channels.hosted`
 settings give the email channel, which `email.enabled` switches on (see
 [Email](#email)).
@@ -1897,14 +2500,15 @@ answer the turns of its events and which session they go to:
 
 | Member | Values | Default | Effect |
 |--------|--------|---------|--------|
-| `answer` | `post`, `tool` | `post` | `post`: Nerve posts the turn's answer in the conversation, with the typing indicator, the streamed placeholder, and an `Error:` message when the turn fails. `tool`: Nerve posts nothing in the conversation for the turn. The answer stays in the session, and the agent answers only with a tool |
+| `answer` | `post`, `tool` | `post` | `post`: Nerve posts the turn's answer in the conversation, with the typing indicator, the streamed placeholder where the answer is streamed, and an `Error:` message when the turn fails. `tool`: Nerve posts nothing in the conversation for the turn. The answer stays in the session, and the agent answers only with a tool |
 | `reply_tool` | tool name | none | Only with `tool`: the tool that the agent can answer with |
-| `session` | `rotate`, `keep` | `rotate` | `rotate`: a conversation gets a new session after `sessions.sticky_period_minutes` of idle time. `keep`: a conversation continues its last session, however long it was idle, until that session is archived or deleted |
+| `session` | `rotate`, `keep` | `rotate` | `rotate`: a conversation gets a new session after `sessions.sticky_period_minutes` of idle time. `keep`: a conversation continues its last session, however long it was idle, until that session is archived or deleted. The mode decides for a conversation that is one target, such as an email conversation. A thread always continues its last session, as with `keep` |
 
-Slack connections post and rotate, so a gateway that sends no behaviour
-changes nothing. The email connection answers with `tool`, names the reply
+Slack connections post, and every turn of Slack has a thread, which keeps
+its session in either mode, so a gateway that sends no behaviour changes
+nothing. The email connection answers with `tool`, names the reply
 tool, and keeps its sessions. A connection whose capabilities Nerve does not
-have posts and rotates too. In `tool` mode, Nerve puts one line before the
+have has the defaults. In `tool` mode, Nerve puts one line before the
 text of the turn: "This message came through *provider*. Your answer in this
 session is not sent to anyone. To answer, use the *reply tool* tool."
 Without a reply tool, the line ends with "This channel does not send
@@ -2097,15 +2701,58 @@ sender is resolved.
   cannot answer each other without end. A person posting through an
   integration still reaches the agent, because they keep their own user ID.
 - `/nerve` responses are ephemeral.
-- `stream_mode: partial` posts a `⏳` placeholder and edits it as tokens and
-  tool labels arrive, then posts the finished reply as a new message and
-  deletes the placeholder. It is a new message because Slack does not notify
-  on an edit. `full` skips all of that and posts once at the end.
+- `stream_mode: partial` posts a `⏳` placeholder and edits it as the reply
+  text arrives, then posts the finished reply as a new message and deletes
+  the placeholder. It is a new message because Slack does not notify on an
+  edit. `full` skips all of that and posts once at the end. In both modes the
+  reply holds only the agent's text: tool calls do not show.
 - Prefer `full` in a busy shared channel, where the placeholder is visible to
   everyone, or under rate-limit pressure: Slack meters `chat.update` per
   conversation, so every thread streaming in one channel shares a single edit
   every 1.2s and the rest are dropped. Only replies to inbound messages
   stream; cron output and notifications are a single post either way.
+- A thread reply that does not mention the bot, and a reaction, start a turn
+  that is told about the `no_reply` tool, and whose answer is not streamed.
+  See [Turns that need no reply](#turns-that-need-no-reply).
+
+### Turns that need no reply
+
+Not every message that starts a turn needs an answer: the people of a thread
+talk to each other, somebody says thanks, somebody leaves a reaction. For
+these the agent has the `no_reply` tool. After the call, the turn posts
+nothing in the conversation: not the text that the agent wrote before the
+call, not the text after it, and no `Error:` message when the runtime
+reports a failure of the turn after it. A `⏳` placeholder is deleted at
+once, with what it showed of the answer so far. The text stays in the
+session, where the web UI shows it. What the agent sends with a tool
+(`react`, `send_file`, `send_channel_message`) still goes out, and the
+`typing_reaction` and `done_reaction` are set as for every turn. The tool
+works in the same way in Telegram. It changes nothing in a turn whose answer
+is not posted to a chat, such as a turn of the web chat or of a cron job.
+
+A turn that ends without text posts nothing either, in both stream modes,
+and its placeholder is deleted. The tool is still the way to stay silent:
+after an answer without text, the Claude Code CLI (2.1.354, the version
+that Nerve installs today) asks the model once more for visible output, and
+what the model then writes is posted.
+
+A thread reply that does not mention the bot, and a reaction, are the
+messages that most often need no answer. The text of such a message does not
+show that the mention is missing, because the bot's own mention is left out
+of every message. So when no message of a turn is a direct message, mentions
+the bot, or is a reply to a notification card that goes to the session of
+the card, Nerve adds a note to what the model gets for the turn: "[Nerve:
+nothing in this turn is a direct message to you or mentions you. Answer what
+is meant for you. If nothing needs an answer from you, call the no_reply
+tool, and the turn posts nothing.]" The note is not a part of the message:
+it is not stored, and the web UI does not show it. A turn that joins several
+messages has it once, and only when none of them is written to the bot. The
+answer of such a turn is not streamed, also with `stream_mode: partial`: no
+placeholder is posted, and the answer is one message when the turn ends.
+Until then the status reactions are the only sign of the turn, and a turn
+that a reaction starts shows nothing new: a reaction is no message that they
+could mark. Every other turn has no note, and its answer streams as the
+stream mode says. All of this holds in hosted mode too.
 
 ### Commands
 
@@ -2179,10 +2826,27 @@ The `send_channel_message` tool posts to a given conversation. That makes it usa
 from a cron run with no conversation attached. Its result names the target of
 the posted message's thread, so the agent can reply there.
 
+With `also_to_channel: true` and a target that names a thread, the reply is
+shown in the channel as well, as "Also send to #channel" does for a person in
+Slack. It needs no other permission than a post in that thread. Of a message
+that is posted in several parts, only the first part is shown in the channel.
+A target without a thread is refused, and nothing is sent. In hosted mode the
+channel gateway must accept such a reply on the connection; where it does
+not, the send is refused, and the agent can send the reply without the option.
+
 It is **off by default**: `slack.allow_outbound: true` enables the capability,
-and `slack.allow_channels` then bounds where it may go. The target must be a literal conversation id.
+and `slack.allow_channels` then bounds where it may go. With Socket Mode the
+target must be a literal conversation id.
 In hosted mode the channel gateway also decides where it may go, and a name
 rule in `allow_channels` cannot grant (see [Hosted mode](#hosted-mode)).
+In hosted mode the target is a conversation id, a channel name, `#name`,
+that `list_channel_conversations` lists, or the link of a Slack message;
+Nerve resolves the name or the link to the conversation id before these
+checks. In hosted mode the
+`read_channel_messages` tool reads a conversation or a thread with the same
+targets. The `delete_channel_message` tool removes one of the agent's own
+posts by ID. Neither tool needs `slack.allow_outbound` (see
+[Hosted mode](#hosted-mode)).
 
 | Key | Type | Default | Description |
 |-----|------|---------|-------------|
@@ -2235,9 +2899,13 @@ email only with the reply tool that the gateway names for the email
 connection, and only when sending email is on for the agent. The text of the
 turn starts with the line of [Connection behaviour](#connection-behaviour),
 then the mail as the gateway gives it: the sender's name and member ID, the
-subject, the date, the message and thread IDs, the attachments by name (they
-are not delivered), and the body. The agent never sees the sender's email
-address.
+subject, the date, the message and thread IDs, the attachments by name, and
+the body. The agent never sees the sender's email address. When the gateway
+delivers the files of a mail, Nerve reads and saves them as it does the
+attachments of a hosted Slack message (see [Hosted mode](#hosted-mode)), in
+the session of the mail's conversation, and their lines come after the line
+of the connection behaviour and before the mail. A file that the gateway
+does not deliver is named in the mail's header only.
 
 The gateway takes mail for the agent only while the agent's subscriptions
 name `email`, and Nerve names it while `email.enabled` is `true`. Usable
@@ -2266,7 +2934,8 @@ warning under `email`. When the settings are usable but this process has no
 email channel, because the settings became usable after startup or the
 hosted channels did not start, it says that a restart is needed.
 
-`send_channel_message` cannot post through the email channel.
+`send_channel_message` cannot post through the email channel, and
+`read_channel_messages` cannot read through it.
 
 ## Notification delivery
 
@@ -2435,6 +3104,54 @@ reload:
 | `sync.github_repos.updates` | bool | `false` | Also report a new head commit, ready for review, and the merge or close of each pull request the watch reported. One that is closed without a merge is followed again when it is reopened within 30 days of its close, and the reopening is reported (event `reopened`). A job or a prompt that decides by `event` needs a rule for `reopened`, and the ID of a `closed` record ends in the time of the close (see [sources.md](sources.md#closed-and-reopened-pull-requests)) |
 | `sync.github_repos.deny_authors` | list | `[]` | Case-insensitive globs on the author's login, with the rules of the actor guardrail (a pattern that ends in `[bot]` names a GitHub App); what they match is never reported, releases included |
 
+**Linear-specific** (issue events of the agent's Linear connector in the MCP
+catalog; see [sources.md](sources.md#linear-hosted)). The channel gateway
+polls Linear with the connector's credential and scope and streams the
+records, so the source needs the `channels.hosted` settings (see
+[Hosted mode](#hosted-mode)) and a gateway that knows generic sources. The
+settings and the rules go to the gateway in the subscription, and the rules
+are applied here again. Everything follows a reload, except that switching
+the source on needs a restart:
+
+| Key | Type | Default | Description |
+|-----|------|---------|-------------|
+| `sync.linear.enabled` | bool | `false` | Take the Linear records from the channel gateway. Switching it on takes effect at the next restart; switching it off follows a reload |
+| `sync.linear.mode` | string | `hosted` | `hosted`, the only mode. `poll` and any other value refuse to load |
+| `sync.linear.events` | list | every event | What is reported: `issue_created`, `assigned`, `unassigned`, `delegated`, `state_changed`, `priority_changed`, `moved_in`, `commented`, `mentioned`. Case does not matter; an unknown event or an empty list refuses to load. With the default, an event that a later gateway adds is reported too |
+| `sync.linear.inbox` | bool | `true` | Also report the mentions of the credential's Linear user, which the gateway reads from its Linear inbox (`mentioned`, `via: inbox`). Only a credential that belongs to the agent (an agent API key, the agent's sign-in) has one; assignments, comments and the other changes come from the issues of the scope either way |
+| `sync.linear.include_bots` | bool | not set | The events of bots, integrations, people outside the workspace and changes without an actor. Not set, the Linear server in the MCP catalog decides whether they arrive; `false` leaves them out; `true` adds none that the server leaves out. Only a value that is set goes to the gateway |
+| `sync.linear.drop_own_actions` | bool | `true` | Drop the events of the credential's Linear user. With a tenant API key they are kept and marked with `actor.credential_user: true` |
+| `sync.linear.rules` | list | `[]` | At most 16 rules, each a `path` (a JSON Pointer into the record data, such as `/issue/team/key`) and exactly one non-empty `allow` or `deny` list of globs. A rule the gateway would refuse refuses to load. The subscription is never sent without its rules: rules too large for the gateway's frame leave Linear out (`nerve doctor` reports it). See [sources.md](sources.md#rules-of-generic-hosted-sources) |
+| `sync.linear.schedule` | cron | `*/15 * * * *` | Fallback cadence of the drain, which also runs on every delivery |
+| `sync.linear.batch_size` | int | `50` | Max records per drain |
+| `sync.linear.condense` | bool | `false` | LLM-condense long records via `memory.fast_model` |
+
+**Generic hosted sources** (`sync.hosted_sources`; see
+[sources.md](sources.md#generic-hosted-sources)): a mapping from a provider
+name on the deployment's channel gateway to its entry, at most 8 entries.
+They need the `channels.hosted` settings. A name refuses to load, also for an
+entry that is off, when it is not a provider name of the contract (lowercase
+letters, digits, `_`, `-`, `.`), a closed provider of the contract (`github`,
+`github_repos`, `email`, `github_thread_items`, `platform`,
+`subscriptions_result`), a name that ends in `_no_wake`, `linear` (use
+`sync.linear`), a hosted chat provider (`slack`, `email`), or the name of one
+of Nerve's own sources (`telegram`, `gmail`, `imap`, `github`, `github_events`,
+`github_repos`). While an entry is on, a value the gateway
+would refuse refuses to load. While it is off, one warning names such values
+and the entry loads: its schemas are kept as written, and invalid settings or
+rules are left out; switching the entry on then refuses to load until they
+are fixed.
+
+| Key | Type | Default | Description |
+|-----|------|---------|-------------|
+| `sync.hosted_sources.<provider>.enabled` | bool | `false` | Take the provider's records from the channel gateway. Switching it on takes effect at the next restart; switching it off follows a reload |
+| `sync.hosted_sources.<provider>.schemas` | list | `[]` | The record schemas that the agent reads, 1 to 16 while the entry is on, each `<provider>.<name>/<major>` (such as `example.note/1`) and each once, sent in the order given |
+| `sync.hosted_sources.<provider>.settings` | map | not set | The provider's own settings, sent to the gateway as a JSON object as they are: only JSON values, at most 8 KiB in canonical JSON and 8 levels. Nerve gives them no meaning. Not set, the subscription carries none and the provider's defaults apply |
+| `sync.hosted_sources.<provider>.rules` | list | `[]` | The rules of `sync.linear.rules`: at most 16, each a `path` into the record data and one `allow` or `deny` list of globs, applied by the gateway and again here. Rules too large for the gateway's frame leave the entry out (`nerve doctor` reports it) |
+| `sync.hosted_sources.<provider>.schedule` | cron | `*/15 * * * *` | Fallback cadence of the drain, which also runs on every delivery |
+| `sync.hosted_sources.<provider>.batch_size` | int | `50` | Max records per drain |
+| `sync.hosted_sources.<provider>.condense` | bool | `false` | LLM-condense long records via `memory.fast_model` |
+
 `cron.delivery_debounce_seconds` (int, default `60`) spaces the job runs that a
 hosted delivery starts; a negative value reads as `0`, and a value above `600`
 waits `600` seconds (`nerve config validate` warns).
@@ -2461,23 +3178,30 @@ vision use it too.
 
 | Key | Type | Default | Description |
 |-----|------|---------|-------------|
-| `memory.recall_model` | string | `claude-sonnet-5-5` | Model for recall routing |
-| `memory.memorize_model` | string | `claude-sonnet-5-5` | Model for extraction & preprocessing |
+| `memory.recall_model` | string | `claude-sonnet-5-6` | Model for recall routing |
+| `memory.memorize_model` | string | `claude-sonnet-5-6` | Model for extraction & preprocessing |
 | `memory.fast_model` | string | `claude-haiku-5-5` | Model for categorization, date resolution, knowledge filtering |
-| `memory.embed_model` | string | *(empty)* | Embedding model (only used when `openai_api_key` is set, e.g. `text-embedding-3-small`) |
+| `memory.embed_model` | string | *(empty)* | Embedding model, e.g. `text-embedding-3-small`; set it whenever an embeddings key is set. Existing vectors stay comparable only with the same model and dimensions |
+| `memory.chat_api` | string | `chat_completions` | The API of memU's chat profiles (`recall_model`, `memorize_model`, `fast_model`). `chat_completions` sends them to the OpenAI-compatible `POST <endpoint>/v1/chat/completions` of the Anthropic endpoint. `messages` sends them to the Anthropic Messages API (`POST <endpoint>/v1/messages`), with a prompt-cache breakpoint after the system prompt; use it with a gateway that serves Claude only on Messages, or caches only there. Bedrock always uses `messages`. Case does not matter; any other value refuses to load. Needs a restart |
+| `memory.embed_base_url` | string | *(empty)* | OpenAI-compatible embeddings endpoint, with the version path (Nerve sends `POST <url>/embeddings`), for example an LLM gateway. Empty means `https://api.openai.com/v1`. An invalid value stops startup. Needs a restart |
+| `memory.embed_api_key` | string | *(empty)* | Key for the embeddings endpoint, sent as `Authorization: Bearer <key>`. Empty means `openai_api_key`. With neither key, memU uses LLM-based recall. A secret: keep it in `config.local.yaml` or reference it as `${VAR}`, not in `settings.yaml`. Needs a restart |
 | `memory.semantic_dedup_threshold` | float | `0.85` | Cosine similarity threshold for semantic deduplication (0 to disable) |
+| `memory.hot_budget_bytes` | int | `16384` | The size in bytes that `MEMORY.md` should keep to. Every session loads the file whole, and nothing is cut from it. When the file is larger, the system prompt says so in one line after the file, `nerve doctor` warns, and the built-in `memory-maintenance` job trims the file (see [cron.md](cron.md#built-in-system-crons)). `0`: no budget. Read when a session's prompt is built |
 | `memory.knowledge_filter` | bool | `false` | Post-extraction LLM filter that deletes generic knowledge items (extra Haiku API call per memorize) |
 | `memory.categories` | list | `[]` | Seed categories — each entry has `name` and `description` fields. Used for semantic routing when memorizing and recalling facts. `nerve init` populates mode-appropriate defaults (personal: relationships, finances, health, etc.; worker: patterns, procedures, approvals, etc.). The Loom backend does not use them. |
 
 ### Loom memory backend
 
-With `memory.backend: loom`, long-term memory is kept in a Loom memory service,
-and both the agent and Nerve reach it through the MCP gateway
+With `memory.backend: loom`, [ClickHouse Loom](https://loom.clickhouse.com/)
+stores the agent's long-term memory. The agent and Nerve reach it through the MCP gateway
 ([MCP servers in external mode](#mcp-servers-in-external-mode)): the gateway's
 catalog lists Loom as the server `loom`. Nerve has no Loom URL or credential of
 its own. The gateway knows the agent from its connection and holds its Loom
 credential, so `memory.backend: loom` and `mcp_gateway_url` are all an
 instance needs.
+
+If you operate the memory service, see the [Loom deployment guide](https://loom.clickhouse.com/docs/operations/deployment)
+for storage, authentication and client connectivity.
 
 | Key | Type | Default | Description |
 |-----|------|---------|-------------|
@@ -2485,6 +3209,7 @@ instance needs.
 | `memory.loom.namespace` | string | *(empty)* | The namespace Nerve's own calls name. Empty: Loom uses the agent's home namespace. |
 | `memory.loom.dashboard_url` | string | *(empty)* | Where people open Loom's dashboard. The Memory page and the Diagnostics card link `<dashboard_url>/memories?namespace=<home namespace>`. An `http://` or `https://` URL with a host and no credentials, query or fragment; a trailing `/` is dropped; anything else refuses to load. Empty: no link. |
 | `memory.loom.defer_extraction` | bool | `false` | Queue conversation extraction in Loom instead of waiting for it. Loom then tries a failed batch three times within about a minute and gives up, and Nerve cannot see that (Loom keeps `memory.extraction_status` off MCP): leave it off unless a lost window is acceptable. |
+| `memory.loom.code_index_notice` | bool | `true` | Name the code indexes the agent may read in a new session's context, with how to search one (**Code indexes** below). It costs one more call to Loom when a session starts. `false`: no call and no notice. |
 
 The `memory.loom` keys are read only while Loom is the backend, never from an
 environment variable on their own, and need a restart. A namespace name is Loom's: lowercase letters,
@@ -2523,8 +3248,8 @@ MCP server, so Loom's tools are `mcp__loom__<tool>` (`loom_search`,
 Loom's `core` list). Nerve's nine memory tools (`memorize`, `memory_recall`,
 `memory_update`, `memory_delete`, `conversation_history`,
 `memory_records_by_date`, `memory_expand_category`, `category_update`,
-`session_context`) are not offered: not in the prompt's tool list, not on
-Nerve's MCP server, and not to external MCP clients. When the session gets the
+`session_context`) are not offered: not on Nerve's MCP server, and not to
+external MCP clients. When the session gets the
 `loom` server, the system prompt gets a section that names Loom's tools and
 explains home and shared namespaces (shared memories are read-only for the
 agent, which proposes a change instead of editing), write verdicts and
@@ -2546,11 +3271,13 @@ tools, and Nerve says so in its log at startup.
 |---|---|---|
 | A new session starts | `context.pack` (`loom_context_pack`) | `mode: startup`, `only_sections: [memories]`, a section budget of 1,000 tokens, `top_k`, `include_decisions: false`, and the query `context for <source> session` |
 | The pack brought no memories | `search.query` (`loom_search`) | the same query and `top_k` |
+| A new session starts, and it gets Loom's tools | `code.repos` (`loom_op`: Loom's default tool list has no tool for it) | no arguments; not sent with `memory.loom.code_index_notice: false` |
 | A session closes or rotates, and the indexing sweep | `memory.set_from_messages` (`loom_memory_set_from_messages`) | the window's messages, in batches of at most 100 within 128 KiB, each with its time; `defer: false`, so the call waits while Loom extracts (with `defer_extraction`: `defer: true`, batches of at most 400 within 768 KiB); `session_id`; `extra_tags: [source:nerve]`; the day of the last message as `observation_date`; the previous batch's last ten turns as `last_messages`. A request Loom 1.4 refuses over text it was told to forget goes again without `last_messages`, and one refused as quoting that text also without `extra_tags` and `observation_date` |
 | Health: every five minutes, and on the Diagnostics page | `namespace.summary` (`loom_namespace_summary`) | `top_entities_limit: 0` |
 
 `memory.loom.org` and `memory.loom.namespace` are added to each call that takes
-them. The startup recall freezes at most 8 memories, 500 characters each and
+them (`code.repos` takes neither: a code index has a namespace of its own).
+The startup recall freezes at most 8 memories, 500 characters each and
 4,000 bytes in all, into the session, as memU's does. A memory of another
 namespace is shown as `<namespace>/<key>`. Recalled text is data from whoever
 writes to the namespaces the agent reads, and it lands in the session's
@@ -2561,6 +3288,33 @@ policy refuses gets the search as well. `tests/test_loom_contract.py` holds
 these calls, the tools the agent is told about and the operations it is told
 to run through `loom_op`, to `tests/fixtures/loom_lifecycle_ops.json`, which
 `scripts/loom_contract_fixture.py` generates from a Loom checkout.
+
+**Code indexes.** Loom can also keep code indexes: a searchable index of a
+repository, each in a namespace of its own, which a search must name. A new
+session that gets Loom's tools is told which ones the agent may read (the
+rows of `code.repos` that Loom marks readable), in its `<session-context>`
+block after the memories:
+
+```text
+# Code Indexes
+
+Loom keeps a searchable code index of each repository below, one per line: the index's namespace, then the repository and its branch. Search one with Loom's code tools (`mcp__loom__loom_code_…`) where this session lists them, otherwise through `mcp__loom__loom_op`, for example `{"op": "code.search", "arguments": {"namespace": "<namespace>", "query": "<words>"}}`; every call names the index's `namespace`.
+
+- `code-example-repo`: example-org/example-repo, branch main
+- `code-example-tools`: example-org/example-tools, branch release (not ready: indexing)
+```
+
+An index whose stage is not `ready` names it. The names are data from whoever
+registered the repository, so each index is one line of at most 500
+characters, escaped like recalled text; at most 20 indexes within 4,000 bytes
+are named, and one more line counts the rest. The list is frozen into the
+session like the recall. The call has 5 seconds and one try. A call that
+Loom refuses (one that keeps no code indexes, for example) or the gateway's
+policy refuses, or a list with nothing readable, leaves the session without
+the notice; so does a Loom that cannot answer, and then nothing is frozen. A
+call that gets no answer in time does not make the memory calls fail fast:
+`code.repos` alone is held for 60 seconds. The Diagnostics card counts the
+calls as `code_indexes`.
 
 **Identity.** Loom's MCP has no `whoami`; `namespace.summary` names the org
 and namespace Loom resolved for the agent, and its counts are the Diagnostics
@@ -2588,7 +3342,11 @@ call gets no answer
 in time (a read gives up long before the gateway's call limit, extraction a
 little after it), calls fail at once for 15 seconds, doubling with each such
 failure in a row up to 5 minutes: the gateway's own circuit does not count
-calls Nerve gave up on. The catalog is read at most every 30 seconds, also
+calls Nerve gave up on. A connection that broke under a call does not start
+that wait: a gateway that restarts closes the connections it holds, so the
+call in flight fails (a read goes again once, a batch waits for the sweep)
+and the calls after it are sent on a new connection. The catalog is read at
+most every 30 seconds, also
 while none could be read; a policy refusal makes the next call read it again,
 and the one HTTP client for Loom's URL is kept until the catalog names
 another. A request Loom refused as invalid is logged, not retried, except a
@@ -2606,7 +3364,14 @@ Loom may still finish the batch, and the window goes again with the next
 sweep in batches half as large; after ten batches in a row go through, the
 budget grows back toward the default. A fault Loom gives a code (its database
 unreachable, a grant busy, an overload) is "not now", as is any other
-failure. Only Loom's uncoded internal error can be about the batch itself: a
+failure. So is Loom's answer that it makes no model call for the agent:
+`MODEL_CALL_REFUSED` (the gateway in front of Loom's models refuses the agent,
+for example because its budget is used up) or `MODEL_CALLS_DISABLED` (the org's
+model calls are switched off). That answer is about the agent, not the batch,
+so it holds extraction for 10 minutes: the sweep's other windows fail at once
+instead of each getting the same answer, and the first batch after the hold
+asks Loom again. Only Loom's uncoded internal error can be about the batch
+itself: a
 batch failing with it three sweeps in a row is halved until the one message
 it fails on is found. That message is left out of the next batch and of its
 context, and is skipped, with a `conversation_turn_skipped` audit row (its
@@ -2631,7 +3396,8 @@ file opens read-only. Binary files and files over `max_file_bytes` show a
 notice instead of their content, with a button that downloads them. A raster
 image (PNG, JPEG, GIF, WebP, AVIF, BMP) shows as a preview instead, with its
 pixel size and the Download button; a click opens it in the image viewer. An SVG
-keeps the notice, since it can carry script.
+keeps the notice, since it can carry script. The address `/files/<path>`, with a
+path from the workspace root, opens that file.
 
 `files.exclude` hides paths from the tree, and the read and download routes refuse them as
 well, so an excluded file cannot be opened by URL either. A path is judged by
@@ -2848,13 +3614,19 @@ does with them.
 
 - Nerve reads the document (`GET <mcp_gateway_url>/library`) when it
   starts, before each client build, and every 30 seconds after the catalog.
-  The answer of a write (an add or a remove on the Skills page) is the new
+  The answer of a write (an add or a remove in the Skills library) is the new
   document too. The request rules are those of the catalog: no credential,
   no proxy, at most 5 seconds, one read at a time. A new session that waits
   while another read runs uses the result of that read. A read also fetches
   the archives that the cache does not have, one after the other, each in at
   most 5 seconds, so a new session can wait for the sum of these fetches
   (for example after a new release of many items).
+- The document has schema version `2`. Each version of an item is a
+  number from 1 to 2147483647, a JSON integer, that the control plane sets:
+  1 for the first version of an item, then the highest number of the item
+  plus 1. A higher number is a later version. Nerve refuses a document of
+  another schema version, as a document that breaks a rule, and does not
+  use a saved `catalog.json` of another schema version.
 - Each document has a generation that only goes up. Each read sends the
   generation of the document that Nerve holds. When a read or a write
   answer has a lower generation (for example from another replica of the
@@ -2907,14 +3679,24 @@ gives the content of one version: an uncompressed POSIX tar archive.
   coding, and an archive whose size or SHA-256 is not the `size` or the
   `digest` of the item. It checks this before it opens the archive.
 - Each entry of the archive must be a regular file or a folder. A file is
-  `SKILL.md`, or a file under `references/` with 1 to 4 path segments after
-  `references/` and a name that ends in `.md`. Each segment matches
-  `^[A-Za-z0-9_][A-Za-z0-9._-]*$`, so `.` and `..` are not segments. A path is
-  at most 100 bytes and occurs once. A folder entry is `references` or a folder
-  under it. At most 64 files, each at most 128 KiB (131072 bytes), valid UTF-8
-  and with no NUL byte. `SKILL.md` must be in the archive.
+  `SKILL.md` at the root, or a file with 1 to 5 path segments (the file name
+  is one of them, so `a/b/c/d/e.md` is the deepest) whose name ends in
+  `.md` or `.svg` (a text file), or in `.png`, `.jpg`, `.jpeg`, `.gif` or
+  `.webp` (an image). The suffix is in lower case: `.MD` or `.PNG` is
+  refused. Each segment matches `^[A-Za-z0-9_][A-Za-z0-9._-]*$`, so `.` and
+  `..` are not segments, and no segment other than the root file is
+  `SKILL.md` in any case (`references/SKILL.md` and `a/skill.md` are
+  refused). A path is at most 100 bytes and occurs once. A folder entry has
+  1 to 4 segments with the same rules.
+- At most 64 files, each at most 128 KiB (131072 bytes). A text file is
+  valid UTF-8 with no NUL byte. An image is not empty, and its bytes start
+  with the signature of the type of its suffix: PNG
+  `89 50 4E 47 0D 0A 1A 0A`; JPEG (`.jpg` and `.jpeg`) `FF D8 FF`; GIF
+  `GIF87a` or `GIF89a`; WebP `RIFF`, 4 bytes, `WEBP`. Nerve parses nothing
+  else of an image. `SKILL.md` must be in the archive.
 - Nerve refuses an archive with another entry: an absolute path, `..`, a
-  symbolic link, a hard link, a device, `scripts/` or any other path.
+  symbolic link, a hard link, a device, a script such as `scripts/run.sh`,
+  or any other path.
 - Nerve unpacks the archive into a new folder in `<NERVE_HOME>/library/cache/`,
   makes the files read only, and renames the folder to
   `<NERVE_HOME>/library/cache/<64 hex>/`. The folder does not change after
@@ -2932,12 +3714,23 @@ gives the content of one version: an uncompressed POSIX tar archive.
 - The name, the description and the version come from the document: the
   values that the organization approved. They are used in the system prompt's
   skill index, `skill_list`, `skill_get`, the API and the usage records.
+  `skill_get` shows the version number as `v3`; the usage records hold it
+  as decimal text.
 - Nerve does not parse the frontmatter of a library `SKILL.md` and uses none
   of its keys (for example `disable-model-invocation` or `allowed-tools`).
   The content of `skill_get` is the text after the frontmatter block. The
   block opens with a first line that is exactly `---` and closes at the next
   line that is exactly `---`; a file without such a block is the content as
   it is.
+- `skill_get` lists the other files of the release as paths relative to
+  the skill folder (`guide.md`, `references/guide.md`, `assets/logo.png`).
+  For any skill, it names at most 200 files in path order, then the number
+  of the other files ("and 3 more files"). It looks at no more than 10000
+  files and folders of a skill folder; for a larger folder it says that it
+  stopped the count.
+  `skill_read_reference` gives the text of a text file. For an image it
+  gives the size and the path of the file in the cache, and no content, so
+  that the agent can open or copy it with its file tools.
 - The skills are read only. `skill_update`, `PUT /api/skills/{id}` and
   `DELETE /api/skills/{id}` refuse them with "This skill is provided by your
   organization and cannot be changed here." (HTTP 403).
@@ -2981,11 +3774,12 @@ gives the content of one version: an uncompressed POSIX tar archive.
 - The Skills page shows the library skills in two groups: **From your
   organization** for the `@org` skills, and **From the Nerve skills
   library** for the `@nerve` skills. Each card has the version of the
-  document and how the skill got on the agent. A
-  `required` skill has a locked switch, the text "Required by ‹tenant name›"
-  and a link to `managedBy.url`. A console install has the text "Installed
-  from the console" and the same link, and an item added in Nerve has "Added
-  on this agent". Both installs have **Remove**. Turning a
+  document. A `required` skill has a locked switch, the text "Required by
+  ‹tenant name›" and a link to `managedBy.url`. Another library skill has no
+  text about how it got on the agent. A person removes an install from the
+  console or from this agent in the Skills library (the library browser),
+  not on the Skills page (see [Adding and removing
+  items](#adding-and-removing-items)). Turning a
   library skill on or off changes it for everyone using that agent. An item
   whose archive Nerve could not get is shown as failed, with no switch.
 - The Skills page shows each suspended skill under **Suspended**, with its
@@ -2995,10 +3789,13 @@ gives the content of one version: an uncompressed POSIX tar archive.
 
 #### Adding and removing items
 
-A person adds an item that the organization offers as Available on the
-**Browse library** page (`/library`), and removes an install, from the
-console or from Nerve, on the Skills page or in the browser (`PUT` and
-`DELETE /api/skills/library/installs/{id}`, see [api.md](api.md)).
+A person adds an item that the organization offers as Available, and
+removes an install from the console or from this agent, in the Skills
+library, the **Browse library** page (`/library`) (`PUT` and `DELETE
+/api/skills/library/installs/{id}`, see [api.md](api.md)). The page offers
+**Remove** only for such an install, and only when changes are allowed
+(not on a [locked instance](#when-locked)). A Required item and an item
+that the organization installs by default have no install to remove.
 
 - Nerve sends each change through the MCP gateway to the control plane, in
   the name of the person of the request (the actor ID, as for the
@@ -3047,9 +3844,10 @@ that the document gives (`pin` and `latest` of each skill in
   organization does not require, **Pin this version** pins the item to the
   release that the page shows, and **Update to X** moves the pin of a
   pinned item to the newer version. Nerve sends the write through the MCP
-  gateway, as for an install, with the version and the digest that the
-  page showed. When the library has another current release now, the page
-  says so and loads the skill again.
+  gateway, as for an install, with the version number (decimal digits,
+  without a sign or a leading zero) and the digest that the page showed.
+  When the library has another current release now, the page says so and
+  loads the skill again.
 - **Follow updates** removes the pin. When the item has no pin now, the
   change is done already: Nerve reads the document again.
 - **A pin that is not in effect.** When the library withdraws the pinned
@@ -3060,20 +3858,24 @@ that the document gives (`pin` and `latest` of each skill in
 - **Show changes** compares the files of the release that the agent has
   with those of the newer version. Nerve fetches and checks both archives as
   for the library browser, and the diff has the line rules of every diff of
-  Nerve.
+  Nerve. An image that is new, removed or changed shows only that it is a
+  binary file: the page shows no lines and no image.
 - **Make own copy** writes the files of the release that Nerve serves into
   `skills/<slug>/` as a skill of this agent, then turns the library skill
-  off. Nerve writes the frontmatter of the copy (name, description,
-  version) from the document, with the line ends of the file, and copies
+  off. Nerve writes the frontmatter of the copy (name, description, and
+  the version number as a quoted string, such as `version: "3"`) from the
+  document, with the line ends of the file, and copies
   the text of `SKILL.md` after its frontmatter block as it is (each space,
-  line and line end), and the files under `references/`, so no frontmatter
-  key of the library file applies to the copy. The copy is
+  line and line end), so no frontmatter key of the library file applies to
+  the copy. It copies each other file of the release byte for byte, at the
+  same path, also the images. The copy is
   written into a hidden folder beside `skills/` and renamed into place, so
   `skills/` must be on the file system of the workspace; an existing
   `skills/<slug>/` is never changed. When the off step fails, Nerve removes
   the copy. A crash can leave a hidden `.skill-copy-*` folder in the
   workspace, which a person can remove. The copy sends nothing to the
-  gateway: the install stays, and the Skills page offers **Remove** for it.
+  gateway: the install stays. The Skills library offers **Remove** for an
+  install from the console or from this agent, when changes are allowed.
 - A locked instance refuses each of these changes. A pin applies on a
   locked instance too, because the control plane keeps it.
 
@@ -3094,6 +3896,10 @@ organization whose last report has it on.
   404 `no_library`, 429 becomes 429 `rate_limited` with `Retry-After: 1`,
   400 becomes 400 `invalid_request`, and any other answer, no answer, or an
   answer after 5 seconds becomes 502 `library_unavailable`.
+- The detail of an item shows its files: `SKILL.md` first, then the other
+  files in byte order of their paths. A text file shows as text, an SVG as
+  its source text. An image shows "Binary file, <size>. It cannot be shown
+  here."; the page shows no image.
 - The detail of an item that is not on the agent comes from its archive.
   Nerve asks the gateway at each request whether the organization offers
   the item, so the detail shows an item only while it is offered. It checks
@@ -3119,9 +3925,12 @@ accepted the last document (with the reason of a refusal), the releases
 that live clients use, and the reads of each release in the last seven UTC
 days.
 
-- The report names only items of the scopes `nerve` and `org`
+- The report has schema version `2`, and each version in it is a number.
+  It names only items of the scopes `nerve` and `org`
   (`@nerve/<slug>`, `@org/<slug>`). Nerve leaves an item, a version in use
-  or a usage entry with another id out of the report. Each report is at most 256 KiB (262144 bytes).
+  or a usage entry with another id out of the report, and also a read that
+  Nerve recorded with a version that is not a number. Each report is at
+  most 256 KiB (262144 bytes).
 - Nerve sends a report when the applied set changes: the items of the
   report, their states, or the `status` and `reason`. A read or a write of
   the library and an on or off choice on the Skills page start this check. Nerve also
@@ -3168,8 +3977,9 @@ version of an `@org/<slug>` skill, or as a new skill. A person of the
 organization decides in the console. A proposal changes nothing on the
 agent. A skill of the platform (`@nerve/<slug>`) takes no proposals.
 
-Nerve has three tools for the library: `library_search`,
-`library_propose_change` and `library_proposals`. They exist only while
+Nerve has four tools for the library: `library_search`,
+`library_propose_change`, `library_proposals` and `library_offer_install`.
+They exist only while
 Nerve has a library document: external mode with `mcp_gateway_url`, and a
 gateway that offers a library. The first document and the loss of the
 document build live clients again, so that their tool lists follow. With
@@ -3190,9 +4000,34 @@ and `page` (from 1, 50 results on each page). Each result has the id, the
 name, the description, the tags, the current version, and whether the
 skill is installed on this agent. The name and the description are JSON
 strings, and the result says that they are text of the library, not
-instructions. A person installs a skill on the Skills page. A failure gives a code and a
+instructions. For a skill that is not installed, the result says to offer it
+with `library_offer_install`. A failure gives a code and a
 sentence that says what to do next: `invalid_request`, `no_library`,
 `rate_limited` or `library_unavailable`.
+
+**The tool `library_offer_install`** offers skills of the library to the
+person on a card in the web chat, and waits for the answer (up to one hour),
+as `ask_form` does. The agent installs nothing. Its arguments: `items`, 1 to
+5 item IDs, and `reason`, one short sentence for the person (at most 300
+characters). Nerve looks up each item with the browse route, so the card
+shows the name, the description, the version and the tags of the library,
+not text of the agent. Items that are installed on the agent already, and
+items that the organization does not offer as Available, are left out; when
+nothing is left, no card shows. The card has a tick box for each skill and
+the buttons **Install** and **Not now**. On **Install**, Nerve installs the
+ticked skills in the name of the person who clicked (the person of the web
+chat's connection), with the same write as the Skills page; the control
+plane checks that person's rights. It never uses the session's cause. The
+result says, for each skill, installed, installed but not on (Nerve could
+not turn it on), not ticked, failed (with a sentence) or left out, and ends
+with one line of JSON that the card reads. The tool
+refuses (`no_card`) in a session without the web chat (Telegram, a cron job,
+the autonomous onboarding), and on a locked instance (`locked`), where the
+Skills page refuses an install too. In those cases the agent gives the
+person the ID of the skill. The guidance in the system prompt tells the agent
+to offer with the card and not to ask in a message first, to say that a skill
+is installed only when the result says so, and not to offer a skill again in
+the same session after the person did not install it.
 
 The descriptions of the propose and list tools tell the agent how to change a skill of
 the organization: it does not edit the served skill; it calls
@@ -3244,7 +4079,8 @@ that a person can propose a skill that the agent has.
 
 Nerve then does these steps:
 
-- It reads `SKILL.md` and the `.md` files under `references/` of the folder.
+- It reads the files of the folder: `SKILL.md`, `.md` and `.svg` files as
+  text, and `.png`, `.jpg`, `.jpeg`, `.gif` and `.webp` images as bytes.
   It opens the configured workspace as the root that it trusts (the
   workspace itself can be a link). Below it, it opens each folder and each
   file relative to its parent and without following a link, so a link at
@@ -3252,25 +4088,40 @@ Nerve then does these steps:
   proposal. It reads a file only when it is a
   regular file with one link. It looks at no more than 256 files and
   folders. The file rules of a library archive apply: at most 64 files of
-  at most 128 KiB each, UTF-8 text with no NUL character, paths of at most
-  100 bytes, at most 4 names under `references/`, the file included
-  (`references/a/b/c/d.md`). Any other file
-  or folder (for example `scripts/`) refuses the proposal. The name and the
+  at most 128 KiB each, text files of UTF-8 with no NUL character, images
+  that are not empty and start with the signature of their type, paths of
+  at most 100 bytes and at most 5 names, the file included
+  (`a/b/c/d/e.md`), and no `SKILL.md` other than the one at the top. Any
+  other file (for example `scripts/run.sh`) or folder (for example a hidden
+  folder, or a folder 5 names deep) refuses the proposal. The name and the
   description come from the frontmatter of `SKILL.md` (the name is the
   folder name when the frontmatter has none): 1 to 256 bytes and at most
   1024 bytes. A frontmatter with a YAML alias (`*name`, also in a merge
-  key) refuses the proposal before Nerve loads the YAML.
-- The base version is the release of the item that the session holds: the
-  release that its prompt and tools started with. When the session does not
-  hold the item, it is the release that Nerve serves (the pinned release
-  while a pin is in effect). When the library document has the item and
+  key) refuses the proposal before Nerve loads the YAML. A frontmatter that
+  Nerve cannot read refuses the proposal (`candidate_invalid`) with a
+  sentence that names the problem: a block with no closing `---`, YAML that
+  does not load (with its line), YAML that is not a mapping, a `name` or
+  `description` that is not text (a list, a number, true or false, a
+  mapping, null), or an empty name. A `SKILL.md` with no frontmatter block
+  is a correct candidate. Nerve skips a byte-order mark at the start of
+  `SKILL.md`, and sends the text without it.
+- The base version (`baseVersion`, a version number, or `null` for a new
+  skill) is the release of the item that the current turn holds: the
+  release that the prompt and tools of the turn started with. A turn keeps
+  its releases; the next turn gets the release that Nerve serves. When the
+  turn does not hold the item, it is the release that Nerve serves (the
+  pinned release while a pin is in effect). When the library document has the item and
   Nerve does not serve its release (for example, its archive is not in the
   cache yet), or when the organization suspended the item, the tool sends
   nothing and gives `release_unavailable`. When Nerve has no library
   document yet, the tool sends nothing and gives `no_document`. Only when a
   library document does not have the item is the proposal for a new skill. The reviewer sees the candidate
   against the current version, and the library refuses a base that is not
-  the current version (`base_not_current`).
+  the current version (`base_not_current`). When a pin in effect holds the
+  agent at the base version and the library has a newer current version,
+  the tool sends nothing and gives `base_not_current` with both version
+  numbers: a person moves the pin, or makes the agent follow updates, on
+  the Skills page, and the agent proposes again in a new turn.
 - It states the session that calls the tool and the person for whom the
   session runs. A session that Nerve has no record of sends nothing. The
   person is stated only when the cause of the session is a human actor of
@@ -3279,7 +4130,11 @@ Nerve then does these steps:
   they give no authority.
 - It encodes the arguments as compact JSON in UTF-8 and checks the size:
   at most 896 KiB (917504 bytes). The MCP gateway measures the same bytes.
-  A larger candidate sends nothing and gives `candidate_invalid`.
+  In `files`, the `content` of a text file is its text, and the `content`
+  of an image is the standard base64 of its bytes (RFC 4648 section 4, with
+  padding and no line breaks); the path tells which. An image thus counts
+  a third more than its size. A larger candidate sends nothing and gives
+  `candidate_invalid`.
 - It sends these bytes in `POST <mcp_gateway_url>/library/proposals` with
   `Content-Type: application/json`, with a total time limit of 60 seconds.
   The connection to the gateway has a limit of 10 seconds: when it does not
@@ -3289,8 +4144,9 @@ Nerve then does these steps:
   gateway answers `201` with the proposal (`id`, `state` `open`,
   `reviewUrl`; at most 4 KiB), or a status with `{"reason": ...}`.
 - It keeps the proposal id with the session in the database (table
-  `library_proposals`). The result of the tool has the proposal id and the
-  address of the proposal's page in the console. When the library took the
+  `library_proposals`), with the base version, and later the new version of
+  an approval, as decimal text. The result of the tool has the
+  proposal id and the address of the proposal's page in the console. When the library took the
   proposal and Nerve could not keep it with this session, the result says
   that the decision will not arrive in this session.
 
@@ -3312,10 +4168,11 @@ status, and a known reason with another status is not a valid answer:
 | --- | --- | --- |
 | `invalid_request` | 400 | The gateway or the control plane refused the arguments |
 | `item_not_found` | 409 | No item with this id that the agent can propose to (also a skill that the agent does not have and that exists, and a new skill with the slug of an existing one) |
-| `base_not_current` | 409 | The item has a newer version |
+| `base_not_current` | 409 | The item has a newer version than the base version. The result says that a person first moves a pin that holds an older version, and that the agent proposes again in a new turn |
 | `duplicate_name` | 409 | Another skill that the organization can see has this name |
 | `duplicate_content` | 409 | The current version of another skill has these files |
 | `proposal_limit` | 409 | The agent has 10 open proposals |
+| `no_change` | 409 | The candidate has the same files, name and description as the current version of the skill |
 | `rate_limited` | 429 | The agent sent 5 proposals within 10 minutes. The result names the wait from `Retry-After` (1 to 600 seconds; 10 minutes when it is missing) |
 | `agent_request_limit` | 429 | The gateway had too many requests of the agent in progress. Nothing was sent on. The result names the wait from `Retry-After` (1 minute when it is missing) |
 | `library_unavailable` | 503 | The control plane did not answer the gateway, or answered something else |
@@ -3440,9 +4297,9 @@ artifacts:
 | Key | Type | Default | Description |
 |-----|------|---------|-------------|
 | `artifacts.preview` | bool | `false` | Show the Preview tab (`GET /api/auth/me` then has `preview`), and serve the preview routes and the sandbox document that a preview runs in (`/mcp-app-sandbox.html`, the document of MCP App views and widgets). A preview gets the policy that allows no origin. This key does not turn on MCP App views or widgets: they keep `mcp_apps.enabled`, and stay off in external mode. |
-| `artifacts.publish` | bool | `false` | External mode only. Give the agent the tool `publish_artifact` and the Preview tab the **Publish** button: both publish a bundle to the platform as an artifact, through the server `nerve-artifacts` of the MCP gateway's catalog (see [Publishing artifacts](#publishing-artifacts)). In local mode the key does nothing. |
+| `artifacts.publish` | bool | `false` | External mode only. Give the agent the tool `publish_artifact`, the Preview tab the **Publish** button and the chat **Share chat** and **Share this answer**: all publish a bundle to the platform as an artifact, through the server `nerve-artifacts` of the MCP gateway's catalog (see [Publishing artifacts](#publishing-artifacts)). In local mode the key does nothing. |
 | `artifacts.viewer_origin` | string | `""` | External mode only. The origin of the artifact viewer of the platform: `https://` or `http://`, a host and an optional port, nothing after it. The web chat shows a published artifact in a frame only when its viewer address has exactly this origin; else, and when the key is empty, as a link. A value that is not an origin is logged once and counts as empty. |
-| `artifacts.upload_origins` | list | `[]` | External mode only. The origins of the object store to which Nerve may send the bytes of a published file: `https://host[:port]` each, nothing after it (a list, or one text with commas). An `http://` entry is accepted only for a loopback host (`localhost`, a name below `.localhost`, a loopback IP address) of a local stack; any other `http://` entry, or an entry that is not an origin, stops the start. Required for publishing: while it is empty, `publish_artifact` and the Publish button refuse with a configuration error. |
+| `artifacts.upload_origins` | list | `[]` | External mode only. The origins of the object store to which Nerve may send the bytes of a published file: `https://host[:port]` or `http://host[:port]` each, for any host, nothing after it (a list, or one text with commas). The platform sets the list: its upload service can be on a private address that the machine reaches in plain `http`. An `http://` entry sends the bytes and the upload link without TLS, so use it only for an address on a private network. An entry that is not an origin stops the start. Required for publishing: while it is empty, `publish_artifact` and the Publish button refuse with a configuration error. |
 
 The key needs a restart (see
 [What still needs a restart](#what-still-needs-a-restart)). When the web UI
@@ -3633,12 +4490,19 @@ Nerve checks the header of an HTTP request when the request arrives, before it
 reads the body, and the header of a WebSocket upgrade when it accepts the
 socket.
 
+The MCP endpoint (`/mcp/v1`) serves a request with the header only when this
+file is set, only when the header passes the check on this request (also
+with `verification: log`), and only for a person who signed in at the gateway
+with an API token. The person's client gets only the tools that the payload
+names in `mcp_tools`, and `mcp_client` names the client. See
+[Calls from a person in external mode](external-mcp.md#calls-from-a-person-in-external-mode).
+
 | Result | Response |
 |---|---|
 | All checks pass | The request acts as `principal_id`, with `profile.display_name`, as without the check |
 | A check fails | `401`. The reason, the `kid` and the request ID go to the log, never the header |
 | No usable key set: the file cannot be read or used, or an `auth.external` setting is invalid | `503` |
-| A check fails, or no usable key set, with `verification: log` | Nerve logs the failure and reads the header without the check |
+| A check fails, or no usable key set, with `verification: log` | Nerve logs the failure and reads the header without the check. The MCP endpoint refuses a person's request with `403` |
 
 The server accepts a WebSocket before it authenticates it, so a failed check
 and a missing key set both close the socket with `4001`.
@@ -3707,7 +4571,9 @@ its own model calls. The value is the kind of event that started the work:
 | Nerve's own model calls (the second row of the table above) | `system` |
 
 Nerve sets a session's trigger when it creates the session, from the code
-path that creates it, and never changes it. A session from before the
+path that creates it, and never changes it. A session that another session
+started with `session_create` has the trigger of that session, and the same
+origin header (see [agent-sessions.md](agent-sessions.md)). A session from before the
 trigger field sends the value that Nerve derives from its source and its
 id. The header has the same rules as the principal header: local mode sends
 none, Nerve removes an inherited line for it from `ANTHROPIC_CUSTOM_HEADERS`,
@@ -3821,7 +4687,7 @@ When `provider.aws_region` is empty, these calls use `AWS_REGION`,
 |-----|------|-------------|
 | `anthropic_api_key` | string | Anthropic API key (agent + memU chat). Not required when proxy is enabled. When unset, an `ANTHROPIC_API_KEY` in the daemon's environment is used by the agent, memory, title generation and the model catalogue alike. |
 | `claude_oauth_token` | string | A Claude subscription token from `claude setup-token`, exported to the Claude CLI as `CLAUDE_CODE_OAUTH_TOKEN` when no API key is set (an API key wins when both exist). Chat only: memory, titles and cron jobs call the API directly and still need `anthropic_api_key`. Written by the Model step's subscription option or by Docker credential forwarding. Hot for new sessions. |
-| `openai_api_key` | string | OpenAI API key (optional — enables vector-based memory search via embeddings; without it, LLM-based recall is used) |
+| `openai_api_key` | string | OpenAI API key (optional — enables vector-based memory search via embeddings; without it or `memory.embed_api_key`, LLM-based recall is used) |
 | `brave_search_api_key` | string | Brave Search API key (optional) |
 
 ## Anthropic-compatible endpoint
@@ -3842,7 +4708,8 @@ Setting `ANTHROPIC_BASE_URL` in Nerve's environment is not the same. The CLI
 inherits it, but the direct calls and memU still go to `api.anthropic.com`.
 
 The endpoint must serve `POST /v1/messages`. memU also needs
-`POST /v1/chat/completions`, and model discovery uses `GET /v1/models`. The model
+`POST /v1/chat/completions`, unless `memory.chat_api` is `messages`, and model
+discovery uses `GET /v1/models`. The model
 IDs in `agent.*` and `memory.*` must be ones the endpoint serves, including the
 CLI aliases in `agent.model_aliases`.
 
@@ -3901,9 +4768,23 @@ The proxy binary is automatically downloaded from [CLIProxyAPI](https://github.c
 |-----|------|---------|-------------|
 | `sessions.archive_after_days` | int | `30` | Auto-archive idle/stopped sessions older than this |
 | `sessions.interactive_archive_after_hours` | int | `0` | Auto-close interactive (web/telegram/…) sessions after this many idle hours (`0` = disabled; opt-in). Cron/persistent sessions are unaffected. |
-| `sessions.max_sessions` | int | `500` | Max active (non-archived) sessions before cleanup |
+| `sessions.max_sessions` | int | `500` | Max active (non-archived) sessions before cleanup archives the oldest. The runs of cron jobs and hooks (the System group), the sessions that the agent starts with `session_create`, and the conversations are counted separately: each group keeps up to this many, so the runs of busy jobs and the agent's own sessions do not push a person's conversation out |
 | `sessions.cron_session_mode` | string | `per_run` | `per_run` (unique session per cron run) or `reuse` (shared session per job) |
 | `sessions.sidebar_page_size` | int | `50` | Rows per sidebar request: caps the conversation feed and sizes one lazy Archived/System page. `0` = unlimited (a group loads in a single request). Starred sessions are exempt and always returned in full. |
+| `sessions.spawn.enabled` | bool | `true` | The session tools of the agent (`session_create`, `session_send`, `session_wait`, `session_stop`, `session_list`). Off: no session gets them. See [agent-sessions.md](agent-sessions.md) |
+| `sessions.spawn.max_depth` | int | `1` | How deep spawned sessions nest. `1`: a spawned session cannot start sessions |
+| `sessions.spawn.max_running_per_caller` | int | `4` | Spawned sessions of one caller that run a turn at the same time |
+| `sessions.spawn.max_running` | int | `8` | Spawned sessions of the agent that run a turn at the same time |
+| `sessions.spawn.max_created_per_caller_per_day` | int | `50` | Sessions that one caller can start in 24 hours |
+| `sessions.spawn.max_turns_per_session` | int | `20` | Turns (the first message and each `session_send`) of one spawned session |
+| `sessions.spawn.default_turn_timeout_seconds` | int | `2700` | Wall-clock limit of one turn when `session_create` gives none. Then Nerve stops the turn |
+| `sessions.spawn.max_turn_timeout_seconds` | int | `7200` | The most that `turn_timeout_seconds` can be |
+| `sessions.spawn.max_queue_seconds` | int | `900` | A turn that has not started this long after its message is cancelled |
+| `sessions.spawn.max_wait_seconds` | int | `3600` | The longest wait of one `session_wait` call. Nerve also keeps it 60 s below the runtime's limit for one tool call (about an hour on Claude, `codex.tool_timeout_sec`, `antigravity.tool_timeout_sec`). The agent calls again to wait longer |
+| `sessions.spawn.default_budget_usd` | float | `10` | Budget of a spawned session when `session_create` gives none |
+| `sessions.spawn.max_budget_usd` | float | `500` | The most that `budget_usd` of `session_create` or `session_send` can be |
+| `sessions.spawn.max_daily_budget_usd` | float | `1000` | All spawned sessions of the agent: their spend in the last 24 hours plus the rest of the budget of each running turn stays at or below this |
+| `sessions.spawn.max_caller_budget_usd` | float | `500` | All sessions that one caller started: their spend plus the rest of the budget of each running turn stays at or below this |
 | `sessions.plan_attention_days` | int | `7` | Days a pending plan puts its proposing session in the sidebar's "Needs you" group, counted from the proposal (a new version with `plan_update` starts the count again). `0` = no limit. The Plans page still lists older pending plans. Questions and approvals are not affected: they expire on their own (`notifications.default_expiry_hours`). |
 
 **Starred sessions are exempt from all auto-archival.** A session starred via
@@ -3942,6 +4823,41 @@ Manual commands (run regardless of `enabled`):
 - `nerve db vacuum` rewrites the file to reclaim freed pages. It takes a write
   lock, so stop the daemon first.
 
+## Database
+
+How the daemon reaches `nerve.db`. Both keys are read at startup.
+
+The daemon writes through one connection, which runs one statement at a time.
+The reads that can cover a large part of a table (lists, statistics, scans:
+the session and task lists, the cron page, the notification list, usage and
+MCP statistics, the periodic sweeps) run on separate read-only connections, so
+a long one holds up neither the other statements nor a write. A read on such a
+connection sees everything that was committed when it started. Lookups by key
+and everything inside a transaction stay on the main connection.
+
+While a read is running on a read connection, SQLite cannot restart its
+write-ahead log, so `nerve.db-wal` grows by what is written in that time. The
+writes that follow cut the file back to 64 MiB once no read is running.
+
+The read connections need the write-ahead log. Where SQLite cannot use it for
+the file (some network file systems), every read stays on the main connection.
+
+A statement, or a transaction, that keeps a connection busy for
+`slow_statement_seconds` is logged as a warning with its text, the time and the
+connection (`main` or `read`). The time is measured on the connection itself:
+a statement that only waited behind another one is not logged, the one it
+waited for is. Parameters are never logged.
+
+```
+Slow statement: 5.2 s on the read database connection in 40 calls: SELECT s.* FROM sessions s WHERE ...
+A transaction stayed open for 8.0 s on the main database connection; its first write was: UPDATE tasks SET ...
+```
+
+| Key | Type | Default | Description |
+|-----|------|---------|-------------|
+| `database.read_connections` | int | `2` | Read-only connections for lists, statistics and scans, opened when first needed. Two let a quick list run while a long scan does; more rarely helps, because reads that are busy building rows take turns on Python's interpreter lock. `0` runs every read on the main connection |
+| `database.slow_statement_seconds` | float | `3` | Log a statement or a transaction that keeps a connection busy this long. `0` switches the log off |
+
 ## Cron
 
 | Key | Type | Default | Description |
@@ -3952,10 +4868,11 @@ Manual commands (run regardless of `enabled`):
 
 ## Workflow Runs
 
-Budget-capped multi-agent jobs (Claude harness `Workflow` tool or Codex
-Ultracode) in dedicated tracked sessions. Nerve meters real dollar spend from
-its own usage accounting, warns at `warn_fraction`, and terminates the run at
-100% of budget — the kill is scoped to the run's own session/subprocess. Each
+Budget-capped multi-agent jobs (Claude harness `Workflow` tool, Codex
+Ultracode, or one Antigravity agent) in dedicated tracked sessions. Nerve
+meters real dollar spend from its own usage accounting, warns at
+`warn_fraction`, and terminates the run at 100% of budget — the kill is
+scoped to the run's own session/subprocess. Each
 run keeps a journal under `runs_dir` (`<run-id>/{run.json,events.ndjson,result.md}`).
 Runs do not survive a daemon restart: a startup recovery pass marks orphaned
 active runs `failed` and notifies. See [workflow-runs.md](workflow-runs.md).

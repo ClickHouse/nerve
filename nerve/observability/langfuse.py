@@ -29,6 +29,25 @@ Implementation notes
   in the decoded value too. Span names and span events are not redacted.
   The SDK writes Langfuse metadata attributes as JSON text. They are
   decoded, redacted and encoded again, so they stay JSON text.
+- ``langfuse.sessions: opt_in`` sends only the spans of sessions whose
+  switch is on (session metadata ``langfuse_trace``). A turn that starts
+  with the switch off builds no spans at all: its client reads the SDK's
+  message stream with ``ClaudeSDKClient.receive_messages`` as it was before
+  LangSmith patched the class (:func:`read_untraced`). Building them and
+  dropping them later would cost the process hundreds of MB on a long turn,
+  because LangSmith keeps every model call's span, with the conversation it
+  read, until the turn ends. So switching on takes effect from the next
+  turn. Switching off takes effect at once: the client's span filter
+  decides when each span ends, before redaction, media upload and export.
+  A span is matched to its session by the ``session.id`` attribute.
+  LangSmith starts the child spans of a turn (model calls, tools,
+  sub-agents) on its background thread, with a context that holds only the
+  parent, so only the turn's root span gets the attribute from the
+  propagated context. A span processor copies it from the parent span to
+  each child when the child starts. When the context holds only the
+  parent's span context (LangSmith does this for a run that ended), the id
+  comes from what the processor recorded when the parent ended. A span
+  with no session id is dropped.
 
 Failure mode
 ------------
@@ -45,7 +64,9 @@ import json
 import logging
 import os
 import re
-from collections.abc import Mapping
+import threading
+from collections import OrderedDict
+from collections.abc import Iterable, Mapping
 from contextlib import ExitStack, contextmanager
 from datetime import datetime, timezone
 from typing import Any, Iterator
@@ -53,6 +74,25 @@ from typing import Any, Iterator
 logger = logging.getLogger(__name__)
 
 REDACTED = "[REDACTED]"
+
+# Values of ``langfuse.sessions``: trace every session, or only the sessions
+# whose switch is on.
+SESSIONS_ALL = "all"
+SESSIONS_OPT_IN = "opt_in"
+
+# Session metadata key of a session's tracing switch: ``true`` is on, anything
+# else (the key absent included) is off. Read only in ``opt_in`` mode.
+TRACE_METADATA_KEY = "langfuse_trace"
+
+# The span attribute that holds the Nerve session id. ``propagate_attributes``
+# writes it (the SDK's ``LangfuseOtelSpanAttributes.TRACE_SESSION_ID``).
+_SESSION_ID_ATTRIBUTE = "session.id"
+
+# The most ended spans for which the session id span processor keeps the
+# session id. LangSmith starts the late children of a run soon after the run
+# ends, and each lookup makes the parent the newest record. A span whose
+# parent is no longer kept gets no session id, so the filter drops it.
+_SPAN_SESSIONS_MAX = 4096
 
 # Return value of ``_decode_json`` for text that is not JSON.
 _NOT_JSON = object()
@@ -83,6 +123,21 @@ _auth_ok: bool = False
 _usage_rewriter: bool = False
 _client: Any = None
 
+# ``langfuse.sessions``, resolved. ``all`` until ``init_langfuse`` reads it.
+_session_mode: str = SESSIONS_ALL
+# Ids of the sessions whose switch is on. Replaced, never changed in place:
+# the span filter reads it on the threads that end spans, without a lock.
+_traced_sessions: frozenset[str] = frozenset()
+_traced_sessions_lock = threading.Lock()
+# What the span filter decided since start, for the spans the SDK's default
+# filter lets through.
+_spans_sent: int = 0
+_spans_dropped: int = 0
+_span_counts_lock = threading.Lock()
+# ``ClaudeSDKClient.receive_messages`` from before LangSmith patched the class
+# (``opt_in`` only): a turn of an untraced session reads the stream with it.
+_unpatched_receive_messages: Any = None
+
 
 def is_enabled() -> bool:
     """Return True when Langfuse tracing is active."""
@@ -95,6 +150,11 @@ def get_status() -> dict[str, Any]:
     ``project_id`` is None until the startup key check reaches the host.
     The UI needs it to link to a session, because Langfuse UI routes start
     with ``/project/<id>``.
+
+    ``mode`` is ``langfuse.sessions``. ``traced_sessions`` counts the
+    sessions whose switch is on. ``spans_sent`` and ``spans_dropped`` count,
+    since start, the spans the session filter passed on for export and the
+    ones it dropped.
     """
     return {
         "enabled": _enabled,
@@ -103,7 +163,168 @@ def get_status() -> dict[str, Any]:
         "auth_ok": _auth_ok,
         "last_flush_at": _last_flush_at,
         "usage_rewriter": _usage_rewriter,
+        "mode": _session_mode,
+        "traced_sessions": len(_traced_sessions),
+        "spans_sent": _spans_sent,
+        "spans_dropped": _spans_dropped,
     }
+
+
+def resolve_session_mode(value: Any) -> str:
+    """``langfuse.sessions`` as one of the two modes.
+
+    ``all`` traces every session; ``opt_in`` only the sessions whose switch is
+    on. Any other value, an empty one included, is ``opt_in``, so that a typo
+    cannot turn tracing on for every session.
+    """
+    text = str(value).strip().lower() if value is not None else ""
+    if text in (SESSIONS_ALL, SESSIONS_OPT_IN):
+        return text
+    logger.warning(
+        "Langfuse: unknown langfuse.sessions value %r — only sessions whose "
+        "tracing switch is on are traced (opt_in)", value,
+    )
+    return SESSIONS_OPT_IN
+
+
+def session_mode() -> str:
+    """``langfuse.sessions`` as resolved at startup: ``all`` or ``opt_in``."""
+    return _session_mode
+
+
+def set_traced_sessions(session_ids: Iterable[str]) -> None:
+    """Replace the set of sessions whose switch is on (startup load)."""
+    global _traced_sessions
+    with _traced_sessions_lock:
+        _traced_sessions = frozenset(str(sid) for sid in session_ids if sid)
+
+
+def set_session_traced(session_id: str, traced: bool) -> None:
+    """Turn one session's switch on or off for the span filter.
+
+    Takes effect for every span that ends after the call, also in a turn
+    that is running.
+    """
+    global _traced_sessions
+    with _traced_sessions_lock:
+        if traced:
+            _traced_sessions = _traced_sessions | {session_id}
+        else:
+            _traced_sessions = _traced_sessions - {session_id}
+
+
+def session_traced(session_id: str | None) -> bool:
+    """Whether the spans of this session are sent now."""
+    if not _enabled or not session_id:
+        return False
+    return _session_mode == SESSIONS_ALL or session_id in _traced_sessions
+
+
+def read_untraced(sdk_client: Any, session_id: str | None) -> bool:
+    """Make a turn of an untraced session build no spans.
+
+    With ``langfuse.sessions: opt_in``, when *session_id*'s switch is off as
+    its turn starts, *sdk_client* (a ``ClaudeSDKClient``) reads this turn's
+    stream with ``receive_messages`` as it was before LangSmith patched the
+    class: LangSmith opens no trace, so no span of the turn exists. Its tool
+    hooks find no open trace and return at once. A switch turned on during
+    such a turn applies from the next one.
+
+    Returns True when it did; then call :func:`end_untraced` with the client
+    once the turn's reading ends. False (nothing changed): Langfuse is off,
+    the mode is ``all``, the session is traced, or the unpatched reader was
+    not kept.
+    """
+    if (
+        not _enabled
+        or _session_mode != SESSIONS_OPT_IN
+        or _unpatched_receive_messages is None
+        or session_traced(session_id)
+    ):
+        return False
+    try:
+        # An instance attribute wins over the class's patched method, and
+        # ``receive_response`` reads ``self.receive_messages``.
+        sdk_client.receive_messages = _unpatched_receive_messages.__get__(sdk_client)
+    except Exception as e:  # noqa: BLE001 — then the turn is traced and filtered
+        logger.debug("Langfuse: untraced reader not set (%s)", e)
+        return False
+    return True
+
+
+def end_untraced(sdk_client: Any) -> None:
+    """Undo :func:`read_untraced` on *sdk_client*."""
+    try:
+        del sdk_client.receive_messages
+    except AttributeError:
+        pass
+
+
+def _keep_unpatched_reader() -> None:
+    """Keep ``ClaudeSDKClient.receive_messages`` before LangSmith patches it."""
+    global _unpatched_receive_messages
+    try:
+        import claude_agent_sdk
+    except ImportError:
+        return
+    cls = getattr(claude_agent_sdk, "ClaudeSDKClient", None)
+    if cls is None:
+        return
+    if getattr(cls, "_langsmith_instrumented", False):
+        logger.warning(
+            "Langfuse: ClaudeSDKClient was patched before Nerve could keep its "
+            "reader — sessions with tracing off build spans that are then dropped",
+        )
+        return
+    _unpatched_receive_messages = cls.receive_messages
+
+
+async def load_traced_sessions(db: Any) -> None:
+    """Load the sessions whose switch is on from the database.
+
+    A failure is logged and leaves the set empty: no session is traced until
+    its switch is turned on again.
+    """
+    try:
+        session_ids = await db.session_ids_with_metadata_flag(TRACE_METADATA_KEY)
+    except Exception as e:
+        logger.warning(
+            "Langfuse: could not read the sessions with tracing on (%s) — "
+            "none is traced until its switch is turned on again",
+            type(e).__name__,
+        )
+        session_ids = []
+    set_traced_sessions(session_ids)
+    if _session_mode == SESSIONS_OPT_IN:
+        logger.info("Langfuse: tracing is on for %d session(s)", len(_traced_sessions))
+
+
+def _count_span(sent: bool) -> None:
+    global _spans_sent, _spans_dropped
+    with _span_counts_lock:
+        if sent:
+            _spans_sent += 1
+        else:
+            _spans_dropped += 1
+
+
+def _session_allows(span: Any) -> bool:
+    """The session part of the span filter, for a span the SDK would send.
+
+    The SDK also asks its filter when a span starts, to mark the trace's
+    root. That answer ignores the session: then the turn's root stays the
+    root of a trace whose switch was turned on during the turn. The answer
+    that counts is the one when the span ends (it has an ``end_time``).
+    """
+    if getattr(span, "end_time", None) is None:
+        return True
+    if _session_mode == SESSIONS_ALL:
+        allowed = True
+    else:
+        session_id = (getattr(span, "attributes", None) or {}).get(_SESSION_ID_ATTRIBUTE)
+        allowed = isinstance(session_id, str) and session_id in _traced_sessions
+    _count_span(allowed)
+    return allowed
 
 
 def init_langfuse(config: Any) -> bool:
@@ -114,11 +335,13 @@ def init_langfuse(config: Any) -> bool:
     not be able to take down the gateway.
     """
     global _enabled, _host, _project_id, _redact_patterns, _auth_ok
-    global _usage_rewriter, _client
+    global _usage_rewriter, _client, _session_mode
 
     lf = getattr(config, "langfuse", None)
     if lf is None:
         return False
+
+    _session_mode = resolve_session_mode(getattr(lf, "sessions", SESSIONS_ALL))
 
     public_key = (getattr(lf, "public_key", "") or "").strip()
     secret_key = (getattr(lf, "secret_key", "") or "").strip()
@@ -148,7 +371,7 @@ def init_langfuse(config: Any) -> bool:
     export_ready = False
 
     def should_export_span(span: Any) -> bool:
-        return export_ready and is_default_export_span(span)
+        return export_ready and is_default_export_span(span) and _session_allows(span)
 
     try:
         client = Langfuse(
@@ -173,6 +396,19 @@ def init_langfuse(config: Any) -> bool:
         )
         _shutdown_quietly(client)
         return False
+
+    if _session_mode == SESSIONS_OPT_IN:
+        # Without the session id on child spans, the filter would send only
+        # the root span of a traced session's turn.
+        try:
+            _install_session_propagation(client)
+        except Exception as e:
+            logger.warning(
+                "Langfuse: session filter setup failed (%s) — observability "
+                "disabled", type(e).__name__,
+            )
+            _shutdown_quietly(client)
+            return False
 
     # Key check: the same request as ``Langfuse.auth_check()``, which also
     # returns the project id for the UI deep link.
@@ -232,6 +468,8 @@ def init_langfuse(config: Any) -> bool:
     # Wrap Claude Agent SDK. Failure here disables agent tracing but doesn't
     # disable the rest — direct Anthropic instrumentation still covers
     # session titles and memU's Anthropic calls.
+    if _session_mode == SESSIONS_OPT_IN:
+        _keep_unpatched_reader()
     try:
         from langsmith.integrations.claude_agent_sdk import (
             configure_claude_agent_sdk,
@@ -258,7 +496,8 @@ def init_langfuse(config: Any) -> bool:
     _enabled = True
     _host = host
     logger.info(
-        "Langfuse: enabled (host=%s, project=%s)", host, _project_id or "unverified",
+        "Langfuse: enabled (host=%s, project=%s, sessions=%s)",
+        host, _project_id or "unverified", _session_mode,
     )
     return True
 
@@ -522,6 +761,129 @@ def _install_redaction(client: Any) -> None:
     )
 
 
+class _SpanSessions:
+    """The session id of each recent span, for at most ``max_spans`` spans.
+
+    Each span that ends with a session id records it under its span. A
+    lookup moves the span to the newest record, and when the map is full,
+    the span with the oldest record goes first. Thread-safe: spans start
+    and end on the event loop and on LangSmith's background thread.
+    """
+
+    def __init__(self, max_spans: int) -> None:
+        self._max_spans = max_spans
+        self._ids: OrderedDict[tuple[int, int], str] = OrderedDict()
+        self._lock = threading.Lock()
+
+    def get(self, key: tuple[int, int]) -> str | None:
+        with self._lock:
+            session_id = self._ids.get(key)
+            if session_id is not None:
+                self._ids.move_to_end(key)
+            return session_id
+
+    def record(self, key: tuple[int, int], session_id: str) -> None:
+        with self._lock:
+            self._ids[key] = session_id
+            self._ids.move_to_end(key)
+            while len(self._ids) > self._max_spans:
+                self._ids.popitem(last=False)
+
+    def __len__(self) -> int:
+        with self._lock:
+            return len(self._ids)
+
+
+def _span_key(span: Any) -> tuple[int, int] | None:
+    """The trace id and span id of a span of this process, or None.
+
+    None for an invalid span context, and for a remote one: a span context
+    from another process (or from a header) is not a span that this
+    processor saw end.
+    """
+    context = span.get_span_context()
+    if context is None or not context.is_valid or context.is_remote:
+        return None
+    return (context.trace_id, context.span_id)
+
+
+def _copy_parent_session_id(
+    span: Any, parent_context: Any, span_sessions: _SpanSessions,
+) -> None:
+    """Give a starting span its parent span's session id, if it has no
+    ``session.id`` attribute.
+
+    ``propagate_attributes`` puts the session id on the spans that start in
+    its context. LangSmith starts a child span on its background thread, with
+    a context that holds only the parent, so the child starts without one.
+    If that context holds the live parent span, the id comes from its
+    attributes. If it holds only the parent's span context (LangSmith does
+    this for a run that ended), the id comes from the record that
+    :func:`_record_session_id` made when the parent ended.
+
+    Never raises: OpenTelemetry calls span processors without a guard, on
+    the thread that starts the span.
+    """
+    try:
+        attributes = getattr(span, "attributes", None)
+        if attributes is not None and _SESSION_ID_ATTRIBUTE in attributes:
+            return
+        from opentelemetry import trace as otel_trace
+
+        parent = otel_trace.get_current_span(parent_context)
+        session_id = _session_id_of(parent)
+        if session_id is None:
+            parent_key = _span_key(parent)
+            if parent_key is not None:
+                session_id = span_sessions.get(parent_key)
+        if session_id is not None:
+            span.set_attribute(_SESSION_ID_ATTRIBUTE, session_id)
+    except Exception as e:
+        logger.debug("Langfuse: session id copy failed (%s)", e)
+
+
+def _record_session_id(span: Any, span_sessions: _SpanSessions) -> None:
+    """Record the session id of an ending span, for its children that start
+    after it ended. The attributes of an ended span do not change. Never
+    raises, as :func:`_copy_parent_session_id`."""
+    try:
+        session_id = _session_id_of(span)
+        key = _span_key(span)
+        if session_id is not None and key is not None:
+            span_sessions.record(key, session_id)
+    except Exception as e:
+        logger.debug("Langfuse: session id record failed (%s)", e)
+
+
+def _session_id_of(span: Any) -> str | None:
+    """The session id attribute of a span, or None. A ``NonRecordingSpan``
+    has no attributes."""
+    value = (getattr(span, "attributes", None) or {}).get(_SESSION_ID_ATTRIBUTE)
+    return value if isinstance(value, str) and value else None
+
+
+def _install_session_propagation(client: Any) -> None:
+    """Add the span processor that copies session ids to child spans.
+
+    It goes on the client's tracer provider, after the Langfuse span
+    processor. The order does not matter for the filter: a child span gets
+    the id when it starts, and the filter reads it when the span ends.
+    """
+    from opentelemetry.sdk.trace import SpanProcessor
+
+    class _SessionIdProcessor(SpanProcessor):
+        def __init__(self) -> None:
+            self._span_sessions = _SpanSessions(_SPAN_SESSIONS_MAX)
+
+        def on_start(self, span: Any, parent_context: Any = None) -> None:
+            _copy_parent_session_id(span, parent_context, self._span_sessions)
+
+        def on_end(self, span: Any) -> None:
+            _record_session_id(span, self._span_sessions)
+
+    client._resources.tracer_provider.add_span_processor(_SessionIdProcessor())
+
+
 @contextmanager
 def attributes(
     *,
@@ -532,7 +894,8 @@ def attributes(
 ) -> Iterator[None]:
     """Wrap a block so OTEL spans inside it carry these Langfuse attributes.
 
-    No-op when Langfuse is disabled. Setup failures (missing optional
+    With a session id, the LangSmith runs of the block start a new trace
+    (:func:`_start_langsmith_trace`). No-op when Langfuse is disabled. Setup failures (missing optional
     package, ``propagate_attributes`` raising on bad kwargs) are logged
     and the block runs without propagation. Exceptions thrown into the
     yielded block (e.g. ``asyncio.TimeoutError`` from the engine's idle-
@@ -576,7 +939,48 @@ def attributes(
             logger.debug(
                 "Langfuse propagate_attributes failed (%s) — continuing", e,
             )
+        if session_id:
+            _start_langsmith_trace(stack)
         yield
+
+
+@contextmanager
+def new_langsmith_trace() -> Iterator[None]:
+    """Wrap a block so its LangSmith runs, and those of the tasks that it
+    starts, have no LangSmith parent. No-op when Langfuse is disabled.
+
+    For the connection of a Claude client: the SDK starts the task that runs
+    the client's hooks there, and the tool runs of the hooks take their
+    parent from that task's context when the turn has no run (an untraced
+    turn).
+    """
+    if not _enabled:
+        yield
+        return
+    with ExitStack() as stack:
+        _start_langsmith_trace(stack)
+        yield
+
+
+def _start_langsmith_trace(stack: ExitStack) -> None:
+    """Make the LangSmith runs of a block start a new trace.
+
+    A tool of one session can start a turn of another session in a new task
+    (a plan revision does). The task inherits the LangSmith context of the
+    tool call, which has the tool's run as the parent. LangSmith then starts
+    the turn's runs as children of that run, in a context without the turn's
+    session id, so the turn would get the other session's id.
+
+    ``tracing_context`` sets each of its keys. The client of the context
+    stays; Nerve sets no other key. Errors are logged, never raised.
+    """
+    try:
+        from langsmith.run_helpers import get_tracing_context, tracing_context
+
+        client = get_tracing_context().get("client")
+        stack.enter_context(tracing_context(parent=False, client=client))
+    except Exception as e:
+        logger.debug("Langfuse: new LangSmith trace failed (%s)", e)
 
 
 def redact(text: str) -> str:

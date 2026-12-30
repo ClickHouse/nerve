@@ -2,8 +2,10 @@
 
 In external mode the gateway names the person behind each request and each
 WebSocket upgrade in the ``X-Nerve-Actor-Context`` header: a compact JWS that
-the gateway signs with Ed25519 (``EdDSA``) and a ``kid``. With
-``auth.external.gateway_jwks_file`` set, Nerve acts as that person only when
+the gateway signs with Ed25519 (``EdDSA``) and a ``kid``. On the MCP endpoint,
+the header can name another agent instead of a person (``actor_kind``
+``agent``, see :func:`check_actor_kind`). With
+``auth.external.gateway_jwks_file`` set, Nerve acts as that actor only when
 the signature verifies with a key from that file and the claims name this
 tenant and agent, the method and target of this request, and a time within
 the assertion's lifetime. Each assertion is accepted once. Each check here is
@@ -31,6 +33,8 @@ from typing import Any
 from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 
+from nerve.identity import ACTOR_KIND_AGENT, ACTOR_KIND_HUMAN
+
 logger = logging.getLogger(__name__)
 
 ACTOR_CONTEXT_TYPE = "nerve-actor-context+jws"
@@ -43,6 +47,11 @@ MAXIMUM_TOKEN_BYTES = 8 * 1024
 MAXIMUM_KID_BYTES = 128
 # Assertion IDs remembered at one time. A full cache forgets the oldest.
 MAXIMUM_REMEMBERED_ASSERTIONS = 10_000
+
+# The ``source`` and ``authentication_method`` of an assertion that names
+# another agent: the gateway admitted it over an agent link, with the token
+# of that link. An assertion of another kind never has this pair.
+AGENT_CREDENTIAL: tuple[str, str] = ("agent_link", "agent_token")
 
 # JWK members that hold private or symmetric key material (RFC 7518, RFC 8037).
 PRIVATE_KEY_MEMBERS = frozenset({"d", "p", "q", "dp", "dq", "qi", "oth", "k"})
@@ -180,8 +189,7 @@ class ActorContextVerifier:
             raise AssertionRejected("assertion signer_id is not this agent's")
         if claims.get("audience") != self._audience:
             raise AssertionRejected("assertion audience is not this agent's")
-        if claims.get("actor_kind") != "human":
-            raise AssertionRejected("assertion actor_kind is not human")
+        check_actor_kind(claims)
 
         binding = claims.get("request_binding")
         if not isinstance(binding, dict):
@@ -251,6 +259,25 @@ class ActorContextVerifier:
             self.reload_keys()
         except KeyFileError as error:
             logger.warning("The gateway's actor key file reread failed: %s", error)
+
+
+def check_actor_kind(claims: dict[str, Any]) -> None:
+    """Raise unless the ``actor_kind`` of *claims* fits their credential.
+
+    A person (``human``) and another agent (``agent``) pass. An agent passes
+    only with :data:`AGENT_CREDENTIAL` as its ``source`` and
+    ``authentication_method``, and a person never with that pair.
+    """
+    kind = claims.get("actor_kind")
+    if kind not in (ACTOR_KIND_HUMAN, ACTOR_KIND_AGENT):
+        raise AssertionRejected("assertion actor_kind is not human or agent")
+    agent_credential = (
+        claims.get("source"), claims.get("authentication_method"),
+    ) == AGENT_CREDENTIAL
+    if kind == ACTOR_KIND_AGENT and not agent_credential:
+        raise AssertionRejected("assertion actor_kind is agent without an agent link")
+    if kind == ACTOR_KIND_HUMAN and agent_credential:
+        raise AssertionRejected("assertion actor_kind is human with an agent link")
 
 
 def _base64url(segment: str) -> bytes | None:
@@ -344,12 +371,14 @@ def parse_key_set(body: bytes, *, source: str = "key file") -> dict[str, Ed25519
 
 __all__ = [
     "ACTOR_CONTEXT_TYPE",
+    "AGENT_CREDENTIAL",
     "CLOCK_SKEW_SECONDS",
     "MAXIMUM_LIFETIME_SECONDS",
     "ActorContextVerifier",
     "AssertionRejected",
     "KeyFileError",
     "KeysUnavailable",
+    "check_actor_kind",
     "parse_key_set",
     "read_key_file",
 ]

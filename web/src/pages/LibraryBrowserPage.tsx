@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useId, useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useNavigate, useSearchParams } from 'react-router-dom';
 import { ArrowLeft, Search, FileText, Tag } from '../components/ui/icons';
 import { Badge, Button, IconButton, Modal, TextArea, TextField } from '../components/ui';
 import {
@@ -33,6 +33,13 @@ function stateLabel(item: { installed_by: LibraryInstalledBy | null }): string |
 
 function usedBy(agents: number): string {
   return `Used by ${agents} ${agents === 1 ? 'agent' : 'agents'}`;
+}
+
+/** A size in bytes for a person: bytes below 1 KiB, else KiB with one
+ * decimal. */
+function formatSize(bytes: number): string {
+  if (bytes < 1024) return `${bytes} ${bytes === 1 ? 'byte' : 'bytes'}`;
+  return `${(bytes / 1024).toFixed(1)} KiB`;
 }
 
 const LOCKED_NOTE = 'This instance is locked: a person cannot add or remove library skills here.';
@@ -143,7 +150,9 @@ function ResultCard({ item, changesAllowed, onOpen, onChanged, noteId }: {
   );
 }
 
-/** The files of an item, read only: the viewer of the skill detail page. */
+/** The files of an item, read only: the viewer of the skill detail page.
+ * A text file (also an SVG) shows as its source text; an image shows its
+ * size only. */
 function ItemDetail({ id, agents, changesAllowed, onClose, onChanged }: {
   id: string;
   /** The use count of the result that opened the detail. The detail of an
@@ -228,7 +237,12 @@ function ItemDetail({ id, agents, changesAllowed, onClose, onChanged }: {
                 </Button>
               ))}
             </div>
-            {file && (
+            {file?.binary && (
+              <p className="text-xs text-text-muted">
+                Binary file, {formatSize(file.size)}. It cannot be shown here.
+              </p>
+            )}
+            {file && !file.binary && (
               <TextArea
                 readOnly
                 value={file.content}
@@ -257,6 +271,19 @@ export function LibraryBrowserPage() {
   const [error, setError] = useState<string | null>(null);
   const [searching, setSearching] = useState(false);
   const [open, setOpen] = useState<{ id: string; agents: number | null } | null>(null);
+  // `?item=<id>` opens the detail of that item (a link from a chat card).
+  const [searchParams, setSearchParams] = useSearchParams();
+  const linkedItem = searchParams.get('item');
+  const shown = open ?? (linkedItem ? { id: linkedItem, agents: null } : null);
+  const closeDetail = () => {
+    setOpen(null);
+    if (linkedItem !== null) {
+      setSearchParams(params => {
+        params.delete('item');
+        return params;
+      }, { replace: true });
+    }
+  };
   const [reload, setReload] = useState(0);
   const noteId = useId();
   const searchId = useId();
@@ -423,12 +450,12 @@ export function LibraryBrowserPage() {
         )}
       </div>
 
-      {open && (
+      {shown && (
         <ItemDetail
-          id={open.id}
-          agents={open.agents}
+          id={shown.id}
+          agents={shown.agents}
           changesAllowed={changesAllowed}
-          onClose={() => setOpen(null)}
+          onClose={closeDetail}
           onChanged={changed}
         />
       )}

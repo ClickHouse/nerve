@@ -694,6 +694,7 @@ async def test_a_person_creates_and_forks_sessions_for_themselves(install):
             "/api/chat", headers=install.headers("bob"), json={"message": "hi"},
         )
         await install.db.update_session_fields(created["id"], {"sdk_session_id": "native-1"})
+        install.engine._backends["claude"].validate_resume_target = lambda *_: True
         fork = (await client.post(
             "/api/sessions/fork", headers=install.headers("bob"),
             json={"source_session_id": created["id"]},
@@ -882,6 +883,7 @@ async def test_run_later_and_fork_keep_who_wrote_each_message(install):
             json={"session_id": session_id, "message": "later", "delay": "none"},
         )
         await install.db.update_session_fields(session_id, {"sdk_session_id": "native-1"})
+        install.engine._backends["claude"].validate_resume_target = lambda *_: True
         fork = await client.post(
             "/api/sessions/fork", headers=install.headers("bob"),
             json={"source_session_id": session_id},

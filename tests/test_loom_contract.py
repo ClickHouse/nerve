@@ -140,6 +140,7 @@ async def test_the_calls_on_the_wire_match_loom_schemas(wired) -> None:
 
     await memory.startup_recall("which editor do I use", limit=5)
     await memory.startup_recall("nothing matches this", limit=5)  # the search fallback
+    await memory.code_indexes()
     await memory.memorize_conversation("sess-1", _messages(450, datetime(2026, 10, 18, tzinfo=UTC)))
     await memory.get_health()
 

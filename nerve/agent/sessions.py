@@ -21,9 +21,12 @@ from datetime import datetime, timedelta, timezone
 from enum import StrEnum
 from typing import Any, Awaitable, Callable, Literal
 
+from nerve.agent.context_window import METADATA_KEY as CONTEXT_WINDOW_METADATA_KEY
+from nerve.agent.context_window import session_context_window
 from nerve.agent.effort import METADATA_KEY as EFFORT_METADATA_KEY
 from nerve.agent.effort import session_effort
 from nerve.db import Database
+from nerve.db.sessions import CAP_GROUPS
 from nerve.identity import (
     CAUSE_FROM_ACTOR,
     UNATTRIBUTED,
@@ -78,8 +81,8 @@ class SessionStatus(StrEnum):
 # registry maps it to the end reason of the agents that ran on the client.
 ClientGoneReason = Literal[
     "process_exit", "process_ended", "model_switch", "effort_switch",
-    "force_stop", "archived", "deleted", "hung_runtime", "idle_reap",
-    "gateway_restart",
+    "context_window_switch", "force_stop", "archived", "deleted",
+    "hung_runtime", "idle_reap", "gateway_restart",
 ]
 # What ``interrupt_turn`` did.
 InterruptOutcome = Literal["stopped", "not_running", "not_stopped", "killed"]
@@ -194,12 +197,14 @@ class SessionManager:
         actor: Actor | None,
         cause: CauseArg = CAUSE_FROM_ACTOR,
         origin: Origin | None = None,
+        parent_session_id: str | None = None,
     ) -> dict:
         """Get an existing session or create a new one.
 
-        ``actor``, ``cause`` and ``origin`` (the trigger and origin details,
-        see :mod:`nerve.session_origin`) are only used when a row is actually
-        created.
+        ``actor``, ``cause``, ``origin`` (the trigger and origin details,
+        see :mod:`nerve.session_origin`) and ``parent_session_id`` (the
+        session that it nests under in the sidebar) are only used when a row
+        is actually created.
         An existing session keeps the creator and the cause it was stamped
         with, so re-resolving a session someone else started never
         re-attributes it. ``actor`` is required keyword-only, like the store
@@ -209,6 +214,7 @@ class SessionManager:
         if not session:
             session = await self._create_session(
                 session_id, title=title, source=source, metadata=metadata,
+                parent_session_id=parent_session_id,
                 backend=backend, model=model, cwd=cwd, actor=actor, cause=cause,
                 origin=origin,
             )
@@ -851,16 +857,22 @@ class SessionManager:
 
         fork_id = f"fork-{str(uuid.uuid4())[:8]}"
         fork_title = title or f"Fork of {parent.get('title', source_session_id)}"
-        # The fork runs like its source: same backend, model, cwd and effort.
-        parent_effort = session_effort(parent)
+        # The fork runs like its source: same backend, model, cwd, effort and
+        # context window.
+        inherited = {
+            EFFORT_METADATA_KEY: session_effort(parent),
+            CONTEXT_WINDOW_METADATA_KEY: session_context_window(parent),
+        }
 
         session = await self._create_session(
             fork_id,
             title=fork_title,
-            source=source or parent.get("source", "web"),
-            metadata=(
-                {EFFORT_METADATA_KEY: parent_effort} if parent_effort else None
+            # A fork of a session that another session started is a
+            # person's chat, without the limits of a spawned session.
+            source=source or (
+                "web" if parent.get("source") == "agent" else parent.get("source", "web")
             ),
+            metadata={k: v for k, v in inherited.items() if v} or None,
             parent_session_id=source_session_id,
             forked_from_message=at_message_id,
             backend=parent.get("backend") or "claude",
@@ -905,12 +917,15 @@ class SessionManager:
 
     async def create_cron_session(
         self, job_id: str, run_id: str | None = None, *, actor: Actor | None,
-        cause: CauseArg = CAUSE_FROM_ACTOR,
+        cause: CauseArg = CAUSE_FROM_ACTOR, backend: str | None = None,
     ) -> dict:
         """Create an isolated session for a single cron run.
 
         When run_id is provided, each run gets its own session to prevent
         unbounded message accumulation.
+
+        ``backend`` is the backend the job names; ``None`` is the cron
+        backend of the config.
 
         ``actor`` is the agent's system principal in production because a
         scheduled run is the instance's own work, regardless of who wrote the
@@ -923,7 +938,7 @@ class SessionManager:
             session_id = f"cron:{job_id}"
         return await self.get_or_create(
             session_id, title=f"Cron: {job_id}", source="cron", actor=actor,
-            cause=cause, origin=cron_origin(job_id),
+            cause=cause, origin=cron_origin(job_id), backend=backend,
         )
 
     async def create_hook_session(
@@ -940,6 +955,11 @@ class SessionManager:
     #  Messages (delegate to DB)                                           #
     # ------------------------------------------------------------------ #
 
+    async def add_messages(self, session_id: str, rows: list[dict]) -> list[int]:
+        """Add several messages in one transaction: all of them or none (see
+        :meth:`nerve.db.messages.MessageStore.add_messages`)."""
+        return await self.db.add_messages(session_id, rows)
+
     async def add_message(
         self,
         session_id: str,
@@ -952,8 +972,12 @@ class SessionManager:
         bump_updated_at: bool = True,
         *,
         actor: Actor | None,
+        created_at: str | None = None,
     ) -> int:
         """Add a message to a session's history.
+
+        ``created_at``: the row's time in the database's own format
+        (``YYYY-MM-DD HH:MM:SS``, UTC; rows sort by it). Default: now.
 
         ``actor`` is the principal whose input this row records, or ``None``
         for assistant and tool output. See
@@ -967,6 +991,7 @@ class SessionManager:
             session_id, role, content, channel=channel,
             thinking=thinking, blocks=blocks,
             native_turn_id=native_turn_id,
+            created_at=created_at,
             bump_updated_at=bump_updated_at,
             actor=actor,
         )
@@ -1356,8 +1381,12 @@ class SessionManager:
         max-session overflow eviction) and are off-budget for the
         ``max_sessions`` cap — they are neither counted toward it nor evicted,
         so the cap governs only cap-eligible (non-starred) sessions. A starred
-        session is kept until it is explicitly unstarred or deleted. Returns
-        cleanup statistics.
+        session is kept until it is explicitly unstarred or deleted. The cap
+        holds for the conversations, the system sessions (the runs of cron
+        jobs and hooks) and the spawned sessions (started by the agent's
+        session tools) separately: each group keeps up to ``max_sessions``
+        sessions and loses its own oldest beyond that.
+        Returns cleanup statistics.
         """
         now = datetime.now(timezone.utc)
         # Automatic archives are Nerve's own work.
@@ -1403,15 +1432,20 @@ class SessionManager:
             if await _archive(s["id"], "stale"):
                 archived_stale += 1
 
-        # Enforce max session count (archive oldest beyond limit). Starred
+        # Enforce max session count (archive oldest beyond limit). The cap
+        # counts the conversations, the system sessions (the runs of cron
+        # jobs and hooks) and the spawned sessions (started by the agent's
+        # session tools) each by themselves, and cuts each group by its own
+        # oldest sessions: the runs of busy jobs and the sessions that the
+        # agent starts then never push a person's conversation out. Starred
         # sessions are off-budget: excluded from the count and never evicted,
         # so the cap governs only cap-eligible (non-starred) sessions.
-        count = await self.db.count_active_sessions(exclude_starred=True)
         overflow = 0
-        if count > max_sessions:
-            excess = await self.db.get_oldest_sessions(
-                count - max_sessions,
-            )
+        for group in CAP_GROUPS:
+            count = await self.db.count_active_sessions(exclude_starred=True, group=group)
+            if count <= max_sessions:
+                continue
+            excess = await self.db.get_oldest_sessions(count - max_sessions, group=group)
             for s in excess:
                 if await _archive(s["id"], "overflow"):
                     overflow += 1

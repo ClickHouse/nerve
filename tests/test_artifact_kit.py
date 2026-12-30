@@ -353,8 +353,8 @@ class TestKitRule:
 class TestTheBuild:
     def test_the_build_and_the_runtime_have_the_same_kit_names(self):
         files = json.loads(FILES_JSON.read_text())
-        assert set(files["scripts"]) | set(files["styles"]) == KIT_FILES
-        for source in [*files["scripts"].values(), *files["styles"].values()]:
+        assert set(files["scripts"]) | set(files["styles"]) | set(files["tailwind"]) == KIT_FILES
+        for source in [*files["scripts"].values(), *files["styles"].values(), *files["tailwind"].values()]:
             assert (REPO / "web" / source).is_file(), source
 
     def test_the_pages_check_the_limits_of_the_runtime(self):
@@ -395,9 +395,13 @@ class TestTheBuild:
             "http://www.w3.org/", "https://react.dev/errors/",
             "https://github.com/syntax-tree/hast-util-to-jsx-runtime", "https://github.com/highlightjs/highlight.js/",
         )
+        # The license line of Tailwind at the top of a compiled stylesheet.
+        stylesheet_addresses = {"https://tailwindcss.com"}
         for path in BUILT_KIT.iterdir():
             text = path.read_text()
             for address in re.findall(r"(?:https?:)?//[a-z0-9.-]+\.[a-z]{2,}[^\s\"'`)]*", text, re.IGNORECASE):
+                if path.suffix == ".css" and address in stylesheet_addresses:
+                    continue
                 assert address.startswith(allowed), (path.name, address)
             if path.suffix == ".css":
                 assert "@import" not in text and not re.search(r"url\((?!\s*[\"']?data:)", text), path.name

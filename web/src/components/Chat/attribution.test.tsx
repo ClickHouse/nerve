@@ -1,4 +1,5 @@
-import { act, render, screen, waitFor } from '@testing-library/react';
+import { act, render as renderAlone, screen, waitFor } from '@testing-library/react';
+import type { ReactElement } from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ActorRef } from '../../api/client';
 import type { ChatMessage } from '../../types/chat';
@@ -76,6 +77,10 @@ const { useAuthStore, selfActorId } = await import('../../stores/authStore');
 const { useChatStore } = await import('../../stores/chatStore');
 const { handleUserMessage } = await import('../../stores/handlers/sessionHandlers');
 const { MessageList } = await import('./MessageList');
+const { AppMessageView } = await import('./view/AppMessageView');
+
+// The message components take the environment of the app from its provider.
+const render = (ui: ReactElement) => renderAlone(ui, { wrapper: AppMessageView });
 
 const listActors = api.listActors as unknown as ReturnType<typeof vi.fn>;
 const ALICE = 'actor-alice';

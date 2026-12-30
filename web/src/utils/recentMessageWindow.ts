@@ -1,5 +1,9 @@
 import type { ChatMessage } from '../types/chat';
 
+/** The messages and blocks of the window that a chat mounts when it opens. */
+export const RECENT_MESSAGES = 30;
+export const RECENT_BLOCKS = 400;
+
 /**
  * Start index of a bounded tail of already-loaded messages. Bound both
  * messages and blocks: one agent turn may contain thousands of tool calls.
@@ -8,8 +12,8 @@ import type { ChatMessage } from '../types/chat';
 export function recentMessageStart(
   messages: readonly Pick<ChatMessage, 'blocks'>[],
   endExclusive = messages.length,
-  maxMessages = 30,
-  maxBlocks = 400,
+  maxMessages = RECENT_MESSAGES,
+  maxBlocks = RECENT_BLOCKS,
 ): number {
   let start = Math.max(0, Math.min(endExclusive, messages.length));
   let count = 0;

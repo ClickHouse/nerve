@@ -1,0 +1,26 @@
+{
+  "version": "1",
+  "kind": "subscriptions_result",
+  "correlation_id": "n-28",
+  "payload": {
+    "subscriptions_result": {
+      "version": "1",
+      "sources": [
+        {
+          "provider": "example",
+          "status": "subscribed"
+        },
+        {
+          "provider": "example_tasks",
+          "status": "refused",
+          "reason": "settings",
+          "detail": "settings.events[1]: an event name of the source"
+        },
+        {
+          "provider": "example_notes",
+          "status": "unserved"
+        }
+      ]
+    }
+  }
+}

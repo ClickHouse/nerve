@@ -347,8 +347,9 @@ class TestClaudeBackend:
         assert options.effort == "medium"
         options.cli_path = "/nonexistent/claude"
         argv = SubprocessCLITransport(prompt="hi", options=options)._build_command()
-        i = argv.index("--effort")
-        assert argv[i + 1] == "medium"
+        # A flag and its value are one argument (``--effort=medium``) since
+        # SDK 0.2.201 and two before it.
+        assert "--effort=medium" in argv or argv[argv.index("--effort") + 1] == "medium"
 
     def test_supported_efforts(self):
         assert ClaudeBackend.supported_efforts("claude-sonnet-4-6") == ("low", "medium", "high")

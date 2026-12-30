@@ -45,7 +45,7 @@ class AuditStore:
         where = "WHERE " + " AND ".join(conditions) if conditions else ""
         query = f"SELECT * FROM memu_audit_log {where} ORDER BY timestamp DESC LIMIT ? OFFSET ?"
         params.extend([limit, offset])
-        async with self.db.execute(query, tuple(params)) as cursor:
+        async with self._read(query, tuple(params)) as cursor:
             rows = [dict(row) async for row in cursor]
         for row in rows:
             if row.get("details"):

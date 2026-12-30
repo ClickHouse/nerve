@@ -4,7 +4,8 @@ The external MCP endpoint uses the same JWT secret and tokens as the web UI
 (see :func:`nerve.gateway.auth.effective_jwt_secret`); there is no separate
 credential store. A client (Codex, Claude Code, etc.) sends the JWT from
 ``POST /api/auth/login`` as an ``Authorization: Bearer <jwt>`` header or a
-``?token=<jwt>`` query parameter.
+``?token=<jwt>`` query parameter. In external mode, only the header is read
+(see :func:`query_token_accepted`).
 
 There is no unauthenticated mode. Until startup pins a secret, every request
 is refused, as in the web gateway.
@@ -25,6 +26,7 @@ from nerve.gateway.auth import (
     NO_SECRET_DETAIL,
     decode_token,
     effective_jwt_secret,
+    is_external_mode,
 )
 
 logger = logging.getLogger(__name__)
@@ -38,8 +40,28 @@ class McpAuthError(Exception):
     """
 
 
-def _extract_token_from_scope(scope: Scope) -> str:
-    """Pull the JWT out of an ASGI scope (Authorization header or query)."""
+QUERY_TOKEN_REFUSED_DETAIL = (
+    "In external mode, the MCP endpoint reads a token only from the "
+    "Authorization header, not from ?token="
+)
+
+
+def query_token_accepted() -> bool:
+    """Whether the MCP endpoint reads a JWT from ``?token=``: in local mode only.
+
+    In external mode, the gateway removes the Authorization header of each
+    request from outside, so a JWT in that header comes from a process on
+    this machine. The query goes through the gateway, and a request to a port
+    of the machine has no actor context, so a JWT in the query can come from
+    outside. The Codex backend, the Ultracode workers and the agent configs
+    that ``external_agents`` writes send the header.
+    """
+    return not is_external_mode()
+
+
+def _extract_token_from_scope(scope: Scope, *, query: bool = True) -> str:
+    """Pull the JWT out of an ASGI scope: the Authorization header, then the
+    ``token`` query parameter when *query* is true."""
     # Authorization header (case-insensitive search across the raw header list)
     for raw_name, raw_value in scope.get("headers", []):
         if raw_name.lower() == b"authorization":
@@ -47,6 +69,9 @@ def _extract_token_from_scope(scope: Scope) -> str:
             if value.lower().startswith("bearer "):
                 return value[7:].strip()
             return value.strip()
+
+    if not query:
+        return ""
 
     # ?token= query parameter — Codex CLI's HTTP MCP config supports this
     # via the URL itself, no header munging required.
@@ -88,14 +113,18 @@ def authenticate_mcp(scope: Scope, config: NerveConfig) -> dict:
     """Validate the JWT on an incoming MCP request.
 
     Returns the decoded JWT payload. Raises :class:`McpAuthError` on a
-    missing or invalid token, or when no signing secret is pinned yet.
+    missing or invalid token, on a token in the query in external mode, or
+    when no signing secret is pinned yet.
     """
     secret = effective_jwt_secret(config)
     if not secret:
         raise McpAuthError(NO_SECRET_DETAIL)
 
-    token = _extract_token_from_scope(scope)
+    query = query_token_accepted()
+    token = _extract_token_from_scope(scope, query=query)
     if not token:
+        if not query and _extract_token_from_scope(scope):
+            raise McpAuthError(QUERY_TOKEN_REFUSED_DETAIL)
         raise McpAuthError("Missing token")
 
     try:

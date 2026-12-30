@@ -1,10 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import {
-  Bot, Clock, GitBranch, Hammer, Mail, MessageSquare, Plug, Send, Slack, Workflow,
+  Bot, Clock, GitBranch, Hammer, Mail, MessageSquare, Plug, Send, Slack, Users, Workflow,
 } from '../components/ui/icons';
 import type { SessionTrigger } from '../types/chat';
 import {
-  FORK_ICON, ORIGIN_ICONS, originIcon, originLink, originPhrase, showsOrigin,
+  FORK_ICON, ORIGIN_ICONS, SPAWNED_ICON, originIcon, originLink, originPhrase, showsOrigin,
 } from './sessionOrigin';
 
 describe('origin icons', () => {
@@ -80,5 +80,28 @@ describe('originLink', () => {
   it('has no link for a channel', () => {
     expect(originLink({ origin_detail: { channel: 'C1', channel_name: 'general' } })).toBeNull();
     expect(originLink({})).toBeNull();
+  });
+});
+
+describe('a session that another session started', () => {
+  const spawned = {
+    trigger: 'cron' as SessionTrigger,
+    origin_label: 'Started by another session',
+    origin_detail: { tool: 'session_create', spawned_by: 'abc123', cron_job: 'daily' },
+  };
+
+  it('shows its own icon, whatever the trigger', () => {
+    expect(originIcon(spawned)).toBe(SPAWNED_ICON);
+    expect(SPAWNED_ICON.icon).toBe(Users);
+    expect(originIcon({ ...spawned, trigger: 'chat' })).toBe(SPAWNED_ICON);
+  });
+
+  it('tells its origin also for the chat trigger', () => {
+    expect(showsOrigin({ ...spawned, trigger: 'chat' })).toBe(true);
+  });
+
+  it('names and links the session that started it, not the details it took over', () => {
+    expect(originPhrase(spawned)).toBe('From another session');
+    expect(originLink(spawned)).toEqual({ to: '/chat/abc123', label: 'Open the session that started it' });
   });
 });

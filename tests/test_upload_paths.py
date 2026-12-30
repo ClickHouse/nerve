@@ -50,6 +50,20 @@ class TestSessionUploadDir:
         (ws / ".uploads" / "link").symlink_to(tmp_path)
         assert session_upload_dir("link") is None
 
+    def test_an_uploads_directory_that_links_out_of_the_workspace(self, ws, tmp_path):
+        elsewhere = tmp_path / "elsewhere"
+        elsewhere.mkdir()
+        (ws / ".uploads").symlink_to(elsewhere)
+
+        assert session_upload_dir("a1b2c3d4") is None
+        assert session_upload_dir("a1b2c3d4", ws) is None
+
+    def test_an_uploads_directory_that_links_inside_the_workspace(self, ws):
+        (ws / "uploads-store").mkdir()
+        (ws / ".uploads").symlink_to(ws / "uploads-store")
+
+        assert session_upload_dir("a1b2c3d4") == ws.resolve() / "uploads-store" / "a1b2c3d4"
+
 
 class _FakeDb:
     """The two calls that the upload route makes, over a dict."""

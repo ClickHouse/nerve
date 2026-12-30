@@ -1,5 +1,7 @@
 import { render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import { StrictMode } from 'react';
+import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from 'vitest';
 
 vi.mock('../api/client', () => ({
@@ -15,6 +17,7 @@ vi.mock('../api/client', () => ({
 const { api } = await import('../api/client');
 const { MOBILE_QUERY } = await import('../hooks/useMediaQuery');
 const { useFilesStore } = await import('../stores/filesStore');
+const { filesPagePath } = await import('../utils/fileTree');
 const { FilesPage } = await import('./FilesPage');
 
 const listWorkspaceDir = vi.mocked(api.listWorkspaceDir);
@@ -56,6 +59,18 @@ async function renderPage() {
   await screen.findByRole('button', { name: 'README.md' });
 }
 
+/** Render the page at an address, as the app does. */
+async function renderAt(address: string) {
+  render(
+    <StrictMode>
+      <MemoryRouter initialEntries={[address]}>
+        <Routes><Route path="/files/*" element={<FilesPage />} /></Routes>
+      </MemoryRouter>
+    </StrictMode>,
+  );
+  await screen.findByRole('button', { name: 'notes' });
+}
+
 /** The drawer stays mounted while closed, parked and inert. */
 const drawer = () => screen.getByRole('dialog', { name: 'Workspace files' });
 
@@ -89,6 +104,12 @@ describe('FilesPage on a phone', () => {
     expect(await screen.findByDisplayValue('# README.md')).toBeInTheDocument();
   });
 
+  it('starts with the file list closed when the address names a file', async () => {
+    await renderAt('/files/notes/plan.md');
+    expect(drawer()).toHaveAttribute('inert');
+    expect(await screen.findByDisplayValue('# notes/plan.md')).toBeInTheDocument();
+  });
+
   it('opens with the header toggle and closes with the close button', async () => {
     useFilesStore.setState({
       openFiles: [{
@@ -117,6 +138,31 @@ describe('FilesPage on a desktop', () => {
     await userEvent.click(screen.getByRole('button', { name: 'README.md' }));
     expect(await screen.findByDisplayValue('# README.md')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'README.md' })).toBeVisible();
+  });
+});
+
+describe('the address of a file', () => {
+  it('opens the file, in one tab', async () => {
+    await renderAt('/files/notes/plan.md');
+    expect(await screen.findByDisplayValue('# notes/plan.md')).toBeInTheDocument();
+    expect(useFilesStore.getState().openFiles.map(f => f.path)).toEqual(['notes/plan.md']);
+  });
+
+  it('reads an address that filesPagePath makes', async () => {
+    const path = 'notes/50% plan #1?.md';
+    readWorkspaceFile.mockResolvedValue({
+      path, name: '50% plan #1?.md', size: 10, content: 'the plan', binary: false, too_large: false,
+      read_only: true, read_only_reason: 'not_memory',
+    });
+    await renderAt(filesPagePath(path));
+    expect(await screen.findByDisplayValue('the plan')).toBeInTheDocument();
+    expect(readWorkspaceFile).toHaveBeenCalledWith(path);
+  });
+
+  it('opens nothing without a path', async () => {
+    await renderAt('/files');
+    expect(screen.getByText('Select a file to open')).toBeInTheDocument();
+    expect(readWorkspaceFile).not.toHaveBeenCalled();
   });
 });
 
