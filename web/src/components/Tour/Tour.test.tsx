@@ -127,7 +127,7 @@ describe('Tour', () => {
 
   it('highlights what is on the page, and shows the card without it', async () => {
     renderTour('/plans', 3);
-    expect(await shown('Read it, then decide')).toBeVisible();
+    expect(await shown(TOUR_STOPS[3].title)).toBeVisible();
     expect(screen.queryByTestId('tour-ring-plan')).not.toBeInTheDocument();
 
     // The page loads its list after the stop opens.
