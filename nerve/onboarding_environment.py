@@ -22,6 +22,8 @@ the GitHub CLI check gets what is left of :data:`BUDGET_SECONDS`.
 
 from __future__ import annotations
 
+from urllib.parse import urlsplit
+
 import logging
 import os
 import re
@@ -208,7 +210,11 @@ def _model_text(config: Any, sources: dict[str, str | None] | None) -> str:
 def _memory_text(config: Any, sources: dict[str, str | None] | None) -> str:
     if config.memory.backend == "loom":
         text = "Loom"
-    elif config.openai_api_key:
+    elif config.memory.embed_base_url and config.embedding_api_key:
+        text = f"memU; embeddings on (through {urlsplit(config.memory.embed_base_url).hostname})"
+    elif config.memory.embed_api_key:
+        text = "memU; embeddings on (key memory.embed_api_key)"
+    elif config.embedding_api_key:
         text = f"memU; embeddings on (OpenAI key {_origin(sources, 'openai_api_key')})"
     else:
         text = "memU; embeddings off, so recall is ranked by the model"
@@ -260,7 +266,10 @@ _INBOXES = {
     "all": "the account's whole notification inbox (inbox `all`)",
 }
 #: How the repository watch names each of its types.
-_WATCHED_TYPES = {"pull_request": "pull requests", "issue": "issues", "release": "releases"}
+_WATCHED_TYPES = {
+    "pull_request": "pull requests", "issue": "issues", "release": "releases",
+    "commit": "branch commits",
+}
 
 
 def _github_sync_text(config: Any) -> str:
@@ -292,7 +301,10 @@ def _github_repos_text(config: Any) -> str:
     how = "the channel gateway polls" if config.sync.github.mode == "hosted" else "polled here with `gh`"
     text = f"on ({how}): new {what} in {_names(repos)}"
     if watch.updates:
-        text += "; also new commits, ready for review, merges and closes of the pull requests it reported"
+        text += (
+            "; also new commits, ready for review, merges, closes and reopenings "
+            "of the pull requests it reported"
+        )
     return text
 
 

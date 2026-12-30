@@ -17,6 +17,7 @@ from nerve.agent.plan_service import (
     decline_plan,
     request_plan_revision,
 )
+from nerve.agent.session_options import SessionOptionsError
 from nerve.gateway.auth import require_auth
 from nerve.gateway.routes._deps import get_deps
 from nerve.identity import Actor, attribution_for
@@ -33,6 +34,11 @@ class PlanUpdateRequest(BaseModel):
 
 class PlanReviseRequest(BaseModel):
     feedback: str
+
+
+class PlanApproveRequest(BaseModel):
+    backend: str | None = None
+    model: str | None = None
 
 
 @router.get("/api/plans")
@@ -163,6 +169,7 @@ async def revise_plan(plan_id: str, req: PlanReviseRequest, actor: Actor = Depen
 @router.post("/api/plans/{plan_id}/approve")
 async def approve_plan_route(
     plan_id: str,
+    req: PlanApproveRequest | None = None,
     actor: Actor = Depends(require_auth),
 ):
     """Approve a plan and spawn an implementation session.
@@ -175,9 +182,12 @@ async def approve_plan_route(
     try:
         result = await approve_plan(
             db=deps.db, engine=deps.engine, plan_id=plan_id,
+            backend=req.backend if req else None, model=req.model if req else None,
             # The session exists because this person approved the plan.
             actor=actor, cause=actor, caller_session_id="web",
         )
+    except SessionOptionsError as exc:
+        raise HTTPException(status_code=exc.status, detail=str(exc)) from exc
     except PlanNotFound:
         raise HTTPException(status_code=404, detail="Plan not found")
     except TaskNotFound:

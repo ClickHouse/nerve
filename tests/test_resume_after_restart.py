@@ -72,6 +72,8 @@ async def test_resumes_valid_session_and_drains_file(tmp_path):
     assert kwargs["internal"] is True
     assert kwargs["source"] == "web"
     assert kwargs["user_message"] == _RESUME_AFTER_RESTART_PROMPT
+    # Nobody reads the result of the run: its reply goes to the chat.
+    assert kwargs["chat_only"] is True
 
 
 @pytest.mark.asyncio

@@ -21,8 +21,14 @@ MODEL_PRICING: dict[str, tuple[float, float, float, float, float, float]] = {
     "fable-5-2":  (8,   40, 0.20, 10.00, 16.00, 0.01),  # Fable 5.2 (2x Opus 5.5)
     "fable-5-1":  (10,  50, 0.25, 12.50, 20.00, 0.01),  # Fable 5.1
     "fable-5":    (10,  50, 1.00, 12.50, 20.00, 0.01),  # Fable 5 (Mythos-class, ~2x Opus)
+    # Opus 5.6 and Sonnet 5.6 keep the 5.5 prices, cache reads at 0.05x
+    # included. They need their own rows all the same: without them the bare
+    # "opus-5" and "sonnet-5" rows match, a generation back ($5/$25 for Opus,
+    # $0.20 cache reads for Sonnet).
+    "opus-5-6":   (4,   20, 0.20,  5.00,  8.00, 0.01),  # Opus 5.6 standard (verified 2026-12-21)
     "opus-5-5":   (4,   20, 0.20,  5.00,  8.00, 0.01),  # Opus 5.5 standard (verified 2026-09-22)
     "opus-5":     (5,   25, 0.50,  6.25, 10.00, 0.01),  # Opus 5 standard (verified 2026-07-28)
+    "sonnet-5-6": (2,   10, 0.10,  2.50,  4.00, 0.01),  # Sonnet 5.6 standard (verified 2026-12-21)
     "sonnet-5-5": (2,   10, 0.10,  2.50,  4.00, 0.01),  # Sonnet 5.5 standard (verified 2026-10-13)
     "sonnet-5":   (2,   10, 0.20,  2.50,  4.00, 0.01),  # Sonnet 5 standard (verified 2026-09-28)
     "opus-4-8":   (5,   25, 0.50,  6.25, 10.00, 0.01),  # Opus 4.8 standard
@@ -127,6 +133,14 @@ class UsageStore:
             ),
         )
 
+    async def add_session_cost(self, session_id: str, cost_usd: float) -> None:
+        """Add to the session's total cost. In one statement: a side question
+        and a turn of the session can end at the same time."""
+        await self._write(
+            "UPDATE sessions SET total_cost_usd = COALESCE(total_cost_usd, 0) + ? WHERE id = ?",
+            (cost_usd, session_id),
+        )
+
     async def get_session_usage_totals(self, session_id: str) -> dict:
         """Aggregate token usage for a session."""
         async with self.db.execute(
@@ -160,6 +174,24 @@ class UsageStore:
                         "total_web_searches": 0, "total_web_fetches": 0}
             return dict(row)
 
+    async def spawned_cost_last_day(self) -> float:
+        """The effective cost (see :meth:`get_session_effective_cost`) of the
+        turns that the spawned sessions (source ``agent``) recorded in the
+        last 24 hours."""
+        async with self.db.execute(
+            """
+            SELECT COALESCE(SUM(
+                CASE WHEN u.cost_usd IS NOT NULL AND u.cost_usd > 0
+                     THEN u.cost_usd
+                     ELSE COALESCE(u.estimated_cost_usd, 0)
+                END), 0)
+            FROM session_usage u JOIN sessions s ON s.id = u.session_id
+            WHERE s.source = 'agent' AND u.created_at >= datetime('now', '-1 day')
+            """,
+        ) as cursor:
+            row = await cursor.fetchone()
+            return float(row[0] or 0.0)
+
     async def get_session_effective_cost(self, session_id: str) -> float:
         """Best-available dollar spend for a session.
 
@@ -187,7 +219,7 @@ class UsageStore:
 
     async def get_usage_by_period(self, days: int = 7) -> list[dict]:
         """Daily aggregated usage for the past N days."""
-        async with self.db.execute(
+        async with self._read(
             """
             SELECT
                 DATE(created_at) as date,
@@ -212,7 +244,7 @@ class UsageStore:
 
     async def get_usage_by_source(self, days: int = 7) -> list[dict]:
         """Usage aggregated by session source (web, cron, telegram, etc.)."""
-        async with self.db.execute(
+        async with self._read(
             """
             SELECT
                 s.source,
@@ -239,7 +271,7 @@ class UsageStore:
 
     async def get_usage_by_model(self, days: int = 7) -> list[dict]:
         """Usage aggregated by model for the past N days."""
-        async with self.db.execute(
+        async with self._read(
             """
             SELECT
                 COALESCE(model, 'unknown') as model,
@@ -297,7 +329,7 @@ class UsageStore:
         average spend per run. Jobs without usage are omitted.
         """
         window = f"-{days} days"
-        async with self.db.execute(
+        async with self._read(
             """
             WITH workflow_origins AS (
                 -- The cron job or cron session that started each workflow
@@ -404,7 +436,7 @@ class UsageStore:
             """
             params = (f"-{days} days",)
 
-        async with self.db.execute(query, params) as cursor:
+        async with self._read(query, params) as cursor:
             row = await cursor.fetchone()
             total_read = row[0] or 0
             total_creation = row[1] or 0
@@ -426,7 +458,7 @@ class UsageStore:
         estimate is used only when every row predates cost-basis tracking;
         ChatGPT-credit turns must never be presented as API spend.
         """
-        async with self.db.execute(
+        async with self._read(
             """
             SELECT
                 COUNT(*) as turns,
@@ -576,24 +608,29 @@ def compute_turn_cost(
     """Derive this turn's cost from the SDK's cumulative cost counter.
 
     The Claude Agent SDK reports ``ResultMessage.total_cost_usd`` as a
-    *cumulative* total per CLI client process. The caller persists the
-    last seen cumulative value (``_sdk_cumulative_cost`` in session
-    metadata) and passes it as ``prev_cumulative``; the normal per-turn
-    cost is the delta between the two.
+    *cumulative* total. A CLI process that starts a new conversation
+    counts from zero. A process that resumes a conversation, or forks
+    from it, counts from the total that the conversation's last process
+    saved when it ended normally. The caller persists the last seen
+    cumulative value (``_sdk_cumulative_cost`` in session metadata),
+    adjusts it to the start of the new counter when it creates a client
+    (``AgentEngine._set_cost_baseline``), and passes it as
+    ``prev_cumulative``; the normal per-turn cost is the delta between
+    the two.
 
     Two counter failure modes are handled explicitly (this logic has
-    produced two accounting incidents — v024 fixed over-counting when
-    the cumulative was treated as per-turn; the reset handling below
-    fixes under-counting):
+    produced three accounting incidents: v024 fixed over-counting when
+    the cumulative was treated as per-turn; the handling below fixed
+    under-counting; a baseline of zero for every new client over-counted
+    once a process that resumed a conversation counted from its saved
+    total):
 
-    * **Counter reset** — every client recycle (idle sweep, oneshot
-      cron teardown, ``nerve restart``, model switch) starts a fresh
-      CLI process whose cumulative begins near zero, i.e. *below* the
-      persisted high-water mark. A naive ``max(delta, 0)`` clamp
-      records $0 for the first turn on the new client — typically the
-      most expensive turn, since it replays the resumed context. The
-      new process's cumulative IS its spend so far, so attribute it to
-      this turn instead.
+    * **Counter below the baseline** — the new process did not count
+      from the value the caller expected (the saved total could not be
+      read, or the runtime did not use it). A naive ``max(delta, 0)``
+      clamp records $0 for the first turn on the new client — typically
+      the most expensive turn, since it replays the resumed context.
+      Attribute the new cumulative to this turn instead.
 
     * **Zero with traffic** — the counter reports no spend while the
       turn moved real tokens (stuck counter, provider that doesn't
@@ -604,7 +641,7 @@ def compute_turn_cost(
 
     - ``"sdk_delta"`` — normal cumulative delta (also covers genuinely
       free/tiny turns, which legitimately stay at ~0);
-    - ``"sdk_reset"`` — counter went backwards, new cumulative used;
+    - ``"sdk_reset"`` — counter below the baseline, new cumulative used;
     - ``"estimate"`` — SDK reported no cost at all;
     - ``"estimate_backstop"`` — SDK cost was zero-ish despite real
       token traffic, token-based estimate used.

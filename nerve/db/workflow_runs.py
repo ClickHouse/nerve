@@ -1,9 +1,10 @@
 """Workflow run data access methods.
 
 A *workflow run* row tracks one budget-capped multi-agent job: which
-engine executes it (``claude-workflow`` / ``codex-ultracode``), the
-engine-native spec, dollar budget vs. metered spend, the dedicated
-session that hosts the execution, and the journal directory.
+engine executes it (``claude-workflow`` / ``codex-ultracode`` /
+``antigravity-agent``), the engine-native spec, dollar budget vs. metered
+spend, the dedicated session that hosts the execution, and the journal
+directory.
 
 Status lifecycle::
 
@@ -161,17 +162,28 @@ class WorkflowRunStore:
         ) as cursor:
             return [_parse_run(dict(row)) async for row in cursor]
 
-    async def update_workflow_run(self, run_id: str, fields: dict) -> bool:
-        """Update whitelisted columns; stamps ``updated_at``."""
+    async def update_workflow_run(
+        self, run_id: str, fields: dict, expect_status: str | None = None,
+    ) -> bool:
+        """Update whitelisted columns; stamps ``updated_at``.
+
+        ``expect_status``: apply only while the run has that status.
+        """
         cols = {k: v for k, v in fields.items() if k in _UPDATABLE}
         if not cols:
             return False
         cols["updated_at"] = utc_now_iso()
         assignments = ", ".join(f"{k} = ?" for k in cols)
-        result = await self._write(
-            f"UPDATE workflow_runs SET {assignments} WHERE id = ?",
-            (*cols.values(), run_id),
-        )
+        if expect_status is None:
+            result = await self._write(
+                f"UPDATE workflow_runs SET {assignments} WHERE id = ?",
+                (*cols.values(), run_id),
+            )
+        else:
+            result = await self._write(
+                f"UPDATE workflow_runs SET {assignments} WHERE id = ? AND status = ?",
+                (*cols.values(), run_id, expect_status),
+            )
         return (result.rowcount or 0) == 1
 
     async def transition_workflow_run(

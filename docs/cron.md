@@ -84,7 +84,7 @@ jobs:
     schedule: "30 11 * * *"        # 11:30 AM daily
     prompt: "Give me a morning briefing..."
     description: "Daily morning summary"
-    model: claude-sonnet-5-5       # Optional model override
+    model: claude-sonnet-5-6       # Optional model override
     target: telegram               # Delivery channel
     session_mode: isolated         # "isolated", "persistent", or "main"
     enabled: true
@@ -111,6 +111,13 @@ jobs:
     schedule: "1h"
     prompt_file: prompts/repo-watch.md   # Same prompt, shared between jobs
     enabled: true
+
+  - id: second-opinion
+    schedule: "0 6 * * *"
+    prompt: "Review the changes merged yesterday..."
+    backend: codex                   # This job's sessions run on Codex
+    model: gpt-5.6-sol               # Optional: a model of that backend
+    enabled: true
 ```
 
 ### Prompt Files
@@ -128,6 +135,33 @@ prompt definition.
   prompt is used as a fallback when the file can't be read.
 - A job must define at least one of `prompt` / `prompt_file` / `workflow`.
 
+### Backend of a job
+
+A job runs on the cron backend of the config: `agent.cron_backend`, else
+`agent.backend` (see [Agent Backends](config.md#agent-backends-claude--codex--antigravity)).
+`backend` puts one job on another backend, so that one instance can run some
+jobs on Claude and others on Codex or Antigravity.
+
+- Values: `claude`, `codex`, `antigravity`. A job with another value is
+  refused at load, and `nerve config validate` reports it. YAML reads `no`
+  and `off` as false, which is refused too.
+- `model` is then a model of that backend. Without `model`, the job runs that
+  backend's cron model (`agent.cron_model`; `codex.cron_model`, else
+  `codex.model`; `antigravity.cron_model`, else `antigravity.model`).
+- On an instance whose cron backend is Codex or Antigravity,
+  `agent.cron_model` is a model of that backend. A job there that names
+  `claude` needs its own `model`.
+- The backend must work on the instance (for Codex, `nerve codex doctor`
+  shows it). At load, Nerve checks a backend's settings only when the config
+  selects that backend. A job that names another backend finds a fault in its
+  settings at its first run, which fails with the backend's error.
+- A session never changes its backend. A persistent job whose backend
+  changes starts a new chat at its next run. That is its `backend`, or
+  `agent.cron_backend` for a job without one, so removing `backend` also
+  starts a new chat unless it named the cron backend. The old chat stays as
+  it is, as after a context rotation.
+- A workflow job takes no `backend`: its `engine` selects the backend.
+
 ## Job Fields
 
 | Field | Type | Required | Description |
@@ -137,8 +171,10 @@ prompt definition.
 | `prompt` | string | yes* | Message sent to the agent |
 | `prompt_file` | string | yes* | Path to a file containing the prompt (relative to the YAML's directory). Read fresh each run; shareable between jobs. *One of `prompt`/`prompt_file` is required |
 | `description` | string | no | Human-readable description |
-| `model` | string | no | Override model (default: `agent.cron_model`) |
+| `model` | string | no | Override model (default: `agent.cron_model`; for a job with `backend`, that backend's cron model) |
+| `backend` | string | no | Agent backend of the job's sessions: `claude`, `codex` or `antigravity` (default: `agent.cron_backend`). See [Backend of a job](#backend-of-a-job) |
 | `cache_ttl` | string | no | Prompt-cache TTL override for this job's sessions: `5m`, `1h`, or `auto` (default: `agent.cache_ttl`). Sparse-schedule persistent jobs benefit from `1h` — see `nerve/agent/cache_policy.py` |
+| `context_window` | string or int | no | Context window of this job's Claude sessions: how full the context gets before the CLI compacts the conversation, as `400k`, `1M` or a number of tokens from `100000` (default: `agent.context_window`, else the CLI's own choice). It comes before a size picked in the session's chat. The session of a persistent job follows a changed value from its next run. `nerve config validate` reports a value that is no size; a run logs it and uses the default |
 | `target` | string | no | Delivery channel (default: `telegram`) |
 | `session_mode` | string | no | `isolated` (new session per run), `persistent` (reuse context), or `main` |
 | `context_rotate_hours` | int | no | Hours before a persistent job rotates to a fresh chat (default: 24, 0 = never). The old chat is preserved |
@@ -266,6 +302,41 @@ run_if:
     consumer: inbox
 ```
 
+A job that should run when a branch has new commits needs nothing more than
+this gate. Let the [repository watch](sources.md#new-commits-on-a-branch)
+report the branch's commits, and gate the job on that source's unread records:
+
+```yaml
+# config.yaml
+sync:
+  github_repos:
+    enabled: true
+    repos: [acme/widgets]
+    types: [commit]
+    branches:
+      acme/widgets: [main]
+```
+
+```yaml
+jobs:
+  - id: on-new-commits
+    schedule: "*/10 * * * *"
+    prompt: >
+      Read the new records with poll_source(source="github_repos",
+      consumer="on-new-commits"). Each one lists the new commits of a branch.
+      Then ...
+    run_if:
+      - type: messages
+        sources: [github_repos]
+        consumer: on-new-commits
+```
+
+The job stays idle while the branch does not move. The watch reports one
+record per branch however many commits arrive, so one push starts one run,
+and reading the records with `poll_source` under the gate's `consumer` marks
+them read. The gate looks at the source as a whole: when the watch also
+reports pull requests or issues, those records satisfy it too.
+
 Without `sources`, the gate checks the sources on which the consumer has a
 cursor. A consumer that reads every source with `poll_all_sources` gets a cursor
 on a new source before the source's first run, so the gate sees the first records
@@ -279,6 +350,19 @@ expires when nothing reads it for that long, and an expired cursor starts again 
 the source's newest message. So without the renewal, a source that stayed quiet
 for a few days would lose its first new message to the restart. A cursor that has
 already expired still starts again at the newest message, as a new one does.
+
+For a job on the schedule whose gate names its sources, that start does not
+cost the next record. Before a source stores records, Nerve makes the job's
+cursor on it live: it starts a missing or expired cursor at the source's
+newest message, and it renews a live one. So a record is unread for a job that
+was on the schedule when the record was stored. That holds for the first record
+after the job was added or switched on, and for the first one after a quiet
+spell in which the cursor expired: on a platform that parks an idle machine,
+nothing checks the gate in such a spell. Otherwise the check of the run that
+the record's delivery starts would start the cursor past the record (see
+[Runs on delivery](#runs-on-delivery)). What a source stored before stays read.
+`nerve sync` on the command line runs a source outside the gateway and does not
+do this: for its records, the gate's own checks decide as before.
 
 > **Legacy shorthand.** The older `skip_when_idle: [<sources>]` /
 > `idle_consumer: <name>` fields still work — they are translated into an
@@ -316,7 +400,9 @@ successful run started:
 
 A job that has not succeeded yet runs as soon as there is any work at all. A
 run that failed does not move the start of the window, so the job runs again
-at its next time.
+at its next time. After a catch-up, the window starts at the moment that the
+catch-up asked about (see below), not when it started: what was recorded in
+between did not start it, and counts for the next run.
 
 Not counted:
 
@@ -442,7 +528,7 @@ With `sync.github.mode: hosted` the gate always passes and runs no `gh`: the
 channel gateway watches the agent's own open pull requests (`sync.github.pr_watch`)
 and delivers a `github_pr_activity` record for each change. A record does not
 start a job by itself. It starts a job gated on `messages` with
-`sources: [github]` at once (see [Runs on delivery](#runs-on-delivery)), so gate
+`sources: [github]`, as [Runs on delivery](#runs-on-delivery) describes, so gate
 pull request monitors that way. A job gated on `github_pr_activity` alone is
 never started by a delivery, and since the gate always passes, it runs, in full,
 on every scheduled tick; `nerve doctor` names the jobs that still use this gate.
@@ -649,6 +735,15 @@ run_if:
 A gate must implement the same three methods as a built-in (`is_satisfied`,
 `describe`, `from_config`).
 
+A gate that reads the records of sync sources can say which, with
+`reads_source(source)`. A hosted source asks it: while no gate of an enabled
+job reads a source, the records of that source need not wake a parked machine
+(see [Hosted GitHub source](sources.md#hosted-github-source)). A gate that
+does not define it counts as reading every source, and so does one whose
+`reads_source` raises, so its job is never left without a record; define it
+to return `False`, or `True` only for the sources the gate reads, and the
+machine is no longer woken for the others on the gate's account.
+
 > **A gate that does not define `forecast` has its check run on every schedule
 > read.** The inherited `forecast` calls `is_satisfied` there and then, and
 > Nerve asks for forecasts on every Cron page load, every `nerve cron next` and
@@ -787,7 +882,7 @@ These ship in `<workspace>/config/cron/system.yaml`, written when the mode is ch
 
 | Job | Schedule | Session Mode | Description | Personal | Worker |
 |-----|----------|-------------|-------------|:--------:|:------:|
-| `memory-maintenance` | Daily 5 AM, when the agent has worked (see below) | isolated | Dedup, prune stale entries, improve memory wording. Runs silently. On an install set up with `memory.backend: loom`: runs Loom's integrity report (`loom_namespace_validate`) on the home namespace and fixes what is its own, leaving deduplication to Loom; a `system.yaml` written for memU runs in this wording while its prompt is the shipped one. | ✅ always | ✅ always |
+| `memory-maintenance` | Daily 5 AM, when the agent has worked (see below) | isolated | Dedup, prune stale entries, improve memory wording. When `MEMORY.md` is over `memory.hot_budget_bytes`, also trims it by the rules in its header (both wordings). Runs silently. On an install set up with `memory.backend: loom`: runs Loom's integrity report (`namespace.validate`, through the `loom_op` tool) on the home namespace and fixes what is its own, leaving deduplication to Loom; a `system.yaml` written for memU, or with the first Loom wording (see [After a Nerve update](#after-a-nerve-update)), runs in this wording while its prompt is the one Nerve shipped. | ✅ always | ✅ always |
 | `inbox-processor` | Every 30 min | persistent (24h rotation, reminder mode) | Polls all sync sources (email, GitHub, Telegram). Triages, creates tasks, memorizes facts, sends notifications for urgent items. | ✅ default | — |
 | `task-planner` | Every 4 hours | persistent (168h rotation) | Reviews open tasks, explores codebases, proposes implementation plans via plan-approve workflow. Gated on `tasks` (status `pending`) — stays idle when there's nothing to plan. | ✅ default | off; onboarding enables it |
 | `skill-extractor` | Daily 5 AM, when the agent has worked and fewer than three of its proposals wait for review (see below) | persistent | Identifies repeated workflows from recent conversations, memory, and completed tasks. Proposes at most one new skill per run, as a task with a plan. The plan says what the skill is for, the evidence for it and the direction it should take; it does not hold the skill. | ✅ optional | ✅ default |
@@ -853,6 +948,7 @@ A Nerve update can change the schedule, the description or the prompt of a built
 - `skill-extractor`: earlier releases ran it every 12 hours, let it propose up to two skills a run, and had it put the full SKILL.md into the plan. The earliest also had it send a notification of its own after it proposed.
 - `skill-reviser`: earlier releases had it send a notification of its own after it proposed. `plan_propose` sends one now.
 - `task-planner`: the earliest releases had it look at every open task and send a notification of its own. Later ones had it look at the `pending` tasks only, as now, and did not ask for a summary of the plan yet.
+- `memory-maintenance`, on a Loom install: the first Loom wording named the tool `loom_namespace_validate`, which Loom's default tool list does not carry from Loom 1.2.0. In its place the file gets memU's prompt, which runs in the current Loom wording (see below).
 
 When the scheduler starts, and after every reload that it applies, Nerve writes this release's values into `system.yaml`, so that the file shows what runs:
 
@@ -939,7 +1035,7 @@ them start late or be dropped as [late runs](#late-runs):
   skipped, going by their [forecast](#forecasts) for the time it came due, is
   not missed: it is skipped like a scheduled run that its gates skip, with no
   row. The wakeup sweep only moves on too:
-  session wakeups (`ScheduleWakeup`) that came due fire on its next pass, within
+  session wakeups (`schedule_wakeup`) that came due fire on its next pass, within
   20 seconds.
 - The daemon log gets one INFO line per pause, with the size of the jump, the
   window and the number of jobs caught up.
@@ -1003,7 +1099,7 @@ on without them after 10 seconds.
   nothing delivered waits in that buffer: nothing is added to it while the
   machine is parked, so the scheduled run is not counted; a run with delivered
   records waiting counts;
-- the earliest pending session wakeup (`ScheduleWakeup`, or a message deferred
+- the earliest pending session wakeup (`schedule_wakeup`, or a message deferred
   with "Run later").
 
 Cleanup and the wakeup sweep are housekeeping and never count. `at` is in UTC;
@@ -1057,8 +1153,9 @@ See [sources.md](sources.md) for full documentation.
 
 ### Runs on delivery
 
-A hosted source — GitHub with `sync.github.mode: hosted`, see
-[Hosted GitHub source](sources.md#hosted-github-source) — does not wait for its
+A hosted source (GitHub with `sync.github.mode: hosted`, see
+[Hosted GitHub source](sources.md#hosted-github-source), or Linear, see
+[Linear (hosted)](sources.md#linear-hosted)) does not wait for its
 schedule. When the channel gateway delivers records, the source's runner runs
 at once, after any run of it already in progress (which may have fetched
 before the records arrived); deliveries during that drain make it run once
@@ -1068,9 +1165,47 @@ naming no source, runs once `cron.delivery_debounce_seconds` after the first
 delivery of a burst. Later deliveries in that window add nothing: one burst,
 one run.
 
+From the delivery to the end of that run, the instance holds the keep-awake
+lease `nerve-delivery` (see
+[Keep-awake leases](platform-activity.md#keep-awake-leases)). The wait before
+the run is not a scheduled task, so a platform that parks an idle machine could
+otherwise park it there, and the run would start only after the next wake.
+
+While no job waits for the records of a hosted source, Nerve tells the
+gateway that they need not wake a parked machine (see
+[Hosted GitHub source](sources.md#hosted-github-source)). A job waits for
+them when one of its gates reads them: a `messages` gate that names the
+source or names no source, or a [gate plugin](#custom-gate-plugins-drop-in),
+which counts as reading every source unless it says otherwise. A job that
+reads the source in its prompt alone gets the records at its scheduled run,
+not as they arrive.
+
+A delivery starts no run of a job that ran a short while ago and that its
+schedule is about to run again. Both have to hold: the job's last run started
+less than `cron.delivery_min_interval_seconds` ago, and the job's schedule is
+forecast to run it before that interval ends. The records then wait in the
+inbox for that scheduled run, so they never wait longer than the interval.
+
+- Every run of the job counts as its last run, whether its schedule, a delivery
+  or a person started it. A run that the gates skipped does not: nothing ran.
+- The forecast is the one of [What runs next](#what-runs-next). A scheduled run
+  that the job's gates are expected to skip is not waited for. A `messages`
+  gate that names its sources expects that when the consumer's cursor expires
+  before the run.
+- When the job's next scheduled run comes later than that, the delivery runs
+  the job, as before. So a job that is scheduled less often than the interval
+  is left to its schedule only while a scheduled run is near.
+- `0` runs the jobs for every burst. At most 21600 seconds (6 hours) apply: a
+  consumer's cursor is live for longer than that after a run of the job, so a
+  record that waits is still unread when the scheduled run comes.
+
+With the default, `inbox-processor`, which is scheduled every 30 minutes, runs
+about every half hour while a source delivers all day, not once for each burst.
+
 ```yaml
 cron:
-  delivery_debounce_seconds: 60   # default; 0 runs the jobs as soon as the records are in, at most 600 applies
+  delivery_debounce_seconds: 60        # default; 0 runs the jobs as soon as the records are in, at most 600 applies
+  delivery_min_interval_seconds: 1800  # default; 0 runs the jobs for every burst, at most 21600 applies
 ```
 
 Such a run goes through the job's gates, `lock` and run log like a scheduled
@@ -1081,8 +1216,8 @@ catch-up is skipped, as it is while any run of the job goes on; and a run
 started by hand starts as it always does. A catch-up queued before the run does
 not run the job again, since the job has run since. The drain counts as a run
 of the source's runner in the same way. Jobs without such a gate keep to their
-schedule, and the schedules stay the fallback for everything. The setting is
-read for each delivery, so a reload applies it. A scheduled run of a source
+schedule, and the schedules stay the fallback for everything. Both settings are
+read for each delivery, so a reload applies them. A scheduled run of a source
 that runs on delivery is not counted as the next scheduled task while nothing
 waits in its buffer (see [What runs next](#what-runs-next)): it normally finds
 nothing, so a platform that parks the machine is not told to wake it for that
@@ -1099,8 +1234,18 @@ a platform keeps the machine up, or wakes it, for them.
 Every cron and source run is logged in the `cron_logs` SQLite table:
 - `job_id` — Which job ran (e.g., `morning-briefing` or `source:gmail`)
 - `started_at` / `finished_at` — Timestamps
-- `status` — `success`, `error`, or `missed` (see [Late runs](#late-runs)); a run whose agent turn failed or was interrupted is logged as `error`, with the reason in `error` (for example `turn failed: max turns (50) exhausted`).
-- `output` — First 2000 chars of response / summary
+- `status` — `success`, `error`, `stopped`, or `missed` (see [Late runs](#late-runs)); a run whose agent turn failed is logged as `error`, with the reason in `error` (for example `turn failed: max turns (50) exhausted`). A run that was stopped is logged as `stopped`, with the reason in `error` too (see [Stopped runs](#stopped-runs)).
+- `output` — The text of an agent run, its last 2,000 characters when it is
+  longer; the summary of a source run
+- `summary` — The result of an agent run that succeeded, in one line: the
+  first sentence of the answer that the run ended with (its text after the
+  last tool call), as plain words, at most 160 characters. A title in front
+  of the answer (a heading, or a line that is one bold span) is passed over
+  when a sentence follows it.
+  NULL when the run failed, wrote no text, ended with a tool call or began
+  its answer with a table or a code block, and for source and workflow runs.
+  The session list shows it under the job (see
+  [In the session list](#in-the-session-list))
 - `error` — Error message if failed
 - `actor_id` / `caused_by_actor_id`: who started the run, and on whose
   behalf: the system actor for a scheduled, catch-up or missed run, or for
@@ -1119,6 +1264,77 @@ Source runs also log to `source_run_log` with per-source diagnostics (records fe
 View logs via API: `GET /api/cron/logs?job_id=morning-briefing&limit=10`.
 Add `hide_empty=1` to leave out the source runs that found nothing new.
 
+## In the session list
+
+The session list of the web UI has a **Cron jobs** section with one row for
+each agent and workflow job. A source runner has no chat and no row.
+
+- The mark in front of the name is the state of the job: a pulsing dot while
+  a run goes on, ✓ when the latest run succeeded, ✗ when it failed, a dashed
+  ring for a job that has not run, a pause sign for a job that is switched
+  off. A workflow job has ▶ in place of ✓, also on its chats: its run only
+  starts a workflow run, which goes on and reports by itself.
+- On the right: how long the run has been going, or how long ago the latest
+  run ended. For a job that has not run: when its first run comes.
+- The second line is the `summary` of the latest run, or its error, with
+  "Failed 3 runs in a row" in front of the error of a streak.
+- Jobs whose IDs differ only in the number at their end (`build-slot-1`,
+  `build-slot-2`, ...) are one row with a bar for each job: lit while the job
+  runs, red when its latest run failed. The row unfolds into the jobs.
+- A click on a job opens the chat of the run that goes on, or of its latest
+  run (the latest chat that still exists, when that one was deleted), and
+  lists its five latest chats under it, each with its start, result and
+  duration. A persistent job keeps the runs of a generation in one chat;
+  that chat's row tells its number of runs and what they cost together.
+  **All runs** opens the job on the Cron page.
+- The header of the section counts the jobs that run and the jobs whose
+  latest run failed, also while the section is folded. With more than 8 jobs,
+  the failing jobs are listed on top as well, and **Running**, **Failed** and
+  **Paused** filter the list. Paused jobs are one folded row at the end.
+- On hover, a row has **Run now** and a menu: pause or resume the job, start
+  a fresh chat (persistent jobs), open the job on the Cron page.
+- When most jobs start with the same word (`acme-build`, `acme-test`), the
+  list leaves that word out. The tooltip of a row has the full ID.
+
+The server tells the web UI when a run of a job starts and when it is over
+(the `cron_run` event, sent once the run log has the fact). A run that starts
+shows at once, and one that was started with **Run now** within a second.
+While runs start and end, the section reads the jobs again at most every 10
+seconds (every 30 seconds while it is folded). Without such events it reads
+them every 30 seconds, for a next run that comes due or a job that was
+edited; an instance without a job is asked every 5 minutes. A hidden tab
+reads nothing and catches up when it shows again.
+
+A run goes on when the cron service has it in progress. A run that Nerve
+stopped during (the process was killed) has no result and no end: its chat
+shows as **interrupted**, and the job shows what its other runs did. A run
+that another process runs (`nerve cron <job>` in a terminal) does not go on
+for the web UI: until it ends, its chat says **no result yet**.
+
+Below the section, **System chats** lists every cron and hook session as one
+plain list, newest first. It is the way to the chats of a hook, of a job that
+is no longer in the job files, and of runs older than the run history.
+
+### The chat of a run
+
+Above the chat of a cron run stands a bar. On the left are the latest runs of
+the job as bars, as tall as the run was long and red for a run that failed,
+then the start, duration, cost and result of the run on screen. A click on a
+bar, or on the arrows beside the bars, opens the chat of that run; a run
+whose chat was deleted is a bar without a link, and a run without a result
+that does not go on is a bar with no length. For a persistent job the bars
+are the runs of the chat on screen. On the right are the schedule in words
+with the next run, **Run now**, a button that pauses or resumes the job, and
+a link to the job on the Cron page.
+
+The prompt of the job stands at the top of every run. In the chat, a message
+that Nerve itself sent and that is longer than 600 characters is folded into
+one line, **Job prompt** with its file and its number of words; a click
+unfolds it. A shorter message, such as the reminder of a persistent job,
+shows as usual, and so does a message with an attachment. A message that a
+person sent is not folded; one without a sender on record (from before
+senders were recorded) counts as Nerve's.
+
 ## The Cron page
 
 The Cron page opens on the sheet of the first job: its name and kind (agent,
@@ -1131,6 +1347,11 @@ sheet, **History** lists the runs, newest first, with ✓,
 ✗ or − (missed), the duration and a link to the run's session. The history
 hides the source runs that found nothing new; **Show runs with no new items**
 shows them. **All jobs** in the job list shows the runs of every job.
+
+The name of a job's [prompt file](#prompt-files) on the sheet opens the file on
+the Files page. A file that the Files page cannot open shows its name only: a
+missing file, a file outside the workspace, or one that
+[`files.exclude`](config.md#files-page) hides.
 
 ### Switching a job on and off
 
@@ -1165,8 +1386,8 @@ first run that succeeds after that sends **Cron job `<id>` works again**,
 priority `low`. The job's previous run decides: the latest run of the job
 that started before this one and has a result. A run that fails after a
 success, or as the job's first recorded run, sends the first notice; a
-success after a failed run sends the second. Missed runs, and earlier runs
-that are still going, do not count. Two runs that overlap and both fail can
+success after a failed run sends the second. Missed runs, stopped runs, and
+earlier runs that are still going, do not count. Two runs that overlap and both fail can
 each send the first notice. The daily cleanup deletes runs older than 14
 days, but it keeps the latest finished run of each job, so a job that runs
 less often than that and keeps failing does not send the notice again.
@@ -1175,4 +1396,33 @@ The notices go through the notification service, so notification silences
 and the notification channels apply to them. Their
 metadata has `cron_job_id` and `cron_log_id`. A failing job is not switched
 off. Workflow-run jobs and source runners are left out: a workflow run sends
-its own notices, and a source sends its health notices.
+its own notices, and a source has
+[its own two](sources.md#when-a-source-fails).
+
+A notice does not hold up the run or the next one. The web UI, Telegram and
+Slack in Socket Mode get it at once. Hosted Slack and, in external mode, Web
+Push need a stream of the channel gateway. A machine that just woke for the run
+can have none yet, so the notice waits up to 60 seconds for one. After that it
+is only in the other channels. A notice whose delivery had an unclear result is
+not sent again. The notices about a gate check and about a source go out in the
+same way.
+
+### Stopped runs
+
+A run that somebody stopped did not fail. It is logged as `stopped`, and it
+is not a run with a result: it sends no failure notice, the notices of the
+runs after it look past it, it does not start or end a streak of failures,
+and the job keeps the state of its latest run that has a result. Two things
+stop a run:
+
+- **A Stop.** The Stop button of the run's chat, `POST /api/sessions/{id}/stop`,
+  or a shutdown of Nerve during the run. The reason reads `turn interrupted:`
+  and what interrupted it, for example `stopped by user`.
+- **SIGTERM to the runtime's process.** A program on the machine, such as a
+  supervisor of your own that ends a run that is stuck or no longer wanted,
+  told the process of the run's session to end. The reason reads `turn
+  failed: Agent error: the runtime's process was terminated by SIGTERM (exit
+  code 143)`. Nerve cannot tell who sent the signal, so every SIGTERM of that
+  process counts as a stop. A process that ended in another way (SIGKILL, as
+  the kernel sends when memory runs out, or a crash) is a failed run. The turn
+  is not tried again; the next run of the job starts a new process.

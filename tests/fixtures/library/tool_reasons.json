@@ -1,0 +1,56 @@
+[
+  {
+    "reason": "invalid_request",
+    "retryable": false,
+    "status": 400,
+    "retryAfter": false
+  },
+  {
+    "reason": "library_unavailable",
+    "retryable": true,
+    "status": 503,
+    "retryAfter": true
+  },
+  {
+    "reason": "item_not_found",
+    "retryable": false,
+    "status": 409,
+    "retryAfter": false
+  },
+  {
+    "reason": "base_not_current",
+    "retryable": false,
+    "status": 409,
+    "retryAfter": false
+  },
+  {
+    "reason": "no_change",
+    "retryable": false,
+    "status": 409,
+    "retryAfter": false
+  },
+  {
+    "reason": "duplicate_name",
+    "retryable": false,
+    "status": 409,
+    "retryAfter": false
+  },
+  {
+    "reason": "duplicate_content",
+    "retryable": false,
+    "status": 409,
+    "retryAfter": false
+  },
+  {
+    "reason": "proposal_limit",
+    "retryable": false,
+    "status": 409,
+    "retryAfter": false
+  },
+  {
+    "reason": "rate_limited",
+    "retryable": true,
+    "status": 429,
+    "retryAfter": true
+  }
+]

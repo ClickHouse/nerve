@@ -2,11 +2,11 @@
 
 How to run one long-lived assistant for one human well. These are conventions on top of the shipped templates (`nerve init`, then personal mode on the setup page, or `NERVE_MODE=personal nerve init --non-interactive`); none of them needs code or config changes unless a sentence says so. Each section gives the practice, why it works and an example. Thresholds, tags and schedules in the examples are choices for you and your human to adopt or change. The companion for autonomous workers is [worker-best-practices.md](worker-best-practices.md).
 
-Tool names below are the short MCP names; call them as `mcp__nerve__<name>` (`mcp__nerve__memorize`). `Read`, `Bash` and `ScheduleWakeup` are harness built-ins, not Nerve tools.
+Tool names below are the short MCP names; call them as `mcp__nerve__<name>` (`mcp__nerve__memorize`). `Read` and `Bash` are harness built-ins, not Nerve tools.
 
 ## Why These Files Exist
 
-Every session starts from zero. The only continuity is what is written down: the brain files are injected into the system prompt of every session (`SOUL.md`, `IDENTITY.md`, `USER.md`, `AGENTS.md`, `TOOLS.md` and the first 300 lines of `MEMORY.md`), and everything else is one tool call away. Two consequences shape the rest of this guide:
+Every session starts from zero. The only continuity is what is written down: the brain files are injected into the system prompt of every session (`SOUL.md`, `IDENTITY.md`, `USER.md`, `AGENTS.md`, `TOOLS.md` and `MEMORY.md`, each in full), and everything else is one tool call away. Two consequences shape the rest of this guide:
 
 - Injected bytes are paid on every turn of every session, so what is injected should be small and currently useful.
 - Only injected files are read every time. A rule that must hold belongs in a file, not in a memory the agent may or may not recall.
@@ -38,7 +38,7 @@ Memory works best as three tiers with different costs. Nerve injects the first; 
 
 | Tier | Where | Injected | Holds | Read how |
 |---|---|---|---|---|
-| Hot | `MEMORY.md` | Every session, first 300 lines | Facts most conversations need, Active Context stubs, operational lessons | Already in the prompt |
+| Hot | `MEMORY.md` | Every session, in full | Facts most conversations need, Active Context stubs, operational lessons | Already in the prompt |
 | Warm | `memory/contexts/<slug>.md` | Never | The full state of one workstream: history, rulings, revert paths, handoffs | `Read`, when a stub points there |
 | Long-term | Semantic memory | A few generic recalls at session start | Everything else: history, decisions, preferences, measurements | `memory_recall`, `conversation_history`, `memory_records_by_date` |
 
@@ -90,7 +90,7 @@ On an instance whose memory is Loom (`memory.backend: loom`), this tier is Loom 
 
 ### Housekeeping
 
-The built-in `memory-maintenance` cron ([cron.md](cron.md#built-in-system-crons)) runs silently over long-term memory, daily while the agent is in use (it waits while the agent has done nothing since its last run): it deduplicates, prunes and rewords with `memory_records_by_date`, `memory_update` and `memory_delete`. On a Loom instance it runs Loom's integrity report on the agent's home namespace instead and leaves deduplication to Loom. It does not touch `MEMORY.md` or the context files. Their housekeeping (stubs over the cap, tag review, eviction, archiving dormant files) is yours: do it by hand in a quiet turn, or add a daily isolated job to `config/cron/jobs.yaml` that notifies only when it needs a ruling. A maintenance job that reports routine work teaches the human to ignore notifications.
+The built-in `memory-maintenance` cron ([cron.md](cron.md#built-in-system-crons)) runs silently over long-term memory, daily while the agent is in use (it waits while the agent has done nothing since its last run): it deduplicates, prunes and rewords with `memory_records_by_date`, `memory_update` and `memory_delete`. On a Loom instance it runs Loom's integrity report on the agent's home namespace instead and leaves deduplication to Loom. When `MEMORY.md` is over `memory.hot_budget_bytes` (16 KB by default), the same job also trims it by the rules in its header. It never notifies about it: what stays over the budget (human directives and lessons) shows in the system prompt and in `nerve doctor`. The rest of the housekeeping (tag review, the context files, archiving dormant files) is yours: do it by hand in a quiet turn, or add a daily isolated job to `config/cron/jobs.yaml` that notifies only when it needs a ruling. A maintenance job that reports routine work teaches the human to ignore notifications.
 
 ## Working Discipline
 
@@ -125,7 +125,7 @@ A date, threshold or name you cannot attribute to a source is invented. Do not t
 
 ### Long-running work
 
-The session that starts a long job is often gone when it finishes. Give the job a pidfile and a bounded wait, and for anything over an hour arm a `ScheduleWakeup` (`schedule_wakeup` on Codex) every 20–30 minutes with a prompt that names the job and the artifact to check. Judge progress by the artifact (a growing file, a rising row count) rather than by a runner's exit code; re-arm while it is healthy, and `notify` when it is not.
+The session that starts a long job is often gone when it finishes. Give the job a pidfile and a bounded wait, and for anything over an hour arm a `schedule_wakeup` every 20–30 minutes with a prompt that names the job and the artifact to check. Judge progress by the artifact (a growing file, a rising row count) rather than by a runner's exit code; re-arm while it is healthy, and `notify` when it is not.
 
 ## Approval Classes and the Turn Shape
 
@@ -151,7 +151,7 @@ Habits that keep the classes meaningful:
 
 ### Turn shape
 
-Tool calls first, the message last. Make turn-ending calls (`memorize`, `ScheduleWakeup`, `notify`) before the final text and put nothing after it: some harnesses do not deliver text that precedes a trailing tool call. Anything the human must act on (URLs, codes, decision asks) goes verbatim into that final text, never "the URL above". Answer a direct question from data in hand, or say in one line what is missing, fetch it, and answer first thing next turn. A decision ask is a concrete yes/no with your recommendation.
+Tool calls first, the message last. Make turn-ending calls (`memorize`, `schedule_wakeup`, `notify`) before the final text and put nothing after it: some harnesses do not deliver text that precedes a trailing tool call. Anything the human must act on (URLs, codes, decision asks) goes verbatim into that final text, never "the URL above". Answer a direct question from data in hand, or say in one line what is missing, fetch it, and answer first thing next turn. A decision ask is a concrete yes/no with your recommendation.
 
 ## Notifications
 
@@ -226,7 +226,7 @@ Fixtures, docs and examples use placeholders (`alice`, `example.com`). Host-spec
 
 ## Group Chats
 
-- Speak when addressed, when you add real value, to correct important misinformation, or when asked to summarize; stay quiet during banter or when someone already answered. Send one complete reply, not three fragments, and `react` to acknowledge, at most once per message.
+- Speak when addressed, when you add real value, to correct important misinformation, or when asked to summarize; stay quiet during banter or when someone already answered. To stay quiet, call `no_reply`: the turn then posts nothing, whatever you write in it. Send one complete reply, not three fragments, and `react` to acknowledge, at most once per message.
 - You are a participant, not the human's voice. `MEMORY.md` is in your prompt in shared sessions too; do not repeat it, or other private material, where others can read it.
 - Relay a message into another chat only on the human's instruction, with provenance: "[Relayed on alice's behalf] …".
 

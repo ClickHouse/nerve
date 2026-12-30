@@ -29,6 +29,8 @@ from __future__ import annotations
 import logging
 from datetime import datetime, timedelta, timezone
 
+from nerve.skills.library_proposals import DECISION_CHANNEL
+
 logger = logging.getLogger(__name__)
 
 
@@ -48,8 +50,12 @@ _TELEMETRY_TABLES: dict[str, str] = {
 # Compaction predicate, shared by the count (dry-run) query and the UPDATE.
 # Single ``?`` param: the full-retention cutoff. ``datetime(...)`` normalizes
 # the mixed stored timestamp formats (space-separated vs ISO-8601) to UTC.
-_COMPACT_WHERE = """
+# A decision message of the skills library (its channel, which a copy of the
+# message in a fork keeps too) keeps its block: the block holds the
+# reviewer's comment, which the content does not have.
+_COMPACT_WHERE = f"""
     (m.blocks IS NOT NULL OR m.thinking IS NOT NULL)
+    AND (m.channel IS NULL OR m.channel != '{DECISION_CHANNEL}')
     AND datetime(m.created_at) < datetime(?)
     AND s.last_memorized_at IS NOT NULL
     AND datetime(m.created_at) < datetime(s.last_memorized_at)
@@ -170,10 +176,26 @@ class MaintenanceStore:
         Frees the WAL file; does not shrink the main DB (see :meth:`vacuum`).
         Runs under the write lock: an unlocked bare ``commit()`` here could
         prematurely flush another coroutine's in-flight transaction.
+
+        Does not wait for a reader. TRUNCATE waits, for up to ``busy_timeout``,
+        until no read is running on another connection, and every statement
+        of the main connection would wait with it. Without the wait it
+        writes back what it can, and the WAL file is cut by a later write
+        (``journal_size_limit``).
         """
         async with self._write_lock:
             await self._heal_leaked_txn()
-            await self.db.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+            async with self.db.execute("PRAGMA busy_timeout") as cursor:
+                busy_timeout = int((await cursor.fetchone())[0])
+            try:
+                # One call on the connection's thread, so that no statement
+                # of another task runs while the timeout is 0.
+                await self.db.executescript(
+                    "PRAGMA busy_timeout=0; PRAGMA wal_checkpoint(TRUNCATE); "
+                    f"PRAGMA busy_timeout={busy_timeout};"
+                )
+            finally:
+                await self.db.execute(f"PRAGMA busy_timeout={busy_timeout}")
 
     async def vacuum(self) -> None:
         """Rewrite the DB file to reclaim freelist pages (shrinks the file).

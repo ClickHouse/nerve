@@ -307,7 +307,8 @@ class TestTurns:
             ("turn/start", _turn_params("hello")),
         ]
         assert set(backend.thread_params(spec)) == {
-            "cwd", "model", "sandbox", "approvalPolicy", "developerInstructions",
+            "cwd", "model", "sandbox", "approvalPolicy", "approvalsReviewer",
+            "developerInstructions",
         }
 
     async def test_on_sends_the_program_of_the_model(self, tmp_path, monkeypatch, caplog):
@@ -490,6 +491,43 @@ class TestTurns:
             {"threadId": "th_fake_1", "daybreakEnabled": True},
             {"threadId": "th_fake_1", "daybreakEnabled": False},
         ]
+
+    async def test_a_side_question_follows_the_switch_as_it_is_now(self, tmp_path, monkeypatch):
+        _mode(monkeypatch, "basic")
+        monkeypatch.setenv("FAKE_CODEX_VERSION", "0.177.4")
+        _access_programs(monkeypatch, {SOL: BLUE})
+        cfg = _config(tmp_path)
+        client = await CodexBackend(_deps(cfg)).create_client(_spec(cfg, extra={"daybreak": True}))
+        try:
+            for switch in (True, False, True):
+                await client.set_daybreak(switch)
+                assert (await client.side_question("Q", [])).text
+        finally:
+            await client.disconnect()
+        assert [turn.get("cyberAccessProgram") for turn in _sent(tmp_path, "turn/start")] == [
+            "daybreakBlue", None, "daybreakBlue",
+        ]
+
+    async def test_a_compact_on_request_is_refused_while_the_switch_is_on(
+        self, tmp_path, monkeypatch,
+    ):
+        _mode(monkeypatch, "resume_usage")
+        _access_programs(monkeypatch, {SOL: BLUE})
+        cfg = _config(tmp_path)
+        client = await CodexBackend(_deps(cfg)).create_client(
+            _spec(cfg, resume_native_id="th_old", extra={"daybreak": True}),
+        )
+        try:
+            with pytest.raises(TurnRefusedError, match="Turn Daybreak off"):
+                await client.start_compact()
+            assert _sent(tmp_path, "thread/compact/start") == []
+
+            await client.set_daybreak(False)
+            await client.start_compact()
+            assert (await _collect_turn(client))[-1].status == "completed"
+        finally:
+            await client.disconnect()
+        assert len(_sent(tmp_path, "thread/compact/start")) == 1
 
     async def test_the_program_follows_the_model_of_the_thread_after_a_reroute(
         self, tmp_path, monkeypatch,
@@ -1248,6 +1286,9 @@ class TestEngineWithCodex:
         metadata = await _metadata(db, "s-codex")
         assert metadata["codex_daybreak"] is True
         assert metadata["last_usage"]["num_turns"] == 1
+        # The model that answered, beside the model that the turn ran under.
+        assert metadata["observed_model"] == metadata["observed_under"]
+        assert metadata["observed_under"]
 
 
 # --------------------------------------------------------------------------- #
@@ -1334,6 +1375,7 @@ class TestSessionApi:
         key to the payload of a session of another backend."""
         session = await api.create(backend="claude")
         await api.db.update_session_fields(session["id"], {"sdk_session_id": "native-1"})
+        api.engine._backends["claude"].validate_resume_target = lambda *_: True
         fetched = await api.routes.get_session(session["id"], actor=TEST_ACTOR)
         renamed = await api.patch(session["id"], title="Renamed")
         moved = await api.patch(session["id"], model="claude-opus-5")

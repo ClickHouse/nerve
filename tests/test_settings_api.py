@@ -248,6 +248,20 @@ class TestSave:
         # An error the configuration has already does not block a change.
         assert (await _put(inst, {LEVEL_SLACK: "all"})).status_code == 200
 
+    async def test_the_check_reads_the_defaults_file_with_the_other_files(self, inst, monkeypatch):
+        (inst.config_dir / "defaults.yaml").write_text("agent:\n  effort: high\n", encoding="utf-8")
+        seen: list[bool] = []
+
+        def fake_validate(config_dir, workspace_override=None, **_):
+            seen.append((config_dir / "defaults.yaml").is_file())
+            return ValidationResult()
+
+        monkeypatch.setattr(settings_routes, "validate_config_bundle", fake_validate)
+        assert (await _put(inst, {LEVEL_SLACK: "important"})).status_code == 200
+        # The check before the write and the one after it judge the view the
+        # instance runs: its three files and the defaults file below them.
+        assert seen == [True, True]
+
     async def test_the_response_names_a_part_that_did_not_reload(self, inst, monkeypatch):
         monkeypatch.setattr(settings_routes, "_reload", AsyncMock(return_value={
             "config": "reloaded", "cron": "error: the cron file is not valid",
@@ -300,6 +314,39 @@ class TestSendTest:
         async with inst.client() as http:
             response = await http.post(f"{URL}/test")
         assert response.json()["results"][-1] == {"channel": "webpush", "delivered": True}
+
+    @pytest.mark.parametrize("taken", [True, False])
+    async def test_in_external_mode_web_push_says_whether_the_platform_took_the_test(
+        self, inst, monkeypatch, taken,
+    ):
+        from nerve.notifications import platform_push, webpush
+
+        async def no_subscriptions(*args, **kwargs):
+            raise AssertionError("external mode read the push subscriptions")
+
+        handed: list[str] = []
+
+        async def hand_over(runtime, config, *, notification_id, **kwargs):
+            handed.append(notification_id)
+            return taken
+
+        monkeypatch.setattr(webpush, "platform_sends", lambda: True)
+        monkeypatch.setattr(settings_routes, "platform_sends", lambda: True)
+        monkeypatch.setattr(platform_push, "hand_over", hand_over)
+        monkeypatch.setattr(inst.db, "list_push_subscriptions", no_subscriptions)
+        engine = MagicMock()
+        service = NotificationService(get_config(), inst.db, engine)
+        monkeypatch.setattr(service, "_deliver_web", AsyncMock())
+        monkeypatch.setattr(service, "_deliver_telegram", AsyncMock(return_value=None))
+        monkeypatch.setattr(service, "_deliver_slack", AsyncMock(return_value=None))
+        monkeypatch.setattr(deps_module, "_deps", deps_module.RouteDeps(
+            engine=engine, db=inst.db, notification_service=service,
+        ))
+        async with inst.client() as http:
+            response = await http.post(f"{URL}/test")
+        body = response.json()
+        assert handed == [body["notification_id"]]
+        assert body["results"][-1] == {"channel": "webpush", "delivered": taken}
 
     async def test_without_a_notification_service_the_test_is_refused(self, inst):
         async with inst.client() as http:

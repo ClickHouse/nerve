@@ -8,6 +8,7 @@ import type { Plan } from '../stores/planStore';
 vi.mock('../api/client', () => ({
   api: {
     getPlan: vi.fn(),
+    getModels: vi.fn(),
     listActors: vi.fn(),
     listPlans: vi.fn(),
     updatePlan: vi.fn(),
@@ -39,6 +40,24 @@ const listPlans = vi.mocked(api.listPlans);
 const updatePlan = vi.mocked(api.updatePlan);
 const revisePlan = vi.mocked(api.revisePlan);
 const approvePlan = vi.mocked(api.approvePlan);
+const getModels = vi.mocked(api.getModels);
+
+const catalog = {
+  default: 'claude-opus-5',
+  defaults: { claude: 'claude-opus-5', codex: 'gpt-6-astra' },
+  backends: {
+    default: 'codex',
+    options: [
+      { id: 'claude', label: 'Claude', model: 'claude-opus-5' },
+      { id: 'codex', label: 'Codex', model: 'gpt-6-astra' },
+    ],
+  },
+  models: [
+    { backend: 'claude', provider: 'anthropic', id: 'claude-opus-5' },
+    { backend: 'codex', provider: 'openai', id: 'gpt-6-astra' },
+  ],
+  ollama: { enabled: false, routable: false, available: false },
+};
 
 const ALICE = 'actor-alice';
 const SYSTEM = 'actor-system';
@@ -266,10 +285,52 @@ describe('PlanDetailPage decision bar', () => {
     approvePlan.mockReturnValue(new Promise(r => { resolve = r; }));
     renderPage();
     await userEvent.click(await screen.findByRole('button', { name: 'Approve & implement' }));
+    expect(approvePlan).toHaveBeenCalledWith('plan-1', undefined);
+    expect(getModels).not.toHaveBeenCalled();
+    expect(screen.getByRole('button', { name: 'Choose a model' })).toBeDisabled();
     expect(screen.getByRole('button', { name: 'Decline…' })).toBeDisabled();
     expect(screen.getByRole('button', { name: 'Approve & implement' })).toBeDisabled();
     resolve({ plan_id: 'plan-1', impl_session_id: 'impl-1' });
     expect(await screen.findByText('Chat page')).toBeInTheDocument();
+  });
+
+  it('opens the default provider directly and approves with a model on another backend', async () => {
+    const user = userEvent.setup();
+    getPlan.mockResolvedValue(plan({}));
+    getModels.mockResolvedValue(catalog);
+    listPlans.mockResolvedValue({ plans: [] });
+    approvePlan.mockResolvedValue({ plan_id: 'plan-1', impl_session_id: 'impl-1' });
+    renderPage();
+    await user.click(await screen.findByRole('button', { name: 'Choose a model' }));
+    expect(await screen.findByRole('button', { name: /GPT-6 Astra/, current: true })).toBeVisible();
+    await user.click(screen.getByRole('button', { name: /^Claude/ }));
+    expect(approvePlan).not.toHaveBeenCalled();
+    await user.click(screen.getByRole('button', { name: 'Opus 5' }));
+    expect(approvePlan).toHaveBeenCalledExactlyOnceWith('plan-1', {
+      backend: 'claude', model: 'claude-opus-5',
+    });
+    expect(await screen.findByText('Chat page')).toBeInTheDocument();
+  });
+
+  it('can dismiss the picker and retry after a failed model lookup or approval', async () => {
+    const user = userEvent.setup();
+    getPlan.mockResolvedValue(plan({}));
+    getModels.mockRejectedValueOnce(new Error('Offline')).mockResolvedValue(catalog);
+    approvePlan.mockRejectedValueOnce(new Error('503: {"detail":"Codex is unavailable"}'));
+    const quiet = vi.spyOn(console, 'error').mockImplementation(() => {});
+    renderPage();
+    const caret = await screen.findByRole('button', { name: 'Choose a model' });
+    await user.click(caret);
+    expect(await screen.findByRole('alert')).toHaveTextContent('No models available');
+    await user.click(document.body);
+    expect(caret).toHaveAttribute('aria-expanded', 'false');
+    expect(approvePlan).not.toHaveBeenCalled();
+    await user.click(caret);
+    await user.click(await screen.findByRole('button', { name: /^GPT-6 Astra/ }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('Codex is unavailable');
+    expect(caret).toBeEnabled();
+    expect(screen.getByRole('button', { name: 'Approve & implement' })).toBeEnabled();
+    quiet.mockRestore();
   });
 
   it('shows why an approval failed', async () => {

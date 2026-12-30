@@ -4,30 +4,25 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
-from nerve.agent import prompts
+import pytest
+
 from nerve.agent.prompts import (
     AUTOMATION_OFFER_SECTION,
     SESSION_CONTEXT_TAG,
     _format_skills_list,
-    _format_tool_list,
     build_session_preamble,
     build_system_prompt,
     prepend_session_preamble,
 )
 
 
-def test_format_tool_list_uses_mcp_prefix():
-    """Tools must be advertised with the ``mcp__nerve__`` prefix.
-
-    The Claude Agent SDK exposes Nerve's in-process MCP server tools as
-    ``mcp__nerve__<name>``. If the prompt names the bare ``spec.name``
-    instead, the agent calls the short form and the CLI returns
-    "No such tool available". Regression test for that.
-    """
-    out = _format_tool_list()
-    assert out, "tool list must not be empty"
-    for line in out.splitlines():
-        assert line.startswith("- `mcp__nerve__"), f"unprefixed tool in prompt: {line!r}"
+def test_the_prompt_lists_no_tools(tmp_path: Path):
+    """Each session gets Nerve's tools, with their full descriptions, from
+    its MCP server. The system prompt does not copy them."""
+    for static in (True, False):
+        prompt = build_system_prompt(workspace=tmp_path, session_id="t1", source="web", static=static)
+        assert "You have access to the following custom tools" not in prompt
+        assert re.search(r"(?m)^- `mcp__nerve__\w+`", prompt) is None
 
 
 def test_format_skills_list_uses_mcp_prefix():
@@ -49,7 +44,6 @@ def test_format_skills_list_returns_none_for_empty():
 def test_build_system_prompt_smoke(tmp_path: Path):
     """Sanity check: full prompt builder includes the prefixed tool names."""
     # Reset cached registry so previous tests don't influence this one
-    prompts._PROMPT_TOOL_REGISTRY = None
 
     prompt = build_system_prompt(workspace=tmp_path, session_id="t1", source="web")
     assert "# Session Context" in prompt
@@ -67,7 +61,6 @@ def test_build_system_prompt_smoke(tmp_path: Path):
 
 def test_static_prompt_identical_across_sessions(tmp_path: Path):
     """Different ids and different recalled memories → the same bytes."""
-    prompts._PROMPT_TOOL_REGISTRY = None
     (tmp_path / "SOUL.md").write_text("# Soul\nBe useful.\n", encoding="utf-8")
 
     a = build_system_prompt(
@@ -127,7 +120,6 @@ def test_prepend_session_preamble_wraps_and_leads():
 
 def test_static_false_restores_legacy_shape(tmp_path: Path):
     """``agent.static_system_prompt: false`` → id and recall inline again."""
-    prompts._PROMPT_TOOL_REGISTRY = None
     p = build_system_prompt(
         workspace=tmp_path, session_id="sess-old", source="web",
         recalled_memories=["old fact"], static=False,
@@ -149,7 +141,6 @@ def test_static_false_restores_legacy_shape(tmp_path: Path):
 
 
 def _workspace_and_config_dir(tmp_path: Path) -> tuple[Path, Path]:
-    prompts._PROMPT_TOOL_REGISTRY = None
     ws, config_dir = tmp_path / "ws", tmp_path / "cfg"
     ws.mkdir()
     config_dir.mkdir()
@@ -183,6 +174,123 @@ def test_platform_md_over_16_kib_is_cut_with_a_marker(tmp_path: Path):
 
 
 # ---------------------------------------------------------------------------
+# NERVE_PLATFORM_NOTES_FILE names one more file of platform notes, for a text
+# that is kept outside the config directory.
+# ---------------------------------------------------------------------------
+
+
+def test_the_named_notes_file_follows_platform_md_and_precedes_memory(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+):
+    ws, config_dir = _workspace_and_config_dir(tmp_path)
+    (config_dir / "platform.md").write_text("# This instance\n4 vCPUs\n", encoding="utf-8")
+    named = tmp_path / "elsewhere" / "notes.md"
+    named.parent.mkdir()
+    named.write_text("# Every instance\nread this first\n", encoding="utf-8")
+    monkeypatch.setenv("NERVE_PLATFORM_NOTES_FILE", f" {named} ")
+    prompt = build_system_prompt(workspace=ws, config_dir=config_dir)
+    assert (
+        "# TOOLS\ntools file\n\n---\n\n# This instance\n4 vCPUs\n\n---\n\n"
+        "# Every instance\nread this first\n\n---\n\n# MEMORY\nmemory file"
+    ) in prompt
+
+
+def test_the_named_notes_file_needs_no_platform_md_and_has_its_own_bound(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+):
+    ws, config_dir = _workspace_and_config_dir(tmp_path)
+    kept = "b" * (16 * 1024)
+    named = tmp_path / "notes.md"
+    named.write_text(kept + "dropped", encoding="utf-8")
+    monkeypatch.setenv("NERVE_PLATFORM_NOTES_FILE", str(named))
+    cut = f"{kept}\n[platform notes truncated at 16 KiB]"
+    # With a config directory that has no platform.md, and with none at all.
+    for kwargs in ({"config_dir": config_dir}, {}):
+        prompt = build_system_prompt(workspace=ws, **kwargs)
+        assert f"# TOOLS\ntools file\n\n---\n\n{cut}\n\n---\n\n# MEMORY" in prompt
+        assert "dropped" not in prompt
+    # A platform.md at its own bound takes nothing from the named file's.
+    full = "a" * (16 * 1024)
+    (config_dir / "platform.md").write_text(full, encoding="utf-8")
+    prompt = build_system_prompt(workspace=ws, config_dir=config_dir)
+    assert f"\n\n---\n\n{full}\n\n---\n\n{cut}\n\n---\n\n# MEMORY" in prompt
+
+
+def test_a_leading_tilde_in_the_variable_is_the_home_directory(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+):
+    ws, config_dir = _workspace_and_config_dir(tmp_path)
+    home = tmp_path / "home"
+    home.mkdir()
+    (home / "notes.md").write_text("# Every instance\nread this first\n", encoding="utf-8")
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("NERVE_PLATFORM_NOTES_FILE", "~/notes.md")
+    prompt = build_system_prompt(workspace=ws, config_dir=config_dir)
+    assert "# TOOLS\ntools file\n\n---\n\n# Every instance\nread this first\n\n---\n\n# MEMORY" in prompt
+
+
+@pytest.mark.parametrize(
+    "names", ["nothing", "blank", "missing", "empty", "whitespace", "directory", "unknown user"],
+)
+def test_a_variable_that_names_no_notes_leaves_the_prompt_byte_identical(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, names: str,
+):
+    ws, config_dir = _workspace_and_config_dir(tmp_path)
+    (config_dir / "platform.md").write_text("# This instance\n4 vCPUs\n", encoding="utf-8")
+    monkeypatch.delenv("NERVE_PLATFORM_NOTES_FILE", raising=False)
+    before = build_system_prompt(workspace=ws, config_dir=config_dir)
+    named = tmp_path / "notes.md"
+    if names == "empty":
+        named.write_text("", encoding="utf-8")
+    elif names == "whitespace":
+        named.write_text(" \n\n", encoding="utf-8")
+    elif names == "directory":
+        named.mkdir()
+    value = {
+        "nothing": "", "blank": "   ", "unknown user": "~no-such-user-0b7e/notes.md",
+    }.get(names, str(named))
+    monkeypatch.setenv("NERVE_PLATFORM_NOTES_FILE", value)
+    assert build_system_prompt(workspace=ws, config_dir=config_dir) == before
+
+
+def test_a_platform_file_that_cannot_be_examined_is_left_out(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+):
+    """No permission to search a file's directory fails the check of the file
+    itself (``Path.is_file`` raises on Python 3.13). The file is left out,
+    like one that cannot be read, and the prompt is built."""
+    ws, config_dir = _workspace_and_config_dir(tmp_path)
+    before = build_system_prompt(workspace=ws)
+    closed = tmp_path / "closed"
+    closed.mkdir()
+    (config_dir / "platform.md").write_text("# This instance\n", encoding="utf-8")
+    (closed / "notes.md").write_text("# Every instance\n", encoding="utf-8")
+    monkeypatch.setenv("NERVE_PLATFORM_NOTES_FILE", str(closed / "notes.md"))
+    is_file = Path.is_file
+
+    def no_search_permission(self: Path) -> bool:
+        if self.parent in (config_dir, closed):
+            raise PermissionError(13, "Permission denied", str(self))
+        return is_file(self)
+
+    monkeypatch.setattr(Path, "is_file", no_search_permission)
+    assert build_system_prompt(workspace=ws, config_dir=config_dir) == before
+
+
+# ---------------------------------------------------------------------------
+# MEMORY.md is loaded whole, however long it is.
+# ---------------------------------------------------------------------------
+
+
+def test_a_long_memory_md_is_loaded_whole(tmp_path: Path):
+    ws, _ = _workspace_and_config_dir(tmp_path)
+    body = "\n".join(f"- entry {n}" for n in range(1, 501))
+    (ws / "MEMORY.md").write_text(f"# MEMORY\n{body}\n", encoding="utf-8")
+    prompt = build_system_prompt(workspace=ws)
+    assert f"\n\n---\n\n# MEMORY\n{body}\n\n---\n\n# Session Context" in prompt
+
+
+# ---------------------------------------------------------------------------
 # The "Rendering" line: what the surface a session is read on draws.
 # ---------------------------------------------------------------------------
 
@@ -193,7 +301,6 @@ def _rendering_line(prompt: str) -> str:
 
 def test_web_prompt_names_the_fence_languages_the_chat_renders(tmp_path: Path):
     """``web`` sessions, and the ``api`` sessions the web UI shows as well."""
-    prompts._PROMPT_TOOL_REGISTRY = None
     for source in ("web", "api"):
         line = _rendering_line(build_system_prompt(workspace=tmp_path, source=source))
         assert "renders" in line, source
@@ -202,7 +309,6 @@ def test_web_prompt_names_the_fence_languages_the_chat_renders(tmp_path: Path):
 
 
 def test_text_channels_are_told_not_to_draw(tmp_path: Path):
-    prompts._PROMPT_TOOL_REGISTRY = None
     for source in ("telegram", "slack", "cron"):
         prompt = build_system_prompt(workspace=tmp_path, source=source)
         assert f"- **Source:** {source}" in prompt
@@ -211,7 +317,6 @@ def test_text_channels_are_told_not_to_draw(tmp_path: Path):
 
 def test_rendering_follows_the_session_surface_not_the_turn(tmp_path: Path):
     """A wakeup turn of a web session is still read in the web chat."""
-    prompts._PROMPT_TOOL_REGISTRY = None
     prompt = build_system_prompt(workspace=tmp_path, source="wakeup", rendering_source="web")
     assert "- **Source:** wakeup" in prompt
     assert "renders fenced ```mermaid" in _rendering_line(prompt)
@@ -228,7 +333,6 @@ def test_rendering_follows_the_session_surface_not_the_turn(tmp_path: Path):
 
 
 def test_chat_sessions_are_told_to_offer_automation(tmp_path: Path):
-    prompts._PROMPT_TOOL_REGISTRY = None
     for source in ("web", "telegram", "slack"):
         for static in (True, False):
             prompt = build_system_prompt(workspace=tmp_path, source=source, static=static)
@@ -237,7 +341,6 @@ def test_chat_sessions_are_told_to_offer_automation(tmp_path: Path):
 
 def test_sessions_without_a_person_get_no_automation_offer(tmp_path: Path):
     """A cron, hook or workflow session has no person to answer the offer."""
-    prompts._PROMPT_TOOL_REGISTRY = None
     for source in ("cron", "hook", "wakeup", "workflow", "api"):
         prompt = build_system_prompt(workspace=tmp_path, source=source)
         assert "# Offer to automate" not in prompt, source
@@ -245,7 +348,6 @@ def test_sessions_without_a_person_get_no_automation_offer(tmp_path: Path):
 
 def test_automation_offer_follows_the_session_surface_not_the_turn(tmp_path: Path):
     """A wakeup turn of a web session gets the offer; one of a cron session does not."""
-    prompts._PROMPT_TOOL_REGISTRY = None
     web = build_system_prompt(workspace=tmp_path, source="wakeup", rendering_source="web")
     assert AUTOMATION_OFFER_SECTION in web
     cron = build_system_prompt(workspace=tmp_path, source="wakeup", rendering_source="cron")
@@ -253,7 +355,6 @@ def test_automation_offer_follows_the_session_surface_not_the_turn(tmp_path: Pat
 
 
 def test_automation_offer_comes_before_the_skills(tmp_path: Path):
-    prompts._PROMPT_TOOL_REGISTRY = None
     prompt = build_system_prompt(
         workspace=tmp_path, source="web",
         skill_summaries=[{"id": "s1", "name": "S1", "description": "Does a thing."}],

@@ -117,7 +117,7 @@ def test_config_defaults_keep_the_old_rule() -> None:
     [
         ({"embedder": "ollama"}, "", "memory.embedder must be one of"),
         ({"embedder": "local", "local_model": "e5-huge"}, "", "memory.local_model must be one of"),
-        ({"embedder": "openai"}, "", "needs openai_api_key"),
+        ({"embedder": "openai"}, "", "needs an embeddings key"),
     ],
 )
 def test_config_refuses_bad_embedder_settings(memory, openai_key, message) -> None:

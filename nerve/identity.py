@@ -43,10 +43,13 @@ if TYPE_CHECKING:  # pragma: no cover - typing only, never imported at runtime
 
 # ``actor_refs.kind``. A human is a person: the owner of a local account, or,
 # in external mode, a person that the gateway names. The system principal is
-# the identity used for the agent's autonomous work.
+# the identity used for the agent's autonomous work. An agent is another agent
+# that the gateway names in external mode, on the MCP endpoint only (see
+# ``nerve.mcp_server.person``). It has no account.
 ACTOR_KIND_HUMAN = "human"
 ACTOR_KIND_SYSTEM = "system"
-ACTOR_KINDS = (ACTOR_KIND_HUMAN, ACTOR_KIND_SYSTEM)
+ACTOR_KIND_AGENT = "agent"
+ACTOR_KINDS = (ACTOR_KIND_HUMAN, ACTOR_KIND_SYSTEM, ACTOR_KIND_AGENT)
 
 # In external mode, the platform that runs the agent can give the ID of the
 # agent's system principal in this variable. The identity bootstrap reads it
@@ -112,6 +115,8 @@ class Actor:
             raise ValueError(f"actor kind must be one of {ACTOR_KINDS}, got {self.kind!r}")
         if self.kind == ACTOR_KIND_SYSTEM and self.account_id is not None:
             raise ValueError("the system principal has no account")
+        if self.kind == ACTOR_KIND_AGENT and self.account_id is not None:
+            raise ValueError("an agent actor has no account")
 
     @property
     def is_system(self) -> bool:
@@ -120,6 +125,10 @@ class Actor:
     @property
     def is_human(self) -> bool:
         return self.kind == ACTOR_KIND_HUMAN
+
+    @property
+    def is_agent(self) -> bool:
+        return self.kind == ACTOR_KIND_AGENT
 
 
 # An actor, or the ``actor_refs`` ID of one. A cause that comes from storage

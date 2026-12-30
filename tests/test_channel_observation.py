@@ -478,14 +478,14 @@ def _tg_channel(**source_kwargs):
 def _tg_update(
     chat_id=-100123, chat_type="supergroup", title="ops-room",
     user_id=42, username="mallory", is_bot=False,
-    sticker=None, document=None, photo=None,
+    sticker=None, document=None, photo=None, voice=None,
 ):
     """A plain text group message, unless an attachment is asked for.
 
     The attachment fields have to be set even when absent. A real
     ``telegram.Message`` reports ``None`` for the ones it does not carry,
     where a MagicMock hands back a truthy stand-in for every attribute. This
-    double would then look like a message carrying all three at once.
+    double would then look like a message carrying all of them at once.
     """
     update = MagicMock()
     update.effective_chat.id = chat_id
@@ -507,6 +507,10 @@ def _tg_update(
     update.message.sticker = sticker
     update.message.document = document
     update.message.photo = photo
+    update.message.voice = voice
+    update.message.audio = None
+    update.message.video = None
+    update.message.video_note = None
     return update
 
 
@@ -857,6 +861,16 @@ class TestTelegramObserve:
 
         observed = channel.router.observe.await_args.args[0]
         assert observed.text == "[Photo]"
+
+    async def test_an_uncaptioned_voice_message_is_recorded_as_one(self):
+        channel = _tg_channel(enabled=True, allow_conversations=["-100123"])
+        update = _tg_update(voice=MagicMock())
+        update.message.text = None
+
+        await channel._observe(update)
+
+        observed = channel.router.observe.await_args.args[0]
+        assert observed.text == "[Voice message]"
 
     async def test_a_document_keeps_its_caption(self):
         channel = _tg_channel(enabled=True, allow_conversations=["-100123"])

@@ -11,6 +11,7 @@ import inspect
 import logging
 import os
 import re
+import secrets
 import socket
 import sys
 import uuid
@@ -31,12 +32,15 @@ from fastapi.staticfiles import StaticFiles
 
 from nerve import paths
 from nerve.agent.agents.emitter import agent_channel
-from nerve.agent.engine import AgentEngine, NotAcceptingTurnsError, SessionClosedError
+from nerve.agent.engine import AgentEngine, NotAcceptingTurnsError, SessionClosedError, turn_options
+from nerve.agent.skill_command import SkillCommandError
 from nerve.agent.sessions import SessionNotFoundError
 from nerve.agent.streaming import broadcaster
 from nerve.config import EXTERNAL_VERIFICATION_LOG, NerveConfig, get_config
-from nerve.db import Database, init_db, close_db
+from nerve.db import Database, close_db, connection_settings, init_db
 from nerve.db.base import check_database_file
+from nerve.artifacts.publish import pin_publish_settings
+from nerve.channels.archives import MAX_TEXT_SIZE
 from nerve.gateway.actor_context import KeysUnavailable
 from nerve.gateway.auth import (
     ACTOR_CONTEXT_HEADER,
@@ -60,6 +64,7 @@ from nerve.gateway.mcp_apps_sandbox import (
     SANDBOX_DOCUMENT,
     SANDBOX_PATH,
     SandboxDocument,
+    serves_preview as _serves_preview_sandbox,
     serves_sandbox as _serves_mcp_apps_sandbox,
 )
 from nerve.gateway.routes import (
@@ -68,12 +73,14 @@ from nerve.gateway.routes import (
     set_external_agents_sync,
     set_mcp_apps_serving,
     set_notification_service,
+    set_preview_serving,
 )
 from nerve.mcp_server import build_manager as _build_mcp_manager, mount_deferred as _mount_mcp_deferred
-from nerve.mcp_server.loopback import McpLoopbackServer
+from nerve.mcp_server.loopback import McpLoopbackServer, codex_uses_main_listener
 from nerve.observability.langfuse import (
     flush as langfuse_flush,
     init_langfuse,
+    load_traced_sessions,
 )
 from nerve.platform.activity import LEASE_BACKUP, keep_awake
 from nerve.setup_checks import scrub_secrets as _scrub
@@ -97,8 +104,8 @@ _engine: AgentEngine | None = None
 _cron_service = None  # CronService
 _workflow_run_service = None  # WorkflowRunService (nerve.workflows)
 _review_loop_service = None  # ReviewLoopService (nerve.workflows.review_loop)
-# StreamableHTTPSessionManager assigned during lifespan when
-# config.mcp_endpoint.enabled. The /mcp/v1 mount handler reads it; until
+# The MCP endpoint's session managers (McpManagers), assigned during lifespan
+# when config.mcp_endpoint.enabled. The /mcp/v1 mount handler reads it; until
 # lifespan finishes building it, the mount returns 503.
 _mcp_manager = None
 # CodexThreadSyncService assigned during lifespan when sync.codex.enabled.
@@ -224,6 +231,14 @@ def _client_msg_id(raw: Any) -> str | None:
     raw = raw.strip()
     return raw if raw and len(raw) <= _MAX_CLIENT_MSG_ID else None
 
+
+async def _run_with_note(engine: AgentEngine, note: str | None, **run: Any) -> str:
+    """The body of a run's task, with ``note`` in the model's input of the
+    turn (see :func:`turn_options`)."""
+    with turn_options(note=note):
+        return await engine.run(**run)
+
+
 WS_ACCOUNT_DISABLED_CODE = 1008
 WS_ACCOUNT_DISABLED_REASON = "Account disabled"
 # What a message for a session that does not exist gets back.
@@ -296,6 +311,24 @@ async def _agent_snapshot(session_id: str) -> dict:
     return empty_snapshot(session_id)
 
 
+def _serving_model(session_record: dict | None) -> str | None:
+    """The model that answers the session in place of its own (None while
+    its own does, and when the engine cannot answer)."""
+    serving = getattr(_engine, "serving_model", None)
+    if session_record is None or serving is None:
+        return None
+    value = serving(session_record)
+    return value if isinstance(value, str) else None
+
+
+def _history_expired(session_record: dict | None) -> bool:
+    """True when the agent no longer has the earlier history of the session."""
+    missing = getattr(_engine, "native_history_missing", None)
+    if session_record is None or missing is None:
+        return False
+    return missing(session_record) is True
+
+
 async def _send_session_status(
     websocket: WebSocket,
     session_id: str,
@@ -311,13 +344,19 @@ async def _send_session_status(
     roster (``agents``, the session's ``AgentSnapshot``) even when no turn
     runs. When the session is running, the accumulated stream buffer is
     attached so the client can rebuild ``streamingBlocks``, panels, todos,
-    and interaction state without waiting for new events.
+    and interaction state without waiting for new events. ``serving_model``
+    is the model that answers in place of the session's own: a client that
+    was not bound when it changed has missed the ``model_changed`` event.
+    ``history_expired`` says that the agent no longer has the chat's earlier
+    messages, so the chat can say so before the person writes.
     """
     status_msg: dict = {
         "type": "session_status",
         "session_id": session_id,
         "is_running": is_running,
         "status": session_record.get("status") if session_record else "unknown",
+        "serving_model": _serving_model(session_record),
+        "history_expired": _history_expired(session_record),
     }
     if is_running:
         status_msg["buffered_events"] = broadcaster.get_buffer(session_id)
@@ -460,6 +499,17 @@ async def lifespan(app: FastAPI):
     except Exception as e:  # noqa: BLE001 — the wizard's scratch file must never stop a boot
         logger.warning("Setup state could not be retired at boot: %s", e)
 
+    # The parts of TOOLS.md and AGENTS.md that are still what an earlier
+    # release wrote get this release's text, before a session reads them.
+    try:
+        from nerve.workspace_upgrade import upgrade_workspace_files
+
+        upgrade_workspace_files(
+            config.workspace, config.memory.backend, lockdown=config.lockdown,
+        )
+    except Exception as e:  # noqa: BLE001 - workspace text must never stop a boot
+        logger.warning("Workspace files could not be brought up to date: %s", e)
+
     # Clear CLAUDECODE env var to prevent nested session detection by claude-agent-sdk
     os.environ.pop("CLAUDECODE", None)
 
@@ -485,7 +535,9 @@ async def lifespan(app: FastAPI):
         # state files, a migration, the identity bootstrap), and it does not
         # need the proxy, so such a failure leaves nothing to clean up.
         db_path = paths.db_path()
-        db = await init_db(db_path, workspace=config.workspace)
+        db = await init_db(
+            db_path, workspace=config.workspace, **connection_settings(config),
+        )
         startup_cleanups.append(("database", close_db))
         logger.info("Database initialized at %s", db_path)
 
@@ -540,6 +592,9 @@ async def lifespan(app: FastAPI):
         # in place when the SDK initializes its OTEL tracer provider. Failures
         # are logged inside init_langfuse() and never propagate.
         init_langfuse(config)
+        # The sessions whose tracing switch is on (langfuse.sessions: opt_in),
+        # before the first turn can end a span.
+        await load_traced_sessions(db)
 
         # Initialize agent engine. Register the shutdown before the await:
         # initialize() starts memU's non-daemon thread before database writes
@@ -581,6 +636,8 @@ async def lifespan(app: FastAPI):
         # Start the external MCP manager and its Codex-facing loopback listener
         # before cron scheduling. The loopback listener serves the ASGI app
         # directly and is independent of the public gateway socket/TLS setup.
+        # When Codex sessions use the main listener (codex_uses_main_listener),
+        # the loopback listener has no user and does not start.
         mcp_run_ctx = None
         mcp_loopback_server = None
         if config.mcp_endpoint.enabled:
@@ -600,7 +657,17 @@ async def lifespan(app: FastAPI):
                 mcp_run_ctx = None
                 _mcp_manager = None
 
-            if _mcp_manager is not None:
+            if _mcp_manager is not None and codex_uses_main_listener(config):
+                # uvicorn binds this port when the lifespan startup ends, so
+                # the port is not serving yet: a Codex session that starts
+                # before that waits until _DrainingServer.startup() reports
+                # the listener (bounded, see CODEX_MCP_SERVING_WAIT_SECONDS).
+                _engine.set_codex_mcp_port(config.gateway.port, serving=False)
+                logger.info(
+                    "Codex sessions reach the MCP endpoint on the main listener, "
+                    "127.0.0.1:%d", config.gateway.port,
+                )
+            elif _mcp_manager is not None:
                 try:
                     from nerve.gateway.routes.codex import router as codex_router
 
@@ -616,7 +683,7 @@ async def lifespan(app: FastAPI):
                     startup_cleanups.append(
                         ("MCP loopback listener", mcp_loopback_server.close),
                     )
-                    _engine.set_mcp_loopback_port(mcp_loopback_server.port)
+                    _engine.set_codex_mcp_port(mcp_loopback_server.port)
                     logger.info(
                         "Codex MCP loopback listener live on 127.0.0.1:%d",
                         mcp_loopback_server.port,
@@ -631,6 +698,11 @@ async def lifespan(app: FastAPI):
         # then, and without it, the routes take the feature as off.
         if _serves_mcp_apps_sandbox(config, WEB_DIST):
             set_mcp_apps_serving(True)
+        # The Preview tab shows a page of the workspace in the same sandbox
+        # document, in local and in external mode (artifacts.preview). It
+        # turns on no view and no widget.
+        if _serves_preview_sandbox(config, WEB_DIST):
+            set_preview_serving(True)
 
         # Start Telegram bot if enabled. A channel must never take the gateway
         # down: ``TelegramChannel.start()`` runs ``Application.initialize()``,
@@ -729,6 +801,12 @@ async def lifespan(app: FastAPI):
                 # A hosted source's records reach the inbox as they arrive, and
                 # the jobs gated on that source run soon after.
                 _hosted_channels.set_delivery_listener(cron.on_source_delivered)
+                # While no job waits for the records of a hosted source, the
+                # gateway is told that they need not wake the machine; the
+                # schedule says when the jobs changed.
+                _hosted_channels.follow_waiting_jobs(cron.waits_for_source)
+                cron.add_schedule_listener(_hosted_channels.waiting_jobs_changed)
+                await _hosted_channels.waiting_jobs_changed()
 
             # Register cron jobs that suppress the session label in notifications
             for job in cron._jobs:
@@ -1070,14 +1148,15 @@ async def lifespan(app: FastAPI):
     _engine.stop_accepting_turns()
 
     # Stop the loopback listener before the manager so no new requests
-    # arrive while the MCP task group is shutting down.
+    # arrive while the MCP task group is shutting down. The main listener
+    # stops before the lifespan shutdown starts.
     if mcp_loopback_server is not None:
         try:
             await mcp_loopback_server.close()
         except Exception as e:
             logger.warning("MCP loopback listener shutdown raised: %s", e)
-        if _engine is not None:
-            _engine.set_mcp_loopback_port(None)
+    if _engine is not None:
+        _engine.set_codex_mcp_port(None)
 
     # Shutdown: stop MCP manager before the engine it depends on.
     if mcp_run_ctx is not None:
@@ -1181,6 +1260,9 @@ def create_app() -> FastAPI:
     startup.
     """
     pin_auth_mode(auth_mode_from_env())
+    # The publish of artifacts follows the mode and needs a restart, as the
+    # mode does: its route, GET /api/auth/me and the tool list read this.
+    pin_publish_settings(get_config())
     if is_external_mode():
         external = get_config().auth.external
         if external.gateway_jwks_file is None:
@@ -1241,6 +1323,20 @@ def create_app() -> FastAPI:
     @app.exception_handler(PlatformSkillError)
     async def _platform_skill_handler(request, exc: PlatformSkillError):  # noqa: ANN001
         return JSONResponse(status_code=403, content={"detail": str(exc)})
+
+    # A required skill stays on: the organization that provides it decides.
+    from nerve.skills.manager import RequiredSkillError
+
+    @app.exception_handler(RequiredSkillError)
+    async def _required_skill_handler(request, exc: RequiredSkillError):  # noqa: ANN001
+        return JSONResponse(status_code=409, content={"detail": str(exc)})
+
+    # A create never replaces a skill: the id's folder already exists.
+    from nerve.skills.manager import SkillExistsError
+
+    @app.exception_handler(SkillExistsError)
+    async def _skill_exists_handler(request, exc: SkillExistsError):  # noqa: ANN001
+        return JSONResponse(status_code=409, content={"detail": str(exc)})
 
     # Setup field errors render as ``{"detail", "field"}`` so the wizard can
     # attach the message to the input it is about.
@@ -1420,6 +1516,18 @@ def create_app() -> FastAPI:
                     # dropped socket runs once, and every tab matches the
                     # queue entry and the started turn by it.
                     client_msg_id = _client_msg_id(data.get("client_msg_id"))
+                    # "steer": into the running turn where the runtime can
+                    # take it; anything else waits for the turn to end.
+                    send_mode = "steer" if data.get("mode") == "steer" else "queue"
+                    # The steering window open now: the message goes into
+                    # that turn only, not into one that starts while this
+                    # handler waits (for the echo below, for example).
+                    steer_window = _engine.steer_window(session_id) if send_mode == "steer" else None
+                    if send_mode == "steer" and steer_window is None:
+                        send_mode = "queue"
+                    if send_mode == "steer" and client_msg_id is None:
+                        # Other tabs match the echo and the delivery by it.
+                        client_msg_id = "srv_" + secrets.token_hex(8)
 
                     if session_id != active_session:
                         # Switch sessions. The web UI creates a session before
@@ -1452,6 +1560,21 @@ def create_app() -> FastAPI:
                             "client_msg_id": client_msg_id,
                         })
                         continue
+
+                    # ``skill``: the message starts this skill. Its
+                    # instructions go to the model with the message.
+                    skill_note = None
+                    if data.get("skill"):
+                        try:
+                            skill_note = await _engine.skill_command_note(session_id, data["skill"])
+                        except SkillCommandError as e:
+                            await websocket.send_json({
+                                "type": "error",
+                                "session_id": session_id,
+                                "error": str(e),
+                                "client_msg_id": client_msg_id,
+                            })
+                            continue
 
                     # The person's own message into an archived chat opens
                     # it again (an ``unarchived`` event in their name). Every
@@ -1490,7 +1613,8 @@ def create_app() -> FastAPI:
                     # holds the lock. The message is this connection's
                     # person, fixed at accept — never re-read mid-stream.
                     task = asyncio.create_task(
-                        _engine.run(
+                        _run_with_note(
+                            _engine, skill_note,
                             session_id=session_id,
                             user_message=user_text,
                             source="web",
@@ -1501,6 +1625,8 @@ def create_app() -> FastAPI:
                             actor=connection.actor,
                             client_msg_id=client_msg_id,
                             origin="web",
+                            mode=send_mode,
+                            steer_window=steer_window,
                         )
                     )
                     _ws_runs.add(task)
@@ -1637,6 +1763,7 @@ def create_app() -> FastAPI:
                         result=data.get("result"),
                         denied=data.get("denied", False),
                         deny_message=data.get("message", ""),
+                        actor=connection.actor,
                     )
 
                 elif msg_type == "ping":
@@ -1720,11 +1847,13 @@ def create_app() -> FastAPI:
             str(path), media_type=content_type, headers=FAVICON_RESPONSE_HEADERS,
         )
 
-    # The sandbox document of MCP Apps: third-party HTML runs in it, at a path
-    # of this address. Every answer for the path carries the policy that takes
-    # the document's origin away (see nerve/gateway/mcp_apps_sandbox.py), also
-    # the 404 while the feature is off and the answer to another method, so
-    # the path never holds a document with the origin of the web UI. No
+    # The sandbox document of MCP Apps and of the Preview tab: third-party
+    # HTML runs in it, at a path of this address. Every answer for the path
+    # carries the policy that takes the document's origin away (see
+    # nerve/gateway/mcp_apps_sandbox.py), also the 404 while both features are
+    # off and the answer to another method, so the path never holds a
+    # document with the origin of the web UI. The ``csp`` parameter of a view
+    # counts only while MCP Apps serves: a preview declares no origin. No
     # authentication, like the files of the web UI: the document is static
     # and holds nothing, and a frame's load carries no token. Registered ahead
     # of the SPA fallback, which never serves the file (see _bundle_file).
@@ -1737,7 +1866,10 @@ def create_app() -> FastAPI:
     )
     async def mcp_app_sandbox(request: Request):
         sandbox_document.host = get_config().gateway.host
-        return await sandbox_document.respond(request, serving=_mcp_apps_serving())
+        views = _mcp_apps_serving()
+        return await sandbox_document.respond(
+            request, serving=views or _preview_serving(), declared=views,
+        )
 
     # Every API path that no router claimed answers 404 JSON — registered
     # after all routers (route order decides) and ahead of the SPA fallback,
@@ -1808,7 +1940,8 @@ def _bundle_file(web_dist: Path, path: str) -> Path | None:
     return candidate
 
 
-# Sent with the documents of the web UI while MCP Apps is on.
+# Sent with the documents of the web UI while the sandbox document is served
+# (MCP Apps or the Preview tab).
 #
 # A view of an MCP App is third-party script in a frame of this address (the
 # sandbox document). If it could hold the web UI in a frame of its own, the
@@ -1817,10 +1950,11 @@ def _bundle_file(web_dist: Path, path: str) -> Path | None:
 # policy can be wrong; this header is the web UI's own word, and the browser
 # asks no one else: no page may frame it.
 #
-# Only with MCP Apps on. Nothing of Nerve's holds the web UI in a frame (the
-# one frame it uses, for an email's HTML, has its document written into it),
-# but a page of the person's own may, and without the feature that is none of
-# this header's business.
+# The same holds for a preview, which is a page that the agent wrote. Only
+# while the sandbox document is served. Nothing of Nerve's holds the web UI
+# in a frame (the one frame it uses, for an email's HTML, has its document
+# written into it), but a page of the person's own may, and without the
+# feature that is none of this header's business.
 WEB_UI_FRAMING_HEADERS: dict[str, str] = {
     "Content-Security-Policy": "frame-ancestors 'none'",
 }
@@ -1836,14 +1970,24 @@ def _mcp_apps_serving() -> bool:
         return False
 
 
+def _preview_serving() -> bool:
+    """True while this gateway serves the sandbox document for the Preview tab."""
+    from nerve.gateway.routes._deps import get_deps
+
+    try:
+        return bool(get_deps().preview_serving)
+    except RuntimeError:  # before startup: nothing is served to a preview yet
+        return False
+
+
 def _web_ui_headers(path: Path) -> dict[str, str] | None:
     """Headers for the file ``path`` of the web UI: ``WEB_UI_FRAMING_HEADERS``
-    for an HTML document while the gateway serves the sandbox document of
-    MCP Apps, else none. Only a document can be shown in a frame; the service
-    worker, the icons and the scripts get none."""
+    for an HTML document while the gateway serves the sandbox document (for
+    MCP Apps or for the Preview tab), else none. Only a document can be shown
+    in a frame; the service worker, the icons and the scripts get none."""
     if path.suffix.lower() not in (".html", ".htm"):
         return None
-    return WEB_UI_FRAMING_HEADERS if _mcp_apps_serving() else None
+    return WEB_UI_FRAMING_HEADERS if (_mcp_apps_serving() or _preview_serving()) else None
 
 
 def _serve_web_ui(app: FastAPI, web_dist: Path) -> None:
@@ -1884,10 +2028,35 @@ pre{padding:.75rem 1rem;overflow:auto}p{margin:.75rem 0}
 """
 
 
+def _uploaded_text(path: Path, filename: str, budget: int) -> str | None:
+    """The text that an uploaded file adds to the message.
+
+    Returns ``None`` when the file has more than *budget* bytes. The read
+    stops one byte past *budget*, so a large file is not read. A file that
+    is not UTF-8 gives one line with its size and its path.
+    """
+    with path.open("rb") as fh:
+        data = fh.read(budget + 1)
+    if len(data) > budget:
+        return None
+    try:
+        return data.decode("utf-8")
+    except UnicodeDecodeError:
+        return (
+            f"[Binary file: {filename}, {len(data)} bytes. "
+            f"The file is at {path.resolve()}.]"
+        )
+
+
 async def _load_uploaded_files(
     db: Database, file_ids: list[str],
 ) -> tuple[list[dict], list[dict]]:
     """Load uploaded files from DB/disk into the engine image format.
+
+    The text of the files goes into the message while all file text of the
+    message stays within ``MAX_TEXT_SIZE`` bytes. For a file that does not
+    fit, the message gets its size and its path on disk, so that the agent
+    can read the file with its tools.
 
     Returns:
         (images, image_refs) where images is the list for engine.run(images=...)
@@ -1898,6 +2067,7 @@ async def _load_uploaded_files(
     records = await db.get_uploaded_files_by_ids(file_ids)
     images: list[dict] = []
     image_refs: list[dict] = []
+    text_budget = MAX_TEXT_SIZE
 
     for rec in records:
         disk_path = Path(rec["disk_path"])
@@ -1905,22 +2075,26 @@ async def _load_uploaded_files(
             logger.warning("Uploaded file not found on disk: %s", disk_path)
             continue
 
-        # Multi-MB reads + base64 of uploads are blocking — off the loop.
-        data = await asyncio.to_thread(disk_path.read_bytes)
         file_type = rec["file_type"]
         media_type = rec["media_type"]
         file_id = rec["id"]
         filename = rec["filename"]
 
         if file_type in ("image", "pdf"):
+            # Multi-MB reads and base64 of uploads block: run them off the loop.
+            data = await asyncio.to_thread(disk_path.read_bytes)
             b64 = await asyncio.to_thread(
                 lambda d=data: base64.b64encode(d).decode("utf-8"),
             )
-            images.append({
+            attachment = {
                 "type": "base64",
                 "media_type": media_type,
                 "data": b64,
-            })
+            }
+            if file_type == "pdf":
+                # A backend that cannot take the PDF points the agent here.
+                attachment["path"] = str(disk_path.resolve())
+            images.append(attachment)
             image_refs.append({
                 "type": "image" if file_type == "image" else "file",
                 "url": f"/api/files/uploads/{file_id}",
@@ -1929,10 +2103,19 @@ async def _load_uploaded_files(
             })
         else:
             # Text file — will be appended to user message by the engine
-            try:
-                text_content = data.decode("utf-8")
-            except UnicodeDecodeError:
-                text_content = f"[Binary file: {filename}, {len(data)} bytes]"
+            text_content = await asyncio.to_thread(
+                _uploaded_text, disk_path, filename, text_budget,
+            )
+            if text_content is None:
+                size = (await asyncio.to_thread(disk_path.stat)).st_size
+                text_content = (
+                    f"[Not in the message: the file has {size} bytes, and one "
+                    f"message carries at most {MAX_TEXT_SIZE // 1024} KB of "
+                    f"file text. The file is at {disk_path.resolve()}. Read "
+                    "the parts that you need from there.]"
+                )
+            else:
+                text_budget = max(0, text_budget - len(text_content.encode("utf-8")))
             images.append({
                 "type": "text_file",
                 "filename": filename,
@@ -2047,11 +2230,22 @@ class _DrainingServer(uvicorn.Server):
         if not self.should_exit:
             super().handle_exit(self._drain_signal, None)
 
+    async def startup(self, sockets: list[socket.socket] | None = None) -> None:
+        await super().startup(sockets)
+        # The listeners accept connections now. Codex sessions that wait for
+        # the main listener (main-listener mode) start.
+        if self.started and _engine is not None:
+            _engine.mark_codex_mcp_serving()
+
     async def shutdown(self, sockets: list[socket.socket] | None = None) -> None:
         if self._drain_task is not None and not self._drain_task.done():
             self._drain_task.cancel()
             with contextlib.suppress(asyncio.CancelledError):
                 await self._drain_task
+        if _engine is not None:
+            # Not left to the lifespan: uvicorn first waits for the open
+            # requests, and a side question keeps its request open.
+            _engine.stop_accepting_turns()
         await super().shutdown(sockets)
 
 

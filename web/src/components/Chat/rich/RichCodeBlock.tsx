@@ -1,12 +1,13 @@
 import {
   useContext, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode, type Ref,
 } from 'react';
-import { useThemeStore, type ResolvedTheme } from '../../../stores/themeStore';
+import type { ResolvedTheme } from '../../../stores/themeStore';
 import { copyToClipboard } from '../../../utils/clipboard';
 import { IconButton } from '../../ui';
 import { Check, CodeXml, Copy, Download, Maximize2 } from '../../ui/icons';
+import { CodeBlock } from '../CodeBlock';
 import { MarkdownStreamingContext } from '../streamingContext';
-import { WidgetBlock } from '../widgets/WidgetBlock';
+import { useMessageViewEnv } from '../view/messageViewEnv';
 import {
   downloadBlob, downloadSvg, ensureViewBox, exportFileName, pngOver, svgMarkupOf, svgSizeOf, svgToPngBlob,
   type Size,
@@ -16,15 +17,6 @@ import { Lightbox } from './Lightbox';
 import { readThemeTokens } from './tokens';
 import type { Mount, Mounted } from './types';
 import { useSettledValue } from './useSettledValue';
-
-// Each renderer, with its library, loads the first time a chat shows a block
-// of its kind; a chat without diagrams pays for none of them.
-const RENDERERS: Record<RichKind, () => Promise<Mount>> = {
-  mermaid: () => import('./mermaid').then(m => m.mountMermaid),
-  'vega-lite': () => import('./vega').then(m => m.mountVega('vega-lite')),
-  vega: () => import('./vega').then(m => m.mountVega('vega')),
-  svg: () => import('./svg').then(m => m.mountSvg),
-};
 
 /** What the figure is, for its accessible name and the full-size view's title. */
 const FIGURE_NAME: Record<RichKind, string> = {
@@ -172,7 +164,8 @@ function inLane<T>(kind: RichKind, task: () => Promise<T>): { result: Promise<T>
  * drawn again — the finished message replacing the streamed one, the page
  * reloaded, a chat opened again — holds its place while it renders instead of
  * jumping. Kept in sessionStorage under a hash of the source, the newest
- * MAX_HEIGHT_HINTS; the in-memory copy serves where storage is unavailable.
+ * MAX_HEIGHT_HINTS; the in-memory copy serves where storage is unavailable,
+ * and alone where the environment of the view keeps nothing in storage.
  */
 const HEIGHT_HINTS_KEY = 'nerve-rich-heights';
 const MAX_HEIGHT_HINTS = 200;
@@ -206,14 +199,15 @@ function newest(hints: Map<string, number>, key: string, height: number) {
   while (hints.size > MAX_HEIGHT_HINTS) hints.delete(hints.keys().next().value!);
 }
 
-function heightHintFor(kind: RichKind, source: string): number {
+function heightHintFor(kind: RichKind, source: string, storage: boolean): number {
   const key = hintKey(kind, source);
-  return memoryHints.get(key) ?? storedHints()?.get(key) ?? 0;
+  return memoryHints.get(key) ?? (storage ? storedHints()?.get(key) : undefined) ?? 0;
 }
 
-function rememberHeight(kind: RichKind, source: string, height: number) {
+function rememberHeight(kind: RichKind, source: string, height: number, storage: boolean) {
   const key = hintKey(kind, source);
   newest(memoryHints, key, height);
+  if (!storage) return;
   const stored = storedHints();
   if (!stored) return;
   newest(stored, key, height);
@@ -327,13 +321,166 @@ function ToolButton({ label, onClick, text = false, ref, children }: {
 }
 
 /**
+ * The source of a rendered block, in the look of a code block: its kind, a
+ * hint, Rendered (back to the picture) when there is one, Copy source, and
+ * the reason when the block could not be drawn.
+ */
+function RichSource({ kind, source, hint, failed, error, onRendered, renderedRef, copy, copied, onCopy }: {
+  kind: RichKind;
+  source: string;
+  hint: string | null;
+  failed: boolean;
+  error: string | null;
+  /** Shows the picture again; absent when there is no picture. */
+  onRendered?: () => void;
+  renderedRef?: Ref<HTMLButtonElement>;
+  copy: boolean;
+  copied: boolean;
+  onCopy: () => void;
+}) {
+  const label = KIND_LABEL[kind];
+  return (
+    <>
+      <div className="rich-source-bar flex items-center justify-between gap-2 bg-surface-raised border border-border rounded-t-md px-3 py-1">
+        <span className="text-xs text-text-dim font-mono truncate">
+          {label}
+          {hint && (
+            <span className={`ml-2 font-sans ${failed ? 'text-warning' : 'text-text-faint'}`}>{hint}</span>
+          )}
+        </span>
+        <span className="flex items-center gap-1">
+          {onRendered && (
+            <button
+              ref={renderedRef}
+              type="button"
+              onClick={onRendered}
+              className="text-xs text-text-dim hover:text-text px-1.5 py-0.5 rounded hover:bg-surface-hover cursor-pointer"
+            >
+              Rendered
+            </button>
+          )}
+          {copy && (
+            <IconButton label={copied ? 'Copied' : 'Copy source'} size="xs" onClick={onCopy}>
+              {copied ? <Check size={14} className="text-hue-emerald" /> : <Copy size={14} />}
+            </IconButton>
+          )}
+        </span>
+      </div>
+      {failed && error && (
+        <div role="status" className="border-x border-border bg-warning-bg text-warning text-xs px-3 py-1.5">
+          Couldn't render this {label}: {error}. Showing the source.
+        </div>
+      )}
+      {/* The `!` overrides graft the header above onto `.markdown-content pre`. */}
+      <pre className="!mt-0 !rounded-t-none !border-t-0">
+        <code className={`language-${label}`}>{source}</code>
+      </pre>
+    </>
+  );
+}
+
+/** Copy source: the text to the clipboard, and "Copied" for two seconds. */
+function useCopySource(source: string): [boolean, () => Promise<void>] {
+  const [copied, setCopied] = useState(false);
+  const copy = async () => {
+    if (!(await copyToClipboard(source))) return;
+    setCopied(true);
+    setTimeout(() => setCopied(false), 2000);
+  };
+  return [copied, copy];
+}
+
+/**
+ * After a Source/Rendered switch, focus moves to the control that switches
+ * back. Returns the switch and the refs of the two controls.
+ */
+function useViewSwitch() {
+  const [showSource, setShowSource] = useState(false);
+  const switchedRef = useRef(false);
+  const sourceButtonRef = useRef<HTMLButtonElement>(null);
+  const renderedButtonRef = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    if (!switchedRef.current) return;
+    switchedRef.current = false;
+    (showSource ? renderedButtonRef : sourceButtonRef).current?.focus();
+  }, [showSource]);
+  const switchView = (toSource: boolean) => {
+    switchedRef.current = true;
+    setShowSource(toSource);
+  };
+  return { showSource, switchView, sourceButtonRef, renderedButtonRef };
+}
+
+/**
  * A fenced code block the chat renders instead of printing. A widget is live
- * HTML in the sandbox frame and has a block of its own (Chat/widgets); every
- * other kind is a picture, drawn here as a figure.
+ * HTML in the sandbox frame and has a block of its own (Chat/widgets, given
+ * by the environment of the view); every other kind is a picture: drawn
+ * here by its renderer as a figure, or, where the environment gives
+ * pictures drawn before, the image file of its picture, else code.
  */
 export function RichCodeBlock({ kind, source }: { kind: FenceKind; source: string }) {
-  if (kind === 'widget') return <WidgetBlock source={source} />;
-  return <RichFigure kind={kind} source={source} />;
+  const { Widget, rich } = useMessageViewEnv();
+  if (kind === 'widget') return <Widget source={source} />;
+  if (rich.mode === 'live') return <RichFigure kind={kind} source={source} load={rich.load} />;
+  const src = rich.picture(kind, source);
+  if (!src) return <CodeBlock className={`language-${KIND_LABEL[kind]}`}>{source}</CodeBlock>;
+  return <PictureFigure kind={kind} source={source} src={src} />;
+}
+
+/**
+ * A block shown as the image file of a picture drawn before, with its
+ * source one click away. The image is in the page from the first render, so
+ * it loads at once and a print that draws every message has it.
+ */
+function PictureFigure({ kind, source, src }: { kind: RichKind; source: string; src: string }) {
+  const { copy } = useMessageViewEnv();
+  const { showSource, switchView, sourceButtonRef, renderedButtonRef } = useViewSwitch();
+  const [failed, setFailed] = useState(false);
+  const [copied, handleCopy] = useCopySource(source);
+  const figureShown = !showSource && !failed;
+  const name = FIGURE_NAME[kind];
+  return (
+    <div className="rich-block my-2" data-rich-kind={kind}>
+      <figure
+        className="rich-figure"
+        data-collapsed={figureShown ? undefined : ''}
+        aria-hidden={figureShown ? undefined : true}
+        aria-label={figureShown ? name : undefined}
+      >
+        {figureShown && (
+          <div className="rich-figure-toolbar" role="group" aria-label={`${name} tools`}>
+            <ToolButton ref={sourceButtonRef} label="Source" onClick={() => switchView(true)}>
+              <CodeXml size={14} />
+            </ToolButton>
+          </div>
+        )}
+        <div
+          hidden={!figureShown}
+          className="rich-figure-canvas"
+          role={figureShown ? 'img' : undefined}
+          aria-label={figureShown ? `Rendered ${KIND_LABEL[kind]}` : undefined}
+        >
+          <div className="rich-stage">
+            <img src={src} alt="" loading="eager" decoding="async" onError={() => setFailed(true)} />
+          </div>
+        </div>
+      </figure>
+      {!figureShown && (
+        <RichSource
+          kind={kind}
+          source={source}
+          hint={failed ? "couldn't render" : null}
+          failed={failed}
+          error={failed ? 'the picture file did not load' : null}
+          onRendered={failed ? undefined : () => switchView(false)}
+          renderedRef={renderedButtonRef}
+          copy={copy}
+          copied={copied}
+          onCopy={handleCopy}
+        />
+      )}
+    </div>
+  );
 }
 
 /**
@@ -357,9 +504,11 @@ export function RichCodeBlock({ kind, source }: { kind: FenceKind; source: strin
  * switches between the two. Expand opens it full size (Lightbox); Download
  * saves it as SVG or PNG.
  */
-function RichFigure({ kind, source }: { kind: RichKind; source: string }) {
+function RichFigure({ kind, source, load }: { kind: RichKind; source: string; load: (kind: RichKind) => Promise<Mount> }) {
   const streaming = useContext(MarkdownStreamingContext);
-  const theme = useThemeStore(s => s.resolved);
+  const env = useMessageViewEnv();
+  const theme = env.useTheme();
+  const { storage } = env;
   const settled = useSettledValue(source, streaming ? SETTLE_MS : 0);
   const tooLarge = settled.length > MAX_RICH_SOURCE_CHARS;
 
@@ -371,10 +520,9 @@ function RichFigure({ kind, source }: { kind: RichKind; source: string }) {
   const choiceRef = useRef<Choice | null>(null);
   const busyRef = useRef(false);
   const noticeTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
-  // The control a Source/Rendered switch hands focus to: the other one.
-  const sourceButtonRef = useRef<HTMLButtonElement>(null);
-  const renderedButtonRef = useRef<HTMLButtonElement>(null);
-  const switchedRef = useRef(false);
+  // The Source/Rendered switch, which hands focus to the other control.
+  const { showSource, switchView, sourceButtonRef, renderedButtonRef } = useViewSwitch();
+  const [copied, handleCopy] = useCopySource(source);
   const [outcome, setOutcome] = useState<Outcome | null>(null);
   const [picture, setPicture] = useState<Picture | null>(null);
   const [canvasWidth, setCanvasWidth] = useState(0);
@@ -384,15 +532,13 @@ function RichFigure({ kind, source }: { kind: RichKind; source: string }) {
   const [layoutWidth, setLayoutWidth] = useState(0);
   const [canvasHeight, setCanvasHeight] = useState(0);
   const [choice, setChoice] = useState<Choice | null>(null);
-  const [showSource, setShowSource] = useState(false);
-  const [copied, setCopied] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   // The full-size view while it is open.
   const [lightbox, setLightbox] = useState<{ markup: string; size: Size } | null>(null);
   // A block that first appeared mid-stream has shown its source already; it
   // keeps showing it until the picture is ready, rather than a placeholder.
   const [mountedStreaming] = useState(streaming);
-  const [heightHint] = useState(() => heightHintFor(kind, source));
+  const [heightHint] = useState(() => heightHintFor(kind, source, storage));
   // This block's own render has begun: it is no longer waiting its turn.
   const [drawing, setDrawing] = useState(false);
   // The placeholder has waited long enough; the source is better than nothing.
@@ -413,7 +559,7 @@ function RichFigure({ kind, source }: { kind: RichKind; source: string }) {
       // Its turn: from here the placeholder's patience runs, the renderer's
       // download included (a stalled chunk still ends in the source).
       setDrawing(true);
-      const mount = await RENDERERS[kind]();
+      const mount = await load(kind);
       if (cancelled) return null;
       return mount(stage, settled, { theme, width: canvas.clientWidth || widthRef.current });
     });
@@ -440,7 +586,7 @@ function RichFigure({ kind, source }: { kind: RichKind; source: string }) {
         // included.
         const height = canvas.clientHeight;
         if (height > 0) {
-          rememberHeight(kind, settled, canvas.offsetHeight || height);
+          rememberHeight(kind, settled, canvas.offsetHeight || height, storage);
           setCanvasHeight(height);
         }
         setOutcome({ kind, theme, source: settled, error: null });
@@ -464,7 +610,7 @@ function RichFigure({ kind, source }: { kind: RichKind; source: string }) {
       turn.abandon();
       if (shownRef.current?.stage !== stage) stage.remove();
     };
-  }, [kind, settled, theme, tooLarge]);
+  }, [kind, settled, theme, tooLarge, load, storage]);
 
   // The column's width decides fit or 1:1, and a container-sized chart lays
   // itself out again for it once the resizing has stopped. The picture's
@@ -549,13 +695,6 @@ function RichFigure({ kind, source }: { kind: RichKind; source: string }) {
     return () => clearTimeout(timer);
   }, [awaitingFirst, drawing, heightHint]);
 
-  // After a Source/Rendered switch, focus moves to the control that switches back.
-  useEffect(() => {
-    if (!switchedRef.current) return;
-    switchedRef.current = false;
-    (showSource ? renderedButtonRef : sourceButtonRef).current?.focus();
-  }, [showSource]);
-
   // The render on screen outlives the effect that made it; it goes with the block.
   useEffect(() => () => {
     shownRef.current?.mounted.cleanup();
@@ -568,17 +707,6 @@ function RichFigure({ kind, source }: { kind: RichKind; source: string }) {
     setNotice(message);
     clearTimeout(noticeTimerRef.current);
     noticeTimerRef.current = setTimeout(() => setNotice(null), NOTICE_MS);
-  };
-
-  const switchView = (toSource: boolean) => {
-    switchedRef.current = true;
-    setShowSource(toSource);
-  };
-
-  const handleCopy = async () => {
-    if (!(await copyToClipboard(source))) return;
-    setCopied(true);
-    setTimeout(() => setCopied(false), 2000);
   };
 
   const toggleFit = () => {
@@ -704,40 +832,18 @@ function RichFigure({ kind, source }: { kind: RichKind; source: string }) {
         )}
       </figure>
       {!figureShown && !placeholder && (
-        <>
-          <div className="rich-source-bar flex items-center justify-between gap-2 bg-surface-raised border border-border rounded-t-md px-3 py-1">
-            <span className="text-xs text-text-dim font-mono truncate">
-              {label}
-              {hint && (
-                <span className={`ml-2 font-sans ${failed ? 'text-warning' : 'text-text-faint'}`}>{hint}</span>
-              )}
-            </span>
-            <span className="flex items-center gap-1">
-              {hasRender && !failed && (
-                <button
-                  ref={renderedButtonRef}
-                  type="button"
-                  onClick={() => switchView(false)}
-                  className="text-xs text-text-dim hover:text-text px-1.5 py-0.5 rounded hover:bg-surface-hover cursor-pointer"
-                >
-                  Rendered
-                </button>
-              )}
-              <IconButton label={copied ? 'Copied' : 'Copy source'} size="xs" onClick={handleCopy}>
-                {copied ? <Check size={14} className="text-hue-emerald" /> : <Copy size={14} />}
-              </IconButton>
-            </span>
-          </div>
-          {failed && error && (
-            <div role="status" className="border-x border-border bg-warning-bg text-warning text-xs px-3 py-1.5">
-              Couldn't render this {label}: {error}. Showing the source.
-            </div>
-          )}
-          {/* The `!` overrides graft the header above onto `.markdown-content pre`. */}
-          <pre className="!mt-0 !rounded-t-none !border-t-0">
-            <code className={`language-${label}`}>{source}</code>
-          </pre>
-        </>
+        <RichSource
+          kind={kind}
+          source={source}
+          hint={hint}
+          failed={failed}
+          error={error}
+          onRendered={hasRender && !failed ? () => switchView(false) : undefined}
+          renderedRef={renderedButtonRef}
+          copy={env.copy}
+          copied={copied}
+          onCopy={handleCopy}
+        />
       )}
       {lightbox && (
         <Lightbox

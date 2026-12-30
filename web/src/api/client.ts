@@ -6,12 +6,34 @@ import type {
   AgentDetail, AgentOutput, AgentSnapshot, AgentTranscriptPage, ForceStopResult, QueueEntryView,
   StopAgentResponse, StopAllResult, StopTurnResult,
 } from '../types/agents';
+import type { FileDiff } from '../types/chat';
 import type { PullRequestResult } from '../types/github';
 import type { McpAppResource, McpAppTool, McpAppsConfig, McpCallToolResult } from '../types/mcpApps';
+import type { PreviewBundle, ViewerPreview } from '../types/preview';
+import type { PublishedArtifact, ViewerArtifacts } from '../types/artifacts';
+import type {
+  ChatShareList, ChatSharePreparation, ChatShareRequest, ChatShareResult,
+} from '../types/chatShares';
 import type { NotificationSettingValues, NotificationSettings, NotificationTestResult } from './settings';
-import type { PushDevice, PushDevices, PushSubscriptionBody } from './push';
+import {
+  gatewayDeletePushDevice, gatewayPushDevices, gatewaySavePushDevice,
+  type PushDevice, type PushDevices, type PushSubscriptionBody,
+} from './push';
+import { RECENT_BLOCKS, RECENT_MESSAGES } from '../utils/recentMessageWindow';
 
 const API_BASE = '/api';
+
+export interface PlanModelChoice {
+  backend: string;
+  model: string;
+}
+
+/**
+ * The bytes of stored content in one page of chat messages (getMessages). A
+ * Read of an image keeps the image as base64 in its message, so one turn with
+ * a few screenshots can have several MB.
+ */
+const MESSAGE_PAGE_BYTES = 6_000_000;
 
 /**
  * What the login form has to collect. `setup` is an install whose setup is not
@@ -179,6 +201,13 @@ export interface SetupProviderDetail {
   model: string;
   effort: string;
   cron_model: string;
+  /**
+   * The instance's defaults file states the model (the effort): it is the
+   * operator's, and the step offers no picker for it. An older backend
+   * sends neither, which means the picker is offered.
+   */
+  model_managed?: boolean;
+  effort_managed?: boolean;
   /** A short label the frontend turns into copy; `oauth_background_jobs` today. */
   warning: string | null;
   last_test: { ok: boolean; checked_at: string } | null;
@@ -229,6 +258,10 @@ export interface SetupMemoryDetail {
   backend?: string;
   openai_api_key: SecretOut;
   embeddings_chosen: boolean;
+  /** `memory.embed_base_url`; empty: the OpenAI API. */
+  embed_base_url?: string;
+  /** `memory.embed_api_key` is set: it wins over `openai_api_key`. */
+  embed_key_set?: boolean;
   embed_model: string;
 }
 
@@ -614,7 +647,8 @@ export interface Account {
  *  travels with it. */
 export interface ActorRef {
   id: string;
-  kind: 'human' | 'system';
+  /** `agent`: another agent that the gateway admits on the MCP endpoint. */
+  kind: 'human' | 'system' | 'agent';
   display_name: string | null;
   username: string | null;
 }
@@ -624,6 +658,12 @@ export interface ActorRef {
 export interface Viewer {
   actor: ActorRef;
   account: Account | null;
+  /** Only while the gateway serves the Preview tab. */
+  preview?: ViewerPreview;
+  /** Only in hosted mode. */
+  artifacts?: ViewerArtifacts;
+  /** Only when the hosting platform names the agent (`NERVE_DISPLAY_NAME`). */
+  agent_name?: string;
 }
 
 /** One page of a lazily-loaded sidebar group (Archived / System). */
@@ -692,6 +732,8 @@ export interface Task {
   content?: string;
   /** The sessions of the task. Only `GET /api/tasks/{id}` returns it. */
   sessions?: TaskSession[];
+  /** The actor that created the task. Only `GET /api/tasks/{id}` returns it. */
+  created_by_actor_id?: string | null;
 }
 
 /** How a session relates to a task, in order of precedence. */
@@ -796,7 +838,7 @@ export type WorkflowRunStatus =
 
 export interface WorkflowRun {
   id: string;
-  engine: 'claude-workflow' | 'codex-ultracode';
+  engine: 'claude-workflow' | 'codex-ultracode' | 'antigravity-agent';
   title: string;
   spec: WorkflowRunSpec;
   status: WorkflowRunStatus;
@@ -1071,6 +1113,125 @@ async function request<T>(path: string, options: RequestInit = {}, authenticate 
   return res.json();
 }
 
+/** How a library item got on the agent. */
+export type LibraryInstalledBy = 'required' | 'default' | 'console' | 'agent';
+
+/** One result of the library browser. */
+export interface LibraryResult {
+  id: string;
+  kind: string;
+  name: string;
+  description: string;
+  tags: string[];
+  availability: string;
+  /** The version number of the current release. */
+  version: number;
+  digest: string;
+  size: number;
+  /** The number of agents of the organization that report the item on. */
+  agents: number;
+  /** How the item is in this agent's set; `null` when it is not. */
+  installed_by: LibraryInstalledBy | null;
+}
+
+export interface LibraryBrowseAnswer {
+  items: LibraryResult[];
+  tags: Array<{ tag: string; count: number }>;
+  total: number;
+  page: number;
+  pages: number;
+}
+
+/** A text file of a library item (`SKILL.md`, `.md`, `.svg`): its text. */
+export interface LibraryTextFile {
+  path: string;
+  content: string;
+  binary?: undefined;
+}
+
+/** An image of a library item (`.png`, `.jpg`, `.jpeg`, `.gif`, `.webp`):
+ * its size in bytes, and no content. */
+export interface LibraryBinaryFile {
+  path: string;
+  size: number;
+  binary: true;
+}
+
+export type LibraryItemFile = LibraryTextFile | LibraryBinaryFile;
+
+export interface LibraryItemDetail {
+  id: string;
+  name: string;
+  description: string;
+  tags: string[];
+  /** The version number of the release. */
+  version: number;
+  digest: string;
+  size: number;
+  /** `null` for an item of this agent's set. */
+  agents: number | null;
+  installed_by: LibraryInstalledBy | null;
+  /** `SKILL.md` first, then the other files in byte order of their paths. */
+  files: LibraryItemFile[];
+}
+
+export interface LibraryChange {
+  id: string;
+  installed_by: LibraryInstalledBy | null;
+  /** Whether the item is on now; `null` when it is not in the agent's set. */
+  enabled: boolean | null;
+}
+
+/** Why the pin of a library item is not in effect: the pinned release is
+ * withdrawn, or the organization requires the item now. `''` while the pin
+ * is in effect. */
+export type LibraryPinReason = '' | 'withdrawn' | 'required';
+
+/** The pin of a library item on this agent. The organization decides at
+ * each read whether it is in effect. */
+export interface LibraryPin {
+  /** The version number of the pinned release. */
+  version: number;
+  in_effect: boolean;
+  reason: LibraryPinReason;
+}
+
+/** One release of a library item. */
+export interface LibraryRelease {
+  /** The version number of the release. */
+  version: number;
+  digest: string;
+  name: string;
+  description: string;
+}
+
+/** The current release that a pinned item offers, with the diff of each
+ * file against the release that the agent has. */
+export interface LibraryOffer {
+  id: string;
+  served: LibraryRelease;
+  latest: LibraryRelease;
+  /** `SKILL.md` first, then the other paths. The diff of an image has
+   * `binary` true and no lines. */
+  files: FileDiff[];
+}
+
+export interface LibraryCopy extends LibraryChange {
+  /** The id of the new skill of this agent. */
+  copy_id: string;
+}
+
+/** An item id in a path: `@nerve/x` as `@nerve/x`, each part encoded. */
+function libraryItemPath(id: string): string {
+  return id.split('/').map(encodeURIComponent).join('/');
+}
+
+/** The query of a release that the page showed: the version number in
+ * decimal digits, and the digest. */
+function releaseQuery(version: number, digest: string): URLSearchParams {
+  return new URLSearchParams({ version: String(version), digest });
+}
+
 /**
  * The machine-readable code of a failed request: `detail.code` of a body like
  * `{"detail": {"code": "no_runtime", "message": "..."}}`, read from the
@@ -1087,17 +1248,35 @@ export function apiErrorCode(e: unknown): string | null {
  * body is `{"detail": {...}}`, or null.
  */
 export function apiErrorDetail(e: unknown): Record<string, unknown> | null {
-  if (!(e instanceof Error)) return null;
+  const detail = errorBodyDetail(e);
+  return detail && typeof detail === 'object' ? detail as Record<string, unknown> : null;
+}
+
+/**
+ * The sentence of a failed request: the `detail` of a body like
+ * `{"detail": "..."}`, or `detail.message` of a body like
+ * `{"detail": {"code": "...", "message": "..."}}`. Null for any other error
+ * or body.
+ */
+export function apiErrorSentence(e: unknown): string | null {
+  const detail = errorBodyDetail(e);
+  if (typeof detail === 'string') return detail;
+  const message = apiErrorDetail(e)?.message;
+  return typeof message === 'string' ? message : null;
+}
+
+/** The `detail` member of the JSON body of an `ApiError` (message
+ * `"<status>: <body>"`), or undefined. */
+function errorBodyDetail(e: unknown): unknown {
+  if (!(e instanceof Error)) return undefined;
   const raw = e.message;
   const colon = raw.indexOf(':');
-  if (colon < 0) return null;
+  if (colon < 0) return undefined;
   try {
     const parsed: unknown = JSON.parse(raw.slice(colon + 1).trim());
-    if (!parsed || typeof parsed !== 'object' || !('detail' in parsed)) return null;
-    const detail: unknown = parsed.detail;
-    return detail && typeof detail === 'object' ? detail as Record<string, unknown> : null;
+    return parsed && typeof parsed === 'object' && 'detail' in parsed ? parsed.detail : undefined;
   } catch {
-    return null; // not a JSON body
+    return undefined; // not a JSON body
   }
 }
 
@@ -1154,6 +1333,20 @@ export interface SessionContext {
   max_tokens: number;
   auto_compact_threshold: number | null;
   categories: { name: string; tokens: number }[];
+  window: ContextWindowSetting;
+}
+
+/**
+ * The context window setting of a session, sizes in tokens. `supported`: the
+ * session's backend takes a size. `picked`: the session's own (null = the
+ * default). `job`: the size its cron job names, which comes first. `default`:
+ * the configured default (null = the runtime decides).
+ */
+export interface ContextWindowSetting {
+  supported: boolean;
+  picked: number | null;
+  job: number | null;
+  default: number | null;
 }
 
 /**
@@ -1235,6 +1428,39 @@ async function healthGeneration(): Promise<string | null> {
   } catch {
     return null;
   }
+}
+
+/** Why a workspace file opens read-only: not a memory file, or a locked instance. */
+export type ReadOnlyReason = 'not_memory' | 'lockdown' | null;
+
+export interface WorkspaceEntry {
+  name: string;
+  /** From the workspace root, e.g. `drafts/plan.md`. */
+  path: string;
+  type: 'file' | 'directory';
+  modified?: string;
+  size?: number;
+  read_only?: boolean;
+  read_only_reason?: ReadOnlyReason;
+}
+
+export interface WorkspaceListing {
+  path: string;
+  entries: WorkspaceEntry[];
+  total: number;
+  /** More than `files.max_entries` entries; only the first ones are listed. */
+  truncated: boolean;
+}
+
+export interface WorkspaceFile {
+  path: string;
+  name: string;
+  size: number;
+  content: string;
+  binary: boolean;
+  too_large: boolean;
+  read_only: boolean;
+  read_only_reason: ReadOnlyReason;
 }
 
 export const api = {
@@ -1369,12 +1595,18 @@ export const api = {
   testSettingsNotifications: () =>
     request<NotificationTestResult>('/settings/notifications/test', { method: 'POST', body: '{}' }),
 
-  // Web Push: the browsers of the signed-in person.
-  pushDevices: () => request<PushDevices>('/push/subscriptions'),
-  savePushDevice: (body: PushSubscriptionBody) =>
-    request<PushDevice>('/push/subscriptions', { method: 'POST', body: JSON.stringify(body) }),
-  deletePushDevice: (id: number) =>
-    request<{ deleted: boolean }>(`/push/subscriptions/${id}`, { method: 'DELETE' }),
+  // Web Push: the browsers of the signed-in person. In hosted mode the
+  // platform delivers Web Push and the gateway keeps the browsers.
+  pushDevices: (): Promise<PushDevices> => (isHosted()
+    ? gatewayPushDevices()
+    : request<PushDevices>('/push/subscriptions')),
+  savePushDevice: (body: PushSubscriptionBody): Promise<PushDevice> => (isHosted()
+    ? gatewaySavePushDevice(body)
+    : request<PushDevice>('/push/subscriptions', { method: 'POST', body: JSON.stringify(body) })),
+  deletePushDevice: async (id: number | string): Promise<void> => {
+    if (isHosted()) return gatewayDeletePushDevice(id);
+    await request<{ deleted: boolean }>(`/push/subscriptions/${id}`, { method: 'DELETE' });
+  },
 
   restartSystem: () =>
     request<RestartResponse>('/system/restart', { method: 'POST', body: '{}' }),
@@ -1428,11 +1660,28 @@ export const api = {
         default: string;
         // `daybreak_programs` (Codex only): model id → Daybreak program, for
         // the models that the signed-in Codex account may run with Daybreak.
-        options: { id: string; label: string; model: string; models?: string[]; available?: boolean; reason?: string; daybreak_programs?: Record<string, string> }[];
+        // `persistent_models` (Codex only): the models that it may run in
+        // Persistent mode (the effort `persistent`).
+        // `compact`: a chat on the backend can be compacted on request.
+        // `side_question`: it answers a question beside the conversation.
+        // `context_window`: a chat on the backend can get its own context
+        // window. An older backend has none of these three.
+        options: { id: string; label: string; model: string; models?: string[]; available?: boolean; reason?: string; daybreak_programs?: Record<string, string>; persistent_models?: string[]; compact?: boolean; side_question?: boolean; context_window?: boolean }[];
         diagnostics?: Record<string, { available: boolean; reason?: string }>;
       };
       models: { id: string; provider: string; backend: string }[];
       ollama: { enabled: boolean; routable: boolean; available: boolean };
+      /** The server's interactive default effort (`agent.effort`). Absent
+          from an older backend. */
+      effort_default?: string;
+      /** Model id → the effort levels it accepts, low…max. `[]` = effort
+          doesn't apply (e.g. Ollama); a model absent from the map takes all
+          five. Absent from an older backend. */
+      effort_levels?: Record<string, string[]>;
+      /** The configured context window (`agent.context_window`), in tokens:
+          what a chat left on Default gets. Null = the runtime decides.
+          Absent from an older backend. */
+      context_window_default?: number | null;
     }>('/models'),
 
   // Sessions
@@ -1446,7 +1695,7 @@ export const api = {
   searchSessions: (q: string) =>
     request<{ sessions: any[] }>(`/sessions/search?q=${encodeURIComponent(q)}`),
   getSession: (id: string) => request<any>(`/sessions/${id}`),
-  createSession: (title?: string, backend?: string | null, cwd?: string | null, reviewLoop?: ReviewLoopCreatePayload | null, model?: string | null, daybreak?: boolean) =>
+  createSession: (title?: string, backend?: string | null, cwd?: string | null, reviewLoop?: ReviewLoopCreatePayload | null, model?: string | null, daybreak?: boolean, effort?: string | null, contextWindow?: number | null) =>
     request<any>('/sessions', {
       method: 'POST',
       body: JSON.stringify({
@@ -1456,6 +1705,12 @@ export const api = {
         // so the header badge is right from the first render (omitted →
         // the backend's default model).
         ...(model ? { model } : {}),
+        // Composer's effort pick, kept on the session the same way
+        // (omitted → the server's default effort).
+        ...(effort ? { effort } : {}),
+        // Composer's context window pick, in tokens, so that the first turn
+        // already runs with it (omitted → the default window).
+        ...(contextWindow ? { context_window: contextWindow } : {}),
         ...(cwd ? { cwd } : {}),
         ...(reviewLoop ? { review_loop: reviewLoop } : {}),
         // The composer's Daybreak switch (Codex), sent only when it is on.
@@ -1505,12 +1760,29 @@ export const api = {
     ),
   deleteSession: (id: string) =>
     request<any>(`/sessions/${id}`, { method: 'DELETE' }),
-  updateSession: (id: string, data: { title?: string; starred?: boolean; model?: string; parent_session_id?: string | null; codex_daybreak?: boolean }) =>
+  /** `effort: null` puts the chat back on the server's default effort, and
+   *  `context_window: null` on the default context window. */
+  updateSession: (id: string, data: { title?: string; starred?: boolean; model?: string; parent_session_id?: string | null; codex_daybreak?: boolean; effort?: string | null; context_window?: number | null; langfuse_trace?: boolean }) =>
     request<any>(`/sessions/${id}`, { method: 'PATCH', body: JSON.stringify(data) }),
   regenerateSessionTitle: (id: string) =>
     request<{ title: string }>(`/sessions/${id}/regenerate-title`, { method: 'POST' }),
-  getMessages: (sessionId: string, limit = 100) =>
-    request<{ messages: any[]; last_usage?: { input_tokens: number; output_tokens: number; cache_creation_input_tokens: number; cache_read_input_tokens: number; cache_creation?: { ephemeral_5m_input_tokens?: number; ephemeral_1h_input_tokens?: number }; max_context_tokens: number; num_turns?: number; context_tokens?: number } }>(`/sessions/${sessionId}/messages?limit=${limit}`),
+  /**
+   * A page of the stored messages of a chat, oldest first: the newest
+   * messages, or with `before` (a message id) the messages before that one.
+   * The page has the budget of the window that a chat mounts when it opens.
+   * `has_more` tells if older messages exist. The newest page also has
+   * `history_calls`: the TodoWrite and task tool calls of older messages,
+   * which the todo and task panels read.
+   */
+  getMessages: (sessionId: string, before?: number) => {
+    const qs = new URLSearchParams({
+      limit: String(RECENT_MESSAGES),
+      max_blocks: String(RECENT_BLOCKS),
+      max_bytes: String(MESSAGE_PAGE_BYTES),
+    });
+    if (before != null) qs.set('before', String(before));
+    return request<{ messages: any[]; has_more?: boolean; history_calls?: unknown[]; last_usage?: { input_tokens: number; output_tokens: number; cache_creation_input_tokens: number; cache_read_input_tokens: number; cache_creation?: { ephemeral_5m_input_tokens?: number; ephemeral_1h_input_tokens?: number }; max_context_tokens: number; num_turns?: number; context_tokens?: number } }>(`/sessions/${sessionId}/messages?${qs}`);
+  },
   forkSession: (sourceSessionId: string, atMessageId?: string, title?: string) =>
     request<any>('/sessions/fork', {
       method: 'POST',
@@ -1534,6 +1806,15 @@ export const api = {
   /** Runs as a turn; answers with the context measured after it. */
   compactSession: (id: string) =>
     request<SessionContext>(`/sessions/${encodeURIComponent(id)}/compact`, { method: 'POST' }),
+  /** Answers from the conversation of the session, and adds nothing to it. */
+  askSideQuestion: (
+    id: string, question: string, history: { question: string; answer: string }[], signal?: AbortSignal,
+  ) =>
+    request<{ answer: string }>(`/sessions/${encodeURIComponent(id)}/side-question`, {
+      method: 'POST',
+      body: JSON.stringify({ question, history }),
+      signal,
+    }),
 
   // Agents — the subagent / background-task records of one session, their
   // transcripts and output, scoped stops, and the server-visible turn queue.
@@ -1566,6 +1847,15 @@ export const api = {
     request<StopAgentResponse>(
       `/sessions/${encodeURIComponent(sessionId)}/agents/${encodeURIComponent(agentId)}/stop`,
       { method: 'POST', body: JSON.stringify({ cascade }) },
+    ),
+  /**
+   * Move a running Bash call or sub-agent (`toolUseId`), or all of them, to
+   * the background. `backgrounded` is false when no running call has that id.
+   */
+  backgroundTasks: (sessionId: string, toolUseId?: string) =>
+    request<{ backgrounded: boolean }>(
+      `/sessions/${encodeURIComponent(sessionId)}/background`,
+      { method: 'POST', body: JSON.stringify(toolUseId ? { tool_use_id: toolUseId } : {}) },
     ),
   /** Stop the turn, every agent, or (force) the session's runtime. */
   stopSession: (sessionId: string, body: StopSessionBody) =>
@@ -1701,6 +1991,12 @@ export const api = {
       body: JSON.stringify({ content }),
     }),
 
+  // Workspace (read-only browsing for the Files page)
+  listWorkspaceDir: (path: string) =>
+    request<WorkspaceListing>(`/workspace/list?path=${encodeURIComponent(path)}`),
+  readWorkspaceFile: (path: string) =>
+    request<WorkspaceFile>(`/workspace/file?path=${encodeURIComponent(path)}`),
+
   // memU
   getMemuData: () => request<any>('/memory/memu'),
   createMemuCategory: (name: string, description: string) =>
@@ -1798,10 +2094,11 @@ export const api = {
 
   // Diagnostics
   getDiagnostics: () => request<any>('/diagnostics'),
-  getCronLogs: (jobId?: string, limit = 50, offset = 0, hideEmpty = false) =>
+  getCronLogs: (jobId?: string, limit = 50, offset = 0, hideEmpty = false, sessionId?: string) =>
     request<{ logs: any[]; total: number; empty: number; limit: number; offset: number }>(
       `/cron/logs?job_id=${encodeURIComponent(jobId || '')}&limit=${limit}&offset=${offset}`
-      + (hideEmpty ? '&hide_empty=1' : '')),
+      + (hideEmpty ? '&hide_empty=1' : '')
+      + (sessionId ? `&session_id=${encodeURIComponent(sessionId)}` : '')),
 
   // Observability — lightweight status for UI deep-links
   getObservabilityStatus: () =>
@@ -1813,6 +2110,11 @@ export const api = {
         auth_ok: boolean;
         last_flush_at: string | null;
         usage_rewriter: boolean;
+        /** `all`: every session is traced; `opt_in`: only sessions whose switch is on. */
+        mode?: 'all' | 'opt_in';
+        traced_sessions?: number;
+        spans_sent?: number;
+        spans_dropped?: number;
       };
     }>('/observability/status'),
 
@@ -1829,6 +2131,10 @@ export const api = {
   // Cron jobs
   listCronJobs: () => request<{ jobs: any[] }>('/cron/jobs'),
   getCronSchedule: (signal?: AbortSignal) => request<CronSchedule>('/cron/schedule', { signal }),
+  /** The chats of a job, newest first, each with its latest run and its number of runs. */
+  getCronChats: (jobId: string, limit = 5) =>
+    request<{ job_id: string; chats: unknown[] }>(
+      `/cron/jobs/${encodeURIComponent(jobId)}/chats?limit=${limit}`),
   triggerCronJob: (jobId: string) =>
     request<any>(`/cron/jobs/${encodeURIComponent(jobId)}/trigger`, { method: 'POST' }),
   rotateCronJob: (jobId: string) =>
@@ -1840,7 +2146,7 @@ export const api = {
     }),
 
   // Skills
-  listSkills: () => request<{ skills: any[] }>('/skills'),
+  listSkills: () => request<{ skills: any[]; library?: any }>('/skills'),
   getSkill: (id: string) => request<any>(`/skills/${encodeURIComponent(id)}`),
   createSkill: (data: { name: string; description: string; content?: string; version?: string }) =>
     request<any>('/skills', { method: 'POST', body: JSON.stringify(data) }),
@@ -1854,6 +2160,40 @@ export const api = {
     request<any>(`/skills/${encodeURIComponent(id)}/usage?limit=${limit}`),
   getSkillsStats: () => request<any>('/skills/stats'),
   syncSkills: () => request<any>('/skills/sync', { method: 'POST' }),
+  // The library of the MCP gateway (external mode). The path keeps the `@`
+  // and the `/` of an item id: the server takes it with a path converter.
+  browseLibrary: (query: { q?: string; tags?: string[]; page?: number }, signal?: AbortSignal) => {
+    const params = new URLSearchParams();
+    if (query.q) params.set('q', query.q);
+    if (query.tags && query.tags.length > 0) params.set('tags', query.tags.join(','));
+    if (query.page && query.page > 1) params.set('page', String(query.page));
+    const search = params.toString();
+    return request<LibraryBrowseAnswer>(`/skills/library/browse${search ? `?${search}` : ''}`, { signal });
+  },
+  getLibraryItem: (id: string) =>
+    request<LibraryItemDetail>(`/skills/library/items/${libraryItemPath(id)}`),
+  addLibraryItem: (id: string) =>
+    request<LibraryChange>(`/skills/library/installs/${libraryItemPath(id)}`, { method: 'PUT' }),
+  removeLibraryItem: (id: string) =>
+    request<LibraryChange>(`/skills/library/installs/${libraryItemPath(id)}`, { method: 'DELETE' }),
+  /** Pin an item to its current release, as the page showed it: "Pin this
+   * version", and "Update" of a pinned item. */
+  pinLibraryItem: (id: string, version: number, digest: string) =>
+    request<LibraryChange>(
+      `/skills/library/pins/${libraryItemPath(id)}?${releaseQuery(version, digest)}`,
+      { method: 'PUT' },
+    ),
+  /** "Follow updates": remove the pin. */
+  followLibraryItem: (id: string) =>
+    request<LibraryChange>(`/skills/library/pins/${libraryItemPath(id)}`, { method: 'DELETE' }),
+  getLibraryOffer: (id: string) =>
+    request<LibraryOffer>(`/skills/library/offers/${libraryItemPath(id)}`),
+  /** Make an own copy of the release that the page showed. */
+  copyLibraryItem: (id: string, version: number, digest: string) =>
+    request<LibraryCopy>(
+      `/skills/library/copies/${libraryItemPath(id)}?${releaseQuery(version, digest)}`,
+      { method: 'POST' },
+    ),
 
   // MCP Servers
   listMcpServers: () => request<{ servers: any[] }>('/mcp-servers'),
@@ -1869,6 +2209,54 @@ export const api = {
   // session, the document of a view, the tools of its server, and the result
   // of a tool call that a view makes. Each call takes a deadline (`signal`).
   getMcpAppsConfig: (signal?: AbortSignal) => request<McpAppsConfig>('/mcp-apps/config', { signal }),
+
+  // The Preview tab (on when `GET /api/auth/me` has `preview`): the
+  // description of the bundle of a workspace path, and the bytes of one
+  // file of that bundle.
+  getPreviewBundle: (path: string, signal?: AbortSignal) =>
+    request<PreviewBundle>(`/preview/bundle?path=${encodeURIComponent(path)}`, { signal }),
+  /**
+   * The bytes of `file` (relative to the root of the bundle of `path`).
+   * `fingerprint` names the description the file is read for: the server
+   * then does not describe the bundle again.
+   */
+  getPreviewFile: async (path: string, file: string, fingerprint: string, signal?: AbortSignal): Promise<ArrayBuffer> => {
+    const res = await send(
+      `/preview/file?path=${encodeURIComponent(path)}&file=${encodeURIComponent(file)}`
+        + `&fingerprint=${encodeURIComponent(fingerprint)}`,
+      { signal }, {},
+    );
+    return res.arrayBuffer();
+  },
+  /**
+   * Publish the bundle of `path` for the members of this agent (the Publish
+   * button; hosted mode with `artifacts.publish`). With `artifactId`, a new
+   * version of that artifact.
+   */
+  publishArtifact: (path: string, title: string, artifactId?: string | null) =>
+    request<PublishedArtifact>('/artifacts/publish', {
+      method: 'POST',
+      body: JSON.stringify({ path, title, ...(artifactId ? { artifact_id: artifactId } : {}) }),
+    }),
+  /** The shares of a chat, with the last version of each (hosted mode with `artifacts.publish`). */
+  listChatShares: (sessionId: string) =>
+    request<ChatShareList>(`/sessions/${encodeURIComponent(sessionId)}/shares`),
+  /** What a share of the chat (`messageId` null) or of one answer holds, before the person shares. */
+  prepareChatShare: (sessionId: string, messageId: number | null) =>
+    request<ChatSharePreparation>(`/sessions/${encodeURIComponent(sessionId)}/shares/prepare`, {
+      method: 'POST',
+      body: JSON.stringify({ message_id: messageId }),
+    }),
+  /**
+   * Share the chat or one answer for the members of this agent, with the
+   * pictures that the browser drew. With an earlier share of the same chat
+   * or answer, a new version of its artifact.
+   */
+  shareChat: (sessionId: string, body: ChatShareRequest) =>
+    request<ChatShareResult>(`/sessions/${encodeURIComponent(sessionId)}/shares`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
   /** The document of the view at a `ui://` address of `server`. */
   getMcpAppResource: (sessionId: string, server: string, uri: string, signal?: AbortSignal) =>
     request<McpAppResource>(
@@ -1922,9 +2310,9 @@ export const api = {
   getPlan: (id: string) => request<any>(`/plans/${id}`),
   updatePlan: (id: string, data: { status?: string; feedback?: string }) =>
     request<any>(`/plans/${id}`, { method: 'PATCH', body: JSON.stringify(data) }),
-  approvePlan: (id: string) =>
+  approvePlan: (id: string, choice?: PlanModelChoice) =>
     request<{ plan_id: string; impl_session_id: string }>(`/plans/${id}/approve`, {
-      method: 'POST',
+      method: 'POST', body: JSON.stringify(choice),
     }),
   revisePlan: (id: string, feedback: string) =>
     request<any>(`/plans/${id}/revise`, { method: 'POST', body: JSON.stringify({ feedback }) }),

@@ -18,6 +18,7 @@ import asyncio
 import itertools
 import logging
 import uuid
+from collections.abc import Collection
 from datetime import datetime, timedelta, timezone
 from typing import Any, Callable
 
@@ -25,7 +26,7 @@ from starlette.responses import Response as HTTPResponse
 from starlette.websockets import WebSocket
 
 from nerve.channels.hosted.auth import GatewayTokenVerifier, TokenRejected
-from nerve.channels.hosted.contract import Capabilities, StreamLimits, Subscriptions
+from nerve.channels.hosted.contract import Capabilities, StreamLimits, Subscriptions, SubscriptionsResult
 from nerve.channels.hosted.stream import (
     CLOSE_GOING_AWAY,
     ChannelStream,
@@ -67,6 +68,10 @@ class StreamManager:
     ``on_ready`` and ``on_nudge`` report stream events to the inbox reader.
     ``subscriptions``, when given, is what every stream publishes after it
     negotiates (see :meth:`ChannelStream.publish_subscriptions`).
+    ``on_subscriptions_result`` receives the gateway's answer to the newest
+    subscriptions frame of a stream. ``no_wake``, when given, tells every
+    stream which sources' records need not wake the agent (see
+    :meth:`ChannelStream._with_entries`).
     """
 
     def __init__(
@@ -79,6 +84,10 @@ class StreamManager:
         on_ready: Callable[[ChannelStream], None] = lambda stream: None,
         on_nudge: Callable[[ChannelStream, str], None] = lambda stream, purpose: None,
         subscriptions: Callable[[], Subscriptions | None] | None = None,
+        on_subscriptions_result: Callable[[ChannelStream, SubscriptionsResult], None] = (
+            lambda stream, result: None
+        ),
+        no_wake: Callable[[], Collection[str]] | None = None,
     ) -> None:
         self._verifier = verifier
         self._receive_limits = receive_limits
@@ -87,6 +96,8 @@ class StreamManager:
         self._on_ready = on_ready
         self._on_nudge = on_nudge
         self._subscriptions = subscriptions
+        self._no_wake = no_wake
+        self._on_subscriptions_result = on_subscriptions_result
         self._streams: dict[int, ChannelStream] = {}
         self._ids = itertools.count(1)
         self._changed = asyncio.Event()
@@ -139,6 +150,7 @@ class StreamManager:
             listener=self,
             timing=self._timing,
             subscriptions=self._subscriptions,
+            no_wake=self._no_wake,
         )
         # Reserved before the first await, so concurrent upgrades cannot
         # both pass the stream limit.
@@ -206,16 +218,20 @@ class StreamManager:
 
     def operation_stream(
         self, connection_id: uuid.UUID, operation: str, read_bytes: int = 0, upload_bytes: int = 0,
+        options: tuple[str, ...] = (),
     ) -> ChannelStream | None:
         """The stream for the next *operation* on *connection_id*, or ``None``.
 
         ``None`` also when streams advertise the operation but none has room
         for it now, including room for a read of up to *read_bytes* or an
-        upload of *upload_bytes*.
+        upload of *upload_bytes*. With *options*, only a stream that lists
+        each of these operation options for the connection is chosen: the
+        gateway of another stream would close it on the operation.
         """
         able = [
             stream for stream in self.streams
             if stream.ready and stream.supports(connection_id, operation)
+            and stream.accepts(connection_id, options)
         ]
         steady = [stream for stream in able if not stream.draining]
         for stream in steady or able:
@@ -237,6 +253,12 @@ class StreamManager:
             if stream.supports(connection_id, operation)
             and (provider is None or capabilities.serves(provider))
         }
+
+    def accepts(self, connection_id: uuid.UUID, options: tuple[str, ...]) -> bool:
+        """Whether some ready stream lists each of the operation *options* for *connection_id*."""
+        return any(
+            stream.ready and stream.accepts(connection_id, options) for stream in self.streams
+        )
 
     async def wait_for_change(self, timeout: float) -> None:
         """Wait up to *timeout* seconds for a stream, request, or capability change."""
@@ -298,6 +320,9 @@ class StreamManager:
 
     def stream_changed(self, stream: ChannelStream) -> None:
         self._notify()
+
+    def stream_subscriptions_result(self, stream: ChannelStream, result: SubscriptionsResult) -> None:
+        self._on_subscriptions_result(stream, result)
 
     # ------------------------------------------------------------------ #
     #  Shutdown                                                            #

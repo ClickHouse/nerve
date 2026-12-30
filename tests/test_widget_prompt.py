@@ -15,7 +15,6 @@ from pathlib import Path
 import pytest
 from claude_agent_sdk import AssistantMessage, ResultMessage, TextBlock
 
-from nerve.agent import prompts
 from nerve.agent.backends.base import BackendCapabilities
 from nerve.agent.backends.claude import translate_message
 from nerve.agent.engine import AgentEngine
@@ -121,7 +120,6 @@ def test_the_widget_sentences_say_what_a_widget_is_and_is_not():
 
 
 def test_system_prompt_gains_only_the_widget_sentences(tmp_path: Path):
-    prompts._PROMPT_TOOL_REGISTRY = None
     for static in (True, False):
         off = build_system_prompt(workspace=tmp_path, source="web", static=static)
         assert off == build_system_prompt(workspace=tmp_path, source="web", static=static, widgets=False)
@@ -134,7 +132,6 @@ def test_system_prompt_gains_only_the_widget_sentences(tmp_path: Path):
 
 
 def test_system_prompt_with_widgets_is_static_per_source_and_configuration(tmp_path: Path):
-    prompts._PROMPT_TOOL_REGISTRY = None
     one = build_system_prompt(
         workspace=tmp_path, session_id="s-one", source="web", widgets=True,
         recalled_memories=["alpha"],
@@ -150,7 +147,6 @@ def test_system_prompt_with_widgets_is_static_per_source_and_configuration(tmp_p
 def test_widgets_follow_the_session_surface_not_the_turn(tmp_path: Path):
     """A wakeup turn of a web session is read in the web chat; a turn of a
     text channel is not, whatever the instance draws."""
-    prompts._PROMPT_TOOL_REGISTRY = None
     wakeup = build_system_prompt(
         workspace=tmp_path, source="wakeup", rendering_source="web", widgets=True,
     )

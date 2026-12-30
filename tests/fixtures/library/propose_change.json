@@ -1,0 +1,27 @@
+{
+  "item": "@org/handover-notes",
+  "baseVersion": 2,
+  "name": "Handover notes",
+  "description": "Write the handover notes of a support shift, with the open tickets first.",
+  "files": [
+    {
+      "path": "SKILL.md",
+      "content": "---\nname: handover-notes\ndescription: Write the handover notes of a support shift.\n---\n\n# Handover notes\n\nList the open tickets first. Read references/escalations.md for the tickets that wait on another team.\n"
+    },
+    {
+      "path": "references/escalations.md",
+      "content": "# Escalations\n\nName the team and the ticket of each escalation.\n"
+    }
+  ],
+  "rationale": "Two people asked for the tickets that wait on another team in the handover.",
+  "sessions": [
+    {
+      "id": "20241203-0915-a1b2c3d4",
+      "title": "Handover of the early shift"
+    }
+  ],
+  "inputs": [
+    "Please also list the escalations in the handover."
+  ],
+  "requestedBy": "9a7e3c51-2b4d-4f68-8e1a-5c3b7d9f0a12"
+}

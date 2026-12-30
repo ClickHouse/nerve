@@ -676,16 +676,17 @@ def test_direct_clients_without_a_database_name_no_principal(external, monkeypat
         assert INFERENCE_PRINCIPAL_HEADER not in client.default_headers
 
 
-def test_memory_bedrock_clients_name_the_system_actor(external, global_db):
+@pytest.mark.parametrize("bedrock", [False, True])
+def test_memory_chat_clients_name_the_system_actor(external, global_db, bedrock):
     from nerve.memory.memu_bridge import MemUBridge
 
     bridge = MemUBridge.__new__(MemUBridge)
-    bridge.config = _bedrock_config()
-    client = bridge._make_bedrock_client("claude-test")
-    assert client._bedrock.default_headers[INFERENCE_PRINCIPAL_HEADER] == (
+    bridge.config = _bedrock_config() if bedrock else NerveConfig()
+    client = bridge._make_chat_client("claude-test")._client
+    assert client.default_headers[INFERENCE_PRINCIPAL_HEADER] == (
         global_db.system_actor_id
     )
-    assert client._bedrock.default_headers[INFERENCE_TRIGGER_HEADER] == "system"
+    assert client.default_headers[INFERENCE_TRIGGER_HEADER] == "system"
 
 
 class _MemoryService:
@@ -698,9 +699,10 @@ class _MemoryService:
     def __init__(self, sent: list) -> None:
         from types import SimpleNamespace
 
-        self.llm_profiles = SimpleNamespace(
-            profiles=dict.fromkeys(("default", "fast", "embedding")),
-        )
+        self.llm_profiles = SimpleNamespace(profiles={
+            name: SimpleNamespace(chat_model="claude-test")
+            for name in ("default", "fast", "embedding")
+        })
         self._llm_clients: dict = {}
         self._sent = sent
 
@@ -738,10 +740,10 @@ class _MemoryService:
         return client
 
 
-def _memory_bridge(sent: list):
+def _memory_bridge(sent: list, config: NerveConfig | None = None):
     from nerve.memory.memu_bridge import MemUBridge
 
-    bridge = MemUBridge(NerveConfig())
+    bridge = MemUBridge(config or NerveConfig())
     bridge._service = _MemoryService(sent)
     return bridge
 
@@ -760,6 +762,56 @@ async def test_memory_openai_clients_name_the_system_actor(external, global_db):
     )
     assert [r.headers.get(INFERENCE_TRIGGER_HEADER) for r in sent] == ["system"] * 2
     assert INFERENCE_PRINCIPAL_HEADER not in embedding.client.default_headers
+
+
+@pytest.mark.asyncio
+async def test_memory_embeddings_to_an_endpoint_name_the_system_actor(external, global_db):
+    """Embeddings sent to ``memory.embed_base_url`` carry the headers of the
+    other memU clients; the endpoint is usually the same gateway."""
+    sent: list = []
+    config = NerveConfig.from_dict({"memory": {
+        "embed_base_url": "https://gw.example.com/v1", "embed_api_key": "gw-key",
+    }})
+    bridge = _memory_bridge(sent, config)
+    bridge._name_system_principal()
+    headers = bridge._service._get_llm_base_client("embedding").client.default_headers
+
+    assert headers[INFERENCE_PRINCIPAL_HEADER] == global_db.system_actor_id
+    assert headers[INFERENCE_TRIGGER_HEADER] == "system"
+
+
+@pytest.mark.asyncio
+async def test_memory_embeddings_to_an_endpoint_name_the_system_actor_with_messages_api(
+    external, global_db,
+):
+    """With the Messages API the chat profiles are Messages API clients and
+    are left alone; the embedding client to ``memory.embed_base_url`` still
+    gets the headers."""
+    sent: list = []
+    config = NerveConfig.from_dict({"memory": {
+        "embed_base_url": "https://gw.example.com/v1", "embed_api_key": "gw-key",
+    }})
+    bridge = _memory_bridge(sent, config)
+    fast = bridge._service._get_llm_base_client("fast")
+    fast_inner = fast.client
+    bridge._name_system_principal(messages_api=True)
+    headers = bridge._service._get_llm_base_client("embedding").client.default_headers
+
+    assert headers[INFERENCE_PRINCIPAL_HEADER] == global_db.system_actor_id
+    assert fast.client is fast_inner
+
+
+def test_memory_messages_api_paths_name_the_embedding_principal():
+    """Startup and client reset call ``_name_system_principal`` with the
+    Messages API too, and inject its clients."""
+    import inspect
+
+    from nerve.memory.memu_bridge import MemUBridge
+
+    for method in (MemUBridge._initialize_impl, MemUBridge._reset_llm_clients_impl):
+        source = inspect.getsource(method)
+        assert "self._name_system_principal(messages_api=messages_api)" in source
+        assert "self._inject_chat_clients()" in source
 
 
 @pytest.mark.asyncio
@@ -790,6 +842,117 @@ async def test_memory_openai_clients_name_the_system_actor_after_a_reset(
     # The health probe, the warm-up, and the chat.
     assert len(sent) == 3
     assert {r.headers.get(INFERENCE_PRINCIPAL_HEADER) for r in sent} == {
+        global_db.system_actor_id,
+    }
+
+
+@pytest.fixture
+def memu_messages_api(monkeypatch):
+    """Serve the Anthropic clients that Nerve makes from an in-process
+    transport; returns the list of requests they send."""
+    import anthropic
+    import httpx2
+
+    sent: list = []
+    real = anthropic.AsyncAnthropic
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        sent.append(request)
+        return httpx2.Response(200, json={
+            "id": "msg_1", "type": "message", "role": "assistant",
+            "model": "claude-test", "stop_reason": "end_turn",
+            "content": [{"type": "text", "text": "ok"}],
+            "usage": {"input_tokens": 1, "output_tokens": 1},
+        })
+
+    def make(**kwargs):
+        return real(
+            **kwargs,
+            http_client=httpx2.AsyncClient(transport=httpx2.MockTransport(handler)),
+        )
+
+    monkeypatch.setattr(anthropic, "AsyncAnthropic", make)
+    return sent
+
+
+def _messages_bridge(sent: list):
+    """A memory bridge with ``memory.chat_api: messages`` and a key."""
+    return _memory_bridge(sent, NerveConfig.from_dict({
+        "anthropic_api_key": "test-key-not-real",
+        "memory": {"chat_api": "messages"},
+    }))
+
+
+@pytest.mark.asyncio
+async def test_memory_chat_profiles_use_the_messages_api(
+    external, global_db, memu_messages_api,
+):
+    """The chat profiles go to ``/v1/messages`` and name the system actor;
+    an embedding client to the OpenAI API names no principal."""
+    sent: list = []
+    bridge = _messages_bridge(sent)
+    embedding = bridge._service._get_llm_base_client("embedding")
+    bridge._inject_chat_clients()
+    bridge._name_system_principal()
+    for profile in ("default", "fast"):
+        await bridge._service._get_llm_base_client(profile).chat("hello")
+
+    assert not sent
+    assert [r.url.path for r in memu_messages_api] == ["/v1/messages"] * 2
+    assert [r.headers.get(INFERENCE_PRINCIPAL_HEADER) for r in memu_messages_api] == (
+        [global_db.system_actor_id] * 2
+    )
+    assert [r.headers.get(INFERENCE_TRIGGER_HEADER) for r in memu_messages_api] == ["system"] * 2
+    assert bridge._service._get_llm_base_client("embedding") is embedding
+    assert INFERENCE_PRINCIPAL_HEADER not in embedding.client.default_headers
+
+
+@pytest.mark.asyncio
+async def test_memory_chat_system_prompt_is_a_cache_breakpoint(memu_messages_api):
+    sent: list = []
+    bridge = _messages_bridge(sent)
+    bridge._inject_chat_clients()
+    await bridge._service._get_llm_base_client("fast").chat("hello", system_prompt="rules")
+    await bridge._service._get_llm_base_client("fast").chat("hello")
+
+    with_system, without = (json.loads(r.content) for r in memu_messages_api)
+    assert with_system["system"] == [{
+        "type": "text", "text": "rules", "cache_control": {"type": "ephemeral"},
+    }]
+    assert "system" not in without
+
+
+@pytest.mark.asyncio
+async def test_memory_chat_clients_name_no_principal_in_local_mode(global_db, memu_messages_api):
+    sent: list = []
+    bridge = _messages_bridge(sent)
+    bridge._inject_chat_clients()
+    bridge._name_system_principal()
+    await bridge._service._get_llm_base_client("fast").chat("hello")
+
+    (request,) = memu_messages_api
+    assert INFERENCE_PRINCIPAL_HEADER not in request.headers
+
+
+@pytest.mark.asyncio
+async def test_memory_chat_clients_name_the_system_actor_after_a_reset(
+    external, global_db, memu_messages_api,
+):
+    """A reset evicts the chat clients and injects new Messages API ones."""
+    sent: list = []
+    bridge = _messages_bridge(sent)
+    bridge._inject_chat_clients()
+    before = bridge._service._get_llm_base_client("fast")
+    await bridge._reset_llm_clients_impl()
+    after = bridge._service._get_llm_base_client("fast")
+    await after.chat("hello")
+
+    assert after is not before
+    assert not sent
+    # The health probe, the warm-up, and the chat.
+    assert len(memu_messages_api) == 3
+    assert {r.url.path for r in memu_messages_api} == {"/v1/messages"}
+    assert {r.headers.get(INFERENCE_PRINCIPAL_HEADER) for r in memu_messages_api} == {
         global_db.system_actor_id,
     }
 
@@ -1033,10 +1196,13 @@ async def test_a_cli_command_with_its_own_connection_names_the_system_actor(
 
 _CODEX_ENDPOINT = "http://127.0.0.1:4000/v1"
 _CODEX_PRINCIPAL_ENV = "NERVE_CODEX_INFERENCE_PRINCIPAL"
+_CODEX_TRIGGER_ENV = "NERVE_CODEX_INFERENCE_TRIGGER"
+_CODEX_ORIGIN_ENV = "NERVE_CODEX_INFERENCE_ORIGIN"
 
 
-def _codex_principals(overrides: list[str], env: dict[str, str]) -> list[str]:
-    """The principal headers that Codex sends for these overrides and this env.
+def _codex_headers(overrides: list[str], env: dict[str, str]) -> dict[str, str]:
+    """The headers that Codex sends for these overrides and this env, by
+    lower-case name.
 
     Codex 0.164.0 reads the ``http_headers`` and ``env_http_headers`` tables
     of the selected provider. ``env_http_headers`` maps a header name to the
@@ -1052,7 +1218,7 @@ def _codex_principals(overrides: list[str], env: dict[str, str]) -> list[str]:
         values[key] = tomllib.loads(f"value = {raw}")["value"]
     provider = values.get("model_provider")
     if provider is None:
-        return []
+        return {}
     base = f"model_providers.{provider}"
     headers: dict[str, str] = {}
     for name, value in (values.get(f"{base}.http_headers") or {}).items():
@@ -1060,11 +1226,22 @@ def _codex_principals(overrides: list[str], env: dict[str, str]) -> list[str]:
     for name, variable in (values.get(f"{base}.env_http_headers") or {}).items():
         if env.get(variable):
             headers[name.lower()] = env[variable]
+    return headers
+
+
+def _codex_principals(overrides: list[str], env: dict[str, str]) -> list[str]:
+    """The principal headers that Codex sends for these overrides and this env."""
     wanted = INFERENCE_PRINCIPAL_HEADER.lower()
-    return [value for name, value in headers.items() if name == wanted]
+    return [
+        value for name, value in _codex_headers(overrides, env).items()
+        if name == wanted
+    ]
 
 
-def _codex_process(tmp_path, principal: str | None, **codex):
+def _codex_process(
+    tmp_path, principal: str | None, *,
+    trigger: str | None = None, origin: str | None = None, **codex,
+):
     """The argv overrides and environment of the Codex process of a session."""
     from nerve.agent.backends.codex import CodexBackend
     from nerve.agent.backends.codex.backend import CodexClient
@@ -1072,7 +1249,11 @@ def _codex_process(tmp_path, principal: str | None, **codex):
 
     config = _config(tmp_path, **({"base_url": _CODEX_ENDPOINT} | codex))
     backend = CodexBackend(_deps(config))
-    client = CodexClient(backend, _spec(config, inference_principal=principal))
+    spec = _spec(
+        config, inference_principal=principal,
+        inference_trigger=trigger, inference_origin=origin,
+    )
+    client = CodexClient(backend, spec)
     return client._transport._config_overrides, client._transport._env
 
 
@@ -1097,6 +1278,17 @@ class TestCodexEndpoint:
         assert _CODEX_PRINCIPAL_ENV not in env
         assert not any("env_http_headers" in line for line in overrides)
 
+    def test_ultracode_workers_name_the_same_cause(self, external, tmp_path):
+        """Workers get the endpoint provider with the header table, and the
+        values only through the environment they inherit."""
+        overrides, env = _codex_process(
+            tmp_path, ALICE.actor_id, ultracode={"enabled": True},
+        )
+        child = json.loads(env["NERVE_CODEX_CHILD_CONFIG"])
+        assert any(line.startswith("model_providers.nerve-endpoint.env_http_headers=") for line in child)
+        assert _codex_principals(child, env) == [ALICE.actor_id]
+        assert not any(ALICE.actor_id in line for line in child)
+
     def test_local_mode_names_no_principal(self, monkeypatch, tmp_path):
         monkeypatch.setenv(_CODEX_PRINCIPAL_ENV, BOB.actor_id)
         overrides, env = _codex_process(tmp_path, ALICE.actor_id)
@@ -1119,6 +1311,55 @@ class TestCodexEndpoint:
             overrides, env = _codex_process(tmp_path, bad)
             assert _codex_principals(overrides, env) == []
             assert _CODEX_PRINCIPAL_ENV not in env
+
+    def test_a_session_names_its_trigger_and_origin(self, external, tmp_path):
+        overrides, env = _codex_process(
+            tmp_path, ALICE.actor_id, trigger="cron", origin="cron=nightly",
+        )
+        assert _codex_headers(overrides, env) == {
+            INFERENCE_PRINCIPAL_HEADER.lower(): ALICE.actor_id,
+            INFERENCE_TRIGGER_HEADER.lower(): "cron",
+            INFERENCE_ORIGIN_HEADER.lower(): "cron=nightly",
+        }
+        assert env[_CODEX_TRIGGER_ENV] == "cron"
+        assert env[_CODEX_ORIGIN_ENV] == "cron=nightly"
+        assert not any("cron=nightly" in line for line in overrides)
+
+    def test_a_session_with_no_cause_names_its_trigger(self, external, tmp_path):
+        overrides, env = _codex_process(tmp_path, None, trigger="slack")
+        assert _codex_headers(overrides, env) == {
+            INFERENCE_TRIGGER_HEADER.lower(): "slack",
+        }
+        assert _CODEX_PRINCIPAL_ENV not in env
+        assert _CODEX_ORIGIN_ENV not in env
+
+    def test_inherited_trigger_and_origin_variables_do_not_reach_codex(
+        self, external, monkeypatch, tmp_path,
+    ):
+        monkeypatch.setenv(_CODEX_TRIGGER_ENV, "chat")
+        monkeypatch.setenv(_CODEX_ORIGIN_ENV, "cron=other")
+        overrides, env = _codex_process(tmp_path, ALICE.actor_id, trigger="cron")
+        headers = _codex_headers(overrides, env)
+        assert headers[INFERENCE_TRIGGER_HEADER.lower()] == "cron"
+        assert INFERENCE_ORIGIN_HEADER.lower() not in headers
+        assert _CODEX_ORIGIN_ENV not in env
+
+    def test_local_mode_names_no_trigger_or_origin(self, tmp_path):
+        overrides, env = _codex_process(
+            tmp_path, ALICE.actor_id, trigger="cron", origin="cron=nightly",
+        )
+        assert _codex_headers(overrides, env) == {}
+        assert _CODEX_TRIGGER_ENV not in env
+        assert _CODEX_ORIGIN_ENV not in env
+
+    def test_an_invalid_trigger_or_origin_is_not_named(self, external, tmp_path):
+        overrides, env = _codex_process(
+            tmp_path, ALICE.actor_id,
+            trigger="bogus", origin="cron=nightly\nX-Other: 1",
+        )
+        assert _codex_headers(overrides, env) == {
+            INFERENCE_PRINCIPAL_HEADER.lower(): ALICE.actor_id,
+        }
 
     @pytest.mark.asyncio
     async def test_the_preflight_names_the_system_actor(
@@ -1144,6 +1385,7 @@ class TestCodexEndpoint:
 
         assert status["available"] is True, status
         (process,) = spawned
-        assert _codex_principals(process["config_overrides"], process["env"]) == [
-            global_db.system_actor_id,
-        ]
+        assert _codex_headers(process["config_overrides"], process["env"]) == {
+            INFERENCE_PRINCIPAL_HEADER.lower(): global_db.system_actor_id,
+            INFERENCE_TRIGGER_HEADER.lower(): "system",
+        }

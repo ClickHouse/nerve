@@ -1,0 +1,7 @@
+# What nerve.transcription installs into its own environment. Compile with
+# the command in the header of requirements.txt; the installer uses only that
+# file, with --require-hashes.
+faster-whisper==1.2.1
+# faster-whisper 1.2.1 calls av.open(..., metadata_errors=...), which PyAV 19
+# no longer accepts.
+av<19

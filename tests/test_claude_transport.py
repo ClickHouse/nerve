@@ -24,9 +24,9 @@ from claude_agent_sdk import (
     UserMessage,
 )
 from claude_agent_sdk._errors import CLIConnectionError
+from claude_agent_sdk._internal.permissions import configure_can_use_tool
 from claude_agent_sdk._internal.query import Query
 from claude_agent_sdk._internal.transport.subprocess_cli import SubprocessCLITransport
-from claude_agent_sdk.types import _configure_can_use_tool
 
 from nerve.agent.backends import events as ev
 from nerve.agent.backends.base import SessionSpec, TransportDiedError
@@ -197,9 +197,9 @@ def test_client_builds_the_transport_with_stdio_and_the_sdk_with_the_original():
     assert client._sdk.options is options
     assert options.permission_prompt_tool_name is None
     assert client._sdk._custom_transport is transport
-    _configure_can_use_tool(client._sdk.options)  # does not raise
+    configure_can_use_tool(client._sdk.options)  # does not raise
     with pytest.raises(ValueError):
-        _configure_can_use_tool(transport._options)
+        configure_can_use_tool(transport._options)
 
 
 def test_each_flag_is_sent_only_when_enabled():

@@ -56,6 +56,7 @@ Consumers read from the inbox using the `poll_source` agent tool with a named co
 - Consumer cursors are independent — multiple consumers can read the same source at different positions
 - New consumer cursors initialize to the latest message (no backlog flooding)
 - Before a source's first run, each consumer that reads every source gets a live cursor on the new source at its newest message (a live cursor that is already there stays as it is), so the first records of the new source are unread for that consumer and its `messages` gates see them. Such a consumer has a cursor on each other source that has messages, as `poll_all_sources` leaves it. A consumer that reads only some sources with `poll_source` gets no cursor on the new source
+- A cron job on the schedule whose `messages` gate names its sources has a live cursor on each of them before the source stores records: a missing or expired one starts at the source's newest message, so what the source stores next is unread for the job (see [cron.md](cron.md#messages))
 - Consumer cursors expire after N days of inactivity (configurable, default: 2 days); a `messages` gate that checks the consumer renews the cursors it reads (see [cron.md](cron.md#messages))
 - Cross-source deduplication happens naturally because one agent session sees messages from all sources
 
@@ -185,6 +186,37 @@ running. Nerve reads them over the hosted channel streams.
   `allow_repos` and `deny_repos` apply to it, at the gateway and here; the
   actor, reason and CI branch lists are not checked for it (see
   [Pull request activity records](#github-pull-request-activity-records)).
+  A gateway that supports it also delivers `github_thread_item` records: one
+  for each comment, review, review comment or description of a thread, with
+  its author. Nerve says that it accepts them with a
+  `{"provider": "github_thread_items", "filters": {}}` entry next to the
+  notifications in its subscriptions, sent while `enabled` and `thread_items`
+  are true; a gateway that does not know the entry ignores it. With
+  `thread_items: false` the entry is left out, and the gateway keeps sending
+  one record per thread. Items add no thread to the inbox: they come only
+  from issue and pull request threads whose notification passes the published
+  filters, and a gateway that sends them sends each new comment, review and
+  description as its own record and leaves that text out of the thread's
+  notification record. Such a record carries
+  `repo_name`, `repo_url`, `subject_type` (`Issue` or `PullRequest`),
+  `subject_url`, `number`, `state`, `title` (absent when the gateway withholds
+  it), `item_kind` (`body`, `comment`, `review` or `review_comment`),
+  `item_id`, `item_url`, `author`, `author_kind` (`human` or `bot`),
+  `author_relation` (`self`, `member`, `team`, `collaborator`, `app`, `agent`,
+  `listed` or `outside`), `mentions_agent` (a boolean here) and, on a review,
+  `review_state`. Its message starts with fixed lines that show these values
+  (the repository, the thread, the item, the author with their relation in
+  words, whether it mentions the agent, and the links), then the item's text.
+  Its `actors` are its author, so `allow_actors` and `deny_actors` apply to
+  the author and `allow_repos` and `deny_repos` to its repository. The reason
+  lists bound items as they bound notifications, but at the gateway: it judges
+  the thread by `allow_reasons` and `deny_reasons` with the reason of the
+  notification that brought the items, before it writes them. The record
+  itself has no reason, so the guardrail here does not check the reason and CI
+  branch lists for it again. Nerve shows what the gateway sent and decides
+  nothing from it. A record without
+  these keys and values, or with a control character or a line break in a
+  value, is refused on its own.
 - **The credential is the switch.** The gateway polls GitHub for an agent only
   while a GitHub credential is connected to that agent and Nerve subscribes,
   which it does while `enabled` is true. Your operator can therefore set
@@ -207,7 +239,8 @@ running. Nerve reads them over the hosted channel streams.
 - **The filters are published from this config.** Nerve sends the gateway the
   guardrail patterns of `sync.github` (`allow_repos`, `deny_repos`,
   `allow_actors`, `deny_actors`, `allow_reasons`, `deny_reasons`,
-  `deny_ci_branches`), `pr_watch` and `inbox` whenever a stream opens and again
+  `deny_ci_branches`), `pr_watch` and `inbox`, and the `github_thread_items`
+  entry while `thread_items` is true, whenever a stream opens and again
   on every reload. The gateway keeps the newest set and applies it before it
   stores a record, so a record that the filters drop never reaches this agent and is
   never a reason to start it. The guardrail still runs here too. A list that the
@@ -218,8 +251,10 @@ running. Nerve reads them over the hosted channel streams.
   a blank allow pattern matches only an empty value, which GitHub never gives a
   repo, an actor or a reason. If the whole subscription is still larger than
   the gateway's frame limit, it goes with no patterns at all, and the guardrail
-  here does all the filtering. With `enabled: false` Nerve tells the gateway
-  that it takes no notifications, and with no
+  here does all the filtering. A `github_thread_item` record carries no reason,
+  so a reason list is applied to it only at the gateway: a reason list that the
+  gateway did not get in full does not bound items. With `enabled: false` Nerve
+  tells the gateway that it takes no notifications, and with no
   [repository watch](#hosted-repository-watch) either, that it subscribes to
   nothing.
 - **The gateway must know the subscriptions.** A gateway that predates hosted
@@ -242,9 +277,34 @@ running. Nerve reads them over the hosted channel streams.
 - **Runs on delivery.** As soon as records arrive, the runner drains them, and
   the jobs gated on `messages` for `github`, or for any source, run once
   `cron.delivery_debounce_seconds` (default 60) after the first record of a
-  burst; see [Runs on delivery](cron.md#runs-on-delivery). Gate a pull request
+  burst. A job whose last run started less than
+  `cron.delivery_min_interval_seconds` (default 1800) ago, and whose schedule
+  runs it again before that time is over, does not run for the delivery: the
+  records wait for the scheduled run. See
+  [Runs on delivery](cron.md#runs-on-delivery). Gate a pull request
   monitor on `messages` with `sources: [github]` rather than on
   `github_pr_activity`, which always passes in hosted mode.
+- **Records that no job waits for wake nobody.** A job waits for the records
+  of `github` when one of its gates reads them: a `messages` gate that names
+  `github` or names no source, or a
+  [gate plugin](cron.md#custom-gate-plugins-drop-in), which counts as reading
+  every source unless it says otherwise. While no enabled job on the schedule
+  has such a gate, nothing here acts on a record when it arrives. Nerve then
+  adds a
+  `{"provider": "github_no_wake", "filters": {}}` entry to its subscriptions,
+  and a gateway that knows the entry keeps the records without asking the
+  platform to wake a parked machine for them. They are delivered the next
+  time the machine runs, for a request, a message or a scheduled task, so a
+  job that reads `github` at its scheduled time finds them. The entry follows
+  the jobs: Nerve sends its subscriptions again when the answer changes,
+  which it checks after the scheduler starts, after a reload, and after a job
+  is switched on or off. Until the scheduler has started, and with a gateway
+  that does not know the entry, the records wake the machine. The entry is
+  added only while the subscriptions have room for it. Every hosted source
+  has such an entry of its own, `<source>_no_wake`, by the same rule: the
+  repository watch (`github_repos_no_wake`), Linear (`linear_no_wake`) and
+  each generic hosted source. `nerve doctor` names the sources that it is
+  sent for.
 - **The events source stays off.** `github_events` reads your own activity
   with `gh` on this machine, which hosted GitHub does not set up. While the
   mode is `hosted`, the GitHub switch of the setup page's Sources step and
@@ -257,17 +317,6 @@ running. Nerve reads them over the hosted channel streams.
   to the `github_repos` source, independently of `sync.github.enabled`. It
   needs a gateway that knows the repository watch; see
   [Hosted repository watch](#hosted-repository-watch).
-- **A switched-off hosted Slack holds GitHub back.** Nerve reads the events of
-  every hosted provider from one ordered inbox at the gateway, and it stops
-  reading while a hosted channel cannot take events. With `slack.mode: hosted`
-  and `slack.enabled: false`, Nerve therefore reads nothing from the gateway:
-  the GitHub records wait there too, no delivery starts a job, and past the
-  gateway's limit of stored records the oldest are dropped. They arrive once
-  Slack is switched on again. While GitHub is hosted, keep a hosted Slack
-  switched on, or switch both off; `nerve doctor` warns about this
-  combination. This is a known limitation: reading each provider's events on
-  its own, so that GitHub records arrive while hosted Slack is off, is a
-  follow-up.
 - **Restart-only.** A change of `mode` takes effect at the next restart. To go
   back from `hosted` to `poll`, switch the source off first: set
   `enabled: false` (and `sync.github_repos.enabled: false`, if the repository
@@ -289,8 +338,9 @@ sync:
     deny_reasons: ["subscribed"]   # applied by the gateway and again here
 ```
 
-`nerve doctor` checks the hosted settings and names the jobs that still rely
-on the `github_pr_activity` gate.
+`nerve doctor` checks the hosted settings, names the jobs that still rely
+on the `github_pr_activity` gate, and names the hosted sources that no job
+waits for, so that their records need not wake the machine.
 
 ### GitHub Events
 - **Adapter:** `nerve/sources/github_events.py` — uses `gh api /users/{username}/events` CLI
@@ -309,7 +359,9 @@ on the `github_pr_activity` gate.
 Repositories that the agent follows although its GitHub account takes no part
 in them: the new pull requests, issues and releases there arrive as
 `github_repos` records, and with `updates: true` so does each new commit,
-ready for review, merge or close of a pull request it reported. It
+ready for review, merge, close or reopening of a pull request it reported.
+With the `commit` type it also reports the
+[new commits on a branch](#new-commits-on-a-branch), one record per branch. It
 is the self-service form of GitHub's "Custom watch", which has no API. Nothing
 is set on the GitHub account (no watch, no e-mail), and it does not depend on
 `sync.github.inbox`. What the account itself takes part in (mentions, review
@@ -321,12 +373,13 @@ notifications, and in hosted mode through `pr_watch`.
   - `pull_request`: `GET /repos/{repo}/pulls?state=all&sort=updated&direction=desc&per_page=100`
   - `issue`: `GET /repos/{repo}/issues?state=all&sort=updated&direction=desc&per_page=100`. The issues endpoint lists the pull requests too; they are skipped
   - `release`: `GET /repos/{repo}/releases?per_page=30`. Draft releases are skipped, prereleases are not
+  - `commit`: `GET /repos/{repo}/commits?sha=refs/heads/{branch}&per_page=100`, one request per branch that `branches` names for the repository. The request names the branch's ref, so a tag or a commit that has the same name is never read in its place. A repository without an entry in `branches` reports its default branch, which `GET /repos/{repo}` names at every run
 - **One page each:** a repository with more than 100 pull requests (or issues) changed between two runs loses the oldest of those changes. `batch_size` does not cap this source
-- **Cursor:** JSON. Per repository and listing: the newest `updated_at` listed (`published_at` for releases), when the listing was read, and the numbers (release ids) of the items created in that newest second. Per repository, the pull requests it follows: a held draft (`include_drafts: false`) and, with `updates`, a reported pull request while it is open, as head commit, draft and held. At most 1,000 per repository; the one listed longest ago is forgotten first
+- **Cursor:** JSON. Per repository and listing: the newest `updated_at` listed (`published_at` for releases), when the listing was read, and the numbers (release ids) of the items created in that newest second. Per repository, the pull requests it follows: a held draft (`include_drafts: false`) and, with `updates`, a reported pull request until it is merged, as head commit, draft and held. One that is closed without a merge stays followed for 30 days after its close, so that its reopening is reported: its entry also holds the time of the close (`closed_at`), and it is forgotten 30 days after that time. At most 1,000 per repository; beyond that the closed ones are forgotten before the others, and of each the one listed longest ago first. And per repository, the head commit of each branch whose commits it follows
 - **First run:** the baseline. Each listing's cursor is set and nothing is reported, so switching the source on does not fill the inbox with history; a repository or a type added later takes its own baseline, and one removed is forgotten. An item is new when it was created (a release: published) after the last listing: later than the listing's cursor, or in the cursor's own second and not listed then, since GitHub's times have a resolution of one second. So an older pull request that changes later is never reported as new, and an item is reported once
-- **No backfill beyond a day:** nothing older than a day is backfilled, and the last day is. A check more than a day after the last one (a daily schedule, which always comes a moment past the day; a weekday schedule after the weekend; the watch switched off for longer; a long outage) reads the listing as of a day and an hour ago: it reports the items of the last day, with an hour of grace for the scheduler's delay (an item created moments after the last check is not lost), within the one page, and nothing older, and the pull requests it follows stay followed. So switching the watch off and on in poll mode resumes where it left within the day, and beyond it reports the last day's items
-- **Failures:** a listing that fails (a repository that does not exist or that the `gh` login cannot read, a rate limit) keeps its cursor and is read again on the next run; the other listings still report. A run in which every listing fails fails, and the source's health shows it
-- **Upgrades:** the cursor of the earlier version of this source, one timestamp, becomes the cursor of every listing (one more than a day old reports the last day), so nothing is repeated or skipped; a buffer position left by the hosted mode is no cursor (a new baseline). The earlier version took any `repos` value: one that the watch now refuses (a URL such as `https://github.com/acme/widgets`, a trailing slash, `owner/repo/x`, the same repository twice, more than 50) only logs a warning while the watch is off, and refuses the config once it is on
+- **No backfill beyond a day:** nothing older than a day is backfilled, and the last day is. A check more than a day after the last one (a daily schedule, which always comes a moment past the day; a weekday schedule after the weekend; the watch switched off for longer; a long outage) reads the listing as of a day and an hour ago: it reports the items of the last day, with an hour of grace for the scheduler's delay (an item created moments after the last check is not lost), within the one page, and nothing older, and the pull requests it follows stay followed. One thing older than that is judged, in every run: a pull request that the watch keeps as closed, when the listing shows it open, merged, or closed by another close than the one that the watch keeps. One that the watch reported then reports `reopened` or `merged`, however long ago that was, because the watch said that it is closed: a weekday schedule reports on Monday a pull request that was reopened on Friday afternoon. A held draft was never reported, so listed open it is held again or reports `ready`, and merged it is forgotten without a record. One that was reopened and closed again reports nothing, and the watch keeps the later close, so that the 30 days and the ID of the next reopening come from the close that is true. The listing must show the pull request as of the kept close or later: an item whose `updated_at` is before that close comes from a listing that lags behind, and is not judged. One that is still closed by the kept close is not judged again. Switching the watch off and on in poll mode resumes where it left within the day, and beyond it reports the last day's items
+- **Failures:** a listing that fails (a repository that does not exist or that the `gh` login cannot read, a branch that does not exist, a rate limit) keeps its cursor and is read again on the next run; the other listings still report. A run that could not read a repository's pulls listing forgets none of that repository's closed pull requests by their age, since it cannot know whether one was reopened; the limit of 1,000 applies in every run. A run in which every listing fails fails, and the source's health shows it
+- **Upgrades:** the cursor of the earlier version of this source, one timestamp, becomes the cursor of every listing (one more than a day old reports the last day), so nothing is repeated or skipped; a buffer position left by the hosted mode is no cursor (a new baseline). The earlier version took any `repos` value: one that the watch now refuses (a URL such as `https://github.com/acme/widgets`, a trailing slash, `owner/repo/x`, the same repository twice, more than 50) only logs a warning while the watch is off, and refuses the config once it is on. With `updates: true` or `include_drafts: false`, see [Closed and reopened pull requests](#closed-and-reopened-pull-requests) for the `reopened` event, the ID of a `closed` record, and the cursor after an upgrade or a rollback
 - **Default schedule:** `*/15 * * * *` (every 15 min); in hosted mode the fallback cadence of the drain
 - **Disabled by default**
 
@@ -335,21 +388,24 @@ sync:
   github_repos:
     enabled: true
     repos: ["acme/widgets", "other-org/other-repo"]
-    types: [pull_request, issue]    # pull_request | issue | release
+    types: [pull_request, issue]    # pull_request | issue | release | commit
     include_bots: false             # PRs and issues a GitHub App or a [bot] account opened
     include_drafts: true            # false: a draft is reported when it is ready for review
-    updates: false                  # true: commits, ready, merge and close of reported PRs
+    updates: false                  # true: commits, ready, merge, close and reopening of reported PRs
     deny_authors: []                # case-insensitive globs on the author's login
+    # branches:                     # with the commit type: the branches to follow, by repository
+    #   acme/widgets: [main, release/1.2]   # no entry: the repository's default branch
 ```
 
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
 | `github_repos.repos` | list | `[]` | `owner/repo` names as GitHub writes them, each once (case does not matter), at most 50. While the watch is on, a name GitHub would not take, the same repository twice, or more than 50 refuses to load; while it is off, a warning names them. Empty = the source does nothing |
-| `github_repos.types` | list | `[pull_request, issue]` | What is reported: `pull_request`, `issue`, `release`. Case does not matter; an unknown type, or an empty list, refuses to load |
+| `github_repos.types` | list | `[pull_request, issue]` | What is reported: `pull_request`, `issue`, `release`, `commit` (the [new commits on a branch](#new-commits-on-a-branch)). Case does not matter; an unknown type, or an empty list, refuses to load |
+| `github_repos.branches` | map | `{}` | With the `commit` type: the branches whose new commits are reported, as `owner/repo: [branch, …]` for a repository of `repos` (case does not matter; one branch may be written as a string), at most 8 each. A repository without an entry, or with an empty one, reports its default branch. An entry is the name of a branch, such as `main` or `release/1.2`, and not a ref: it starts with a letter or a digit and goes on with letters, digits, `_`, `.`, `/` and `-`, up to 121 characters, without `..`, not starting with `refs/` and not ending in `.lock`; the repository's name and the branch have at most 194 bytes together. Write a name that YAML reads as something else in quotes: an unquoted `1.10` is the number `1.1`, and `no`, `off` and `0` are no names. [New commits on a branch](#new-commits-on-a-branch) lists what refuses to load. Without the `commit` type the setting is not read: a value that is left there is ignored, with one warning |
 | `github_repos.include_bots` | bool | `false` | Also report the pull requests and issues that a GitHub App (`user.type` `Bot`) or an account whose login ends in `[bot]` opened. A release is reported whoever published it: release automation (`github-actions[bot]`, a release bot) is the normal case. `author_kind` still says `bot` on such a release |
-| `github_repos.include_drafts` | bool | `true` | `false`: a new draft pull request is held and reported when it is marked ready for review (event `ready`), never as `opened`; one closed while it is a draft is never reported |
-| `github_repos.updates` | bool | `false` | Also report, for each pull request this source reported, a new head commit (`updated`), ready for review (`ready`), and its merge (`merged`) or close (`closed`), after which it is no longer followed |
-| `github_repos.deny_authors` | list | `[]` | Case-insensitive globs on the author's login, with the [guardrail](#guardrails-inbox-filtering) rules; what they match is never reported, releases included. `[...]` is a character class (`*[bot]` matches every login ending in `b`, `o` or `t`); bot pull requests and issues are dropped by `include_bots` already |
+| `github_repos.include_drafts` | bool | `true` | `false`: a new draft pull request is held and reported when it is marked ready for review (event `ready`), never as `opened`. A held draft that is closed is not reported and stays held for 30 days after its close: reopened in that time, it is reported when it is ready for review. One that is merged before the watch sees it ready is never reported |
+| `github_repos.updates` | bool | `false` | Also report, for each pull request this source reported, a new head commit (`updated`), ready for review (`ready`), its close without a merge (`closed`), its reopening after such a close (`reopened`), and its merge (`merged`), after which it is no longer followed. A pull request that is closed without a merge is followed again when it is reopened within 30 days of its close |
+| `github_repos.deny_authors` | list | `[]` | Case-insensitive globs on the author's login, with the rules of the [actor guardrail](#github-actor-guardrail); what they match is never reported, releases included. A pattern that ends in `[bot]` names a GitHub App (`some-ci[bot]` is that App, `*[bot]` every App), so with `include_bots: true` the list leaves out the Apps it names; without it, bot pull requests and issues are dropped already |
 
 Events (the record's `Event:` line and `event` metadata):
 
@@ -359,14 +415,24 @@ Events (the record's `Event:` line and `event` metadata):
 | `ready` | A held draft (`include_drafts: false`) was marked ready for review; with `updates`, so was a reported draft | `<repo>#<number>:ready:<head sha>` | `updated_at` |
 | `updated` | `updates`: a reported pull request has a new head commit | `<repo>#<number>:updated:<head sha>` | `updated_at` |
 | `merged` | `updates`: a reported pull request was merged | `<repo>#<number>:merged:merged` | `merged_at` |
-| `closed` | `updates`: a reported pull request was closed without a merge | `<repo>#<number>:closed:closed` | `closed_at` |
+| `closed` | `updates`: a reported pull request was closed without a merge | `<repo>#<number>:closed:<closed_at>`; the word `closed` in the place of a time that GitHub does not give | `closed_at` |
+| `reopened` | `updates`: a reported pull request that was closed without a merge is open again | `<repo>#<number>:reopened:<closed_at>`, with the time of the close that the reopening ends | `updated_at` |
 | `released` | A release was published since the last run | `<repo>#:released:<release id>` | `published_at` |
+| `pushed` | `commit` type: the head of a followed branch is another commit than at the last run | `<repo>@<branch>:pushed:<before>..<head>`, with the first 12 characters of the two commits | The time of the run |
 
-A pull request gives one record per run: `merged` or `closed`, else `ready`,
-else `updated`; back to draft gives none, and one seen for the first time is
-`opened` whatever its state. Comments, reviews and labels move `updated_at` and
-report nothing; issues report only `opened`. An event has one record ID, so a
-listing read twice stores it once.
+A pull request gives one record per run: `merged` or `closed`, else
+`reopened`, else `ready`, else `updated`; back to draft gives none, and one
+seen for the first time is `opened` whatever its state. Comments, reviews and
+labels move `updated_at` and report nothing; issues report only `opened`.
+[Closed and reopened pull requests](#closed-and-reopened-pull-requests) says
+what follows a close.
+
+An event has one record ID, which does not depend on when the listing is
+read. A listing that is read again from the same cursor, as after a run whose
+records were not stored, gives an item that did not change in between the
+same ID, and its record is stored once. A comment in between changes no ID. A
+push in between changes the ID of `updated` and `ready`, which the head
+commit names.
 
 The record (type `github_repo_activity`) is built the same way in both modes.
 Its summary is, for example, `[acme/widgets] New PR #12: Add a widget cache`,
@@ -384,7 +450,7 @@ the same in both modes:
 |-----|-------|
 | `repo_name` | `owner/repo`, as configured |
 | `number` | The pull request or issue number as a decimal string; empty for a release |
-| `event` | `opened`, `ready`, `updated`, `merged`, `closed` or `released` |
+| `event` | `opened`, `ready`, `updated`, `merged`, `closed`, `reopened` or `released` |
 | `subject_type` | `PullRequest`, `Issue` or `Release` |
 | `author` | The login that opened the item or published the release |
 | `author_kind` | `bot` (a GitHub App, or a login ending in `[bot]`) or `human` |
@@ -398,6 +464,168 @@ inbox guardrail applies them again to what arrives (`repo_name` against
 `include_bots` for pull requests and issues, `subject_type` against
 `types`), which catches the records delivered before a reload changed them.
 Everything here follows a reload.
+
+#### Closed and reopened pull requests
+
+With `updates`, a reported pull request that is closed without a merge stays
+followed, so it is followed again when it is reopened within 30 days of its
+close, and the reopening is reported. The 30 days count from the close: a
+comment on the closed pull request does not move them. The first run after
+the 30 days that reads the pulls listing, and whose listing does not show the
+pull request open again, forgets it, and says in the log how many closed pull
+requests of the repository it forgot. Reopened after that, it reports
+nothing.
+
+- **The `reopened` record.** It says that a reported pull request, which the
+  watch last saw closed, is open again. Its summary is
+  `[acme/widgets] PR #12 reopened: Add a widget cache`. It is built like the
+  other pull request records, with the head commit and the draft state of the
+  listing that shows the pull request open, and it is the only record of that
+  run for the pull request: commits that came with the reopening give no
+  `updated`, and ready for review gives no `ready`. After it the pull request
+  is followed as before.
+- **Jobs that decide by `event`.** A cron job or a prompt that decides by the
+  `event` of a record needs a rule for `reopened`. `closed` is not the last
+  record of a pull request: `reopened` can follow it, and then `updated`,
+  `ready`, `closed` or `merged` as before. `merged` can also follow `closed`
+  directly, when the pull request is reopened and merged between two runs or
+  in a gap. In its run `reopened` stands in for `updated` and `ready`: the
+  head commit is in `head_sha`, and whether the pull request is a draft is in
+  the `Draft:` line of the content, not in the metadata.
+- **More than one close.** A pull request can be closed and reopened more
+  than once. The ID of a `closed` record ends in the time of the close, and so
+  does the ID of the `reopened` record that ends that close, so each close
+  and each reopening is a record of its own. The ID of a reopening does not
+  depend on when the watch sees it, so a listing that is read again gives the
+  same ID. A comment on a closed pull request reports nothing.
+- **Between two runs.** A pull request that is closed and reopened between two
+  runs reports neither. A closed one that is reopened and closed again reports
+  nothing, and the watch keeps the later close; one that is reopened and
+  merged reports `merged`.
+- **First seen closed.** A new pull request that is closed when the watch
+  first sees it is `opened` and stays followed the same way. One that is
+  merged then is `opened` and not followed.
+- **Held drafts.** A held draft (`include_drafts: false`) that is closed stays
+  held for the 30 days, with or without `updates`, and reports nothing.
+  Reopened as a draft it is held again; it is reported, as `ready`, when it is
+  open and ready for review.
+- **After a gap, or a listing that failed.** A run that comes more than a day
+  after the last one still reports a reopening from before that day, or the
+  merge of a pull request that was reopened and merged before it, and it
+  keeps the later close of one that was reopened and closed again. Such a
+  record carries the time of its event (`updated_at` for `reopened` and
+  `ready`, `merged_at` for `merged`), which can be days or weeks back. An
+  item whose `updated_at` is before the close that the watch keeps is not
+  judged: that listing lags behind the one that showed the close. A run that
+  could not read the pulls listing forgets no closed pull request by its age.
+  See "No backfill beyond a day" and "Failures" above.
+- **Upgrade and rollback.** The records change without a change of the
+  settings. With `updates: true`, `reopened` arrives, and the ID of a
+  `closed` record ends in the time of the close,
+  `acme/widgets#12:closed:2026-10-27T10:04:00Z`, where it ended in the word
+  `closed`, `acme/widgets#12:closed:closed`; the reopening that ends that
+  close is `acme/widgets#12:reopened:2026-10-27T10:04:00Z`. So an ID holds
+  the colons of a time. With `include_drafts: false`, with or without
+  `updates`, a held draft that was closed and reopened reports `ready`, where
+  it was forgotten at its close. The pull requests that were closed before
+  the upgrade stay unfollowed, and their reopening reports nothing. A version
+  without `reopened` that reads the cursor drops the closed pull requests
+  from it and follows the open ones as before.
+- **Hosted mode.** The gateway builds the records, so `reopened` and the
+  `closed` ID that ends in the time of the close arrive when the gateway has
+  this rule, whatever the version of Nerve. What is said here about the
+  cursor is about poll mode.
+
+#### New commits on a branch
+
+With `commit` among the `types`, the watch follows branches: those that
+`branches` names for a repository, or the repository's default branch. It is
+made for work that should start when a branch moves, such as a build or a
+test run: a cron job [gated on the source's unread records](cron.md#messages)
+runs when there are new commits and stays idle otherwise.
+
+- **One record per branch and run, never one per commit.** The first run of a
+  branch only stores its head. From then on, a run that finds another head
+  reports one `pushed` record for the branch, however many commits arrived
+  and however long after the last run: the day's limit above is for pull
+  requests, issues and releases, not for branches.
+- **Which commits it lists.** The watch reads the first 100 commits of the
+  branch's listing on GitHub, the head first. `commits` are the newest
+  commits of that listing above the head of the last run (`before_sha`), up
+  to 50 of them, and `commit_count` counts the commits of the listing above
+  `before_sha`, listed or not.
+- **Merges.** GitHub lists by commit date, not by ancestry. Across a merge
+  the listing interleaves the commits of the merged branches by their dates,
+  so a commit that the merge brought in can be listed below `before_sha`:
+  `commits` and `commit_count` are not always the exact set of the new
+  commits. `subject_url`, the comparison of the two heads on GitHub, is.
+- **`truncated`.** `true` when `before_sha` is not among the listed commits,
+  after 100 or more new commits or a push that rewrote the branch: then
+  `commit_count` is empty and `commits` holds the branch's newest commits.
+  Also `true` when `commit_count` is more than the 50 commits that `commits`
+  lists. Otherwise `false`.
+- **The record's ID names both heads**,
+  `<repo>@<branch>:pushed:<before>..<head>` with the first 12 characters of
+  `before_sha` and of `head_sha`. So a branch that returns to an earlier
+  head, as after a push that was taken back, gives a record of its own, and
+  only the same move again, between the same two commits, has the ID of an
+  earlier record.
+- **Branches only.** A name in `branches` is followed as the branch of that
+  name: a tag or a commit that has the same name is never read in its place,
+  and without such a branch the listing fails as for a branch that does not
+  exist.
+- **No author filters.** One record can hold commits of many authors, so
+  neither `include_bots` nor `deny_authors` judges it, and its metadata has
+  no `author`.
+- **A branch that cannot be read** (it does not exist, or the repository has
+  no commit yet) fails its listing alone and keeps its head; see Failures
+  above. A default branch whose name is outside the shape of `branches` is
+  not followed, with a warning.
+
+With the `commit` type, and while the watch is on, `branches` refuses to load
+when it holds any of these:
+
+- a value that is not a map of repositories to their branches, such as
+  `branches: [main]` or `branches: []`. To name no branch, leave the setting
+  out or write `branches: {}`
+- a repository that `repos` does not list, or the same repository twice
+  (names ignore case)
+- a branch that is not a string: what YAML makes of an unquoted `1.10`, `no`,
+  `off`, `yes`, `on`, `0` or a date, and an empty item of a list. The message
+  says to quote it: `"1.10"`
+- a branch name of another shape than the settings table gives, or one that
+  starts with `refs/`: write `main`, not `refs/heads/main`
+- the same branch twice, or more than 8 branches for one repository
+- a repository's name and a branch that have more than 194 bytes together
+
+A blank name is left out. While the watch is off, one warning names what
+would refuse and those entries are left out, so the config loads. Without the
+`commit` type nothing of `branches` is checked.
+
+The record's summary is `[acme/widgets] 3 new commits on main`, or
+`[acme/widgets] main moved to 5c4d3e2f1a0b` when it cannot count them. Its
+content has the lines `Repository:`, `Type: Commit`, `Event: pushed`,
+`Branch:`, `Commits:` (the count, when there is one), `Head:`, `Before:` and
+`URL:`, then the commits, one line each: the commit and the first line of its
+message, cut to 120 characters, with a space in the place of each control
+character, of the line and the paragraph separator (U+2028, U+2029) and of
+each bidirectional control (U+202A to U+202E, U+2066 to U+2069). A record
+that is `truncated` ends with `[... not every new commit is listed]`. Its
+metadata, the same in both modes:
+
+| Key | Value |
+|-----|-------|
+| `repo_name` | `owner/repo`, as configured |
+| `event` | `pushed` |
+| `subject_type` | `Commit` |
+| `branch` | The branch |
+| `head_sha` | The branch's head |
+| `before_sha` | Its head at the last run |
+| `commit_count` | The number of commits that the listing shows above `before_sha`, as a decimal string; empty when the listing does not show `before_sha` |
+| `commits` | A list of the newest of them, up to 50, in the listing's order, each `<sha> <first line of the message>` |
+| `truncated` | `true` or `false`, as above |
+| `subject_url` | `https://github.com/<owner>/<repo>/compare/<before_sha>...<head_sha>` |
+| `repo_url` | `https://github.com/<owner>/<repo>`, as configured |
 
 #### Hosted repository watch
 
@@ -414,7 +642,8 @@ machine for them.
   paused while the others keep being polled.
 - **What is published.** Nerve sends the gateway a `github_repos`
   subscription: each repository with `types`, `include_bots`,
-  `include_drafts`, `updates` and `deny_authors`, when a stream opens and again
+  `include_drafts`, `updates` and `deny_authors`, and with the `commit` type
+  the `branches` that the settings name for it, when a stream opens and again
   on every reload, only while `enabled` is true and `repos` lists a
   repository. Switching it off and reloading tells the gateway to stop. A
   `deny_authors` list the gateway cannot take (more than 256 patterns, or a
@@ -429,6 +658,26 @@ machine for them.
   closes the stream, hosted Slack traffic included. Update the gateway before
   an agent switches the watch on in hosted mode. An agent that does not
   switch it on sends the same subscription as before, so it is unaffected.
+- **The gateway must know the `commit` type.** Nerve cannot ask the gateway
+  which types it knows. A gateway older than the `commit` type refuses a
+  subscription that names it: it closes the stream, hosted Slack traffic
+  included, each time the agent connects, until the gateway is updated or
+  `commit` is taken out of `types`. So name `commit` on a hosted agent only
+  once its gateway knows the type. An agent whose `types` do not name
+  `commit` sends the same subscription as before, whatever `branches` says.
+- **Commits in hosted mode.** The gateway follows the branches as described
+  under [New commits on a branch](#new-commits-on-a-branch), with these
+  differences: a branch that GitHub does not find rests for an hour before
+  the gateway asks again, while the repository's other branches and listings
+  go on, and a repository that GitHub does not find is paused as a whole, as
+  for the other types; a branch whose listing fails, as while GitHub has an
+  outage, rests for a few minutes; and the gateway reads a repository's
+  default branch at least once an hour, not at every poll, so a default
+  branch that changes is followed, from its head, within the hour.
+- **Reopened pull requests in hosted mode.** The gateway builds the records,
+  so the `reopened` event and the `closed` ID that ends in the time of the
+  close arrive when the gateway has that rule, whatever the version of
+  Nerve. See [Closed and reopened pull requests](#closed-and-reopened-pull-requests).
 - **Same source, same name.** The records go to their own local buffer, and
   the `source:github_repos` runner drains it, as the `github` runner drains
   the notifications (see [Hosted GitHub source](#hosted-github-source)): it
@@ -436,6 +685,242 @@ machine for them.
   that is not the instance's next scheduled task while nothing waits, so a
   platform that parks the machine does not wake it for that run. The mode
   follows `sync.github.mode`, which is restart-only.
+
+### Linear (hosted)
+- **Adapter:** `nerve/sources/hosted.py` (`HostedSource`). It drains the records that the channel gateway delivered. This process makes no Linear calls and needs no Linear key.
+
+With `sync.linear.enabled: true`, the shared channel gateway (the one of
+[hosted Slack](config.md#hosted-mode) and the
+[hosted GitHub source](#hosted-github-source), set up with the same
+`channels.hosted` settings) polls Linear for the agent and streams the records
+to Nerve. It uses the agent's Linear connector in the MCP catalog: its
+credential, its project scope, and its GitHub filter. A record holds only what
+the connector would show the agent. The gateway keeps the records until Nerve
+reads them, also while Nerve is not running.
+
+- **The connector is the switch.** The gateway polls Linear for an agent only
+  while the agent has a Linear connector in the MCP catalog and Nerve
+  subscribes, which it does while `enabled` is true. An agent with more than
+  one Linear connector gets the records of each one.
+- **What arrives:** `linear_issue_event` records, one for each event:
+  `issue_created`, `assigned`, `unassigned`, `delegated`, `state_changed`,
+  `priority_changed`, `moved_in` (moved into a project of the scope),
+  `commented` and `mentioned`. The summary is one line, such as
+  `[ENG-12] Alice assigned you: Fix the login page`, and the content is
+  Markdown for the agent. Assignments, comments and the other changes come
+  from the issues of the scope. `mentioned` comes from the Linear inbox of
+  the credential's Linear user: only a credential that belongs to the agent
+  (an agent API key, or the agent's sign-in) has one, and the gateway reads
+  only the mentions from it. An item that is too large for the gateway to
+  read is left out, with no record.
+- **The record keeps its schema and its data.** The gateway sends the data of
+  a record as a JSON object of the record schema `linear.issue_event/1`, and
+  Nerve stores both as the record's metadata, `{"schema": ..., "data": ...}`,
+  with every member of the data, also the members that this release does not
+  know. The poll tools show them to the agent as a `Schema:` line and a
+  `Data:` line of JSON. The members of the data (optional members are left
+  out, never `null`):
+  - `event`, and `via`: `watch` for an issue of the scope, `inbox` for a
+    mention from the Linear inbox (only with `mentioned`);
+  - `server`: the `id` of the Linear server in the MCP catalog (its catalog
+    server ID, such as `linear`) and its `name`;
+  - `issue`: `id`, `identifier`, `title`, `url`, `team` (`key`), `project`
+    (`id`, `name`), `state` (`name`, `type`), `priority` (0 to 4),
+    `assignee` and `delegate` (`id`, `name`), and `github`;
+  - `comment`: `id`, `url`, `body` (at most 4,000 characters; `truncated` is
+    true when it was cut), `parent_id`, and `github`;
+  - `actor`: `id`, `name`, `kind` (`user`, `app`, `bot`, `integration`,
+    `external`, `system` for a change without an actor, or `unknown` for a
+    change soon after the creation of the issue, for which Linear names
+    nobody), `credential_user`, and `guest` (a guest of the workspace);
+  - `changes`: a list of `{field, from, to}`, where `from` and `to` are a
+    name or a priority.
+
+  `github` says whether the issue came from GitHub or is synced with it, and
+  whether the comment is synced with GitHub or a GitHub bot wrote it: items
+  that the connector's GitHub filter hides. A record without it says nothing
+  either way.
+- **One record for each event.** The record ID is
+  `<server>:<event>:<entity>`. A changed event, such as a comment that was
+  edited, keeps it, so the new version replaces the stored one and is unread
+  again.
+- **Act on a record with the Linear tools of the server that it names**
+  (`server.id`). That MCP catalog server reaches the same issues, with the
+  same scope.
+- **The settings go to the gateway.** `events`, `inbox`, `include_bots` and
+  `drop_own_actions` go in the subscription as the provider settings. Only the
+  values that differ from the defaults are sent, so with the default `events`
+  an event that a later gateway adds arrives too. `inbox` switches the
+  mentions of the credential's Linear user on or off; it has an effect only
+  with a credential that belongs to the agent. `include_bots` is sent only
+  when it is set: without it the Linear server in the MCP catalog decides
+  whether the events of bots, integrations, people outside the workspace and
+  changes without an actor arrive; `false` leaves them out, and `true` adds
+  none that the server leaves out. `drop_own_actions` drops the
+  events of the credential's Linear user. A change of the kind `unknown`
+  arrives whatever `include_bots` and `drop_own_actions` say. A tenant API key belongs to a
+  person, so the events of that person are kept and marked with
+  `actor.credential_user: true`, whatever the setting is. To drop them, add the
+  rule `{path: /actor/credential_user, deny: ["true"]}`.
+- **The rules go to the gateway too.** The gateway applies `rules` before it
+  stores a record, and the guardrail here applies them again; see
+  [Rules of generic hosted sources](#rules-of-generic-hosted-sources). A rule
+  that the gateway would refuse refuses to load. The subscription is never
+  sent without its rules: if the subscriptions frame with the rules is larger
+  than the gateway takes, Nerve leaves the Linear subscription out, logs an
+  error, and the gateway stores no Linear records until the rules are shorter.
+  `nerve doctor` reports this as an error.
+- **The gateway must know generic sources.** A gateway that predates them
+  closes a stream whose subscriptions carry `settings`, `schemas` or `rules`,
+  hosted Slack traffic included. Update the gateway before you switch Linear on.
+- **Same runner model as hosted GitHub.** The records go to a local buffer,
+  and the `source:linear` runner drains it as soon as records are delivered.
+  Its scheduled run is a fallback that is not the instance's next scheduled
+  task while nothing waits. Consumer cursors, `messages` gates, `condense` and
+  the Sources page work as for the other sources; the Sources page shows each
+  record with a Linear card.
+- **Hosted only.** `mode` is `hosted`, also when it is not set. `mode: poll`
+  refuses to load: this release has no Linear source that polls from this
+  process.
+- **Switching it on needs a restart.** The consumer of the gateway's Linear
+  records is built at startup, so `enabled: true` takes effect at the next
+  restart. A reload that switches it on says so under `restart_required`.
+  Switching it off follows a reload: Nerve tells the gateway that it takes no
+  Linear records. The other settings follow a reload.
+
+```yaml
+sync:
+  linear:
+    enabled: true
+    events: [assigned, commented, mentioned]   # default: every event
+    rules:
+      - path: /issue/team/key
+        allow: ["ENG*"]                         # applied by the gateway and again here
+```
+
+`nerve doctor` reports the source and checks the hosted settings.
+
+Linear has a block of its own, with typed settings and a card on the Sources
+page; any other generic source of the gateway is configured with
+[`sync.hosted_sources`](#generic-hosted-sources).
+
+### Generic hosted sources
+- **Adapter:** `nerve/sources/hosted.py` (`HostedSource`), as for Linear. This process makes no calls to the provider.
+
+A deployment's channel gateway can serve generic sources of the channel
+contract besides Linear: providers whose records carry a record `schema` and
+`data`, a JSON object that the provider defines. An entry of
+`sync.hosted_sources`, named by the provider, subscribes the agent to one of
+them, with nothing of that provider in Nerve. The deployment's documentation
+names the providers that its gateway serves, with their record schemas, their
+settings and the members of their data; the examples here use the contract's
+test provider `example` and its schema `example.note/1`.
+
+```yaml
+sync:
+  hosted_sources:
+    example:                      # the provider's name on the channel gateway
+      enabled: true
+      schemas: [example.note/1]   # the record schemas that the agent reads
+      settings:                   # the provider's own settings, sent as they are
+        projects: [alpha]
+      rules:                      # as sync.linear.rules
+        - path: /event
+          allow: [created]
+      schedule: "*/15 * * * *"    # fallback cadence of the drain
+      condense: false
+      batch_size: 50
+```
+
+- **The name** is the provider's name on the gateway, and the source's name
+  here: the runner is `source:example`, and the records are stored, polled
+  and gated as `example`. It cannot be a closed provider of the contract,
+  `linear` (use `sync.linear`), a hosted chat provider, or the name of one of
+  Nerve's own sources; see [config.md](config.md#sources-sync). At
+  most 8 entries.
+- **`schemas`** are the versions of the data that the agent reads, 1 to 16,
+  each `<provider>.<name>/<major>`. For each record type the gateway sends the
+  highest major version that the list names and that it produces.
+- **`settings`** go to the gateway as a JSON object, as they are written.
+  Nerve gives them no meaning: the deployment's documentation says what the
+  provider takes. Without them the subscription carries none, and the
+  provider's defaults apply.
+- **The gateway answers a subscription** (see
+  [What the gateway decided](#what-the-gateway-decided)): an entry whose
+  provider the gateway does not serve, or whose settings the provider
+  refuses, loads and delivers nothing, and `nerve doctor` says why. Take the
+  name, the schemas and the settings from the deployment's documentation.
+- **`rules`** are the [rules of generic hosted sources](#rules-of-generic-hosted-sources),
+  as for Linear: the gateway applies them before it stores a record and the
+  guardrail here applies them again. The subscription is never sent without
+  them: if the frame does not fit with them, Nerve leaves the entry out, logs
+  an error that names `sync.hosted_sources.example.rules`, and `nerve doctor`
+  reports it.
+- **A record** is stored with its metadata `{"schema": ..., "data": ...}`,
+  every member of the data kept. The poll tools show it to the agent as a
+  `Schema:` line and a `Data:` line of JSON after its summary, and the Sources
+  page shows its content with the record data.
+- **Runs on delivery** work as for the other hosted sources: the runner drains
+  the buffer as records are delivered, and a job gated on the provider's
+  messages runs then. While no enabled job waits for the source's records,
+  they need not wake a parked machine, as for
+  [hosted GitHub](#hosted-github-source):
+
+  ```yaml
+  jobs:
+    - id: note-triage
+      schedule: "0 * * * *"
+      prompt: "Read the new example notes and act on them"
+      run_if:
+        - type: messages
+          sources: [example]
+  ```
+- **Switching an entry on needs a restart**, as for Linear: the consumer of
+  the gateway's records is built at startup. A reload that switches an entry
+  on, or adds one, says so under `restart_required`, and until the restart
+  Nerve sends no subscription for it. Switching it off follows a reload, and
+  so do the schemas, the settings and the rules.
+- **`nerve config validate`** checks an entry as it checks the other
+  sources, its `schedule` included.
+- **The order of the frame:** the GitHub subscriptions, then Linear, then the
+  entries by name, then the hosted chat providers, then the
+  `subscriptions_result` entry (see below), then the no-wake entry of each
+  source that no job waits for, in the order of the sources. Without an entry
+  that is on, and without Linear, the frame is the same as without the block
+  but for those.
+
+`nerve doctor` reports each entry: on with its schemas, settings and rules,
+off, or missing hosted settings.
+
+#### What the gateway decided
+
+A frame with a generic subscription (Linear or an entry of
+`sync.hosted_sources`) ends with the entry `subscriptions_result`, while the
+frame has room for it: Nerve adds the entry to the frame that goes out
+anyway, and only when the frame still fits with it, so the entry never takes
+the place of a subscription or of a filter pattern. The gateway then answers
+the frame with what it decided for each generic source:
+
+- **`subscribed`**: the gateway serves the provider and took the
+  subscription.
+- **`refused`**: the gateway serves the provider, and the subscription
+  subscribes to nothing: the provider refuses the settings (reason
+  `settings`), or produces none of the record schemas that the entry names
+  (reason `schemas`). A detail names the member and the rule, never a value
+  of the settings. Nerve logs a warning.
+- **`unserved`**: the gateway serves no generic source of that name.
+
+A status that Nerve does not know is shown as it is, and the source counts
+as not subscribed. Nerve keeps the answer to its newest frame, and none when
+that frame carries no entry. `nerve doctor` adds it to
+the line of the source (an error for `refused`, a warning for `unserved`,
+and a plain line for a Linear source that the deployment does not serve);
+`GET /api/sources/health` gives it as the member `subscription` of the
+source, with `status`, `reason`, `detail` and `reported_at`; and the
+`sync_status` tool adds `channel gateway: <status>` to a source that the
+gateway did not take. A gateway that does not send the answer ignores the
+entry, and these places show the source as before; `nerve doctor` only adds
+to its line that the gateway has not reported on the subscription.
 
 ### Telegram account sync
 - **Adapter:** `nerve/sources/telegram.py` — uses Telethon (user account API).
@@ -645,6 +1130,7 @@ sync:
     enabled: true
     mode: poll                    # poll = gh CLI here; hosted = the channel gateway polls (restart-only)
     pr_watch: true                # Hosted mode: also a record when one of your open PRs changes
+    thread_items: true            # Hosted mode: one record per comment, review and description where the gateway offers them
     inbox: participating          # participating = threads you take part in; all = the whole inbox (see "GitHub reason guardrail")
     schedule: "*/15 * * * *"
     batch_size: 30
@@ -673,8 +1159,20 @@ sync:
     types: [pull_request, issue]  # pull_request | issue | release
     include_bots: false           # Also PRs and issues a GitHub App or a [bot] account opened
     include_drafts: true          # false: a draft PR is reported when it is ready for review
-    updates: false                # true: also commits, ready, merge and close of reported PRs
+    updates: false                # true: also commits, ready, merge, close and reopening of reported PRs
     deny_authors: []              # Globs on the author's login; never reported
+    batch_size: 50
+    condense: false
+
+  linear:
+    enabled: false                # The channel gateway polls Linear with the agent's Linear connector
+    mode: hosted                  # The only mode; poll refuses to load
+    events: [issue_created, assigned, unassigned, delegated, state_changed, priority_changed, moved_in, commented, mentioned]
+    inbox: true                   # Also the mentions of the credential's Linear user (agent credentials only)
+    # include_bots: false         # Not set: the Linear server decides; false: no bots or integrations
+    drop_own_actions: true        # Drop the events of the credential's Linear user (not with a tenant API key)
+    rules: []                     # Allow/deny globs on JSON Pointers into the data. See "Rules of generic hosted sources"
+    schedule: "*/15 * * * *"      # Fallback cadence of the drain
     batch_size: 50
     condense: false
 ```
@@ -760,6 +1258,10 @@ allowlist. A non-empty `allow_actors` is **fail-closed**: a notification with no
 identifiable actor (e.g. enrichment failed) is dropped. With `allow_actors` empty (the
 default), all actors pass — behavior is unchanged. The repo and actor rules AND together.
 
+A pattern that ends in `[bot]` names a GitHub App by its login. That ending is matched as
+written, not as a character class of one letter: `some-ci[bot]` matches that App and never
+`some-cit`. A class anywhere else in a pattern stays a class.
+
 Assignments are worth calling out. An `assign` notification names the assignee but not the
 assigner, and carries no comment text, so the assigner is fetched from the thread's event
 history and rendered as `Assigned by: <login>`. Without it, an assignment on a subject the
@@ -796,6 +1298,10 @@ That denylist is the compact way to say *"only threads that are mine or that cal
 name"* — it keeps `author`, `mention`, `team_mention`, `assign`, `review_requested` and
 `ci_activity`. Prefer `deny_reasons` over `allow_reasons`: the allowlist is fail-closed, so
 a reason GitHub adds later would be silently dropped.
+
+In hosted mode the reason lists also bound `github_thread_item` records: the gateway
+applies them to a thread, with the reason of its notification, before it writes the
+thread's items (see [Hosted GitHub source](#hosted-github-source)).
 
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
@@ -890,11 +1396,13 @@ drop them; `deny_repos` and an `allow_repos` list that the repo does not match d
 ### Debugging drops
 
 Dropped records are never persisted, so the run summary count is backed by per-record log
-lines naming the rule that fired:
+lines naming the rule that fired. They name the record ID, the rule's field and the list
+that dropped it, and never a value or the summary of the dropped record, so what the
+guardrail keeps from the inbox does not reach the log either:
 
 ```
-Source github: guardrail dropped 3/5 records (e.g. '[owner/repo] CI workflow run failed …')
-Source github: dropped 19542… on ci_branch='main' — [owner/repo] CI workflow run failed …
+Source github: guardrail dropped 3/5 records
+Source github: dropped 19542… by the deny list of the rule on ci_branch
 ```
 
 ### Drop hook
@@ -976,6 +1484,49 @@ Rules a hook can rely on:
 |-------|------|---------|-------------|
 | `github.drop_hook` | list | `[]` | argv of a command that gets each dropped record as a JSON line on stdin. Passed as is: no shell, nothing stripped. Empty = off |
 
+### Rules of generic hosted sources
+
+A generic hosted source, such as [Linear](#linear-hosted), stores the data of
+each record (a JSON object) as the record's metadata. Its rules
+(`sync.linear.rules`) name a value in that data with a JSON Pointer (RFC 6901)
+and match it with an `allow` or a `deny` list of glob patterns. The channel
+gateway applies the same rules before it stores a record, so the two sides
+drop the same records, and the guardrail here (`DataRule` in
+`nerve/sources/filters.py`) applies them again.
+
+```yaml
+sync:
+  linear:
+    rules:
+      - path: /issue/team/key
+        allow: ["ENG*", "OPS"]
+      - path: /actor/kind
+        deny: [bot, integration]
+```
+
+- **The path** starts with `/`, has 1 to 8 parts and at most 256 bytes, and
+  writes `~` as `~0` and `/` as `~1`. A part names the member of an object, or
+  the element of an array at its index (`/changes/0/field`).
+- **The values at the path:** a string as it is; a number as its shortest
+  JSON text (`2` for `2.0`, `1.5`); `true`, `false` and `null` as those words;
+  and each such element of an array. An object, an array or an object in an
+  array, an empty array, and a path that names nothing give no value.
+- **Each rule has exactly one non-empty list**, `allow` or `deny`, of at most
+  64 patterns of at most 256 bytes without control characters. Patterns match
+  as the other guardrail patterns do: case-insensitive shell globs on the
+  stripped value. A `deny` rule drops a record when one of its values matches.
+  An `allow` rule drops a record when none of its values matches, also a record
+  without a value at its path. A record stays only when every rule keeps it.
+- **At most 16 rules.** A rule outside these bounds, or with unknown keys,
+  refuses to load, so the gateway never closes the stream over one. A
+  subscription is never sent without its rules (see [Linear](#linear-hosted)).
+- **The paths are into the data.** The record's schema, which Nerve keeps next
+  to the data, is not part of it.
+
+The runner's drop log names the record ID, the path of the rule that dropped
+it, and whether its `allow` or its `deny` list did, and nothing of the record's
+data.
+
 ### Extending to other sources
 
 Adding a guardrail to another source is a config field plus one registry line. In
@@ -1031,6 +1582,8 @@ read_source(source="github", after_seq=1000, limit=10)    # paginate forwards
 
 ### `sync_status` (legacy)
 Check the status of sync source fetch cursors. Kept for backward compatibility.
+A hosted generic source that the channel gateway did not take shows its
+status (see [What the gateway decided](#what-the-gateway-decided)).
 
 ## CLI Usage
 
@@ -1054,6 +1607,36 @@ Running sync: all
 
 ## Monitoring
 
+### When a source fails
+
+A run of a source fails when Nerve cannot read the source or cannot store its
+records. The next run goes on from the last cursor that was stored. You get at
+most two notifications for a series of failed runs:
+
+- **Source `<name>` failed**, priority `high`, after the second failed run in a
+  row, with the first lines of the error. One failed run sends nothing, and
+  neither do the runs that fail after the second one.
+- **Source `<name>` works again**, priority `low`, after the first run that
+  succeeds. It comes only when at least two runs in a row failed.
+
+Gmail, Telegram, `github_events` and the polled `github` source write a fetch
+error, such as an expired login, only to the log. Such a run counts as a
+success without records, so it sends no notification.
+
+Notification silences and channel levels apply to each of the two on its own. A
+silence rule that matches `Source <name>` mutes both. A rule that matches only
+the first, for example by its error, does not mute the second.
+
+While a source fails, Nerve skips its scheduled runs for a time that doubles
+with each failure, from 30 seconds up to one hour. The state on the Sources
+page is `degraded` after two failed runs in a row and `open` after five.
+
+A restart does not end the series: the count, its start and whether the first
+notification was made are kept in the database. A restart and a reload of the
+sources end the wait, so the next run goes out as scheduled. A source that you
+remove from the config starts from zero when you add it again. `nerve sync` in
+a terminal sends no notification and does not change the count.
+
 ### Web UI
 The Sources page (`/sources`) has three tabs:
 - **Inbox** — Messages sorted by timestamp, with source-specific renderers (HTML for email, GitHub cards, markdown)
@@ -1065,6 +1648,7 @@ The Sources page (`/sources`) has three tabs:
 - `consumer_cursors` — Per (consumer, source) read position with TTL and session linking
 - `source_messages` — Inbox messages with `raw_content` (original HTML), `processed_content` (LLM-condensed), TTL-based expiry
 - `source_run_log` — Per-run diagnostics (records ingested, errors, timestamps)
+- `source_failures`: one row per source whose latest run failed: failed runs in a row, the time of the first and the latest, and whether the notification was made. No error text
 - `channel_observations` — Push buffer for chat messages a channel collected for the inbox, drained by `ChannelSource`, and for the records of the hosted GitHub sources, drained by the `github` and `github_repos` runners. Trimmed toward a per-transport row target and TTL-swept by daily cleanup
 - `cron_logs` — Job execution history (source jobs use `source:<name>` as job ID)
 
@@ -1075,6 +1659,7 @@ The Sources page (`/sources`) has three tabs:
 - `GET /api/sources/consumers` — Active consumer cursors with unread counts
 - `POST /api/sources/{source}/sync` — Trigger source sync manually
 - `POST /api/sources/sync-all` — Trigger all sources
+- `GET /api/sources/health` — Per-source circuit breaker state, and for a hosted generic source what the channel gateway decided for its subscription (`subscription`)
 
 ## Adding a New Source
 
@@ -1188,7 +1773,11 @@ web/src/components/Sources/
     ├── index.ts                    ← Registry: source name → renderer type mapping
     ├── MarkdownRenderer.tsx        ← Default: ReactMarkdown with prose styles
     ├── EmailRenderer.tsx           ← Gmail: sandboxed iframe for HTML + text toggle
-    └── GitHubRenderer.tsx          ← GitHub: repo/PR header card + markdown body
+    ├── GitHubRenderer.tsx          ← GitHub: repo/PR header card + markdown body
+    ├── LinearRenderer.tsx          ← Records of schema linear.issue_event/1: issue card + markdown body + the record data
+    ├── DataRenderer.tsx            ← A record of another schema: markdown body + the record data
+    ├── RecordData.tsx              ← The record data as an expandable JSON view, with its schema
+    └── storedRecord.ts             ← The schema and the data of a stored generic record (metadata {schema, data})
 ```
 
 ### Steps
@@ -1227,7 +1816,9 @@ export function MyRenderer({ content, metadata, summary }: Props) {
 | `nerve/sources/models.py` | `SourceRecord`, `FetchResult`, `IngestResult` dataclasses |
 | `nerve/sources/base.py` | `Source` abstract base class |
 | `nerve/sources/runner.py` | `SourceRunner` — pure ingestion pipeline (fetch → preprocess → guardrail → persist → condense → drop hook → advance) |
-| `nerve/sources/filters.py` | `InboxFilter` / `FieldRule` — declarative allow/deny guardrails applied before persist |
+| `nerve/sources/filters.py` | `InboxFilter` / `FieldRule` / `DataRule`: declarative allow/deny guardrails applied before persist |
+| `nerve/sources/source_json.py` | The JSON data of generic hosted sources: checks, canonical form (RFC 8785), JSON Pointers |
+| `nerve/sources/hosted.py` | `HostedSource`: drain the records of a generic hosted source (Linear) that the channel gateway delivered |
 | `nerve/sources/processor.py` | Legacy agent prompt building (unused by runner, may be used by tools) |
 | `nerve/sources/registry.py` | Config → `list[SourceRunner]` factory |
 | `nerve/sources/telegram.py` | Telegram adapter (Telethon) |
@@ -1237,7 +1828,7 @@ export function MyRenderer({ content, metadata, summary }: Props) {
 | `nerve/sources/github_events.py` | GitHub user events adapter (gh CLI) |
 | `nerve/sources/github_repos.py` | GitHub repository watch adapter (gh CLI), record builder, its guardrail |
 | `nerve/agent/tools.py` | Consumer tools: `list_sources`, `poll_source`, `read_source` |
-| `web/src/components/Sources/` | Source message renderers (email, GitHub, default markdown) |
+| `web/src/components/Sources/` | Source message renderers (email, GitHub, Linear, record data, default markdown) |
 
 ### Cursor Design
 

@@ -233,6 +233,16 @@ class TestDoneRules:
         monkeypatch.delenv("NERVE_DISPLAY_NAME")
         assert checklist.agent_display_name_from_environment() is None
 
+    def test_platform_agent_name_has_no_length_bound(self, monkeypatch):
+        for value, want in (
+            ("  Ada  ", "Ada"), ("x" * 41, "x" * 41), ("x" * 256, "x" * 256), ("", None), ("   ", None),
+            ("Ada\nLovelace", None), ("Ada\x07", None), ("Ada\x85Bot", None),
+        ):
+            monkeypatch.setenv("NERVE_DISPLAY_NAME", value)
+            assert checklist.platform_agent_name() == want, repr(value)
+        monkeypatch.delenv("NERVE_DISPLAY_NAME")
+        assert checklist.platform_agent_name() is None
+
     def test_memory(self, personal):
         assert statuses(facts(personal))["memory"] == "pending"
         key = cfg(personal, openai_api_key="sk-REPLACE00000000")
@@ -241,6 +251,17 @@ class TestDoneRules:
         assert s["detail"]["openai_api_key"]["last4"] == "0000"
         chosen = step(facts(personal, state=SetupState(answered={"memory"})), "memory")
         assert chosen["status"] == "done" and chosen["summary"] == "LLM-ranked recall (chosen)"
+
+    def test_memory_with_an_embeddings_key_alone(self, personal):
+        """memory.embed_api_key without openai_api_key: embeddings are on, and
+        the summary names that key, not an OpenAI one."""
+        endpoint_key = cfg(personal, memory={"embed_api_key": "gw-key"})
+        s = step(facts(personal, endpoint_key), "memory")
+        assert s["status"] == "done" and s["detail"]["embed_key_set"] is True
+        assert s["summary"] == "Embeddings key (memory.embed_api_key) · vector search on"
+        assert s["detail"]["openai_api_key"]["configured"] is False
+        for field in ("embed_base_url", "embed_key_set"):
+            assert field in checklist.ETAG_FIELDS["memory"]
 
     def test_channels(self, personal):
         assert statuses(facts(personal))["channels"] == "pending"

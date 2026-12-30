@@ -49,7 +49,7 @@ class McpStore:
 
     async def get_mcp_server_stats(self) -> list[dict]:
         """List all MCP servers with aggregated usage stats."""
-        async with self.db.execute("""
+        async with self._read("""
             SELECT s.*,
                    COALESCE(u.total_invocations, 0) as total_invocations,
                    COALESCE(u.success_count, 0) as success_count,
@@ -71,7 +71,7 @@ class McpStore:
 
     async def get_mcp_tool_breakdown(self, server_name: str) -> list[dict]:
         """Get per-tool usage breakdown for a server."""
-        async with self.db.execute("""
+        async with self._read("""
             SELECT tool_name,
                    COUNT(*) as invocations,
                    SUM(CASE WHEN success THEN 1 ELSE 0 END) as success_count,
@@ -88,7 +88,7 @@ class McpStore:
         self, server_name: str, limit: int = 50,
     ) -> list[dict]:
         """Get recent usage history for a specific MCP server."""
-        async with self.db.execute(
+        async with self._read(
             """SELECT * FROM mcp_tool_usage
                WHERE server_name = ?
                ORDER BY created_at DESC LIMIT ?""",

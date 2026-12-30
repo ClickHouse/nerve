@@ -24,6 +24,7 @@ from fastapi import APIRouter, Body, Depends, HTTPException
 
 from nerve import setup_provenance
 from nerve.config import (
+    DEFAULTS_FILE_NAME,
     NOTIFY_CHANNELS,
     NOTIFY_LEVEL_ALL,
     NOTIFY_LEVELS,
@@ -48,7 +49,7 @@ from nerve.gateway.routes.setup import (
 )
 from nerve.identity import Actor
 from nerve.notifications.quiet_hours import minutes_of_day
-from nerve.notifications.webpush import PUSH_CHANNEL
+from nerve.notifications.webpush import PUSH_CHANNEL, platform_sends
 from nerve.setup_writer import merge_machine_paths, merge_private_paths, merge_settings_paths
 
 logger = logging.getLogger(__name__)
@@ -267,14 +268,15 @@ def _new_problems(config: NerveConfig, writes: dict[str, dict[str, Any]]) -> lis
     """The validator's errors for the configuration with ``writes`` applied
     that it does not report for the configuration as it is.
 
-    Both checks run on copies of the three files, so nothing live is
-    written before the result is known.
+    Both checks run on copies of the three files (and of the defaults file,
+    which is read with them and never written), so nothing live is written
+    before the result is known.
     """
     config_dir, workspace = Path(config.config_dir), Path(config.workspace)
     with tempfile.TemporaryDirectory(prefix="nerve-settings-") as tmp:
         copy_dir, copy_ws = Path(tmp) / "config", Path(tmp) / "workspace"
         copy_dir.mkdir()
-        for name in (_MACHINE_FILE, _LOCAL_FILE):
+        for name in (_MACHINE_FILE, _LOCAL_FILE, DEFAULTS_FILE_NAME):
             if (config_dir / name).is_file():
                 shutil.copy2(config_dir / name, copy_dir / name)
         settings = workspace_settings_file(workspace)
@@ -385,7 +387,9 @@ async def put_notifications(
 async def test_notifications(actor: Actor = Depends(require_person)):
     """Send one test notification through the normal fan-out, and say for
     each listed channel whether it took it, and for Web Push (when a browser
-    has it on) whether a push service took it."""
+    has it on) whether a push service took it. In external mode the
+    ``webpush`` result is always there and says whether the platform took
+    the notification for push."""
     ctx = await _context(actor)
     _require_claimed(ctx)
     deps = get_deps()
@@ -398,7 +402,7 @@ async def test_notifications(actor: Actor = Depends(require_person)):
     row = await deps.db.get_notification(notification_id) or {}
     delivered = set(json.loads(row.get("channels_delivered") or "[]"))
     channels = ctx.config.notifications.delivery_channels()
-    if await deps.db.list_push_subscriptions():
+    if platform_sends() or await deps.db.list_push_subscriptions():
         channels = [*channels, PUSH_CHANNEL]
     return {
         "notification_id": notification_id,

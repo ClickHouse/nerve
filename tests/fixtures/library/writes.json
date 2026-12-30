@@ -1,0 +1,98 @@
+[
+  {
+    "method": "PUT",
+    "target": "/library/installs/@nerve/weekly-report",
+    "principal": "9a7e3c51-2b4d-4f68-8e1a-5c3b7d9f0a12",
+    "status": 200,
+    "document": "write_install.json",
+    "reason": ""
+  },
+  {
+    "method": "PUT",
+    "target": "/library/pins/@nerve/code-review?digest=sha256%3Abd7f12e1b8644b45430187152933cf1cb5492c42213bb94db0b027e69de8be66&version=3",
+    "principal": "9a7e3c51-2b4d-4f68-8e1a-5c3b7d9f0a12",
+    "status": 200,
+    "document": "write_pin.json",
+    "reason": ""
+  },
+  {
+    "method": "DELETE",
+    "target": "/library/pins/@nerve/slide-deck",
+    "principal": "9a7e3c51-2b4d-4f68-8e1a-5c3b7d9f0a12",
+    "status": 200,
+    "document": "write_follow.json",
+    "reason": ""
+  },
+  {
+    "method": "DELETE",
+    "target": "/library/installs/@nerve/meeting-notes",
+    "principal": "9a7e3c51-2b4d-4f68-8e1a-5c3b7d9f0a12",
+    "status": 200,
+    "document": "write_remove.json",
+    "reason": ""
+  },
+  {
+    "method": "PUT",
+    "target": "/library/pins/@nerve/code-review?digest=sha256%3Aaac3b17ac5e6445e01b192f6a953d08fe3722cf6410dad2e3ebd6cba822c79e0&version=2",
+    "principal": "9a7e3c51-2b4d-4f68-8e1a-5c3b7d9f0a12",
+    "status": 409,
+    "document": "",
+    "reason": "release_changed"
+  },
+  {
+    "method": "PUT",
+    "target": "/library/pins/@nerve/release-notes?digest=sha256%3A45b4723b3cb0d4bc3f29cc86e8504e4fca41891cc4a642610067e8f9c6a3397d&version=3",
+    "principal": "9a7e3c51-2b4d-4f68-8e1a-5c3b7d9f0a12",
+    "status": 409,
+    "document": "",
+    "reason": "item_required"
+  },
+  {
+    "method": "DELETE",
+    "target": "/library/installs/@nerve/meeting-notes",
+    "principal": "9a7e3c51-2b4d-4f68-8e1a-5c3b7d9f0a12",
+    "status": 409,
+    "document": "",
+    "reason": "not_installed"
+  },
+  {
+    "method": "DELETE",
+    "target": "/library/pins/@nerve/slide-deck",
+    "principal": "9a7e3c51-2b4d-4f68-8e1a-5c3b7d9f0a12",
+    "status": 409,
+    "document": "",
+    "reason": "not_pinned"
+  },
+  {
+    "method": "PUT",
+    "target": "/library/installs/@nerve/incident-review",
+    "principal": "9a7e3c51-2b4d-4f68-8e1a-5c3b7d9f0a12",
+    "status": 409,
+    "document": "",
+    "reason": "item_not_available"
+  },
+  {
+    "method": "PUT",
+    "target": "/library/installs/@org/refund-policy",
+    "principal": "9a7e3c51-2b4d-4f68-8e1a-5c3b7d9f0a12",
+    "status": 409,
+    "document": "",
+    "reason": "item_not_available"
+  },
+  {
+    "method": "PUT",
+    "target": "/library/installs/@nerve/meeting-notes",
+    "principal": "4c8d2e6f-7a1b-4d3c-9e5f-0b2a6c8d4e17",
+    "status": 403,
+    "document": "",
+    "reason": "principal_refused"
+  },
+  {
+    "method": "PUT",
+    "target": "/library/installs/@nerve/meeting-notes",
+    "principal": "",
+    "status": 400,
+    "document": "",
+    "reason": "invalid_request"
+  }
+]

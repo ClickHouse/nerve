@@ -16,6 +16,7 @@ import time
 from pathlib import Path
 
 from nerve import paths
+from nerve.agent.tools.handlers.skills import skill_summaries
 from nerve.agent.tools.registry import ToolContext, ToolResult, ToolSpec
 from nerve.agent.tools.schemas import (
     CATEGORY_UPDATE_SCHEMA,
@@ -277,10 +278,10 @@ async def session_context_handler(ctx: ToolContext, args: dict) -> ToolResult:
     else:
         parts.append("# Recalled Memories\n\n_memory bridge not available_")
 
-    # Active skills summary
+    # Active skills summary: the session's skills when it has a skill set
     if include_skills and ctx.skill_manager is not None:
         try:
-            summaries = await ctx.skill_manager.get_enabled_summaries()
+            summaries = await skill_summaries(ctx)
             if summaries:
                 lines = [
                     f"- **{s['name']}** (`{s['id']}`): {s['description']}"
@@ -631,7 +632,11 @@ SESSION_CONTEXT_SPEC = ToolSpec(
 
 CONVERSATION_HISTORY_SPEC = ToolSpec(
     name="conversation_history",
-    description="Get memory items from a specific date or date range. Use for temporal queries like 'what did I do yesterday'.",
+    description=(
+        "Get memory items from a specific date or date range. Use for temporal queries like "
+        "'what did I do yesterday'. Only items with a date of their own (events) come back, "
+        "by the date they happened, not the date they were saved."
+    ),
     input_schema=CONVERSATION_HISTORY_SCHEMA,
     handler=conversation_history_handler,
 )
@@ -657,7 +662,8 @@ MEMORIZE_SPEC = ToolSpec(
         "- event: Specific occurrences with a date — purchases, meetings, milestones, emails received, tasks completed. Things that happened.\n"
         "- knowledge: Objective factual information — technical concepts, definitions, how things work. Not personal to the user.\n"
         "- behavior: Recurring patterns and routines — how the user solves problems, daily habits, preferred workflows. Must be repeated, not one-time.\n\n"
-        "Use when someone says 'remember this' or when you learn something worth keeping."
+        "Use when someone says 'remember this' or when you learn something worth keeping. "
+        "A result that says 'NOT saved' means the fact was not stored: retry."
     ),
     input_schema=MEMORIZE_SCHEMA,
     handler=memorize_handler,

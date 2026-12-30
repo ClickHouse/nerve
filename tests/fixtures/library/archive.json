@@ -1,0 +1,14 @@
+{
+  "files": [
+    {
+      "path": "SKILL.md",
+      "content": "---\nname: slide-deck\ndescription: Build an HTML slide deck from an outline.\n---\n\n# Slide deck\n\nWrite one HTML file for each deck. Read references/layouts.md before you start.\n"
+    },
+    {
+      "path": "references/layouts.md",
+      "content": "# Layouts\n\nUse one idea for each slide. Put the details in the speaker notes.\n"
+    }
+  ],
+  "digest": "sha256:97d54c3d2ea96e68ab2cc526e8ad860bad6b1eb2d148cff210e60a8202da3942",
+  "size": 3072
+}

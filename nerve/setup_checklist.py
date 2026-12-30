@@ -23,6 +23,8 @@ its status comes from the configuration and the workspace files.
 
 from __future__ import annotations
 
+from urllib.parse import urlsplit
+
 import hashlib
 import json
 import os
@@ -128,6 +130,14 @@ NO_LOCAL_SECRETS_TEXT = (
     "This instance does not store credentials entered here. "
     "Connections are provided by the operator of this deployment."
 )
+# The Model step where the operator answered all of it: the credential comes
+# from outside this page, and the defaults file names the model and the
+# effort. The read-only reason of that step.
+MODEL_PROVIDED_TEXT = (
+    "The operator of this deployment provides the credential and the defaults "
+    "for the model and its effort. A model or an effort for this instance "
+    "alone is a setting in its config/settings.yaml (agent.model, agent.effort)."
+)
 # The Sources step under ``setup.local_secrets: false`` when the operator
 # provides the GitHub token from the environment (``GH_TOKEN`` /
 # ``GITHUB_TOKEN`` in the service environment, or a ``${VAR}`` reference):
@@ -206,6 +216,7 @@ ETAG_FIELDS: dict[str, tuple[str, ...]] = {
     STEP_PROVIDER: (
         "type", "credential", "anthropic_api_key", "claude_oauth_token",
         "proxy_enabled", "aws_region", "aws_profile", "model", "effort", "cron_model",
+        "model_managed", "effort_managed",
     ),
     STEP_PROFILE: (
         "name", "name_source", "display_name_editable", "writable_fields", "timezone",
@@ -213,7 +224,10 @@ ETAG_FIELDS: dict[str, tuple[str, ...]] = {
         "language", "agent_name", "agent_emoji", "about_set", "user_md_pristine",
         "identity_md_pristine",
     ),
-    STEP_MEMORY: ("backend", "openai_api_key", "embeddings_chosen", "embed_model"),
+    STEP_MEMORY: (
+        "backend", "openai_api_key", "embeddings_chosen", "embed_base_url", "embed_key_set",
+        "embed_model",
+    ),
     STEP_CHANNELS: (
         "telegram.enabled", "telegram.bot_token", "telegram.dm_policy",
         "slack.enabled", "slack.mode", "slack.bot_token", "slack.app_token",
@@ -297,6 +311,11 @@ class Facts:
     #: states each (:func:`nerve.setup_provenance.machine_switches`). The page
     #: writes them to ``settings.yaml``, which those files outrank.
     machine_switches: dict[str, str] = field(default_factory=dict)
+    #: The dotted paths of the settings that the instance's defaults file
+    #: states (:func:`nerve.setup_provenance.defaults_paths`). They are the
+    #: operator's: the page does not ask for the model or the effort among
+    #: them, and the Mode step fills in none of them.
+    defaults_paths: frozenset[str] = frozenset()
     #: ``slack.mode: hosted`` or ``sync.github.mode: hosted`` only: the
     #: stream manager's ``status()`` — ``{"streams", "connected",
     #: "last_event_at"}``; ``None`` otherwise or when no process can ask
@@ -480,15 +499,25 @@ AGENT_NAME_MAX_CHARS = 40
 CONTROL_CHARS_RE = re.compile(r"[\x00-\x1f\x7f-\x9f]")
 
 
+def platform_agent_name() -> str | None:
+    """The agent's name from ``NERVE_DISPLAY_NAME``: stripped, and only when
+    it is one line without control characters (:data:`CONTROL_CHARS_RE`).
+    ``None`` otherwise. A hosted deployment sets the variable from its own
+    record of the agent; a local install has none. The web UI shows it in the
+    browser tab title."""
+    value = (os.environ.get("NERVE_DISPLAY_NAME") or "").strip()
+    if not value or CONTROL_CHARS_RE.search(value):
+        return None
+    return value
+
+
 def agent_display_name_from_environment() -> str | None:
     """The agent's display name from ``NERVE_DISPLAY_NAME``, as the profile
-    step may offer it: stripped, and only when it meets the bounds of a typed
-    name — one line without control characters (:data:`CONTROL_CHARS_RE`), at
-    most :data:`AGENT_NAME_MAX_CHARS` characters. ``None`` otherwise: a name
-    nobody chose is not cut to fit. A hosted deployment sets the variable from
-    its own record of the agent; a local install has none."""
-    value = (os.environ.get("NERVE_DISPLAY_NAME") or "").strip()
-    if not value or len(value) > AGENT_NAME_MAX_CHARS or CONTROL_CHARS_RE.search(value):
+    step may offer it: :func:`platform_agent_name`, and only when it meets the
+    bounds of a typed name, at most :data:`AGENT_NAME_MAX_CHARS` characters.
+    ``None`` otherwise: a name nobody chose is not cut to fit."""
+    value = platform_agent_name()
+    if value is None or len(value) > AGENT_NAME_MAX_CHARS:
         return None
     return value
 
@@ -594,6 +623,11 @@ def _provider_detail(facts: Facts) -> tuple[dict[str, Any], str]:
         "model": config.agent.model,
         "effort": config.agent.effort,
         "cron_model": config.agent.cron_model,
+        # The defaults file states the setting: it is the operator's, and
+        # the page offers no picker for it (a pick would be written into
+        # this instance's settings, which outrank the file).
+        "model_managed": "agent.model" in facts.defaults_paths,
+        "effort_managed": "agent.effort" in facts.defaults_paths,
         "warning": warning,
         "last_test": facts.provider_last_test,
     }
@@ -1104,6 +1138,16 @@ def derive(facts: Facts) -> list[Step]:
             )
             if done:
                 status = STATUS_DONE
+                # Nothing left to decide here: the credential is one this
+                # page does not replace (the environment), and the defaults
+                # file names the model and the effort. The step is the
+                # operator's, as under a lockdown: the page lists it as
+                # configured and does not stop at it.
+                if (
+                    detail["credential_source"] not in (None, SOURCE_FILE)
+                    and detail["model_managed"] and detail["effort_managed"]
+                ):
+                    read_only, read_only_reason = True, MODEL_PROVIDED_TEXT
             elif locked:
                 status, blocked_reason, blocked_kind = _lockdown(_LOCKDOWN_CONFIG_STEP)
             else:
@@ -1133,20 +1177,28 @@ def derive(facts: Facts) -> list[Step]:
             detail = {
                 "backend": config.memory.backend,
                 "openai_api_key": key,
-                "embeddings_chosen": bool(config.openai_api_key),
+                "embeddings_chosen": bool(config.embedding_api_key),
+                "embed_base_url": config.memory.embed_base_url,
+                # memory.embed_api_key wins over openai_api_key: the form
+                # then has no key to take and no choice to make.
+                "embed_key_set": bool(config.memory.embed_api_key),
                 "embed_model": config.memory.embed_model or "text-embedding-3-small",
             }
             # Loom embeds and recalls on its side: nothing to set up here.
             loom = config.memory.backend == "loom"
             if loom:
                 summary = "Kept in Loom"
-            elif config.openai_api_key:
+            elif config.memory.embed_base_url and config.embedding_api_key:
+                summary = f"Embeddings via {urlsplit(config.memory.embed_base_url).hostname} · vector search on"
+            elif config.memory.embed_api_key:
+                summary = "Embeddings key (memory.embed_api_key) · vector search on"
+            elif config.embedding_api_key:
                 summary = f"OpenAI key (…{key['last4']}) · vector search on" if key["last4"] else "OpenAI key · vector search on"
             elif STEP_MEMORY in answered:
                 summary = "LLM-ranked recall (chosen)"
             else:
                 summary = ""
-            done = bool(loom or config.openai_api_key or STEP_MEMORY in answered)
+            done = bool(loom or config.embedding_api_key or STEP_MEMORY in answered)
             if done:
                 status = STATUS_DONE
             elif locked:

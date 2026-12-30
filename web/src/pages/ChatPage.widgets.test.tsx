@@ -1,4 +1,5 @@
-import { render, waitFor } from '@testing-library/react';
+import { render as renderAlone, waitFor } from '@testing-library/react';
+import type { ReactElement } from 'react';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -31,6 +32,10 @@ const { useChatStore } = await import('../stores/chatStore');
 const { resetMcpAppsConfig } = await import('../stores/mcpAppsStore');
 const { resetWidgetChats } = await import('../components/Chat/widgets/storage');
 const { ChatPage } = await import('./ChatPage');
+const { AppMessageView } = await import('../components/Chat/view/AppMessageView');
+
+// The message components take the environment of the app from its provider.
+const render = (ui: ReactElement) => renderAlone(ui, { wrapper: AppMessageView });
 
 const SESSION_ID = 'a1b2c3d4';
 const ANSWER = 'Here it is.\n\n```widget\n<button id="more">Count</button>\n```\n';

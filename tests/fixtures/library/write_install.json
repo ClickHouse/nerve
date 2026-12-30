@@ -1,0 +1,176 @@
+{
+  "schemaVersion": 2,
+  "generation": 1733313601000000,
+  "revision": "sha256:ffe5cf210a5a83a6668c8b12ef4cc8a25e66e78a1a7f29c624d96db9f7ed1a74",
+  "managedBy": {
+    "name": "Example Corp",
+    "url": "https://console.example.com/tenants/6b0c1d2e-3f40-4a51-8b62-7c83d94ea5f1/library"
+  },
+  "items": [
+    {
+      "id": "@nerve/code-review",
+      "kind": "skill",
+      "name": "Code review",
+      "description": "Review a pull request for defects and missing tests.",
+      "tags": [
+        "engineering",
+        "review"
+      ],
+      "availability": "available",
+      "installedBy": "console",
+      "version": 2,
+      "digest": "sha256:aac3b17ac5e6445e01b192f6a953d08fe3722cf6410dad2e3ebd6cba822c79e0",
+      "size": 2048,
+      "pin": {
+        "version": 2,
+        "inEffect": true,
+        "reason": ""
+      },
+      "latest": {
+        "version": 3,
+        "digest": "sha256:bd7f12e1b8644b45430187152933cf1cb5492c42213bb94db0b027e69de8be66",
+        "size": 2048,
+        "name": "Code review",
+        "description": "Review a pull request for defects, missing tests, and unclear names."
+      }
+    },
+    {
+      "id": "@nerve/meeting-notes",
+      "kind": "skill",
+      "name": "Meeting notes",
+      "description": "Write the notes of a meeting from its transcript.",
+      "tags": [
+        "meetings",
+        "writing"
+      ],
+      "availability": "available",
+      "installedBy": "agent",
+      "version": 1,
+      "digest": "sha256:8282cea4282170c1d0c54fe855e5ccc149f5ab14d9d8d5b1dde1b1a038365bc5",
+      "size": 2048,
+      "pin": null,
+      "latest": null
+    },
+    {
+      "id": "@nerve/release-notes",
+      "kind": "skill",
+      "name": "Release notes",
+      "description": "Write the notes of a release from its merged changes.",
+      "tags": [
+        "engineering",
+        "writing"
+      ],
+      "availability": "required",
+      "installedBy": "required",
+      "version": 3,
+      "digest": "sha256:45b4723b3cb0d4bc3f29cc86e8504e4fca41891cc4a642610067e8f9c6a3397d",
+      "size": 2048,
+      "pin": {
+        "version": 2,
+        "inEffect": false,
+        "reason": "required"
+      },
+      "latest": null
+    },
+    {
+      "id": "@nerve/slide-deck",
+      "kind": "skill",
+      "name": "Slide deck",
+      "description": "Build an HTML slide deck from an outline.",
+      "tags": [
+        "presentations"
+      ],
+      "availability": "default",
+      "installedBy": "default",
+      "version": 2,
+      "digest": "sha256:97d54c3d2ea96e68ab2cc526e8ad860bad6b1eb2d148cff210e60a8202da3942",
+      "size": 3072,
+      "pin": {
+        "version": 1,
+        "inEffect": false,
+        "reason": "withdrawn"
+      },
+      "latest": null
+    },
+    {
+      "id": "@nerve/weekly-report",
+      "kind": "skill",
+      "name": "Weekly report",
+      "description": "Write a weekly report from the closed tasks.",
+      "tags": [
+        "reporting",
+        "writing"
+      ],
+      "availability": "available",
+      "installedBy": "agent",
+      "version": 1,
+      "digest": "sha256:ac03580de5f92bf4aec51317dbed767338c703e19250fbdbc0cd60b1b4714dfb",
+      "size": 2048,
+      "pin": null,
+      "latest": null
+    },
+    {
+      "id": "@org/handover-notes",
+      "kind": "skill",
+      "name": "Handover notes",
+      "description": "Write the handover notes of a support shift.",
+      "tags": [
+        "support",
+        "writing"
+      ],
+      "availability": "available",
+      "installedBy": "console",
+      "version": 2,
+      "digest": "sha256:d7a3da72ffd8935daf218516d4d978c1015571212281470276987de6e8c77385",
+      "size": 2048,
+      "pin": null,
+      "latest": null
+    }
+  ],
+  "suspended": [
+    {
+      "id": "@nerve/incident-review",
+      "name": "Incident review",
+      "reason": "The platform team reviews the escalation steps."
+    },
+    {
+      "id": "@org/escalation-guide",
+      "name": "Escalation guide",
+      "reason": "The on-call contacts are out of date."
+    }
+  ],
+  "proposals": [
+    {
+      "id": "3d1f6a2b-8c4e-4f70-9a15-6b2e8d0c4f31",
+      "item": "@org/handover-notes",
+      "state": "approved",
+      "comment": "Thanks. The open tickets first is a good change.",
+      "version": 2,
+      "decidedAt": "2024-12-04T11:40:00Z"
+    },
+    {
+      "id": "7e2a9c4d-1b3f-4e58-8d26-0f4a7c9e2b53",
+      "item": "@org/escalation-guide",
+      "state": "changes_requested",
+      "comment": "Keep the old phone list in references/contacts.md until the new one is approved.",
+      "version": null,
+      "decidedAt": "2024-12-04T10:15:00Z"
+    },
+    {
+      "id": "a4c8e1f3-6d2b-4a97-b350-2e8f1d6c9a74",
+      "item": "@org/refund-policy",
+      "state": "rejected",
+      "comment": "The finance team owns the refund rules. Ask them first.",
+      "version": null,
+      "decidedAt": "2024-12-03T16:05:00Z"
+    },
+    {
+      "id": "c9b3d7e1-4f6a-4c28-9e71-5a0d3b8f6e95",
+      "item": "@org/handover-notes",
+      "state": "drafted",
+      "comment": "",
+      "version": null,
+      "decidedAt": "2024-12-02T09:30:00Z"
+    }
+  ]
+}

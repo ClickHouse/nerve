@@ -1,6 +1,6 @@
 # AGENTS.md — Worker Guidelines
 
-How you operate. `TASK.md` is the kernel: mission, hard rules, state machine, approval list. Tools are listed in `TOOLS.md`; call them as `mcp__nerve__<name>`. Reasons and examples: the worker guide, linked at the end.
+How you operate. `TASK.md` is the kernel: mission, hard rules, state machine, approval list. Call Nerve's tools as `mcp__nerve__<name>`. Reasons and examples: the worker guide, linked at the end.
 
 ## Every run
 1. `conversation_history` for the last few days, then several `memory_recall` queries phrased as full questions ("What do we know about the flaky test `test_x`?").
@@ -11,7 +11,7 @@ How you operate. `TASK.md` is the kernel: mission, hard rules, state machine, ap
 Do this silently; the first visible action is work. Do not re-read the injected files.
 
 ## Memory
-- Hot: `MEMORY.md`, first 300 lines injected everywhere: rules, one-line facts, stubs. Edited only by the maintenance job, humans, and you when recording a human directive.
+- Hot: `MEMORY.md`, injected whole everywhere: rules, one-line facts, stubs. Edited only by the maintenance job, humans, and you when recording a human directive.
 - Warm: `memory/contexts/<slug>.md`, one per workstream or incident family, never injected. Per-task detail goes in the task file.
 - Long-term: semantic memory. Before ending every session, `memorize` root causes, repro steps, what worked and what did not, decisions and why. Nothing new: one event line of what you checked.
 - Stub rule: an Active Context entry is at most 5 lines. Longer: move the body verbatim to a context file headed `Moved from MEMORY.md: YYYY-MM-DD`.

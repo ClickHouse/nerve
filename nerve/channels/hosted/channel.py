@@ -5,24 +5,43 @@ A :class:`HostedChannel` is registered under its provider's name, such as
 as with the self-hosted transport. It consumes normalized contract events; it
 does not rebuild provider payloads.
 
-Invoke events start agent turns with the self-hosted session keys:
-``<provider>:<conversation>`` for a direct conversation, and
-``<provider>:<conversation>:<thread>`` elsewhere, where a top-level message
-roots its own thread. The gateway decides admission: an invoke event is a
-direct message, a mention of the agent, a reply in a thread that the agent
-takes part in, a reaction, an interaction, or a command. A mention of the
-agent carries the ``self`` flag, so intake needs no capabilities.
+Invoke events start agent turns with the session key
+``<provider>:<conversation>:<thread>``, where a top-level message roots its
+own thread, and the answer goes into that thread. A direct conversation has
+these keys only when its provider's entry in
+:data:`~nerve.channels.hosted.providers.HOSTED_CHAT_PROVIDERS` says that its
+direct conversations have threads (``direct_threads``), as Slack's does. A
+direct conversation of another provider is one target with the session key
+``<provider>:<conversation>``, as a direct message is with the self-hosted
+Slack transport. The gateway decides admission: an invoke event is a direct
+message, a mention of the agent, a reply in a thread that the agent takes
+part in, a reaction, an interaction, or a command. A mention of the agent
+carries the ``self`` flag, so intake needs no capabilities.
+
+A message is written to the agent when it is a direct message, mentions
+the agent (:func:`written_to_agent`), or is a reply to one of the agent's
+notifications that goes to the session that raised it. Any other reply in a
+thread is not, and neither is a reaction: their turn often needs no answer.
+The channel says so in the message (``InboundMessage.written_to_agent``),
+and the router then posts no placeholder for the turn and tells the agent
+about the ``no_reply`` tool.
+
+A thread keeps its session. A turn whose target has a thread, for a message
+or a reaction, continues the last session of its session key however long
+that session was idle, while the session exists and is not archived. Without
+such a session, a new one starts.
 
 The capabilities of the event's connection can give a behaviour (see
 :class:`~nerve.channels.hosted.contract.model.ConnectionBehaviour`). With the
 ``tool`` answer mode, the router sends nothing to the conversation for the
 turn, and the answer stays in the session. The turn's text then starts with
 a line that says so and names the reply tool, when the connection gives one
-(:func:`answer_note`). With the ``keep`` session mode, a conversation
-continues its last session however long it was idle, while that session is
-not archived or deleted. A connection without a behaviour, or whose
-capabilities Nerve does not have, has the ``post`` answer mode and the
-``rotate`` session mode: the session changes after the sticky period.
+(:func:`answer_note`). The session mode decides for a conversation that is
+one target. With ``keep``, it continues its last session however long it
+was idle, while that session is not archived or deleted, as a thread always
+does. A connection without a behaviour, or whose capabilities Nerve does not
+have, has the ``post`` answer mode and the ``rotate`` session mode: the
+session of such a conversation changes after the sticky period.
 
 An invoke event names the person that the gateway resolved from its author.
 In external mode, a message or reaction turn runs as that person, and an
@@ -30,6 +49,16 @@ interaction answers its notification as that person. In local mode, the
 person is not a local actor, so the turn and the answer have no actor. When
 the author's linked person is the resolved person, its display name fills a
 missing name of that actor.
+When the provider's entry says that its messages do not name their author
+(``names_authors``), as Slack's does, a line before the files and the text
+of the message, or before the reaction, names the author,
+``From <@ID|name>:`` (:func:`author_note`), with the name of that person
+where Nerve or the event has one, else the author's own: display text, not
+an identity. While the agent may post to a conversation that it names
+(``allow_outbound`` of the settings), the line also names the target of the
+message's thread, ``From <@ID|name> in slack target "<target>":``
+(:func:`target_words`), so that the agent can give the thread to another
+session, which then posts there.
 
 Observe events go to the source inbox through ``router.observe`` under the
 provider's local source grant (for Slack, ``slack.source``). With
@@ -52,12 +81,41 @@ the provider that supports the operation. :meth:`send` posts CommonMark text
 in parts of at most the connection's advisory ``text_characters``. Streaming
 uses a placeholder message, edits paced by ``edit_interval_millis``, and a
 delete. The typing indicator is an ``eyes`` reaction on the message that
-started the turn. The gateway decides where the agent may post: a
+started the turn, and a turn that completes adds a ``white_check_mark``
+reaction to that message. The gateway decides where the agent may post: a
 ``forbidden`` result of a send is a refusal, not a transport failure.
 
+The one connection of the provider that advertises ``conversation_list``,
+the agent's own app, lists the channels that the agent can name, and finds
+them by name with ``conversation_lookup``. A target ``#<name>[:<thread>]``
+resolves to the one channel of that name
+(:meth:`HostedChannel.resolve_target`). A target that is the link of a
+message resolves to the thread of that message, where the provider has
+message links. A channel without a connection from
+an event uses that connection when several connections can send. No such
+connection, or more than one, gives a refusal that asks for the
+conversation ID.
+
+The agent reads earlier messages through ``history_read``
+(:meth:`HostedChannel.read_messages`): one page of the messages of a
+conversation, or of one of its threads, on the conversation's connection
+when it advertises the operation, else on the only connection of the
+provider that does. The gateway decides what the agent may read: a
+``forbidden`` result is a refusal with the gateway's reason code. A message
+that replies in a thread and is the first message of its session does not
+bring the earlier messages of the thread. When its connection advertises
+``history_read``, the turn's text starts with a line that says so and names
+the tool call that reads them (:func:`thread_note`); an answer note follows
+that line. A reaction that starts a session gets the line too, with the
+thread of the message that it is on. A reply to a notification gets no such
+line.
+
 Files go out through ``file_send``. The attachments of a message that starts
-a turn are read through ``file_read`` before the turn and use the
-self-hosted extraction rules. A notification is a message with one button
+a turn are read through ``file_read`` before the turn and after the reader
+has the acknowledgement of the event's row, in ranges of at most one
+transfer, and use the self-hosted extraction rules. Each complete file is
+also saved in the upload directory of the turn's session, and the prompt
+names its path. The files and the turn have one session. A notification is a message with one button
 for each answer. It goes through ``notify``, and the gateway posts it in the
 notification channel that the control plane set for the agent. The config
 does not choose this conversation. A button press
@@ -69,25 +127,32 @@ A message that replies to a notification goes to the session that raised the
 notification, while that session exists and is not archived. The
 notification is the one that the event's ``reply_to`` names, or else the one
 delivered as the root of the message's thread. The message has the session
-key and the target of its own thread, in a direct conversation too: the
-answer goes to that thread, and the conversation keeps its own session.
+key and the target of its own thread, also in a direct conversation that is
+one target otherwise: the answer goes to that thread, and the conversation
+keeps its own session.
 """
 
 from __future__ import annotations
 
 import asyncio
 import collections
+import contextlib
 import functools
 import logging
 import mimetypes
+import os
+import re
 import uuid
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Awaitable, Callable, Mapping
+from typing import TYPE_CHECKING, Any, Awaitable, Callable, Coroutine, Mapping
 
 from nerve.agent.engine import NotAcceptingTurnsError, SessionClosedError
 from nerve.channels.access import Decision, Identity, PatternGate, needs_name_resolution
+from nerve.channels.archives import IMAGE_EXT_TO_MIME
 from nerve.channels.base import (
+    ALSO_TO_CHANNEL_NEEDS_THREAD,
     BaseChannel,
     ChannelCapability,
     ChannelConstraints,
@@ -96,20 +161,36 @@ from nerve.channels.base import (
     OutboundMessage,
     OutboundRefused,
 )
-from nerve.channels.hosted.attachments import extract_attachments
-from nerve.channels.hosted.contract import ConnectionBehaviour, ContentPart, Event
+from nerve.channels.hosted.attachments import MAX_FILE_BYTES, extract_attachments, identify_file
+from nerve.channels.hosted.contract import (
+    ConnectionBehaviour,
+    ContentPart,
+    Event,
+    Rejected,
+    decode_history_page,
+)
 from nerve.channels.hosted.contract.model import (
+    CONVERSATION_LIST,
+    CONVERSATION_LOOKUP,
+    HISTORY_READ,
+    MAX_DISPLAY_NAME_BYTES,
+    MAX_HISTORY_EVENTS,
     MAX_TRANSFER_BYTES,
+    SEND_ALSO_IN_CONVERSATION,
     AttachmentReference,
     AttachmentTarget,
+    AuthorReference,
     ConnectionLimits,
     ContentReference,
+    ConversationListOperation,
+    ConversationLookupOperation,
     ConversationReference,
     DeleteOperation,
     EditOperation,
     FileReadOperation,
     FileSendOperation,
     FileUpload,
+    HistoryReadOperation,
     InteractionOperation,
     InteractionTarget,
     LinkedPrincipal,
@@ -119,6 +200,7 @@ from nerve.channels.hosted.contract.model import (
     ReactionOperation,
     SendOperation,
     TextContent,
+    ThreadReference,
 )
 from nerve.channels.hosted.intake import Disposition
 from nerve.channels.hosted.operations import OperationFailed, OperationRunner
@@ -140,6 +222,7 @@ from nerve.channels.hosted.providers import (
     HostedChatProvider,
 )
 from nerve.channels.observation import ObservationPolicy
+from nerve.channels.uploads import label_text, safe_file_name, write_saved_file
 
 if TYPE_CHECKING:
     from nerve.channels.router import ChannelRouter
@@ -154,17 +237,46 @@ _MESSAGE_CACHE_MAX = 200
 _HANDLED_CACHE_MAX = 500
 _CONNECTION_CACHE_MAX = 1000
 _TARGET_CACHE_MAX = 1000
+_HISTORY_FILES_MAX = 3200  # One full page of 100 messages with 32 files each.
 _SNIPPET_CHARS = 200
 # Used until a connection advertises its own limits.
 DEFAULT_TEXT_CHARACTERS = 3900
 DEFAULT_EDIT_INTERVAL_MILLIS = 1200
 PLACEHOLDER_TEXT = "⏳"
-TYPING_REACTION = "\U0001f440"
 # What the agent learns when the gateway refuses a message. The gateway's
 # reason is telemetry, so it is not passed on.
 REFUSAL_REASON = "the channel gateway does not allow a message to this destination"
+# A target that starts with it names a channel: ``#<name>[:<thread>]``.
+CHANNEL_NAME_PREFIX = "#"
+# A target that starts with one of them is a link, which can name a message.
+LINK_PREFIXES = ("http://", "https://")
+# What the agent learns when no connection lists channels and finds them by
+# name now, and when more than one does.
+NAMES_UNAVAILABLE = "cannot list or resolve {provider} channel names now; use the conversation ID"
+SEVERAL_WORKSPACES = "several {provider} workspaces serve this agent; use the conversation ID"
+# The largest page that a read of messages asks for.
+HISTORY_PAGE_BYTES = 1024 * 1024
+# What the agent learns when no connection reads messages now, when more
+# than one does, and when the gateway forbids a read.
+HISTORY_UNAVAILABLE = "the channel gateway offers no {provider} connection that reads messages now"
+SEVERAL_READERS = (
+    "several {provider} connections read messages, and none of them has delivered a message "
+    "from this conversation"
+)
+READ_FORBIDDEN = "the channel policy does not allow the agent to read there ({reason})"
+FILE_FORBIDDEN = (
+    "the channel gateway refused the file. Only files of messages that read_channel_messages "
+    "showed in the last 7 days can be read."
+)
+FILE_TOO_LARGE = f"the file exceeds the {MAX_FILE_BYTES // 1_000_000} MB limit"
 # Room kept in a settled card for the answer line.
 _STATUS_ROOM = 256
+# The name of a saved attachment whose own name gives no file name.
+_SAVED_FILE_NAME = "attachment"
+# The extension that the disk name of a saved attachment keeps, so that tools
+# know its type. The rest of the sender's name stays out of the path, because
+# tools and their logs name the path.
+_SAVED_EXTENSION = re.compile(r"\.[0-9A-Za-z]{1,10}")
 
 
 def _remember(cache: collections.OrderedDict, key: Any, value: Any, maximum: int) -> None:
@@ -178,13 +290,40 @@ def _markdown(text: str) -> tuple[ContentPart, ...]:
     return (ContentPart(kind="text", text=TextContent(format="markdown", body=text)),)
 
 
+# The sign of each mention kind that keeps its ID in the prompt.
+_MENTION_SIGNS = {"user": "@", "conversation": "#", "group": "!subteam^"}
+
+
+def _mention_text(reference: ContentReference) -> str:
+    """One mention as prompt text.
+
+    A user, conversation or user group mention keeps its ID in Slack's form,
+    ``<@ID|name>``, ``<#ID|name>`` or ``<!subteam^ID|name>``, and ``<@ID>``
+    without a name. The agent can write that form in an answer, and the
+    gateway posts it as a mention. Angle brackets leave the name, so that it
+    cannot end the form. A broadcast mention becomes ``@here`` and similar.
+    """
+    sign = _MENTION_SIGNS.get(reference.mention_kind)
+    if sign is None:
+        return "@" + (reference.label or reference.id).lstrip("@#")
+    name = _name_text(reference.label)
+    return f"<{sign}{reference.id}|{name}>" if name else f"<{sign}{reference.id}>"
+
+
+def _name_text(label: str) -> str:
+    """The name of a mention as it stands in ``<@ID|name>``, empty when
+    nothing of it is left: without the sign of a mention before it and
+    without angle brackets, which would end the form."""
+    return label.lstrip("@#").replace("<", "").replace(">", "").strip()
+
+
 def render_content(parts: tuple[ContentPart, ...]) -> str:
     """Turn contract content into prompt text.
 
     A mention flagged as the agent itself is left out, as the self-hosted
-    channel strips its own mention. Other mentions become ``@name`` or
-    ``#name``, and a link with a label becomes ``label (url)``. Action
-    elements are not text.
+    channel strips its own mention. Other mentions are written as
+    :func:`_mention_text` says, and a link with a label becomes
+    ``label (url)``. Action elements are not text.
     """
     out: list[str] = []
     for part in parts:
@@ -195,8 +334,7 @@ def render_content(parts: tuple[ContentPart, ...]) -> str:
             if reference.kind == "mention":
                 if reference.self:
                     continue
-                prefix = "#" if reference.mention_kind == "conversation" else "@"
-                out.append(prefix + (reference.label or reference.id).lstrip("@#"))
+                out.append(_mention_text(reference))
             elif reference.kind == "link":
                 if reference.label and reference.label != reference.url:
                     out.append(f"{reference.label} ({reference.url})")
@@ -207,11 +345,84 @@ def render_content(parts: tuple[ContentPart, ...]) -> str:
     return "".join(out).strip()
 
 
+def written_to_agent(event: Event) -> bool:
+    """Whether the event is a message that is written to the agent: a direct
+    message, or a message that mentions the agent. A reply to one of the
+    agent's notifications is written to it as well, while the session that
+    raised the notification takes the reply. The event does not show that
+    (see :meth:`HostedChannel._invoke_message`).
+
+    A reply in a thread that the agent takes part in starts a turn without
+    a mention, and a reaction starts one too. The text of the turn does not
+    show the difference, because :func:`render_content` leaves the agent's
+    own mention out.
+    """
+    if event.kind != "message":
+        return False
+    if event.conversation.kind == "direct":
+        return True
+    return any(
+        part.reference is not None and part.reference.kind == "mention" and part.reference.self
+        for part in event.content
+    )
+
+
 def describe_attachments(event: Event) -> str:
     """Name an event's attachments without reading them."""
     return " ".join(
-        f"[File: {attachment.name or 'unnamed'}]" for attachment in event.attachments
+        f"[File: {label_text(attachment.name) or 'unnamed'}]" for attachment in event.attachments
     )
+
+
+def describe_author(author: AuthorReference) -> str:
+    """The author of a message as prompt text.
+
+    The author is written as a mention of a user is (:func:`_mention_text`),
+    so the ID stays with the name. The display name is the provider's text
+    and untrusted, so it is made fit for one line. An author that is not a
+    person has its kind after it, such as ``(bot)``. A history page marks
+    the connection's own bot user with ``(you)``.
+    """
+    who = _mention_text(ContentReference(
+        kind="mention", mention_kind="user", id=label_text(author.id), label=label_text(author.display_name),
+    ))
+    if author.self and author.kind == "bot":
+        return f"{who} (you)"
+    return who if author.kind == "human" else f"{who} ({label_text(author.kind) or 'unknown'})"
+
+
+def author_note(author: AuthorReference | None, name: str | None = None, where: str = "") -> str:
+    """The line before the text of a turn, which says who wrote the message.
+
+    The text of a message does not name its author, so without this line
+    the agent cannot tell the people of a conversation apart. The author is
+    written as :func:`describe_author` writes one, as a mention with the ID,
+    which is also the form in which the agent addresses a person. *name* is
+    the display name of the person that the channel gateway resolved the
+    author to; without it the provider's name of the author stands, and
+    without both the ID alone. *where* is the place of the message as
+    :func:`target_words` writes it: the line then also says where the
+    message is. An event without an author gives no line.
+    """
+    if author is None or not author.id:
+        return ""
+    # The first name that still is one after it is made fit for the line.
+    shown = next((label for label in (name, author.display_name) if label and _name_text(label_text(label))), "")
+    named = AuthorReference(id=author.id, kind=author.kind, display_name=shown)
+    return f"From {describe_author(named)}{f' in {where}' if where else ''}:"
+
+
+def target_words(provider: str, target: str) -> str:
+    """The place of a message in the line of its author: the provider and the target.
+
+    *target* is the target of the message's thread, the address that the
+    ``send_channel_message`` and ``read_channel_messages`` tools take. The
+    answer of a turn goes to its thread without it. With it, the agent can
+    give the thread to another session, such as a cron run, which then
+    posts there. The IDs of the target come from the gateway, and they are
+    made fit for one line as an author's ID is.
+    """
+    return f'{provider} target "{label_text(target)}"'
 
 
 def answer_note(provider: str, reply_tool: str = "") -> str:
@@ -222,6 +433,58 @@ def answer_note(provider: str, reply_tool: str = "") -> str:
     """
     how = f"To answer, use the {reply_tool} tool." if reply_tool else "This channel does not send answers."
     return f"This message came through {provider}. Your answer in this session is not sent to anyone. {how}"
+
+
+def thread_note(provider: str, target: str, *, reaction: bool = False) -> str:
+    """The line before the text of a turn that starts in the middle of a thread.
+
+    It says that the turn does not hold the earlier messages of the thread,
+    and names the tool call that reads them, with *target*, the target of
+    the thread. For a *reaction* it says that the reaction is on a message
+    of a thread, because the turn's text is the reaction and not a reply.
+    """
+    opening = (
+        "This reaction is on a message in a thread, and the messages of the thread are not included. "
+        if reaction else
+        "This message is a reply in a thread, and the earlier messages of the thread are not included. "
+    )
+    return (
+        opening + f'To read them, call read_channel_messages with channel "{provider}" and target "{target}". '
+        "Their files can be read with read_channel_file."
+    )
+
+
+def unseen_note(count: int, how_to_read: str = "") -> str:
+    """The line before the text of a turn in a thread that got messages the agent was not given.
+
+    A thread's session gets the messages of the agent's members. It does not
+    get what another session of the agent posts in the thread, nor the
+    messages of bots and of people who cannot address the agent. *count* is
+    how many such messages came since the thread's last turn: the posts of
+    other sessions, which the router counts, and the others, which the
+    channel gateway counts. It is for the agent's attention and not an
+    exact number. The line is the same for every kind of message, and it
+    says nothing about an earlier turn, so it is right for any session that
+    gets it. *how_to_read* is the tool call that reads the thread, or empty
+    when no tool reads it.
+    """
+    what = "1 more message was" if count == 1 else f"{count:,} more messages were"
+    note = f"Before the message below, {what} posted in this thread and not given to you."
+    return f"{note} To read {'it' if count == 1 else 'them'}, {how_to_read}." if how_to_read else note
+
+
+@dataclass(frozen=True)
+class MessagesRead:
+    """One page of the messages of a conversation, or of one of its threads.
+
+    ``target`` is the target that was read, ``<conversation>[:<thread>]``.
+    The events are in time order, oldest first. ``next_cursor`` reads the
+    next page of the same target, and it is empty after the last page.
+    """
+
+    target: str
+    events: tuple[Event, ...]
+    next_cursor: str = ""
 
 
 def _why(error: Exception) -> str:
@@ -311,10 +574,12 @@ class HostedChannel(BaseChannel):
         *,
         max_inflight: int = MAX_INFLIGHT,
         is_id: Callable[[str], bool] | None = None,
+        is_channel_id: Callable[[str], bool] | None = None,
         operations: OperationRunner | None = None,
         reaction_names: Mapping[str, str] | None = None,
         notifications: Any | None = None,
         button_style: Callable[[str], str] | None = None,
+        message_link: Callable[[str], str | None] | None = None,
     ) -> None:
         self._spec = provider
         self._provider = provider.name
@@ -322,6 +587,10 @@ class HostedChannel(BaseChannel):
         self._config = config
         self._max_inflight = max_inflight
         self._is_id = is_id
+        # The IDs of channels, which a list or a lookup gives.
+        self._is_channel_id = is_channel_id
+        # The target of the thread that a message link of the provider names.
+        self._message_link = message_link
         self._operations = operations
         self._reaction_names = dict(reaction_names or {})
         # The notification service and the style of an answer button.
@@ -347,8 +616,10 @@ class HostedChannel(BaseChannel):
         )
         # reply target -> (conversation, message) of its latest turn message.
         self._last_inbound: collections.OrderedDict[str, tuple[str, str]] = collections.OrderedDict()
-        # Turn messages that already carry the typing reaction.
-        self._typing_marked: collections.OrderedDict[tuple[str, str], None] = collections.OrderedDict()
+        # Turn messages that already carry the typing reaction, with the task
+        # that sends it, and those that carry the done reaction.
+        self._typing_marked: collections.OrderedDict[tuple[str, str], asyncio.Task] = collections.OrderedDict()
+        self._done_marked: collections.OrderedDict[tuple[str, str], None] = collections.OrderedDict()
         # (conversation, message) -> start time of its latest edit.
         self._last_edit: collections.OrderedDict[tuple[str, str], float] = collections.OrderedDict()
         self._editing: set[tuple[str, str]] = set()
@@ -357,6 +628,12 @@ class HostedChannel(BaseChannel):
         self._notification_texts: collections.OrderedDict[tuple[str, str], str] = (
             collections.OrderedDict()
         )
+        # Sessions that a reply in a thread already checked for earlier messages.
+        self._thread_checked: collections.OrderedDict[str, None] = collections.OrderedDict()
+        # Metadata only. Each range still requires a gateway decision.
+        self._history_files: collections.OrderedDict[
+            tuple[uuid.UUID, str, str, str], AttachmentReference
+        ] = collections.OrderedDict()
 
     # ------------------------------------------------------------------ #
     #  BaseChannel                                                         #
@@ -374,6 +651,7 @@ class HostedChannel(BaseChannel):
             | ChannelCapability.REACTIONS
             | ChannelCapability.TYPING_INDICATOR
             | ChannelCapability.SEND_FILES
+            | ChannelCapability.ALSO_TO_CHANNEL
         )
         if self._settings().stream_mode == STREAM_MODE_PARTIAL:
             capabilities |= ChannelCapability.STREAMING
@@ -441,30 +719,64 @@ class HostedChannel(BaseChannel):
         if background:
             await asyncio.gather(*background, return_exceptions=True)
 
-    async def send(self, message: OutboundMessage) -> None:
+    async def send(self, message: OutboundMessage) -> str | None:
         """Post *message* in parts that fit the connection's text limit.
 
         Raises :class:`OutboundRefused` when the gateway forbids the first
         part, and :class:`OperationFailed` for other failures. A failed part
         stops the message; parts before it stay posted. A part whose frame
         is too large for the stream is split again, as nothing was sent.
+        Records each post in ``message.sent_ids`` and returns the thread
+        target of the first part, which ``message.thread_target`` holds from
+        the first post on.
+
+        With ``message.also_to_channel``, the first part is a reply that the
+        conversation shows as well. Raises :class:`OutboundRefused`, before
+        anything is sent, for a target without a thread and for a connection
+        that does not accept such a send.
         """
+        message.sent_ids.clear()
+        message.thread_target = None
         conversation, thread = parse_target(message.target)
         connection = await self._connection(conversation, "send")
+        if message.also_to_channel:
+            self._check_also_to_channel(connection, thread)
         parts = split_text(message.text, self._limits(connection).text_characters)
-        posted = 0
         while parts:
             part = parts.pop(0)
             try:
-                await self._post(
-                    connection, conversation, thread, message.target, part, refusal=posted == 0,
+                sent = await self._post(
+                    connection, conversation, thread, message.target, part, refusal=not message.sent_ids,
+                    also_in_conversation=message.also_to_channel and not message.sent_ids,
                 )
             except OperationFailed as error:
                 if error.local and error.reason_code == "content_too_large" and len(part) > 1:
                     parts[:0] = split_text(part, len(part) // 2)
                     continue
                 raise
-            posted += 1
+            message.sent_ids.append(sent.message.id)
+            message.thread_target = f"{conversation}:{thread or message.sent_ids[0]}"
+        if not thread and message.sent_ids:
+            thread = message.sent_ids[0]
+        return f"{conversation}:{thread}" if thread else None
+
+    def _check_also_to_channel(self, connection_id: uuid.UUID, thread_id: str | None) -> None:
+        """Raise :class:`OutboundRefused` when a reply cannot be shown in the conversation too.
+
+        The reply needs a thread, and a stream that lists the option of the
+        send member for the connection: a gateway that does not know the
+        member closes its stream on it. The send then goes only over such a
+        stream (:meth:`StreamManager.operation_stream`).
+        """
+        if not thread_id:
+            raise OutboundRefused(ALSO_TO_CHANNEL_NEEDS_THREAD)
+        if self._operations is None or not self._operations.streams.accepts(
+            connection_id, (SEND_ALSO_IN_CONVERSATION,),
+        ):
+            raise OutboundRefused(
+                f"this {self._provider} connection cannot show a reply in the channel as well; "
+                "send it without also_to_channel"
+            )
 
     # ------------------------------------------------------------------ #
     #  Outbound                                                            #
@@ -475,8 +787,10 @@ class HostedChannel(BaseChannel):
 
         That is the connection of the conversation's latest accepted event,
         else the only connection of the provider that advertises
-        *operation*, which may take a short wait for a stream. Raises
-        :class:`OperationFailed` when neither exists.
+        *operation*, which may take a short wait for a stream. When several
+        advertise it, a channel without any entry in the route map uses the
+        connection that lists channels (:meth:`_channel_route`). Raises
+        :class:`OperationFailed` when none of these exists.
         """
         if not conversation_id:
             raise OperationFailed(operation, "unavailable", "invalid_target", local=True,
@@ -487,8 +801,16 @@ class HostedChannel(BaseChannel):
         candidates = (
             await self._operations.connections(operation, self._provider) if self._operations else set()
         )
+        if operation == "delete" and not candidates and self._operations is not None:
+            # A shared app can send but never advertises deletion, even before
+            # the first event of the conversation has supplied its route.
+            if self._operations.streams.connections("send", self._provider):
+                raise OperationFailed(operation, "unsupported", local=True)
         if len(candidates) == 1:
             return next(iter(candidates))
+        channel_route = self._channel_route(conversation_id, candidates) if connection is None else None
+        if channel_route is not None:
+            return channel_route
         raise OperationFailed(
             operation, "unavailable", "invalid_target" if candidates else "provider_unavailable",
             local=True,
@@ -565,15 +887,20 @@ class HostedChannel(BaseChannel):
         text: str,
         *,
         refusal: bool = True,
+        also_in_conversation: bool = False,
         **options: Any,
     ) -> MessageTarget:
         """Send one message and remember it.
 
         With *refusal*, a ``forbidden`` result raises :class:`OutboundRefused`.
+        With *also_in_conversation*, the message, a reply in a thread, is
+        shown in the conversation as well; the caller has checked that the
+        connection accepts it (:meth:`_check_also_to_channel`).
         """
         try:
             result = await self._perform(connection_id, "send", SendOperation(
                 destination=container_for(conversation_id, thread_id), content=_markdown(text),
+                also_in_conversation=also_in_conversation,
             ), **options)
         except OperationFailed as error:
             if error.outcome == "forbidden" and refusal:
@@ -660,14 +987,35 @@ class HostedChannel(BaseChannel):
             self._editing.discard(key)
         self.remember_message(located.conversation.id, message_id, target, body)
 
-    async def delete_message(self, target: str, message_id: str) -> None:
+    async def remove_message(self, target: str, message_id: str, *, placeholder: bool = False) -> None:
+        """Remove one post. Slack checks ownership with the connection's bot token.
+
+        A turn in progress finishes its reply and cleans up its placeholder
+        even if the provider is switched off during the turn.
+        """
+        if not placeholder:
+            if not self._switched_on():
+                raise OutboundRefused(self._switched_off_reason())
+            target = await self._message_target(target)
         try:
             connection, located = await self._locate(target, message_id, "delete")
             await self._perform(connection, "delete", DeleteOperation(target=located))
         except OperationFailed as error:
-            logger.warning("Hosted %s delete in %s failed: %s", self._provider, target, _why(error))
-            return
+            if error.outcome == "forbidden" and error.reason_code == "provider_rejected":
+                raise OutboundRefused("Slack refused: you can delete only messages that you posted") from error
+            if error.outcome == "unavailable" and error.reason_code == "not_found":
+                raise OutboundRefused("no such message; it may be deleted already") from error
+            if error.outcome == "unsupported":
+                raise OutboundRefused("messages in this conversation cannot be deleted") from error
+            raise
         self._targets.pop((located.conversation.id, message_id), None)
+
+    async def delete_message(self, target: str, message_id: str) -> None:
+        """Remove the streaming placeholder on a best-effort basis."""
+        try:
+            await self.remove_message(target, message_id, placeholder=True)
+        except (OperationFailed, OutboundRefused) as error:
+            logger.warning("Hosted %s delete in %s failed: %s", self._provider, target, _why(error))
 
     async def set_reaction(self, target: str, message_id: Any, emoji: str) -> None:
         """Add a reaction. A short name, such as ``eyes``, is mapped to its emoji."""
@@ -677,21 +1025,64 @@ class HostedChannel(BaseChannel):
             return
         await self._react(target, str(message_id), name)
 
-    async def send_typing(self, target: str) -> None:
-        """Mark the message that started the turn with an ``eyes`` reaction, once.
+    def _status_reaction(self, configured: str) -> str | None:
+        """The reaction name of a configured status reaction, or ``None`` when it is off."""
+        if not configured.strip():
+            return None
+        name = reaction_name(configured, self._reaction_names)
+        if name is None:
+            logger.info("Status reaction %r is not an emoji or a short name; skipped", configured)
+        return name
 
-        The reaction is sent in the background, so the turn does not wait
-        for the gateway.
+    async def send_typing(self, target: str) -> None:
+        """Mark the message that started the turn with the typing reaction, once.
+
+        The reaction (``typing_reaction`` of the settings, ``eyes`` by
+        default) is sent in the background, so the turn does not wait for the
+        gateway. With the reaction off, the message is still remembered, so
+        that :meth:`send_done` marks it.
         """
         latest = self._last_inbound.get(target)
         if latest is None or latest in self._typing_marked:
             return
-        _remember(self._typing_marked, latest, None, _TARGET_CACHE_MAX)
-        task = asyncio.create_task(
-            self._react(target, latest[1], TYPING_REACTION, rate_limit_retries=0, stream_wait=0),
-        )
+        name = self._status_reaction(self._settings().typing_reaction)
+        if name is None:
+            typing = asyncio.get_running_loop().create_future()
+            typing.set_result(None)
+        else:
+            typing = self._react_in_background(self._react(
+                target, latest[1], name, rate_limit_retries=0, stream_wait=0,
+            ))
+        _remember(self._typing_marked, latest, typing, _TARGET_CACHE_MAX)
+
+    async def send_done(self, target: str, message_id: str) -> None:
+        """Mark a message that started a turn with the done reaction, once.
+
+        The reaction is ``done_reaction`` of the settings, ``white_check_mark``
+        by default, and nothing when it is off. It is sent in the background
+        after the typing reaction, so it comes second.
+        """
+        conversation, _ = parse_target(target)
+        key = (conversation, message_id)
+        typing = self._typing_marked.get(key)
+        if typing is None or key in self._done_marked:
+            return
+        _remember(self._done_marked, key, None, _TARGET_CACHE_MAX)
+        name = self._status_reaction(self._settings().done_reaction)
+        if name is None:
+            return
+
+        async def react() -> None:
+            await asyncio.wait([typing])
+            await self._react(target, message_id, name, rate_limit_retries=0, stream_wait=0)
+
+        self._react_in_background(react())
+
+    def _react_in_background(self, reaction: Coroutine[Any, Any, None]) -> asyncio.Task:
+        task = asyncio.create_task(reaction)
         self._background.add(task)
         task.add_done_callback(self._background.discard)
+        return task
 
     async def _react(self, target: str, message_id: str, name: str, **options: Any) -> None:
         try:
@@ -750,6 +1141,7 @@ class HostedChannel(BaseChannel):
 
     async def post_notification(
         self, notification_id: str, text: str, options: list[tuple[str, str]] | None = None,
+        *, stream_wait: float | None = None,
     ) -> tuple[str, str] | None:
         """Post a notification card: its text and one button for each option.
 
@@ -757,9 +1149,10 @@ class HostedChannel(BaseChannel):
         agent's notification channel, which an admin sets in the control
         plane. The config does not choose the conversation. Nerve sends the
         card only when exactly one connection of the provider advertises
-        ``notify``. Returns ``(target, message_id)``, where the target is the
-        card's conversation, or ``None`` when there is no conversation or the
-        post fails.
+        ``notify``. *stream_wait* replaces the configured wait for a stream
+        that has room for the card. Returns ``(target, message_id)``, where
+        the target is the card's conversation, or ``None`` when there is no
+        conversation or the post fails.
         """
         if not self.is_available:
             return None
@@ -776,6 +1169,7 @@ class HostedChannel(BaseChannel):
                 "notify", truncate_text(text, self._limits(connection).text_characters),
                 lambda body: self._perform(
                     connection, "notify", NotifyOperation(content=_markdown(body) + actions),
+                    stream_wait=stream_wait,
                 ),
             )
         except OperationFailed as error:
@@ -835,7 +1229,7 @@ class HostedChannel(BaseChannel):
         passes here can still be refused by :meth:`send`.
         """
         if not self._switched_on():
-            return Decision(False, f"{self._provider} is switched off ({self._provider}.enabled is false)")
+            return Decision(False, self._switched_off_reason())
         settings = self._settings()
         if not settings.allow_outbound:
             setting = self._spec.outbound_setting
@@ -850,7 +1244,7 @@ class HostedChannel(BaseChannel):
         conversation, _ = parse_target(target)
         if not conversation:
             return Decision(False, f"no {self._provider} conversation ID in the target")
-        if self._is_id is not None and not self._is_id(conversation):
+        if self._is_id is not None and not (self._is_id(conversation) or self._is_channel(conversation)):
             return Decision(False, f"target must be a {self._provider} conversation ID, not a name")
         allow = list(settings.allow_channels)
         deny = list(settings.deny_channels)
@@ -866,13 +1260,402 @@ class HostedChannel(BaseChannel):
         known = self._connections.get(conversation)
         if (known is None or self._foreign(known)) and self._operations is not None:
             candidates = self._operations.streams.connections("send", self._provider)
-            if len(candidates) > 1:
+            if len(candidates) > 1 and (known is not None or self._channel_route(conversation, candidates) is None):
                 return Decision(
                     False,
                     f"several {self._provider} connections serve this agent, and none has "
                     "delivered a message from this conversation",
                 )
         return Decision(True, "the channel gateway decides at delivery")
+
+    def _switched_off_reason(self) -> str:
+        return f"{self._provider} is switched off ({self._provider}.enabled is false)"
+
+    # ------------------------------------------------------------------ #
+    #  Channel names                                                       #
+    # ------------------------------------------------------------------ #
+
+    async def list_conversations(self) -> list[ConversationReference]:
+        """The channels that the agent can name, as the channel connection lists them.
+
+        Those are the channels where the bot is a member and the agent's
+        channel policy has an entry, without archived channels and without
+        channels shared with another organization, in the order of their
+        display names, then their IDs (:meth:`_channel_connection`). An
+        entry whose ID is not a channel ID is left out. Raises
+        :class:`OutboundRefused` while the provider is switched off and when
+        no single connection can list, and :class:`OperationFailed` for
+        other failures.
+        """
+        if not self._switched_on():
+            raise OutboundRefused(self._switched_off_reason())
+        connection = await self._channel_connection()
+        result = await self._name_operation(connection, CONVERSATION_LIST, ConversationListOperation())
+        entries = [conversation for conversation in result.conversations if self._addressable(conversation.id)]
+        if len(entries) < len(result.conversations):
+            # The IDs and names come from the gateway, so the log gives the count only.
+            logger.warning(
+                "Hosted %s channel list left out %d channels whose IDs are not channel IDs",
+                self._provider, len(result.conversations) - len(entries),
+            )
+        return entries
+
+    async def resolve_target(self, target: str) -> str:
+        """The conversation that a ``#<name>[:<thread>]`` target or the link of a message names.
+
+        The link of a message names the thread of that message
+        (:meth:`_linked_target`), and :meth:`_named_target` looks up a name.
+        Another target is returned as it is. So is every target while the
+        provider is switched off or does not allow outbound messages:
+        :meth:`authorize_outbound` then refuses it with its reason, and no
+        lookup goes to the gateway.
+        """
+        if not (self._switched_on() and self._settings().allow_outbound):
+            return target
+        return await self._resolve_target(target)
+
+    async def _resolve_target(self, target: str) -> str:
+        """Resolve a link or channel name independently of permission to post."""
+        if target.startswith(LINK_PREFIXES):
+            return self._linked_target(target)
+        if target.startswith(CHANNEL_NAME_PREFIX):
+            return await self._named_target(target)
+        return target
+
+    async def _message_target(self, target: str) -> str:
+        """Resolve and check the conversation of a read or deletion."""
+        target = await self._resolve_target(target)
+        conversation, _ = parse_target(target)
+        if not conversation:
+            raise OutboundRefused(f"no {self._provider} conversation ID in the target")
+        if self._is_id is not None and not (self._is_id(conversation) or self._is_channel(conversation)):
+            raise OutboundRefused(f"target must be a {self._provider} conversation ID, not a name")
+        return target
+
+    def _linked_target(self, link: str) -> str:
+        """The target ``<conversation>:<thread>`` that the link of a message names.
+
+        Where the provider has message links (``message_link`` of its
+        options), the link of a message names the thread of that message:
+        the thread that the link gives, else the one that the message roots.
+        Any other link, and every link of a provider without message links,
+        raises :class:`OutboundRefused`.
+        """
+        linked = self._message_link(link) if self._message_link is not None else None
+        if linked is None:
+            raise OutboundRefused(f"the target is not the link of a {self._provider} message")
+        return linked
+
+    async def _named_target(self, target: str) -> str:
+        """The target ``<id>[:<thread>]`` that a ``#<name>[:<thread>]`` target names.
+
+        The channel connection (:meth:`_channel_connection`) looks up the
+        name without the ``#``, and without one more ``#`` that the gateway
+        would also remove. Each match must have the name, ignoring case, and
+        a channel ID; another answer raises :class:`OperationFailed`. One
+        match gives ``<id>[:<thread>]``. No match, more than one, and no
+        single connection that can find names raise :class:`OutboundRefused`.
+        Other failures raise :class:`OperationFailed`.
+        """
+        name, _, thread = target[len(CHANNEL_NAME_PREFIX):].partition(":")
+        # As the gateway compares, one more leading "#" is not part of the name.
+        name = name.removeprefix(CHANNEL_NAME_PREFIX)
+        if not valid_identifier(name, MAX_DISPLAY_NAME_BYTES):
+            raise OutboundRefused(f"the target has no {self._provider} channel name after {CHANNEL_NAME_PREFIX}")
+        query = name.casefold()
+        connection = await self._channel_connection()
+        result = await self._name_operation(
+            connection, CONVERSATION_LOOKUP, ConversationLookupOperation(name=name),
+        )
+        found = [conversation.id for conversation in result.conversations]
+        if not all(
+            self._addressable(conversation.id) and conversation.display_name.casefold() == query
+            for conversation in result.conversations
+        ):
+            raise OperationFailed(
+                CONVERSATION_LOOKUP, "unavailable", "invalid_target", local=True,
+                detail="the gateway answered a channel of another name, or an ID that is not valid",
+            )
+        if not found:
+            raise OutboundRefused(
+                f"no {self._provider} channel named #{name} that this agent is in and may use; the bot must "
+                "be a member and the channel must be in the agent's channel settings",
+            )
+        if len(found) > 1:
+            raise OutboundRefused(
+                f"#{name} names more than one {self._provider} channel of this agent "
+                f"({', '.join(sorted(found))}); use the conversation ID",
+            )
+        return f"{found[0]}:{thread}" if thread else found[0]
+
+    def _is_channel(self, conversation_id: str) -> bool:
+        """Whether *conversation_id* is a channel ID of the provider."""
+        return self._is_channel_id is not None and self._is_channel_id(conversation_id)
+
+    def _addressable(self, conversation_id: str) -> bool:
+        """Whether *conversation_id* is a target by itself: a channel ID without ``:``."""
+        is_channel = self._is_channel_id or self._is_id
+        return (
+            ":" not in conversation_id
+            and valid_identifier(conversation_id)
+            and (is_channel is None or is_channel(conversation_id))
+        )
+
+    async def _channel_connection(self) -> uuid.UUID:
+        """The one connection of the provider that advertises ``conversation_list``.
+
+        That is the agent's own app: the agent has one, and a shared app
+        does not list. This waits for it as an operation waits for a stream.
+        Raises :class:`OutboundRefused` when none advertises it, also on a
+        gateway that does not list or that is not connected, and when more
+        than one does.
+        """
+        found = (
+            await self._operations.connections(CONVERSATION_LIST, self._provider) if self._operations else set()
+        )
+        if not found:
+            raise OutboundRefused(NAMES_UNAVAILABLE.format(provider=self._provider))
+        if len(found) > 1:
+            raise OutboundRefused(SEVERAL_WORKSPACES.format(provider=self._provider))
+        return next(iter(found))
+
+    def _channel_route(self, conversation_id: str, candidates: set[uuid.UUID]) -> uuid.UUID | None:
+        """The channel connection for a channel without a route, among several *candidates*.
+
+        It is the one connection that advertises ``conversation_list``, when
+        it is one of the *candidates*. A conversation that is not a channel,
+        such as a direct message, gets ``None``.
+        """
+        if self._operations is None or not self._is_channel(conversation_id):
+            return None
+        listing = self._operations.streams.connections(CONVERSATION_LIST, self._provider)
+        return next(iter(listing)) if len(listing) == 1 and listing <= candidates else None
+
+    async def _name_operation(self, connection_id: uuid.UUID, kind: str, payload: Any):
+        """Run a list or a lookup; ``unsupported`` raises :class:`OutboundRefused`.
+
+        In a rollout of the gateway, a lookup by name can go to a stream of
+        an older replica, which advertises ``conversation_lookup`` but
+        cannot find names.
+        """
+        try:
+            return await self._perform(connection_id, kind, payload)
+        except OperationFailed as error:
+            if error.outcome == "unsupported":
+                raise OutboundRefused(NAMES_UNAVAILABLE.format(provider=self._provider)) from error
+            raise
+
+    # ------------------------------------------------------------------ #
+    #  Reading messages                                                    #
+    # ------------------------------------------------------------------ #
+
+    async def read_messages(
+        self, target: str, *, limit: int = MAX_HISTORY_EVENTS, cursor: str = "",
+    ) -> MessagesRead:
+        """Read one page of the messages of *target* through ``history_read``.
+
+        *target* is ``<conversation>[:<thread>]`` or ``#<name>[:<thread>]``,
+        as for a send. A channel name is looked up also while the channel
+        does not post to a conversation that the agent names
+        (:meth:`_named_target`). Where the provider has message links,
+        *target* can be the link of a message, which names the thread of
+        that message. With a thread, the page holds the messages of the
+        thread, else those of the conversation. The page holds at most
+        *limit* messages, cut to 1 to :data:`MAX_HISTORY_EVENTS`, and
+        *cursor* is the next cursor of the page before.
+
+        The read goes on :meth:`_history_connection`. As a file read, it is
+        sent again when its result is lost, and not after a failure. The
+        gateway decides what the agent may read. Of the local channel lists,
+        ``deny_channels`` applies: a conversation that it names is not read.
+        ``allow_channels`` says where the agent posts and does not limit a
+        read. Raises
+        :class:`OutboundRefused` while the provider is switched off, for a
+        target or a cursor that names nothing to read, for a conversation
+        that the local deny list names, when no single
+        connection reads messages, and when the gateway forbids the read,
+        with the gateway's reason code. Other failures raise
+        :class:`OperationFailed`, also a page that fails its checks
+        (:func:`decode_history_page`). The events come back in time order,
+        oldest first, whatever the order of the page.
+        """
+        conversation, thread = await self._history_target(target)
+        if cursor and not valid_identifier(cursor):
+            raise OutboundRefused("the cursor is not the cursor of an earlier page")
+        connection = await self._history_connection(conversation)
+        read = HistoryReadOperation(
+            conversation=ConversationReference(id=conversation),
+            thread=ThreadReference(id=thread) if thread else None,
+            cursor=cursor,
+            maximum_events=max(1, min(limit, MAX_HISTORY_EVENTS)),
+            maximum_bytes=HISTORY_PAGE_BYTES,
+        )
+        target = f"{conversation}:{thread}" if thread else conversation
+        try:
+            data = await self._operations.read(connection, HISTORY_READ, read)
+            page = decode_history_page(data, read, connection)
+        except OperationFailed as error:
+            if error.outcome != "forbidden":
+                raise
+            logger.info(
+                "The gateway refused a %s read of %s (%s)",
+                self._provider, target, error.reason_code or "no reason",
+            )
+            raise OutboundRefused(
+                READ_FORBIDDEN.format(reason=error.reason_code or "no reason code"),
+            ) from error
+        except Rejected as error:
+            logger.warning("Hosted %s history page of %s was refused: %s", self._provider, target, error)
+            raise OperationFailed(HISTORY_READ, "unavailable", local=True, detail=error.detail) from None
+        for event in page.events:
+            for attachment in event.attachments:
+                key = (connection, conversation, event.message.id, attachment.id)
+                _remember(self._history_files, key, attachment, _HISTORY_FILES_MAX)
+        # A conversation page comes newest first, so it is turned before the
+        # sort, which keeps the messages of one instant in their order.
+        events = page.events if thread else page.events[::-1]
+        return MessagesRead(
+            target=target,
+            events=tuple(sorted(events, key=lambda event: event.occurred_at)),
+            next_cursor=page.next_cursor,
+        )
+
+    async def read_file(
+        self, target: str, message_id: str, file_id: str, session_id: str,
+    ) -> tuple[Path, AttachmentReference]:
+        """Save one file of a history message in the calling session's uploads."""
+        if not valid_identifier(message_id) or not valid_identifier(file_id):
+            raise OutboundRefused("use the message ID and file ID from read_channel_messages")
+        conversation, thread = await self._history_target(target)
+        connection = await self._history_connection(conversation)
+        key = (connection, conversation, message_id, file_id)
+        attachment = self._history_files.get(key) or AttachmentReference(id=file_id)
+        size = attachment.size_bytes
+        if size > MAX_FILE_BYTES:
+            raise OutboundRefused(FILE_TOO_LARGE)
+        origin = message_target(conversation, thread, message_id)
+        try:
+            data = await self._read_attachment(connection, origin, attachment, size or MAX_FILE_BYTES + 1)
+        except OperationFailed as error:
+            if error.outcome == "forbidden" and error.reason_code == "policy_denied":
+                raise OutboundRefused(FILE_FORBIDDEN) from error
+            if error.outcome == "forbidden":
+                raise OutboundRefused("the channel gateway refused the file") from error
+            if error.outcome == "unavailable" and error.reason_code == "not_found":
+                raise OutboundRefused("the file or its message is gone") from error
+            raise
+        if len(data) > MAX_FILE_BYTES:
+            raise OutboundRefused(FILE_TOO_LARGE)
+        if size and len(data) != size:
+            raise OperationFailed("file_read", "unavailable", local=True, detail="incomplete file")
+
+        name, media_type = attachment.name, label_text(attachment.media_type)
+        if not name or not media_type:
+            fallback_name, fallback_type = identify_file(data)
+            name = name or fallback_name
+            media_type = media_type or fallback_type
+        saved = AttachmentReference(
+            id=file_id, name=safe_file_name(name, _SAVED_FILE_NAME), media_type=media_type, size_bytes=len(data),
+        )
+        path = await self._save_attachment(session_id, saved, data)
+        if path is None:
+            raise OSError("could not save the file in the session's uploads")
+        return path, saved
+
+    async def _history_target(self, target: str) -> tuple[str, str | None]:
+        """Resolve the target of a message or file read and apply the local deny list."""
+        if not self._switched_on():
+            raise OutboundRefused(self._switched_off_reason())
+        target = await self._message_target(target)
+        conversation, thread = parse_target(target)
+        deny = list(self._settings().deny_channels)
+        if deny:
+            # The allow list applies only to posts.
+            gate = PatternGate("conversation", deny=deny)
+            verdict = gate.check(self._identity(conversation, "", gate))
+            if not verdict.allowed:
+                logger.info("Hosted %s refused a read: %s", self._provider, verdict.reason)
+                raise OutboundRefused(f"the conversation is denied by the {self._provider} channel policy")
+        return conversation, thread
+
+    async def _history_connection(self, conversation_id: str) -> uuid.UUID:
+        """The connection that reads the messages of *conversation_id*.
+
+        That is the connection of the conversation's latest accepted event
+        when it advertises ``history_read``, else the only connection of the
+        provider that advertises it, which may take a short wait for a
+        stream. Raises :class:`OutboundRefused` when no connection
+        advertises it, also on a gateway that does not read messages or that
+        is not connected, and when more than one does.
+        """
+        if self._operations is None:
+            raise OutboundRefused(HISTORY_UNAVAILABLE.format(provider=self._provider))
+        known = self._connections.get(conversation_id)
+        if known in self._operations.streams.connections(HISTORY_READ, self._provider):
+            return known
+        found = await self._operations.connections(HISTORY_READ, self._provider)
+        if not found:
+            raise OutboundRefused(HISTORY_UNAVAILABLE.format(provider=self._provider))
+        if len(found) > 1:
+            raise OutboundRefused(SEVERAL_READERS.format(provider=self._provider))
+        return next(iter(found))
+
+    async def _starts_session(
+        self, message: InboundMessage, event: Event, behaviour: ConnectionBehaviour,
+    ) -> bool:
+        """Whether *message*, a reply or a reaction in a thread, is the first message of its session.
+
+        The message gets its session first (:meth:`_landing_session`). The
+        engine stores the message of a turn when the turn starts, so a
+        session without messages has had no turn. A session is checked
+        once: a reply that arrives before the turn of the first one starts
+        is not the first message either.
+        """
+        if message.session_id is None:
+            message.session_id = await self._landing_session(message, event, behaviour)
+        if message.session_id in self._thread_checked:
+            return False
+        _remember(self._thread_checked, message.session_id, None, _TARGET_CACHE_MAX)
+        return not await self.router.count_session_messages(message.session_id)
+
+    def how_to_read(self, target: str) -> str:
+        """The call of ``read_channel_messages`` that reads *target*, as words for a turn.
+
+        Empty when the tool does not read the provider's messages, or when
+        no connection of the provider advertises ``history_read`` now.
+        """
+        if (
+            self._operations is None
+            or not self._operations.streams.connections(HISTORY_READ, self._provider)
+            or self._provider not in self._config().listing_channels
+        ):
+            return ""
+        return f'call read_channel_messages with channel "{self._provider}" and target "{label_text(target)}"'
+
+    def _thread_to_read(self, event: Event) -> str | None:
+        """The target of the thread that the message of *event* replies in, or ``None``.
+
+        A message with a thread whose ID is not its own ID is a reply. It
+        gives the target only when a tool can read the thread
+        (:meth:`_reads_threads`).
+        """
+        thread = event.thread
+        if thread is None or thread.id in ("", event.message.id) or not self._reads_threads(event):
+            return None
+        return f"{event.conversation.id}:{thread.id}"
+
+    def _reads_threads(self, event: Event) -> bool:
+        """Whether a tool can read the threads of the conversation of *event*.
+
+        The connection of the event advertises ``history_read``, and the
+        provider is one whose messages the ``read_channel_messages`` tool
+        reads: without that, no tool reads a thread.
+        """
+        return (
+            self._operations is not None
+            and event.connection_id in self._operations.streams.connections(HISTORY_READ, self._provider)
+            and self._provider in self._config().listing_channels
+        )
 
     # ------------------------------------------------------------------ #
     #  Connection knowledge                                                #
@@ -898,18 +1681,16 @@ class HostedChannel(BaseChannel):
     # ------------------------------------------------------------------ #
 
     def can_accept(self) -> bool:
-        """Whether the channel runs, holds no events, and has room for a turn.
+        """Whether the channel runs and has room for a turn.
 
-        The provider's switch is read per call. Turning a provider that
-        holds its events while off (Slack) off by a reload stops intake
-        until it is turned on again. A provider that does not hold them
-        never stops intake by its switch: :meth:`deliver` rejects its
-        events. Intake also stops while the engine drains: the gateway keeps
-        the events, and the next start reads them.
+        The provider's switch never stops intake: while it is off,
+        :meth:`deliver` rejects the provider's events, and the reader
+        continues with the events of the other providers. Intake stops
+        while the engine drains: the gateway keeps the events, and the next
+        start reads them.
         """
         return (
             self._running
-            and (self._switched_on() or not self._spec.hold_while_off)
             and len(self._inflight) < self._max_inflight
             and self.router.accepting_turns
         )
@@ -917,12 +1698,13 @@ class HostedChannel(BaseChannel):
     async def deliver(self, event: Event) -> Disposition:
         """Dispatch one admitted event and say what happened to it.
 
-        While the provider is switched off, and it does not hold its events,
-        each event is rejected. So is an event on a connection whose
-        capabilities name another provider: it is not remembered, and its
-        connection's behaviour does not apply.
+        While the provider is switched off, each event is rejected, and the
+        gateway removes it: a reload that switches the provider on does not
+        bring it back. So is an event on a connection whose capabilities
+        name another provider: it is not remembered, and its connection's
+        behaviour does not apply.
         """
-        if not self._spec.hold_while_off and not self._switched_on():
+        if not self._switched_on():
             return Disposition.rejected("configuration_invalid", f"{self._provider} is switched off")
         if self._foreign(event.connection_id):
             return Disposition.rejected(
@@ -955,12 +1737,12 @@ class HostedChannel(BaseChannel):
     def _target(self, event: Event, *, in_thread: bool = False) -> str:
         """The target of an event's message.
 
-        A direct conversation is one target, unless *in_thread*. Elsewhere,
-        and with *in_thread*, the target is the message's thread, which a
-        top-level message roots.
+        The target is the message's thread, which a top-level message
+        roots. A direct conversation of a provider whose direct
+        conversations have no threads is one target, unless *in_thread*.
         """
         conversation = event.conversation
-        if conversation.kind == "direct" and not in_thread:
+        if conversation.kind == "direct" and not (in_thread or self._spec.direct_threads):
             return conversation.id
         thread_id = event.thread.id if event.thread is not None else event.message.id
         return f"{conversation.id}:{thread_id}"
@@ -995,6 +1777,9 @@ class HostedChannel(BaseChannel):
         :meth:`_notification_session`). Its target is its own thread, in a
         direct conversation too, so the answer goes to that thread, and the
         session gets the session key of the thread, not of the conversation.
+        Any other reply in a thread goes on with the target of its thread,
+        when a tool can read it (:meth:`_thread_to_read`): its turn names
+        that target when the message is the first one of its session.
         """
         body = render_content(event.content)
         attachments = describe_attachments(event)
@@ -1012,9 +1797,11 @@ class HostedChannel(BaseChannel):
             "author_id": event.author.id,
             "connection_id": str(event.connection_id),
         }
+        # The text and the file names are the sender's words: the log gives
+        # their sizes only.
         logger.info(
-            "Hosted %s message in %s: %s", self._provider, target,
-            text[:80] + ("..." if len(text) > 80 else ""),
+            "Hosted %s message in %s: %d characters, %d attachments",
+            self._provider, target, len(body), len(event.attachments),
         )
         if session_id is not None:
             logger.info(
@@ -1035,36 +1822,176 @@ class HostedChannel(BaseChannel):
                 event.conversation.display_name
                 if event.conversation.kind != "direct" else ""
             ),
-        ), event, attachments=bool(event.attachments))
+            # A reply that goes to the session of the agent's own
+            # notification is written to the agent too.
+            written_to_agent=written_to_agent(event) or session_id is not None,
+        ), event, attachments=bool(event.attachments), thread=(
+            self._thread_to_read(event) if session_id is None else None
+        ))
 
-    async def _add_attachments(self, message: InboundMessage, event: Event) -> None:
-        """Read the event's attachments into the message text and images."""
+    async def _add_attachments(self, message: InboundMessage, event: Event, session_id: str) -> None:
+        """Read the event's attachments into the message text and images.
+
+        Each complete file is saved for *session_id*, the session of the
+        turn (see :meth:`_save_attachment`).
+        """
+        async def read(attachment: AttachmentReference, length: int) -> bytes | None:
+            try:
+                return await self._read_attachment(event.connection_id, _origin(event), attachment, length)
+            except OperationFailed as error:
+                logger.warning(
+                    "Hosted %s attachment %s was not read: %s", self._provider, attachment.id, _why(error),
+                )
+                return None
+
         context, blocks = await extract_attachments(
-            event.attachments, functools.partial(self._read_attachment, event),
+            event.attachments,
+            read,
+            functools.partial(self._save_attachment, session_id),
         )
         if context:
             message.text = f"{context}\n\n{message.text}" if message.text else context
         if blocks:
             message.metadata["images"] = blocks
 
-    async def _read_attachment(
-        self, event: Event, attachment: AttachmentReference, length: int,
-    ) -> bytes | None:
-        """Read up to *length* bytes of an attachment, or ``None`` on failure."""
-        if self._operations is None or self._foreign(event.connection_id):
+    async def _landing_session(
+        self, message: InboundMessage, event: Event, behaviour: ConnectionBehaviour,
+    ) -> str:
+        """The one session of the files and the turn of a message with attachments.
+
+        A reply or a reaction in a thread that a tool can read gets its
+        session here too, before its turn says whether it is the first
+        message of the session.
+        It is the session of the notification that the message replies to,
+        while that session is open. When it closed while the message waited
+        for its acknowledgement, the message goes on without it
+        (:meth:`_retarget`). Else it is the session that the message
+        continues however long it was idle (:meth:`_kept_session`). Else it
+        is the session that the router gives the message now.
+        """
+        if message.session_id is not None:
+            session = await self.router.get_session(message.session_id)
+            if session is not None and session.get("status") != "archived":
+                return message.session_id
+            self._retarget(message, event)
+        last = await self._kept_session(message, behaviour)
+        if last is not None:
+            return last
+        return await self.router.session_for_message(message)
+
+    async def _kept_session(self, message: InboundMessage, behaviour: ConnectionBehaviour) -> str | None:
+        """The session that *message* continues however long it was idle, or ``None``.
+
+        It is the last session of the message's session key, while that
+        session exists and is not archived. A message or a reaction whose
+        target has a thread always continues it: a thread keeps its session,
+        whatever the session mode of its connection. A message of a
+        conversation that is one target continues it when the connection
+        keeps sessions. With ``None``, the router gives the message its
+        session, which is a new one after the sticky period.
+        """
+        if not (behaviour.keeps_session or ":" in message.sender_id):
             return None
-        try:
-            return await self._operations.read(event.connection_id, "file_read", FileReadOperation(
-                target=AttachmentTarget(origin=_origin(event), attachment=attachment),
-                offset_bytes=0,
-                length_bytes=length,
+        return await self.router.get_last_session(message.channel_key)
+
+    async def _read_attachment(
+        self, connection: uuid.UUID, origin: MessageTarget, attachment: AttachmentReference, length: int,
+    ) -> bytes:
+        """Read up to *length* bytes of an attachment, raising OperationFailed on failure.
+
+        One read brings at most one transfer, so the file is read in ranges
+        of at most :data:`MAX_TRANSFER_BYTES` from its start. A range that
+        brings fewer bytes than it asks for ends the file. When the event
+        gives the size, *length* is not larger, so no range goes past it.
+        A read names the attachment by its ID only: its name, type, and size
+        stay here.
+        """
+        if self._operations is None or self._foreign(connection):
+            raise OperationFailed("file_read", "unavailable", local=True)
+        target = AttachmentTarget(origin=origin, attachment=AttachmentReference(id=attachment.id))
+        ranges: list[bytes] = []
+        offset = 0
+        while offset < length:
+            # The gateway refuses a range starting at EOF. For an unknown
+            # size, overlap one byte so an exact transfer also has a valid tail.
+            overlap = 1 if offset and not attachment.size_bytes else 0
+            asked = min(MAX_TRANSFER_BYTES, length - offset + overlap)
+            data = await self._operations.read(connection, "file_read", FileReadOperation(
+                target=target, offset_bytes=offset - overlap, length_bytes=asked,
             ))
-        except OperationFailed as error:
+            if overlap and data[:1] != ranges[-1][-1:]:
+                raise OperationFailed("file_read", "unavailable", local=True, detail="file changed during read")
+            ranges.append(data[overlap:])
+            offset += len(data) - overlap
+            if len(data) < asked:
+                break
+        return b"".join(ranges)
+
+    async def _save_attachment(
+        self, session_id: str, attachment: AttachmentReference, data: bytes,
+    ) -> Path | None:
+        """Save an attachment that was read in the upload directory of *session_id*.
+
+        As Telegram saves a file, it goes to
+        ``<workspace>/.uploads/<session id>/`` and into ``uploaded_files``, so
+        deleting the session deletes it. Archiving the session does not.
+        The disk name is a random ID and the extension of the file's name:
+        tools and their logs name the path, and the name is the sender's
+        text. The record keeps the safe name. Returns the path, or ``None``
+        when the save fails. A cancelled turn waits until the write and its
+        record finish, so that no file stays on disk without the record that
+        deletes it, and the channel's stop waits for them too.
+        """
+        from nerve.gateway.routes.files import session_upload_dir
+
+        directory = session_upload_dir(session_id, self._config().workspace)
+        if directory is None:
+            logger.warning("Session id %r names no upload directory; not saving", session_id)
+            return None
+        file_id = uuid.uuid4().hex[:16]
+        name = safe_file_name(attachment.name, _SAVED_FILE_NAME)
+        extension = os.path.splitext(name)[1]
+        path = directory / (file_id + (extension if _SAVED_EXTENSION.fullmatch(extension) else ""))
+        media_type = (
+            label_text(attachment.media_type) or mimetypes.guess_type(name)[0] or "application/octet-stream"
+        )
+
+        async def store() -> None:
+            await asyncio.to_thread(write_saved_file, path, data)
+            try:
+                await self.router.engine.db.save_uploaded_file(
+                    file_id=file_id,
+                    session_id=session_id,
+                    filename=name,
+                    media_type=media_type,
+                    file_type=(
+                        "image" if media_type in IMAGE_EXT_TO_MIME.values()
+                        else "pdf" if media_type == "application/pdf"
+                        else "file"
+                    ),
+                    file_size=len(data),
+                    disk_path=str(path),
+                )
+            except BaseException:
+                # Unrecorded, nothing would ever delete it.
+                path.unlink(missing_ok=True)
+                raise
+
+        saving = asyncio.ensure_future(store())
+        try:
+            await asyncio.shield(saving)
+        except asyncio.CancelledError:
+            with contextlib.suppress(Exception):
+                await asyncio.shield(saving)
+            raise
+        except Exception as error:  # noqa: BLE001 - the file keeps its metadata line
+            # An OSError text can name the path.
             logger.warning(
-                "Hosted %s attachment %s was not read: %s",
-                self._provider, attachment.name or attachment.id, _why(error),
+                "Hosted %s attachment %s was not saved: %s",
+                self._provider, attachment.id, getattr(error, "strerror", None) or type(error).__name__,
             )
             return None
+        return path
 
     async def _invoke_interaction(self, event: Event) -> Disposition:
         """Answer a notification from a button press, then settle its card.
@@ -1162,12 +2089,25 @@ class HostedChannel(BaseChannel):
             logger.warning("Hosted %s card edit failed: %s", self._provider, _why(error))
 
     async def _invoke_reaction(self, event: Event) -> Disposition:
+        """Start a turn for a reaction on a message that the channel remembers.
+
+        The turn has the target and the session key of that message. A
+        message without a thread takes a reaction only in a direct
+        conversation, where it roots its own thread when the direct
+        conversations of the provider have threads, as a top-level message
+        does (:meth:`_target`). The turn goes on with the target of the
+        thread when a tool can read it (:meth:`_reads_threads`): it names
+        that target when the reaction is the first message of its session.
+        """
         cached = self._message_cache.get((event.conversation.id, event.message.id))
         if cached is None:
             return Disposition.rejected("not_found", "the reaction is on a message without context")
         target, snippet = cached
-        if event.conversation.kind != "direct" and ":" not in target:
-            return Disposition.rejected("admission_rejected", "the reacted message has no thread")
+        if ":" not in target:
+            if event.conversation.kind != "direct":
+                return Disposition.rejected("admission_rejected", "the reacted message has no thread")
+            if self._spec.direct_threads:
+                target = f"{target}:{event.message.id}"
         name = event.reaction.name
         label = f":{name.removeprefix('custom:')}:" if name.startswith("custom:") else name
         return self._dispatch(InboundMessage(
@@ -1176,23 +2116,30 @@ class HostedChannel(BaseChannel):
             sender_id=target,
             text=f'[Reaction: {label} on message: "{snippet}"]',
             metadata={},
-        ), event)
+            written_to_agent=False,
+        ), event, thread=target if ":" in target and self._reads_threads(event) else None)
 
-    def _dispatch(self, message: InboundMessage, event: Event, *, attachments: bool = False) -> Disposition:
+    def _dispatch(
+        self, message: InboundMessage, event: Event, *, attachments: bool = False, thread: str | None = None,
+    ) -> Disposition:
         """Start the turn as a task. Acceptance does not wait for the turn.
 
         The behaviour of the event's connection goes with the message. The
         task first resolves the event's person into the message's actor.
-        With *attachments*, it also reads the event's attachments.
+        With *attachments*, it also reads the event's attachments, after the
+        reader has the acknowledgement of the event's row. *thread* is the
+        target of the thread of a reply or a reaction, when a tool can read
+        it.
         """
         if not self.can_accept():
             return Disposition.deferred(f"{self._provider} has {len(self._inflight)} turns starting")
         behaviour = self._behaviour(event)
         message.post_answer = behaviour.posts_answer
-        task = asyncio.create_task(self._run_turn(message, event, attachments, behaviour))
+        acknowledged = asyncio.Event() if attachments else None
+        task = asyncio.create_task(self._run_turn(message, event, behaviour, acknowledged, thread))
         self._inflight.add(task)
         task.add_done_callback(self._inflight.discard)
-        return Disposition.accepted()
+        return Disposition.accepted(acknowledged)
 
     def _behaviour(self, event: Event) -> ConnectionBehaviour:
         """The behaviour that the event's connection announced, else the defaults."""
@@ -1202,28 +2149,80 @@ class HostedChannel(BaseChannel):
         return capabilities.behaviour if capabilities is not None else ConnectionBehaviour()
 
     async def _run_turn(
-        self, message: InboundMessage, event: Event, attachments: bool, behaviour: ConnectionBehaviour,
+        self,
+        message: InboundMessage,
+        event: Event,
+        behaviour: ConnectionBehaviour,
+        acknowledged: asyncio.Event | None = None,
+        thread: str | None = None,
     ) -> None:
         """Run the turn of one message.
 
+        For a provider whose messages do not name their author
+        (``names_authors``), :func:`author_note` comes first of what the
+        person sent: the line that names the person who wrote the message or
+        left the reaction, then the attachments that were read, then the
+        text. So in a turn that joins the messages of several people, the
+        files of each stand under its author. While the agent may post to a
+        conversation that it names (``allow_outbound`` of the settings), the
+        line also names the target of the message (:func:`target_words`).
         When the connection does not post answers, :func:`answer_note` comes
-        first, before the attachments that were read and the text. A reply
-        to a notification goes to the session that raised it. When that
-        session closed after the check, the reply goes once more, as a
-        message without a notification (:meth:`_retarget`). For such a
-        message, when the connection keeps sessions, the turn goes to the
-        conversation's last session, if it still has one.
+        before the attachments that were read and the text. A reply
+        to a notification goes to the session that raised it. A message with
+        attachments (*acknowledged* is given) waits until the reader has the
+        acknowledgement of the event's row, then gets its session once
+        (:meth:`_landing_session`), and its files are saved for that session.
+        A reply or a reaction in a thread that a tool can read (*thread* is
+        its target) gets its session in the same way, and when it is the
+        first message of that session, :func:`thread_note` comes first of
+        all, before the answer note. Any other turn of a thread that got
+        messages which its session was not given gets :func:`unseen_note` in
+        that place: the count of the gateway's delivery
+        (``undelivered_thread_messages``) and the posts that other sessions
+        made in the thread (:meth:`ChannelRouter.take_unseen_posts`).
+        A message that has no session by then goes to the session that it
+        continues however long it was idle (:meth:`_kept_session`), if it
+        has one.
+        When the session of the message closed after the check, the message
+        goes once more, without it (:meth:`_retarget`): to the session that
+        it then continues, else to the one that the router gives it.
         """
         try:
+            person_name = _invoke_person_name(event)
             message.actor = await self.router.actor_for_principal(
                 event.admission.invoke.resolved_principal_id,
-                display_name=_invoke_person_name(event),
+                display_name=person_name,
             )
-            if attachments:
-                await self._add_attachments(message, event)
+            if acknowledged is not None:
+                await acknowledged.wait()
+                message.session_id = await self._landing_session(message, event, behaviour)
+                await self._add_attachments(message, event, message.session_id)
+            if self._spec.names_authors:
+                who = author_note(
+                    event.author, (message.actor.display_name if message.actor else None) or person_name,
+                    # The target is of use while the agent may post to a conversation that it names.
+                    target_words(self._provider, message.sender_id) if self._settings().allow_outbound else "",
+                )
+                if who:
+                    message.text = f"{who}\n{message.text}" if message.text else who
             if not behaviour.posts_answer:
                 note = answer_note(self._provider, behaviour.reply_tool)
                 message.text = f"{note}\n\n{message.text}" if message.text else note
+            # What the thread got since its last turn and its session was
+            # not given: the messages that the gateway counted, and the
+            # posts of other sessions, which the router counted.
+            unseen = event.delivery.undelivered_thread_messages if event.delivery is not None else 0
+            unseen += await self.router.take_unseen_posts(message.channel_key)
+            if thread is not None and await self._starts_session(message, event, behaviour):
+                # This note says that the turn lacks the earlier messages of
+                # the thread, so it stands alone.
+                note = thread_note(self._provider, thread, reaction=event.kind == "reaction_added")
+                message.text = f"{note}\n\n{message.text}" if message.text else note
+            elif unseen > 0:
+                note = unseen_note(unseen, self.how_to_read(message.sender_id))
+                message.text = f"{note}\n\n{message.text}" if message.text else note
+            if message.session_id is None:
+                message.session_id = await self._kept_session(message, behaviour)
             if message.session_id is not None:
                 try:
                     # A delete since the check leaves no row, and the router
@@ -1233,14 +2232,8 @@ class HostedChannel(BaseChannel):
                     await self.router.handle_message(message)
                     return
                 except SessionClosedError:
-                    logger.info(
-                        "Hosted %s: session %s closed before a reply to its notification ran; "
-                        "the reply goes to %s without it",
-                        self._provider, message.session_id, self._target(event),
-                    )
                     self._retarget(message, event)
-            if behaviour.keeps_session:
-                message.session_id = await self.router.get_last_session(message.channel_key)
+                    message.session_id = await self._kept_session(message, behaviour)
             await self.router.handle_message(message)
         except asyncio.CancelledError:
             raise
@@ -1261,12 +2254,25 @@ class HostedChannel(BaseChannel):
         _remember(self._last_inbound, target, key, _TARGET_CACHE_MAX)
 
     def _retarget(self, message: InboundMessage, event: Event) -> None:
-        """Move a reply to a notification to where a message without one goes.
+        """Move a message whose session closed to where a message without a notification goes.
 
         The message gets the session key and the target of its conversation
         or thread, and no session. A later reaction to it goes there too.
+        It is written to the agent only as its event says
+        (:func:`written_to_agent`): the session of a notification does not
+        take it any more. A reaction has the session key and the target of
+        the message that it is on, and keeps them: it only loses the session.
         """
+        if event.kind != "message":
+            message.session_id = None
+            return
+        message.written_to_agent = written_to_agent(event)
         target = self._target(event)
+        logger.info(
+            "Hosted %s: session %s closed before the turn of its message ran; "
+            "the message goes to %s without it",
+            self._provider, message.session_id, target,
+        )
         key = (event.conversation.id, event.message.id)
         message.channel_key, message.sender_id, message.session_id = f"{self._provider}:{target}", target, None
         if key in self._message_cache:
@@ -1375,4 +2381,14 @@ class HostedChannel(BaseChannel):
         return Disposition.accepted()
 
 
-__all__ = ["HostedChannel", "answer_note", "describe_attachments", "render_content"]
+__all__ = [
+    "HostedChannel",
+    "MessagesRead",
+    "answer_note",
+    "author_note",
+    "describe_attachments",
+    "describe_author",
+    "render_content",
+    "thread_note",
+    "written_to_agent",
+]

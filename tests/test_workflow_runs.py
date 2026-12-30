@@ -34,12 +34,16 @@ from nerve.agent.tools.handlers.workflow_runs import (
     workflow_run_status_handler,
 )
 from nerve.agent.tools.registry import ToolContext
-from nerve.config import NerveConfig
+from nerve.config import _CODEX_SANDBOX_MODES, NerveConfig
 from nerve.db.usage import estimate_turn_cost
 from nerve.identity import Actor, attribution_for
 from nerve.workflows.service import (
+    _SANDBOX_MODES,
+    ENGINE_ANTIGRAVITY,
+    ENGINE_BACKENDS,
     ENGINE_CLAUDE,
     ENGINE_CODEX,
+    PRICED_ENGINES,
     WorkflowRunError,
     WorkflowRunService,
 )
@@ -106,6 +110,7 @@ def _make_engine(db) -> MagicMock:
     engine.get_live_workflow_tokens = MagicMock(return_value=0)
     engine.has_live_background_tasks = MagicMock(return_value=False)
     engine.get_codex_ultracode_run_ids = MagicMock(return_value=None)
+    engine.get_live_turn_cost = MagicMock(return_value=0.0)
     engine.add_stop_listener = MagicMock()
     engine.watch_turns = lambda sid: contextlib.nullcontext(TurnWatch(TurnOutcome()))
     engine.notification_service = MagicMock()
@@ -162,6 +167,40 @@ async def test_background_run_result_taken_from_final_auto_turn(db, engine, serv
     assert result_md.read_text(encoding="utf-8") == "FINAL: the real verdict"
 
 
+@pytest.mark.asyncio
+async def test_background_run_preview_is_final_text_block(db, engine, service):
+    """For a background run, the preview comes from the auto-turn message's
+    last text block, and the stored result stays its full content."""
+    service.config.workflows.poll_interval_seconds = 1
+    calls = {"n": 0}
+
+    def _bg(session_id: str) -> bool:
+        calls["n"] += 1
+        return calls["n"] <= 1  # busy exactly once, then quiescent
+
+    engine.has_live_background_tasks = MagicMock(side_effect=_bg)
+    engine.run = AsyncMock(return_value="opening message only")
+    run = await service.start_run(ENGINE_CLAUDE, {"prompt": "p"}, 1.0)
+    session_id = f"workflow:{run['id']}"
+    deadline = time.monotonic() + 5
+    while await db.get_session(session_id) is None:
+        assert time.monotonic() < deadline, "leg session never appeared"
+        await asyncio.sleep(0.01)
+    content = "The agents are done. I collect their results.FINAL: 3 of 3 passed."
+    blocks = [
+        {"type": "text", "content": "The agents are done. I collect their results."},
+        _tool_block("t1"),
+        {"type": "text", "content": "FINAL: 3 of 3 passed."},
+    ]
+    await db.add_message(session_id, "assistant", content, blocks=blocks, actor=None)
+    await _drain(service, timeout=20)
+    fresh = await db.get_workflow_run(run["id"])
+    assert fresh["status"] == "done"
+    assert fresh["result"] == content
+    bodies = [c.kwargs["body"] for c in _notif_calls(engine) if "finished" in c.kwargs["title"]]
+    assert len(bodies) == 1 and bodies[0].endswith("\n\nFINAL: 3 of 3 passed.")
+
+
 async def _seed_running(db, run_id: str, budget, engine_kind: str = ENGINE_CLAUDE) -> str:
     """Insert a running run wired to a real session row; returns session id.
 
@@ -186,6 +225,14 @@ async def _seed_running(db, run_id: str, budget, engine_kind: str = ENGINE_CLAUD
 
 def _notif_calls(engine) -> list:
     return engine.notification_service.send_notification.call_args_list
+
+
+def _tool_block(tool_use_id: str) -> dict:
+    """A tool block as the engine stores it in a message's ``blocks``."""
+    return {
+        "type": "tool_call", "tool": "Bash", "input": {"command": "ls"},
+        "tool_use_id": tool_use_id, "result": "a.txt", "is_error": False,
+    }
 
 
 @pytest_asyncio.fixture
@@ -331,6 +378,17 @@ class TestWorkflowRunStore:
         ) is True
         run = await db.get_workflow_run("wfr-upd00001")
         assert run["spent_usd"] == 1.25
+
+    async def test_update_with_expect_status(self, db):
+        await db.create_workflow_run("wfr-upd00002", ENGINE_CLAUDE, {"prompt": "p"}, 1.0)
+        assert await db.update_workflow_run(
+            "wfr-upd00002", {"spent_usd": 1.5}, expect_status="running",
+        ) is False
+        assert (await db.get_workflow_run("wfr-upd00002"))["spent_usd"] == 0.0
+        assert await db.update_workflow_run(
+            "wfr-upd00002", {"spent_usd": 1.5}, expect_status="pending",
+        ) is True
+        assert (await db.get_workflow_run("wfr-upd00002"))["spent_usd"] == 1.5
 
 
 # --------------------------------------------------------------------------- #
@@ -485,6 +543,87 @@ class TestExecute:
         result_md = Path(fresh["journal_dir"]) / "result.md"
         assert result_md.read_text(encoding="utf-8") == "final answer"
         assert any("finished" in c.kwargs["title"] for c in _notif_calls(engine))
+
+    async def _finished_body(self, service, db, engine, text: str, blocks: list | None) -> str:
+        """Run once; engine.run persists ``text``/``blocks`` as the assistant
+        message, as the real engine does. Returns the "finished" body."""
+
+        async def _run(*, session_id: str, **_kwargs):
+            await db.add_message(session_id, "assistant", text, blocks=blocks, actor=None)
+            return text
+
+        engine.run = AsyncMock(side_effect=_run)
+        run = await service.start_run(ENGINE_CLAUDE, {"prompt": "p"}, 5.0)
+        await _drain(service)
+        fresh = await db.get_workflow_run(run["id"])
+        assert fresh["result"] == text  # the stored result stays the full text
+        bodies = [c.kwargs["body"] for c in _notif_calls(engine) if "finished" in c.kwargs["title"]]
+        assert len(bodies) == 1
+        return bodies[0]
+
+    async def test_finished_notification_shows_text_after_last_tool_call(
+        self, service, db, engine,
+    ):
+        """Progress messages come first in the result; the notification shows
+        the final text block, so the preview holds the run's answer."""
+        progress = "I will read the files and then write the report. " * 8
+        answer = "Report written: 2 findings."
+        blocks = [
+            {"type": "text", "content": progress},
+            _tool_block("t1"),
+            {"type": "text", "content": "Now I check the second file."},
+            _tool_block("t2"),
+            {"type": "text", "content": answer},
+        ]
+        body = await self._finished_body(
+            service, db, engine, progress + "Now I check the second file." + answer, blocks,
+        )
+        assert body.endswith(f"\n\n{answer}")
+        assert "I will read" not in body
+
+    async def test_finished_notification_skips_blank_and_tool_blocks(self, service, db, engine):
+        """A whitespace-only text block and a tool block after the answer are
+        skipped: the preview is the last text block with content."""
+        answer = "Report written: 2 findings."
+        blocks = [
+            {"type": "text", "content": "I will read the files."},
+            _tool_block("t1"),
+            {"type": "text", "content": answer},
+            _tool_block("t2"),
+            {"type": "text", "content": "  \n"},
+        ]
+        body = await self._finished_body(
+            service, db, engine, "I will read the files." + answer + "  \n", blocks,
+        )
+        assert body.endswith(f"\n\n{answer}")
+
+    async def test_finished_notification_falls_back_to_full_text(self, service, db, engine):
+        """No text block: the start of the full result, as before."""
+        long_text = "word " * 100
+        body = await self._finished_body(service, db, engine, long_text, None)
+        assert body.endswith("\n\n" + " ".join(long_text.split())[:300] + "…")
+
+    async def test_finished_notification_when_message_read_fails(
+        self, service, db, engine, monkeypatch,
+    ):
+        """A failed read of the final message falls back to the turn text for
+        both the stored result and the preview."""
+        monkeypatch.setattr(db, "get_messages", AsyncMock(side_effect=RuntimeError("db down")))
+        run = await service.start_run(ENGINE_CLAUDE, {"prompt": "p"}, 5.0)
+        await _drain(service)
+        fresh = await db.get_workflow_run(run["id"])
+        assert fresh["status"] == "done"
+        assert fresh["result"] == "final answer"
+        bodies = [c.kwargs["body"] for c in _notif_calls(engine) if "finished" in c.kwargs["title"]]
+        assert len(bodies) == 1 and bodies[0].endswith("\n\nfinal answer")
+
+    async def test_finished_notification_ignores_block_not_in_result(self, service, db, engine):
+        """A text block that is not part of the recorded result is not shown."""
+        body = await self._finished_body(
+            service, db, engine, "the recorded result",
+            [{"type": "text", "content": "something else"}],
+        )
+        assert body.endswith("\n\nthe recorded result")
 
     async def test_leg_is_nested_and_named_after_origin_session(self, service, db, engine):
         """The leg nests under the session the run was started from AND is
@@ -886,6 +1025,123 @@ class TestWorkflowRunTools:
         )
         assert "No workflow runs with status 'done'" in none_match.content[0]["text"]
 
+    # -- per-run Codex sandbox ------------------------------------------ #
+
+    @pytest.mark.parametrize(
+        ("configured", "requested"),
+        [
+            ("danger-full-access", "workspace-write"),
+            ("danger-full-access", "read-only"),
+            ("workspace-write", "read-only"),
+            ("workspace-write", "workspace-write"),
+        ],
+    )
+    async def test_start_tightens_the_sandbox(
+        self, tool_service, db, engine, configured, requested,
+    ):
+        tool_service.config.codex.sandbox = configured
+        result = await workflow_run_start_handler(_ctx(db, engine), {
+            "engine": "codex-ultracode",
+            "prompt": "review the change",
+            "budget_usd": 3.0,
+            "sandbox": requested,
+        })
+        assert not result.is_error, result.content[0]["text"]
+        runs = await db.list_workflow_runs()
+        assert runs[0]["spec"]["sandbox"] == requested
+        await _drain(tool_service)
+        call = engine.sessions.get_or_create.call_args
+        assert call.kwargs["metadata"] == {"codex_sandbox": requested}
+
+    @pytest.mark.parametrize(
+        ("configured", "requested"),
+        [
+            ("workspace-write", "danger-full-access"),
+            ("read-only", "workspace-write"),
+            ("read-only", "danger-full-access"),
+        ],
+    )
+    async def test_start_refuses_a_looser_sandbox(
+        self, tool_service, db, engine, configured, requested,
+    ):
+        tool_service.config.codex.sandbox = configured
+        result = await workflow_run_start_handler(_ctx(db, engine), {
+            "engine": "codex-ultracode",
+            "prompt": "review the change",
+            "budget_usd": 3.0,
+            "sandbox": requested,
+        })
+        assert result.is_error
+        assert "less restrictive than codex.sandbox" in result.content[0]["text"]
+        assert await db.list_workflow_runs() == []
+
+    async def test_start_refuses_a_sandbox_when_the_configured_one_is_unknown(
+        self, tool_service, db, engine,
+    ):
+        # An inactive codex section can load with an invalid mode.
+        tool_service.config.codex.sandbox = "workspace_write"
+        result = await workflow_run_start_handler(_ctx(db, engine), {
+            "engine": "codex-ultracode",
+            "prompt": "p",
+            "budget_usd": 3.0,
+            "sandbox": "read-only",
+        })
+        assert result.is_error
+        assert "is not one of" in result.content[0]["text"]
+        assert await db.list_workflow_runs() == []
+
+    @pytest.mark.parametrize("args", [{}, {"sandbox": ""}])
+    async def test_start_without_sandbox_uses_the_configured_one(
+        self, tool_service, db, engine, args,
+    ):
+        tool_service.config.codex.sandbox = "workspace-write"
+        result = await workflow_run_start_handler(_ctx(db, engine), {
+            "engine": "codex-ultracode", "prompt": "p", "budget_usd": 3.0, **args,
+        })
+        assert not result.is_error, result.content[0]["text"]
+        assert "sandbox" not in (await db.list_workflow_runs())[0]["spec"]
+        await _drain(tool_service)
+        assert engine.sessions.get_or_create.call_args.kwargs["metadata"] is None
+
+    async def test_start_refuses_a_sandbox_for_claude(self, tool_service, db, engine):
+        result = await workflow_run_start_handler(_ctx(db, engine), {
+            "engine": "claude-workflow",
+            "prompt": "p",
+            "budget_usd": 3.0,
+            "sandbox": "read-only",
+        })
+        assert result.is_error
+        assert "only supported for codex-ultracode" in result.content[0]["text"]
+        assert await db.list_workflow_runs() == []
+
+    async def test_service_default_does_not_cap(self, service):
+        """A caller that takes the mode from operator config (the review-loop
+        verifier) can still run a leg looser than codex.sandbox."""
+        service.config.codex.sandbox = "workspace-write"
+        run = await service.start_run(
+            ENGINE_CODEX, {"prompt": "p", "sandbox": "danger-full-access"}, 5.0,
+        )
+        assert run["spec"]["sandbox"] == "danger-full-access"
+        await _drain(service)
+
+    @pytest.mark.parametrize(
+        ("configured", "spec_sandbox"),
+        [("danger-full-access", "workspace-write"), ("read-only", "")],
+    )
+    async def test_a_sandboxed_codex_run_is_told_not_to_start_ultracode(
+        self, service, engine, configured, spec_sandbox,
+    ):
+        service.config.codex.sandbox = configured
+        spec = {"prompt": "p", **({"sandbox": spec_sandbox} if spec_sandbox else {})}
+        await service.start_run(ENGINE_CODEX, spec, 5.0)
+        await _drain(service)
+        message = engine.run.call_args.kwargs["user_message"]
+        assert "Do not start Ultracode runs" in message
+        assert "Orchestrate with Ultracode" not in message
+
+    def test_sandbox_modes_match_the_codex_config(self):
+        # The cap compares positions in this tuple: same modes, same order.
+        assert _SANDBOX_MODES == _CODEX_SANDBOX_MODES
 
 # --------------------------------------------------------------------------- #
 #  Review-fix regressions (adversarial review pass, 2026-07)                   #
@@ -1075,3 +1331,226 @@ class TestReviewRegressions:
         }
         cost = service._journal_cost(journal, run)
         assert cost > 0  # aggregate priced with the default codex model
+
+
+# --------------------------------------------------------------------------- #
+#  antigravity-agent runs                                                      #
+# --------------------------------------------------------------------------- #
+
+
+@pytest.mark.asyncio
+class TestAntigravityEngine:
+    async def test_antigravity_engine_uses_antigravity_backend(self, service, db, engine):
+        run = await service.start_run(
+            ENGINE_ANTIGRAVITY, {"prompt": "audit the samples"}, 5.0,
+        )
+        await _drain(service)
+
+        call = engine.sessions.get_or_create.call_args
+        assert call.kwargs["backend"] == "antigravity"
+        assert call.kwargs["model"] == service.config.antigravity.model
+        assert call.kwargs["metadata"] is None
+        assert (await db.get_workflow_run(run["id"]))["status"] == "done"
+        message = engine.run.call_args.kwargs["user_message"]
+        assert "Do the work in this session" in message
+        assert "Ultracode" not in message
+        assert "Workflow tool" not in message
+        assert engine.run.call_args.kwargs["model"] == service.config.antigravity.model
+
+    async def test_antigravity_unpriced_model_fails_closed(self, service, db):
+        with pytest.raises(WorkflowRunError, match=r"antigravity\.pricing"):
+            await service.start_run(
+                ENGINE_ANTIGRAVITY,
+                {"prompt": "p", "model": "gemini-unknown-x"},
+                budget_usd=5.0,
+            )
+        assert await db.list_workflow_runs() == []
+        # An unbudgeted run has nothing to meter, as for Codex.
+        service.config.workflows.allow_unbudgeted = True
+        run = await service.start_run(
+            ENGINE_ANTIGRAVITY, {"prompt": "p", "model": "gemini-unknown-x"}, None,
+        )
+        assert run["budget_usd"] is None
+        await _drain(service)
+
+    async def test_antigravity_default_model_is_priced(self, service):
+        run = await service.start_run(ENGINE_ANTIGRAVITY, {"prompt": "p"}, 5.0)
+        assert run["id"].startswith("wfr-")
+        await _drain(service)
+
+    async def test_antigravity_run_refuses_a_sandbox(self, service, db):
+        with pytest.raises(
+            WorkflowRunError, match="only supported for codex-ultracode runs",
+        ):
+            await service.start_run(
+                ENGINE_ANTIGRAVITY, {"prompt": "p", "sandbox": "read-only"}, 5.0,
+            )
+        assert await db.list_workflow_runs() == []
+
+    async def test_refresh_spend_uses_live_antigravity_cost(
+        self, service, db, engine, tmp_path,
+    ):
+        # An Ultracode runs directory exists, so a run sent down the Codex
+        # path would ask for its run ids.
+        service.config.codex.home_dir = str(tmp_path / "codex-home")
+        (tmp_path / "codex-home" / "ultracode" / "runs").mkdir(parents=True)
+        session_id = await _seed_running(db, "wfr-aglive01", 50.0, ENGINE_ANTIGRAVITY)
+        await db.record_turn_usage(
+            session_id, 100, 50, 0, 0, 200000,
+            cost_usd=1.0, cost_basis="api_billed",
+        )
+        engine.get_live_turn_cost = MagicMock(return_value=0.75)
+        engine.is_session_running = MagicMock(return_value=True)
+
+        assert await service._refresh_spend("wfr-aglive01") == pytest.approx(1.75)
+        engine.get_live_turn_cost.assert_called_with(session_id)
+        engine.get_codex_ultracode_run_ids.assert_not_called()
+        run = await db.get_workflow_run("wfr-aglive01")
+        assert run["spent_usd"] == pytest.approx(1.75)
+
+        # final=True and a finished turn: the recorded cost only.
+        assert await service._refresh_spend("wfr-aglive01", final=True) == pytest.approx(1.0)
+        engine.is_session_running = MagicMock(return_value=False)
+        assert await service._refresh_spend("wfr-aglive01") == pytest.approx(1.0)
+
+    @pytest.mark.parametrize("ending", ["raises", "turn_failed", "cost_recorded"])
+    async def test_failed_run_keeps_its_metered_spend(self, service, db, engine, ending):
+        async def run_then_die(**kwargs):
+            session_id = kwargs["session_id"]
+            run_id = session_id.removeprefix("workflow:")
+            # A monitor tick while the turn runs meters the live cost.
+            engine.is_session_running = MagicMock(return_value=True)
+            engine.get_live_turn_cost = MagicMock(return_value=0.6)
+            assert await service._refresh_spend(run_id) == pytest.approx(0.6)
+            # The engine dropped the dead client; the turn has not ended yet.
+            engine.get_live_turn_cost = MagicMock(return_value=0.0)
+            assert await service._refresh_spend(run_id) == pytest.approx(0.0)
+            engine.is_session_running = MagicMock(return_value=False)
+            if ending == "cost_recorded":
+                # A failed turn that did record its cost: the recorded figure wins.
+                await db.record_turn_usage(
+                    session_id, 100, 50, 0, 0, 200000, cost_usd=1.0, cost_basis="api_billed",
+                )
+            if ending == "raises":
+                raise RuntimeError("antigravity harness died mid-turn")
+            return ""
+
+        engine.run = AsyncMock(side_effect=run_then_die)
+        if ending != "raises":
+            engine.watch_turns = lambda sid: contextlib.nullcontext(
+                TurnWatch(TurnOutcome("failed", "antigravity harness died mid-turn"))
+            )
+        run = await service.start_run(ENGINE_ANTIGRAVITY, {"prompt": "p"}, 5.0)
+        await _drain(service)
+        fresh = await db.get_workflow_run(run["id"])
+        assert fresh["status"] == "failed"
+        assert fresh["spent_usd"] == pytest.approx(1.0 if ending == "cost_recorded" else 0.6)
+
+    @pytest.mark.parametrize("ending", ["raises", "turn_failed"])
+    async def test_failed_settlement_survives_a_tick_before_the_transition(
+        self, service, db, engine, monkeypatch, ending,
+    ):
+        async def run_then_die(**kwargs):
+            run_id = kwargs["session_id"].removeprefix("workflow:")
+            engine.is_session_running = MagicMock(return_value=True)
+            engine.get_live_turn_cost = MagicMock(return_value=0.6)
+            assert await service._refresh_spend(run_id) == pytest.approx(0.6)
+            engine.is_session_running = MagicMock(return_value=False)
+            engine.get_live_turn_cost = MagicMock(return_value=0.0)
+            if ending == "raises":
+                raise RuntimeError("antigravity harness died mid-turn")
+            return ""
+
+        real_transition = db.transition_workflow_run
+        in_gap = []
+
+        async def tick_then_transition(run_id, to_status, *args, **kwargs):
+            if to_status == "failed":
+                # A monitor tick lands between the settlement and the transition.
+                await service._refresh_spend(run_id)
+                in_gap.append((await db.get_workflow_run(run_id))["spent_usd"])
+            return await real_transition(run_id, to_status, *args, **kwargs)
+
+        monkeypatch.setattr(db, "transition_workflow_run", tick_then_transition)
+        engine.run = AsyncMock(side_effect=run_then_die)
+        if ending != "raises":
+            engine.watch_turns = lambda sid: contextlib.nullcontext(
+                TurnWatch(TurnOutcome("failed", "antigravity harness died mid-turn"))
+            )
+        run = await service.start_run(ENGINE_ANTIGRAVITY, {"prompt": "p"}, 5.0)
+        await _drain(service)
+        # The tick did write 0 in the gap (else this test proves nothing).
+        assert in_gap == [pytest.approx(0.0)]
+        fresh = await db.get_workflow_run(run["id"])
+        assert fresh["status"] == "failed"
+        assert fresh["spent_usd"] == pytest.approx(0.6)
+
+    async def test_refresh_spend_never_writes_a_finished_run(
+        self, service, db, engine, monkeypatch,
+    ):
+        await _seed_running(db, "wfr-agstr01", 5.0, ENGINE_ANTIGRAVITY)
+        # An earlier tick metered 0.6; this tick computes 0 and must not land.
+        await db.update_workflow_run("wfr-agstr01", {"spent_usd": 0.6})
+        engine.is_session_running = MagicMock(return_value=True)
+        engine.get_live_turn_cost = MagicMock(return_value=0.0)
+        real_cost = db.get_session_effective_cost
+        calls = 0
+
+        async def settle_then_cost(session_id):
+            # The failure path settles the run while the tick awaits the cost.
+            nonlocal calls
+            calls += 1
+            if calls == 1:
+                await db.transition_workflow_run(
+                    "wfr-agstr01", "failed", expect=("running",), spent_usd=0.6,
+                )
+            return await real_cost(session_id)
+
+        monkeypatch.setattr(db, "get_session_effective_cost", settle_then_cost)
+        await service._refresh_spend("wfr-agstr01")
+        run = await db.get_workflow_run("wfr-agstr01")
+        assert run["status"] == "failed"
+        assert run["spent_usd"] == pytest.approx(0.6)
+
+    async def test_tick_kills_antigravity_run_mid_turn(self, service, db, engine):
+        session_id = await _seed_running(db, "wfr-agkill01", 2.0, ENGINE_ANTIGRAVITY)
+        engine.is_session_running = MagicMock(return_value=True)
+
+        def warn_calls():
+            return [c for c in _notif_calls(engine) if "% of budget" in c.kwargs["title"]]
+
+        # No turn has ended yet, so nothing is recorded: the live cost alone
+        # warns at 80% and stops the run at 100%.
+        engine.get_live_turn_cost = MagicMock(return_value=1.7)
+        await service._tick()
+        run = await db.get_workflow_run("wfr-agkill01")
+        assert run["status"] == "running"
+        assert run["warned_at"]
+        assert len(warn_calls()) == 1
+
+        engine.get_live_turn_cost = MagicMock(return_value=2.5)
+        await service._tick()
+        run = await db.get_workflow_run("wfr-agkill01")
+        assert run["status"] == "budget_exhausted"
+        assert run["spent_usd"] == pytest.approx(2.5)
+        assert len(warn_calls()) == 1
+        await asyncio.gather(*list(service._kill_tasks))
+        engine.stop_session.assert_awaited_once_with(
+            session_id,
+            attribution=attribution_for(db.system_actor, _RUN_STARTER.actor_id),
+        )
+
+
+def test_engine_enums_match_engine_backends():
+    from nerve.agent.tools.handlers.review_loops import REVIEW_LOOP_START_SCHEMA
+    from nerve.agent.tools.handlers.workflow_runs import WORKFLOW_RUN_START_SCHEMA
+    from nerve.cli import workflow_start
+
+    kinds = sorted(ENGINE_BACKENDS)
+    assert sorted(WORKFLOW_RUN_START_SCHEMA["properties"]["engine"]["enum"]) == kinds
+    props = REVIEW_LOOP_START_SCHEMA["properties"]
+    assert sorted(props["implementer_engine"]["enum"]) == kinds
+    assert sorted(props["verifier_engine"]["enum"]) == kinds
+    option = next(p for p in workflow_start.params if p.name == "engine_kind")
+    assert sorted(option.type.choices) == kinds
+    assert set(PRICED_ENGINES) == set(ENGINE_BACKENDS) - {ENGINE_CLAUDE}

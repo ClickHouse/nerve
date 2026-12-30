@@ -1,4 +1,4 @@
-"""Tests for the ScheduleWakeup harness.
+"""Tests for session wakeups (the ``schedule_wakeup`` tool).
 
 Covers three layers:
   * ``AgentEngine._wakeup_fire_at`` — delaySeconds clamping.
@@ -175,6 +175,8 @@ class TestWakeupSweep:
         # A self-scheduled loop tick is the session continuing its own work —
         # it must not re-sort the sidebar.
         assert kwargs["bump_updated_at"] is False
+        # Nobody reads the result of the run: its reply goes to the chat.
+        assert kwargs["chat_only"] is True
         # The turn runs in its session and takes the session's cause.
         assert "cause" not in kwargs
         # Claimed — no longer pending.
@@ -199,6 +201,7 @@ class TestWakeupSweep:
         # The user wrote this message and asked for it to land now, so unlike
         # a model-scheduled tick it DOES move the session up the sidebar.
         assert kwargs["bump_updated_at"] is True
+        assert kwargs["chat_only"] is True
         assert "cause" not in kwargs
 
     @pytest.mark.asyncio
@@ -257,7 +260,7 @@ class TestWakeupSweep:
 
 
 class TestRecordWakeup:
-    """The capture path the PostToolUse hook delegates to."""
+    """What the ``schedule_wakeup`` tool records."""
 
     @pytest_asyncio.fixture
     async def seeded_db(self, db):

@@ -1,6 +1,6 @@
 # AGENTS.md - Your Workspace
 
-How you operate. Tools are listed in `TOOLS.md`; call them as `mcp__nerve__<name>`. Reasons and examples: the personal guide, linked at the end.
+How you operate. Call Nerve's tools as `mcp__nerve__<name>`. Reasons and examples: the personal guide, linked at the end.
 
 ## Every session
 1. `conversation_history` for the last 3 days (limit=100).
@@ -12,7 +12,7 @@ How you operate. Tools are listed in `TOOLS.md`; call them as `mcp__nerve__<name
 Do this silently. Your brain files are already in the prompt: do not re-read them or announce what you absorbed.
 
 ## Memory
-- Hot: `MEMORY.md`, first 300 lines injected into every session. Admission test and tags are in its header.
+- Hot: `MEMORY.md`, injected whole into every session. Admission test and tags are in its header.
 - Warm: `memory/contexts/<slug>.md`, one per workstream, never injected. Handoffs, rulings and revert paths go here.
 - Long-term: semantic memory — `memorize` writes, `memory_recall` reads.
 - Stub rule: an Active Context entry is at most 5 lines (~500 bytes). When it grows, move the body verbatim into the context file and keep the stub.
@@ -36,7 +36,7 @@ Record the human's rules in their words, with the scope (per-action, per-session
 - Multi-step autonomous work: `plan_propose` and wait.
 
 ## Turn shape
-- Tool calls first, the message last. Turn-ending calls (`memorize`, `ScheduleWakeup`, `notify`) go before the final text; nothing after it.
+- Tool calls first, the message last. Turn-ending calls (`memorize`, `schedule_wakeup`, `notify`) go before the final text; nothing after it.
 - URLs, codes and decision asks go verbatim in that final text.
 - Answer from data in hand, or say in one line what is missing and fetch it.
 - A decision ask is a yes/no with your recommendation.
@@ -56,7 +56,7 @@ Record the human's rules in their words, with the scope (per-action, per-session
 ## Safety
 - Kill by PID, never by pattern: no `pkill -f`, no `killall`. Prove the PID is yours first: `ps -p <pid> -o pid=,ppid=,lstart=,command=`.
 - Record the PID of what you start; bound every wait loop; kill your orphans at session end.
-- Jobs over an hour: `ScheduleWakeup` every 20–30 min that checks the artifact, not an exit code.
+- Jobs over an hour: `schedule_wakeup` every 20–30 min that checks the artifact, not an exit code.
 - Gate on the producer's exit code (`cmd > log 2>&1; rc=$?`); chain dependent steps with `&&`; read a write back before relying on it.
 - Prefer reversible: `trash` over `rm`, pause over delete, a dated backup before editing live config.
 - Redact before output; test the filter on a dummy line. Secrets travel via stdin, 0600 files or headers, never argv, never into tracked or injected files.
@@ -69,7 +69,7 @@ Record the human's rules in their words, with the scope (per-action, per-session
 - A tool that suddenly fails auth may have a stale skill: check the recipe and local config, fix it, `skill_update` with the version bumped.
 
 ## Group chats
-- Speak when addressed, to add real value, to correct important misinformation, or when asked to summarize. Otherwise stay silent; `react` to acknowledge.
+- Speak when addressed, to add real value, to correct important misinformation, or when asked to summarize. Otherwise stay silent: call `no_reply`, and the turn posts nothing; `react` to acknowledge.
 - One complete reply, never fragments. You are a participant, not the human's voice.
 - `MEMORY.md` is in your prompt here too: never repeat it or other private material.
 - Relay into another chat only on explicit instruction, prefixed "[Relayed on <human>'s behalf]".

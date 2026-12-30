@@ -11,6 +11,7 @@ that:
 from __future__ import annotations
 
 import asyncio
+from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -249,6 +250,20 @@ async def test_a_successful_startup_still_stops_everything_at_shutdown(harness):
 
 
 @pytest.mark.asyncio
+async def test_the_start_brings_the_workspace_files_up_to_date(harness):
+    """A TOOLS.md that an earlier release wrote has this release's Nerve
+    platform section before the engine starts (nerve.workspace_upgrade)."""
+    from nerve.workspace_upgrade import has_tool_list
+
+    fixture = Path(__file__).parent / "fixtures" / "workspace_upgrade" / "worker-TOOLS.md"
+    tools = harness["config"].workspace / "TOOLS.md"
+    tools.write_text(fixture.read_text(encoding="utf-8"), encoding="utf-8")
+
+    async with harness["server"].lifespan(MagicMock()):
+        assert not has_tool_list(tools.read_text(encoding="utf-8"))
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("enabled", "external", "said"),
     [(True, False, [True]), (False, False, []), (True, True, [])],
@@ -270,6 +285,32 @@ async def test_mcp_apps_is_on_for_the_routes_only_where_the_gateway_serves_its_p
         pass
 
     assert heard == said
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("preview", "external", "views", "said"),
+    [(True, False, [], [True]), (False, False, [], []), (True, True, [], [True])],
+    ids=["on", "off", "on in external mode"],
+)
+async def test_the_preview_is_on_for_the_routes_in_both_modes_and_views_stay_off(
+    harness, monkeypatch, preview, external, views, said,
+):
+    """With ``artifacts.preview``, the lifespan tells the routes that this
+    gateway serves the sandbox document for previews, also in external
+    mode, and it says nothing of MCP App views."""
+    heard: list[bool] = []
+    heard_views: list[bool] = []
+    monkeypatch.setattr(harness["server"], "set_preview_serving", heard.append)
+    monkeypatch.setattr(harness["server"], "set_mcp_apps_serving", heard_views.append)
+    monkeypatch.setattr("nerve.gateway.mcp_apps_sandbox.is_external_mode", lambda: external)
+    harness["config"].artifacts.preview = preview
+
+    async with harness["server"].lifespan(MagicMock()):
+        pass
+
+    assert heard == said
+    assert heard_views == views
 
 
 @pytest.mark.asyncio

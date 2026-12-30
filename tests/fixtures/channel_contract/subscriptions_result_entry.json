@@ -1,0 +1,23 @@
+{
+  "version": "1",
+  "kind": "subscriptions",
+  "request_id": "n-28",
+  "payload": {
+    "subscriptions": {
+      "version": "1",
+      "sources": [
+        {
+          "provider": "example",
+          "filters": {},
+          "schemas": [
+            "example.note/1"
+          ]
+        },
+        {
+          "provider": "subscriptions_result",
+          "filters": {}
+        }
+      ]
+    }
+  }
+}

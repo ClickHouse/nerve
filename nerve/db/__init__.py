@@ -23,13 +23,25 @@ async def get_db() -> Database:
     return _db
 
 
-async def init_db(db_path: Path | None = None, workspace: Path | None = None) -> Database:
+def connection_settings(config) -> dict:
+    """The :class:`Database` settings a config asks for (its ``database`` section)."""
+    return {
+        "read_connections": config.database.read_connections,
+        "slow_statement_seconds": config.database.slow_statement_seconds,
+    }
+
+
+async def init_db(
+    db_path: Path | None = None, workspace: Path | None = None, **settings,
+) -> Database:
     """Initialize the global database.
 
     Args:
         db_path: Path to the SQLite file. Defaults to ``~/.nerve/nerve.db``.
         workspace: Workspace root for resolving task file paths during FTS
             reseed. When omitted, the DB falls back to the DB's parent dir.
+        settings: ``read_connections`` and ``slow_statement_seconds`` of
+            :class:`Database` (the ``database`` section of the config).
 
     The global is set only after ``connect()`` succeeds, so ``get_db()`` never
     returns a database that failed to open or migrate.
@@ -37,7 +49,7 @@ async def init_db(db_path: Path | None = None, workspace: Path | None = None) ->
     global _db
     if db_path is None:
         db_path = paths.db_path()
-    db = Database(db_path, workspace=workspace)
+    db = Database(db_path, workspace=workspace, **settings)
     await db.connect()
     _db = db
     return _db
@@ -74,5 +86,6 @@ __all__ = [
     "get_db",
     "init_db",
     "close_db",
+    "connection_settings",
     "global_system_actor_id",
 ]

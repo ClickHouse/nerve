@@ -74,9 +74,18 @@ class CronJob:
     description: str = ""
     model: str = ""  # Override model; empty = use config default
     effort: str = ""  # Override reasoning effort (low/medium/high/xhigh/max); empty = source default (cron_effort)
+    # Agent backend for this job's sessions: "claude", "codex" or
+    # "antigravity"; empty = agent.cron_backend. With a backend and no model,
+    # the job runs that backend's cron model. A persistent job whose backend
+    # changes starts a new chat: a session never changes its backend.
+    backend: str = ""
     # Per-job prompt-cache TTL override: "5m", "1h" or "auto"; empty = use
     # agent.cache_ttl from config. See nerve/agent/cache_policy.py.
     cache_ttl: str = ""
+    # Per-job context window of a Claude session, as written: `400k`, `1M`
+    # or a number of tokens; empty = agent.context_window from config, else
+    # the CLI's own choice. See nerve/agent/context_window.py.
+    context_window: str = ""
     session_mode: str = "isolated"  # "isolated" (new session per run) or "persistent" (reuse context)
     context_rotate_hours: int = 24  # Hours before persistent context is rotated (0 = never)
     context_rotate_at: str = ""  # Time of day to rotate (e.g. "04:00"); overrides hours-based rotation
@@ -106,6 +115,7 @@ class CronJob:
 
     def __post_init__(self) -> None:
         self.gates = self._build_gates()
+        self._validate_backend()
         if self.workflow is not None:
             self._validate_workflow()
         elif not self.prompt and not self.prompt_file:
@@ -116,6 +126,30 @@ class CronJob:
         if self.prompt_file and self.prompt_path is None:
             # Direct construction (tests, programmatic) — resolve against cwd.
             self.prompt_path = Path(self.prompt_file).expanduser()
+
+    def _validate_backend(self) -> None:
+        """Normalize ``backend`` and refuse a name that is no backend.
+
+        Raises ValueError, so the job is dropped at load with a log: a typo
+        would otherwise fail every run of the job.
+        """
+        from nerve.config import AGENT_BACKENDS
+
+        # Only a missing value is "no backend": YAML reads `no` and `off` as
+        # False, which must be refused like any other name.
+        self.backend = "" if self.backend is None else str(self.backend).strip().lower()
+        if not self.backend:
+            return
+        if self.backend not in AGENT_BACKENDS:
+            raise ValueError(
+                f"Cron job {self.id!r}: 'backend' must be one of "
+                f"{AGENT_BACKENDS}, got {self.backend!r}"
+            )
+        if self.workflow is not None:
+            raise ValueError(
+                f"Cron job {self.id!r}: 'backend' does not apply to a "
+                "workflow job (the workflow's 'engine' selects the backend)"
+            )
 
     def _validate_workflow(self) -> None:
         """Validate the workflow declaration at construction time.
@@ -148,6 +182,20 @@ class CronJob:
                 f"Cron job {self.id!r}: workflow needs a positive finite "
                 f"numeric 'budget_usd', got {budget!r}"
             )
+        sandbox = w.get("sandbox")
+        if sandbox is not None and sandbox != "":
+            from nerve.workflows.service import _SANDBOX_MODES, ENGINE_CODEX
+
+            if not isinstance(sandbox, str) or sandbox not in _SANDBOX_MODES:
+                raise ValueError(
+                    f"Cron job {self.id!r}: workflow 'sandbox' must be one of "
+                    f"{', '.join(_SANDBOX_MODES)}, got {sandbox!r}"
+                )
+            if str(w.get("engine") or "").strip() != ENGINE_CODEX:
+                raise ValueError(
+                    f"Cron job {self.id!r}: workflow 'sandbox' is only "
+                    f"supported for {ENGINE_CODEX} runs"
+                )
 
     def resolve_prompt(self) -> str:
         """Return the effective prompt for a run.
@@ -238,7 +286,14 @@ class CronJob:
             description=d.get("description", ""),
             model=d.get("model", ""),
             effort=d.get("effort", ""),
+            backend=d.get("backend"),
             cache_ttl=d.get("cache_ttl", ""),
+            # Kept as written (YAML reads `600000` as a number). The run reads
+            # the size, so a value that is no size never drops the job.
+            context_window=(
+                "" if d.get("context_window") is None
+                else str(d["context_window"]).strip()
+            ),
             session_mode=d.get("session_mode", "isolated"),
             context_rotate_hours=int(d.get("context_rotate_hours", 24)),
             context_rotate_at=d.get("context_rotate_at", ""),
@@ -433,7 +488,9 @@ def save_jobs(jobs: list[CronJob], jobs_file: Path) -> None:
             "description": job.description,
             "model": job.model,
             "effort": job.effort,
+            "backend": job.backend,
             "cache_ttl": job.cache_ttl,
+            "context_window": job.context_window,
             "session_mode": job.session_mode,
             "context_rotate_hours": job.context_rotate_hours,
             "context_rotate_at": job.context_rotate_at,

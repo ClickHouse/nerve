@@ -1,3 +1,4 @@
+import { isPublishArtifactTool } from './tools/publishedArtifact';
 import type { MessageBlock, ThinkingBlockData, ToolCallBlockData } from '../../types/chat';
 import type { RenderItem, ToolBurst } from '../../types/renderBlocks';
 import { formatMcpName } from '../../utils/formatMcpName';
@@ -5,6 +6,7 @@ import { groupToolCalls } from '../../utils/groupToolCalls';
 import { toolBaseName, toolServer } from '../../utils/toolNames';
 import { workflowRunCardId } from '../../utils/workflowRunCards';
 import { isAskFormTool } from './tools/formQuestions';
+import { isLibraryOfferTool } from './tools/libraryInstall';
 
 /**
  * Tool bursts in the chat transcript.
@@ -17,7 +19,8 @@ import { isAskFormTool } from './tools/formQuestions';
 
 /**
  * True for a call whose card the person acts on or reads: a question
- * (`ask_user`, `AskUserQuestion`, `ask_form`), the plan decision
+ * (`ask_user`, `AskUserQuestion`, `ask_form`), an offer of library skills
+ * (`library_offer_install`), the plan decision
  * (`ExitPlanMode`), a plan that the agent proposes or revises
  * (`plan_propose`, `plan_update`), a file that the agent sends (`send_file`),
  * or the live card of a workflow run. Only the first call for a run in a
@@ -36,6 +39,8 @@ export function isPinnedCall(
   if (block.tool === 'AskUserQuestion' || block.tool === 'ExitPlanMode') return true;
   const baseName = toolBaseName(block.tool);
   if (isAskFormTool(block.tool) || baseName === 'ask_user' || baseName === 'send_file') return true;
+  if (isLibraryOfferTool(block.tool)) return true;
+  if (isPublishArtifactTool(block.tool)) return true;
   if (baseName === 'plan_propose' || baseName === 'plan_update') return true;
   return workflowRunCardId(block) !== null && !repeatRunCalls.has(block.toolUseId);
 }
@@ -78,7 +83,7 @@ export function groupToolBursts(
   return result;
 }
 
-type Work = 'read' | 'edit' | 'command' | 'search' | 'fetch' | 'webSearch' | 'agent';
+type Work = 'read' | 'edit' | 'command' | 'search' | 'fetch' | 'webSearch' | 'agent' | 'rest';
 
 const WORK_OF_TOOL: Record<string, Work> = {
   Read: 'read',
@@ -93,6 +98,7 @@ const WORK_OF_TOOL: Record<string, Work> = {
   WebSearch: 'webSearch',
   Agent: 'agent',
   Task: 'agent',
+  Sleep: 'rest',
 };
 
 /** Work counted in distinct files, not in calls. */
@@ -112,6 +118,7 @@ const PHRASES: Record<Work, (n: number) => string> = {
   fetch: n => `fetched ${count(n, 'page')}`,
   webSearch: n => `searched the web ${times(n)}`,
   agent: n => `started ${count(n, 'sub-agent')}`,
+  rest: n => `rested ${times(n)}`,
 };
 
 /** The kind of work a call does: a `Work`, `mcp:<server>`, or `other`. */

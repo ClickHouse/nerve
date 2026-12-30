@@ -39,6 +39,7 @@ from nerve.channels.slack import (
 from nerve.channels.slack_presentation import build_notification_blocks
 from nerve.config import NerveConfig, SlackConfig
 from nerve.notifications.service import NotificationService
+from tests.run_listener import run_listener
 
 
 def _config(**slack_kwargs) -> NerveConfig:
@@ -694,6 +695,64 @@ class TestMessageEvents:
         channel.router.handle_message.assert_called_once()
 
     @pytest.mark.asyncio
+    async def test_a_thread_reply_without_a_mention_is_not_written_to_the_agent(self):
+        """Such a turn often needs no answer, and its text does not show that
+        the mention is missing. The message says it, and the router then
+        posts no placeholder and names the no_reply tool."""
+        channel = _channel(allow_users=["U1"])
+        channel.router.get_last_session = AsyncMock(return_value="s1")
+        await channel._handle_message_event({
+            "type": "message", "channel": "C1", "channel_type": "channel",
+            "user": "U1", "ts": "1.2", "thread_ts": "1.0", "text": "and then?",
+        })
+        msg = channel.router.handle_message.await_args[0][0]
+        assert (msg.text, msg.written_to_agent) == ("and then?", False)
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("event", [
+        {"type": "message", "channel": "C1", "channel_type": "channel", "thread_ts": "1.0",
+         "text": "<@U0BOT> and then?"},
+        {"type": "message", "channel": "C1", "channel_type": "channel", "thread_ts": "1.0",
+         "text": "<@U0BOT|nerve> and then?"},
+        {"type": "app_mention", "channel": "C1", "channel_type": "channel", "thread_ts": "1.0",
+         "text": "<@U0BOT> and then?"},
+        {"type": "message", "channel": "D1", "channel_type": "im", "thread_ts": "1.0",
+         "text": "and then?"},
+    ], ids=["mention", "mention_with_a_label", "app_mention", "direct_message"])
+    async def test_a_thread_reply_with_a_mention_or_in_a_direct_message_is_written_to_the_agent(
+        self, event,
+    ):
+        channel = _channel(allow_users=["U1"], allow_direct_messages=True)
+        channel.router.get_last_session = AsyncMock(return_value="s1")
+        await channel._handle_message_event({"user": "U1", "ts": "1.2", **event})
+        msg = channel.router.handle_message.await_args[0][0]
+        assert (msg.text, msg.written_to_agent) == ("and then?", True)
+
+    @pytest.mark.asyncio
+    async def test_an_app_mention_is_written_to_the_agent_whatever_its_text_holds(self):
+        """The type of the event says it: here the channel does not know its
+        own user ID, so it finds no mention in the text."""
+        channel = _channel(allow_users=["U1"])
+        channel._bot_user_id = ""
+        await channel._handle_message_event({
+            "type": "app_mention", "channel": "C1", "channel_type": "channel",
+            "user": "U1", "ts": "1.1", "text": "<@U0BOT> status?",
+        })
+        msg = channel.router.handle_message.await_args[0][0]
+        assert msg.written_to_agent is True
+
+    @pytest.mark.asyncio
+    async def test_a_mention_with_a_label_in_a_channel_is_answered(self):
+        """The mention that the text of the turn leaves out counts as one."""
+        channel = _channel(allow_users=["U1"])
+        await channel._handle_message_event({
+            "type": "message", "channel": "C1", "channel_type": "channel",
+            "user": "U1", "ts": "1.1", "text": "<@U0BOT|nerve> status?",
+        })
+        msg = channel.router.handle_message.await_args[0][0]
+        assert (msg.text, msg.written_to_agent) == ("status?", True)
+
+    @pytest.mark.asyncio
     async def test_unowned_thread_reply_without_a_mention_is_ignored(self):
         channel = _channel(allow_users=["U1"])
         await channel._handle_message_event(
@@ -827,6 +886,22 @@ class TestNotificationReplies:
         )
 
     @pytest.mark.asyncio
+    async def test_a_reply_under_a_card_is_written_to_the_agent_without_a_mention(self):
+        """The reply answers the agent's own notification. The thread has a
+        session, so a reply without a mention starts a turn."""
+        channel = _channel(allow_users=["U1"])
+        _with_card(channel)
+        channel.router.get_last_session = AsyncMock(return_value="s-raised")
+
+        await channel._handle_message_event({
+            "type": "message", "channel": "C1", "channel_type": "channel",
+            "user": "U1", "ts": "2.3", "thread_ts": "2.1", "text": "roll it back",
+        })
+
+        msg = channel.router.handle_message.await_args[0][0]
+        assert (msg.session_id, msg.written_to_agent) == ("s-raised", True)
+
+    @pytest.mark.asyncio
     async def test_a_reply_in_a_channel_that_does_not_address_the_bot_is_still_ignored(self):
         channel = _channel(allow_users=["U1"])
         lookup = _with_card(channel)
@@ -898,6 +973,31 @@ class TestNotificationReplies:
         channel._web.chat_postMessage.assert_not_awaited()
 
     @pytest.mark.asyncio
+    async def test_a_reply_whose_card_session_closed_is_written_to_the_agent_as_without_a_card(self):
+        """In a channel, and without a mention. The reply is written to the
+        agent while the session of the card takes it. Without that session
+        it is a reply in a thread like any other."""
+        channel = _channel(allow_users=["U1"])
+        _with_card(channel)
+        channel.router.get_last_session = AsyncMock(return_value="s-raised")
+        seen: list[tuple[str | None, bool]] = []
+
+        async def handle(msg):
+            seen.append((msg.session_id, msg.written_to_agent))
+            if len(seen) == 1:
+                raise SessionClosedError("archived")
+            return "done"
+
+        channel.router.handle_message = handle
+
+        await channel._handle_message_event({
+            "type": "message", "channel": "C1", "channel_type": "channel",
+            "user": "U1", "ts": "2.3", "thread_ts": "2.1", "text": "roll it back",
+        })
+
+        assert seen == [("s-raised", True), (None, False)]
+
+    @pytest.mark.asyncio
     async def test_a_session_that_is_deleted_before_the_turn_does_not_lose_the_message(self):
         channel = _channel(allow_users=["U1"], allow_direct_messages=True)
         _with_card(channel)
@@ -938,8 +1038,9 @@ class TestNotificationReplies:
 
         async def run(**kwargs):
             runs.append(kwargs)
-            await broadcaster.broadcast_token(kwargs["session_id"], "On it.")
-            await broadcaster.broadcast_done(kwargs["session_id"])
+            with run_listener(kwargs):
+                await broadcaster.broadcast_token(kwargs["session_id"], "On it.")
+                await broadcaster.broadcast_done(kwargs["session_id"])
             return "On it."
 
         engine = MagicMock()
@@ -991,6 +1092,19 @@ class TestReactionEvents:
         msg = channel.router.handle_message.await_args[0][0]
         assert ":tada:" in msg.text
         assert "the original" in msg.text
+
+    @pytest.mark.asyncio
+    async def test_a_reaction_is_not_written_to_the_agent(self):
+        """Also in a direct message: a reaction often needs no answer."""
+        channel = _channel(allow_users=["U1"], allow_direct_messages=True)
+        channel._cache_message("1.1", "D1", "the original")
+        await channel._handle_reaction_event({
+            "type": "reaction_added", "user": "U1", "reaction": "tada",
+            "item": {"channel": "D1", "ts": "1.1"},
+        })
+        msg = channel.router.handle_message.await_args[0][0]
+        assert msg.text == '[Reaction: :tada: on message: "the original"]'
+        assert msg.written_to_agent is False
 
     @pytest.mark.asyncio
     async def test_a_reaction_on_an_unknown_message_is_ignored(self):
@@ -1196,6 +1310,7 @@ class TestOutbound:
         await channel.edit_message("C1", "1.1", "text")
         await channel.delete_message("C1", "1.1")
         await channel.send_typing("C1")
+        await channel.send_done("C1", "1.1")
         await channel.set_reaction("C1", "1.1", "🎉")
         assert not await channel.send_file("C1", __file__)
         channel._web.chat_update.assert_not_called()
@@ -1233,6 +1348,42 @@ class TestOutbound:
         })
         await channel.send_typing("D1")
         assert channel._web.reactions_add.await_args.kwargs["timestamp"] == "1.1"
+
+    @pytest.mark.asyncio
+    async def test_the_done_mark_reacts_to_the_message_that_was_answered(self):
+        channel = _channel()
+        await channel.send_done("C1:1.0", "1.1")
+        kwargs = channel._web.reactions_add.await_args.kwargs
+        assert kwargs == {"channel": "C1", "timestamp": "1.1", "name": "white_check_mark"}
+
+    @pytest.mark.asyncio
+    async def test_status_reactions_follow_the_settings(self):
+        channel = _channel(
+            allow_users=["U1"], allow_direct_messages=True,
+            typing_reaction="team-seen", done_reaction="team-done",
+        )
+        await channel._handle_message_event({
+            "type": "message", "channel": "D1", "channel_type": "im",
+            "user": "U1", "ts": "1.1", "text": "hello",
+        })
+        await channel.send_typing("D1")
+        assert channel._web.reactions_add.await_args.kwargs["name"] == "team-seen"
+        await channel.send_done("D1", "1.1")
+        assert channel._web.reactions_add.await_args.kwargs["name"] == "team-done"
+
+    @pytest.mark.asyncio
+    async def test_empty_status_reactions_are_not_sent(self):
+        channel = _channel(
+            allow_users=["U1"], allow_direct_messages=True,
+            typing_reaction="", done_reaction="",
+        )
+        await channel._handle_message_event({
+            "type": "message", "channel": "D1", "channel_type": "im",
+            "user": "U1", "ts": "1.1", "text": "hello",
+        })
+        await channel.send_typing("D1")
+        await channel.send_done("D1", "1.1")
+        channel._web.reactions_add.assert_not_called()
 
     @pytest.mark.asyncio
     async def test_send_file_refuses_a_missing_path(self):
@@ -2547,6 +2698,87 @@ class TestNotificationSections:
         sections = self._sections(blocks)
         assert len(sections) == presentation_module._MAX_SECTION_BLOCKS
         assert "more characters" in sections[-1]
+
+
+class TestFileDownloadHosts:
+    """The bot token goes only to Slack hosts, over HTTPS."""
+
+    def _serve(self, monkeypatch, handler) -> list:
+        """Answer every httpx request with *handler*; returns the requests."""
+        import httpx
+
+        requests = []
+
+        def record(request):
+            requests.append(request)
+            return handler(request)
+
+        real_client = httpx.AsyncClient
+        monkeypatch.setattr(
+            httpx, "AsyncClient",
+            lambda **kwargs: real_client(
+                transport=httpx.MockTransport(record), **kwargs,
+            ),
+        )
+        return requests
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("url", [
+        "https://files.slack.com/files-pri/T1-F1/download/a.txt",
+        "https://FILES.SLACK.COM/files-pri/T1-F1/download/a.txt",
+        "https://slack.com/files-pri/T1-F1/a.txt",
+        "https://files.slack-gov.com/files-pri/T1-F1/download/a.txt",
+    ])
+    async def test_a_slack_host_gets_the_token(self, monkeypatch, url):
+        import httpx
+
+        requests = self._serve(
+            monkeypatch, lambda request: httpx.Response(200, content=b"hello"),
+        )
+
+        assert await _channel()._download_file(url) == b"hello"
+        assert [r.headers["Authorization"] for r in requests] == [
+            "Bearer xoxb-test",
+        ]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("url", [
+        "https://files.example.com/a.txt",
+        "https://notslack.com/a.txt",
+        "https://files.slack.com.example.com/a.txt",
+        "https://files.slack.com@files.example.com/a.txt",
+        "http://files.slack.com/files-pri/T1-F1/download/a.txt",
+    ])
+    async def test_another_url_gets_no_request(self, monkeypatch, url):
+        import httpx
+
+        requests = self._serve(
+            monkeypatch, lambda request: httpx.Response(200, content=b"hello"),
+        )
+
+        text, blocks = await _channel()._extract_files([{
+            "name": "a.txt", "mimetype": "text/plain", "size": 5,
+            "url_private_download": url,
+        }])
+
+        assert requests == []
+        assert text == "[File: a.txt (0 KB, text/plain)]"
+        assert blocks == []
+
+    @pytest.mark.asyncio
+    async def test_a_redirect_to_another_host_is_not_followed(self, monkeypatch):
+        import httpx
+
+        requests = self._serve(
+            monkeypatch,
+            lambda request: httpx.Response(
+                302, headers={"Location": "https://files.example.com/a.txt"},
+            ),
+        )
+
+        url = "https://files.slack.com/files-pri/T1-F1/download/a.txt"
+        assert await _channel()._download_file(url) is None
+        assert [r.url.host for r in requests] == ["files.slack.com"]
 
 
 class _CapturedPosts:

@@ -882,6 +882,48 @@ class TestArchiveAndCleanup:
         ]
         assert len(live_unstarred) == 1
 
+    async def test_overflow_counts_job_runs_and_conversations_separately(
+        self, sm: SessionManager, db: Database,
+    ):
+        """The cap counts the runs of jobs and the conversations each by
+        themselves. The conversations here are older than every run, and
+        they stay: only the runs are over the cap, and they lose their own
+        oldest."""
+        ages = iter(f"2026-01-{day:02d}T00:00:00+00:00" for day in range(1, 10))
+        for sid, source in [
+            ("talk-0", "slack"), ("talk-1", "web"),
+            ("run-0", "cron"), ("run-1", "hook"), ("run-2", "cron"), ("run-3", "cron"),
+        ]:
+            await sm.get_or_create(sid, source=source, actor=None)
+            await db.update_session_fields(sid, {"status": "idle", "updated_at": next(ages)})
+
+        stats = await sm.run_cleanup(archive_after_days=100000, max_sessions=2)
+
+        assert stats["archived_overflow"] == 2
+        statuses = {sid: (await db.get_session(sid))["status"] for sid in (
+            "talk-0", "talk-1", "run-0", "run-1", "run-2", "run-3",
+        )}
+        assert statuses == {
+            "talk-0": "idle", "talk-1": "idle",
+            "run-0": "archived", "run-1": "archived", "run-2": "idle", "run-3": "idle",
+        }
+
+    async def test_overflow_cuts_conversations_by_their_own_count(
+        self, sm: SessionManager, db: Database,
+    ):
+        """Conversations over the cap lose their oldest, whatever the number
+        of job runs is."""
+        ages = iter(f"2026-01-{day:02d}T00:00:00+00:00" for day in range(1, 10))
+        for sid, source in [("run-0", "cron"), ("talk-0", "web"), ("talk-1", "slack"), ("talk-2", "web")]:
+            await sm.get_or_create(sid, source=source, actor=None)
+            await db.update_session_fields(sid, {"status": "idle", "updated_at": next(ages)})
+
+        stats = await sm.run_cleanup(archive_after_days=100000, max_sessions=2)
+
+        assert stats["archived_overflow"] == 1
+        assert (await db.get_session("talk-0"))["status"] == "archived"
+        assert [(await db.get_session(sid))["status"] for sid in ("run-0", "talk-1", "talk-2")] == ["idle"] * 3
+
     async def test_set_and_toggle_starred(self, sm: SessionManager, db: Database):
         await sm.get_or_create("star-me", actor=None)
         assert await sm.set_starred("star-me", True) is True

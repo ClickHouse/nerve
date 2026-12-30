@@ -122,6 +122,26 @@ relaunch it instead. Stops are recorded as session events with who asked:
 `stop_requested` (details `scope`, `outcome`, `live_agents`),
 `agent_stop_requested`, `agents_stop_all_requested`, `force_stop_requested`.
 
+## Moving a call to the background
+
+In a Claude session, a Bash call or a sub-agent that the turn waits for can
+be moved to the background, as Ctrl+B does in Claude Code. A faint line
+`(ctrl+b to run in background)` shows under the call when the CLI reports it
+as a task: about 3 s after a Bash call starts, at once for a sub-agent. A
+call that ends sooner never shows the line.
+
+- Click the words to move that call. Press Ctrl+B in the session to move
+  every call that shows the line.
+- The call returns at once, and the turn goes on. The work keeps running: a
+  Bash call becomes a shell record, and its card shows "In background", then
+  "Background · exit N" when it ends. When it ends, the CLI wakes the
+  orchestrator as for any background task.
+- The request is `POST /api/sessions/{id}/background`, recorded as the
+  session event `task_background_requested` with who asked.
+
+Codex and Antigravity have no such request: both move a long command to the
+background on their own after 10 to 30 s.
+
 ## The turn queue
 
 A message that arrives while the session's turn runs waits for it. While it
@@ -156,9 +176,9 @@ the model never sees it during an earlier turn.
 - The next turn after such an ending carries one reminder for the
   orchestrator listing the agents that ended outside its control; it is not
   stored in the history.
-- A runtime with live agents is never reaped for idleness, and a model switch
-  waits until they finish (`PATCH /api/sessions/{id}` answers `409
-  live_background_agents`).
+- A runtime with live agents is never reaped for idleness, and a model or
+  effort switch waits until they finish (`PATCH /api/sessions/{id}` answers
+  `409 live_background_agents`).
 - Archiving a session with live agents is refused (`skipped` with the reason
   `background agents running`) unless forced (`?force=true`); the web UI asks
   first. Automatic cleanup skips such sessions. Deleting a session deletes its
@@ -174,6 +194,32 @@ the model never sees it during an earlier turn.
 | `Enter` | Open the agent's tab |
 | `x` `x` | Stop the focused agent (press twice) |
 | `Esc` (in the panel) | Back to the message box (never stops the turn) |
+| `Ctrl B` (while a call shows "ctrl+b to run in background") | Move every such call to the background |
+
+## Effort
+
+A session can run at its own reasoning effort, picked in the composer next
+to the model (or `effort` on `POST`/`PATCH /api/sessions/{id}`); Default is
+`agent.effort`. Nerve passes it to the session's runtime when the runtime
+starts (Claude: `--effort`), and changing it restarts the runtime on the next
+turn. The agents the runtime starts take their effort from the CLI, in this
+order:
+
+1. `CLAUDE_CODE_EFFORT_LEVEL` in the runtime's environment (Nerve sets none);
+2. the `effort` the call asks for (`Agent`'s `effort`, a workflow
+   `agent({effort})`), or the agent definition's;
+3. the effort of the agent that started it (nested agents);
+4. **the session's effort**;
+5. the model's default.
+
+The CLI then caps the level to what the agent's model supports. So a skill
+that asks for a lower effort for one agent gets it, and everything else runs
+at the session's effort. Anthropic can also lower an inherited level for
+`Agent` sub-agents from their side; to see what actually happened, the
+session's events record the effort the runtime reports, once per agent and
+once for the main loop per runtime: `effort_observed` with `agent_id`
+(`null` for the main loop), `agent_type` and `effort`
+(`GET /api/sessions/{id}/events`).
 
 ## Configuration
 
@@ -194,9 +240,19 @@ session's runtime starts, so they apply to runtimes started after the change.
 
 ## Limits
 
-- **Codex sessions.** Collab agents appear as read-only records (no
-  per-agent stop, no transcript); their result settles them, and one the
-  turn ended without a result becomes `lost`.
+- **Codex sessions.** A sub-agent (multi-agent v2) is a background agent:
+  its own thread on the app-server is its task. Its transcript streams, it
+  can be stopped on its own (Stop interrupts its thread's turn), and it can
+  run on after the turn that spawned it. Its tokens are priced at its own
+  model and counted in the session cost with the next turn that ends, as a
+  Claude background agent's spend is. Spend that no turn counted yet is
+  kept by the runtime: when the runtime stops first (the idle stop after
+  `sessions.client_idle_timeout_minutes`, or a restart), it is not counted. A message from the orchestrator to an
+  agent that ended starts a new run of the same record. Its brief is its
+  name: the app-server does not report the spawn's message. Collab agents
+  of an older Codex CLI stay read-only records (no per-agent stop, no
+  transcript); their result settles them, and one the turn ended without a
+  result becomes `lost`.
 - **Workflows** are one record each; the agents inside a workflow stay in its
   tree and cannot be stopped one by one (stop the workflow).
 - Transcripts follow telemetry retention when it is enabled
@@ -210,7 +266,7 @@ session's runtime starts, so they apply to runtimes started after the change.
 ## For operators
 
 - The `perTaskStopAffordance` patch relies on private SDK code
-  (`SubprocessCLITransport`, `_configure_can_use_tool`, the shape of the
+  (`SubprocessCLITransport`, `configure_can_use_tool`, the shape of the
   `initialize` frame), pinned by `tests/test_claude_transport.py`. After an
   SDK upgrade, check that a background agent survives Stop. When the patch
   does not apply, Nerve logs `claude transport seam unavailable` or never

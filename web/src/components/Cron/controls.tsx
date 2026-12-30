@@ -3,7 +3,7 @@ import { useCronStore, type CronJob, type CronRunStatus } from '../../stores/cro
 import { Badge, Button, IconButton, type BadgeTone } from '../ui';
 import {
   RotateCw, Play, Loader2, Clock, Inbox, MessageSquare, Workflow,
-  Check, CheckCircle2, Minus, X, XCircle,
+  Check, CheckCircle2, Minus, Square, X, XCircle,
 } from '../ui/icons';
 import { chatPath } from './utils';
 
@@ -37,16 +37,18 @@ export function JobTypeBadge({ kind }: { kind: JobKind }) {
 const RUN_STATUS_LABELS: Record<NonNullable<CronRunStatus>, string> = {
   success: 'Succeeded',
   error: 'Failed',
+  stopped: 'Stopped',
   missed: 'Missed',
 };
 
-/** ✓, ✗ or − for a finished run, a spinner for a running one. */
+/** ✓, ✗, ■ or − for a finished run, a spinner for a running one. */
 export function RunStatusIcon({ status, size = 14 }: { status: CronRunStatus; size?: number }) {
   const label = status ? RUN_STATUS_LABELS[status] : 'Running';
   const icon = status === 'success' ? <Check size={size} className="text-success" />
     : status === 'error' ? <X size={size} className="text-error" />
       : status === null ? <Loader2 size={size} className="text-warning animate-spin" />
-        : <Minus size={size} className="text-text-dim" />;
+        : status === 'stopped' ? <Square size={size - 4} className="m-0.5 text-text-dim" />
+          : <Minus size={size} className="text-text-dim" />;
   return <span role="img" aria-label={label} title={label} className="inline-flex shrink-0">{icon}</span>;
 }
 

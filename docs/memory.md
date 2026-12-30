@@ -29,6 +29,8 @@ workspace/
 
 HOT memory — the agent's L1 cache. Loaded into the system prompt of every session, so size directly impacts token cost. Contains only frequently accessed, currently relevant context: active projects, upcoming deadlines, operational lessons. Each entry carries a lifecycle tag (`[added YYYY-MM-DD]`, `[updated YYYY-MM-DD]`, `[stable]`, `[dormant YYYY-MM-DD]`) or a provenance tag such as `[operator directive YYYY-MM-DD]` for human rulings. Stale entries (>2 weeks, not accessed) get moved to memU via `memorize` and removed.
 
+The file has a budget, `memory.hot_budget_bytes` (16 KB by default). Nerve loads the whole file into every session, also when it is larger, and then adds one line after it that gives the file's size and the budget. `nerve doctor` warns about it, and the built-in `memory-maintenance` job trims the file by the rules in its header: stubs of at most five lines, long bodies moved word for word to `memory/contexts/<slug>.md`, finished entries saved to long-term memory and removed, human directives and operational lessons kept.
+
 Day-to-day conventions for the tiers — keeping the hot file lean with annotation stubs, warm `memory/contexts/<slug>.md` workstream files read on demand, recall before work and memorize as you go — are in [Personal Best Practices](personal-best-practices.md) and [Worker Best Practices](worker-best-practices.md).
 
 ## memU Integration
@@ -86,11 +88,15 @@ Reinforced items rank higher in search results via salience-aware ranking: `simi
 ### Configuration
 
 memU uses two or three LLM profiles depending on configuration:
-- **Chat** — Anthropic API for recall routing (claude-sonnet-5-5)
+- **Chat** — Anthropic API for recall routing (claude-sonnet-5-6)
 - **Fast** — Anthropic API for fact extraction and categorization (claude-haiku-5-5)
-- **Embedding** *(optional)* — where vectors come from, set by `memory.embedder`: a local fastembed model (`local`, see [Local embeddings](#local-embeddings)) or OpenAI text-embedding-3-small (`openai`, with `openai_api_key`). Unset, it is OpenAI when `openai_api_key` is set and none otherwise. Nerve's hybrid recall and the background embedding of stored rows run when `memory.embedder` is set, or with `extraction: none` on whichever embedder is in effect; otherwise, unset, recall works as before.
+
+The Chat and Fast profiles use the endpoint's OpenAI-compatible chat completions API by default, or the Anthropic Messages API with `memory.chat_api: messages` (always on Bedrock).
+- **Embedding** *(optional)* — where vectors come from, set by `memory.embedder`: a local fastembed model (`local`, see [Local embeddings](#local-embeddings)) or an OpenAI-compatible embeddings endpoint (`openai`): OpenAI text-embedding-3-small by default, or another endpoint such as an LLM gateway with `memory.embed_base_url` (default `https://api.openai.com/v1`). `openai` needs an embeddings key, `memory.embed_api_key` or `openai_api_key`. Unset, it is `openai` when an embeddings key is set and none otherwise. Nerve's hybrid recall and the background embedding of stored rows run when `memory.embedder` is set, or with `extraction: none` on whichever embedder is in effect; otherwise, unset, recall works as before.
 
 With an embedder, recall is a [hybrid search](#hybrid-recall) with no model call. Without one, memU uses **LLM-based recall** — the Fast profile ranks every item of the top categories in one prompt, requiring no embeddings. That costs Anthropic tokens on every recall and fails once those categories outgrow the model's context; a failure is reported as one, not as an empty memory.
+
+Unless `memory.embedder` is set, memories are embedded when they are stored, and nothing embeds them later: memories stored without an embeddings key have no vector, so vector search does not find them after embeddings are turned on, and vectors from another embedding model with a different dimension are skipped too. With `memory.embedder` set, a background pass embeds them at startup (see [Local embeddings](#local-embeddings)). Keep the same `memory.embed_model` when you move to another endpoint.
 
 ### Local embeddings
 
@@ -127,14 +133,16 @@ memU writes facts about "the user", while a question names them ("what makes Ali
 Config in `<workspace>/config/settings.yaml`:
 ```yaml
 memory:
-  recall_model: claude-sonnet-5-5         # recall routing
-  memorize_model: claude-sonnet-5-5       # writing memories back
+  recall_model: claude-sonnet-5-6         # recall routing
+  memorize_model: claude-sonnet-5-6       # writing memories back
   fast_model: claude-haiku-5-5            # extraction & categorization
-  embedder: local                         # local | openai | none (unset: openai with a key, else none)
+  embedder: local                         # local | openai | none (unset: openai with an embeddings key, else none)
   local_model: bge-small                  # bge-small | bge-base | minilm (embedder: local)
   extraction: none                        # llm (default) | none: no model anywhere in memory
   skip_sessions: ["cron:nightly-report*"]       # never indexed
-  # embed_model: text-embedding-3-small   # only for embedder: openai
+  # embed_model: text-embedding-3-small   # embedder: openai
+  # embed_base_url: https://llm-gateway.example.com/v1   # embedder: openai, optional, default OpenAI
+  # embed_api_key: ${EMBED_API_KEY}       # embedder: openai, optional, default openai_api_key
   categories: [...]  # see Categories section above
 ```
 
@@ -248,11 +256,12 @@ Resumes automatically — skips sessions already indexed in the database.
 
 With `memory.backend: loom` ([configuration](config.md#loom-memory-backend)), long-term memory is kept in a Loom memory service instead of memU. Nothing of it runs in the Nerve process.
 
-- **The agent uses Loom's tools.** The MCP gateway's catalog lists Loom as the server `loom`, so its tools reach the agent as `mcp__loom__<tool>`: `loom_search` to recall (memory, profile, knowledge and past conversations in one call), `loom_memory_set` to save one fact under a readable key, `loom_memory_update` to correct one, and the rest of Loom's default tool list. The nine tools above are not offered. Catalog servers reach the agent in [external mode](config.md#mcp-servers-in-external-mode) only; a session without the `loom` server is told that memory cannot be used. Switch an instance to Loom only once its catalog lists `loom`.
+- **The agent uses Loom's tools.** The MCP gateway's catalog lists Loom as the server `loom`, so its tools reach the agent as `mcp__loom__<tool>`: `loom_search` to recall (memory, profile, knowledge and past conversations in one call), `loom_memory_set` to save one fact under a readable key, `loom_memory_update` to correct one, and the rest of Loom's default tool list. An operation that list does not carry, such as `memory.list`, `memory.related`, the working-memory operations or `namespace.list_mine`, runs through the listed `loom_op` tool as `{"op": "<name>", "arguments": {...}}`. The nine tools above are not offered. Catalog servers reach the agent in [external mode](config.md#mcp-servers-in-external-mode) only; a session without the `loom` server is told that memory cannot be used. Switch an instance to Loom only once its catalog lists `loom`.
 - **Levels.** Writes land in the agent's home namespace. Team and org namespaces are shared: `loom_search` reads them too, and their memories are read-only for the agent, which proposes a change (or tells the human) instead of editing one. The system prompt says so, along with how to read Loom's write verdicts (`clear`, `merge`, `duplicate`, `conflict`, `refines`, `rejected`) and a search that abstains.
 - **Memory types.** The system prompt tells the agent to leave `memory_type` unset when it saves: Loom keeps a memory typed `episodic` or `profile` out of search, so the agent could not recall it.
-- **What Nerve still does.** It recalls a new session's starting memories from Loom (`context.pack` in startup mode, frozen into the session as with memU, each memory on one line with Loom's escaping kept) and sends each closed or rotated conversation to Loom, waiting while Loom extracts its facts (`memory.set_from_messages`), so a conversation Loom could not take is offered again. A health probe (`namespace.summary`) feeds the Diagnostics card. These calls go through the same gateway, as the same agent.
+- **What Nerve still does.** It recalls a new session's starting memories from Loom (`context.pack` in startup mode, frozen into the session as with memU, each memory on one line with Loom's escaping kept) and sends each closed or rotated conversation to Loom, waiting while Loom extracts its facts (`memory.set_from_messages`), so a conversation Loom could not take is offered again. A new session that gets Loom's tools is also told which code indexes the agent may read (`code.repos`) and how to search one, unless `memory.loom.code_index_notice` is off. A health probe (`namespace.summary`) feeds the Diagnostics card. These calls go through the same gateway, as the same agent.
 - **When Loom cannot answer**, a new session is told that no memories could be recalled, and the sweep keeps its watermark so the conversation is offered again.
+- **Text Loom was told to forget.** Loom 1.4 refuses to store again what `loom_memory_delete` removed, and with it a conversation batch that quotes that text. Nerve narrows the batch to the messages that quote it and leaves those out (the memory audit log names each one, not its text), so the rest of the conversation is extracted. A batch too large for Loom to check against that text goes again with fewer messages, and a message Loom cannot check alone is cut shorter (the audit row of the conversation counts such messages); when Loom refuses it even at 256 bytes, the conversation is offered again at the next sweep.
 - **Wording.** A workspace, its bundled skills and its built-in jobs set up while Loom is the backend (or by `nerve init --memory-backend loom`) name Loom's tools in place of Nerve's; the `memory-maintenance` job runs Loom's integrity report on the home namespace instead of deduplicating (Loom merges duplicates itself), also from a `system.yaml` written for memU while its prompt is the shipped one.
 - **Web UI.** The Memory page says memory is kept in Loom and links Loom's dashboard when `memory.loom.dashboard_url` is set; the memU edit routes answer 409. The setup page's Memory step has nothing to ask.
 
