@@ -314,6 +314,9 @@ task updates and sessions have no actor or cause.
 | POST | `/api/plans/:id/revise` | Send revision feedback to planner |
 | GET | `/api/tasks/:id/plans` | Plans for a specific task |
 
+See [API reference: Plans](api.md#plans) for the fields of a row, the errors and
+the events to follow.
+
 The approval route checks an explicit choice as it would for a new session.
 An invalid choice (400) or an unavailable backend (503) leaves the plan
 pending. A request without a body uses the session defaults.
